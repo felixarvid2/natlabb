@@ -1,0 +1,718 @@
+//! Datamodellen: en topologi med noder (enheter) och länkar (kablar).
+//!
+//! Varje länk blir i kärnan antingen ett veth-par (två ändar) eller, när ena
+//! sidan är en VM eller ett befintligt gränssnitt, ett enda gränssnitt (TAP
+//! eller det befintliga kortet) som hamnar hos den andra sidan.
+//!
+//! Var ett gränssnitt hamnar:
+//! - `Pc`, `Router`, `Host`: i nodens namnrymd, som heter som noden.
+//! - `Switch`, `OvsSwitch`: i värdens egen namnrymd, som port på switchen.
+//!   Namnet måste därför vara unikt på hela datorn (t.ex. `v-fil`).
+//! - `Vm`, `External`: VM-/kortsidan har inget eget gränssnitt. Enhetens
+//!   gränssnittsnamn (TAP-namnet eller det befintliga kortets namn) används,
+//!   men placeringen och inställningarna (adresser, brygga, VLAN) tas från
+//!   den andra ändens `Iface`.
+
+use serde::{Deserialize, Serialize};
+
+pub type NodeId = u32;
+pub type LinkId = u32;
+
+/// Längsta tillåtna namn på ett gränssnitt i Linux (IFNAMSIZ - 1).
+pub const MAX_IFNAME: usize = 15;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum NodeKind {
+    /// En dator: en egen namnrymd.
+    Pc,
+    /// En router: en namnrymd med vidarebefordran påslagen.
+    Router,
+    /// En switch: en Linuxbrygga i värdens namnrymd.
+    Switch,
+    /// En switch i Open vSwitch, med VLAN på portarna.
+    OvsSwitch,
+    /// En värd (hypervisor): en namnrymd med en egen brygga (`br0`) och
+    /// eventuella VXLAN-tunnlar, som `vard-a` i labb 02A.
+    Host,
+    /// En riktig virtuell maskin (QEMU, libvirt, VirtualBox ...) via ett
+    /// TAP-gränssnitt.
+    Vm,
+    /// Ett gränssnitt som redan finns på datorn (nätverkskort, `virbr0`,
+    /// `vnet3`, `vboxnet0` ...) och kopplas in i en switch.
+    External,
+}
+
+impl NodeKind {
+    pub const ALL: [NodeKind; 7] = [
+        NodeKind::Pc,
+        NodeKind::Router,
+        NodeKind::Switch,
+        NodeKind::OvsSwitch,
+        NodeKind::Host,
+        NodeKind::Vm,
+        NodeKind::External,
+    ];
+
+    /// Svenskt namn att visa i gränssnittet.
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeKind::Pc => "Dator",
+            NodeKind::Router => "Router",
+            NodeKind::Switch => "Switch (brygga)",
+            NodeKind::OvsSwitch => "Switch (Open vSwitch)",
+            NodeKind::Host => "Värd",
+            NodeKind::Vm => "Virtuell maskin",
+            NodeKind::External => "Befintligt gränssnitt",
+        }
+    }
+
+    /// Prefix för automatiska namn, t.ex. `pc1`, `sw2`.
+    pub fn name_prefix(self) -> &'static str {
+        match self {
+            NodeKind::Pc => "pc",
+            NodeKind::Router => "r",
+            NodeKind::Switch => "br",
+            NodeKind::OvsSwitch => "sw",
+            NodeKind::Host => "vard",
+            NodeKind::Vm => "vm",
+            NodeKind::External => "ext",
+        }
+    }
+
+    /// Har noden en egen nätverksnamnrymd?
+    pub fn has_netns(self) -> bool {
+        matches!(self, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+    }
+
+    /// Är noden en switch i värdens namnrymd?
+    pub fn is_switch(self) -> bool {
+        matches!(self, NodeKind::Switch | NodeKind::OvsSwitch)
+    }
+
+    /// Har noden bara ett gränssnitt, som hamnar hos den andra sidan?
+    pub fn is_single_iface(self) -> bool {
+        matches!(self, NodeKind::Vm | NodeKind::External)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Topology {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub links: Vec<Link>,
+    #[serde(default = "one")]
+    pub next_id: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Default for Topology {
+    fn default() -> Self {
+        Topology {
+            name: String::new(),
+            notes: String::new(),
+            nodes: Vec::new(),
+            links: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Node {
+    pub id: NodeId,
+    /// Namnet är också namnrymdens, bryggans eller TAP-enhetens namn.
+    pub name: String,
+    pub kind: NodeKind,
+    /// Position på ritytan (i ritytans koordinater).
+    pub pos: [f32; 2],
+    /// För `Pc`, `Router` och `Host`.
+    #[serde(default)]
+    pub ns: NsConfig,
+    /// För `Switch` och `OvsSwitch`.
+    #[serde(default)]
+    pub switch: SwitchConfig,
+    /// För `Vm`.
+    #[serde(default)]
+    pub vm: VmConfig,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct NsConfig {
+    /// `net.ipv4.ip_forward`. Sant som standard för `Router`.
+    #[serde(default)]
+    pub forwarding: bool,
+    /// Stäng av IPv6 så att fångsterna blir rena.
+    #[serde(default = "yes")]
+    pub disable_ipv6: bool,
+    /// Standardgateway, t.ex. `10.10.110.1`. Tom = ingen.
+    #[serde(default)]
+    pub gateway: String,
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    /// Bryggans namn i en `Host`. Tom = `br0`.
+    #[serde(default)]
+    pub bridge: String,
+    /// VXLAN-tunnlar i en `Host`.
+    #[serde(default)]
+    pub vxlans: Vec<Vxlan>,
+    /// Brandväggsregler för nftables, i `nft`-syntax (t.ex. en hel
+    /// `table inet nordvik { ... }`). Tom = inga regler.
+    #[serde(default)]
+    pub nft: String,
+    /// Bara för `Host`: värden är datorn själv (värdens egen namnrymd), som
+    /// Göteborg i Nordvik. Ingen namnrymd skapas, och gränssnitten hamnar
+    /// direkt på datorn. Routning och vidarebefordran rörs inte.
+    #[serde(default)]
+    pub in_root: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for NsConfig {
+    fn default() -> Self {
+        NsConfig {
+            forwarding: false,
+            disable_ipv6: true,
+            gateway: String::new(),
+            routes: Vec::new(),
+            bridge: String::new(),
+            vxlans: Vec::new(),
+            nft: String::new(),
+            in_root: false,
+        }
+    }
+}
+
+impl NsConfig {
+    pub fn bridge_name(&self) -> &str {
+        if self.bridge.trim().is_empty() {
+            "br0"
+        } else {
+            self.bridge.trim()
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Route {
+    /// Mål, t.ex. `10.10.120.0/24`.
+    pub dest: String,
+    /// Nästa hopp, t.ex. `10.10.110.1`. Tom = direkt via `dev`.
+    #[serde(default)]
+    pub via: String,
+    /// Gränssnitt. Tom = låt kärnan välja.
+    #[serde(default)]
+    pub dev: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Vxlan {
+    /// Gränssnittets namn, t.ex. `vxlan0`.
+    pub name: String,
+    /// VNI, t.ex. 110.
+    pub vni: u32,
+    /// UDP-port. Linux väljer 8472 om den inte anges, så den skrivs alltid ut.
+    #[serde(default = "vxlan_port")]
+    pub dstport: u16,
+    /// Egen adress i underlay, t.ex. `10.0.0.1`.
+    pub local: String,
+    /// Andra värdens adress i underlay, t.ex. `10.0.0.2`.
+    pub remote: String,
+    /// Underlay-gränssnittet, t.ex. `ul-a`.
+    pub dev: String,
+    /// Koppla tunneln till värdens brygga. (På en switch är tunneln alltid
+    /// en port i switchen.)
+    #[serde(default = "yes")]
+    pub bridged: bool,
+    /// På en Open vSwitch: tunnelportens VLAN, t.ex. `Access(110)` så att
+    /// otaggade ramar i VNI:t hamnar i VLAN 110.
+    #[serde(default)]
+    pub vlan: VlanMode,
+}
+
+fn vxlan_port() -> u16 {
+    4789
+}
+
+impl Default for Vxlan {
+    fn default() -> Self {
+        Vxlan {
+            name: "vxlan0".into(),
+            vni: 110,
+            dstport: 4789,
+            local: String::new(),
+            remote: String::new(),
+            dev: String::new(),
+            bridged: true,
+            vlan: VlanMode::None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SwitchConfig {
+    /// Spanning tree på Linuxbryggan eller i Open vSwitch.
+    #[serde(default)]
+    pub stp: bool,
+    /// VXLAN-tunnlar som är portar i switchen (switchen ligger i värdens
+    /// namnrymd, så `local` och `dev` hör till datorn själv). I Open vSwitch
+    /// blir de `type=vxlan`-portar, som `vx-bos` i Nordvik.
+    #[serde(default)]
+    pub vxlans: Vec<Vxlan>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VmConfig {
+    /// Diskavbild för QEMU (qcow2, img, iso). Tom = programmet startar
+    /// ingen VM, men TAP-gränssnittet skapas så att en egen VM kan använda det.
+    #[serde(default)]
+    pub disk: String,
+    #[serde(default = "vm_mem")]
+    pub memory_mb: u32,
+    /// MAC-adress för VM:ens nätverkskort. Tom = räknas fram från nodens id.
+    #[serde(default)]
+    pub mac: String,
+    /// Extra argument till QEMU.
+    #[serde(default)]
+    pub extra_args: String,
+}
+
+fn vm_mem() -> u32 {
+    1024
+}
+
+impl Default for VmConfig {
+    fn default() -> Self {
+        VmConfig {
+            disk: String::new(),
+            memory_mb: 1024,
+            mac: String::new(),
+            extra_args: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Link {
+    pub id: LinkId,
+    pub a: Endpoint,
+    pub b: Endpoint,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Endpoint {
+    pub node: NodeId,
+    pub iface: Iface,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Iface {
+    /// Gränssnittets namn, högst 15 tecken.
+    pub name: String,
+    /// Adresser med prefix, t.ex. `10.10.110.10/24`.
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    /// MTU. `None` = kärnans standard (1500).
+    #[serde(default)]
+    pub mtu: Option<u32>,
+    /// I en `Host`: koppla gränssnittet till värdens brygga.
+    #[serde(default)]
+    pub bridged: bool,
+    /// På en port i Open vSwitch.
+    #[serde(default)]
+    pub vlan: VlanMode,
+    /// Slå på gränssnittet. Sant som standard; falskt för att öva felsökning.
+    #[serde(default = "yes")]
+    pub up: bool,
+    /// VLAN-subgränssnitt på det här gränssnittet (router på en pinne):
+    /// `ip link add link trunk name trunk.10 type vlan id 10`.
+    #[serde(default)]
+    pub vlans: Vec<SubIface>,
+}
+
+/// Ett VLAN-subgränssnitt, `<gränssnitt>.<vid>`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SubIface {
+    pub vid: u16,
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    #[serde(default)]
+    pub mtu: Option<u32>,
+}
+
+impl SubIface {
+    /// Namnet i kärnan, t.ex. `trunk.110`.
+    pub fn name(&self, parent: &str) -> String {
+        format!("{parent}.{}", self.vid)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub enum VlanMode {
+    /// Ingen tagg. I Open vSwitch betyder det trunk för alla VLAN.
+    #[default]
+    None,
+    /// Accessport i ett VLAN (`tag=110`).
+    Access(u16),
+    /// Trunk som bara bär de angivna VLAN:en (`trunks=110,120`).
+    Trunk(Vec<u16>),
+}
+
+/// Var ett gränssnitt hamnar i kärnan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// Namnrymd, eller `None` för värdens egen.
+    pub ns: Option<String>,
+    /// Gränssnittets namn.
+    pub ifname: String,
+}
+
+impl Node {
+    /// Namnrymden nodens egna gränssnitt ligger i: nodens namn för `Pc`,
+    /// `Router` och `Host`, men `None` (värdens egen) för en `Host` med
+    /// `in_root`, för switchar, VM och befintliga gränssnitt.
+    pub fn netns(&self) -> Option<&str> {
+        if !self.kind.has_netns() || (self.kind == NodeKind::Host && self.ns.in_root) {
+            None
+        } else {
+            Some(self.name.as_str())
+        }
+    }
+
+    /// Skapar programmet en namnrymd för noden?
+    pub fn creates_netns(&self) -> bool {
+        self.netns().is_some()
+    }
+
+    /// Ligger nodens gränssnitt någonstans (namnrymd eller värdens egen)
+    /// där de kan ha adresser? Sant för `Pc`, `Router` och `Host`.
+    pub fn is_l3(&self) -> bool {
+        self.kind.has_netns()
+    }
+}
+
+impl Topology {
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    pub fn link(&self, id: LinkId) -> Option<&Link> {
+        self.links.iter().find(|l| l.id == id)
+    }
+
+    pub fn link_mut(&mut self, id: LinkId) -> Option<&mut Link> {
+        self.links.iter_mut().find(|l| l.id == id)
+    }
+
+    pub fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id + 1;
+        id
+    }
+
+    /// Länkar som går till en nod.
+    pub fn links_of(&self, id: NodeId) -> impl Iterator<Item = &Link> {
+        self.links
+            .iter()
+            .filter(move |l| l.a.node == id || l.b.node == id)
+    }
+
+    /// Ett ledigt nodnamn med kindens prefix, t.ex. `pc3`.
+    pub fn fresh_name(&self, kind: NodeKind) -> String {
+        let p = kind.name_prefix();
+        (1..)
+            .map(|i| format!("{p}{i}"))
+            .find(|n| !self.nodes.iter().any(|x| &x.name == n))
+            .unwrap()
+    }
+
+    /// Lägger till en nod med vettiga standardvärden och returnerar dess id.
+    pub fn add_node(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
+        let id = self.alloc_id();
+        let name = self.fresh_name(kind);
+        let mut ns = NsConfig::default();
+        if kind == NodeKind::Router {
+            ns.forwarding = true;
+        }
+        self.nodes.push(Node {
+            id,
+            name,
+            kind,
+            pos,
+            ns,
+            switch: SwitchConfig::default(),
+            vm: VmConfig::default(),
+        });
+        id
+    }
+
+    /// Tar bort en nod och alla dess länkar.
+    pub fn remove_node(&mut self, id: NodeId) {
+        self.nodes.retain(|n| n.id != id);
+        self.links.retain(|l| l.a.node != id && l.b.node != id);
+    }
+
+    pub fn remove_link(&mut self, id: LinkId) {
+        self.links.retain(|l| l.id != id);
+    }
+
+    /// Lägger till en kabel mellan två noder, med automatiska
+    /// gränssnittsnamn. Kontrollerar inte om kopplingen är giltig; det gör
+    /// `validate`.
+    pub fn add_link(&mut self, a: NodeId, b: NodeId) -> LinkId {
+        let id = self.alloc_id();
+        let name_a = self.default_ifname(a, b, id);
+        let name_b = self.default_ifname(b, a, id);
+        let bridged = |t: &Topology, n: NodeId, other: NodeId| {
+            // I en värd kopplas kablar mot maskiner till bryggan, kablar mot
+            // andra värdar och routrar är underlay.
+            t.node(n).is_some_and(|x| x.kind == NodeKind::Host)
+                && t.node(other).is_some_and(|o| {
+                    matches!(
+                        o.kind,
+                        NodeKind::Pc | NodeKind::Vm | NodeKind::Switch | NodeKind::OvsSwitch
+                    )
+                })
+        };
+        let a_bridged = bridged(self, a, b);
+        let b_bridged = bridged(self, b, a);
+        self.links.push(Link {
+            id,
+            a: Endpoint {
+                node: a,
+                iface: Iface {
+                    name: name_a,
+                    bridged: a_bridged,
+                    up: true,
+                    ..Default::default()
+                },
+            },
+            b: Endpoint {
+                node: b,
+                iface: Iface {
+                    name: name_b,
+                    bridged: b_bridged,
+                    up: true,
+                    ..Default::default()
+                },
+            },
+        });
+        id
+    }
+
+    /// Standardnamn för gränssnittet på `node` i en ny länk mot `peer`.
+    ///
+    /// - I en namnrymd: `eth0`, `eth1` ... (första lediga i noden).
+    /// - På en switch: `v-<peer>` om det får plats och är ledigt, annars
+    ///   `v<länkid>-<switch>` avkortat till 15 tecken.
+    /// - VM: `tap-<vm>`. Befintligt gränssnitt: nodens namn.
+    pub fn default_ifname(&self, node: NodeId, peer: NodeId, link_id: LinkId) -> String {
+        let Some(n) = self.node(node) else {
+            return format!("if{link_id}");
+        };
+        let peer_name = self.node(peer).map(|p| p.name.as_str()).unwrap_or("x");
+        let used = self.used_ifnames_root();
+        match n.kind {
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+                let taken: Vec<&str> = self
+                    .links_of(node)
+                    .map(|l| {
+                        if l.a.node == node {
+                            l.a.iface.name.as_str()
+                        } else {
+                            l.b.iface.name.as_str()
+                        }
+                    })
+                    .collect();
+                (0..)
+                    .map(|i| format!("eth{i}"))
+                    .find(|c| !taken.contains(&c.as_str()))
+                    .unwrap()
+            }
+            NodeKind::Switch | NodeKind::OvsSwitch => {
+                let first = format!("v-{peer_name}");
+                if first.len() <= MAX_IFNAME && !used.contains(&first) {
+                    first
+                } else {
+                    let mut s = format!("v{link_id}-{}", n.name);
+                    s.truncate(MAX_IFNAME);
+                    s
+                }
+            }
+            NodeKind::Vm => {
+                let mut s = format!("tap-{}", n.name);
+                s.truncate(MAX_IFNAME);
+                s
+            }
+            NodeKind::External => n.name.clone(),
+        }
+    }
+
+    /// Namn som redan används i värdens namnrymd (switchar och deras portar).
+    pub fn used_ifnames_root(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_switch())
+            .map(|n| n.name.clone())
+            .collect();
+        for l in &self.links {
+            for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+                if let Some(p) = self.placement(ep, peer)
+                    && p.ns.is_none()
+                {
+                    v.push(p.ifname);
+                }
+            }
+        }
+        v
+    }
+
+    /// Var gränssnittet för änden `ep` (med motsatt ände `peer`) hamnar.
+    /// `None` för VM-/kortsidan av en länk, som inte har något eget
+    /// gränssnitt (det finns bara ett, och det tillhör `peer`).
+    pub fn placement(&self, ep: &Endpoint, peer: &Endpoint) -> Option<Placement> {
+        let n = self.node(ep.node)?;
+        let p = self.node(peer.node)?;
+        if n.kind.is_single_iface() {
+            return None;
+        }
+        // Den här änden. Är den andra sidan en VM eller ett befintligt kort
+        // används deras gränssnittsnamn.
+        let ifname = if p.kind.is_single_iface() {
+            peer.iface.name.clone()
+        } else {
+            ep.iface.name.clone()
+        };
+        let ns = n.netns().map(String::from);
+        Some(Placement { ns, ifname })
+    }
+
+    /// Namnrymden en nod lever i (`None` = värdens).
+    pub fn node_ns(&self, id: NodeId) -> Option<String> {
+        let n = self.node(id)?;
+        if n.kind == NodeKind::Vm {
+            // En VM:s TAP ligger hos den andra sidan.
+            let l = self.links_of(id).next()?;
+            let other = self.node(l.other(id))?;
+            return other.netns().map(String::from);
+        }
+        n.netns().map(String::from)
+    }
+}
+
+impl Link {
+    /// Änden på `node` och den andra änden.
+    pub fn ends_for(&self, node: NodeId) -> Option<(&Endpoint, &Endpoint)> {
+        if self.a.node == node {
+            Some((&self.a, &self.b))
+        } else if self.b.node == node {
+            Some((&self.b, &self.a))
+        } else {
+            None
+        }
+    }
+
+    pub fn other(&self, node: NodeId) -> NodeId {
+        if self.a.node == node {
+            self.b.node
+        } else {
+            self.a.node
+        }
+    }
+}
+
+impl VmConfig {
+    /// MAC-adress: den angivna, eller en lokalt administrerad adress
+    /// räknad från nodens id (52:54:00 är QEMU:s prefix).
+    pub fn mac_for(&self, id: NodeId) -> String {
+        if !self.mac.trim().is_empty() {
+            return self.mac.trim().to_string();
+        }
+        format!("52:54:00:4e:{:02x}:{:02x}", (id >> 8) & 0xff, id & 0xff)
+    }
+}
+
+impl Topology {
+    pub fn to_json(&self) -> anyhow::Result<String> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    pub fn from_json(s: &str) -> anyhow::Result<Self> {
+        Ok(serde_json::from_str(s)?)
+    }
+
+    pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
+        let s = std::fs::read_to_string(path)?;
+        Self::from_json(&s)
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.to_json()?)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_names() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::OvsSwitch, [0.0, 0.0]);
+        let fil = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(fil).unwrap().name = "fil".into();
+        let l = t.add_link(sw, fil);
+        let l = t.link(l).unwrap();
+        assert_eq!(l.a.iface.name, "v-fil");
+        assert_eq!(l.b.iface.name, "eth0");
+    }
+
+    #[test]
+    fn vm_placement_uses_tap_name() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let vm = t.add_node(NodeKind::Vm, [0.0, 0.0]);
+        let id = t.add_link(sw, vm);
+        let l = t.link(id).unwrap().clone();
+        let p = t.placement(&l.a, &l.b).unwrap();
+        assert_eq!(
+            p,
+            Placement {
+                ns: None,
+                ifname: "tap-vm1".into()
+            }
+        );
+        assert!(t.placement(&l.b, &l.a).is_none());
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let mut t = Topology::default();
+        let a = t.add_node(NodeKind::Host, [1.0, 2.0]);
+        let b = t.add_node(NodeKind::Pc, [3.0, 4.0]);
+        t.add_link(a, b);
+        let s = t.to_json().unwrap();
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+}

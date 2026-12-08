@@ -1,0 +1,24 @@
+//! Det grafiska programmet.
+
+mod app;
+mod bottom;
+mod canvas;
+mod inspector;
+
+use std::path::PathBuf;
+
+pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
+    let opts = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Nätlabb")
+            .with_app_id("natlabb")
+            .with_inner_size([1400.0, 900.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Nätlabb",
+        opts,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, file)))),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}

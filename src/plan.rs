@@ -1,0 +1,1505 @@
+//! Översätter en topologi till de kommandon som bygger (och river) nätet.
+//!
+//! Kommandona är samma som i labbarna (`ip netns add`, `ip link add ... type
+//! veth`, `ovs-vsctl add-port`, `ip link add ... type vxlan` ...), så att
+//! användaren kan läsa dem och köra dem själv som ett skalskript.
+
+use std::collections::HashSet;
+
+use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
+
+/// Ett kommando, som en argumentlista (ingen skalsyntax).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cmd {
+    pub argv: Vec<String>,
+    /// Fel ignoreras (används vid nedrivning och för `sysctl` som kanske saknas).
+    pub ignore_error: bool,
+}
+
+/// En grupp kommandon med en rubrik, t.ex. "Namnrymder" eller "Kablar".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub title: String,
+    pub cmds: Vec<Cmd>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PlanOptions {
+    /// Användaren som ska äga TAP-gränssnitt i värdens namnrymd
+    /// (`ip tuntap add ... user <uid>`), så att QEMU kan köras utan root.
+    pub tap_owner_uid: Option<u32>,
+    /// Bygg Open vSwitch-bryggor med datapath i användarläge
+    /// (`datapath_type=netdev`). Behövs när kärnan saknar modulen
+    /// `openvswitch`; se `ovs_needs_userspace`.
+    pub ovs_userspace: bool,
+}
+
+impl PlanOptions {
+    /// Standardval för den här datorn: TAP-ägare från `owner` och OVS i
+    /// användarläge om kärnmodulen saknas.
+    pub fn detect(owner: Option<u32>) -> PlanOptions {
+        PlanOptions {
+            tap_owner_uid: owner,
+            ovs_userspace: ovs_needs_userspace(),
+        }
+    }
+}
+
+/// Saknar kärnan Open vSwitch-modulen? `ovs-vswitchd` laddar den när
+/// tjänsten startar, så finns den inte i `/sys/module` nu går det inte att
+/// skapa bryggor med kärnans datapath, men användarläget fungerar.
+pub fn ovs_needs_userspace() -> bool {
+    !std::path::Path::new("/sys/module/openvswitch").exists()
+}
+
+impl Plan {
+    pub fn cmds(&self) -> impl Iterator<Item = &Cmd> {
+        self.steps.iter().flat_map(|s| s.cmds.iter())
+    }
+}
+
+fn cmd(args: &[&str]) -> Cmd {
+    Cmd {
+        argv: args.iter().map(|s| s.to_string()).collect(),
+        ignore_error: false,
+    }
+}
+
+fn cmd_v(argv: Vec<String>) -> Cmd {
+    Cmd {
+        argv,
+        ignore_error: false,
+    }
+}
+
+fn ign(mut c: Cmd) -> Cmd {
+    c.ignore_error = true;
+    c
+}
+
+/// `ip netns exec NS` framför kommandot om det ska köras i en namnrymd.
+fn in_ns(ns: Option<&str>, args: &[&str]) -> Cmd {
+    let mut argv: Vec<String> = Vec::new();
+    if let Some(ns) = ns {
+        argv.extend(["ip", "netns", "exec", ns].map(String::from));
+    }
+    argv.extend(args.iter().map(|s| s.to_string()));
+    cmd_v(argv)
+}
+
+fn step(title: &str, cmds: Vec<Cmd>) -> Option<Step> {
+    if cmds.is_empty() {
+        None
+    } else {
+        Some(Step {
+            title: title.to_string(),
+            cmds,
+        })
+    }
+}
+
+/// Ett gränssnitt i kärnan som skapas eller flyttas av en länk, med den
+/// `Iface` vars inställningar (adresser, brygga, VLAN) gäller för det.
+struct KIface<'a> {
+    ns: Option<String>,
+    name: String,
+    cfg: &'a Iface,
+    /// Noden som äger inställningarna.
+    node: NodeId,
+}
+
+enum LinkKind<'a> {
+    /// Veth-par: (ände, motsatt ände) för båda sidor.
+    Veth(&'a Endpoint, &'a Endpoint),
+    /// Ett enda gränssnitt (TAP eller befintligt kort) hos `owner`.
+    Single {
+        owner: &'a Endpoint,
+        single: &'a Endpoint,
+    },
+    /// Två enkelgränssnittsnoder emellan: ingenting att skapa.
+    None,
+}
+
+fn classify<'a>(t: &Topology, a: &'a Endpoint, b: &'a Endpoint) -> LinkKind<'a> {
+    let single = |e: &Endpoint| t.node(e.node).is_some_and(|n| n.kind.is_single_iface());
+    match (single(a), single(b)) {
+        (false, false) => LinkKind::Veth(a, b),
+        (false, true) => LinkKind::Single { owner: a, single: b },
+        (true, false) => LinkKind::Single { owner: b, single: a },
+        (true, true) => LinkKind::None,
+    }
+}
+
+fn is_kind(t: &Topology, e: &Endpoint, k: NodeKind) -> bool {
+    t.node(e.node).is_some_and(|n| n.kind == k)
+}
+
+/// `tag=N` eller `trunks=a,b` för en port i Open vSwitch.
+fn vlan_arg(v: &VlanMode) -> Option<String> {
+    match v {
+        VlanMode::None => None,
+        VlanMode::Access(t) => Some(format!("tag={t}")),
+        VlanMode::Trunk(l) if !l.is_empty() => {
+            let l: Vec<String> = l.iter().map(|x| x.to_string()).collect();
+            Some(format!("trunks={}", l.join(",")))
+        }
+        VlanMode::Trunk(_) => None,
+    }
+}
+
+/// `ip link add name VX type vxlan ...`; `dev` utelämnas om den är tom.
+fn vxlan_add(ns: Option<&str>, v: &Vxlan) -> Cmd {
+    let (vni, port) = (v.vni.to_string(), v.dstport.to_string());
+    let mut a = vec![
+        "ip", "link", "add", "name", &v.name, "type", "vxlan", "id", &vni, "dstport", &port, "local",
+        &v.local, "remote", &v.remote,
+    ];
+    if !v.dev.trim().is_empty() {
+        a.extend(["dev", v.dev.trim()]);
+    }
+    in_ns(ns, &a)
+}
+
+/// Behöver värden en brygga? Bara om något kopplas till den.
+fn needs_bridge(t: &Topology, n: &Node) -> bool {
+    n.kind == NodeKind::Host
+        && (n.ns.vxlans.iter().any(|v| v.bridged)
+            || t.links_of(n.id)
+                .any(|l| l.ends_for(n.id).is_some_and(|(me, _)| me.iface.bridged)))
+}
+
+fn is_root_host(n: &Node) -> bool {
+    n.kind == NodeKind::Host && n.ns.in_root
+}
+
+/// Kommandona som bygger hela topologin från noll.
+pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
+    build_sel(t, opts, &Sel::all())
+}
+
+/// `build_plan`, men bara för de noder och länkar `sel` pekar ut.
+fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
+    let mut steps = Vec::new();
+
+    // Namnrymder
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        c.push(cmd(&["ip", "netns", "add", &n.name]));
+        c.push(in_ns(Some(&n.name), &["ip", "link", "set", "lo", "up"]));
+        if n.ns.disable_ipv6 {
+            // Kärnor utan IPv6 saknar nyckeln.
+            c.push(ign(in_ns(
+                Some(&n.name),
+                &[
+                    "sysctl",
+                    "-w",
+                    "net.ipv6.conf.all.disable_ipv6=1",
+                    "net.ipv6.conf.default.disable_ipv6=1",
+                ],
+            )));
+        }
+    }
+    steps.extend(step("Namnrymder", c));
+
+    // Switchar och bryggor
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
+        match n.kind {
+            NodeKind::Switch => {
+                let mut a = vec!["ip", "link", "add", "name", &n.name, "type", "bridge"];
+                if n.switch.stp {
+                    a.extend(["stp_state", "1"]);
+                }
+                c.push(cmd(&a));
+                c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
+            }
+            NodeKind::OvsSwitch => {
+                if opts.ovs_userspace {
+                    c.push(cmd(&[
+                        "ovs-vsctl",
+                        "--may-exist",
+                        "add-br",
+                        &n.name,
+                        "--",
+                        "set",
+                        "bridge",
+                        &n.name,
+                        "datapath_type=netdev",
+                    ]));
+                } else {
+                    c.push(cmd(&["ovs-vsctl", "--may-exist", "add-br", &n.name]));
+                }
+                if n.switch.stp {
+                    c.push(cmd(&["ovs-vsctl", "set", "bridge", &n.name, "stp_enable=true"]));
+                }
+                c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
+            }
+            NodeKind::Host if needs_bridge(t, n) => {
+                let br = n.ns.bridge_name();
+                c.push(in_ns(
+                    n.netns(),
+                    &["ip", "link", "add", "name", br, "type", "bridge"],
+                ));
+                c.push(in_ns(n.netns(), &["ip", "link", "set", br, "up"]));
+            }
+            _ => {}
+        }
+    }
+    steps.extend(step("Switchar och bryggor", c));
+
+    // Kablar
+    let mut c = Vec::new();
+    let mut ifaces: Vec<KIface> = Vec::new();
+    for l in t.links.iter().filter(|l| sel.link(l.id)) {
+        match classify(t, &l.a, &l.b) {
+            LinkKind::Veth(a, b) => {
+                let (Some(pa), Some(pb)) = (t.placement(a, b), t.placement(b, a)) else {
+                    continue;
+                };
+                let mut argv: Vec<String> = ["ip", "link", "add", "name", &pa.ifname]
+                    .map(String::from)
+                    .to_vec();
+                if let Some(ns) = &pa.ns {
+                    argv.extend(["netns".to_string(), ns.clone()]);
+                }
+                argv.extend(["type", "veth", "peer", "name", &pb.ifname].map(String::from));
+                if let Some(ns) = &pb.ns {
+                    argv.extend(["netns".to_string(), ns.clone()]);
+                }
+                c.push(cmd_v(argv));
+                ifaces.push(KIface {
+                    ns: pa.ns,
+                    name: pa.ifname,
+                    cfg: &a.iface,
+                    node: a.node,
+                });
+                ifaces.push(KIface {
+                    ns: pb.ns,
+                    name: pb.ifname,
+                    cfg: &b.iface,
+                    node: b.node,
+                });
+            }
+            LinkKind::Single { owner, single } => {
+                let Some(p) = t.placement(owner, single) else {
+                    continue;
+                };
+                if is_kind(t, single, NodeKind::Vm) {
+                    let mut a = vec![
+                        "ip".to_string(),
+                        "tuntap".into(),
+                        "add".into(),
+                        "dev".into(),
+                        p.ifname.clone(),
+                        "mode".into(),
+                        "tap".into(),
+                    ];
+                    if let (Some(uid), None) = (opts.tap_owner_uid, &p.ns) {
+                        a.extend(["user".to_string(), uid.to_string()]);
+                    }
+                    c.push(cmd_v(a));
+                }
+                // Ett befintligt kort skapas inte, bara flyttas.
+                if let Some(ns) = &p.ns {
+                    c.push(cmd(&["ip", "link", "set", &p.ifname, "netns", ns]));
+                }
+                ifaces.push(KIface {
+                    ns: p.ns,
+                    name: p.ifname,
+                    cfg: &owner.iface,
+                    node: owner.node,
+                });
+            }
+            LinkKind::None => {}
+        }
+    }
+    steps.extend(step("Kablar", c));
+
+    // Gränssnitt
+    let mut c = Vec::new();
+    for k in &ifaces {
+        let ns = k.ns.as_deref();
+        let name = k.name.as_str();
+        if let Some(m) = k.cfg.mtu {
+            c.push(in_ns(ns, &["ip", "link", "set", name, "mtu", &m.to_string()]));
+        }
+        if let Some(n) = t.node(k.node) {
+            match n.kind {
+                NodeKind::Switch => c.push(in_ns(ns, &["ip", "link", "set", name, "master", &n.name])),
+                NodeKind::OvsSwitch => {
+                    let mut a = vec![
+                        "ovs-vsctl".to_string(),
+                        "--may-exist".into(),
+                        "add-port".into(),
+                        n.name.clone(),
+                        name.to_string(),
+                    ];
+                    a.extend(vlan_arg(&k.cfg.vlan));
+                    c.push(cmd_v(a));
+                }
+                NodeKind::Host if k.cfg.bridged => {
+                    c.push(in_ns(
+                        ns,
+                        &["ip", "link", "set", name, "master", n.ns.bridge_name()],
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if t.node(k.node)
+            .is_some_and(|n| is_root_host(n) && n.ns.disable_ipv6)
+        {
+            // Värdens egen dator: bara det här kortet, inte hela datorn.
+            c.push(ign(cmd(&[
+                "sysctl",
+                "-w",
+                &format!("net.ipv6.conf.{name}.disable_ipv6=1"),
+            ])));
+        }
+        for a in &k.cfg.addrs {
+            let a = a.trim();
+            if !a.is_empty() {
+                c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", name]));
+            }
+        }
+        if k.cfg.up {
+            c.push(in_ns(ns, &["ip", "link", "set", name, "up"]));
+        }
+        // VLAN-subgränssnitt (router på en pinne).
+        if t.node(k.node).is_some_and(|n| n.is_l3()) {
+            for sub in &k.cfg.vlans {
+                let sn = sub.name(name);
+                let vid = sub.vid.to_string();
+                c.push(in_ns(
+                    ns,
+                    &[
+                        "ip", "link", "add", "link", name, "name", &sn, "type", "vlan", "id", &vid,
+                    ],
+                ));
+                if let Some(m) = sub.mtu {
+                    c.push(in_ns(ns, &["ip", "link", "set", &sn, "mtu", &m.to_string()]));
+                }
+                for a in &sub.addrs {
+                    let a = a.trim();
+                    if !a.is_empty() {
+                        c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", &sn]));
+                    }
+                }
+                if k.cfg.up {
+                    c.push(in_ns(ns, &["ip", "link", "set", &sn, "up"]));
+                }
+            }
+        }
+    }
+    steps.extend(step("Gränssnitt", c));
+
+    // VXLAN
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Host && (sel.node(n.id) || sel.vx.contains(&n.id)))
+    {
+        for v in &n.ns.vxlans {
+            let ns = n.netns();
+            c.push(vxlan_add(ns, v));
+            if v.bridged {
+                c.push(in_ns(
+                    ns,
+                    &["ip", "link", "set", &v.name, "master", n.ns.bridge_name()],
+                ));
+            }
+            c.push(in_ns(ns, &["ip", "link", "set", &v.name, "up"]));
+        }
+    }
+    // Tunnelportar i switchar (värdens namnrymd).
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch() && sel.node(n.id)) {
+        for v in &n.switch.vxlans {
+            let kernel_dev = n.kind == NodeKind::Switch || opts.ovs_userspace;
+            if kernel_dev {
+                c.push(vxlan_add(None, v));
+            }
+            if n.kind == NodeKind::Switch {
+                c.push(cmd(&["ip", "link", "set", &v.name, "master", &n.name]));
+                c.push(cmd(&["ip", "link", "set", &v.name, "up"]));
+                continue;
+            }
+            let mut a: Vec<String> = ["ovs-vsctl", "--may-exist", "add-port", &n.name, &v.name]
+                .map(String::from)
+                .to_vec();
+            a.extend(vlan_arg(&v.vlan));
+            if !kernel_dev {
+                a.extend(["--", "set", "interface", &v.name, "type=vxlan"].map(String::from));
+                a.push(format!("options:remote_ip={}", v.remote));
+                a.push(format!("options:local_ip={}", v.local));
+                a.push(format!("options:key={}", v.vni));
+                a.push(format!("options:dst_port={}", v.dstport));
+            }
+            c.push(cmd_v(a));
+            if kernel_dev {
+                c.push(cmd(&["ip", "link", "set", &v.name, "up"]));
+            }
+        }
+    }
+    steps.extend(step("VXLAN", c));
+
+    // Routing
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.creates_netns() && (sel.node(n.id) || sel.route.contains(&n.id)))
+    {
+        let ns = Some(n.name.as_str());
+        // En orörd nod får bara sina rutter återställda (kärnan släpper dem när
+        // kortet försvinner); `replace` tål att en del av dem redan finns.
+        let fresh = sel.node(n.id);
+        let verb = if fresh { "add" } else { "replace" };
+        let mut c2 = Vec::new();
+        if fresh {
+            // Skrivs alltid ut: en ny namnrymd kan ärva 1 från värden (t.ex. Docker).
+            let fwd = if n.ns.forwarding {
+                "net.ipv4.ip_forward=1"
+            } else {
+                "net.ipv4.ip_forward=0"
+            };
+            c2.push(in_ns(ns, &["sysctl", "-w", fwd]));
+        }
+        let gw = n.ns.gateway.trim();
+        if !gw.is_empty() {
+            c2.push(in_ns(ns, &["ip", "route", verb, "default", "via", gw]));
+        }
+        for r in &n.ns.routes {
+            let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
+            if dest.is_empty() {
+                continue;
+            }
+            let mut a = vec!["ip", "route", verb, dest];
+            if !via.is_empty() {
+                a.extend(["via", via]);
+            }
+            if !dev.is_empty() {
+                a.extend(["dev", dev]);
+            }
+            c2.push(in_ns(ns, &a));
+        }
+        // Utan ny namnrymd kan gatewayen ligga tillfälligt onåbar: tolerera.
+        c.extend(c2.into_iter().map(|x| if fresh { x } else { ign(x) }));
+    }
+    steps.extend(step("Routing", c));
+
+    // Brandvägg (aldrig på datorn själv)
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        let rules = n.ns.nft.trim();
+        if !rules.is_empty() {
+            c.push(in_ns(Some(&n.name), &["nft", rules]));
+        }
+    }
+    steps.extend(step("Brandvägg", c));
+
+    Plan { steps }
+}
+
+/// Vad en delplan gäller: `None` = allt.
+struct Sel {
+    nodes: Option<HashSet<NodeId>>,
+    links: Option<HashSet<LinkId>>,
+    /// Orörda noder vars rutter ska läggas om.
+    route: HashSet<NodeId>,
+    /// Orörda värdar vars tunnlar ska skapas om.
+    vx: HashSet<NodeId>,
+}
+
+impl Sel {
+    fn all() -> Sel {
+        Sel {
+            nodes: None,
+            links: None,
+            route: HashSet::new(),
+            vx: HashSet::new(),
+        }
+    }
+    fn node(&self, id: NodeId) -> bool {
+        self.nodes.as_ref().is_none_or(|s| s.contains(&id))
+    }
+    fn link(&self, id: LinkId) -> bool {
+        self.links.as_ref().is_none_or(|s| s.contains(&id))
+    }
+}
+
+/// Kommandona som tar datorn från `old` (det som är byggt) till `new`, och rör bara det som ändrats.
+///
+/// Objekt identifieras med id och byggs om i sin helhet när något utom
+/// positionen ändrats. En länk som rör en ändrad nod räknas också som ändrad.
+pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
+    let mut dn: HashSet<NodeId> = HashSet::new();
+    for o in &old.nodes {
+        match new.node(o.id) {
+            None => {
+                dn.insert(o.id);
+            }
+            Some(n) => {
+                let mut o2 = o.clone();
+                o2.pos = n.pos;
+                // Bryggan i en värd finns bara om något kopplas till den.
+                if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
+                    dn.insert(o.id);
+                }
+            }
+        }
+    }
+    for n in &new.nodes {
+        if old.node(n.id).is_none() {
+            dn.insert(n.id);
+        }
+    }
+    let mut dl: HashSet<LinkId> = HashSet::new();
+    let touches = |l: &crate::model::Link| dn.contains(&l.a.node) || dn.contains(&l.b.node);
+    for l in &old.links {
+        if new.link(l.id) != Some(l) || touches(l) {
+            dl.insert(l.id);
+        }
+    }
+    for l in &new.links {
+        if old.link(l.id) != Some(l) || touches(l) {
+            dl.insert(l.id);
+        }
+    }
+    // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
+    let mut route = HashSet::new();
+    let mut vx = HashSet::new();
+    for l in old
+        .links
+        .iter()
+        .chain(new.links.iter())
+        .filter(|l| dl.contains(&l.id))
+    {
+        for id in [l.a.node, l.b.node] {
+            let Some(n) = new.node(id) else { continue };
+            if dn.contains(&id) {
+                continue;
+            }
+            if n.creates_netns() {
+                route.insert(id);
+            }
+            if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
+                vx.insert(id);
+            }
+        }
+    }
+    let down = teardown_sel(
+        old,
+        &Sel {
+            nodes: Some(dn.clone()),
+            links: Some(dl.clone()),
+            route: HashSet::new(),
+            vx: vx.clone(),
+        },
+    );
+    let up = build_sel(
+        new,
+        opts,
+        &Sel {
+            nodes: Some(dn),
+            links: Some(dl),
+            route,
+            vx,
+        },
+    );
+    let mut steps = down.steps;
+    steps.extend(up.steps);
+    Plan { steps }
+}
+
+/// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.
+pub fn teardown_plan(t: &Topology) -> Plan {
+    teardown_sel(t, &Sel::all())
+}
+
+fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
+    let mut steps = Vec::new();
+    let dirty = |id: NodeId| sel.node(id);
+
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::OvsSwitch && dirty(n.id))
+        .map(|n| ign(cmd(&["ovs-vsctl", "--if-exists", "del-br", &n.name])))
+        .collect();
+    steps.extend(step("Open vSwitch", c));
+
+    // Att ta bort namnrymden tar också bort veth-ändar och TAP:ar i den.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| n.creates_netns() && dirty(n.id))
+        .map(|n| ign(cmd(&["ip", "netns", "del", &n.name])))
+        .collect();
+    steps.extend(step("Namnrymder", c));
+
+    // En ände i en namnrymd som tas bort försvinner av sig själv.
+    let gone = |e: &Endpoint| dirty(e.node) && t.node(e.node).is_some_and(|n| n.creates_netns());
+    // En port i en orörd Open vSwitch måste lösgöras innan kabeln tas bort.
+    let ovs_port = |c: &mut Vec<Cmd>, e: &Endpoint, ifname: &str| {
+        if !dirty(e.node) && is_kind(t, e, NodeKind::OvsSwitch) {
+            let sw = &t.node(e.node).unwrap().name;
+            c.push(ign(cmd(&["ovs-vsctl", "--if-exists", "del-port", sw, ifname])));
+        }
+    };
+    let mut c = Vec::new();
+    for l in t.links.iter().filter(|l| sel.link(l.id)) {
+        match classify(t, &l.a, &l.b) {
+            LinkKind::Veth(a, b) => {
+                let (Some(pa), Some(pb)) = (t.placement(a, b), t.placement(b, a)) else {
+                    continue;
+                };
+                ovs_port(&mut c, a, &pa.ifname);
+                ovs_port(&mut c, b, &pb.ifname);
+                if gone(a) || gone(b) {
+                    // Datorns egen "värd" har ingen namnrymd att ta bort.
+                    for (p, e) in [(&pa, a), (&pb, b)] {
+                        if p.ns.is_none() && t.node(e.node).is_some_and(is_root_host) {
+                            c.push(ign(cmd(&["ip", "link", "del", &p.ifname])));
+                        }
+                    }
+                } else {
+                    // Att ta bort ena änden tar bort båda.
+                    c.push(ign(in_ns(pa.ns.as_deref(), &["ip", "link", "del", &pa.ifname])));
+                }
+            }
+            LinkKind::Single { owner, single } => {
+                let Some(p) = t.placement(owner, single) else {
+                    continue;
+                };
+                ovs_port(&mut c, owner, &p.ifname);
+                if is_kind(t, single, NodeKind::Vm) {
+                    if !gone(owner) {
+                        c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
+                    }
+                } else if is_kind(t, owner, NodeKind::Switch) {
+                    // Ett befintligt kort tas aldrig bort, bara loss från bryggan.
+                    c.push(ign(cmd(&["ip", "link", "set", &p.ifname, "nomaster"])));
+                }
+            }
+            LinkKind::None => {}
+        }
+    }
+    for n in &t.nodes {
+        if is_root_host(n) && dirty(n.id) {
+            for v in &n.ns.vxlans {
+                c.push(ign(cmd(&["ip", "link", "del", &v.name])));
+            }
+        }
+        if n.kind.is_switch() && dirty(n.id) {
+            for v in &n.switch.vxlans {
+                c.push(ign(cmd(&["ip", "link", "del", &v.name])));
+            }
+        }
+        // Orörd värd vars underlay byts: tunnlarna skapas om.
+        if n.kind == NodeKind::Host && !dirty(n.id) && sel.vx.contains(&n.id) {
+            for v in &n.ns.vxlans {
+                c.push(ign(in_ns(n.netns(), &["ip", "link", "del", &v.name])));
+            }
+        }
+    }
+    steps.extend(step("Värdens gränssnitt", c));
+
+    let mut c: Vec<Cmd> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Switch && dirty(n.id))
+        .map(|n| ign(cmd(&["ip", "link", "del", &n.name])))
+        .collect();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| is_root_host(n) && dirty(n.id) && needs_bridge(t, n))
+    {
+        c.push(ign(cmd(&["ip", "link", "del", n.ns.bridge_name()])));
+    }
+    steps.extend(step("Bryggor", c));
+
+    Plan { steps }
+}
+
+/// En rad (eller en heredoc) för ett kommando. `quiet` lägger till
+/// `2>/dev/null || true`; annars ger `ignore_error` bara `|| true`.
+fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
+    let mut s = String::new();
+    if sudo {
+        s.push_str("sudo ");
+    }
+    // `... nft <regelverk>` skrivs som en heredoc så att det går att läsa.
+    let heredoc =
+        c.argv.len() >= 2 && c.argv[c.argv.len() - 2] == "nft" && c.argv[c.argv.len() - 1].contains('\n');
+    let n = c.argv.len();
+    s.push_str(&cmd_line(if heredoc { &c.argv[..n - 1] } else { &c.argv }));
+    if heredoc {
+        s.push_str(" -f - <<'EOF'");
+    }
+    if quiet {
+        s.push_str(" 2>/dev/null || true");
+    } else if c.ignore_error {
+        s.push_str(" || true");
+    }
+    if heredoc {
+        s.push('\n');
+        s.push_str(c.argv[n - 1].trim_end());
+        s.push_str("\nEOF");
+    }
+    s
+}
+
+/// Ett körbart bash-skript med en kommentar per steg.
+pub fn to_shell_script(plan: &Plan, sudo: bool) -> String {
+    let mut s = String::from(
+        "#!/usr/bin/env bash\n# Skapat av natlabb. Bygger nätverket med riktiga Linuxkommandon.\nset -e\n",
+    );
+    for st in &plan.steps {
+        s.push_str(&format!("\n# {}\n", st.title));
+        for c in &st.cmds {
+            s.push_str(&render_cmd(c, sudo, false));
+            s.push('\n');
+        }
+    }
+    s
+}
+
+/// Ett kommando som en rad att visa eller kopiera, med citattecken där det behövs.
+pub fn cmd_line(argv: &[String]) -> String {
+    // shell_words citerar även `=` och `,`; de är ofarliga i skalet och
+    // gör raderna (`tag=110`, `trunks=110,120`) svårare att läsa.
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    argv.iter()
+        .map(|a| {
+            if !a.is_empty() && a.chars().all(safe) {
+                a.clone()
+            } else {
+                shell_words::quote(a).into_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Den anslutna VM-nodens TAP-namn.
+fn vm_tap(t: &Topology, vm: NodeId) -> Option<String> {
+    let n = t.node(vm)?;
+    if n.kind != NodeKind::Vm {
+        return None;
+    }
+    let l = t.links_of(vm).next()?;
+    let (mine, _) = l.ends_for(vm)?;
+    Some(mine.iface.name.clone())
+}
+
+/// QEMU-kommandot som startar VM-noden `vm` med dess TAP-gränssnitt, eller
+/// `None` om noden inte är en ansluten VM. Lägg till `ip netns exec <ns>`
+/// först om TAP:en ligger i en namnrymd.
+pub fn qemu_argv(t: &Topology, vm: NodeId) -> Option<Vec<String>> {
+    let tap = vm_tap(t, vm)?;
+    let n = t.node(vm)?;
+    let mut argv: Vec<String> = Vec::new();
+    if let Some(ns) = t.node_ns(vm) {
+        argv.extend(["ip", "netns", "exec", &ns].map(String::from));
+    }
+    argv.extend(["qemu-system-x86_64", "-accel", "kvm", "-accel", "tcg", "-m"].map(String::from));
+    argv.push(n.vm.memory_mb.to_string());
+    argv.extend(["-name".to_string(), n.name.clone()]);
+    argv.extend([
+        "-netdev".to_string(),
+        format!("tap,id=n0,ifname={tap},script=no,downscript=no"),
+    ]);
+    argv.extend([
+        "-device".to_string(),
+        format!("virtio-net-pci,netdev=n0,mac={}", n.vm.mac_for(vm)),
+    ]);
+    let disk = n.vm.disk.trim();
+    if !disk.is_empty() {
+        if disk.to_lowercase().ends_with(".iso") {
+            argv.extend(["-cdrom".to_string(), disk.to_string()]);
+        } else {
+            argv.extend(["-drive".to_string(), format!("file={disk},if=virtio")]);
+        }
+    }
+    if let Ok(extra) = shell_words::split(&n.vm.extra_args) {
+        argv.extend(extra);
+    }
+    Some(argv)
+}
+
+/// Ett `<interface>`-block för libvirt som använder VM-nodens TAP.
+pub fn libvirt_xml(t: &Topology, vm: NodeId) -> Option<String> {
+    let tap = vm_tap(t, vm)?;
+    let mac = t.node(vm)?.vm.mac_for(vm);
+    Some(format!(
+        "<interface type='ethernet'>\n  <mac address='{mac}'/>\n  <target dev='{tap}' managed='no'/>\n  <model type='virtio'/>\n</interface>"
+    ))
+}
+
+/// Vilket skript `script` skriver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptKind {
+    /// `bygg.sh`: bygger nätet från ingenting.
+    Bygg,
+    /// `riv.sh`: tar bort allt `bygg.sh` skapat; tål att köras när inget finns.
+    Riv,
+}
+
+/// Ett fristående skript i samma stil som Nordviks `bygg.sh`/`riv.sh`
+/// (rubrik, `set -euo pipefail`, kontroll av root, kommentar per steg).
+pub fn script(t: &Topology, opts: &PlanOptions, kind: ScriptKind) -> String {
+    let root = "[[ $EUID -eq 0 ]] || { echo \"Kör med sudo: sudo $0\"; exit 1; }\n";
+    let down = teardown_plan(t);
+    let mut s = String::from("#!/usr/bin/env bash\n");
+    match kind {
+        ScriptKind::Bygg => {
+            let namn = if t.name.trim().is_empty() {
+                "nätet"
+            } else {
+                t.name.trim()
+            };
+            s.push_str(&format!(
+                "# bygg.sh – bygger {namn} från ingenting. Skapat av Nätlabb.\nset -euo pipefail\n"
+            ));
+            s.push_str(root);
+            s.push_str("\n# Riv det som finns kvar, så att bygget alltid börjar från ingenting\n");
+            for c in down.cmds() {
+                s.push_str(&render_cmd(c, false, true));
+                s.push('\n');
+            }
+            for st in &build_plan(t, opts).steps {
+                s.push_str(&format!("\n# {}\n", st.title));
+                for c in &st.cmds {
+                    s.push_str(&render_cmd(c, false, false));
+                    s.push('\n');
+                }
+            }
+            s.push_str("\necho \"Klart. Kontrollera: sudo ip netns list\"\n");
+        }
+        ScriptKind::Riv => {
+            s.push_str("# riv.sh – tar bort allt bygg.sh skapat. Tål att köras när inget finns.\nset -u\n");
+            s.push_str(root);
+            s.push('\n');
+            for c in down.cmds() {
+                s.push_str(&render_cmd(c, false, true));
+                s.push('\n');
+            }
+            s.push_str("\necho \"--- namnrymder kvar:\"; ip netns list\n");
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{SubIface, VlanMode, Vxlan};
+
+    fn lines(p: &Plan) -> Vec<String> {
+        p.cmds().map(|c| cmd_line(&c.argv)).collect()
+    }
+
+    fn has(p: &Plan, l: &str) -> bool {
+        lines(p).iter().any(|x| x == l)
+    }
+
+    fn named(t: &mut Topology, k: NodeKind, name: &str) -> NodeId {
+        let id = t.add_node(k, [0.0, 0.0]);
+        t.node_mut(id).unwrap().name = name.into();
+        id
+    }
+
+    #[test]
+    fn ovs_med_tagg() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "sw0");
+        let fil = named(&mut t, NodeKind::Pc, "fil");
+        let l = t.add_link(sw, fil);
+        let lk = t.link_mut(l).unwrap();
+        lk.a.iface.vlan = VlanMode::Access(110);
+        lk.b.iface.addrs = vec![" 10.10.110.10/24 ".into(), "".into()];
+        lk.b.iface.mtu = Some(1400);
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.contains(&"ovs-vsctl --may-exist add-br sw0".to_string()));
+        assert!(v.contains(&"ovs-vsctl --may-exist add-port sw0 v-fil tag=110".to_string()));
+        assert!(v.contains(&"ip link add name v-fil type veth peer name eth0 netns fil".to_string()));
+        assert!(v.contains(&"ip netns exec fil ip addr add 10.10.110.10/24 dev eth0".to_string()));
+        assert!(v.contains(&"ip netns exec fil ip link set eth0 mtu 1400".to_string()));
+        assert!(v.contains(&"ip netns exec fil sysctl -w net.ipv4.ip_forward=0".to_string()));
+        let sysctl = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a.contains("disable_ipv6")))
+            .unwrap();
+        assert!(sysctl.ignore_error);
+    }
+
+    #[test]
+    fn ovs_trunk() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "sw0");
+        let r = named(&mut t, NodeKind::Router, "r1");
+        let l = t.add_link(sw, r);
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![110, 120]);
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(&p, "ovs-vsctl --may-exist add-port sw0 v-r1 trunks=110,120"));
+        assert!(has(&p, "ip netns exec r1 sysctl -w net.ipv4.ip_forward=1"));
+    }
+
+    #[test]
+    fn veth_mellan_namnrymder() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Host, "vard-a");
+        let b = named(&mut t, NodeKind::Host, "vard-b");
+        let l = t.add_link(a, b);
+        let lk = t.link_mut(l).unwrap();
+        lk.a.iface.name = "ul-a".into();
+        lk.b.iface.name = "ul-b".into();
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(
+            &p,
+            "ip link add name ul-a netns vard-a type veth peer name ul-b netns vard-b"
+        ));
+        // Ingen brygga utan bryggade ändar eller tunnlar.
+        assert!(!lines(&p).iter().any(|x| x.contains("type bridge")));
+    }
+
+    #[test]
+    fn host_brygga_och_vxlan() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Host, "vard-a");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let b = named(&mut t, NodeKind::Host, "vard-b");
+        let l1 = t.add_link(a, pc);
+        let l2 = t.add_link(a, b);
+        t.link_mut(l2).unwrap().a.iface.name = "ul-a".into();
+        assert!(t.link(l1).unwrap().a.iface.bridged);
+        t.node_mut(a).unwrap().ns.vxlans.push(Vxlan {
+            local: "10.0.0.1".into(),
+            remote: "10.0.0.2".into(),
+            dev: "ul-a".into(),
+            ..Default::default()
+        });
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(&p, "ip netns exec vard-a ip link set eth0 master br0"));
+        assert!(!has(&p, "ip netns exec vard-a ip link set ul-a master br0"));
+        let v = lines(&p);
+        let i = v
+            .iter()
+            .position(|x| x == "ip netns exec vard-a ip link add name vxlan0 type vxlan id 110 dstport 4789 local 10.0.0.1 remote 10.0.0.2 dev ul-a")
+            .unwrap();
+        assert_eq!(v[i + 1], "ip netns exec vard-a ip link set vxlan0 master br0");
+        assert_eq!(v[i + 2], "ip netns exec vard-a ip link set vxlan0 up");
+    }
+
+    #[test]
+    fn vm_pa_linuxswitch() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let vm = named(&mut t, NodeKind::Vm, "vm1");
+        t.node_mut(sw).unwrap().switch.stp = true;
+        t.add_link(sw, vm);
+        let p = build_plan(
+            &t,
+            &PlanOptions {
+                tap_owner_uid: Some(1000),
+                ..Default::default()
+            },
+        );
+        let v = lines(&p);
+        assert!(v.contains(&"ip link add name br1 type bridge stp_state 1".to_string()));
+        assert!(v.contains(&"ip tuntap add dev tap-vm1 mode tap user 1000".to_string()));
+        assert!(v.contains(&"ip link set tap-vm1 master br1".to_string()));
+        assert!(v.contains(&"ip link set tap-vm1 up".to_string()));
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(&p, "ip tuntap add dev tap-vm1 mode tap"));
+    }
+
+    #[test]
+    fn vm_i_namnrymd_och_externt_kort() {
+        let mut t = Topology::default();
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let vm = named(&mut t, NodeKind::Vm, "vm1");
+        let ext = named(&mut t, NodeKind::External, "virbr0");
+        t.add_link(pc, vm);
+        t.add_link(pc, ext);
+        let p = build_plan(
+            &t,
+            &PlanOptions {
+                tap_owner_uid: Some(1000),
+                ..Default::default()
+            },
+        );
+        assert!(has(&p, "ip tuntap add dev tap-vm1 mode tap"));
+        assert!(has(&p, "ip link set tap-vm1 netns pc1"));
+        assert!(has(&p, "ip link set virbr0 netns pc1"));
+        assert!(!has(&p, "ip link add name virbr0 type veth"));
+    }
+
+    #[test]
+    fn teardown_innehall() {
+        let mut t = Topology::default();
+        let ovs = named(&mut t, NodeKind::OvsSwitch, "sw0");
+        let s1 = named(&mut t, NodeKind::Switch, "br1");
+        let s2 = named(&mut t, NodeKind::Switch, "br2");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let vm = named(&mut t, NodeKind::Vm, "vm1");
+        let ext = named(&mut t, NodeKind::External, "enp3s0");
+        t.add_link(ovs, pc);
+        t.add_link(s1, s2);
+        t.add_link(s1, vm);
+        t.add_link(s2, ext);
+        let p = teardown_plan(&t);
+        assert!(p.cmds().all(|c| c.ignore_error));
+        let v = lines(&p);
+        assert_eq!(v[0], "ovs-vsctl --if-exists del-br sw0");
+        assert_eq!(v[1], "ip netns del pc1");
+        assert!(v.contains(&"ip link del tap-vm1".to_string()));
+        assert!(v.contains(&"ip link del v-br2".to_string()));
+        assert!(v.contains(&"ip link set enp3s0 nomaster".to_string()));
+        assert!(!v.iter().any(|x| x.starts_with("ip link del enp3s0")));
+        assert_eq!(v[v.len() - 2], "ip link del br1");
+        assert_eq!(v[v.len() - 1], "ip link del br2");
+    }
+
+    #[test]
+    fn skript() {
+        let mut t = Topology::default();
+        named(&mut t, NodeKind::Pc, "pc1");
+        let s = to_shell_script(&teardown_plan(&t), true);
+        assert!(s.starts_with("#!/usr/bin/env bash\n"));
+        assert!(s.contains("\nset -e\n"));
+        assert!(s.contains("\n# Namnrymder\nsudo ip netns del pc1 || true\n"));
+        let b = to_shell_script(&build_plan(&t, &PlanOptions::default()), false);
+        assert!(b.contains("\nip netns add pc1\n"));
+        assert!(!b.contains("sudo"));
+    }
+
+    #[test]
+    fn citat_i_kommandorad() {
+        let argv: Vec<String> = ["echo", "a b"].map(String::from).to_vec();
+        assert_eq!(cmd_line(&argv), "echo 'a b'");
+    }
+
+    #[test]
+    fn qemu_med_och_utan_namnrymd() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let vm = named(&mut t, NodeKind::Vm, "vm1");
+        let vm2 = named(&mut t, NodeKind::Vm, "vm2");
+        t.add_link(sw, vm);
+        t.add_link(pc, vm2);
+        t.node_mut(vm).unwrap().vm.disk = "disk.qcow2".into();
+        t.node_mut(vm).unwrap().vm.extra_args = "-vnc :1".into();
+        t.node_mut(vm2).unwrap().vm.disk = "debian.ISO".into();
+        let a = qemu_argv(&t, vm).unwrap();
+        assert_eq!(
+            cmd_line(&a),
+            format!(
+                "qemu-system-x86_64 -accel kvm -accel tcg -m 1024 -name vm1 -netdev tap,id=n0,ifname=tap-vm1,script=no,downscript=no -device virtio-net-pci,netdev=n0,mac={} -drive file=disk.qcow2,if=virtio -vnc :1",
+                t.node(vm).unwrap().vm.mac_for(vm)
+            )
+        );
+        let b = qemu_argv(&t, vm2).unwrap();
+        assert_eq!(&b[..4], ["ip", "netns", "exec", "pc1"]);
+        assert!(cmd_line(&b).contains("-cdrom debian.ISO"));
+        assert!(qemu_argv(&t, sw).is_none());
+        let lone = named(&mut t, NodeKind::Vm, "vm3");
+        assert!(qemu_argv(&t, lone).is_none());
+        assert!(libvirt_xml(&t, lone).is_none());
+        let x = libvirt_xml(&t, vm).unwrap();
+        assert!(x.starts_with("<interface type='ethernet'>\n  <mac address='52:54:00:4e:"));
+        assert!(x.contains("<target dev='tap-vm1' managed='no'/>"));
+        assert!(x.ends_with("</interface>"));
+    }
+
+    #[test]
+    fn ovs_userspace_datapath() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::OvsSwitch, [0.0, 0.0]);
+        t.node_mut(sw).unwrap().name = "sw0".into();
+        let opts = PlanOptions {
+            ovs_userspace: true,
+            ..Default::default()
+        };
+        let v: Vec<String> = build_plan(&t, &opts).cmds().map(|c| cmd_line(&c.argv)).collect();
+        assert!(v.contains(
+            &"ovs-vsctl --may-exist add-br sw0 -- set bridge sw0 datapath_type=netdev".to_string()
+        ));
+    }
+
+    fn vx_bos() -> Vxlan {
+        Vxlan {
+            name: "vx-bos".into(),
+            local: "172.16.0.1".into(),
+            remote: "172.16.0.2".into(),
+            vlan: VlanMode::Access(110),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn router_pa_en_pinne() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "nv-gbg");
+        let r = named(&mut t, NodeKind::Router, "r");
+        let l = t.add_link(sw, r);
+        let lk = t.link_mut(l).unwrap();
+        lk.b.iface.name = "trunk".into();
+        lk.b.iface.vlans = vec![
+            SubIface {
+                vid: 10,
+                addrs: vec!["192.168.1.1/26".into()],
+                mtu: None,
+            },
+            SubIface {
+                vid: 110,
+                addrs: vec![],
+                mtu: Some(1450),
+            },
+        ];
+        t.node_mut(r).unwrap().ns.nft = "table inet nordvik {\n  chain forward { }\n}\n".into();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let i = v
+            .iter()
+            .position(|x| x == "ip netns exec r ip link set trunk up")
+            .unwrap();
+        assert_eq!(
+            v[i + 1],
+            "ip netns exec r ip link add link trunk name trunk.10 type vlan id 10"
+        );
+        assert_eq!(
+            v[i + 2],
+            "ip netns exec r ip addr add 192.168.1.1/26 dev trunk.10"
+        );
+        assert_eq!(v[i + 3], "ip netns exec r ip link set trunk.10 up");
+        assert!(has(&p, "ip netns exec r ip link set trunk.110 mtu 1450"));
+        assert_eq!(p.steps.last().unwrap().title, "Brandvägg");
+        let sh = to_shell_script(&p, false);
+        assert!(sh.contains(
+            "\nip netns exec r nft -f - <<'EOF'\ntable inet nordvik {\n  chain forward { }\n}\nEOF\n"
+        ));
+        let b = script(&t, &PlanOptions::default(), ScriptKind::Bygg);
+        assert!(b.contains("set -euo pipefail\n[[ $EUID -eq 0 ]]"));
+        assert!(b.contains("ip netns del r 2>/dev/null || true\n"));
+        assert!(b.ends_with("echo \"Klart. Kontrollera: sudo ip netns list\"\n"));
+        let r = script(&t, &PlanOptions::default(), ScriptKind::Riv);
+        assert!(r.contains("\nset -u\n") && r.ends_with("echo \"--- namnrymder kvar:\"; ip netns list\n"));
+    }
+
+    #[test]
+    fn ovs_vxlanport() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "nv-gbg");
+        t.node_mut(sw).unwrap().switch.vxlans = vec![vx_bos()];
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(
+            &p,
+            "ovs-vsctl --may-exist add-port nv-gbg vx-bos tag=110 -- set interface vx-bos type=vxlan options:remote_ip=172.16.0.2 options:local_ip=172.16.0.1 options:key=110 options:dst_port=4789"
+        ));
+        let p = build_plan(
+            &t,
+            &PlanOptions {
+                ovs_userspace: true,
+                ..Default::default()
+            },
+        );
+        let v = lines(&p);
+        assert!(v.contains(
+            &"ovs-vsctl --may-exist add-br nv-gbg -- set bridge nv-gbg datapath_type=netdev".to_string()
+        ));
+        let i = v.iter().position(|x| x == "ip link add name vx-bos type vxlan id 110 dstport 4789 local 172.16.0.1 remote 172.16.0.2").unwrap();
+        assert_eq!(v[i + 1], "ovs-vsctl --may-exist add-port nv-gbg vx-bos tag=110");
+        assert_eq!(v[i + 2], "ip link set vx-bos up");
+        assert!(has(&teardown_plan(&t), "ip link del vx-bos"));
+    }
+
+    #[test]
+    fn linuxswitch_vxlanport() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let mut v = vx_bos();
+        v.dev = "ul-gbg".into();
+        t.node_mut(sw).unwrap().switch.vxlans = vec![v];
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(
+            &p,
+            "ip link add name vx-bos type vxlan id 110 dstport 4789 local 172.16.0.1 remote 172.16.0.2 dev ul-gbg"
+        ));
+        assert!(has(&p, "ip link set vx-bos master br1"));
+    }
+
+    #[test]
+    fn host_i_rot() {
+        let mut t = Topology::default();
+        let g = named(&mut t, NodeKind::Host, "gbg");
+        let b = named(&mut t, NodeKind::Host, "vard-bos");
+        let l = t.add_link(g, b);
+        let lk = t.link_mut(l).unwrap();
+        lk.a.iface.name = "ul-gbg".into();
+        lk.a.iface.addrs = vec!["172.16.0.1/30".into()];
+        lk.b.iface.name = "ul-bos".into();
+        {
+            let n = t.node_mut(g).unwrap();
+            n.ns.in_root = true;
+            n.ns.forwarding = true;
+            n.ns.gateway = "1.2.3.4".into();
+            n.ns.nft = "table inet x {}".into();
+            n.ns.vxlans = vec![Vxlan {
+                local: "172.16.0.1".into(),
+                remote: "172.16.0.2".into(),
+                dev: "ul-gbg".into(),
+                ..Default::default()
+            }];
+        }
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.contains(&"ip link add name ul-gbg type veth peer name ul-bos netns vard-bos".to_string()));
+        assert!(v.contains(&"ip addr add 172.16.0.1/30 dev ul-gbg".to_string()));
+        assert!(v.contains(&"ip link set ul-gbg up".to_string()));
+        assert!(v.contains(&"sysctl -w net.ipv6.conf.ul-gbg.disable_ipv6=1".to_string()));
+        assert!(
+            !v.iter()
+                .any(|x| x.contains("netns add gbg") || x.contains("ip_forward") && x.contains("gbg"))
+        );
+        assert!(!v.iter().any(|x| x.contains("route add") || x.contains("nft")));
+        // Bryggan finns i datorns namnrymd eftersom tunneln är bryggad.
+        assert!(v.contains(&"ip link add name br0 type bridge".to_string()));
+        assert!(v.contains(&"ip link add name vxlan0 type vxlan id 110 dstport 4789 local 172.16.0.1 remote 172.16.0.2 dev ul-gbg".to_string()));
+        let d = teardown_plan(&t);
+        let dv = lines(&d);
+        assert!(!dv.contains(&"ip netns del gbg".to_string()));
+        assert!(dv.contains(&"ip netns del vard-bos".to_string()));
+        assert!(dv.contains(&"ip link del ul-gbg".to_string()));
+        assert!(dv.contains(&"ip link del vxlan0".to_string()));
+        assert!(dv.contains(&"ip link del br0".to_string()));
+        assert!(d.cmds().all(|c| c.ignore_error));
+    }
+
+    #[test]
+    fn nordvik_mall() {
+        let Some(tp) = crate::templates::all().into_iter().find(|x| x.id == "nordvik") else {
+            return;
+        };
+        let t = (tp.build)();
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(has(
+            &p,
+            "ovs-vsctl --may-exist add-port nv-gbg vx-bos tag=110 -- set interface vx-bos type=vxlan options:remote_ip=172.16.0.2 options:local_ip=172.16.0.1 options:key=110 options:dst_port=4789"
+        ));
+    }
+
+    // ---- diff_plan ----
+
+    /// Switch `dt-sw` (OVS) med `dt-a` och `dt-b`, båda med adress och gateway.
+    fn dt_base() -> (Topology, NodeId, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "dt-sw");
+        let a = named(&mut t, NodeKind::Pc, "dt-a");
+        let b = named(&mut t, NodeKind::Pc, "dt-b");
+        for (n, addr) in [(a, "10.77.0.1/24"), (b, "10.77.0.2/24")] {
+            let l = t.add_link(sw, n);
+            t.link_mut(l).unwrap().b.iface.addrs = vec![addr.into()];
+            t.node_mut(n).unwrap().ns.gateway = "10.77.0.254".into();
+        }
+        (t, sw, a, b)
+    }
+
+    fn dp(old: &Topology, new: &Topology) -> Vec<String> {
+        lines(&diff_plan(old, new, &PlanOptions::default()))
+    }
+
+    #[test]
+    fn diff_tom_och_position() {
+        let (t, sw, ..) = dt_base();
+        assert!(diff_plan(&t, &t, &PlanOptions::default()).steps.is_empty());
+        let mut u = t.clone();
+        u.node_mut(sw).unwrap().pos = [50.0, 9.0];
+        assert!(diff_plan(&t, &u, &PlanOptions::default()).steps.is_empty());
+    }
+
+    #[test]
+    fn diff_fran_och_till_tomt() {
+        let (t, ..) = dt_base();
+        let e = Topology::default();
+        let o = PlanOptions::default();
+        assert_eq!(diff_plan(&e, &t, &o), build_plan(&t, &o));
+        assert_eq!(diff_plan(&t, &e, &o), teardown_plan(&t));
+    }
+
+    #[test]
+    fn diff_ny_dator_och_kabel() {
+        let (old, sw, ..) = dt_base();
+        let mut new = old.clone();
+        let c = named(&mut new, NodeKind::Pc, "dt-c");
+        let l = new.add_link(sw, c);
+        new.link_mut(l).unwrap().b.iface.addrs = vec!["10.77.0.3/24".into()];
+        let v = dp(&old, &new);
+        assert!(v.contains(&"ip netns add dt-c".to_string()));
+        assert!(v.contains(&"ip link add name v-dt-c type veth peer name eth0 netns dt-c".to_string()));
+        assert!(v.contains(&"ovs-vsctl --may-exist add-port dt-sw v-dt-c".to_string()));
+        assert!(v.contains(&"ip netns exec dt-c ip addr add 10.77.0.3/24 dev eth0".to_string()));
+        assert!(
+            !v.iter().any(|x| x.contains("dt-a")
+                || x.contains("dt-b")
+                || x.contains("add-br")
+                || x.contains("del"))
+        );
+    }
+
+    #[test]
+    fn diff_ny_adress() {
+        let (old, _, a, _) = dt_base();
+        let mut new = old.clone();
+        let l = new.links.iter().position(|l| l.b.node == a).unwrap();
+        new.links[l].b.iface.addrs = vec!["10.77.0.9/24".into()];
+        let v = dp(&old, &new);
+        assert_eq!(v[0], "ovs-vsctl --if-exists del-port dt-sw v-dt-a");
+        assert_eq!(v[1], "ip link del v-dt-a");
+        assert!(v.contains(&"ip netns exec dt-a ip addr add 10.77.0.9/24 dev eth0".to_string()));
+        assert!(v.contains(&"ip netns exec dt-a ip route replace default via 10.77.0.254".to_string()));
+        assert!(!v.iter().any(|x| x.contains("dt-b")
+            || x.contains("netns add")
+            || x.contains("netns del")
+            || x.contains("add-br")
+            || x.contains("ip_forward")));
+        let plan = diff_plan(&old, &new, &PlanOptions::default());
+        assert!(plan.cmds().take(2).all(|c| c.ignore_error));
+    }
+
+    #[test]
+    fn diff_ta_bort_dator() {
+        let (old, _, _, b) = dt_base();
+        let mut new = old.clone();
+        new.remove_node(b);
+        let v = dp(&old, &new);
+        assert!(v.contains(&"ip netns del dt-b".to_string()));
+        assert!(v.contains(&"ovs-vsctl --if-exists del-port dt-sw v-dt-b".to_string()));
+        assert!(!v.iter().any(|x| x.contains("dt-a")
+            || x.contains("del-br")
+            || x.contains(" add ")
+            || x.contains("add-")));
+    }
+
+    #[test]
+    fn diff_byt_namn_pa_switch() {
+        let (old, sw, ..) = dt_base();
+        let mut new = old.clone();
+        new.node_mut(sw).unwrap().name = "dt-sx".into();
+        let v = dp(&old, &new);
+        assert!(v.contains(&"ovs-vsctl --if-exists del-br dt-sw".to_string()));
+        assert!(v.contains(&"ovs-vsctl --may-exist add-br dt-sx".to_string()));
+        assert!(
+            v.contains(&"ip link del v-dt-a".to_string()) && v.contains(&"ip link del v-dt-b".to_string())
+        );
+        assert!(
+            !v.iter()
+                .any(|x| x.contains("netns del") || x.contains("netns add"))
+        );
+        assert!(v.contains(&"ovs-vsctl --may-exist add-port dt-sx v-dt-a".to_string()));
+        for pc in ["dt-a", "dt-b"] {
+            assert!(v.contains(&format!(
+                "ip netns exec {pc} ip route replace default via 10.77.0.254"
+            )));
+        }
+    }
+
+    /// Verklig körning som root: `NATLABB_REAL=1 cargo test --lib plan -- --ignored --test-threads=1`.
+    #[test]
+    #[ignore]
+    fn verklig_inkrementell_koming() {
+        use std::process::Command;
+        if std::env::var("NATLABB_REAL").is_err() {
+            return;
+        }
+        fn run(argv: &[String]) -> bool {
+            Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+        fn sh(a: &[&str]) -> bool {
+            run(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        }
+        fn netns() -> String {
+            String::from_utf8_lossy(
+                &Command::new("ip")
+                    .args(["netns", "list"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .to_string()
+        }
+        struct Sweep;
+        impl Drop for Sweep {
+            fn drop(&mut self) {
+                for ns in ["dt-a", "dt-b", "dt-c"] {
+                    sh(&["ip", "netns", "del", ns]);
+                }
+                for br in ["dt-sw", "dt-sx"] {
+                    sh(&["ovs-vsctl", "--if-exists", "del-br", br]);
+                }
+            }
+        }
+        let _sweep = Sweep;
+        let opts = PlanOptions::detect(None);
+        let apply = |old: &Topology, new: &Topology| {
+            let p = diff_plan(old, new, &opts);
+            for c in p.cmds() {
+                let ok = run(&c.argv);
+                assert!(ok || c.ignore_error, "misslyckades: {}", cmd_line(&c.argv));
+            }
+        };
+        let ping = |ns: &str, to: &str| sh(&["ip", "netns", "exec", ns, "ping", "-c", "1", "-W", "2", to]);
+
+        let t0 = Topology::default();
+        let (t1, sw, a, b) = dt_base();
+        apply(&t0, &t1);
+        assert!(netns().contains("dt-a") && netns().contains("dt-b"));
+        assert!(ping("dt-a", "10.77.0.2"), "steg 1: a -> b");
+
+        let mut t2 = t1.clone();
+        let i = t2.links.iter().position(|l| l.b.node == b).unwrap();
+        t2.links[i].b.iface.addrs = vec!["10.77.0.3/24".into()];
+        apply(&t1, &t2);
+        assert!(ping("dt-a", "10.77.0.3"), "steg 2: ny adress");
+
+        let mut t3 = t2.clone();
+        let c = named(&mut t3, NodeKind::Pc, "dt-c");
+        let l = t3.add_link(sw, c);
+        t3.link_mut(l).unwrap().b.iface.addrs = vec!["10.77.0.4/24".into()];
+        apply(&t2, &t3);
+        assert!(
+            ping("dt-a", "10.77.0.4") && ping("dt-c", "10.77.0.1"),
+            "steg 3: tredje datorn"
+        );
+        assert!(ping("dt-a", "10.77.0.3"), "steg 3: b lever kvar");
+
+        let mut t4 = t3.clone();
+        t4.remove_node(b);
+        apply(&t3, &t4);
+        assert!(!netns().contains("dt-b"), "steg 4: dt-b borta");
+        assert!(ping("dt-a", "10.77.0.4"), "steg 4");
+
+        let mut t5 = t4.clone();
+        t5.node_mut(sw).unwrap().name = "dt-sx".into();
+        // Portnamnen följer inte med automatiskt; behåll dem.
+        apply(&t4, &t5);
+        assert!(ping("dt-a", "10.77.0.4"), "steg 5: omdöpt switch");
+        let _ = a;
+
+        apply(&t5, &t0);
+        assert!(!netns().contains("dt-"), "efter nedrivning: {}", netns());
+    }
+}

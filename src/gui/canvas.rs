@@ -1,0 +1,1278 @@
+//! Ritytan: enheter, kablar, verktyg, panorering och zoom.
+
+use std::collections::HashMap;
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Vec2, pos2, vec2,
+};
+
+use crate::model::{LinkId, NodeId, NodeKind, Topology};
+use crate::status::StatusMap;
+use crate::validate::{Problem, Severity};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    /// Markera, flytta, högerklicka.
+    Select,
+    /// Klicka på ritytan för att placera en enhet av den här sorten.
+    Place(NodeKind),
+    /// Klicka på en enhet och sedan på en annan för att dra en kabel.
+    Cable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Selection {
+    #[default]
+    None,
+    Node(NodeId),
+    Link(LinkId),
+}
+
+/// Ritytans eget tillstånd.
+pub struct CanvasState {
+    pub offset: Vec2,
+    pub zoom: f32,
+    pub tool: Tool,
+    pub selection: Selection,
+    /// Första enheten när en kabel dras.
+    pub cable_from: Option<NodeId>,
+    /// Visa gränssnittsnamn och adresser vid kablarnas ändar.
+    pub show_labels: bool,
+}
+
+impl Default for CanvasState {
+    fn default() -> Self {
+        CanvasState {
+            offset: Vec2::ZERO,
+            zoom: 1.0,
+            tool: Tool::Select,
+            selection: Selection::None,
+            cable_from: None,
+            show_labels: true,
+        }
+    }
+}
+
+/// Det som byggts på riktigt, för att visa läget i ritytan.
+pub struct LiveView<'a> {
+    /// Har topologin byggts (och inte rivits)?
+    pub applied: bool,
+    pub status: &'a StatusMap,
+    /// Trafik per länk, 0.0–1.0, som tonar ut. Ritas som ett sken längs kabeln.
+    pub activity: &'a HashMap<LinkId, f32>,
+    pub problems: &'a [Problem],
+}
+
+/// Saker ritytan ber appen göra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CanvasAction {
+    /// Topologin ändrades (flytt avslutad, enhet/kabel tillagd eller borttagen).
+    /// Appen sparar ett ångra-steg.
+    Changed,
+    /// Öppna konsolen för en enhet (dubbelklick eller högerklick).
+    OpenConsole(NodeId),
+    /// Öppna ett riktigt terminalfönster i enhetens namnrymd.
+    OpenTerminal(NodeId),
+    /// Fånga trafik på kabeln, på den här enhetens ände.
+    Capture { link: LinkId, at: NodeId },
+    /// Starta VM:en med QEMU.
+    StartVm(NodeId),
+    /// Visa ping-dialogen med enheten som källa.
+    Ping(NodeId),
+}
+
+const ZOOM_MIN: f32 = 0.3;
+const ZOOM_MAX: f32 = 3.0;
+/// Ikonens sida i världskoordinater.
+const ICON: f32 = 52.0;
+const ACCENT: Color32 = Color32::from_rgb(40, 220, 255);
+const NEUTRAL: Color32 = Color32::from_rgb(120, 126, 138);
+const GREEN: Color32 = Color32::from_rgb(80, 200, 110);
+const RED: Color32 = Color32::from_rgb(230, 75, 75);
+const YELLOW: Color32 = Color32::from_rgb(245, 200, 50);
+
+/// Omvandling mellan världs- och skärmkoordinater.
+#[derive(Clone, Copy)]
+struct Xf {
+    origin: Pos2,
+    offset: Vec2,
+    zoom: f32,
+}
+
+impl Xf {
+    fn new(rect: Rect, state: &CanvasState) -> Xf {
+        Xf {
+            origin: rect.min,
+            offset: state.offset,
+            zoom: state.zoom,
+        }
+    }
+    fn to_screen(self, w: Pos2) -> Pos2 {
+        self.origin + self.offset + w.to_vec2() * self.zoom
+    }
+    fn to_world(self, s: Pos2) -> Pos2 {
+        ((s - self.origin - self.offset) / self.zoom).to_pos2()
+    }
+    fn node_rect(self, pos: [f32; 2]) -> Rect {
+        Rect::from_center_size(
+            self.to_screen(pos2(pos[0], pos[1])),
+            Vec2::splat(ICON * self.zoom),
+        )
+    }
+}
+
+/// Avstånd från punkten `p` till sträckan `a`–`b`.
+fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 <= f32::EPSILON {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+fn kind_color(kind: NodeKind) -> Color32 {
+    match kind {
+        NodeKind::Pc => Color32::from_rgb(120, 155, 255),
+        NodeKind::Router => Color32::from_rgb(255, 165, 70),
+        NodeKind::Switch => Color32::from_rgb(90, 205, 140),
+        NodeKind::OvsSwitch => Color32::from_rgb(185, 140, 255),
+        NodeKind::Host => Color32::from_rgb(235, 205, 100),
+        NodeKind::Vm => Color32::from_rgb(245, 125, 175),
+        NodeKind::External => Color32::from_rgb(175, 190, 200),
+    }
+}
+
+/// En kurva som en polylinje med ackumulerad längd.
+struct Poly {
+    pts: Vec<Pos2>,
+    cum: Vec<f32>,
+}
+
+impl Poly {
+    fn new(pts: Vec<Pos2>) -> Poly {
+        let mut cum = vec![0.0];
+        for w in pts.windows(2) {
+            cum.push(cum.last().copied().unwrap_or(0.0) + w[0].distance(w[1]));
+        }
+        Poly { pts, cum }
+    }
+
+    fn len(&self) -> f32 {
+        self.cum.last().copied().unwrap_or(0.0)
+    }
+
+    /// Punkt och riktning (normaliserad) på avståndet `d` från början.
+    fn at(&self, d: f32) -> (Pos2, Vec2) {
+        let d = d.clamp(0.0, self.len());
+        let i = self.cum.partition_point(|&c| c < d).clamp(1, self.pts.len() - 1);
+        let (p0, p1) = (self.pts[i - 1], self.pts[i]);
+        let seg = self.cum[i] - self.cum[i - 1];
+        let t = if seg > 0.0 {
+            (d - self.cum[i - 1]) / seg
+        } else {
+            0.0
+        };
+        let dir = (p1 - p0).normalized();
+        (
+            p0 + (p1 - p0) * t,
+            if dir.is_finite() { dir } else { vec2(1.0, 0.0) },
+        )
+    }
+
+    /// Punkt och riktning *ut från* ändan: från början (`from_a`) eller slutet.
+    fn end_point(&self, from_a: bool, d: f32) -> (Pos2, Vec2) {
+        if from_a {
+            self.at(d)
+        } else {
+            let (p, dir) = self.at(self.len() - d);
+            (p, -dir)
+        }
+    }
+
+    fn dist(&self, p: Pos2) -> f32 {
+        self.pts
+            .windows(2)
+            .map(|w| dist_to_segment(p, w[0], w[1]))
+            .fold(f32::MAX, f32::min)
+    }
+}
+
+/// Andragradskurva (Bézier) som polylinje.
+fn bezier(p0: Pos2, c: Pos2, p1: Pos2) -> Vec<Pos2> {
+    const N: usize = 28;
+    (0..=N)
+        .map(|i| {
+            let t = i as f32 / N as f32;
+            let u = 1.0 - t;
+            pos2(
+                u * u * p0.x + 2.0 * u * t * c.x + t * t * p1.x,
+                u * u * p0.y + 2.0 * u * t * c.y + t * t * p1.y,
+            )
+        })
+        .collect()
+}
+
+fn node_screen(topo: &Topology, xf: Xf, id: NodeId) -> Option<Pos2> {
+    topo.node(id).map(|n| xf.to_screen(pos2(n.pos[0], n.pos[1])))
+}
+
+fn same_pair(l: &crate::model::Link, a: NodeId, b: NodeId) -> bool {
+    (l.a.node == a && l.b.node == b) || (l.a.node == b && l.b.node == a)
+}
+
+/// Sidoförskjutning (världskoordinater) för en kabel bland kablarna mellan samma två enheter.
+fn cable_offset(topo: &Topology, l: &crate::model::Link) -> f32 {
+    let same: Vec<_> = topo
+        .links
+        .iter()
+        .filter(|o| same_pair(o, l.a.node, l.b.node))
+        .collect();
+    let idx = same.iter().position(|o| o.id == l.id).unwrap_or(0);
+    (idx as f32 - (same.len() as f32 - 1.0) / 2.0) * 60.0
+}
+
+/// Kurva från `na` till `nb`, böjd `off` (världskoordinater) åt sidan. Samma
+/// sida för samma par oavsett riktning, så att parallella kurvor skiljs åt.
+fn pair_poly(topo: &Topology, xf: Xf, na: NodeId, nb: NodeId, off: f32) -> Option<Poly> {
+    let (pa, pb) = (node_screen(topo, xf, na)?, node_screen(topo, xf, nb)?);
+    let flip = na > nb;
+    let (lo, hi) = if flip { (pb, pa) } else { (pa, pb) };
+    let d = hi - lo;
+    let len = d.length();
+    let mut pts = if off == 0.0 || len < 1.0 {
+        vec![lo, hi]
+    } else {
+        let normal = vec2(-d.y, d.x) / len;
+        bezier(lo, lo + d * 0.5 + normal * off * xf.zoom * 2.0, hi)
+    };
+    if flip {
+        pts.reverse();
+    }
+    Some(Poly::new(pts))
+}
+
+fn link_poly(topo: &Topology, xf: Xf, l: &crate::model::Link) -> Option<Poly> {
+    pair_poly(topo, xf, l.a.node, l.b.node, cable_offset(topo, l))
+}
+
+/// Vad som är under en skärmposition.
+fn hit_test(topo: &Topology, xf: &Xf, pos: Pos2) -> Selection {
+    for n in topo.nodes.iter().rev() {
+        if xf.node_rect(n.pos).contains(pos) {
+            return Selection::Node(n.id);
+        }
+    }
+    let mut best: Option<(f32, LinkId)> = None;
+    for l in &topo.links {
+        let Some(poly) = link_poly(topo, *xf, l) else {
+            continue;
+        };
+        let d = poly.dist(pos);
+        if d < 6.0 && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, l.id));
+        }
+    }
+    best.map_or(Selection::None, |(_, id)| Selection::Link(id))
+}
+
+/// VXLAN-tunnlar: matchade par (nod, nod, VNI) och omatchade (nod, VNI).
+type VxlanSplit = (Vec<(NodeId, NodeId, u32)>, Vec<(NodeId, u32)>);
+
+fn vxlan_pairs(topo: &Topology) -> VxlanSplit {
+    let mut tuns: Vec<(NodeId, &crate::model::Vxlan)> = Vec::new();
+    for n in &topo.nodes {
+        if n.kind == NodeKind::Host {
+            tuns.extend(n.ns.vxlans.iter().map(|v| (n.id, v)));
+        }
+        if n.kind.is_switch() {
+            tuns.extend(n.switch.vxlans.iter().map(|v| (n.id, v)));
+        }
+    }
+    let mut matched = vec![false; tuns.len()];
+    let mut pairs = Vec::new();
+    for i in 0..tuns.len() {
+        if matched[i] {
+            continue;
+        }
+        let (na, a) = tuns[i];
+        let found = (i + 1..tuns.len()).find(|&j| {
+            let (nb, b) = tuns[j];
+            !matched[j]
+                && nb != na
+                && !a.local.is_empty()
+                && !a.remote.is_empty()
+                && a.local == b.remote
+                && a.remote == b.local
+                && a.vni == b.vni
+        });
+        if let Some(j) = found {
+            matched[i] = true;
+            matched[j] = true;
+            pairs.push((na, tuns[j].0, a.vni));
+        }
+    }
+    let rest = tuns
+        .iter()
+        .zip(&matched)
+        .filter(|(_, m)| !**m)
+        .map(|((n, v), _)| (*n, v.vni))
+        .collect();
+    (pairs, rest)
+}
+
+fn pill(painter: &Painter, centre: Pos2, text: String, font: FontId, color: Color32) -> Rect {
+    let g = painter.layout_no_wrap(text, font, color);
+    let rect = Rect::from_center_size(centre, g.size() + vec2(8.0, 3.0));
+    painter.rect_filled(rect, CornerRadius::same(5), Color32::from_black_alpha(165));
+    painter.galley(centre - g.size() / 2.0, g, color);
+    rect
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Oper {
+    Up,
+    Down,
+    Unknown,
+}
+
+/// Läget för gränssnittet vid änden `ep` (för VM/kort: den andra ändens).
+fn end_oper(
+    topo: &Topology,
+    live: &LiveView<'_>,
+    ep: &crate::model::Endpoint,
+    peer: &crate::model::Endpoint,
+) -> Oper {
+    if !live.applied {
+        return Oper::Unknown;
+    }
+    let Some(pl) = topo.placement(ep, peer).or_else(|| topo.placement(peer, ep)) else {
+        return Oper::Unknown;
+    };
+    match live.status.get(&(pl.ns, pl.ifname)) {
+        None => Oper::Unknown,
+        Some(s) if s.operstate == "UP" || (s.operstate == "UNKNOWN" && s.admin_up) => Oper::Up,
+        Some(_) => Oper::Down,
+    }
+}
+
+fn oper_color(o: Oper) -> Color32 {
+    match o {
+        Oper::Up => GREEN,
+        Oper::Down => RED,
+        Oper::Unknown => NEUTRAL,
+    }
+}
+
+/// Text vid kabelns ände: (namn och adress/undergränssnitt, VLAN).
+fn end_label(
+    topo: &Topology,
+    ep: &crate::model::Endpoint,
+    peer: &crate::model::Endpoint,
+) -> Option<(String, Option<String>)> {
+    let pl = topo.placement(ep, peer)?;
+    let mut main = pl.ifname;
+    if !ep.iface.vlans.is_empty() {
+        let vids = ep
+            .iface
+            .vlans
+            .iter()
+            .map(|v| v.vid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        main = if main == "trunk" {
+            format!("trunk · {vids}")
+        } else {
+            format!("{main}  trunk · {vids}")
+        };
+    } else if let Some(a) = ep.iface.addrs.first() {
+        main = format!("{main}  {a}");
+    }
+    let vlan = (topo.node(ep.node)?.kind == NodeKind::OvsSwitch).then(|| match &ep.iface.vlan {
+        crate::model::VlanMode::Access(v) => v.to_string(),
+        crate::model::VlanMode::Trunk(vs) => {
+            format!(
+                "T:{}",
+                vs.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+            )
+        }
+        crate::model::VlanMode::None => "trunk".to_string(),
+    });
+    Some((main, vlan))
+}
+
+fn node_problems<'a>(topo: &Topology, live: &LiveView<'a>, id: NodeId) -> Vec<&'a Problem> {
+    live.problems
+        .iter()
+        .filter(|p| {
+            p.node == Some(id)
+                || p.link
+                    .is_some_and(|l| topo.link(l).is_some_and(|l| l.a.node == id || l.b.node == id))
+        })
+        .collect()
+}
+
+fn link_problems<'a>(live: &LiveView<'a>, id: LinkId) -> Vec<&'a Problem> {
+    live.problems.iter().filter(|p| p.link == Some(id)).collect()
+}
+
+fn sev_color(sev: Severity) -> Color32 {
+    if sev == Severity::Error { RED } else { YELLOW }
+}
+
+fn worst(ps: &[&Problem]) -> Option<Severity> {
+    ps.iter().map(|p| p.severity).min()
+}
+
+/// Dragläge som överlever mellan bildrutor.
+#[derive(Clone, Copy)]
+enum DragMode {
+    None,
+    Pan,
+    Node(NodeId),
+}
+
+fn menu_item(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    let r = ui.add_enabled(enabled, egui::Button::new(label));
+    let r = if enabled {
+        r
+    } else {
+        r.on_disabled_hover_text("Bygg nätet först")
+    };
+    if r.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
+fn hint_text(state: &CanvasState) -> String {
+    match state.tool {
+        Tool::Select => {
+            "Klicka för att markera, dra för att flytta. Högerklick ger meny, dubbelklick öppnar konsol."
+                .into()
+        }
+        Tool::Place(k) => format!(
+            "Klicka på ritytan för att placera: {}. Håll Skift för flera. Esc avbryter.",
+            k.label()
+        ),
+        Tool::Cable if state.cable_from.is_some() => {
+            "Klicka på enheten kabeln ska gå till. Esc avbryter.".into()
+        }
+        Tool::Cable => "Klicka på en enhet och sedan på en annan för att dra en kabel. Esc avbryter.".into(),
+    }
+}
+
+/// Ritar och hanterar ritytan. Fyller hela `ui`.
+pub fn show(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    state: &mut CanvasState,
+    live: &LiveView<'_>,
+) -> Vec<CanvasAction> {
+    let mut actions = Vec::new();
+    let size = ui.available_size().max(Vec2::splat(50.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+    let drag_id = response.id.with("drag");
+    let ctx_id = response.id.with("ctx");
+
+    // Zoom runt markören.
+    if let Some(hp) = response.hover_pos() {
+        let (scroll, zd) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        let factor = zd * (scroll * 0.0015).exp();
+        if (factor - 1.0).abs() > 1e-4 {
+            let xf = Xf::new(rect, state);
+            let w = xf.to_world(hp);
+            state.zoom = (state.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+            state.offset = hp - rect.min - w.to_vec2() * state.zoom;
+        }
+    }
+
+    // Dra: panorera eller flytta enhet.
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let mode = if response.drag_started_by(PointerButton::Middle) {
+            DragMode::Pan
+        } else if response.drag_started_by(PointerButton::Primary) {
+            match origin.map(|o| hit_test(topo, &Xf::new(rect, state), o)) {
+                Some(Selection::Node(id)) if state.tool == Tool::Select => {
+                    state.selection = Selection::Node(id);
+                    DragMode::Node(id)
+                }
+                _ => DragMode::Pan,
+            }
+        } else {
+            DragMode::None
+        };
+        ui.data_mut(|d| d.insert_temp(drag_id, mode));
+    }
+    let mode = ui
+        .data(|d| d.get_temp::<DragMode>(drag_id))
+        .unwrap_or(DragMode::None);
+    if response.dragged() {
+        let delta = response.drag_delta();
+        match mode {
+            DragMode::Pan => state.offset += delta,
+            DragMode::Node(id) => {
+                if let Some(n) = topo.node_mut(id) {
+                    n.pos[0] += delta.x / state.zoom;
+                    n.pos[1] += delta.y / state.zoom;
+                }
+            }
+            DragMode::None => {}
+        }
+    }
+    if response.drag_stopped() {
+        if matches!(mode, DragMode::Node(_)) {
+            actions.push(CanvasAction::Changed);
+        }
+        ui.data_mut(|d| d.insert_temp(drag_id, DragMode::None));
+    }
+
+    // Klick.
+    let xf = Xf::new(rect, state);
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let hit = hit_test(topo, &xf, pos);
+        match state.tool {
+            Tool::Select => state.selection = hit,
+            Tool::Place(kind) => {
+                let w = xf.to_world(pos);
+                let id = topo.add_node(kind, [w.x, w.y]);
+                state.selection = Selection::Node(id);
+                if !ui.input(|i| i.modifiers.shift) {
+                    state.tool = Tool::Select;
+                }
+                actions.push(CanvasAction::Changed);
+            }
+            Tool::Cable => match (hit, state.cable_from) {
+                (Selection::Node(id), None) => state.cable_from = Some(id),
+                (Selection::Node(b), Some(a)) if a != b => {
+                    let l = topo.add_link(a, b);
+                    state.selection = Selection::Link(l);
+                    state.cable_from = None;
+                    actions.push(CanvasAction::Changed);
+                }
+                (Selection::Node(_), Some(_)) => {}
+                _ => state.cable_from = None,
+            },
+        }
+    }
+    if response.double_clicked()
+        && state.tool == Tool::Select
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Selection::Node(id) = hit_test(topo, &xf, pos)
+    {
+        actions.push(CanvasAction::OpenConsole(id));
+    }
+
+    // Tangenter.
+    let pointer_in = ui.rect_contains_pointer(rect);
+    let no_focus = ui.ctx().memory(|m| m.focused().is_none());
+    if pointer_in && no_focus {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if state.cable_from.is_some() {
+                state.cable_from = None;
+            } else {
+                state.tool = Tool::Select;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+            delete_selection(topo, state, &mut actions);
+        }
+    }
+
+    // Högerklicksmeny.
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let hit = hit_test(topo, &xf, pos);
+        if hit != Selection::None {
+            state.selection = hit;
+        }
+        ui.data_mut(|d| d.insert_temp(ctx_id, hit));
+    }
+    let ctx_target = ui
+        .data(|d| d.get_temp::<Selection>(ctx_id))
+        .unwrap_or(Selection::None);
+    match ctx_target {
+        Selection::Node(id) if topo.node(id).is_some() => {
+            let kind = topo.node(id).map(|n| n.kind);
+            response.context_menu(|ui| {
+                let on = live.applied;
+                if menu_item(ui, "Konsol", on) {
+                    actions.push(CanvasAction::OpenConsole(id));
+                }
+                if menu_item(ui, "Öppna terminal", on) {
+                    actions.push(CanvasAction::OpenTerminal(id));
+                }
+                if menu_item(ui, "Pinga härifrån…", on) {
+                    actions.push(CanvasAction::Ping(id));
+                }
+                if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
+                    actions.push(CanvasAction::StartVm(id));
+                }
+                ui.separator();
+                if menu_item(ui, "Ta bort", true) {
+                    topo.remove_node(id);
+                    if state.selection == Selection::Node(id) {
+                        state.selection = Selection::None;
+                    }
+                    if state.cable_from == Some(id) {
+                        state.cable_from = None;
+                    }
+                    actions.push(CanvasAction::Changed);
+                }
+            });
+        }
+        Selection::Link(id) if topo.link(id).is_some() => {
+            let ends: Vec<(NodeId, String)> = topo
+                .link(id)
+                .map(|l| {
+                    [l.a.node, l.b.node]
+                        .into_iter()
+                        .filter_map(|n| {
+                            topo.node(n)
+                                .filter(|n| !n.kind.is_single_iface())
+                                .map(|n| (n.id, n.name.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            response.context_menu(|ui| {
+                for (at, name) in &ends {
+                    if menu_item(ui, &format!("Fånga trafik vid {name}"), live.applied) {
+                        actions.push(CanvasAction::Capture { link: id, at: *at });
+                    }
+                }
+                if !ends.is_empty() {
+                    ui.separator();
+                }
+                if menu_item(ui, "Ta bort kabel", true) {
+                    topo.remove_link(id);
+                    if state.selection == Selection::Link(id) {
+                        state.selection = Selection::None;
+                    }
+                    actions.push(CanvasAction::Changed);
+                }
+            });
+        }
+        _ => {}
+    }
+
+    // Se till att markeringen inte pekar på något borttaget.
+    match state.selection {
+        Selection::Node(id) if topo.node(id).is_none() => state.selection = Selection::None,
+        Selection::Link(id) if topo.link(id).is_none() => state.selection = Selection::None,
+        _ => {}
+    }
+    if state.cable_from.is_some_and(|id| topo.node(id).is_none()) {
+        state.cable_from = None;
+    }
+
+    // Ritning.
+    let xf = Xf::new(rect, state);
+    let time = ui.input(|i| i.time);
+    let hover = response.hover_pos().filter(|_| !response.context_menu_opened());
+    paint_background(&painter, rect, &xf);
+
+    let z = xf.zoom;
+    let xfc = xf;
+    let polys: Vec<Option<Poly>> = topo.links.iter().map(|l| link_poly(topo, xfc, l)).collect();
+    let applied_anim = if live.applied { time as f32 * 18.0 } else { 0.0 };
+    let purple = Color32::from_rgb(190, 120, 255);
+
+    // Kabelstreck.
+    for (l, poly) in topo.links.iter().zip(&polys) {
+        let Some(poly) = poly else { continue };
+        let oa = end_oper(topo, live, &l.a, &l.b);
+        let ob = end_oper(topo, live, &l.b, &l.a);
+        let color = if !live.applied {
+            NEUTRAL
+        } else if oa == Oper::Up && ob == Oper::Up {
+            Color32::from_rgb(70, 170, 100)
+        } else if oa == Oper::Down || ob == Oper::Down {
+            Color32::from_rgb(190, 90, 90)
+        } else {
+            NEUTRAL
+        };
+        let selected = state.selection == Selection::Link(l.id);
+        let probs = link_problems(live, l.id);
+        let width = if selected { 4.0 } else { 2.5 } * z.clamp(0.6, 1.5);
+        if let Some(sev) = worst(&probs) {
+            painter.extend(Shape::dashed_line(
+                &poly.pts,
+                Stroke::new(width, sev_color(sev)),
+                8.0 * z.max(0.6),
+                5.0 * z.max(0.6),
+            ));
+        } else {
+            painter.add(Shape::line(
+                poly.pts.clone(),
+                Stroke::new(width, if selected { ACCENT } else { color }),
+            ));
+        }
+        if selected && !probs.is_empty() {
+            painter.add(Shape::line(poly.pts.clone(), Stroke::new(1.0, ACCENT)));
+        }
+        let act = live.activity.get(&l.id).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        if act > 0.0 {
+            let glow = Color32::from_rgb(255, 225, 60);
+            painter.add(Shape::line(
+                poly.pts.clone(),
+                Stroke::new(
+                    (7.0 + 6.0 * act) * z.clamp(0.6, 1.5),
+                    glow.gamma_multiply(0.25 * act),
+                ),
+            ));
+            painter.add(Shape::line(
+                poly.pts.clone(),
+                Stroke::new(
+                    (2.5 + 2.0 * act) * z.clamp(0.6, 1.5),
+                    glow.gamma_multiply(0.4 + 0.6 * act),
+                ),
+            ));
+            let t = ((time * 0.9 + l.id as f64 * 0.37).fract()) as f32;
+            painter.circle_filled(
+                poly.at(t * poly.len()).0,
+                (4.0 * z).max(2.5),
+                Color32::from_rgb(255, 245, 160),
+            );
+        }
+    }
+
+    // VXLAN-tunnlar under enheterna.
+    let (vx_pairs, vx_rest) = vxlan_pairs(topo);
+    let mut vx_labels: Vec<(Pos2, String)> = Vec::new();
+    for (i, &(na, nb, vni)) in vx_pairs.iter().enumerate() {
+        let before = vx_pairs[..i]
+            .iter()
+            .filter(|&&(a, b, _)| (a == na && b == nb) || (a == nb && b == na))
+            .count();
+        let cables = topo.links.iter().filter(|l| same_pair(l, na, nb)).count();
+        let base = if cables == 0 {
+            0.0
+        } else {
+            (cables as f32 - 1.0) / 2.0 * 60.0 + 60.0
+        };
+        // Böj undan om tunneln annars går rakt genom en annan enhet.
+        let others: Vec<Rect> = topo
+            .nodes
+            .iter()
+            .filter(|n| n.id != na && n.id != nb)
+            .map(|n| {
+                let r = xf.node_rect(n.pos);
+                Rect::from_min_max(
+                    pos2(r.center().x - 46.0 * z, r.min.y - 2.0 * z),
+                    pos2(r.center().x + 46.0 * z, r.max.y + 40.0 * z),
+                )
+            })
+            .collect();
+        let mut poly = None;
+        for k in [0.0f32, 1.0, -1.0, 2.0, -2.0] {
+            let Some(c) = pair_poly(topo, xfc, na, nb, base + 60.0 * (before as f32 + k)) else {
+                break;
+            };
+            let clear = !(1..40).any(|i| {
+                let p = c.at(c.len() * i as f32 / 40.0).0;
+                others.iter().any(|r| r.contains(p))
+            });
+            poly = Some(c);
+            if clear {
+                break;
+            }
+        }
+        let Some(poly) = poly else { continue };
+        painter.extend(Shape::dashed_line_with_offset(
+            &poly.pts,
+            Stroke::new((2.5 * z).clamp(1.5, 4.0), purple.gamma_multiply(0.85)),
+            &[9.0 * z.max(0.6)],
+            &[6.0 * z.max(0.6)],
+            // Positiv förskjutning inom en period: egui ritar fel med negativ.
+            {
+                let period = 15.0 * z.max(0.6);
+                period - applied_anim.rem_euclid(period)
+            },
+        ));
+        vx_labels.push((poly.at(poly.len() / 2.0).0, format!("VXLAN {vni}")));
+    }
+
+    // Enheter.
+    let backdrop = Color32::from_rgb(24, 27, 33);
+    let mut blocks: Vec<Rect> = Vec::new();
+    let mut names: Vec<(Pos2, String, f32)> = Vec::new();
+    for n in &topo.nodes {
+        let r = xf.node_rect(n.pos);
+        blocks.push(Rect::from_min_max(
+            pos2(r.center().x - 46.0 * z, r.min.y - 2.0 * z),
+            pos2(r.center().x + 46.0 * z, r.max.y + 40.0 * z),
+        ));
+        let selected = state.selection == Selection::Node(n.id);
+        let cable_hot = state.tool == Tool::Cable
+            && (state.cable_from == Some(n.id) || hover.is_some_and(|h| r.contains(h)));
+        if selected || cable_hot {
+            painter.rect_stroke(
+                r.expand(4.0 * z),
+                CornerRadius::same(8),
+                Stroke::new(2.0, ACCENT),
+                StrokeKind::Middle,
+            );
+        }
+        painter.rect_filled(r.shrink(2.0 * z), CornerRadius::same(8), backdrop);
+        let in_root = n.kind == NodeKind::Host && n.ns.in_root;
+        paint_icon_variant(&painter, r, n.kind, kind_color(n.kind), in_root);
+        if z >= 0.45 {
+            let fs = (12.5 * z).clamp(9.0, 18.0);
+            let p = pos2(r.center().x, r.max.y + 3.0 * z);
+            let name_rect = Rect::from_center_size(
+                p + vec2(0.0, fs * 0.6),
+                vec2(n.name.chars().count() as f32 * fs * 0.55, fs * 1.2),
+            );
+            names.push((p, n.name.clone(), fs));
+            let sub_font = FontId::proportional((fs * 0.82).max(8.0));
+            let sub_pos = pos2(r.center().x, name_rect.max.y + 1.0);
+            if in_root {
+                painter.text(
+                    sub_pos,
+                    Align2::CENTER_TOP,
+                    "(datorn)",
+                    sub_font,
+                    Color32::from_gray(150),
+                );
+            } else if n.netns().is_some()
+                && let Some(a) = topo
+                    .links_of(n.id)
+                    .find_map(|l| l.ends_for(n.id).and_then(|(e, _)| e.iface.addrs.first()))
+            {
+                painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, Color32::from_gray(150));
+            }
+        }
+        let probs = node_problems(topo, live, n.id);
+        if let Some(sev) = worst(&probs) {
+            let c = pos2(r.max.x - 1.0 * z, r.min.y + 1.0 * z);
+            painter.circle(
+                c,
+                (6.5 * z).max(4.0),
+                sev_color(sev),
+                Stroke::new(1.5, Color32::from_gray(20)),
+            );
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "!",
+                FontId::proportional((9.0 * z).max(7.0)),
+                Color32::BLACK,
+            );
+        }
+        // Tunnlar utan motpart.
+        let mut k = 0.0;
+        for &(_, vni) in vx_rest.iter().filter(|(id, _)| *id == n.id) {
+            let c = pos2(r.min.x - 2.0 * z, r.min.y + 6.0 * z + k * 16.0);
+            let g = painter.layout_no_wrap(
+                format!("VNI {vni}"),
+                FontId::proportional((9.5 * z).clamp(8.0, 13.0)),
+                Color32::WHITE,
+            );
+            let br = Rect::from_min_size(
+                pos2(c.x - g.size().x - 6.0, c.y - g.size().y / 2.0 - 1.0),
+                g.size() + vec2(6.0, 2.0),
+            );
+            painter.rect_filled(br, CornerRadius::same(5), Color32::from_rgb(120, 60, 190));
+            painter.galley(br.min + vec2(3.0, 1.0), g, Color32::WHITE);
+            k += 1.0;
+        }
+    }
+    for (pos, text) in vx_labels {
+        pill(
+            &painter,
+            pos,
+            text,
+            FontId::proportional((10.5 * z).clamp(9.0, 14.0)),
+            purple,
+        );
+    }
+
+    // Statuspunkter och etiketter ovanpå ikonerna.
+    let names_late = names;
+    for (l, poly) in topo.links.iter().zip(&polys) {
+        let Some(poly) = poly else { continue };
+        let len = poly.len();
+        let d = 30.0 * z + 4.0;
+        if len < 2.0 * d + 10.0 {
+            continue;
+        }
+        // Kablar bland flera parallella ligger med etiketterna på den yttre sidan.
+        let off = cable_offset(topo, l);
+        let outward = (off != 0.0)
+            .then(|| {
+                let (pa, pb) = (
+                    node_screen(topo, xfc, l.a.node)?,
+                    node_screen(topo, xfc, l.b.node)?,
+                );
+                let d = if l.a.node <= l.b.node { pb - pa } else { pa - pb };
+                Some(vec2(-d.y, d.x).normalized() * off.signum())
+            })
+            .flatten();
+        for (from_a, ep, peer) in [(true, &l.a, &l.b), (false, &l.b, &l.a)] {
+            let o = end_oper(topo, live, ep, peer);
+            let (c, _) = poly.end_point(from_a, d);
+            painter.circle(
+                c,
+                (4.5 * z).max(3.0),
+                oper_color(o),
+                Stroke::new(1.0, Color32::from_gray(20)),
+            );
+            if state.show_labels
+                && z >= 0.6
+                && len > 170.0 * z
+                && let Some((main, vlan)) = end_label(topo, ep, peer)
+            {
+                let font = FontId::proportional((10.5 * z).clamp(8.5, 14.0));
+                let col = Color32::from_gray(185);
+                type Item = (String, Vec2, f32);
+                let mut items: Vec<Item> = Vec::new();
+                for (text, side) in [(Some(main), 1.0f32), (vlan, -1.0)] {
+                    let Some(text) = text else { continue };
+                    let g = painter.layout_no_wrap(text.clone(), font.clone(), col);
+                    items.push((text, g.size() + vec2(8.0, 3.0), side));
+                }
+                // Etikettrutor för ett avstånd `dd` från enheten: huvudraden på ena sidan
+                // (yttre sidan vid parallella kablar), VLAN på andra eller staplat utanför.
+                let place = |dd: f32| -> Vec<Rect> {
+                    let (p, dir) = poly.end_point(from_a, dd);
+                    let mut normal = vec2(-dir.y, dir.x);
+                    let flip = match outward {
+                        Some(r) => normal.dot(r) < 0.0,
+                        None => normal.y > 0.0,
+                    };
+                    if flip {
+                        normal = -normal;
+                    }
+                    let mut stacked = 0.0;
+                    items
+                        .iter()
+                        .map(|(_, size, side)| {
+                            let half = normal.x.abs() * size.x / 2.0 + normal.y.abs() * size.y / 2.0;
+                            let off = if outward.is_some() {
+                                let o = stacked + half + 3.0;
+                                stacked += 2.0 * half + 1.0;
+                                o
+                            } else {
+                                side * (half + 3.0)
+                            };
+                            Rect::from_center_size(p + normal * off, *size)
+                        })
+                        .collect()
+                };
+                // Flytta utåt längs kabeln tills etiketterna inte täcker någon enhets namn.
+                let mut dd = d + 8.0 * z + if outward.is_some() { 36.0 * z } else { 0.0 };
+                while dd < len / 2.0 && place(dd).iter().any(|r| blocks.iter().any(|b| b.intersects(*r))) {
+                    dd += 5.0 * z;
+                }
+                let rects = place(dd);
+                for ((text, size, _), r) in items.iter().zip(rects) {
+                    let c = r.center();
+                    let c = pos2(
+                        c.x.clamp(
+                            rect.min.x + size.x / 2.0,
+                            (rect.max.x - size.x / 2.0).max(rect.min.x),
+                        ),
+                        c.y.clamp(
+                            rect.min.y + size.y / 2.0,
+                            (rect.max.y - size.y / 2.0).max(rect.min.y),
+                        ),
+                    );
+                    pill(&painter, c, text.clone(), font.clone(), col);
+                }
+            }
+        }
+    }
+
+    // Enheternas namn överst, med bakgrund så att kablar inte täcker dem.
+    for (p, name, fs) in names_late {
+        let g = painter.layout_no_wrap(name, FontId::proportional(fs), Color32::from_gray(240));
+        let r = Rect::from_min_size(pos2(p.x - g.size().x / 2.0, p.y), g.size());
+        painter.rect_filled(
+            r.expand2(vec2(3.0, 0.0)),
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(24, 27, 33, 210),
+        );
+        painter.galley(r.min, g.clone(), Color32::from_gray(240));
+        painter.galley(r.min + vec2(0.6, 0.0), g, Color32::from_gray(240));
+    }
+
+    if let (Tool::Place(kind), Some(h)) = (state.tool, response.hover_pos()) {
+        let r = Rect::from_center_size(h, Vec2::splat(ICON * z));
+        paint_icon(&painter, r, kind, kind_color(kind).gamma_multiply(0.5));
+    }
+    if let (Some(from), Some(h)) = (
+        state.cable_from.and_then(|id| node_screen(topo, xfc, id)),
+        response.hover_pos(),
+    ) {
+        painter.extend(Shape::dashed_line(&[from, h], Stroke::new(2.0, ACCENT), 7.0, 5.0));
+    }
+
+    // Tips.
+    painter.text(
+        rect.min + vec2(10.0, 8.0),
+        Align2::LEFT_TOP,
+        hint_text(state),
+        FontId::proportional(12.5),
+        Color32::from_gray(150),
+    );
+    if topo.nodes.is_empty() {
+        let g = painter.layout(
+            "Välj en enhet till vänster och klicka här för att placera den, eller öppna en mall i Arkiv-menyn.".into(),
+            FontId::proportional(16.0),
+            Color32::from_gray(130),
+            (rect.width() - 60.0).max(100.0),
+        );
+        painter.galley(rect.center() - g.size() / 2.0, g, Color32::from_gray(130));
+    }
+
+    // Verktygstips om problem.
+    if let Some(h) = hover
+        && mode_idle(ui, drag_id)
+    {
+        let probs: Vec<&Problem> = match hit_test(topo, &xf, h) {
+            Selection::Node(id) => node_problems(topo, live, id),
+            Selection::Link(id) => link_problems(live, id),
+            Selection::None => Vec::new(),
+        };
+        if !probs.is_empty() {
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                for p in probs {
+                    ui.colored_label(sev_color(p.severity), &p.message);
+                }
+            });
+        }
+    }
+
+    if state.cable_from.is_some() || live.activity.values().any(|&a| a > 0.0) {
+        ui.ctx().request_repaint();
+    } else if live.applied && !vx_pairs.is_empty() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(40));
+    }
+    actions
+}
+
+fn mode_idle(ui: &egui::Ui, drag_id: egui::Id) -> bool {
+    matches!(
+        ui.data(|d| d.get_temp::<DragMode>(drag_id)),
+        None | Some(DragMode::None)
+    )
+}
+
+fn delete_selection(topo: &mut Topology, state: &mut CanvasState, actions: &mut Vec<CanvasAction>) {
+    match state.selection {
+        Selection::Node(id) => {
+            topo.remove_node(id);
+            if state.cable_from == Some(id) {
+                state.cable_from = None;
+            }
+        }
+        Selection::Link(id) => topo.remove_link(id),
+        Selection::None => return,
+    }
+    state.selection = Selection::None;
+    actions.push(CanvasAction::Changed);
+}
+
+fn paint_background(painter: &Painter, rect: Rect, xf: &Xf) {
+    painter.rect_filled(rect, 0, Color32::from_rgb(24, 27, 33));
+    let mut step = 40.0 * xf.zoom;
+    while step < 14.0 {
+        step *= 2.0;
+    }
+    let sx = (xf.origin.x + xf.offset.x - rect.min.x).rem_euclid(step);
+    let sy = (xf.origin.y + xf.offset.y - rect.min.y).rem_euclid(step);
+    let dot = Color32::from_rgb(52, 57, 66);
+    let mut x = rect.min.x + sx;
+    while x < rect.max.x {
+        let mut y = rect.min.y + sy;
+        while y < rect.max.y {
+            painter.circle_filled(pos2(x, y), 1.2, dot);
+            y += step;
+        }
+        x += step;
+    }
+}
+
+/// Pil från `from` till `to` med spets.
+fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke, head: f32) {
+    painter.line_segment([from, to], stroke);
+    let d = (to - from).normalized();
+    let n = vec2(-d.y, d.x);
+    painter.line_segment([to, to - d * head + n * head * 0.6], stroke);
+    painter.line_segment([to, to - d * head - n * head * 0.6], stroke);
+}
+
+/// Ritar en enhetsikon (används också i verktygspaletten). `rect` är ikonens yta.
+pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32) {
+    paint_icon_variant(painter, rect, kind, color, false);
+}
+
+/// Som `paint_icon`; `in_root` ritar en värd som är datorn själv som en bärbar dator.
+fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32, in_root: bool) {
+    let s = rect.width().min(rect.height());
+    let sq = Rect::from_center_size(rect.center(), Vec2::splat(s));
+    let p = |x: f32, y: f32| sq.min + vec2(x, y) * s;
+    let rr = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(p(x0, y0), p(x1, y1));
+    let w = (s * 0.045).max(1.0);
+    let st = Stroke::new(w, color);
+    let fill = color.gamma_multiply(0.22);
+    let round = CornerRadius::same((s * 0.1).clamp(1.0, 12.0) as u8);
+    let font = |f: f32| FontId::proportional((s * f).max(6.0));
+
+    let monitor = |screen: Rect, stand: bool| {
+        painter.rect(screen, round, fill, st, StrokeKind::Middle);
+        painter.rect_filled(screen.shrink(s * 0.06), 2, color.gamma_multiply(0.35));
+        if stand {
+            let cx = screen.center().x;
+            painter.line_segment([pos2(cx, screen.max.y), pos2(cx, screen.max.y + s * 0.12)], st);
+            painter.line_segment(
+                [
+                    pos2(cx - s * 0.2, screen.max.y + s * 0.14),
+                    pos2(cx + s * 0.2, screen.max.y + s * 0.14),
+                ],
+                Stroke::new(w * 1.6, color),
+            );
+        }
+    };
+    let switch_arrows = |y1: f32, y2: f32, x0: f32, x1: f32| {
+        arrow(painter, p(x0, y1), p(x1, y1), st, s * 0.1);
+        arrow(painter, p(x1, y2), p(x0, y2), st, s * 0.1);
+    };
+
+    match kind {
+        NodeKind::Pc => monitor(rr(0.12, 0.12, 0.88, 0.64), true),
+        NodeKind::Router => {
+            let c = sq.center();
+            let r = s * 0.42;
+            painter.circle(c, r, fill, st);
+            let k = r * 0.68;
+            arrow(painter, c - vec2(k, 0.0), c + vec2(k, 0.0), st, s * 0.1);
+            arrow(painter, c + vec2(k, 0.0), c - vec2(k, 0.0), st, s * 0.1);
+            arrow(painter, c - vec2(0.0, k), c + vec2(0.0, k), st, s * 0.1);
+            arrow(painter, c + vec2(0.0, k), c - vec2(0.0, k), st, s * 0.1);
+        }
+        NodeKind::Switch => {
+            painter.rect(rr(0.06, 0.26, 0.94, 0.74), round, fill, st, StrokeKind::Middle);
+            switch_arrows(0.42, 0.58, 0.2, 0.8);
+        }
+        NodeKind::OvsSwitch => {
+            painter.rect(rr(0.06, 0.2, 0.94, 0.8), round, fill, st, StrokeKind::Middle);
+            switch_arrows(0.34, 0.5, 0.2, 0.8);
+            painter.text(p(0.5, 0.67), Align2::CENTER_CENTER, "OVS", font(0.17), color);
+        }
+        NodeKind::Host if in_root => {
+            monitor(rr(0.18, 0.14, 0.82, 0.62), false);
+            painter.add(Shape::convex_polygon(
+                vec![p(0.1, 0.8), p(0.9, 0.8), p(0.82, 0.68), p(0.18, 0.68)],
+                fill,
+                st,
+            ));
+            painter.line_segment([p(0.4, 0.74), p(0.6, 0.74)], st);
+        }
+        NodeKind::Host => {
+            painter.rect(rr(0.14, 0.08, 0.86, 0.92), round, fill, st, StrokeKind::Middle);
+            painter.line_segment([p(0.14, 0.38), p(0.86, 0.38)], st);
+            painter.circle_filled(p(0.27, 0.23), s * 0.035, color);
+            painter.line_segment([p(0.4, 0.23), p(0.76, 0.23)], st);
+            switch_arrows(0.52, 0.72, 0.3, 0.7);
+        }
+        NodeKind::Vm => {
+            let frame = rr(0.04, 0.06, 0.96, 0.94);
+            let pts = [
+                frame.left_top(),
+                frame.right_top(),
+                frame.right_bottom(),
+                frame.left_bottom(),
+                frame.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(
+                &pts,
+                Stroke::new(w, color.gamma_multiply(0.8)),
+                s * 0.09,
+                s * 0.06,
+            ));
+            monitor(rr(0.18, 0.17, 0.82, 0.58), true);
+            painter.text(p(0.5, 0.375), Align2::CENTER_CENTER, "VM", font(0.2), color);
+        }
+        NodeKind::External => {
+            painter.rect(rr(0.12, 0.28, 0.92, 0.7), round, fill, st, StrokeKind::Middle);
+            painter.rect_filled(rr(0.06, 0.18, 0.14, 0.82), 1, color);
+            painter.rect_stroke(rr(0.4, 0.38, 0.7, 0.58), 2, st, StrokeKind::Middle);
+            for i in 0..6 {
+                let x = 0.3 + i as f32 * 0.1;
+                painter.rect_filled(rr(x, 0.7, x + 0.06, 0.84), 0, color);
+            }
+        }
+    }
+}
+
+/// Zoomar och panorerar så att alla enheter syns i `view` (ritytans yta på skärmen).
+pub fn zoom_to_fit(state: &mut CanvasState, topo: &Topology, view: Rect) {
+    if topo.nodes.is_empty() {
+        state.zoom = 1.0;
+        state.offset = view.size() / 2.0;
+        return;
+    }
+    let mut min = pos2(f32::MAX, f32::MAX);
+    let mut max = pos2(f32::MIN, f32::MIN);
+    for n in &topo.nodes {
+        min = min.min(pos2(n.pos[0], n.pos[1]));
+        max = max.max(pos2(n.pos[0], n.pos[1]));
+    }
+    let size = max - min;
+    let avail = (view.size() - Vec2::splat(160.0)).max(Vec2::splat(1.0));
+    let zx = if size.x > 0.0 { avail.x / size.x } else { f32::MAX };
+    let zy = if size.y > 0.0 { avail.y / size.y } else { f32::MAX };
+    state.zoom = zx.min(zy).clamp(ZOOM_MIN, 1.5);
+    let c = min + size / 2.0;
+    state.offset = view.size() / 2.0 - c.to_vec2() * state.zoom;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_distance() {
+        let (a, b) = (pos2(0.0, 0.0), pos2(10.0, 0.0));
+        assert!((dist_to_segment(pos2(5.0, 3.0), a, b) - 3.0).abs() < 1e-5);
+        assert!((dist_to_segment(pos2(-3.0, 4.0), a, b) - 5.0).abs() < 1e-5);
+        assert!((dist_to_segment(pos2(1.0, 1.0), a, a) - 2f32.sqrt()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn transform_roundtrip() {
+        let xf = Xf {
+            origin: pos2(100.0, 50.0),
+            offset: vec2(20.0, -10.0),
+            zoom: 2.0,
+        };
+        assert_eq!(xf.to_screen(pos2(5.0, 5.0)), pos2(130.0, 50.0));
+        let w = pos2(-12.0, 33.0);
+        assert!((xf.to_world(xf.to_screen(w)) - w).length() < 1e-4);
+    }
+
+    #[test]
+    fn fit_centres_nodes() {
+        let mut t = Topology::default();
+        t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.add_node(NodeKind::Pc, [200.0, 100.0]);
+        let mut st = CanvasState::default();
+        let view = Rect::from_min_size(pos2(300.0, 40.0), vec2(1000.0, 600.0));
+        zoom_to_fit(&mut st, &t, view);
+        let mid = st.offset + vec2(100.0, 50.0) * st.zoom;
+        assert!((mid - view.size() / 2.0).length() < 1e-3);
+        assert!(st.zoom <= 1.5 && st.zoom >= 0.3);
+    }
+}

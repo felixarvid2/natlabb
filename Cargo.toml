@@ -1,0 +1,26 @@
+[package]
+name = "natlabb"
+version = "0.1.0"
+edition = "2024"
+description = "Bygg riktiga virtuella nät (namnrymder, veth, bryggor, Open vSwitch, VXLAN, TAP för VM) i ett grafiskt gränssnitt"
+license = "MIT"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe"]
+
+[[bin]]
+name = "natlabb"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shell-words = "1"
+libc = "0.2"
+dirs = "6"
+eframe = { optional = true, version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "persistence"] }
+
+[dev-dependencies]
