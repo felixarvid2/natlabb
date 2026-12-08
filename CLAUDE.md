@@ -7,3 +7,11 @@ Nätlabb är ett Rust-program (egui) som bygger riktiga virtuella nät i Linux. 
 - All text i programmet och dokumentationen är på svenska.
 - Stående godkännande från användaren: när kontrollerna går igenom, merga pull requesten till `main`
   (merge commit) utan att fråga först.
+
+## Release
+
+En molnsession får inte pusha taggar eller skapa releaser via API:t. En release görs därför som en PR:
+höj `version` i `Cargo.toml`, lägg till en rad i `CHANGELOG.md` och skriv `docs/releases/vX.Y.Z.md`
+(releasetexten). När PR:en mergas till `main` bygger `.github/workflows/release.yml` Debianpaketet och
+publicerar release `vX.Y.Z` med `.deb` och `.sha256`. Programmets uppdateringskontroll hittar den sedan.
+Kontrollera resultatet med `gh api repos/felixarvid2/natlabb/releases/tags/vX.Y.Z`.
