@@ -1,0 +1,67 @@
+name: Release
+
+# Bygger Debianpaketet och publicerar en release på GitHub. Tre sätt att starta:
+#  - merga en fil docs/releases/vX.Y.Z.md till main (skapar eller uppdaterar release vX.Y.Z;
+#    fungerar från sessioner som inte får pusha taggar eller använda release-API:t),
+#  - pusha en tagg som v1.0.0,
+#  - kör den för hand (workflow_dispatch) med ett taggnamn.
+# Releasetexten är docs/releases/<tagg>.md. Taggens version måste stämma med Cargo.toml.
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths: ['docs/releases/v*.md']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Releasens tagg (t.ex. v0.1.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # 24.04 ger glibc 2.39, samma krav som paketet anger (Ubuntu 24.04, Debian 13).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Välj tagg
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            # En push till main som ändrade docs/releases/v*.md: släpp den nyaste ändrade filen.
+            FILE=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- 'docs/releases/v*.md' | sort -V | tail -1)
+            TAG=$(basename "$FILE" .md)
+          fi
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then echo "Felaktig tagg: '$TAG'"; exit 1; fi
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$VERSION" != "$TAG" ]; then echo "Taggen $TAG stämmer inte med Cargo.toml ($VERSION)"; exit 1; fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tester
+        run: cargo test --locked
+      - name: Debianpaket
+        run: sh packaging/build-deb.sh
+
+      - name: Releasetext
+        run: |
+          if [ -f "docs/releases/${TAG}.md" ]; then cp "docs/releases/${TAG}.md" release-notes.md
+          else echo "Nätlabb ${TAG}" > release-notes.md; fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Nätlabb ${{ env.VERSION }}
+          body_path: release-notes.md
+          files: |
+            target/debian/natlabb_${{ env.VERSION }}_amd64.deb
+            target/debian/natlabb_${{ env.VERSION }}_amd64.deb.sha256
+          overwrite_files: true
