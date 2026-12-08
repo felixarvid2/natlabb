@@ -84,7 +84,7 @@ fn attach(t: &Topology, node: NodeId, vlan: &VlanMode, bridged: bool, all_vids: 
         },
         NodeKind::Host if bridged => Attach::Carrier { untagged: V::Bridge(node), tagged: vec![], sw: None },
         NodeKind::Pc | NodeKind::Router | NodeKind::Host => Attach::L3,
-        NodeKind::Vm => Attach::Guest,
+        NodeKind::Vm | NodeKind::Azure => Attach::Guest,
         NodeKind::External => Attach::Other,
     }
 }

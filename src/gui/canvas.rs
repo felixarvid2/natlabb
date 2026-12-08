@@ -144,6 +144,7 @@ fn kind_color(kind: NodeKind) -> Color32 {
         NodeKind::Host => Color32::from_rgb(235, 205, 100),
         NodeKind::Vm => Color32::from_rgb(245, 125, 175),
         NodeKind::External => Color32::from_rgb(175, 190, 200),
+        NodeKind::Azure => Color32::from_rgb(0, 137, 214),
     }
 }
 
@@ -1221,6 +1222,20 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
                 let x = 0.3 + i as f32 * 0.1;
                 painter.rect_filled(rr(x, 0.7, x + 0.06, 0.84), 0, color);
             }
+        }
+        NodeKind::Azure => {
+            // Ett moln: tre bubblor och en platt botten.
+            let base = rr(0.14, 0.5, 0.86, 0.76);
+            for (cx, cy, r) in [(0.32, 0.54, 0.17), (0.54, 0.42, 0.22), (0.72, 0.56, 0.15)] {
+                painter.circle(p(cx, cy), s * r, fill, st);
+            }
+            painter.rect(base, egui::CornerRadius::same((s * 0.13) as u8), fill, st, StrokeKind::Middle);
+            // Täck bubblornas undre kanter så att molnet blir en enda form.
+            painter.rect_filled(rr(0.18, 0.52, 0.82, 0.72), 0, fill);
+            for (cx, cy, r) in [(0.32, 0.54, 0.17), (0.54, 0.42, 0.22), (0.72, 0.56, 0.15)] {
+                painter.circle_filled(p(cx, cy), s * r - st.width, fill);
+            }
+            painter.text(p(0.5, 0.62), Align2::CENTER_CENTER, "AZ", font(0.17), color);
         }
     }
 }

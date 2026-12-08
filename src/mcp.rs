@@ -235,6 +235,9 @@ fn kind_help(k: NodeKind) -> &'static str {
         NodeKind::Vm => {
             "Virtual machine: a real QEMU VM attached by a TAP interface; one cable only; no namespace (config lives on the other end)."
         }
+        NodeKind::Azure => {
+            "Azure VM: an existing Linux VM in Microsoft Azure, reached through a WireGuard tunnel with VXLAN inside; one cable only (to a switch or computer); its lab addresses are set inside the Azure VM. Needs az login in Nätlabb."
+        }
         NodeKind::External => {
             "Existing interface on the computer (a NIC, virbr0, vnet3 ...) plugged into a switch; one cable only; the device name must equal the interface name."
         }

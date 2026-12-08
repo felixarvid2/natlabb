@@ -585,7 +585,7 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
     let row = |k: NodeKind| match k {
         NodeKind::Router | NodeKind::External => 0,
         NodeKind::Switch | NodeKind::OvsSwitch | NodeKind::Host => 1,
-        NodeKind::Pc | NodeKind::Vm => 2,
+        NodeKind::Pc | NodeKind::Vm | NodeKind::Azure => 2,
     };
     let base_y = 120.0 + row(kind) as f32 * DY;
     let max_x = t

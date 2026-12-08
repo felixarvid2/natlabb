@@ -40,10 +40,14 @@ pub enum NodeKind {
     /// Ett gränssnitt som redan finns på datorn (nätverkskort, `virbr0`,
     /// `vnet3`, `vboxnet0` ...) och kopplas in i en switch.
     External,
+    /// En virtuell maskin i Microsoft Azure som nås genom en tunnel
+    /// (WireGuard med VXLAN inuti, se `crate::azure`). Som `Vm` har den ett
+    /// enda gränssnitt (VXLAN-enheten) som hamnar hos den andra sidan.
+    Azure,
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 7] = [
+    pub const ALL: [NodeKind; 8] = [
         NodeKind::Pc,
         NodeKind::Router,
         NodeKind::Switch,
@@ -51,6 +55,7 @@ impl NodeKind {
         NodeKind::Host,
         NodeKind::Vm,
         NodeKind::External,
+        NodeKind::Azure,
     ];
 
     /// Svenskt namn att visa i gränssnittet.
@@ -63,6 +68,7 @@ impl NodeKind {
             NodeKind::Host => "Värd",
             NodeKind::Vm => "Virtuell maskin",
             NodeKind::External => "Befintligt gränssnitt",
+            NodeKind::Azure => "Azure-VM",
         }
     }
 
@@ -76,6 +82,7 @@ impl NodeKind {
             NodeKind::Host => "vard",
             NodeKind::Vm => "vm",
             NodeKind::External => "ext",
+            NodeKind::Azure => "az",
         }
     }
 
@@ -91,7 +98,7 @@ impl NodeKind {
 
     /// Har noden bara ett gränssnitt, som hamnar hos den andra sidan?
     pub fn is_single_iface(self) -> bool {
-        matches!(self, NodeKind::Vm | NodeKind::External)
+        matches!(self, NodeKind::Vm | NodeKind::External | NodeKind::Azure)
     }
 }
 
@@ -142,6 +149,57 @@ pub struct Node {
     /// För `Vm`.
     #[serde(default)]
     pub vm: VmConfig,
+    /// För `Azure`.
+    #[serde(default, skip_serializing_if = "AzureConfig::is_empty")]
+    pub azure: AzureConfig,
+}
+
+/// En Azure-VM som kopplas in i nätet. Allt utom `addrs`, `routes` och
+/// `port` fylls i av programmet när användaren väljer en VM i listan från
+/// `az vm list` och trycker på Anslut.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AzureConfig {
+    /// Prenumerationens id (`az account show --query id`). Tom = den som är vald i az.
+    #[serde(default)]
+    pub subscription: String,
+    #[serde(default)]
+    pub resource_group: String,
+    /// VM:ens namn i Azure.
+    #[serde(default)]
+    pub vm_name: String,
+    /// VM:ens publika IP-adress (tunnelns andra ände). Uppdateras vid Anslut.
+    #[serde(default)]
+    pub public_ip: String,
+    /// Labbadresser inuti Azure-VM:en, på dess VXLAN-gränssnitt
+    /// (`vx-natlabb`), t.ex. `192.168.1.50/24`.
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    /// Extra rutter inuti Azure-VM:en, t.ex. `192.168.2.0/24 via 192.168.1.1`.
+    /// Aldrig en standardrutt: då tappar VM:en kontakten med internet och Azure.
+    #[serde(default)]
+    pub routes: Vec<String>,
+    /// UDP-port för WireGuard i Azure-VM:en. 0 = `azure::DEFAULT_PORT`.
+    #[serde(default)]
+    pub port: u16,
+    /// Azure-VM:ens publika WireGuard-nyckel. Sätts av Anslut; tom = inte ansluten än.
+    #[serde(default)]
+    pub remote_pubkey: String,
+}
+
+impl AzureConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == AzureConfig::default()
+    }
+
+    /// Har användaren valt en VM i Azure?
+    pub fn chosen(&self) -> bool {
+        !self.vm_name.is_empty() && !self.resource_group.is_empty()
+    }
+
+    /// Är Azure-sidan förberedd (nycklar utbytta)? Först då kan tunneln byggas.
+    pub fn connected(&self) -> bool {
+        self.chosen() && !self.remote_pubkey.is_empty() && !self.public_ip.is_empty()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -496,6 +554,7 @@ impl Topology {
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
+            azure: AzureConfig::default(),
         });
         id
     }
@@ -599,6 +658,11 @@ impl Topology {
                 s
             }
             NodeKind::External => n.name.clone(),
+            NodeKind::Azure => {
+                let mut s = format!("vx-{}", n.name);
+                s.truncate(MAX_IFNAME);
+                s
+            }
         }
     }
 
@@ -645,8 +709,8 @@ impl Topology {
     /// Namnrymden en nod lever i (`None` = värdens).
     pub fn node_ns(&self, id: NodeId) -> Option<String> {
         let n = self.node(id)?;
-        if n.kind == NodeKind::Vm {
-            // En VM:s TAP ligger hos den andra sidan.
+        if matches!(n.kind, NodeKind::Vm | NodeKind::Azure) {
+            // En VM:s TAP (och en Azure-VM:s VXLAN-enhet) ligger hos den andra sidan.
             let l = self.links_of(id).next()?;
             let other = self.node(l.other(id))?;
             return other.netns().map(String::from);

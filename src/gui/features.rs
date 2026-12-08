@@ -942,6 +942,7 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
         NodeKind::OvsSwitch => ("switch med VLAN", "En switch med fler funktioner, bland annat VLAN och VXLAN"),
         NodeKind::Host => ("din egen dator", "Representerar datorn du sitter vid, så att nätet kan nå den"),
         NodeKind::Vm => ("riktig virtuell dator", "En virtuell maskin med eget operativsystem (kräver QEMU)"),
+        NodeKind::Azure => ("VM i Microsoft Azure", "En VM i Azure som kopplas in genom en tunnel (kräver az)"),
         NodeKind::External => ("befintligt nätkort", "Kopplar in ett nätkort som redan finns på datorn"),
     }
 }

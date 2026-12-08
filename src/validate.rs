@@ -769,7 +769,7 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
         }
         let links: Vec<_> = t.links_of(n.id).filter(|l| l.a.node != l.b.node).collect();
         match n.kind {
-            NodeKind::Vm | NodeKind::External => {
+            NodeKind::Vm | NodeKind::External | NodeKind::Azure => {
                 let what = if n.kind == NodeKind::Vm {
                     "Den virtuella maskinen"
                 } else {
