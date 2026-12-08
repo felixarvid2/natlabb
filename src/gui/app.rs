@@ -24,6 +24,8 @@ use crate::validate::{self, Problem};
 
 #[path = "direct.rs"]
 mod direct;
+#[path = "updater.rs"]
+mod updater;
 
 const PREFS_KEY: &str = "natlabb_prefs";
 const MAX_UNDO: usize = 100;
@@ -46,6 +48,16 @@ struct Prefs {
     dark: bool,
     #[serde(default)]
     last_script_dir: Option<PathBuf>,
+    #[serde(default = "yes")]
+    check_updates: bool,
+    #[serde(default)]
+    last_update_check: i64,
+    #[serde(default)]
+    skipped_version: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Prefs {
@@ -55,6 +67,9 @@ impl Default for Prefs {
             last_file: None,
             dark: true,
             last_script_dir: None,
+            check_updates: true,
+            last_update_check: 0,
+            skipped_version: None,
         }
     }
 }
@@ -77,6 +92,7 @@ enum Then {
     Teardown,
     RunScript(PathBuf),
     Discover,
+    Install(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +127,8 @@ enum Route {
     Poll(Option<String>),
     Log(u64),
     Script,
+    /// Installation av en ny version (loggpostens nyckel).
+    Update(u64),
 }
 
 struct RunningPlan {
@@ -191,6 +209,7 @@ pub struct App {
     ping: Option<PingDlg>,
     /// (vad som ska göras efter anslutningen, antal ritade bilder sedan begäran).
     connect: Option<(Then, u8)>,
+    upd: updater::Upd,
     mode: Mode,
     /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
     pending_since: Option<Instant>,
@@ -367,6 +386,7 @@ impl App {
             help: None,
             ping: None,
             connect: None,
+            upd: updater::Upd::default(),
             mode,
             pending_since,
             last_change: None,
@@ -382,6 +402,7 @@ impl App {
         if auto_connect {
             app.connect = Some((Then::Nothing, 0));
         }
+        app.auto_update_check();
         app
     }
 
@@ -805,6 +826,7 @@ impl App {
                     Then::Nothing => self.toast("Ansluten."),
                     Then::RunScript(p) => self.run_script_now(p),
                     Then::Discover => self.discover_now(),
+                    Then::Install(p) => self.install_now(p),
                 }
             }
             Err(e) => self.message(
@@ -884,7 +906,7 @@ impl App {
             }
         }
         self.routes
-            .retain(|_, r| matches!(r, Route::Log(_) | Route::Script));
+            .retain(|_, r| matches!(r, Route::Log(_) | Route::Script | Route::Update(_)));
     }
 
     fn plan_done(&mut self, ok: bool) {
@@ -989,6 +1011,7 @@ impl App {
                     self.exec = None;
                     self.routes.clear();
                     self.round = None;
+                    self.install_down();
                     self.script_job = None;
                     self.bottom.script_running = false;
                     for c in &mut self.bottom.consoles {
@@ -1041,6 +1064,12 @@ impl App {
                     let b = r.buf.entry(job).or_default();
                     b.push_str(&text);
                     b.push('\n');
+                }
+            }
+            Some(Route::Update(key)) => {
+                if let Some(e) = self.bottom.log_mut(key) {
+                    e.output.push_str(&text);
+                    e.output.push('\n');
                 }
             }
             Some(Route::Script) => {
@@ -1105,6 +1134,7 @@ impl App {
                     self.finish_round();
                 }
             }
+            Route::Update(key) => self.install_exit(key, code, error),
             Route::Script => {
                 self.script_job = None;
                 let b = &mut self.bottom;
@@ -1790,6 +1820,12 @@ impl App {
                     self.help = Some(Help::Vm);
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Sök efter uppdateringar").clicked() {
+                    self.start_update_check(true);
+                    ui.close();
+                }
+                ui.checkbox(&mut self.prefs.check_updates, "Sök efter uppdateringar automatiskt");
             });
         });
     }
@@ -2250,6 +2286,7 @@ impl App {
             egui::Window::new(title).open(&mut open).default_width(520.0).show(ctx, |ui| match h {
                 Help::About => {
                     ui.label(RichText::new("Nätlabb").strong().size(18.0));
+                    ui.label(format!("Version {}", crate::update::CURRENT));
                     ui.label(
                         "Rita ett nät som i Cisco Packet Tracer, men bygg det på riktigt i Linux: namnrymder \
                          (ip netns), veth-par, Linuxbryggor, Open vSwitch, VXLAN och TAP-gränssnitt för riktiga \
@@ -2477,6 +2514,7 @@ impl eframe::App for App {
             self.toolbar(ui, changed_since_build);
             ui.add_space(2.0);
         });
+        self.update_banner(ui);
         egui::Panel::left("tools")
             .resizable(false)
             .exact_size(200.0)
@@ -2530,6 +2568,8 @@ impl eframe::App for App {
         self.bottom_actions(bottom_actions);
         self.dialogs(&ctx);
         self.direct_dialogs(&ctx);
+        self.update_windows(&ctx);
+        self.poll_update(&ctx);
 
         // Ändringar: ångra-steg, smutsflagga, kontroller.
         if self.topo != before {

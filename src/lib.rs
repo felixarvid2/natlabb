@@ -7,6 +7,7 @@ pub mod model;
 pub mod plan;
 pub mod status;
 pub mod templates;
+pub mod update;
 pub mod validate;
 
 #[cfg(feature = "gui")]

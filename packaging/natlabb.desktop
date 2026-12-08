@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nätlabb
+GenericName=Virtuella nät
+Comment=Rita ett nät och bygg det på riktigt i Linux
+Exec=natlabb %f
+Icon=natlabb
+Terminal=false
+Categories=Network;Education;System;
+Keywords=nätverk;namnrymd;veth;switch;vlan;vxlan;open vswitch;packet tracer;
+MimeType=application/json;
+StartupWMClass=natlabb
