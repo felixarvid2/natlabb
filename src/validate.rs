@@ -1,0 +1,1456 @@
+//! Kontroller av en topologi innan den byggs.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+use crate::model::{Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// Nätet går inte att bygga.
+    Error,
+    /// Det går att bygga, men troligen inte som du tänkt.
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub severity: Severity,
+    pub node: Option<NodeId>,
+    pub link: Option<LinkId>,
+    /// Meddelande på svenska.
+    pub message: String,
+}
+
+/// Alla problem i topologin, fel först.
+pub fn validate(t: &Topology) -> Vec<Problem> {
+    let mut out = Vec::new();
+    check_node_names(t, &mut out);
+    check_links(t, &mut out);
+    check_interface_names(t, &mut out);
+    check_nodes(t, &mut out);
+    out.sort_by_key(|p| p.severity);
+    out
+}
+
+pub fn has_errors(problems: &[Problem]) -> bool {
+    problems.iter().any(|p| p.severity == Severity::Error)
+}
+
+fn push(out: &mut Vec<Problem>, severity: Severity, node: Option<NodeId>, link: Option<LinkId>, msg: String) {
+    out.push(Problem {
+        severity,
+        node,
+        link,
+        message: msg,
+    });
+}
+
+fn error(out: &mut Vec<Problem>, node: Option<NodeId>, link: Option<LinkId>, msg: String) {
+    push(out, Severity::Error, node, link, msg);
+}
+
+fn warning(out: &mut Vec<Problem>, node: Option<NodeId>, link: Option<LinkId>, msg: String) {
+    push(out, Severity::Warning, node, link, msg);
+}
+
+// ---------- Hjälpfunktioner för adresser ----------
+
+/// `ip/len` med prefixlängd inom intervallet för adresstypen.
+fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
+    let (ip, len) = s.trim().split_once('/')?;
+    let ip: IpAddr = ip.trim().parse().ok()?;
+    let len: u8 = len.trim().parse().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    (len <= max).then_some((ip, len))
+}
+
+fn ip_bits(ip: IpAddr) -> (u128, u8) {
+    match ip {
+        IpAddr::V4(a) => (u32::from(a) as u128, 32),
+        IpAddr::V6(a) => (u128::from(a), 128),
+    }
+}
+
+/// Ligger `ip` i nätet `net/len`? Olika adresstyper ger alltid falskt.
+fn subnet_contains(net: IpAddr, len: u8, ip: IpAddr) -> bool {
+    if net.is_ipv4() != ip.is_ipv4() {
+        return false;
+    }
+    let (n, bits) = ip_bits(net);
+    let (i, _) = ip_bits(ip);
+    let shift = u32::from(bits.saturating_sub(len));
+    if shift >= 128 {
+        true
+    } else {
+        (n >> shift) == (i >> shift)
+    }
+}
+
+// ---------- Namn ----------
+
+/// Varför ett namn inte duger som gränssnittsnamn i Linux.
+fn ifname_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        Some("namnet är tomt".into())
+    } else if name.len() > MAX_IFNAME {
+        Some(format!("namnet är längre än {MAX_IFNAME} tecken"))
+    } else if name == "lo" {
+        Some("namnet `lo` är reserverat".into())
+    } else if name.chars().any(|c| c == '/' || c == ':' || c.is_whitespace()) {
+        Some("namnet får inte innehålla '/', ':' eller mellanslag".into())
+    } else {
+        None
+    }
+}
+
+fn check_node_names(t: &Topology, out: &mut Vec<Problem>) {
+    let mut seen: Vec<&str> = Vec::new();
+    for n in &t.nodes {
+        let name = n.name.as_str();
+        if name.is_empty() {
+            error(out, Some(n.id), None, "En enhet saknar namn.".into());
+            continue;
+        }
+        if seen.contains(&name) {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!("Namnet `{name}` används av flera enheter."),
+            );
+        }
+        seen.push(name);
+        if name.starts_with('-')
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Namnet `{name}` får bara ha bokstäver A-Z, siffror, '_', '.' och '-', och inte börja med '-'."
+                ),
+            );
+        }
+        if matches!(
+            n.kind,
+            NodeKind::Switch | NodeKind::OvsSwitch | NodeKind::External
+        ) && name.len() > MAX_IFNAME
+        {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Namnet `{name}` är för långt: det är ett gränssnittsnamn och får ha högst {MAX_IFNAME} tecken."
+                ),
+            );
+        }
+    }
+}
+
+// ---------- Länkar ----------
+
+fn check_links(t: &Topology, out: &mut Vec<Problem>) {
+    // Adresser i hela topologin, för att hitta dubbletter.
+    let mut all_addrs: BTreeMap<IpAddr, Vec<NodeId>> = BTreeMap::new();
+
+    for l in &t.links {
+        let (Some(na), Some(nb)) = (t.node(l.a.node), t.node(l.b.node)) else {
+            error(
+                out,
+                None,
+                Some(l.id),
+                "En kabel går till en enhet som inte finns.".into(),
+            );
+            continue;
+        };
+        if l.a.node == l.b.node {
+            error(
+                out,
+                Some(na.id),
+                Some(l.id),
+                format!("En kabel går från `{}` till sig själv.", na.name),
+            );
+            continue;
+        }
+        if na.kind.is_single_iface() && nb.kind.is_single_iface() {
+            error(
+                out,
+                Some(na.id),
+                Some(l.id),
+                format!(
+                    "`{}` och `{}` kan inte kopplas ihop: ingen av dem har ett eget gränssnitt.",
+                    na.name, nb.name
+                ),
+            );
+        } else {
+            for (n, p) in [(na, nb), (nb, na)] {
+                if n.kind == NodeKind::External && !p.kind.is_switch() {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(l.id),
+                        format!(
+                            "Det befintliga gränssnittet `{}` måste kopplas till en switch, inte till `{}`.",
+                            n.name, p.name
+                        ),
+                    );
+                }
+            }
+        }
+
+        for (ep, peer, n, pn) in [(&l.a, &l.b, na, nb), (&l.b, &l.a, nb, na)] {
+            // VM och befintligt kort har inga egna inställningar; de som
+            // gäller står på den andra änden.
+            if n.kind.is_single_iface() {
+                continue;
+            }
+            let ifname = placed_name(t, ep, peer);
+            check_addrs(t, out, n.id, l.id, &ifname, ep, &mut all_addrs);
+            if let Some(mtu) = ep.iface.mtu
+                && !(68..=65535).contains(&mtu)
+            {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!("MTU {mtu} på `{ifname}` måste vara mellan 68 och 65535."),
+                );
+            }
+            check_vlan(out, n.id, Some(l.id), &ifname, n.kind, pn.kind, &ep.iface.vlan);
+            check_subifaces(out, n, l.id, &ifname, ep, &mut all_addrs);
+        }
+    }
+
+    for (ip, nodes) in all_addrs {
+        if nodes.len() > 1 {
+            warning(
+                out,
+                nodes.get(1).copied(),
+                None,
+                format!("Adressen {ip} används på flera ställen i nätet."),
+            );
+        }
+    }
+}
+
+/// Gränssnittsnamnet för änden `ep` (med hänsyn till VM/befintligt kort).
+fn placed_name(t: &Topology, ep: &Endpoint, peer: &Endpoint) -> String {
+    t.placement(ep, peer)
+        .map(|p| p.ifname)
+        .unwrap_or_else(|| ep.iface.name.clone())
+}
+
+fn check_addrs(
+    t: &Topology,
+    out: &mut Vec<Problem>,
+    node: NodeId,
+    link: LinkId,
+    ifname: &str,
+    ep: &Endpoint,
+    all: &mut BTreeMap<IpAddr, Vec<NodeId>>,
+) {
+    // Bara switchportar: en `Host` med `in_root` är datorn själv, där adresser hör hemma.
+    let in_root = t.node(node).is_some_and(|n| !n.is_l3());
+    for a in &ep.iface.addrs {
+        match parse_cidr(a) {
+            Some((ip, _)) => all.entry(ip).or_default().push(node),
+            None => error(
+                out,
+                Some(node),
+                Some(link),
+                format!("Adressen `{a}` på `{ifname}` är ogiltig. Skriv den som 10.0.0.1/24."),
+            ),
+        }
+    }
+    if in_root && !ep.iface.addrs.is_empty() {
+        warning(
+            out,
+            Some(node),
+            Some(link),
+            format!("`{ifname}` ligger i värdens namnrymd, så adressen skulle hamna på din egen dator."),
+        );
+    }
+}
+
+fn check_subifaces(
+    out: &mut Vec<Problem>,
+    n: &Node,
+    link: LinkId,
+    ifname: &str,
+    ep: &Endpoint,
+    all: &mut BTreeMap<IpAddr, Vec<NodeId>>,
+) {
+    if ep.iface.vlans.is_empty() {
+        return;
+    }
+    if !n.is_l3() {
+        warning(
+            out,
+            Some(n.id),
+            Some(link),
+            format!(
+                "VLAN-undergränssnitt på `{ifname}` går bara att göra i en dator, router eller värd och ignoreras."
+            ),
+        );
+        return;
+    }
+    let mut seen: Vec<u16> = Vec::new();
+    for s in &ep.iface.vlans {
+        let name = s.name(ifname);
+        if !(1..=4094).contains(&s.vid) {
+            error(
+                out,
+                Some(n.id),
+                Some(link),
+                format!("VLAN-id {} på `{name}` måste vara mellan 1 och 4094.", s.vid),
+            );
+        }
+        if seen.contains(&s.vid) {
+            error(
+                out,
+                Some(n.id),
+                Some(link),
+                format!("VLAN {} finns flera gånger på `{ifname}`.", s.vid),
+            );
+        }
+        seen.push(s.vid);
+        if let Some(why) = ifname_problem(&name) {
+            error(
+                out,
+                Some(n.id),
+                Some(link),
+                format!("Undergränssnittet `{name}` är ogiltigt: {why}."),
+            );
+        }
+        for a in &s.addrs {
+            match parse_cidr(a) {
+                Some((ip, _)) => all.entry(ip).or_default().push(n.id),
+                None => error(
+                    out,
+                    Some(n.id),
+                    Some(link),
+                    format!("Adressen `{a}` på `{name}` är ogiltig. Skriv den som 10.0.0.1/24."),
+                ),
+            }
+        }
+        if let Some(mtu) = s.mtu
+            && !(68..=65535).contains(&mtu)
+        {
+            error(
+                out,
+                Some(n.id),
+                Some(link),
+                format!("MTU {mtu} på `{name}` måste vara mellan 68 och 65535."),
+            );
+        }
+    }
+}
+
+fn check_vlan(
+    out: &mut Vec<Problem>,
+    node: NodeId,
+    link: Option<LinkId>,
+    ifname: &str,
+    kind: NodeKind,
+    peer_kind: NodeKind,
+    vlan: &VlanMode,
+) {
+    if kind != NodeKind::OvsSwitch {
+        if *vlan != VlanMode::None {
+            warning(
+                out,
+                Some(node),
+                link,
+                format!("VLAN på `{ifname}` används bara i Open vSwitch och ignoreras."),
+            );
+        }
+        return;
+    }
+    let ok = |id: u16| (1..=4094).contains(&id);
+    match vlan {
+        VlanMode::None => {
+            if matches!(peer_kind, NodeKind::Pc | NodeKind::Vm) {
+                warning(
+                    out,
+                    Some(node),
+                    link,
+                    format!(
+                        "Porten `{ifname}` har inget VLAN och är därför en trunk för alla VLAN i Open vSwitch, \
+                         inte en accessport i VLAN 1 som på Cisco."
+                    ),
+                );
+            }
+        }
+        VlanMode::Access(id) => {
+            if !ok(*id) {
+                error(
+                    out,
+                    Some(node),
+                    link,
+                    format!("VLAN-id {id} på `{ifname}` måste vara mellan 1 och 4094."),
+                );
+            }
+        }
+        VlanMode::Trunk(ids) => {
+            if ids.is_empty() {
+                error(
+                    out,
+                    Some(node),
+                    link,
+                    format!("Trunken på `{ifname}` har inga VLAN i listan."),
+                );
+            }
+            for id in ids.iter().filter(|id| !ok(**id)) {
+                error(
+                    out,
+                    Some(node),
+                    link,
+                    format!("VLAN-id {id} på `{ifname}` måste vara mellan 1 och 4094."),
+                );
+            }
+        }
+    }
+}
+
+// ---------- Gränssnittsnamn per namnrymd ----------
+
+type Registry = BTreeMap<Option<String>, Vec<(String, Option<NodeId>, Option<LinkId>)>>;
+
+fn check_interface_names(t: &Topology, out: &mut Vec<Problem>) {
+    let mut reg: Registry = BTreeMap::new();
+
+    for l in &t.links {
+        if l.a.node == l.b.node {
+            continue;
+        }
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(p) = t.placement(ep, peer) else { continue };
+            if let Some(why) = ifname_problem(&p.ifname) {
+                let shown = if p.ifname.is_empty() {
+                    "(tomt)"
+                } else {
+                    p.ifname.as_str()
+                };
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!("Gränssnittet `{shown}` är ogiltigt: {why}."),
+                );
+            }
+            if t.node(ep.node).is_some_and(|n| n.is_l3()) {
+                for s in &ep.iface.vlans {
+                    reg.entry(p.ns.clone())
+                        .or_default()
+                        .push((s.name(&p.ifname), Some(ep.node), Some(l.id)));
+                }
+            }
+            reg.entry(p.ns)
+                .or_default()
+                .push((p.ifname, Some(ep.node), Some(l.id)));
+        }
+    }
+
+    for n in &t.nodes {
+        match n.kind {
+            NodeKind::Switch | NodeKind::OvsSwitch => {
+                reg.entry(None)
+                    .or_default()
+                    .push((n.name.clone(), Some(n.id), None));
+                for v in &n.switch.vxlans {
+                    if let Some(why) = ifname_problem(&v.name) {
+                        error(
+                            out,
+                            Some(n.id),
+                            None,
+                            format!("VXLAN `{}` i `{}` är ogiltig: {why}.", v.name, n.name),
+                        );
+                    }
+                    reg.entry(None)
+                        .or_default()
+                        .push((v.name.clone(), Some(n.id), None));
+                }
+            }
+            // Med en länk står kortets namn redan som gränssnitt på switchen.
+            NodeKind::External if t.links_of(n.id).next().is_none() => {
+                reg.entry(None)
+                    .or_default()
+                    .push((n.name.clone(), Some(n.id), None));
+            }
+            NodeKind::Host => {
+                let key = n.netns().map(String::from);
+                let bridge = n.ns.bridge_name().to_string();
+                // På datorn själv skapas bryggan bara om något ska kopplas till den.
+                if !n.ns.in_root || host_makes_bridge(t, n) {
+                    if let Some(why) = ifname_problem(&bridge) {
+                        error(
+                            out,
+                            Some(n.id),
+                            None,
+                            format!("Bryggan `{bridge}` i `{}` är ogiltig: {why}.", n.name),
+                        );
+                    }
+                    reg.entry(key.clone())
+                        .or_default()
+                        .push((bridge, Some(n.id), None));
+                }
+                for v in &n.ns.vxlans {
+                    if let Some(why) = ifname_problem(&v.name) {
+                        error(
+                            out,
+                            Some(n.id),
+                            None,
+                            format!("VXLAN `{}` i `{}` är ogiltig: {why}.", v.name, n.name),
+                        );
+                    }
+                    reg.entry(key.clone())
+                        .or_default()
+                        .push((v.name.clone(), Some(n.id), None));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (ns, names) in &reg {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut reported: Vec<&str> = Vec::new();
+        for (name, node, link) in names {
+            if name.is_empty() {
+                continue;
+            }
+            if seen.contains(&name.as_str()) {
+                if !reported.contains(&name.as_str()) {
+                    reported.push(name);
+                    let place = match ns {
+                        None => "värdens namnrymd".to_string(),
+                        Some(n) => format!("namnrymden `{n}`"),
+                    };
+                    error(
+                        out,
+                        *node,
+                        *link,
+                        format!("Gränssnittsnamnet `{name}` används flera gånger i {place}."),
+                    );
+                }
+            } else {
+                seen.push(name);
+            }
+        }
+    }
+}
+
+/// Skapas en brygga i värden? Sant om något gränssnitt eller någon tunnel ska kopplas till den.
+fn host_makes_bridge(t: &Topology, n: &Node) -> bool {
+    n.ns.vxlans.iter().any(|v| v.bridged)
+        || t.links_of(n.id)
+            .filter(|l| l.a.node != l.b.node)
+            .any(|l| l.ends_for(n.id).is_some_and(|(ep, _)| ep.iface.bridged))
+}
+
+/// Namn och adresser på gränssnitten i datorns egen namnrymd (värdar med `in_root`).
+fn root_host_info(t: &Topology) -> (Vec<String>, Vec<IpAddr>) {
+    let mut names = Vec::new();
+    let mut ips = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Host && n.ns.in_root)
+    {
+        for l in t.links_of(n.id).filter(|l| l.a.node != l.b.node) {
+            let Some((ep, peer)) = l.ends_for(n.id) else {
+                continue;
+            };
+            let Some(p) = t.placement(ep, peer) else { continue };
+            for s in &ep.iface.vlans {
+                names.push(s.name(&p.ifname));
+                ips.extend(s.addrs.iter().filter_map(|a| parse_cidr(a)).map(|(ip, _)| ip));
+            }
+            names.push(p.ifname);
+            ips.extend(
+                ep.iface
+                    .addrs
+                    .iter()
+                    .filter_map(|a| parse_cidr(a))
+                    .map(|(ip, _)| ip),
+            );
+        }
+        names.push(n.ns.bridge_name().to_string());
+        names.extend(n.ns.vxlans.iter().map(|v| v.name.clone()));
+    }
+    (names, ips)
+}
+
+/// Obalanserade `{` och `}` i en nft-regeluppsättning (hoppar över kommentarer och citat).
+fn nft_unbalanced(s: &str) -> bool {
+    let mut depth: i32 = 0;
+    let mut in_str = false;
+    let mut in_comment = false;
+    for c in s.chars() {
+        match c {
+            '\n' => in_comment = false,
+            _ if in_comment => {}
+            '"' => in_str = !in_str,
+            _ if in_str => {}
+            '#' => in_comment = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth != 0
+}
+
+/// Kontroller som är gemensamma för VXLAN på en värd och på en switch.
+fn check_vxlan_common(out: &mut Vec<Problem>, id: NodeId, v: &Vxlan) {
+    let vn = &v.name;
+    if !(1..=16_777_215).contains(&v.vni) {
+        error(
+            out,
+            Some(id),
+            None,
+            format!("VNI {} på `{vn}` måste vara mellan 1 och 16777215.", v.vni),
+        );
+    }
+    for (what, val) in [("local", &v.local), ("remote", &v.remote)] {
+        if val.trim().parse::<IpAddr>().is_err() {
+            error(
+                out,
+                Some(id),
+                None,
+                format!("{what}-adressen `{val}` på `{vn}` är ingen giltig IP-adress."),
+            );
+        }
+    }
+    if v.dstport == 0 {
+        error(out, Some(id), None, format!("Porten på `{vn}` får inte vara 0."));
+    } else if v.dstport != 4789 {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "`{vn}` använder port {}. Linux väljer 8472 om porten inte anges; standard är 4789.",
+                v.dstport
+            ),
+        );
+    }
+}
+
+fn check_switch_vxlans(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
+    if n.switch.vxlans.is_empty() {
+        return;
+    }
+    let (root_names, root_ips) = root_host_info(t);
+    for v in &n.switch.vxlans {
+        check_vxlan_common(out, n.id, v);
+        let vn = &v.name;
+        let dev = v.dev.trim();
+        if !dev.is_empty()
+            && !root_names.iter().any(|d| d == dev)
+            && !std::path::Path::new("/sys/class/net").join(dev).exists()
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!("`{vn}` använder `{dev}` som underlay, men det gränssnittet finns inte på datorn."),
+            );
+        }
+        if let Ok(ip) = v.local.trim().parse::<IpAddr>()
+            && !root_ips.contains(&ip)
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "`{vn}`: local måste vara en adress på datorn, men {ip} finns inte på någon dator-värd i nätet."
+                ),
+            );
+        }
+        // Samma regler som för en port; ingen peer att jämföra med.
+        check_vlan(out, n.id, None, vn, n.kind, NodeKind::Switch, &v.vlan);
+    }
+}
+
+// ---------- Noder ----------
+
+fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
+    let root_hosts: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Host && n.ns.in_root)
+        .collect();
+    if root_hosts.len() > 1 {
+        let names: Vec<_> = root_hosts.iter().map(|n| format!("`{}`", n.name)).collect();
+        error(
+            out,
+            root_hosts.get(1).map(|n| n.id),
+            None,
+            format!(
+                "Bara en värd kan vara datorn själv, men {} är det.",
+                names.join(", ")
+            ),
+        );
+    }
+    for n in &t.nodes {
+        if n.kind != NodeKind::Host && n.ns.in_root {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!("`{}` kan inte vara datorn själv; bara en värd kan det.", n.name),
+            );
+        }
+        let links: Vec<_> = t.links_of(n.id).filter(|l| l.a.node != l.b.node).collect();
+        match n.kind {
+            NodeKind::Vm | NodeKind::External => {
+                let what = if n.kind == NodeKind::Vm {
+                    "Den virtuella maskinen"
+                } else {
+                    "Det befintliga gränssnittet"
+                };
+                match links.len() {
+                    0 => warning(
+                        out,
+                        Some(n.id),
+                        None,
+                        format!("{what} `{}` är inte kopplad till något.", n.name),
+                    ),
+                    1 => {}
+                    k => error(
+                        out,
+                        Some(n.id),
+                        None,
+                        format!("{what} `{}` har {k} kablar men får bara ha en.", n.name),
+                    ),
+                }
+                if n.kind == NodeKind::External {
+                    let ifname = links
+                        .first()
+                        .and_then(|l| l.ends_for(n.id))
+                        .map(|(ep, _)| ep.iface.name.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| n.name.clone());
+                    if !std::path::Path::new("/sys/class/net").join(&ifname).exists() {
+                        warning(
+                            out,
+                            Some(n.id),
+                            None,
+                            format!("Gränssnittet `{ifname}` finns inte på den här datorn."),
+                        );
+                    }
+                }
+            }
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host => check_ns_node(t, out, n.id),
+            NodeKind::Switch | NodeKind::OvsSwitch => check_switch_vxlans(t, out, n),
+        }
+    }
+}
+
+fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
+    let Some(n) = t.node(id) else { return };
+
+    // Nodens gränssnitt och adresser.
+    let mut ifnames: Vec<String> = Vec::new();
+    let mut addrs: Vec<(IpAddr, u8)> = Vec::new();
+    let mut subnames: Vec<String> = Vec::new();
+    for l in t.links_of(id).filter(|l| l.a.node != l.b.node) {
+        if let Some((ep, peer)) = l.ends_for(id) {
+            let pname = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
+            addrs.extend(ep.iface.addrs.iter().filter_map(|a| parse_cidr(a)));
+            for s in &ep.iface.vlans {
+                subnames.push(s.name(&pname));
+                addrs.extend(s.addrs.iter().filter_map(|a| parse_cidr(a)));
+            }
+            ifnames.push(pname);
+        }
+    }
+
+    if n.kind == NodeKind::Host
+        && n.ns.in_root
+        && (n.ns.forwarding
+            || !n.ns.gateway.trim().is_empty()
+            || !n.ns.routes.is_empty()
+            || !n.ns.nft.trim().is_empty())
+    {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "`{}` är datorn själv: vidarebefordran, gateway, rutter och brandvägg rörs inte på din dator; ställ in det själv.",
+                n.name
+            ),
+        );
+    }
+
+    if nft_unbalanced(&n.ns.nft) {
+        error(
+            out,
+            Some(id),
+            None,
+            format!("Brandväggsreglerna i `{}` har fler eller färre {{ än }}.", n.name),
+        );
+    }
+
+    if n.kind == NodeKind::Router && !n.ns.forwarding {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "Routern `{}` har vidarebefordran avstängd och skickar inte vidare paket.",
+                n.name
+            ),
+        );
+    }
+
+    let gw = n.ns.gateway.trim();
+    if !gw.is_empty() {
+        match gw.parse::<IpAddr>() {
+            Err(_) => error(
+                out,
+                Some(id),
+                None,
+                format!("Gatewayen `{gw}` i `{}` är ingen giltig IP-adress.", n.name),
+            ),
+            Ok(ip) => {
+                if !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
+                    warning(
+                        out,
+                        Some(id),
+                        None,
+                        format!(
+                            "Gatewayen {ip} i `{}` ligger inte i något nät som noden har en adress i.",
+                            n.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut route_devs = ifnames.clone();
+    route_devs.extend(subnames);
+    if n.kind == NodeKind::Host {
+        route_devs.push(n.ns.bridge_name().to_string());
+        route_devs.extend(n.ns.vxlans.iter().map(|v| v.name.clone()));
+    }
+    for r in &n.ns.routes {
+        let dest = r.dest.trim();
+        if dest != "default" && parse_cidr(dest).is_none() {
+            error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "Rutten till `{dest}` i `{}` är ogiltig. Skriv mål som 10.0.0.0/24 eller default.",
+                    n.name
+                ),
+            );
+        }
+        let via = r.via.trim();
+        if !via.is_empty() && via.parse::<IpAddr>().is_err() {
+            error(
+                out,
+                Some(id),
+                None,
+                format!("Nästa hopp `{via}` i rutten till `{dest}` är ingen giltig IP-adress."),
+            );
+        }
+        let dev = r.dev.trim();
+        if !dev.is_empty() && !route_devs.iter().any(|d| d == dev) {
+            error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "Rutten till `{dest}` i `{}` använder `{dev}`, som inte finns i noden.",
+                    n.name
+                ),
+            );
+        }
+    }
+
+    if n.kind == NodeKind::Host {
+        for v in &n.ns.vxlans {
+            let vn = &v.name;
+            check_vxlan_common(out, id, v);
+            if v.dev.trim().is_empty() {
+                error(
+                    out,
+                    Some(id),
+                    None,
+                    format!("`{vn}` saknar underlay-gränssnitt (dev)."),
+                );
+            } else if !ifnames.iter().any(|d| d == v.dev.trim()) {
+                error(
+                    out,
+                    Some(id),
+                    None,
+                    format!(
+                        "`{vn}` använder `{}` som underlay, men det gränssnittet finns inte i `{}`.",
+                        v.dev, n.name
+                    ),
+                );
+            }
+            check_vlan(out, id, None, vn, NodeKind::Host, NodeKind::Host, &v.vlan);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeKind::*, Route, Vxlan};
+
+    fn has(ps: &[Problem], sev: Severity, text: &str) -> bool {
+        ps.iter().any(|p| p.severity == sev && p.message.contains(text))
+    }
+
+    fn pc_pc() -> (Topology, NodeId, NodeId, LinkId) {
+        let mut t = Topology::default();
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let b = t.add_node(Pc, [200.0, 0.0]);
+        let l = t.add_link(a, b);
+        (t, a, b, l)
+    }
+
+    #[test]
+    fn empty_topology_is_fine() {
+        assert!(validate(&Topology::default()).is_empty());
+    }
+
+    #[test]
+    fn plain_pcs_are_fine() {
+        let (t, ..) = pc_pc();
+        assert!(validate(&t).is_empty());
+    }
+
+    #[test]
+    fn duplicate_and_bad_node_names() {
+        let (mut t, a, b, _) = pc_pc();
+        t.node_mut(b).unwrap().name = "pc1".into();
+        assert!(has(&validate(&t), Severity::Error, "används av flera"));
+        t.node_mut(a).unwrap().name = "-x y".into();
+        t.node_mut(b).unwrap().name = String::new();
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Error, "får bara ha"));
+        assert!(has(&ps, Severity::Error, "saknar namn"));
+    }
+
+    #[test]
+    fn long_switch_name() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        t.node_mut(s).unwrap().name = "en-alldeles-for-lang-brygga".into();
+        assert!(has(&validate(&t), Severity::Error, "för långt"));
+    }
+
+    #[test]
+    fn duplicate_ifname_in_namespace() {
+        let (mut t, a, _, l) = pc_pc();
+        let c = t.add_node(Pc, [0.0, 0.0]);
+        let l2 = t.add_link(a, c);
+        t.link_mut(l2).unwrap().a.iface.name = "eth0".into();
+        let _ = l;
+        let ps = validate(&t);
+        assert!(has(
+            &ps,
+            Severity::Error,
+            "`eth0` används flera gånger i namnrymden `pc1`"
+        ));
+    }
+
+    #[test]
+    fn duplicate_port_in_root() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let b = t.add_node(Pc, [0.0, 0.0]);
+        let l1 = t.add_link(s, a);
+        let l2 = t.add_link(s, b);
+        t.link_mut(l1).unwrap().a.iface.name = "p".into();
+        t.link_mut(l2).unwrap().a.iface.name = "p".into();
+        assert!(has(&validate(&t), Severity::Error, "värdens namnrymd"));
+    }
+
+    #[test]
+    fn port_named_like_switch() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, a);
+        t.link_mut(l).unwrap().a.iface.name = "br1".into();
+        assert!(has(&validate(&t), Severity::Error, "värdens namnrymd"));
+    }
+
+    #[test]
+    fn bad_ifnames() {
+        let (mut t, _, _, l) = pc_pc();
+        t.link_mut(l).unwrap().a.iface.name = "lo".into();
+        t.link_mut(l).unwrap().b.iface.name = "en:lang-namn-som-ar-for-langt".into();
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Error, "`lo`"));
+        assert!(has(&ps, Severity::Error, "längre än 15"));
+    }
+
+    #[test]
+    fn self_link() {
+        let mut t = Topology::default();
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        t.add_link(a, a);
+        assert!(has(&validate(&t), Severity::Error, "till sig själv"));
+    }
+
+    #[test]
+    fn bad_cidr() {
+        let (mut t, _, _, l) = pc_pc();
+        let ends = t.link_mut(l).unwrap();
+        ends.a.iface.addrs = vec![
+            "10.0.0.1".into(),
+            "10.0.0.1/33".into(),
+            "::1/64".into(),
+            "abc/8".into(),
+        ];
+        let ps = validate(&t);
+        assert_eq!(ps.iter().filter(|p| p.severity == Severity::Error).count(), 3);
+        assert!(has(&ps, Severity::Error, "`10.0.0.1/33`"));
+    }
+
+    #[test]
+    fn mtu_range() {
+        let (mut t, _, _, l) = pc_pc();
+        t.link_mut(l).unwrap().a.iface.mtu = Some(10);
+        assert!(has(&validate(&t), Severity::Error, "MTU"));
+        t.link_mut(l).unwrap().a.iface.mtu = Some(9000);
+        assert!(validate(&t).is_empty());
+    }
+
+    #[test]
+    fn address_on_switch_port_and_duplicates() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let b = t.add_node(Pc, [0.0, 0.0]);
+        let l1 = t.add_link(s, a);
+        let l2 = t.add_link(s, b);
+        t.link_mut(l1).unwrap().a.iface.addrs = vec!["10.0.0.9/24".into()];
+        t.link_mut(l1).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.link_mut(l2).unwrap().b.iface.addrs = vec!["10.0.0.1/16".into()];
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "din egen dator"));
+        assert!(has(&ps, Severity::Warning, "10.0.0.1 används på flera"));
+        assert!(!has_errors(&ps));
+    }
+
+    #[test]
+    fn vm_with_two_links() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let v = t.add_node(Vm, [0.0, 0.0]);
+        t.add_link(s, v);
+        assert!(!has_errors(&validate(&t)));
+        t.add_link(s, v);
+        assert!(has(&validate(&t), Severity::Error, "har 2 kablar"));
+    }
+
+    #[test]
+    fn vm_unconnected_warns() {
+        let mut t = Topology::default();
+        t.add_node(Vm, [0.0, 0.0]);
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "inte kopplad"));
+        assert!(!has_errors(&ps));
+    }
+
+    #[test]
+    fn vm_to_vm_and_external() {
+        let mut t = Topology::default();
+        let v = t.add_node(Vm, [0.0, 0.0]);
+        let v2 = t.add_node(Vm, [0.0, 0.0]);
+        let e = t.add_node(External, [0.0, 0.0]);
+        t.add_link(v, v2);
+        t.add_link(v, e);
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "ingen av dem har ett eget gränssnitt"
+        ));
+    }
+
+    #[test]
+    fn external_on_pc() {
+        let mut t = Topology::default();
+        let p = t.add_node(Pc, [0.0, 0.0]);
+        let e = t.add_node(External, [0.0, 0.0]);
+        t.add_link(p, e);
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "måste kopplas till en switch"
+        ));
+    }
+
+    #[test]
+    fn external_missing_on_this_machine() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let e = t.add_node(External, [0.0, 0.0]);
+        t.node_mut(e).unwrap().name = "finns-inte0".into();
+        t.add_link(s, e);
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "finns inte på den här datorn"));
+        assert!(!has_errors(&ps));
+    }
+
+    #[test]
+    fn vlan_rules() {
+        let mut t = Topology::default();
+        let s = t.add_node(OvsSwitch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, a);
+        // Utan VLAN mot en dator: varning om trunk.
+        assert!(has(&validate(&t), Severity::Warning, "trunk för alla VLAN"));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(0);
+        assert!(has(&validate(&t), Severity::Error, "mellan 1 och 4094"));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![]);
+        assert!(has(&validate(&t), Severity::Error, "inga VLAN"));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 5000]);
+        assert!(has(&validate(&t), Severity::Error, "5000"));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(110);
+        assert!(validate(&t).is_empty());
+    }
+
+    #[test]
+    fn vlan_on_linux_bridge_ignored() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, a);
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(10);
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "ignoreras"));
+        assert!(!has_errors(&ps));
+    }
+
+    #[test]
+    fn gateway_checks() {
+        let (mut t, a, _, l) = pc_pc();
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.10/24".into()];
+        t.node_mut(a).unwrap().ns.gateway = "10.0.1.1".into();
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "inte i något nät"));
+        assert!(!has_errors(&ps));
+        t.node_mut(a).unwrap().ns.gateway = "10.0.0.1".into();
+        assert!(validate(&t).is_empty());
+        t.node_mut(a).unwrap().ns.gateway = "tio".into();
+        assert!(has(&validate(&t), Severity::Error, "ingen giltig IP-adress"));
+    }
+
+    #[test]
+    fn route_checks() {
+        let (mut t, a, _, _) = pc_pc();
+        t.node_mut(a).unwrap().ns.routes = vec![
+            Route {
+                dest: "default".into(),
+                via: "10.0.0.1".into(),
+                dev: "eth0".into(),
+            },
+            Route {
+                dest: "10.1.0.0".into(),
+                via: String::new(),
+                dev: String::new(),
+            },
+            Route {
+                dest: "10.2.0.0/24".into(),
+                via: "x".into(),
+                dev: String::new(),
+            },
+            Route {
+                dest: "10.3.0.0/24".into(),
+                via: String::new(),
+                dev: "eth9".into(),
+            },
+        ];
+        let ps = validate(&t);
+        assert_eq!(ps.iter().filter(|p| p.severity == Severity::Error).count(), 3);
+    }
+
+    #[test]
+    fn vxlan_checks() {
+        let mut t = Topology::default();
+        let h = t.add_node(Host, [0.0, 0.0]);
+        let h2 = t.add_node(Host, [0.0, 0.0]);
+        t.add_link(h, h2);
+        t.node_mut(h).unwrap().ns.vxlans = vec![Vxlan {
+            local: "10.0.0.1".into(),
+            remote: "10.0.0.2".into(),
+            dev: "ul-saknas".into(),
+            ..Default::default()
+        }];
+        assert!(has(&validate(&t), Severity::Error, "finns inte i `vard1`"));
+        t.node_mut(h).unwrap().ns.vxlans[0].dev = "eth0".into();
+        assert!(validate(&t).is_empty());
+        let v = &mut t.node_mut(h).unwrap().ns.vxlans[0];
+        v.vni = 0;
+        v.dstport = 8472;
+        v.remote = "x".into();
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Error, "VNI 0"));
+        assert!(has(&ps, Severity::Error, "remote-adressen"));
+        assert!(has(&ps, Severity::Warning, "standard är 4789"));
+        t.node_mut(h).unwrap().ns.vxlans[0].dstport = 0;
+        assert!(has(&validate(&t), Severity::Error, "inte vara 0"));
+    }
+
+    #[test]
+    fn vxlan_name_clashes_with_bridge() {
+        let mut t = Topology::default();
+        let h = t.add_node(Host, [0.0, 0.0]);
+        t.node_mut(h).unwrap().ns.vxlans = vec![Vxlan {
+            name: "br0".into(),
+            local: "10.0.0.1".into(),
+            remote: "10.0.0.2".into(),
+            dev: "x".into(),
+            ..Default::default()
+        }];
+        assert!(has(&validate(&t), Severity::Error, "`br0` används flera gånger"));
+    }
+
+    #[test]
+    fn router_without_forwarding_warns() {
+        let mut t = Topology::default();
+        let r = t.add_node(Router, [0.0, 0.0]);
+        t.node_mut(r).unwrap().ns.forwarding = false;
+        assert!(has(&validate(&t), Severity::Warning, "vidarebefordran"));
+    }
+
+    #[test]
+    fn errors_come_first() {
+        let mut t = Topology::default();
+        t.add_node(Vm, [0.0, 0.0]); // varning
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        t.add_link(a, a); // fel
+        let ps = validate(&t);
+        assert_eq!(ps.first().map(|p| p.severity), Some(Severity::Error));
+        assert_eq!(ps.last().map(|p| p.severity), Some(Severity::Warning));
+    }
+
+    #[test]
+    fn in_root_host_rules() {
+        let mut t = Topology::default();
+        let g = t.add_node(Host, [0.0, 0.0]);
+        let h = t.add_node(Host, [0.0, 0.0]);
+        let l = t.add_link(g, h);
+        t.node_mut(g).unwrap().ns.in_root = true;
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["172.16.0.1/30".into()];
+        // Adress på datorn själv är meningen: ingen varning.
+        assert!(validate(&t).is_empty());
+        t.node_mut(g).unwrap().ns.nft = "table inet x { }".into();
+        assert!(has(&validate(&t), Severity::Warning, "ställ in det själv"));
+        t.node_mut(h).unwrap().ns.in_root = true;
+        assert!(has(&validate(&t), Severity::Error, "Bara en värd"));
+        let p = t.add_node(Pc, [0.0, 0.0]);
+        t.node_mut(p).unwrap().ns.in_root = true;
+        assert!(has(
+            &validate(&t),
+            Severity::Warning,
+            "kan inte vara datorn själv"
+        ));
+    }
+
+    #[test]
+    fn root_names_include_in_root_host() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let g = t.add_node(Host, [0.0, 0.0]);
+        let h = t.add_node(Host, [0.0, 0.0]);
+        let l = t.add_link(g, h);
+        t.node_mut(g).unwrap().ns.in_root = true;
+        t.link_mut(l).unwrap().a.iface.name = "br1".into();
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "`br1` används flera gånger i värdens namnrymd"
+        ));
+        let _ = s;
+    }
+
+    #[test]
+    fn root_bridge_only_if_made() {
+        let mut t = Topology::default();
+        let g = t.add_node(Host, [0.0, 0.0]);
+        let h = t.add_node(Host, [0.0, 0.0]);
+        let l = t.add_link(g, h);
+        t.node_mut(g).unwrap().ns.in_root = true;
+        t.node_mut(g).unwrap().ns.bridge = "eth0".into();
+        t.link_mut(l).unwrap().a.iface.name = "eth0".into();
+        t.link_mut(l).unwrap().b.iface.name = "ul".into();
+        assert!(!has_errors(&validate(&t)));
+        t.link_mut(l).unwrap().a.iface.bridged = true;
+        assert!(has(&validate(&t), Severity::Error, "`eth0` används flera gånger"));
+    }
+
+    fn router_with_trunk() -> (Topology, NodeId, LinkId) {
+        let mut t = Topology::default();
+        let s = t.add_node(OvsSwitch, [0.0, 0.0]);
+        let r = t.add_node(Router, [0.0, 0.0]);
+        let l = t.add_link(s, r);
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10]);
+        t.link_mut(l).unwrap().b.iface.name = "trunk".into();
+        (t, r, l)
+    }
+
+    #[test]
+    fn subinterface_rules() {
+        use crate::model::SubIface;
+        let (mut t, r, l) = router_with_trunk();
+        let sub = |vid, a: &str| SubIface {
+            vid,
+            addrs: vec![a.into()],
+            mtu: None,
+        };
+        t.link_mut(l).unwrap().b.iface.vlans = vec![sub(10, "10.0.10.1/24")];
+        t.node_mut(r).unwrap().ns.gateway = "10.0.10.254".into();
+        // Gatewayen ligger i undergränssnittets nät.
+        assert!(validate(&t).is_empty());
+        t.link_mut(l).unwrap().b.iface.vlans =
+            vec![sub(10, "10.0.10.1/24"), sub(10, "x"), sub(0, "10.0.0.1/24")];
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Error, "flera gånger på `trunk`"));
+        assert!(has(&ps, Severity::Error, "`x` på `trunk.10`"));
+        assert!(has(&ps, Severity::Error, "mellan 1 och 4094"));
+        // Namnet `en-lang-trunk.4094` blir för långt.
+        t.link_mut(l).unwrap().b.iface.name = "en-lang-trunk".into();
+        t.link_mut(l).unwrap().b.iface.vlans = vec![sub(4094, "10.0.9.1/24")];
+        assert!(has(&validate(&t), Severity::Error, "längre än 15"));
+    }
+
+    #[test]
+    fn subinterface_name_clash_and_ignored_on_switch() {
+        use crate::model::SubIface;
+        let (mut t, _, l) = router_with_trunk();
+        let c = t.add_node(Pc, [0.0, 0.0]);
+        let l2 = t.add_link(c, c);
+        let _ = l2;
+        t.link_mut(l).unwrap().b.iface.vlans = vec![SubIface {
+            vid: 5,
+            ..Default::default()
+        }];
+        let r = t.link(l).unwrap().b.node;
+        let r2 = t.add_node(Router, [0.0, 0.0]);
+        let lx = t.add_link(r, r2);
+        t.link_mut(lx).unwrap().a.iface.name = "trunk.5".into();
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "`trunk.5` används flera gånger i namnrymden"
+        ));
+        t.link_mut(l).unwrap().a.iface.vlans = vec![SubIface {
+            vid: 5,
+            ..Default::default()
+        }];
+        assert!(has(&validate(&t), Severity::Warning, "ignoreras"));
+    }
+
+    fn switch_with_vxlan() -> (Topology, NodeId) {
+        let mut t = Topology::default();
+        let g = t.add_node(Host, [0.0, 0.0]);
+        let h = t.add_node(Host, [0.0, 0.0]);
+        let s = t.add_node(OvsSwitch, [0.0, 0.0]);
+        let l = t.add_link(g, h);
+        t.node_mut(g).unwrap().ns.in_root = true;
+        t.link_mut(l).unwrap().a.iface.name = "ul-gbg".into();
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["172.16.0.1/30".into()];
+        t.node_mut(s).unwrap().switch.vxlans = vec![Vxlan {
+            name: "vx-bos".into(),
+            vni: 110,
+            local: "172.16.0.1".into(),
+            remote: "172.16.0.2".into(),
+            vlan: VlanMode::Access(110),
+            ..Default::default()
+        }];
+        (t, s)
+    }
+
+    #[test]
+    fn switch_vxlan_rules() {
+        let (mut t, s) = switch_with_vxlan();
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.node_mut(s).unwrap().switch.vxlans[0].dev = "ul-gbg".into();
+        assert!(validate(&t).is_empty());
+        t.node_mut(s).unwrap().switch.vxlans[0].dev = "finns-inte9".into();
+        assert!(has(&validate(&t), Severity::Warning, "finns inte på datorn"));
+        t.node_mut(s).unwrap().switch.vxlans[0].dev.clear();
+        t.node_mut(s).unwrap().switch.vxlans[0].local = "192.0.2.9".into();
+        assert!(has(
+            &validate(&t),
+            Severity::Warning,
+            "local måste vara en adress på datorn"
+        ));
+        t.node_mut(s).unwrap().switch.vxlans[0].local = "172.16.0.1".into();
+        t.node_mut(s).unwrap().switch.vxlans[0].vlan = VlanMode::Access(5000);
+        assert!(has(&validate(&t), Severity::Error, "mellan 1 och 4094"));
+        t.node_mut(s).unwrap().switch.vxlans[0].vlan = VlanMode::None;
+        t.node_mut(s).unwrap().switch.vxlans[0].vni = 0;
+        assert!(has(&validate(&t), Severity::Error, "VNI 0"));
+    }
+
+    #[test]
+    fn switch_vxlan_clashes_and_linux_vlan() {
+        let (mut t, s) = switch_with_vxlan();
+        t.node_mut(s).unwrap().kind = Switch;
+        assert!(has(&validate(&t), Severity::Warning, "ignoreras"));
+        t.node_mut(s).unwrap().switch.vxlans[0].name = "sw1".into();
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "`sw1` används flera gånger i värdens namnrymd"
+        ));
+    }
+
+    #[test]
+    fn nft_braces() {
+        assert!(!nft_unbalanced("table inet x { chain y { } }"));
+        assert!(!nft_unbalanced("# { \n comment \"}\" { }"));
+        assert!(nft_unbalanced("table inet x { chain y { }"));
+        assert!(nft_unbalanced("} {"));
+        let (mut t, r, _) = router_with_trunk();
+        t.node_mut(r).unwrap().ns.nft = "table inet x {".into();
+        assert!(has(&validate(&t), Severity::Error, "Brandväggsreglerna"));
+        t.node_mut(r).unwrap().ns.nft = "table inet x { }".into();
+        assert!(!has_errors(&validate(&t)));
+    }
+
+    #[test]
+    fn cidr_helpers() {
+        let (ip, len) = parse_cidr("10.0.0.5/24").unwrap();
+        assert!(subnet_contains(ip, len, "10.0.0.200".parse().unwrap()));
+        assert!(!subnet_contains(ip, len, "10.0.1.1".parse().unwrap()));
+        assert!(subnet_contains(
+            "0.0.0.0".parse().unwrap(),
+            0,
+            "1.2.3.4".parse().unwrap()
+        ));
+        assert!(subnet_contains(
+            "fd00::1".parse().unwrap(),
+            64,
+            "fd00::2".parse().unwrap()
+        ));
+        assert!(!subnet_contains(ip, len, "fd00::2".parse().unwrap()));
+        assert!(parse_cidr("::1/129").is_none());
+    }
+}

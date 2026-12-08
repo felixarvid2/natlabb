@@ -1,0 +1,345 @@
+//! Färdiga topologier som motsvarar labbarna.
+
+use crate::model::{Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan};
+
+pub struct Template {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub build: fn() -> Topology,
+}
+
+pub fn all() -> Vec<Template> {
+    vec![
+        Template {
+            id: "01a",
+            title: "Labb 01A – Ett första virtuellt nät",
+            description: "Två datorer kopplade till en switch i samma nät.",
+            build: lab_01a,
+        },
+        Template {
+            id: "01b",
+            title: "Labb 01B – VLAN och routing",
+            description: "Open vSwitch med två VLAN och en router mellan dem.",
+            build: lab_01b,
+        },
+        Template {
+            id: "02a",
+            title: "Labb 02A – VXLAN mellan två värdar",
+            description: "Två värdar med en VXLAN-tunnel som binder ihop varsin dator.",
+            build: lab_02a,
+        },
+        Template {
+            id: "vm",
+            title: "Koppla in en riktig VM",
+            description: "En switch med en dator och ett TAP-gränssnitt för en riktig VM.",
+            build: lab_vm,
+        },
+        Template {
+            id: "nordvik",
+            title: "Nordvik – M-1 till M-3",
+            description: "Hela Nordviks nät: VLAN i Göteborg, router på en pinne och VXLAN till Borås.",
+            build: nordvik,
+        },
+    ]
+}
+
+fn node(t: &mut Topology, kind: NodeKind, name: &str, pos: [f32; 2]) -> NodeId {
+    let id = t.add_node(kind, pos);
+    t.node_mut(id).unwrap().name = name.into();
+    id
+}
+
+/// Gränssnittet på `node`s sida av länken.
+fn end(t: &mut Topology, link: LinkId, node: NodeId) -> &mut Iface {
+    let l = t.link_mut(link).unwrap();
+    if l.a.node == node {
+        &mut l.a.iface
+    } else {
+        &mut l.b.iface
+    }
+}
+
+fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&str>) {
+    let i = end(t, link, node);
+    i.name = name.into();
+    i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+fn lab_01a() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 120.0]);
+    let a = node(&mut t, NodeKind::Pc, "a", [200.0, 340.0]);
+    let b = node(&mut t, NodeKind::Pc, "b", [600.0, 340.0]);
+    let la = t.add_link(sw, a);
+    let lb = t.add_link(sw, b);
+    set(&mut t, la, sw, "v-a", None);
+    set(&mut t, la, a, "eth0", Some("192.168.10.1/24"));
+    set(&mut t, lb, sw, "v-b", None);
+    set(&mut t, lb, b, "eth0", Some("192.168.10.2/24"));
+    t.name = "Labb 01A – Ett första virtuellt nät".into();
+    t.notes = "Två datorer i samma nät, kopplade till en Linuxbrygga. \
+               Starta nätet och kör ping 192.168.10.2 från a. Följ gärna paketen med en fångst på v-a."
+        .into();
+    t
+}
+
+fn lab_01b() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::OvsSwitch, "sw0", [400.0, 140.0]);
+    let fil = node(&mut t, NodeKind::Pc, "fil", [100.0, 360.0]);
+    let r = node(&mut t, NodeKind::Router, "r", [400.0, 380.0]);
+    let eko = node(&mut t, NodeKind::Pc, "eko", [700.0, 360.0]);
+    let lf = t.add_link(sw, fil);
+    let le = t.add_link(sw, eko);
+    let l1 = t.add_link(sw, r);
+    let l2 = t.add_link(sw, r);
+
+    set(&mut t, lf, sw, "v-fil", None);
+    end(&mut t, lf, sw).vlan = VlanMode::Access(110);
+    set(&mut t, lf, fil, "eth0", Some("10.10.110.10/24"));
+    set(&mut t, le, sw, "v-eko", None);
+    end(&mut t, le, sw).vlan = VlanMode::Access(120);
+    set(&mut t, le, eko, "eth0", Some("10.10.120.10/24"));
+
+    set(&mut t, l1, sw, "v-r110", None);
+    end(&mut t, l1, sw).vlan = VlanMode::Access(110);
+    set(&mut t, l1, r, "r110", Some("10.10.110.1/24"));
+    set(&mut t, l2, sw, "v-r120", None);
+    end(&mut t, l2, sw).vlan = VlanMode::Access(120);
+    set(&mut t, l2, r, "r120", Some("10.10.120.1/24"));
+
+    t.node_mut(fil).unwrap().ns.gateway = "10.10.110.1".into();
+    t.node_mut(eko).unwrap().ns.gateway = "10.10.120.1".into();
+    t.node_mut(r).unwrap().ns.forwarding = true;
+    t.name = "Labb 01B – VLAN och routing".into();
+    t.notes = "fil och eko sitter i olika VLAN och når varandra bara via routern r. \
+               Kör ping 10.10.120.10 från fil. Ta bort routerns vidarebefordran och se vad som händer."
+        .into();
+    t
+}
+
+fn lab_02a() -> Topology {
+    let mut t = Topology::default();
+    let va = node(&mut t, NodeKind::Host, "vard-a", [200.0, 120.0]);
+    let vb = node(&mut t, NodeKind::Host, "vard-b", [600.0, 120.0]);
+    let pa = node(&mut t, NodeKind::Pc, "vm-a", [200.0, 380.0]);
+    let pb = node(&mut t, NodeKind::Pc, "vm-b", [600.0, 380.0]);
+
+    let ul = t.add_link(va, vb);
+    set(&mut t, ul, va, "ul-a", Some("10.0.0.1/24"));
+    set(&mut t, ul, vb, "ul-b", Some("10.0.0.2/24"));
+    end(&mut t, ul, va).bridged = false;
+    end(&mut t, ul, vb).bridged = false;
+
+    let la = t.add_link(va, pa);
+    set(&mut t, la, va, "v-vm", None);
+    end(&mut t, la, va).bridged = true;
+    set(&mut t, la, pa, "eth0", Some("10.10.110.10/24"));
+    let lb = t.add_link(vb, pb);
+    set(&mut t, lb, vb, "v-vm", None);
+    end(&mut t, lb, vb).bridged = true;
+    set(&mut t, lb, pb, "eth0", Some("10.10.110.20/24"));
+
+    t.node_mut(va).unwrap().ns.vxlans = vec![Vxlan {
+        name: "vxlan0".into(),
+        vni: 110,
+        dstport: 4789,
+        local: "10.0.0.1".into(),
+        remote: "10.0.0.2".into(),
+        dev: "ul-a".into(),
+        bridged: true,
+        vlan: Default::default(),
+    }];
+    t.node_mut(vb).unwrap().ns.vxlans = vec![Vxlan {
+        name: "vxlan0".into(),
+        vni: 110,
+        dstport: 4789,
+        local: "10.0.0.2".into(),
+        remote: "10.0.0.1".into(),
+        dev: "ul-b".into(),
+        bridged: true,
+        vlan: Default::default(),
+    }];
+    t.name = "Labb 02A – VXLAN mellan två värdar".into();
+    t.notes = "vm-a och vm-b ligger på olika värdar men i samma nät, med en VXLAN-tunnel över underlay-nätet 10.0.0.0/24. \
+               Kör ping 10.10.110.20 från vm-a och fånga på ul-a för att se VXLAN-paketen."
+        .into();
+    t
+}
+
+fn lab_vm() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br-lab", [400.0, 120.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [200.0, 340.0]);
+    let vm = node(&mut t, NodeKind::Vm, "vm1", [600.0, 340.0]);
+    let lp = t.add_link(sw, pc);
+    let lv = t.add_link(sw, vm);
+    set(&mut t, lp, sw, "v-pc1", None);
+    set(&mut t, lp, pc, "eth0", Some("10.20.0.1/24"));
+    set(&mut t, lv, sw, "v-vm1", None);
+    set(&mut t, lv, vm, "tap-vm1", None);
+    t.name = "Koppla in en riktig VM".into();
+    t.notes = "Ge VM:en adressen 10.20.0.2/24 och kör ping 10.20.0.1 därifrån. \
+               TAP-gränssnittet tap-vm1 kan användas av QEMU eller libvirt."
+        .into();
+    t
+}
+
+const NORDVIK_NFT: &str = r#"table inet nordvik {
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+    ct state established,related accept
+    ip saddr 192.168.1.0/26  ip daddr 10.10.110.0/24 accept comment "M-2 kontor -> servernat"
+    ip saddr 192.168.1.64/26 ip daddr 10.10.120.10   accept comment "T6 ekonomi-VLAN -> ekonomisystemet"
+    counter drop comment "allt annat"
+  }
+}
+"#;
+
+/// Nordviks nät från bygg.sh: Göteborg är datorn själv, Borås är namnrymden `vard-bos`.
+fn nordvik() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::OvsSwitch, "nv-gbg", [300.0, 250.0]);
+    let fil = node(&mut t, NodeKind::Pc, "fil", [100.0, 60.0]);
+    let srv2 = node(&mut t, NodeKind::Pc, "srv2", [300.0, 60.0]);
+    let eko = node(&mut t, NodeKind::Pc, "eko", [100.0, 250.0]);
+    let k10 = node(&mut t, NodeKind::Pc, "k10", [100.0, 440.0]);
+    let k20 = node(&mut t, NodeKind::Pc, "k20", [500.0, 440.0]);
+    let r = node(&mut t, NodeKind::Router, "r", [300.0, 440.0]);
+    let gbg = node(&mut t, NodeKind::Host, "gbg", [500.0, 250.0]);
+    let bos_host = node(&mut t, NodeKind::Host, "vard-bos", [700.0, 250.0]);
+    let bos = node(&mut t, NodeKind::Pc, "bos", [700.0, 440.0]);
+
+    // (dator, adress, gateway, port, VLAN, MTU)
+    let pcs = [
+        (fil, "10.10.110.10/24", "10.10.110.1", "v-fil", 110, Some(1450)),
+        (srv2, "10.10.110.11/24", "10.10.110.1", "v-srv2", 110, Some(1450)),
+        (eko, "10.10.120.10/24", "10.10.120.1", "v-eko", 120, None),
+        (k10, "192.168.1.10/26", "192.168.1.1", "v-k10", 10, None),
+        (k20, "192.168.1.70/26", "192.168.1.65", "v-k20", 20, None),
+    ];
+    for (pc, addr, gw, port, vlan, mtu) in pcs {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", Some(addr));
+        end(&mut t, l, pc).mtu = mtu;
+        t.node_mut(pc).unwrap().ns.gateway = gw.into();
+    }
+
+    // Routern på en pinne: en trunk med ett undergränssnitt per VLAN.
+    let l = t.add_link(sw, r);
+    set(&mut t, l, sw, "v-r", None);
+    end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20, 110, 120]);
+    set(&mut t, l, r, "trunk", None);
+    let sub = |vid: u16, addr: &str, mtu: Option<u32>| SubIface {
+        vid,
+        addrs: vec![addr.into()],
+        mtu,
+    };
+    end(&mut t, l, r).vlans = vec![
+        sub(10, "192.168.1.1/26", None),
+        sub(20, "192.168.1.65/26", None),
+        sub(110, "10.10.110.1/24", Some(1450)),
+        sub(120, "10.10.120.1/24", None),
+    ];
+    let rn = t.node_mut(r).unwrap();
+    rn.ns.forwarding = true;
+    rn.ns.nft = NORDVIK_NFT.into();
+
+    // Underlay mellan Göteborg (datorn själv) och Borås.
+    t.node_mut(gbg).unwrap().ns.in_root = true;
+    let ul = t.add_link(gbg, bos_host);
+    set(&mut t, ul, gbg, "ul-gbg", Some("172.16.0.1/30"));
+    set(&mut t, ul, bos_host, "ul-bos", Some("172.16.0.2/30"));
+    end(&mut t, ul, gbg).bridged = false;
+    end(&mut t, ul, bos_host).bridged = false;
+
+    // Borås: brygga med VXLAN och en dator.
+    let lb = t.add_link(bos_host, bos);
+    set(&mut t, lb, bos_host, "v-bos", None);
+    end(&mut t, lb, bos_host).bridged = true;
+    set(&mut t, lb, bos, "eth0", Some("10.10.110.20/24"));
+    end(&mut t, lb, bos).mtu = Some(1450);
+    t.node_mut(bos).unwrap().ns.gateway = "10.10.110.1".into();
+    t.node_mut(bos_host).unwrap().ns.vxlans = vec![Vxlan {
+        name: "vxlan0".into(),
+        vni: 110,
+        dstport: 4789,
+        local: "172.16.0.2".into(),
+        remote: "172.16.0.1".into(),
+        dev: "ul-bos".into(),
+        bridged: true,
+        vlan: VlanMode::None,
+    }];
+
+    // Göteborg: tunnelporten i Open vSwitch, accessport i VLAN 110.
+    t.node_mut(sw).unwrap().switch.vxlans = vec![Vxlan {
+        name: "vx-bos".into(),
+        vni: 110,
+        dstport: 4789,
+        local: "172.16.0.1".into(),
+        remote: "172.16.0.2".into(),
+        dev: String::new(),
+        bridged: true,
+        vlan: VlanMode::Access(110),
+    }];
+
+    t.name = "Nordvik – M-1 till M-3".into();
+    t.notes = "Samma nät som bygg.sh bygger: VLAN i Göteborg, en router på en pinne med brandvägg och en VXLAN-tunnel till Borås. \
+               Prova T1: ping 10.10.110.11 från fil. T2: ping 10.10.110.10 från k10, genom routern. \
+               T3: ping 10.10.110.10 från bos, genom tunneln, och fånga på ul-gbg."
+        .into();
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate::{Severity, validate};
+
+    #[test]
+    fn five_templates_with_ids() {
+        let ids: Vec<_> = all().iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["01a", "01b", "02a", "vm", "nordvik"]);
+    }
+
+    #[test]
+    fn templates_have_no_errors() {
+        for tpl in all() {
+            let t = (tpl.build)();
+            let ps = validate(&t);
+            let errs: Vec<_> = ps.iter().filter(|p| p.severity == Severity::Error).collect();
+            assert!(errs.is_empty(), "{}: {errs:?}", tpl.id);
+            assert_eq!(t.name, tpl.title);
+            assert!(!t.notes.is_empty());
+        }
+    }
+
+    #[test]
+    fn lab_templates_have_no_warnings() {
+        for tpl in all().iter().filter(|t| t.id != "vm") {
+            let ps = validate(&(tpl.build)());
+            assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
+        }
+    }
+
+    #[test]
+    fn templates_fit_canvas_and_roundtrip() {
+        for tpl in all() {
+            let t = (tpl.build)();
+            for n in &t.nodes {
+                assert!((0.0..=800.0).contains(&n.pos[0]) && (0.0..=500.0).contains(&n.pos[1]));
+            }
+            assert_eq!(Topology::from_json(&t.to_json().unwrap()).unwrap(), t);
+        }
+    }
+
+    #[test]
+    fn lab_01b_ports() {
+        let t = lab_01b();
+        let names: Vec<_> = t.links.iter().map(|l| l.a.iface.name.as_str()).collect();
+        assert_eq!(names, ["v-fil", "v-eko", "v-r110", "v-r120"]);
+    }
+}

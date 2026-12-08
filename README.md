@@ -1,0 +1,138 @@
+# Nätlabb
+
+Nätlabb är ett skrivbordsprogram i Rust (egui) för Linux. Man ritar ett nät, ungefär som i Cisco Packet Tracer, men det som ritas byggs på riktigt i Linux-kärnan. Datorer och routrar är nätverksnamnrymder (network namespaces), kablar är veth-par, switchar är Linux-bryggor eller Open vSwitch, och VXLAN-tunnlar och TAP-gränssnitt för riktiga virtuella maskiner finns också. Programmet är gjort för laborationerna 01A, 01B och 02A och för Nordvik-projektet (M-1 till M-3).
+
+![Labb 02A byggd live: två värdar och en VXLAN-tunnel](docs/skarmbild.png)
+
+Bilden visar labb 02A. VXLAN-tunneln är streckad i lila. Gröna kablar betyder att gränssnittet är uppe. En kabel lyser när trafik går över den.
+
+## Kom igång
+
+Installera de paket som behövs:
+
+```
+sudo apt install iproute2 openvswitch-switch tcpdump nftables
+```
+
+Installera Rust med [rustup](https://rustup.rs) och bygg:
+
+```
+cargo build --release
+```
+
+Starta programmet, med eller utan en topologifil:
+
+```
+./target/release/natlabb
+./target/release/natlabb FIL.json
+```
+
+Programmet körs som vanlig användare. Ett hjälpprogram behöver root och startas en gång. Under "Rättigheter" i verktygsraden väljer du hur det ska få root: pkexec, sudo, eller direkt om du redan är root. Klicka sedan på **Anslut**.
+
+## Bygga ett nät
+
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin och Befintligt gränssnitt.
+
+Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
+
+Adresser, gateway, VLAN, MTU och andra inställningar ändrar du i högerpanelen, som visar den enhet eller kabel som är vald.
+
+Det finns två lägen. Växla dem i början av verktygsraden:
+
+- **Bygg direkt** (standard). Varje ändring byggs på det riktiga systemet efter en kort paus. Bara det som ändrats byggs om. En ny kabel ger bara den kabelns kommandon.
+- **Bygg med knappen**. Redigera fritt. Tryck på **Bygg** (F5) för att bygga allt, eller **Riv** för att ta ner allt.
+
+I läget Bygg direkt tar knappen **Töm** ner nätet och byter till läget Bygg med knappen.
+
+## Se vad som händer
+
+**Logg.** Varje riktigt kommando visas i fliken Logg. Här ser du vad en dragen kabel blev i Linux, till exempel `ip netns add`, `ip link add … type veth` och `ovs-vsctl add-port … tag=110`.
+
+**Konsol.** Högerklicka på en enhet och välj **Konsol** för att köra kommandon i enhetens namnrymd, till exempel `ping` eller `ip route`. Dubbelklick på en enhet öppnar också konsolen.
+
+**Öppna terminal** startar en riktig terminal i namnrymden.
+
+**Pinga härifrån** testar anslutningen från enheten.
+
+**Fångst.** Högerklicka på en kabel och välj **Fånga trafik**. Det startar tcpdump. Paketen visas i fliken Fångst, med färger för ICMP, ARP och VXLAN.
+
+**Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
+
+## Mallar
+
+Under **Arkiv → Mallar** finns färdiga nät:
+
+| Mall | Innehåll |
+|---|---|
+| 01a | Namnrymd, veth och brygga (lab 01A) |
+| 01b | VLAN och routing i Open vSwitch (lab 01B) |
+| 02a | VXLAN mellan två värdar (labb 02A) |
+| vm | Koppling till en riktig virtuell maskin |
+| nordvik | Hela Nordvik-nätet, M-1 till M-3: router on a stick med VLAN-subgränssnitt, nftables-regler, Göteborg som datorn själv och VXLAN till Borås |
+
+## Egna skript och nät som redan finns
+
+**Nät → Kör skript…** kör dina egna `bygg.sh`, `riv.sh` eller `testa.sh` som root. Utdata visas i fliken Skript.
+
+**Nät → Läs in nätet från datorn** läser av nätet som finns just nu och ritar upp det. Programmet läser namnrymder, veth-par, bryggor, OVS-portar med taggar, VXLAN, adresser, routes och nftables.
+
+**Nät → Exportera bygg.sh och riv.sh…** skriver ritningen som skript i samma stil som kursens `bygg.sh`. **Nät → Visa skript…** visar dem.
+
+Topologier är JSON-filer. Standardmappen är `~/natlabb`.
+
+## Riktiga VM:ar
+
+Enheten **Virtuell maskin** skapar ett TAP-gränssnitt som kopplas till switchen. I högerpanelen kan du:
+
+- starta QEMU med en diskavbild,
+- kopiera QEMU-kommandot,
+- kopiera ett libvirt-utdrag `<interface type='ethernet'>`.
+
+Enheten **Befintligt gränssnitt** kopplar ett gränssnitt som redan finns på datorn till en switch. Exempel: `virbr0`, `vnet0`, `vboxnet0` eller `eth1`.
+
+## Kommandoraden
+
+```
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik)
+natlabb check FIL                    # kontrollerar en topologifil
+natlabb script FIL [--teardown] [--sudo]
+sudo natlabb apply FIL               # bygger nätet från filen
+sudo natlabb teardown FIL            # river nätet från filen
+sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
+```
+
+## Krav och begränsningar
+
+- Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
+- Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
+- Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
+- VLAN-subgränssnitt kräver kärnmodulen 8021q.
+- Virtuella maskiner startas med `qemu-system-x86`.
+
+**Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.
+
+Nätet finns kvar när programmet stängs. Stängning river inte nätet. Använd **Töm** eller **Riv** för att ta bort det.
+
+Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel.
+
+## Utveckling
+
+```
+cargo test                                             # 86 tester
+NATLABB_REAL=1 cargo test --lib plan -- --ignored --test-threads=1   # riktig inkrementell test, kör som root
+```
+
+Det riktiga testet ändrar nätet på datorn. Kör det bara i en VM.
+
+Källkoden ligger i `src/`:
+
+| Fil | Innehåll |
+|---|---|
+| `model.rs` | Topologin: enheter, kablar och gränssnitt |
+| `plan.rs` | Kommandona som bygger, river och ändrar nätet |
+| `validate.rs` | Kontrollerna före bygget |
+| `templates.rs` | Mallarna |
+| `discover.rs` | Avläsningen av nätet som finns |
+| `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |
+| `status.rs` | Gränssnittens läge och räknare |
+| `gui/` | Det grafiska programmet |

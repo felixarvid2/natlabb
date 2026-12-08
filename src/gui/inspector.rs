@@ -1,0 +1,944 @@
+//! Egenskapspanelen för den markerade enheten eller kabeln.
+
+use eframe::egui::{self, Color32, RichText};
+
+use super::canvas::Selection;
+use crate::model::{
+    Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface, Topology,
+    VlanMode, Vxlan,
+};
+use crate::plan;
+use crate::status::StatusMap;
+use crate::validate::{Problem, Severity};
+
+/// Det panelen behöver veta om läget utanför topologin.
+pub struct InspectorInfo<'a> {
+    /// Har nätet byggts?
+    pub applied: bool,
+    pub status: &'a StatusMap,
+    pub problems: &'a [Problem],
+}
+
+/// Saker panelen ber appen göra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InspectorAction {
+    StartVm(NodeId),
+    RemoveLink(LinkId),
+    RemoveNode(NodeId),
+    /// Lägg texten på urklipp. `what` används i bekräftelsen.
+    Copy {
+        text: String,
+        what: &'static str,
+    },
+    /// Visa ett kort meddelande.
+    Notice(String),
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    selection: Selection,
+    info: &InspectorInfo<'_>,
+) -> Vec<InspectorAction> {
+    let mut actions = Vec::new();
+    egui::ScrollArea::vertical()
+        .id_salt("inspector_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match selection {
+            Selection::Node(id) if topo.node(id).is_some() => node_view(ui, topo, id, info, &mut actions),
+            Selection::Link(id) if topo.link(id).is_some() => link_view(ui, topo, id, info, &mut actions),
+            _ => nothing_view(ui, topo, info),
+        });
+    actions
+}
+
+// ---------------------------------------------------------------------------
+// Hjälpfunktioner
+
+/// En textruta med eget textminne, så att halvskrivna värden (t.ex. `10.0.0.1/24,`)
+/// inte skrivs över medan man skriver. Returnerar ett nytt värde när texten
+/// tolkas till något annat än `cur`.
+fn buf_edit<T: PartialEq>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    cur: &T,
+    to_text: impl Fn(&T) -> String,
+    parse: impl Fn(&str) -> Option<T>,
+    hint: &str,
+    width: f32,
+) -> Option<T> {
+    let model_text = to_text(cur);
+    let (mut text, last): (String, String) = ui
+        .data_mut(|d| d.get_temp(id))
+        .unwrap_or((model_text.clone(), model_text.clone()));
+    if last != model_text {
+        // Värdet ändrades utifrån (ångra, annan ruta): börja om från modellen.
+        text = model_text.clone();
+    }
+    let resp = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("te"))
+            .hint_text(hint)
+            .desired_width(width),
+    );
+    let mut last = model_text;
+    let mut new = None;
+    if resp.changed()
+        && let Some(v) = parse(&text)
+        && &v != cur
+    {
+        last = to_text(&v);
+        new = Some(v);
+    }
+    ui.data_mut(|d| d.insert_temp(id, (text, last)));
+    new
+}
+
+fn parse_addrs(s: &str) -> Vec<String> {
+    s.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn parse_mtu(s: &str) -> Option<Option<u32>> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Some(None);
+    }
+    s.parse::<u32>()
+        .ok()
+        .filter(|v| (68..=65535).contains(v))
+        .map(Some)
+}
+
+fn parse_u16_list(s: &str) -> Option<Vec<u16>> {
+    let mut out = Vec::new();
+    for w in s
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|x| !x.is_empty())
+    {
+        out.push(w.parse::<u16>().ok().filter(|v| (1..=4094).contains(v))?);
+    }
+    Some(out)
+}
+
+const NFT_EXAMPLE: &str = "table inet filter {\n  chain forward {\n    type filter hook forward priority 0; policy accept;\n  }\n}\n";
+
+/// Redigerar en lista VXLAN-tunnlar. `host`: tunnlarna ligger i en värd
+/// (underlay-gränssnitt som listruta, kan kopplas till bryggan). Annars i en
+/// switch (alltid en port; `vlan` visar VLAN-läget för Open vSwitch).
+fn vxlan_list(
+    ui: &mut egui::Ui,
+    key: (&'static str, NodeId),
+    list: &mut Vec<Vxlan>,
+    ifnames: &[String],
+    host: bool,
+    vlan: bool,
+) {
+    let mut del = None;
+    let count = list.len();
+    for (i, vx) in list.iter_mut().enumerate() {
+        ui.group(|ui| {
+            egui::Grid::new(("vx_grid", key, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Namn");
+                    ui.add(egui::TextEdit::singleline(&mut vx.name).desired_width(150.0));
+                    ui.end_row();
+                    ui.label("VNI");
+                    ui.add(egui::DragValue::new(&mut vx.vni).range(0..=16_777_215));
+                    ui.end_row();
+                    ui.label("UDP-port");
+                    ui.add(egui::DragValue::new(&mut vx.dstport).range(1..=65535));
+                    ui.end_row();
+                    ui.label("Lokal adress");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut vx.local)
+                            .desired_width(150.0)
+                            .hint_text("10.0.0.1"),
+                    );
+                    ui.end_row();
+                    ui.label("Andra sidans adress");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut vx.remote)
+                            .desired_width(150.0)
+                            .hint_text("10.0.0.2"),
+                    );
+                    ui.end_row();
+                    ui.label("Underlay-gränssnitt");
+                    if host {
+                        dev_combo(ui, ("vx_dev", key, i), &mut vx.dev, ifnames, 150.0);
+                    } else {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut vx.dev)
+                                .desired_width(150.0)
+                                .hint_text("(valfritt)"),
+                        );
+                    }
+                    ui.end_row();
+                    if vlan {
+                        ui.label("VLAN");
+                        vlan_mode_editor(ui, ("vx_vlan", key, i), &mut vx.vlan);
+                        ui.end_row();
+                    }
+                });
+            if host {
+                ui.checkbox(&mut vx.bridged, "Koppla till bryggan");
+            }
+            if ui.button("Ta bort tunneln").clicked() {
+                del = Some(i);
+            }
+        });
+    }
+    if let Some(i) = del {
+        list.remove(i);
+    }
+    if ui.button("+ Lägg till VXLAN").clicked() {
+        list.push(Vxlan {
+            name: format!("vxlan{count}"),
+            dev: if host {
+                ifnames.first().cloned().unwrap_or_default()
+            } else {
+                String::new()
+            },
+            ..Vxlan::default()
+        });
+    }
+}
+
+/// Radioknappar för VLAN-läget på en port eller tunnel i Open vSwitch.
+fn vlan_mode_editor(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, vlan: &mut VlanMode) {
+    ui.vertical(|ui| {
+        let is_none = matches!(vlan, VlanMode::None);
+        if ui.radio(is_none, "Ingen (trunk för alla)").clicked() && !is_none {
+            *vlan = VlanMode::None;
+        }
+        ui.horizontal(|ui| {
+            let is_access = matches!(vlan, VlanMode::Access(_));
+            if ui.radio(is_access, "Access").clicked() && !is_access {
+                *vlan = VlanMode::Access(1);
+            }
+            if let VlanMode::Access(mut v) = *vlan
+                && ui.add(egui::DragValue::new(&mut v).range(1..=4094)).changed()
+            {
+                *vlan = VlanMode::Access(v);
+            }
+        });
+        let is_trunk = matches!(vlan, VlanMode::Trunk(_));
+        if ui.radio(is_trunk, "Trunk").clicked() && !is_trunk {
+            *vlan = VlanMode::Trunk(Vec::new());
+        }
+        if let VlanMode::Trunk(list) = vlan.clone() {
+            let id = egui::Id::unique(("trunk", key));
+            if let Some(v) = buf_edit(
+                ui,
+                id,
+                &list,
+                |l| l.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "),
+                parse_u16_list,
+                "110, 120",
+                150.0,
+            ) {
+                *vlan = VlanMode::Trunk(v);
+            }
+        }
+    });
+}
+
+/// Redigerar VLAN-subgränssnitten på ett gränssnitt (`parent.vid`).
+fn subif_list(ui: &mut egui::Ui, key: (LinkId, NodeId), parent: &str, subs: &mut Vec<SubIface>) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("VLAN-subgränssnitt").strong());
+    let mut del = None;
+    for (i, sub) in subs.iter_mut().enumerate() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(sub.name(parent)).monospace());
+                ui.label("VLAN");
+                ui.add(egui::DragValue::new(&mut sub.vid).range(1..=4094));
+                if ui.small_button("×").on_hover_text("Ta bort").clicked() {
+                    del = Some(i);
+                }
+            });
+            egui::Grid::new(("sub_grid", key, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Adresser");
+                    let id = egui::Id::unique(("sub_addrs", key, i));
+                    if let Some(v) = buf_edit(
+                        ui,
+                        id,
+                        &sub.addrs,
+                        |a| a.join(", "),
+                        |s| Some(parse_addrs(s)),
+                        "10.10.110.1/24",
+                        170.0,
+                    ) {
+                        sub.addrs = v;
+                    }
+                    ui.end_row();
+                    ui.label("MTU");
+                    let id = egui::Id::unique(("sub_mtu", key, i));
+                    if let Some(v) = buf_edit(
+                        ui,
+                        id,
+                        &sub.mtu,
+                        |m| m.map(|x| x.to_string()).unwrap_or_default(),
+                        parse_mtu,
+                        "standard",
+                        170.0,
+                    ) {
+                        sub.mtu = v;
+                    }
+                    ui.end_row();
+                });
+        });
+    }
+    if let Some(i) = del {
+        subs.remove(i);
+    }
+    if ui.button("+ Lägg till VLAN").clicked() {
+        let vid = (1..=4094u16)
+            .step_by(1)
+            .find(|v| !subs.iter().any(|s| s.vid == *v))
+            .unwrap_or(1);
+        let vid = if subs.is_empty() { 10 } else { vid };
+        subs.push(SubIface {
+            vid,
+            ..SubIface::default()
+        });
+    }
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).strong().size(14.0));
+    ui.separator();
+}
+
+fn red(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(240, 100, 100)
+    } else {
+        Color32::from_rgb(190, 30, 30)
+    }
+}
+
+fn yellow(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(235, 200, 90)
+    } else {
+        Color32::from_rgb(160, 110, 0)
+    }
+}
+
+/// Gränssnittsnamnen i noden (för listrutor).
+fn node_ifnames(topo: &Topology, id: NodeId) -> Vec<String> {
+    let mut v = Vec::new();
+    for l in topo.links_of(id) {
+        if let Some((own, peer)) = l.ends_for(id)
+            && let Some(p) = topo.placement(own, peer)
+            && !v.contains(&p.ifname)
+        {
+            v.push(p.ifname);
+        }
+    }
+    v
+}
+
+fn ends_mut(l: &mut Link, node: NodeId) -> (&mut Endpoint, &mut Endpoint) {
+    let Link { a, b, .. } = l;
+    if a.node == node { (a, b) } else { (b, a) }
+}
+
+fn dev_combo(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    choices: &[String],
+    width: f32,
+) {
+    let shown = if value.is_empty() {
+        "(ingen)".to_string()
+    } else {
+        value.clone()
+    };
+    egui::ComboBox::from_id_salt(salt)
+        .width(width)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), "(ingen)");
+            for c in choices {
+                ui.selectable_value(value, c.clone(), c);
+            }
+        });
+}
+
+// ---------------------------------------------------------------------------
+// Inget markerat
+
+fn nothing_view(ui: &mut egui::Ui, topo: &mut Topology, info: &InspectorInfo<'_>) {
+    heading(ui, "Nätet");
+    ui.label("Namn");
+    ui.add(
+        egui::TextEdit::singleline(&mut topo.name)
+            .desired_width(f32::INFINITY)
+            .hint_text("natverk"),
+    );
+    ui.add_space(4.0);
+    ui.label("Anteckningar");
+    ui.add(
+        egui::TextEdit::multiline(&mut topo.notes)
+            .desired_width(f32::INFINITY)
+            .desired_rows(6)
+            .hint_text("Egna anteckningar om labben"),
+    );
+    ui.add_space(6.0);
+    ui.label(format!(
+        "{} enheter, {} kablar",
+        topo.nodes.len(),
+        topo.links.len()
+    ));
+
+    heading(ui, "Problem");
+    let errors = info
+        .problems
+        .iter()
+        .filter(|p| p.severity == Severity::Error)
+        .count();
+    let warnings = info.problems.len() - errors;
+    if info.problems.is_empty() {
+        ui.label("Inga problem hittades.");
+    } else {
+        ui.label(format!("{errors} fel, {warnings} varningar"));
+        for p in info.problems.iter().take(6) {
+            let (icon, c) = match p.severity {
+                Severity::Error => ("Fel", red(ui)),
+                Severity::Warning => ("Varning", yellow(ui)),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(icon).color(c));
+                ui.label(&p.message);
+            });
+        }
+        if info.problems.len() > 6 {
+            ui.weak("… se fliken Problem längst ner.");
+        }
+    }
+    ui.add_space(10.0);
+    ui.weak("Välj en enhet eller kabel i ritytan för att ändra den.");
+}
+
+// ---------------------------------------------------------------------------
+// Enhet
+
+fn node_view(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(kind) = topo.node(id).map(|n| n.kind) else {
+        return;
+    };
+    let ifnames = node_ifnames(topo, id);
+    let mut copy_qemu = false;
+    let mut copy_xml = false;
+    let mut start_vm = false;
+    let mut remove = false;
+
+    heading(ui, "Enhet");
+    if let Some(n) = topo.node_mut(id) {
+        egui::Grid::new(("node_grid", id))
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Namn");
+                ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
+                ui.end_row();
+                ui.label("Sort");
+                ui.label(kind.label());
+                ui.end_row();
+            });
+        if n.name.trim().is_empty() {
+            ui.colored_label(red(ui), "Enheten måste ha ett namn.");
+        } else if kind != NodeKind::Pc
+            && n.name.len() > MAX_IFNAME
+            && (kind.is_switch() || kind == NodeKind::Host)
+        {
+            ui.colored_label(yellow(ui), format!("Namnet är längre än {MAX_IFNAME} tecken."));
+        }
+
+        if kind.has_netns() {
+            heading(ui, "Namnrymd");
+            ui.checkbox(&mut n.ns.forwarding, "Vidarebefordra IP-trafik (routing)")
+                .on_hover_text(
+                    "net.ipv4.ip_forward = 1. Utan det kastar enheten paket som inte är till den själv.",
+                );
+            if n.ns.forwarding {
+                ui.weak("Routern minskar TTL med 1 för varje hopp. Det syns i en fångst och i traceroute.");
+            }
+            if kind == NodeKind::Host {
+                ui.checkbox(&mut n.ns.in_root, "Värden är den här datorn (rotnamnrymden)");
+                if n.ns.in_root {
+                    ui.weak(
+                        "Ingen namnrymd skapas. Gränssnitten hamnar direkt på datorn och routing och \
+                         vidarebefordran på datorn rörs inte.",
+                    );
+                }
+            }
+            ui.checkbox(&mut n.ns.disable_ipv6, "Stäng av IPv6")
+                .on_hover_text("Ger renare fångster utan IPv6-grannupptäckt.");
+            egui::Grid::new(("gw_grid", id))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Gateway");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.ns.gateway)
+                            .desired_width(190.0)
+                            .hint_text("t.ex. 10.10.110.1"),
+                    );
+                    ui.end_row();
+                    if kind == NodeKind::Host {
+                        ui.label("Brygga");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut n.ns.bridge)
+                                .desired_width(190.0)
+                                .hint_text("br0"),
+                        );
+                        ui.end_row();
+                    }
+                });
+
+            // Routingtabell.
+            ui.add_space(6.0);
+            ui.label(RichText::new("Rutter").strong());
+            let mut del = None;
+            if !n.ns.routes.is_empty() {
+                egui::Grid::new(("routes_grid", id))
+                    .num_columns(4)
+                    .spacing([4.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.weak("Mål");
+                        ui.weak("Via");
+                        ui.weak("Gränssnitt");
+                        ui.end_row();
+                        for (i, r) in n.ns.routes.iter_mut().enumerate() {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.dest)
+                                    .desired_width(95.0)
+                                    .hint_text("10.0.1.0/24"),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.via)
+                                    .desired_width(80.0)
+                                    .hint_text("10.0.0.1"),
+                            );
+                            dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 60.0);
+                            if ui.small_button("×").on_hover_text("Ta bort rutten").clicked() {
+                                del = Some(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+            if let Some(i) = del {
+                n.ns.routes.remove(i);
+            }
+            if ui.button("+ Lägg till rutt").clicked() {
+                n.ns.routes.push(Route::default());
+            }
+
+            if kind == NodeKind::Host {
+                heading(ui, "VXLAN-tunnlar");
+                vxlan_list(ui, ("hvx", id), &mut n.ns.vxlans, &ifnames, true, false);
+                ui.weak("Tunneln kapslar in Ethernet i UDP och kopplas till värdens brygga.");
+            }
+
+            heading(ui, "Brandvägg (nftables)");
+            ui.add(
+                egui::TextEdit::multiline(&mut n.ns.nft)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(6)
+                    .hint_text("table inet filter { ... }"),
+            );
+            if ui
+                .button("Infoga exempel")
+                .on_hover_text("En minimal tabell som släpper igenom all vidarebefordran")
+                .clicked()
+            {
+                if !n.ns.nft.trim().is_empty() && !n.ns.nft.ends_with('\n') {
+                    n.ns.nft.push('\n');
+                }
+                n.ns.nft.push_str(NFT_EXAMPLE);
+            }
+            ui.weak("Reglerna läses in med nft -f när nätet byggs.");
+        }
+
+        if kind.is_switch() {
+            heading(ui, "Switch");
+            ui.checkbox(&mut n.switch.stp, "Spanning tree (STP)")
+                .on_hover_text("Förhindrar slingor om kablarna bildar en ring.");
+            if kind == NodeKind::Switch {
+                ui.weak("En Linuxbrygga i värdens namnrymd.");
+            } else {
+                ui.weak("En Open vSwitch-brygga. VLAN ställs in på varje port nedan.");
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("VXLAN-tunnlar").strong());
+            vxlan_list(
+                ui,
+                ("svx", id),
+                &mut n.switch.vxlans,
+                &[],
+                false,
+                kind == NodeKind::OvsSwitch,
+            );
+            ui.weak("Varje tunnel blir en port i switchen. Adresserna hör till datorn själv.");
+        }
+
+        if kind == NodeKind::Vm {
+            heading(ui, "Virtuell maskin");
+            egui::Grid::new(("vm_grid", id))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Diskavbild");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.disk)
+                            .desired_width(190.0)
+                            .hint_text("/sökväg/till/disk.qcow2"),
+                    );
+                    ui.end_row();
+                    ui.label("Minne");
+                    ui.add(
+                        egui::DragValue::new(&mut n.vm.memory_mb)
+                            .range(64..=1_048_576)
+                            .suffix(" MB"),
+                    );
+                    ui.end_row();
+                    ui.label("MAC-adress");
+                    let ph = n.vm.mac_for(n.id);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.mac)
+                            .desired_width(190.0)
+                            .hint_text(ph),
+                    );
+                    ui.end_row();
+                    ui.label("Extra QEMU-argument");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.extra_args)
+                            .desired_width(190.0)
+                            .hint_text("-smp 2 -vga virtio"),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Starta VM").clicked() {
+                    start_vm = true;
+                }
+                if ui.button("Kopiera QEMU-kommando").clicked() {
+                    copy_qemu = true;
+                }
+                if ui.button("Kopiera libvirt-XML").clicked() {
+                    copy_xml = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.weak(
+                "När nätet byggs skapas ett TAP-gränssnitt som VM:en ansluter till. Med en diskavbild kan \
+                 programmet starta QEMU åt dig. Annars kopierar du QEMU-kommandot eller libvirt-XML:en \
+                 och startar VM:en själv (se Hjälp, Koppla in en VM).",
+            );
+        }
+        if kind == NodeKind::External {
+            heading(ui, "Befintligt gränssnitt");
+            ui.weak(
+                "Namnet ska vara ett gränssnitt som redan finns på datorn, t.ex. virbr0, vnet0, vboxnet0 eller eth1. \
+                 Det kopplas in som en port i switchen det är kabeln dras till.",
+            );
+        }
+    }
+
+    // Gränssnitt.
+    heading(ui, "Gränssnitt");
+    let link_ids: Vec<LinkId> = topo.links_of(id).map(|l| l.id).collect();
+    if link_ids.is_empty() {
+        ui.weak("Inga kablar är dragna till enheten.");
+    }
+    for lid in link_ids {
+        let title = end_title(topo, lid, id, true);
+        end_editor(ui, topo, lid, id, info, &title, true);
+    }
+
+    ui.add_space(10.0);
+    if ui.button("Ta bort enheten").clicked() {
+        remove = true;
+    }
+
+    if start_vm {
+        actions.push(InspectorAction::StartVm(id));
+    }
+    if copy_qemu {
+        match plan::qemu_argv(topo, id) {
+            Some(mut argv) => {
+                if let Some(ns) = topo.node_ns(id) {
+                    let mut pre: Vec<String> = ["sudo", "ip", "netns", "exec"].map(String::from).to_vec();
+                    pre.push(ns);
+                    pre.append(&mut argv);
+                    argv = pre;
+                }
+                actions.push(InspectorAction::Copy {
+                    text: plan::cmd_line(&argv),
+                    what: "QEMU-kommandot",
+                });
+            }
+            None => actions.push(InspectorAction::Notice("Dra en kabel till VM:en först.".into())),
+        }
+    }
+    if copy_xml {
+        match plan::libvirt_xml(topo, id) {
+            Some(x) => actions.push(InspectorAction::Copy {
+                text: x,
+                what: "libvirt-XML:en",
+            }),
+            None => actions.push(InspectorAction::Notice("Dra en kabel till VM:en först.".into())),
+        }
+    }
+    if remove {
+        actions.push(InspectorAction::RemoveNode(id));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kabel
+
+fn link_view(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some((a, b)) = topo.link(id).map(|l| (l.a.node, l.b.node)) else {
+        return;
+    };
+    heading(ui, "Kabel");
+    for node in [a, b] {
+        let title = end_title(topo, id, node, false);
+        end_editor(ui, topo, id, node, info, &title, false);
+    }
+    ui.add_space(10.0);
+    if ui.button("Ta bort kabeln").clicked() {
+        actions.push(InspectorAction::RemoveLink(id));
+    }
+}
+
+fn end_title(topo: &Topology, lid: LinkId, node: NodeId, show_peer: bool) -> String {
+    let Some(l) = topo.link(lid) else {
+        return String::new();
+    };
+    let Some((own, peer)) = l.ends_for(node) else {
+        return String::new();
+    };
+    let node_name = topo.node(node).map(|n| n.name.as_str()).unwrap_or("?");
+    let peer_name = topo.node(peer.node).map(|n| n.name.as_str()).unwrap_or("?");
+    let ifname = topo
+        .placement(own, peer)
+        .map(|p| p.ifname)
+        .unwrap_or_else(|| own.iface.name.clone());
+    if show_peer {
+        format!("{ifname}  -  {peer_name}")
+    } else {
+        format!("{node_name}: {ifname}")
+    }
+}
+
+/// Redigerar ena änden av en kabel. `delegate`: för en VM/ett kort, visa den
+/// andra ändens inställningar (som är de som gäller).
+fn end_editor(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    lid: LinkId,
+    node: NodeId,
+    info: &InspectorInfo<'_>,
+    title: &str,
+    delegate: bool,
+) {
+    let Some(l) = topo.link(lid) else { return };
+    let Some((own, peer)) = l.ends_for(node) else {
+        return;
+    };
+    let own_place = topo.placement(own, peer);
+    let peer_place = topo.placement(peer, own);
+    let peer_node = peer.node;
+    let own_kind = topo.node(node).map(|n| n.kind).unwrap_or(NodeKind::Pc);
+    let peer_kind = topo.node(peer_node).map(|n| n.kind).unwrap_or(NodeKind::Pc);
+    let peer_name = topo.node(peer_node).map(|n| n.name.clone()).unwrap_or_default();
+
+    egui::CollapsingHeader::new(RichText::new(title).strong())
+        .id_salt(("end", lid, node))
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(l) = topo.link_mut(lid) else { return };
+            let (own, peer) = ends_mut(l, node);
+            if own_kind.is_single_iface() {
+                ui.horizontal(|ui| {
+                    ui.label(if own_kind == NodeKind::Vm {
+                        "TAP-namn"
+                    } else {
+                        "Gränssnitt"
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut own.iface.name).desired_width(150.0));
+                });
+                if own.iface.name.len() > MAX_IFNAME {
+                    ui.colored_label(red(ui), format!("Högst {MAX_IFNAME} tecken."));
+                }
+                if delegate {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Inställningar på andra sidan ({peer_name})"))
+                            .italics()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.weak("Adresser, brygga och VLAN gäller på switchens eller datorns ände av kabeln.");
+                    let parent = peer_place
+                        .as_ref()
+                        .map(|p| p.ifname.clone())
+                        .unwrap_or_else(|| peer.iface.name.clone());
+                    iface_fields(ui, (lid, peer_node), &mut peer.iface, peer_kind, false, &parent);
+                    status_block(ui, info, peer_place.as_ref());
+                } else {
+                    ui.weak("Adresser, brygga och VLAN ställs in på andra änden av kabeln.");
+                }
+            } else {
+                let parent = own_place
+                    .as_ref()
+                    .map(|p| p.ifname.clone())
+                    .unwrap_or_else(|| own.iface.name.clone());
+                iface_fields(
+                    ui,
+                    (lid, node),
+                    &mut own.iface,
+                    own_kind,
+                    !peer_kind.is_single_iface(),
+                    &parent,
+                );
+                status_block(ui, info, own_place.as_ref());
+            }
+        });
+}
+
+fn iface_fields(
+    ui: &mut egui::Ui,
+    key: (LinkId, NodeId),
+    iface: &mut Iface,
+    owner: NodeKind,
+    name_editable: bool,
+    parent: &str,
+) {
+    egui::Grid::new(("iface_grid", key))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Namn");
+            if name_editable {
+                ui.add(egui::TextEdit::singleline(&mut iface.name).desired_width(190.0));
+            } else {
+                ui.weak("följer VM:ens/kortets namn");
+            }
+            ui.end_row();
+
+            ui.label("Adresser");
+            let id = egui::Id::unique(("addrs", key));
+            if let Some(v) = buf_edit(
+                ui,
+                id,
+                &iface.addrs,
+                |a| a.join(", "),
+                |s| Some(parse_addrs(s)),
+                "10.10.110.10/24, ...",
+                190.0,
+            ) {
+                iface.addrs = v;
+            }
+            ui.end_row();
+
+            ui.label("MTU");
+            let id = egui::Id::unique(("mtu", key));
+            if let Some(v) = buf_edit(
+                ui,
+                id,
+                &iface.mtu,
+                |m| m.map(|x| x.to_string()).unwrap_or_default(),
+                parse_mtu,
+                "standard (1500)",
+                190.0,
+            ) {
+                iface.mtu = v;
+            }
+            ui.end_row();
+
+            ui.label("");
+            ui.checkbox(&mut iface.up, "Uppe");
+            ui.end_row();
+
+            if owner == NodeKind::Host {
+                ui.label("");
+                ui.checkbox(&mut iface.bridged, "Koppla till bryggan");
+                ui.end_row();
+            }
+
+            if owner == NodeKind::OvsSwitch {
+                ui.label("VLAN");
+                vlan_mode_editor(ui, key, &mut iface.vlan);
+                ui.end_row();
+            }
+        });
+    if matches!(owner, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+        subif_list(ui, key, parent, &mut iface.vlans);
+    }
+}
+
+fn status_block(ui: &mut egui::Ui, info: &InspectorInfo<'_>, place: Option<&Placement>) {
+    if !info.applied {
+        return;
+    }
+    let Some(p) = place else { return };
+    ui.add_space(4.0);
+    match info.status.get(&(p.ns.clone(), p.ifname.clone())) {
+        Some(s) => {
+            ui.label(RichText::new("Läge just nu").italics());
+            egui::Grid::new(("status_grid", &p.ns, &p.ifname))
+                .num_columns(2)
+                .spacing([8.0, 2.0])
+                .show(ui, |ui| {
+                    ui.weak("Tillstånd");
+                    ui.label(&s.operstate);
+                    ui.end_row();
+                    ui.weak("MAC");
+                    ui.label(RichText::new(&s.mac).monospace());
+                    ui.end_row();
+                    ui.weak("MTU");
+                    ui.label(s.mtu.to_string());
+                    ui.end_row();
+                    ui.weak("Mottaget");
+                    ui.label(format!("{} paket ({} byte)", s.rx_packets, s.rx_bytes));
+                    ui.end_row();
+                    ui.weak("Skickat");
+                    ui.label(format!("{} paket ({} byte)", s.tx_packets, s.tx_bytes));
+                    ui.end_row();
+                });
+        }
+        None => {
+            ui.weak("Gränssnittet har inte lästs av än.");
+        }
+    }
+}
