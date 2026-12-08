@@ -26,6 +26,7 @@ Workflow / Arbetsgång:
 3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).
 4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.
 5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.
+Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
 /// Kör MCP-servern tills stdin stängs.
@@ -61,8 +62,14 @@ fn gui_backend(req: &Request) -> anyhow::Result<Response> {
 
 fn request_timeout(req: &Request) -> Duration {
     Duration::from_secs(match req {
-        Request::Build | Request::Teardown | Request::StartVm { .. } => 600,
-        Request::Diagnose { .. } => 120,
+        Request::Build
+        | Request::Teardown
+        | Request::StartVm { .. }
+        | Request::AzureConnect { .. }
+        | Request::AzureDisconnect { .. }
+        | Request::AzureStartVm { .. }
+        | Request::AzureStopVm { .. } => 600,
+        Request::Diagnose { .. } | Request::AzureListVms { .. } => 120,
         _ => 60,
     })
 }
@@ -134,7 +141,21 @@ fn edit_schema() -> Value {
                 "nft": {"type": "string", "description": "nftables rules in nft syntax; empty string clears"},
                 "vm_image": {"type": "string", "description": "VM only: image id from natlabb_list_vm_images"},
                 "vm_addrs": {"type": "array", "items": {"type": "string"}, "description": "VM only: guest addresses with prefix"},
-                "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"}
+                "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"},
+                "azure_vm": {
+                    "type": "object",
+                    "description": "Azure device only: which Azure VM this is (values from natlabb_azure_list_vms). Choosing another VM forgets the old connection.",
+                    "properties": {
+                        "subscription": {"type": "string", "description": "Subscription id or name; omit for the one selected in az"},
+                        "resource_group": {"type": "string"},
+                        "vm_name": {"type": "string"}
+                    },
+                    "required": ["resource_group", "vm_name"],
+                    "additionalProperties": false
+                },
+                "azure_addrs": {"type": "array", "items": {"type": "string"}, "description": "Azure device only: lab addresses with prefix set inside the Azure VM, e.g. [\"192.168.1.50/24\"] (or use auto_address)"},
+                "azure_routes": {"type": "array", "items": {"type": "string"}, "description": "Azure device only: extra routes inside the Azure VM, e.g. [\"192.168.2.0/24 via 192.168.1.1\"]; never a default route"},
+                "azure_port": {"type": "integer", "description": "Azure device only: UDP port for WireGuard in the Azure VM (0 = default 51820)"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
             op("load_template", "Replace the whole drawing with a template (see natlabb_list_templates).", json!({"id": {"type": "string"}}), &["id"]),
@@ -207,6 +228,39 @@ pub fn tools() -> Vec<Value> {
             &["device"],
         ),
         tool(
+            "natlabb_azure_status",
+            "Azure step 1. Is the az command installed, and who is logged in to Azure? Returns {installed, account}. If not logged in you cannot do it yourself (it needs a device-code login in a browser): tell the user to log in from Nätlabb (the Azure window) and then call this again.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_azure_list_vms",
+            "Azure step 2. List the user's Azure VMs (name, resource group, location, power state, public IP, OS) with a `problem` text for each VM that cannot be joined to the lab (e.g. Windows, no public IP, deallocated), or null if it can. Needs a logged-in az (see natlabb_azure_status).",
+            json!({"subscription": {"type": "string", "description": "Subscription id or name; omit for the one selected in az"}}),
+            &[],
+        ),
+        tool(
+            "natlabb_azure_connect",
+            "Azure step 5. Join an Azure device to the lab network: sets up the WireGuard+VXLAN tunnel inside the Azure VM through az (no SSH), opens the UDP port, saves the keys in the drawing and builds the network. Takes about a minute. The device must already have azure_vm set (natlabb_edit set_device) and a cable to a switch or computer (connect). Afterwards verify with natlabb_diagnose, e.g. ping -c 3 <azure vm lab address> from a computer in the lab.",
+            json!({"device": {"type": "string", "description": "Name of an Azure device"}}),
+            &["device"],
+        ),
+        tool(
+            "natlabb_azure_disconnect",
+            "Remove the tunnel from an Azure device: from the Azure VM (and its open port) and from this computer. The device stays in the drawing.",
+            json!({"device": {"type": "string", "description": "Name of an Azure device"}}),
+            &["device"],
+        ),
+        tool(
+            "natlabb_azure_power",
+            "Start or stop the Azure VM behind an Azure device. Stop DEALLOCATES the VM (az vm deallocate), so it stops costing money for compute; the public IP may change when it is started again, so run natlabb_azure_connect again after start. Takes a while.",
+            json!({
+                "device": {"type": "string", "description": "Name of an Azure device"},
+                "action": {"type": "string", "enum": ["start", "stop"]}
+            }),
+            &["device", "action"],
+        ),
+        tool(
             "natlabb_list_vm_images",
             "List the ready-made VM images that natlabb_edit set_device vm_image can use.",
             json!({}),
@@ -234,6 +288,9 @@ fn kind_help(k: NodeKind) -> &'static str {
         }
         NodeKind::Vm => {
             "Virtual machine: a real QEMU VM attached by a TAP interface; one cable only; no namespace (config lives on the other end)."
+        }
+        NodeKind::Azure => {
+            "Azure VM: an existing Linux VM in Microsoft Azure, reached through a WireGuard tunnel with VXLAN inside; one cable only (to a switch or computer); its lab addresses are set inside the Azure VM. Needs az login in Nätlabb."
         }
         NodeKind::External => {
             "Existing interface on the computer (a NIC, virbr0, vnet3 ...) plugged into a switch; one cable only; the device name must equal the interface name."
@@ -325,6 +382,25 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             }
         }
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
+        "natlabb_azure_status" => Request::AzureStatus,
+        "natlabb_azure_list_vms" => Request::AzureListVms {
+            subscription: args
+                .get("subscription")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|v| !v.is_empty()),
+        },
+        "natlabb_azure_connect" => Request::AzureConnect { device: s("device")? },
+        "natlabb_azure_disconnect" => Request::AzureDisconnect { device: s("device")? },
+        "natlabb_azure_power" => match s("action")?.as_str() {
+            "start" => Request::AzureStartVm { device: s("device")? },
+            "stop" => Request::AzureStopVm { device: s("device")? },
+            other => {
+                return Err(format!(
+                    "action måste vara \"start\" eller \"stop\" (fick \"{other}\")."
+                ));
+            }
+        },
         other => return Err(format!("Okänt verktyg {other}")),
     })
 }
@@ -520,6 +596,11 @@ mod tests {
                 "natlabb_teardown",
                 "natlabb_diagnose",
                 "natlabb_start_vm",
+                "natlabb_azure_status",
+                "natlabb_azure_list_vms",
+                "natlabb_azure_connect",
+                "natlabb_azure_disconnect",
+                "natlabb_azure_power",
                 "natlabb_list_vm_images"
             ]
         );
@@ -541,6 +622,15 @@ mod tests {
             .as_array()
             .unwrap();
         assert_eq!(ops.len(), 10);
+        let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
+        assert!(kinds.iter().any(|k| k == "Azure"));
+        let sd = ops
+            .iter()
+            .find(|o| o["properties"]["op"]["const"] == "set_device")
+            .unwrap();
+        for f in ["azure_vm", "azure_addrs", "azure_routes", "azure_port"] {
+            assert!(sd["properties"].get(f).is_some(), "{f}");
+        }
         for o in ops {
             assert!(o["properties"]["op"]["const"].is_string());
         }
@@ -551,6 +641,8 @@ mod tests {
         // Exempel för varje op i schemat ska gå att läsa som `Edit`.
         let examples = [
             json!({"op": "add_device", "kind": "Pc", "name": "pc1", "pos": [1, 2]}),
+            json!({"op": "add_device", "kind": "Azure", "name": "az1"}),
+            json!({"op": "set_device", "name": "az1", "azure_vm": {"resource_group": "rg", "vm_name": "v"}, "azure_addrs": ["10.0.0.5/24"], "azure_routes": ["10.1.0.0/24 via 10.0.0.1"], "azure_port": 51820}),
             json!({"op": "remove_device", "name": "pc1"}),
             json!({"op": "rename_device", "name": "a", "new_name": "b"}),
             json!({"op": "connect", "a": "a", "b": "b", "a_iface": "x"}),

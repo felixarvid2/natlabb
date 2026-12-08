@@ -24,6 +24,8 @@ use crate::validate::{self, Problem};
 
 #[path = "direct.rs"]
 mod direct;
+#[path = "azure_feat.rs"]
+mod azure_feat;
 #[path = "features.rs"]
 mod features;
 #[path = "updater.rs"]
@@ -108,6 +110,7 @@ enum Then {
     Install(PathBuf),
     StartVm(NodeId, crate::vm::Prepared),
     InstallDeps(Vec<String>),
+    InstallAz,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +226,7 @@ pub struct App {
     connect: Option<(Then, u8)>,
     upd: updater::Upd,
     feat: features::Feat,
+    az: azure_feat::AzState,
     mode: Mode,
     /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
     pending_since: Option<Instant>,
@@ -398,6 +402,7 @@ impl App {
             connect: None,
             upd: updater::Upd::default(),
             feat: features::Feat::default(),
+            az: azure_feat::AzState::default(),
             mode,
             pending_since,
             last_change: None,
@@ -843,6 +848,7 @@ impl App {
                     Then::Install(p) => self.install_now(p),
                     Then::StartVm(id, p) => self.vm_spawn(id, p),
                     Then::InstallDeps(p) => self.install_deps_now(p),
+                    Then::InstallAz => self.az_install_now(),
                 }
             }
             Err(e) => self.message(
@@ -1480,6 +1486,14 @@ impl App {
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),
                 InspectorAction::StopVm(n) => self.vm_stop(n),
                 InspectorAction::ResetDisk(n) => self.feat.confirm_reset = Some(n),
+                InspectorAction::AzureOpenWindow => self.az.win.open = true,
+                InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
+                InspectorAction::AzureConnect(n) => self.az_connect(n),
+                InspectorAction::AzureDisconnect(n) => self.az_disconnect(n),
+                InspectorAction::AzureStartVm(n) => self.az_start_vm(n),
+                InspectorAction::AzureStopVm(n) => self.az_stop_vm(n),
+                InspectorAction::AzureInstallWg => self.az_install_wg(),
+                InspectorAction::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
                 InspectorAction::InstallQemu => {
                     let pk = self.qemu_packages();
                     self.install_deps(pk);
@@ -1725,6 +1739,14 @@ impl App {
                     self.auto_address_now();
                     ui.close();
                 }
+                if ui
+                    .button("Azure…")
+                    .on_hover_text("Logga in i Azure och koppla in dina VM:ar i nätet")
+                    .clicked()
+                {
+                    self.az.win.open = true;
+                    ui.close();
+                }
                 ui.checkbox(&mut self.prefs.auto_address, "Ge nya datorer adresser automatiskt")
                     .on_hover_text("När du drar en kabel till en switch får datorn en adress direkt");
                 ui.separator();
@@ -1751,6 +1773,10 @@ impl App {
             ui.menu_button("Hjälp", |ui| {
                 if ui.button("Välkommen och guide").clicked() {
                     self.feat.welcome = true;
+                    ui.close();
+                }
+                if ui.button("Så kopplar du in Azure").clicked() {
+                    self.az.help = true;
                     ui.close();
                 }
                 if ui.button("Så kör du en VM").clicked() {
@@ -1908,6 +1934,13 @@ impl App {
                 {
                     self.connect = Some((Then::Nothing, 0));
                 }
+            }
+            if ui
+                .button(RichText::new("Azure").color(Color32::from_rgb(70, 160, 235)))
+                .on_hover_text("Logga in i Azure och koppla in dina VM:ar i nätet")
+                .clicked()
+            {
+                self.az.win.open = true;
             }
             if self.ai_connected() {
                 ui.separator();
@@ -2546,6 +2579,7 @@ impl eframe::App for App {
             .exact_size(200.0)
             .show(ui, |ui| self.tools_panel(ui));
         let mut ins_actions = Vec::new();
+        let missing_wg = self.wg_missing();
         egui::Panel::right("inspector")
             .resizable(true)
             .default_size(320.0)
@@ -2557,6 +2591,7 @@ impl eframe::App for App {
                     applied: self.applied.is_some(),
                     status: &self.status,
                     problems: &self.problems,
+                    az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
                     vm: inspector::VmUi {
                         downloads: &self.feat.dl_view,
                         running: &self.feat.run_set,
@@ -2593,6 +2628,7 @@ impl eframe::App for App {
                     activity: &self.activity,
                     problems: &self.problems,
                     running_vms: &self.feat.run_set,
+                    azure: &self.az.badge,
                 };
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
                 self.connect_banner(&ctx, self.canvas_rect);
@@ -2614,6 +2650,9 @@ impl eframe::App for App {
             self.feat.tut_console = true;
         }
         self.feat_tick(&ctx);
+        self.az_tick(&ctx);
+        self.az_help_window(&ctx);
+        self.az_window(&ctx);
         self.feat_windows(&ctx);
 
         // Ändringar: ångra-steg, smutsflagga, kontroller.

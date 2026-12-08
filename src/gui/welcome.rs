@@ -115,16 +115,23 @@ pub fn show(ctx: &egui::Context, missing: &[&Tool], has_kvm: bool) -> Option<Wel
                     ui.label("Allt som behövs finns.");
                 } else {
                     for t in missing {
-                        let tag = if t.required { " (behövs)" } else { " (valfritt)" };
+                        let tag = if t.manual {
+                            " (valfritt, se Nät > Azure…)"
+                        } else if t.required {
+                            " (behövs)"
+                        } else {
+                            " (valfritt)"
+                        };
                         ui.label(format!("{} \u{2013} {}{tag}", t.cmd, t.why));
                     }
-                    if ui.button("Installera det som saknas").clicked() {
-                        let mut pk: Vec<String> = Vec::new();
-                        for t in missing {
-                            if !pk.iter().any(|p| p == t.package) {
-                                pk.push(t.package.to_string());
-                            }
+                    // Paket som går att installera med apt (inte az, som har en egen knapp).
+                    let mut pk: Vec<String> = Vec::new();
+                    for t in missing.iter().filter(|t| !t.manual && !t.package.is_empty()) {
+                        if !pk.iter().any(|p| p == t.package) {
+                            pk.push(t.package.to_string());
                         }
+                    }
+                    if !pk.is_empty() && ui.button("Installera det som saknas").clicked() {
                         action = Some(WelcomeAction::InstallPackages(pk));
                     }
                 }

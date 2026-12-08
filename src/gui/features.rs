@@ -30,6 +30,8 @@ pub(super) struct AiWait {
     kind: WaitKind,
     started: bool,
     since: Instant,
+    /// Eget svar när bygget lyckas.
+    done: Option<String>,
 }
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ impl App {
             e.status = if ok { LogStatus::Ok } else { LogStatus::Failed };
         }
         self.refresh_missing();
+        self.az_refresh();
         if ok {
             self.toast("Paketen är installerade.");
         } else {
@@ -404,6 +407,7 @@ impl App {
                 let has = match kind {
                     NodeKind::Pc => l.ends_for(node).is_some_and(|(e, _)| !e.iface.addrs.is_empty()),
                     NodeKind::Vm => !n.vm.addrs.is_empty(),
+                    NodeKind::Azure => !n.azure.addrs.is_empty(),
                     _ => true,
                 };
                 if has {
@@ -420,6 +424,11 @@ impl App {
                     NodeKind::Vm => {
                         if let Some(n) = self.topo.node_mut(node) {
                             n.vm.addrs = vec![a.clone()];
+                        }
+                    }
+                    NodeKind::Azure => {
+                        if let Some(n) = self.topo.node_mut(node) {
+                            n.azure.addrs = vec![a.clone()];
                         }
                     }
                     _ => {}
@@ -668,7 +677,14 @@ impl App {
         let waits = std::mem::take(&mut self.feat.waits);
         for mut w in waits {
             match self.wait_step(&mut w, &finished) {
-                Some(r) => w.pending.reply(r),
+                Some(mut r) => {
+                    if r.ok
+                        && let Some(d) = &w.done
+                    {
+                        r.message = d.clone();
+                    }
+                    w.pending.reply(r)
+                }
                 None => self.feat.waits.push(w),
             }
         }
@@ -802,9 +818,9 @@ impl App {
                     data: serde_json::json!(list),
                 });
             }
-            Request::Build => self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Build, started: false, since: Instant::now() }),
+            Request::Build => self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Build, started: false, since: Instant::now(), done: None }),
             Request::Teardown => {
-                self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Teardown, started: false, since: Instant::now() })
+                self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Teardown, started: false, since: Instant::now(), done: None })
             }
             Request::Diagnose { device, command } => {
                 let argv = match control::diag_allowed(&command) {
@@ -835,6 +851,63 @@ impl App {
                 });
                 self.feat.diag.push((rx, p));
             }
+            Request::AzureStatus => {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let installed = std::panic::catch_unwind(crate::azure::installed).unwrap_or(false);
+                    let acc = if installed {
+                        std::panic::catch_unwind(|| crate::azure::account().ok().flatten()).unwrap_or(None)
+                    } else {
+                        None
+                    };
+                    let account = acc.as_ref().map(|a| {
+                        serde_json::json!({
+                            "user": a.user, "subscription_id": a.subscription_id,
+                            "subscription_name": a.subscription_name, "tenant_id": a.tenant_id,
+                        })
+                    });
+                    let message = match (&installed, &acc) {
+                        (false, _) => "az (Azure CLI) är inte installerat.".to_string(),
+                        (_, None) => "az är installerat men ingen är inloggad. Logga in under Nät, Azure.".to_string(),
+                        (_, Some(a)) => format!("Inloggad som {} ({}).", a.user, a.subscription_name),
+                    };
+                    let _ = tx.send(Response {
+                        ok: true,
+                        message,
+                        data: serde_json::json!({ "installed": installed, "account": account }),
+                    });
+                });
+                self.feat.diag.push((rx, p));
+            }
+            Request::AzureListVms { subscription } => {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let r = std::panic::catch_unwind(|| crate::azure::list_vms(subscription.as_deref().unwrap_or("")))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("az gick inte att köra")));
+                    let resp = match r {
+                        Ok(vms) => {
+                            let data: Vec<_> = vms
+                                .iter()
+                                .map(|v| {
+                                    serde_json::json!({
+                                        "name": v.name, "resource_group": v.resource_group, "location": v.location,
+                                        "size": v.size, "os_type": v.os_type, "power_state": v.power_state,
+                                        "public_ip": v.public_ip, "private_ip": v.private_ip, "problem": v.problem(),
+                                    })
+                                })
+                                .collect();
+                            Response { ok: true, message: format!("{} VM:ar.", data.len()), data: serde_json::json!(data) }
+                        }
+                        Err(e) => resp(false, format!("{e:#}")),
+                    };
+                    let _ = tx.send(resp);
+                });
+                self.feat.diag.push((rx, p));
+            }
+            Request::AzureConnect { device } => self.az_request(&device, "connect", p),
+            Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
+            Request::AzureStartVm { device } => self.az_request(&device, "start", p),
+            Request::AzureStopVm { device } => self.az_request(&device, "stop", p),
             Request::StartVm { device } => {
                 let id = self.topo.nodes.iter().find(|n| n.name == device).map(|n| n.id);
                 match id {
@@ -843,6 +916,11 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Svarar `done` när bygget efter en Azure-anslutning är klart (eller felet om det misslyckas).
+    pub(super) fn ai_wait_build(&mut self, p: Pending, done: String) {
+        self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Build, started: false, since: Instant::now(), done: Some(done) });
     }
 
     pub(super) fn ai_connected(&self) -> bool {
@@ -873,6 +951,18 @@ impl App {
                     let nm = name(n);
                     if self.topo.links_of(n).next().is_none() {
                         return format!("Dra en kabel: välj verktyget Kabel, klicka på {nm} och sedan på en annan enhet.");
+                    }
+                    if let Some(a) = self.topo.node(n).filter(|x| x.kind == NodeKind::Azure) {
+                        if a.azure.connected() {
+                            return match a.azure.addrs.first() {
+                                Some(ad) => format!(
+                                    "{nm} är ansluten. Dubbelklicka på en dator och pinga {}.",
+                                    ad.split('/').next().unwrap_or(ad)
+                                ),
+                                None => format!("{nm} är ansluten. Ge den en adress under steg 3 så kan du pinga den."),
+                            };
+                        }
+                        return "Följ stegen i panelen till höger: logga in, välj VM, ge adress och tryck på Anslut.".into();
                     }
                     if let Some(v) = self.topo.node(n).filter(|x| x.kind == NodeKind::Vm) {
                         if self.feat.run_set.contains(&n) {
@@ -942,6 +1032,7 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
         NodeKind::OvsSwitch => ("switch med VLAN", "En switch med fler funktioner, bland annat VLAN och VXLAN"),
         NodeKind::Host => ("din egen dator", "Representerar datorn du sitter vid, så att nätet kan nå den"),
         NodeKind::Vm => ("riktig virtuell dator", "En virtuell maskin med eget operativsystem (kräver QEMU)"),
+        NodeKind::Azure => ("VM i Microsoft Azure", "En VM i Azure som kopplas in genom en tunnel (kräver az)"),
         NodeKind::External => ("befintligt nätkort", "Kopplar in ett nätkort som redan finns på datorn"),
     }
 }

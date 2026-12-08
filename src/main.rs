@@ -39,6 +39,11 @@ enum Command {
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
     },
+    /// Koppla Azure-VM:ar till nätet (kräver az; kör som vanlig användare).
+    Azure {
+        #[command(subcommand)]
+        cmd: AzureCmd,
+    },
     /// Sök efter en nyare version på GitHub och installera den.
     Update {
         /// Bara visa om det finns en nyare version.
@@ -73,6 +78,26 @@ enum Command {
     Helper,
 }
 
+/// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
+#[derive(Subcommand)]
+enum AzureCmd {
+    /// Visa om az finns och vem som är inloggad.
+    Status,
+    /// Logga in i Azure (az login --use-device-code). Kör som vanlig användare.
+    Login,
+    /// Lista dina VM:ar i Azure och om de går att koppla in.
+    List {
+        /// Prenumeration (id eller namn). Utan: den som är vald i az.
+        #[arg(long)]
+        subscription: Option<String>,
+    },
+    /// Förbered Azure-VM:en för enheten DEVICE i FIL och spara nycklarna i filen.
+    /// Bygg sedan med `sudo natlabb apply FIL`.
+    Connect { file: PathBuf, device: String },
+    /// Ta bort tunneln för enheten DEVICE i FIL, i Azure och i filen.
+    Disconnect { file: PathBuf, device: String },
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -92,7 +117,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::Command;
+    use super::{AzureCmd, Command};
     use anyhow::{Context, bail};
     use natlabb::model::Topology;
     use natlabb::plan::{self, Plan, PlanOptions};
@@ -139,9 +164,177 @@ mod natlabb_cli {
         Ok(())
     }
 
+    /// Tabellen som `natlabb azure list` skriver.
+    pub fn vm_table(vms: &[natlabb::azure::AzVm]) -> String {
+        let rows: Vec<[String; 7]> = vms
+            .iter()
+            .map(|v| {
+                [
+                    v.name.clone(),
+                    v.resource_group.clone(),
+                    v.location.clone(),
+                    v.power_state.clone(),
+                    if v.public_ip.is_empty() {
+                        "-".into()
+                    } else {
+                        v.public_ip.clone()
+                    },
+                    v.os_type.clone(),
+                    v.problem().unwrap_or_else(|| "-".into()),
+                ]
+            })
+            .collect();
+        let head = [
+            "NAMN",
+            "RESURSGRUPP",
+            "PLATS",
+            "LÄGE",
+            "PUBLIK IP",
+            "OS",
+            "PROBLEM",
+        ]
+        .map(String::from);
+        let mut width = [0usize; 7];
+        for r in std::iter::once(&head).chain(rows.iter()) {
+            for (w, c) in width.iter_mut().zip(r) {
+                *w = (*w).max(c.chars().count());
+            }
+        }
+        let mut out = String::new();
+        for r in std::iter::once(&head).chain(rows.iter()) {
+            let line: Vec<String> = r
+                .iter()
+                .zip(width)
+                .map(|(c, w)| format!("{c}{}", " ".repeat(w - c.chars().count())))
+                .collect();
+            out.push_str(line.join("  ").trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
+    fn azure_node(t: &Topology, device: &str) -> anyhow::Result<natlabb::model::NodeId> {
+        use natlabb::model::NodeKind;
+        let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
+            let names: Vec<&str> = t
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Azure)
+                .map(|n| n.name.as_str())
+                .collect();
+            bail!(
+                "det finns ingen enhet som heter \"{device}\" i filen (Azure-enheter: {})",
+                if names.is_empty() {
+                    "inga".into()
+                } else {
+                    names.join(", ")
+                }
+            );
+        };
+        if n.kind != NodeKind::Azure {
+            bail!("\"{device}\" är ingen Azure-enhet utan en {}", n.kind.label());
+        }
+        if !n.azure.chosen() {
+            bail!("\"{device}\" har ingen Azure-VM vald (resursgrupp och VM-namn saknas i filen)");
+        }
+        Ok(n.id)
+    }
+
+    fn need_az() -> anyhow::Result<()> {
+        if !natlabb::azure::installed() {
+            bail!("az (Azure CLI) finns inte.\n{}", natlabb::azure::install_help());
+        }
+        Ok(())
+    }
+
+    fn warn_root() {
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!(
+                "Obs: du kör som root, så az sparar inloggningen i roots hemkatalog (/root/.azure). Kör som vanlig användare i stället."
+            );
+        }
+    }
+
+    fn azure(cmd: AzureCmd) -> anyhow::Result<()> {
+        use natlabb::azure;
+        match cmd {
+            AzureCmd::Status => {
+                if !azure::installed() {
+                    println!("az (Azure CLI): finns inte");
+                    println!("{}", azure::install_help());
+                    return Ok(());
+                }
+                println!("az (Azure CLI): installerat");
+                match azure::account()? {
+                    Some(a) => {
+                        println!("Inloggad som:   {}", a.user);
+                        println!("Prenumeration:  {} ({})", a.subscription_name, a.subscription_id);
+                    }
+                    None => println!("Inte inloggad. Kör: natlabb azure login"),
+                }
+                Ok(())
+            }
+            AzureCmd::Login => {
+                need_az()?;
+                warn_root();
+                let st = std::process::Command::new(azure::az_cmd())
+                    .args(["login", "--use-device-code"])
+                    .status()
+                    .context("kunde inte starta az")?;
+                if !st.success() {
+                    bail!("inloggningen misslyckades");
+                }
+                if let Some(a) = azure::account()? {
+                    println!("Inloggad som {} ({}).", a.user, a.subscription_name);
+                }
+                Ok(())
+            }
+            AzureCmd::List { subscription } => {
+                need_az()?;
+                let vms = azure::list_vms(subscription.as_deref().unwrap_or(""))?;
+                if vms.is_empty() {
+                    println!("Inga VM:ar i prenumerationen.");
+                } else {
+                    print!("{}", vm_table(&vms));
+                }
+                Ok(())
+            }
+            AzureCmd::Connect { file, device } => {
+                need_az()?;
+                warn_root();
+                let mut t = Topology::load(&file)?;
+                let id = azure_node(&t, &device)?;
+                let c = azure::connect(&t, id, &|s| println!("{s}"))?;
+                let n = t.node_mut(id).unwrap();
+                n.azure.remote_pubkey = c.remote_pubkey;
+                n.azure.public_ip = c.public_ip;
+                t.save(&file)?;
+                println!("Azure-sidan är klar och sparad i {}.", file.display());
+                println!("Nästa steg: sudo natlabb apply {}", file.display());
+                Ok(())
+            }
+            AzureCmd::Disconnect { file, device } => {
+                need_az()?;
+                warn_root();
+                let mut t = Topology::load(&file)?;
+                let id = azure_node(&t, &device)?;
+                azure::disconnect(&t.node(id).unwrap().azure.clone(), &|s| println!("{s}"))?;
+                t.node_mut(id).unwrap().azure.remote_pubkey.clear();
+                t.save(&file)?;
+                println!("Tunneln i Azure är borttagen och sparad i {}.", file.display());
+                println!(
+                    "Riv det som byggts här med: sudo natlabb teardown {}",
+                    file.display()
+                );
+                Ok(())
+            }
+        }
+    }
+
     pub fn run(c: Command) -> anyhow::Result<()> {
         match c {
             Command::Update { check } => update(check),
+            Command::Azure { cmd } => azure(cmd),
             Command::Script { file, teardown, sudo } => {
                 let t = Topology::load(&file)?;
                 let p = if teardown {
@@ -293,5 +486,73 @@ mod natlabb_cli {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use natlabb::azure::AzVm;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("natlabb").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn azure_args() {
+        assert!(matches!(
+            parse(&["azure", "status"]).unwrap().cmd,
+            Some(Command::Azure {
+                cmd: AzureCmd::Status
+            })
+        ));
+        assert!(matches!(
+            parse(&["azure", "login"]).unwrap().cmd,
+            Some(Command::Azure { cmd: AzureCmd::Login })
+        ));
+        match parse(&["azure", "list", "--subscription", "s1"]).unwrap().cmd {
+            Some(Command::Azure {
+                cmd: AzureCmd::List { subscription },
+            }) => assert_eq!(subscription.as_deref(), Some("s1")),
+            _ => panic!(),
+        }
+        match parse(&["azure", "connect", "lab.json", "az1"]).unwrap().cmd {
+            Some(Command::Azure {
+                cmd: AzureCmd::Connect { file, device },
+            }) => {
+                assert_eq!((file, device.as_str()), (PathBuf::from("lab.json"), "az1"))
+            }
+            _ => panic!(),
+        }
+        assert!(parse(&["azure", "connect", "lab.json"]).is_err());
+        assert!(parse(&["azure", "disconnect", "lab.json", "az1"]).is_ok());
+        assert!(parse(&["mcp"]).is_ok());
+    }
+
+    #[test]
+    fn vm_table_aligns() {
+        let vm = |name: &str, os: &str, state: &str, ip: &str| AzVm {
+            name: name.into(),
+            resource_group: "rg1".into(),
+            location: "westeurope".into(),
+            size: "Standard_B1s".into(),
+            os_type: os.into(),
+            power_state: state.into(),
+            public_ip: ip.into(),
+            private_ip: "10.0.0.4".into(),
+        };
+        let out = natlabb_cli::vm_table(&[
+            vm("web1", "Linux", "VM running", "1.2.3.4"),
+            vm("win", "Windows", "VM running", ""),
+        ]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("NAMN") && lines[0].contains("PROBLEM"));
+        assert!(lines[1].contains("web1") && lines[1].contains("1.2.3.4"));
+        // Kolumnerna börjar på samma plats på varje rad.
+        let col = lines[0].find("RESURSGRUPP").unwrap();
+        assert_eq!(lines[1].find("rg1"), Some(col));
+        assert_eq!(lines[2].find("rg1"), Some(col));
     }
 }

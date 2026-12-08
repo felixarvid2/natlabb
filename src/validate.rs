@@ -230,6 +230,39 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
         check_vm_guest(out, n, &mut all_addrs);
     }
 
+    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
+        for a in &n.azure.addrs {
+            match parse_cidr(a) {
+                Some((ip, _)) => all_addrs.entry(ip).or_default().push(n.id),
+                None => error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "Adressen `{a}` till `{}` är ogiltig. Skriv den som 192.168.1.50/24, med snedstreck och en siffra efter.",
+                        n.name
+                    ),
+                ),
+            }
+        }
+    }
+    // Tunnlarna till Azure använder 10.254.0.0/16 för sina egna adresser.
+    if t.nodes.iter().any(|n| n.kind == NodeKind::Azure) {
+        let overlay: IpAddr = "10.254.0.0".parse().unwrap();
+        for (ip, nodes) in &all_addrs {
+            if subnet_contains(overlay, 16, *ip) {
+                warning(
+                    out,
+                    nodes.first().copied(),
+                    None,
+                    format!(
+                        "Adressen {ip} ligger i 10.254.0.0/16, som Nätlabb använder inuti tunnlarna till Azure. Välj ett annat nät, t.ex. 192.168.1.0/24."
+                    ),
+                );
+            }
+        }
+    }
+
     for (ip, nodes) in all_addrs {
         if nodes.len() > 1 {
             warning(
@@ -758,6 +791,24 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
             ),
         );
     }
+    let azs: Vec<&Node> = t.nodes.iter().filter(|n| n.kind == NodeKind::Azure && n.azure.chosen()).collect();
+    for (i, a) in azs.iter().enumerate() {
+        if azs[..i].iter().any(|b| {
+            b.azure.subscription == a.azure.subscription
+                && b.azure.resource_group.eq_ignore_ascii_case(&a.azure.resource_group)
+                && b.azure.vm_name.eq_ignore_ascii_case(&a.azure.vm_name)
+        }) {
+            error(
+                out,
+                Some(a.id),
+                None,
+                format!(
+                    "Azure-VM:en `{}` är redan vald i en annan nod. Varje Azure-VM kan bara finnas en gång i nätet.",
+                    a.azure.vm_name
+                ),
+            );
+        }
+    }
     for n in &t.nodes {
         if n.kind != NodeKind::Host && n.ns.in_root {
             warning(
@@ -769,6 +820,7 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
         }
         let links: Vec<_> = t.links_of(n.id).filter(|l| l.a.node != l.b.node).collect();
         match n.kind {
+            NodeKind::Azure => check_azure(out, n, links.len()),
             NodeKind::Vm | NodeKind::External => {
                 let what = if n.kind == NodeKind::Vm {
                     "Den virtuella maskinen"
@@ -812,6 +864,87 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
             }
             NodeKind::Pc | NodeKind::Router | NodeKind::Host => check_ns_node(t, out, n.id),
             NodeKind::Switch | NodeKind::OvsSwitch => check_switch_vxlans(t, out, n),
+        }
+    }
+}
+
+fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
+    let name = &n.name;
+    match cables {
+        0 => warning(
+            out,
+            Some(n.id),
+            None,
+            format!("Dra en kabel från {name} till en switch eller dator."),
+        ),
+        1 => {}
+        k => error(
+            out,
+            Some(n.id),
+            None,
+            format!("Azure-VM:en `{name}` har {k} kablar men får bara ha en. Ta bort de andra."),
+        ),
+    }
+    let cfg = &n.azure;
+    if !cfg.chosen() {
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!("Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."),
+        );
+    } else if !cfg.connected() {
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!("Tryck på Anslut under {name} så förbereds Azure-VM:en. Tills dess byggs ingen tunnel."),
+        );
+    }
+    for r in &cfg.routes {
+        let mut it = r.split_whitespace();
+        let dest = it.next().unwrap_or("");
+        if dest == "default" || dest == "0.0.0.0/0" || dest == "::/0" {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Rutten `{r}` i {name} är en standardrutt. Då skulle Azure-VM:en skicka all sin trafik, även den till Azure, genom labbet och tappa kontakten. Skriv ett särskilt nät i stället, t.ex. 192.168.2.0/24 via 192.168.1.1."
+                ),
+            );
+            continue;
+        }
+        let via = match (it.next(), it.next(), it.next()) {
+            (None, ..) => None,
+            (Some("via"), Some(gw), None) => Some(gw),
+            _ => {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!("Rutten `{r}` i {name} förstås inte. Skriv den som 192.168.2.0/24 via 192.168.1.1."),
+                );
+                continue;
+            }
+        };
+        if parse_cidr(dest).is_none() {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!("Målet `{dest}` i rutten `{r}` i {name} är ogiltigt. Skriv det som 192.168.2.0/24."),
+            );
+        }
+        if let Some(gw) = via
+            && gw.parse::<IpAddr>().is_err()
+        {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!("Nästa hopp `{gw}` i rutten `{r}` i {name} är ingen giltig IP-adress."),
+            );
         }
     }
 }
@@ -1628,6 +1761,85 @@ mod tests {
         if img.min_memory_mb > 0 {
             assert!(has(&validate(&t), Severity::Warning, "minne"));
         }
+    }
+
+    fn azure_topo() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Azure, [0.0, 0.0]);
+        t.add_link(s, a);
+        (t, s, a)
+    }
+
+    fn connect(t: &mut Topology, a: NodeId, vm: &str) {
+        let c = &mut t.node_mut(a).unwrap().azure;
+        c.resource_group = "rg".into();
+        c.vm_name = vm.into();
+        c.public_ip = "20.1.2.3".into();
+        c.remote_pubkey = "K=".into();
+    }
+
+    #[test]
+    fn azure_status_warnings() {
+        let (mut t, s, a) = azure_topo();
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "Välj vilken Azure-VM az1 är"));
+        assert!(!has_errors(&ps));
+        t.node_mut(a).unwrap().azure.resource_group = "rg".into();
+        t.node_mut(a).unwrap().azure.vm_name = "vm".into();
+        assert!(has(&validate(&t), Severity::Warning, "Tryck på Anslut under az1"));
+        connect(&mut t, a, "vm");
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.add_link(s, a);
+        assert!(has(&validate(&t), Severity::Error, "har 2 kablar"));
+        t.links.clear();
+        assert!(has(&validate(&t), Severity::Warning, "Dra en kabel från az1 till en switch eller dator."));
+    }
+
+    #[test]
+    fn azure_addresses_and_routes() {
+        let (mut t, _, a) = azure_topo();
+        connect(&mut t, a, "vm");
+        let c = &mut t.node_mut(a).unwrap().azure;
+        c.addrs = vec!["192.168.1.50/24".into()];
+        c.routes = vec!["192.168.2.0/24 via 192.168.1.1".into(), "192.168.3.0/24".into()];
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.node_mut(a).unwrap().azure.addrs = vec!["192.168.1.50".into()];
+        assert!(has(&validate(&t), Severity::Error, "Adressen `192.168.1.50` till `az1`"));
+        t.node_mut(a).unwrap().azure.addrs = vec!["10.254.3.9/24".into()];
+        assert!(has(&validate(&t), Severity::Warning, "10.254.0.0/16"));
+        t.node_mut(a).unwrap().azure.addrs = vec![];
+        for bad in ["default via 192.168.1.1", "0.0.0.0/0 via 192.168.1.1"] {
+            t.node_mut(a).unwrap().azure.routes = vec![bad.into()];
+            assert!(has(&validate(&t), Severity::Error, "standardrutt"), "{bad}");
+        }
+        for bad in ["192.168.2.0 via 192.168.1.1", "192.168.2.0/24 via x", "192.168.2.0/24 via"] {
+            t.node_mut(a).unwrap().azure.routes = vec![bad.into()];
+            assert!(has_errors(&validate(&t)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn azure_address_duplicates_lab() {
+        let (mut t, s, a) = azure_topo();
+        connect(&mut t, a, "vm");
+        let p = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, p);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["192.168.1.50/24".into()];
+        t.node_mut(a).unwrap().azure.addrs = vec!["192.168.1.50/24".into()];
+        assert!(has(&validate(&t), Severity::Warning, "används på flera"));
+    }
+
+    #[test]
+    fn two_azure_nodes_same_vm() {
+        let (mut t, s, a) = azure_topo();
+        let b = t.add_node(Azure, [0.0, 0.0]);
+        t.add_link(s, b);
+        connect(&mut t, a, "vm");
+        connect(&mut t, b, "VM");
+        assert!(has(&validate(&t), Severity::Error, "redan vald"));
+        connect(&mut t, b, "annan");
+        assert!(!has_errors(&validate(&t)));
     }
 
     #[test]

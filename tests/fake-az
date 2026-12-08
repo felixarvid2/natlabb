@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# fake-az: låtsas-az för tester och demo (NATLABB_AZ=tests/fake-az).
+#
+# En enda VM, "labb-vm" i resursgruppen "natlabb-rg" (Linux, igång). Tillstånd
+# sparas i $FAKE_AZ_STATE (standard /tmp/fake-az).
+#   FAKE_AZ_PUBLIC_IP  VM:ens publika adress (standard 203.0.113.10)
+#   FAKE_AZ_NETNS      namnrymden som låtsas vara Azure-VM:en (standard fakeaz-vm1);
+#                      `vm run-command invoke` kör skriptet som root där.
+# Okända flaggor (t.ex. --only-show-errors, -o) ignoreras.
+set -u
+STATE=${FAKE_AZ_STATE:-/tmp/fake-az}
+PUBIP=${FAKE_AZ_PUBLIC_IP:-203.0.113.10}
+NETNS=${FAKE_AZ_NETNS:-fakeaz-vm1}
+SUB=00000000-1111-2222-3333-444444444444
+mkdir -p "$STATE"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+need_login() {
+  [[ -f $STATE/loggedin ]] || die "Please run 'az login' to setup account."
+}
+
+power() { cat "$STATE/power" 2>/dev/null || echo "VM running"; }
+
+account_json() {
+  cat <<JSON
+{"environmentName":"AzureCloud","homeTenantId":"fake-tenant","id":"$SUB","isDefault":true,"name":"Fake Subscription","state":"Enabled","tenantId":"fake-tenant","user":{"name":"anna@example.com","type":"user"}}
+JSON
+}
+
+vm_json() {
+  local ip=$PUBIP
+  [[ $(power) == *running ]] || ip=""
+  cat <<JSON
+{"name":"labb-vm","resourceGroup":"natlabb-rg","location":"swedencentral","hardwareProfile":{"vmSize":"Standard_B1s"},"storageProfile":{"osDisk":{"osType":"Linux","name":"labb-vm_disk1"}},"powerState":"$(power)","publicIps":"$ip","privateIps":"10.0.0.4","networkProfile":{"networkInterfaces":[{"id":"/subscriptions/$SUB/resourceGroups/natlabb-rg/providers/Microsoft.Network/networkInterfaces/labb-vmVMNic"}]}}
+JSON
+}
+
+# Plockar ut värdet efter en flagga: flag "--port" "$@"
+flag() { local f=$1; shift; while [[ $# -gt 0 ]]; do [[ $1 == "$f" ]] && { echo "${2:-}"; return; }; shift; done; }
+
+cmd="${1:-} ${2:-}"
+case "$cmd" in
+  "account show")
+    need_login; account_json ;;
+  "account list")
+    need_login; echo "[$(account_json)]" ;;
+  "account set")
+    need_login ;;
+  "logout "*|"logout")
+    rm -f "$STATE/loggedin" ;;
+  login*)
+    echo "To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code FAKE1234 to authenticate." >&2
+    sleep "${FAKE_AZ_LOGIN_DELAY:-2}"
+    touch "$STATE/loggedin"
+    echo "[$(account_json)]" ;;
+  "vm list")
+    need_login; echo "[$(vm_json)]" ;;
+  "vm show")
+    need_login
+    [[ $(flag -n "$@") == labb-vm ]] || die "(ResourceNotFound) The Resource 'Microsoft.Compute/virtualMachines/$(flag -n "$@")' under resource group '$(flag -g "$@")' was not found."
+    vm_json ;;
+  "vm start")
+    need_login; echo "VM running" > "$STATE/power" ;;
+  "vm deallocate")
+    need_login; echo "VM deallocated" > "$STATE/power" ;;
+  "vm open-port")
+    need_login
+    port=$(flag --port "$@")
+    echo "$port" >> "$STATE/ports"
+    echo "{\"name\":\"labb-vmNSG\",\"securityRules\":[{\"name\":\"open-port-$port\",\"destinationPortRange\":\"$port\"}]}" ;;
+  "vm run-command")
+    need_login
+    [[ $(power) == *running ]] || die "(OperationNotAllowed) VM is not running."
+    # --scripts X: skriptets text, eller @fil
+    script=$(flag --scripts "$@")
+    [[ $script == @* ]] && script=$(cat "${script#@}")
+    out=$(mktemp); err=$(mktemp)
+    printf '%s\n' "$script" | ip netns exec "$NETNS" bash >"$out" 2>"$err"
+    rc=$?
+    python3 - "$out" "$err" "$rc" <<'PY'
+import json, sys
+out, err, rc = open(sys.argv[1]).read(), open(sys.argv[2]).read(), int(sys.argv[3])
+ok = rc == 0
+print(json.dumps({"value": [{
+    "code": "ProvisioningState/succeeded" if ok else "ProvisioningState/failed/%d" % rc,
+    "level": "Info" if ok else "Error",
+    "displayStatus": "Provisioning succeeded" if ok else "Provisioning failed",
+    "message": "%s: \n[stdout]\n%s\n[stderr]\n%s" % ("Enable succeeded" if ok else "Enable failed", out, err),
+}]}))
+PY
+    rm -f "$out" "$err" ;;
+  "network nic")
+    need_login
+    echo "{\"name\":\"labb-vmVMNic\",\"networkSecurityGroup\":{\"id\":\"/subscriptions/$SUB/resourceGroups/natlabb-rg/providers/Microsoft.Network/networkSecurityGroups/labb-vmNSG\"}}" ;;
+  "network nsg")
+    need_login
+    # nsg rule delete
+    echo "deleted $(flag -n "$@")" >> "$STATE/nsg-deleted" ;;
+  *)
+    die "fake-az förstår inte: $*" ;;
+esac

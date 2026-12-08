@@ -1,6 +1,7 @@
 //! Det grafiska programmet.
 
 mod app;
+mod azure_win;
 mod bottom;
 mod canvas;
 mod inspector;

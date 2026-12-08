@@ -118,6 +118,15 @@ pub enum Edit {
         vm_image: Option<String>,
         vm_addrs: Option<Vec<String>>,
         vm_gateway: Option<String>,
+        /// Bara för Azure-VM: vilken VM i Azure enheten är. Byter man VM glöms
+        /// den gamla anslutningen (publik nyckel och adress).
+        azure_vm: Option<AzureVm>,
+        /// Bara för Azure-VM: labbadresser inuti VM:en (`192.168.1.50/24`).
+        azure_addrs: Option<Vec<String>>,
+        /// Bara för Azure-VM: extra rutter inuti VM:en (`192.168.2.0/24 via 192.168.1.1`).
+        azure_routes: Option<Vec<String>>,
+        /// Bara för Azure-VM: UDP-port för WireGuard i VM:en (0 = standard).
+        azure_port: Option<u16>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -127,6 +136,16 @@ pub enum Edit {
     },
     /// Töm ritningen.
     Clear,
+}
+
+/// En VM i Azure, som den anges i `Edit::SetDevice`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AzureVm {
+    /// Prenumerationens id eller namn. Tom/saknas = den som är vald i az.
+    #[serde(default)]
+    pub subscription: Option<String>,
+    pub resource_group: String,
+    pub vm_name: String,
 }
 
 /// Förfrågningar från `natlabb mcp` till programmet.
@@ -148,6 +167,23 @@ pub enum Request {
     Diagnose { device: String, command: String },
     /// Starta en VM-enhet.
     StartVm { device: String },
+    /// Är az installerat och vem är inloggad? Svar: `data` = `{installed, account}`
+    /// där `account` är `null` om ingen är inloggad.
+    AzureStatus,
+    /// Användarens VM:ar i Azure (`data` = lista med `problem` per VM, `null` om den går att koppla in).
+    AzureListVms {
+        #[serde(default)]
+        subscription: Option<String>,
+    },
+    /// Förbered Azure-sidan för en Azure-enhet, spara resultatet i ritningen och
+    /// bygg. Svarar när det är klart eller har misslyckats (tar ungefär en minut).
+    AzureConnect { device: String },
+    /// Ta bort tunneln för en Azure-enhet (i Azure och här).
+    AzureDisconnect { device: String },
+    /// Starta VM:en i Azure.
+    AzureStartVm { device: String },
+    /// Stäng av och avallokera VM:en i Azure (kostar då inget).
+    AzureStopVm { device: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -369,6 +405,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vm_image,
             vm_addrs,
             vm_gateway,
+            azure_vm,
+            azure_addrs,
+            azure_routes,
+            azure_port,
         } => {
             let id = find_node(t, name)?;
             let kind = t.node(id).unwrap().kind;
@@ -383,6 +423,35 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "vm_image, vm_addrs och vm_gateway gäller bara en VM, inte {}.",
                     kind.label()
                 );
+            }
+            if (azure_vm.is_some() || azure_addrs.is_some() || azure_routes.is_some() || azure_port.is_some())
+                && kind != NodeKind::Azure
+            {
+                bail!(
+                    "azure_vm, azure_addrs, azure_routes och azure_port gäller bara en Azure-VM, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(v) = azure_vm
+                && (v.resource_group.trim().is_empty() || v.vm_name.trim().is_empty())
+            {
+                bail!("azure_vm behöver resource_group och vm_name (se natlabb_azure_list_vms).");
+            }
+            if let Some(a) = azure_addrs {
+                for x in a {
+                    check_cidr(x)?;
+                }
+            }
+            if let Some(r) = azure_routes {
+                for x in r {
+                    check_azure_route(x)?;
+                }
+            }
+            if let Some(p) = azure_port
+                && *p != 0
+                && *p < 1024
+            {
+                bail!("Porten {p} är för låg; välj 1024-65535, eller 0 för standardporten.");
             }
             if let Some(g) = gateway
                 && !g.trim().is_empty()
@@ -437,6 +506,30 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(g) = vm_gateway {
                 n.vm.gateway = g.trim().to_string();
                 parts.push("gästens gateway".into());
+            }
+            if let Some(v) = azure_vm {
+                let sub = v.subscription.as_deref().unwrap_or("").trim().to_string();
+                let (rg, vm) = (v.resource_group.trim().to_string(), v.vm_name.trim().to_string());
+                let a = &mut n.azure;
+                if a.subscription != sub || a.resource_group != rg || a.vm_name != vm {
+                    // En annan VM: den gamla anslutningen gäller inte längre.
+                    a.remote_pubkey.clear();
+                    a.public_ip.clear();
+                }
+                (a.subscription, a.resource_group, a.vm_name) = (sub, rg.clone(), vm.clone());
+                parts.push(format!("Azure-VM {rg}/{vm}"));
+            }
+            if let Some(a) = azure_addrs {
+                n.azure.addrs = a.iter().map(|x| x.trim().to_string()).collect();
+                parts.push("Azure-VM:ens adresser".into());
+            }
+            if let Some(r) = azure_routes {
+                n.azure.routes = r.iter().map(|x| x.trim().to_string()).collect();
+                parts.push("Azure-VM:ens rutter".into());
+            }
+            if let Some(p) = azure_port {
+                n.azure.port = *p;
+                parts.push(format!("port {p}"));
             }
             Ok(format!(
                 "Ändrade \"{name}\": {}.",
@@ -530,6 +623,27 @@ fn check_iface_name(t: &Topology, node: NodeId, name: &str) -> anyhow::Result<()
     Ok(())
 }
 
+/// `MÅL via NÄSTA` eller bara `MÅL dev X`-lösa former; aldrig en standardrutt.
+fn check_azure_route(s: &str) -> anyhow::Result<()> {
+    let s = s.trim();
+    let bad = || {
+        anyhow::anyhow!(
+            "Rutten \"{s}\" ska se ut som \"192.168.2.0/24 via 192.168.1.1\" (och får inte vara en standardrutt)."
+        )
+    };
+    let w: Vec<&str> = s.split_whitespace().collect();
+    let dest = *w.first().ok_or_else(bad)?;
+    if dest == "default" || dest.starts_with("0.0.0.0/0") || dest.ends_with("/0") {
+        return Err(bad());
+    }
+    check_cidr(dest).map_err(|_| bad())?;
+    match w.as_slice() {
+        [_] => Ok(()),
+        [_, "via", gw] if gw.parse::<std::net::IpAddr>().is_ok() => Ok(()),
+        _ => Err(bad()),
+    }
+}
+
 fn check_cidr(s: &str) -> anyhow::Result<()> {
     let s = s.trim();
     let bad = || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24).");
@@ -585,7 +699,7 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
     let row = |k: NodeKind| match k {
         NodeKind::Router | NodeKind::External => 0,
         NodeKind::Switch | NodeKind::OvsSwitch | NodeKind::Host => 1,
-        NodeKind::Pc | NodeKind::Vm => 2,
+        NodeKind::Pc | NodeKind::Vm | NodeKind::Azure => 2,
     };
     let base_y = 120.0 + row(kind) as f32 * DY;
     let max_x = t
@@ -594,7 +708,11 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
         .filter(|n| (n.pos[1] - base_y).abs() < DY / 2.0)
         .map(|n| n.pos[0])
         .fold(f32::MIN, f32::max);
-    let mut p = if max_x == f32::MIN { [160.0, base_y] } else { [max_x + DX, base_y] };
+    let mut p = if max_x == f32::MIN {
+        [160.0, base_y]
+    } else {
+        [max_x + DX, base_y]
+    };
     if p[0] > RIGHT {
         let max_y = t.nodes.iter().map(|n| n.pos[1]).fold(f32::MIN, f32::max);
         p = [160.0, max_y + DY];
@@ -1441,7 +1559,7 @@ mod tests {
         apply(&mut t, json!({"op": "auto_address"})).unwrap();
         apply(&mut t, json!({"op": "clear"})).unwrap();
         assert!(t.nodes.is_empty() && t.links.is_empty());
-        assert_eq!(NodeKind::ALL.len(), 7);
+        assert_eq!(NodeKind::ALL.len(), 8);
     }
 
     #[test]
@@ -1516,6 +1634,129 @@ mod tests {
             let e = diag_allowed(c).expect_err(c);
             assert!(!e.is_empty(), "{c}");
         }
+    }
+
+    #[test]
+    fn azure_edits() {
+        let mut t = Topology::default();
+        for (k, n) in [("azure", "az1"), ("Pc", "pc1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        assert_eq!(node(&t, "az1").kind, NodeKind::Azure);
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "az1",
+                "azure_vm": {"resource_group": "rg", "vm_name": "web1", "subscription": "sub-1"},
+                "azure_addrs": ["192.168.1.50/24"], "azure_routes": ["192.168.2.0/24 via 192.168.1.1"], "azure_port": 51821}),
+        )
+        .unwrap();
+        let a = node(&t, "az1").azure.clone();
+        assert_eq!(
+            (
+                a.resource_group.as_str(),
+                a.vm_name.as_str(),
+                a.subscription.as_str()
+            ),
+            ("rg", "web1", "sub-1")
+        );
+        assert_eq!(
+            (a.addrs, a.routes, a.port),
+            (
+                vec!["192.168.1.50/24".to_string()],
+                vec!["192.168.2.0/24 via 192.168.1.1".to_string()],
+                51821
+            )
+        );
+
+        // Samma VM igen behåller anslutningen, en annan glömmer den.
+        {
+            let n = t.node_mut(1).unwrap();
+            n.azure.remote_pubkey = "KEY".into();
+            n.azure.public_ip = "1.2.3.4".into();
+        }
+        apply(&mut t, json!({"op": "set_device", "name": "az1", "azure_vm": {"resource_group": "rg", "vm_name": "web1", "subscription": "sub-1"}})).unwrap();
+        assert_eq!(node(&t, "az1").azure.remote_pubkey, "KEY");
+        apply(&mut t, json!({"op": "set_device", "name": "az1", "azure_vm": {"resource_group": "rg", "vm_name": "web2"}})).unwrap();
+        let a = &node(&t, "az1").azure;
+        assert!(
+            a.remote_pubkey.is_empty()
+                && a.public_ip.is_empty()
+                && a.subscription.is_empty()
+                && a.vm_name == "web2"
+        );
+
+        // Fel.
+        for bad in [
+            json!({"azure_addrs": ["192.168.1.50"]}),
+            json!({"azure_routes": ["default via 10.0.0.1"]}),
+            json!({"azure_routes": ["0.0.0.0/0 via 10.0.0.1"]}),
+            json!({"azure_routes": ["10.0.0.0/8 via x"]}),
+            json!({"azure_port": 80}),
+            json!({"azure_vm": {"resource_group": "", "vm_name": "x"}}),
+        ] {
+            let mut v = json!({"op": "set_device", "name": "az1"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(apply(&mut t, v.clone()).is_err(), "{v}");
+        }
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_device", "name": "pc1", "azure_addrs": ["10.0.0.1/24"]})
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_device", "name": "az1", "gateway": "10.0.0.1"})
+            )
+            .is_err()
+        );
+        // En Azure-VM har bara en kabel.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        apply(&mut t, json!({"op": "connect", "a": "sw", "b": "az1"})).unwrap();
+        assert!(apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "az1"})).is_err());
+    }
+
+    #[test]
+    fn azure_requests_wire_format() {
+        for (req, want) in [
+            (Request::AzureStatus, json!({"req": "azure_status"})),
+            (
+                Request::AzureListVms { subscription: None },
+                json!({"req": "azure_list_vms", "subscription": null}),
+            ),
+            (
+                Request::AzureConnect { device: "a".into() },
+                json!({"req": "azure_connect", "device": "a"}),
+            ),
+            (
+                Request::AzureDisconnect { device: "a".into() },
+                json!({"req": "azure_disconnect", "device": "a"}),
+            ),
+            (
+                Request::AzureStartVm { device: "a".into() },
+                json!({"req": "azure_start_vm", "device": "a"}),
+            ),
+            (
+                Request::AzureStopVm { device: "a".into() },
+                json!({"req": "azure_stop_vm", "device": "a"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&req).unwrap(), want);
+            assert_eq!(serde_json::from_value::<Request>(want).unwrap(), req);
+        }
+        // `subscription` får saknas.
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"req": "azure_list_vms"})).unwrap(),
+            Request::AzureListVms { subscription: None }
+        );
     }
 
     fn temp_socket(tag: &str) -> PathBuf {
