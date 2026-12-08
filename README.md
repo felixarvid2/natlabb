@@ -8,24 +8,30 @@ Bilden visar labb 02A. VXLAN-tunneln är streckad i lila. Gröna kablar betyder 
 
 ## Kom igång
 
-Installera de paket som behövs:
+Ladda ner `natlabb_<version>_amd64.deb` från [Releases](https://github.com/felixarvid2/natlabb/releases/latest) och installera den:
 
 ```
-sudo apt install iproute2 openvswitch-switch tcpdump nftables
+sudo apt install ./natlabb_*_amd64.deb
 ```
 
-Installera Rust med [rustup](https://rustup.rs) och bygg:
+Paketet drar in det programmet behöver. Open vSwitch, tcpdump och nftables följer med som rekommenderade paket. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
+
+Programmet söker efter nya versioner när det startar, högst en gång per dygn. Finns en ny version visas en rad överst med knappen **Uppdatera**, som laddar ner paketet, kontrollerar summan och installerar det. Under Hjälp finns **Sök efter uppdateringar** och en ruta för att stänga av den automatiska kontrollen. På kommandoraden: `natlabb update --check`, eller `sudo natlabb update` för att installera.
+
+### Bygga från källkod
+
+Installera Rust med [rustup](https://rustup.rs) och de paket som behövs:
+
+```
+sudo apt install iproute2 openvswitch-switch tcpdump nftables curl
+```
 
 ```
 cargo build --release
-```
-
-Starta programmet, med eller utan en topologifil:
-
-```
 ./target/release/natlabb
-./target/release/natlabb FIL.json
 ```
+
+Debianpaketet byggs med `sh packaging/build-deb.sh` och hamnar i `target/debian/`, med en `.sha256` bredvid.
 
 Programmet körs som vanlig användare. Ett hjälpprogram behöver root och startas en gång. Under "Rättigheter" i verktygsraden väljer du hur det ska få root: pkexec, sudo, eller direkt om du redan är root. Klicka sedan på **Anslut**.
 
@@ -99,6 +105,8 @@ natlabb script FIL [--teardown] [--sudo]
 sudo natlabb apply FIL               # bygger nätet från filen
 sudo natlabb teardown FIL            # river nätet från filen
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
+natlabb update --check               # söker efter en nyare version
+sudo natlabb update                  # laddar ner och installerar den
 ```
 
 ## Krav och begränsningar
@@ -135,4 +143,5 @@ Källkoden ligger i `src/`:
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |
 | `status.rs` | Gränssnittens läge och räknare |
+| `update.rs` | Sökning efter nya versioner och installation |
 | `gui/` | Det grafiska programmet |

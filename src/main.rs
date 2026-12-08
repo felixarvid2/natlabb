@@ -39,6 +39,12 @@ enum Command {
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
     },
+    /// Sök efter en nyare version på GitHub och installera den.
+    Update {
+        /// Bara visa om det finns en nyare version.
+        #[arg(long)]
+        check: bool,
+    },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
@@ -69,8 +75,45 @@ mod natlabb_cli {
     use natlabb::plan::{self, Plan, PlanOptions};
     use natlabb::validate::{self, Problem, Severity};
 
+    fn update(check: bool) -> anyhow::Result<()> {
+        use natlabb::update;
+        println!("Nuvarande version: {}", update::CURRENT);
+        let rel = match update::fetch_latest() {
+            Ok(r) => r,
+            Err(e) => {
+                println!("Kunde inte söka efter uppdateringar: {e}");
+                return Ok(());
+            }
+        };
+        println!("Senaste version:   {}", rel.version);
+        if !update::is_newer(&rel.version, update::CURRENT) {
+            println!("Du har senaste versionen.");
+            return Ok(());
+        }
+        println!("En nyare version finns: {}", rel.html_url);
+        if check {
+            return Ok(());
+        }
+        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("natlabb");
+        println!("Laddar ner…");
+        let deb = update::download(&rel, &dir)?;
+        let argv = update::install_argv(&deb);
+        // SAFETY: geteuid har inga förutsättningar.
+        if unsafe { libc::geteuid() } == 0 {
+            let status = std::process::Command::new(&argv[0]).args(&argv[1..]).status()?;
+            if !status.success() {
+                bail!("installationen misslyckades");
+            }
+            println!("Uppdaterad till {}. Starta om Nätlabb.", rel.version);
+        } else {
+            println!("Kör detta som root för att installera:\n  sudo apt install {}", deb.display());
+        }
+        Ok(())
+    }
+
     pub fn run(c: Command) -> anyhow::Result<()> {
         match c {
+            Command::Update { check } => update(check),
             Command::Script { file, teardown, sudo } => {
                 let t = Topology::load(&file)?;
                 let p = if teardown {
