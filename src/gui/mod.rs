@@ -4,6 +4,8 @@ mod app;
 mod bottom;
 mod canvas;
 mod inspector;
+mod tutorial;
+mod welcome;
 
 use std::path::PathBuf;
 

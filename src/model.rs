@@ -285,6 +285,39 @@ pub struct VmConfig {
     /// Extra argument till QEMU.
     #[serde(default)]
     pub extra_args: String,
+    /// Färdig avbild som programmet laddar ner och startar (id i
+    /// `vm::catalog()`, t.ex. `"cirros"`). Tom = använd `disk`, eller ingen VM
+    /// alls om även `disk` är tom (bara TAP-gränssnittet skapas).
+    #[serde(default)]
+    pub image: String,
+    /// Gästens egna adresser med prefix, sätts med cloud-init. Tom = DHCP.
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    /// Gästens standardgateway. Tom = ingen.
+    #[serde(default)]
+    pub gateway: String,
+    /// Inloggning i gästen (cloud-init). Tom = `natlabb`.
+    #[serde(default)]
+    pub user: String,
+    /// Lösenord i gästen (cloud-init). Tom = `natlabb`.
+    #[serde(default)]
+    pub password: String,
+    /// Antal processorer. 0 = 1.
+    #[serde(default)]
+    pub cpus: u32,
+    /// Visa VM:ens skärm i ett eget fönster. Falskt = textkonsol i programmet.
+    #[serde(default)]
+    pub graphical: bool,
+}
+
+impl VmConfig {
+    pub fn user_or_default(&self) -> &str {
+        if self.user.trim().is_empty() { "natlabb" } else { self.user.trim() }
+    }
+
+    pub fn password_or_default(&self) -> &str {
+        if self.password.is_empty() { "natlabb" } else { &self.password }
+    }
 }
 
 fn vm_mem() -> u32 {
@@ -298,6 +331,13 @@ impl Default for VmConfig {
             memory_mb: 1024,
             mac: String::new(),
             extra_args: String::new(),
+            image: String::new(),
+            addrs: Vec::new(),
+            gateway: String::new(),
+            user: String::new(),
+            password: String::new(),
+            cpus: 0,
+            graphical: false,
         }
     }
 }

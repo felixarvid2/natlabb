@@ -1,0 +1,771 @@
+//! `natlabb mcp`: en MCP-server (Model Context Protocol) på stdin/stdout som
+//! låter en AI-assistent bygga nät i det öppna Nätlabb-fönstret via
+//! `control`. Starta den från t.ex. Claude Code: `claude mcp add natlabb -- natlabb mcp`.
+//!
+//! Protokollet är JSON-RPC 2.0, en JSON-post per rad. Stdout används bara för
+//! protokollet; all loggning går till stderr.
+
+use crate::control::{self, Edit, NotRunning, Request, Response};
+use crate::model::NodeKind;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::time::{Duration, Instant};
+
+const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+const DISABLED_MSG: &str =
+    "Nätlabb är öppet men AI-styrning är avstängd. Slå på den under Hjälp → Koppla en AI (MCP).";
+
+const INSTRUCTIONS: &str = "\
+Nätlabb är ett grafiskt program (som Packet Tracer) som bygger RIKTIGA virtuella nät i Linux: namnrymder, veth-kablar, bryggor, Open vSwitch, VXLAN och riktiga VM. Du ritar nätet i fönstret; användaren ser dina ändringar direkt.
+Nätlabb is a Packet-Tracer-like GUI that builds REAL Linux virtual networks (network namespaces, veth cables, bridges, Open vSwitch, VXLAN, real VMs). Your edits appear live on the user's canvas.
+
+Workflow / Arbetsgång:
+1. natlabb_get_network first, to see what exists and the mode (build button vs. build-directly). Use natlabb_list_device_kinds and natlabb_list_templates to learn the vocabulary.
+2. natlabb_edit with a list of edits (add_device, connect, set_interface, set_device, auto_address, ...). Devices are addressed by name. One call is one undo step for the user.
+3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).
+4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.
+5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.
+Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
+
+/// Kör MCP-servern tills stdin stängs.
+pub fn run() -> anyhow::Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    serve(stdin.lock(), stdout.lock(), &gui_backend)
+}
+
+/// Anropar det öppna programmet; startar det om det inte är öppet.
+fn gui_backend(req: &Request) -> anyhow::Result<Response> {
+    let timeout = request_timeout(req);
+    match control::call(req, timeout) {
+        Err(e) if e.downcast_ref::<NotRunning>().is_some() => {
+            eprintln!("natlabb mcp: Nätlabb är inte öppet, startar det");
+            start_gui()?;
+            let end = Instant::now() + Duration::from_secs(15);
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                match control::call(req, timeout) {
+                    Err(e) if e.downcast_ref::<NotRunning>().is_some() => {
+                        if Instant::now() > end {
+                            anyhow::bail!("Nätlabb startades men svarade inte inom 15 sekunder.");
+                        }
+                    }
+                    other => return other,
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+fn request_timeout(req: &Request) -> Duration {
+    Duration::from_secs(match req {
+        Request::Build | Request::Teardown | Request::StartVm { .. } => 600,
+        Request::Diagnose { .. } => 120,
+        _ => 60,
+    })
+}
+
+/// Startar det grafiska programmet fristående (egen processgrupp, ingen stdio).
+fn start_gui() -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe()?;
+    Command::new(exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("kunde inte starta Nätlabb: {e}"))?;
+    Ok(())
+}
+
+// ----------------------------------------------------------------- verktyg
+
+fn edit_schema() -> Value {
+    let name = json!({"type": "string", "description": "Device name"});
+    let kinds: Vec<String> = NodeKind::ALL.iter().map(|k| format!("{k:?}")).collect();
+    let vlan = json!({
+        "description": "Open vSwitch port mode: \"None\" (trunk of all VLANs), {\"Access\": 110}, or {\"Trunk\": [10, 20]}",
+        "oneOf": [
+            {"const": "None"},
+            {"type": "object", "properties": {"Access": {"type": "integer", "minimum": 1, "maximum": 4094}}, "required": ["Access"], "additionalProperties": false},
+            {"type": "object", "properties": {"Trunk": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 4094}}}, "required": ["Trunk"], "additionalProperties": false}
+        ]
+    });
+    let op = |op: &str, desc: &str, props: Value, required: &[&str]| {
+        let mut p = props.as_object().cloned().unwrap_or_default();
+        p.insert("op".into(), json!({"const": op}));
+        let mut req = vec!["op"];
+        req.extend(required);
+        json!({"type": "object", "description": desc, "properties": p, "required": req, "additionalProperties": false})
+    };
+    json!({
+        "type": "object",
+        "oneOf": [
+            op("add_device", "Add a device. Name and position are chosen automatically if omitted.", json!({
+                "kind": {"type": "string", "enum": kinds, "description": "Device type (see natlabb_list_device_kinds)"},
+                "name": {"type": "string"},
+                "pos": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[x, y] on the canvas"}
+            }), &["kind"]),
+            op("remove_device", "Remove a device and its cables.", json!({"name": name}), &["name"]),
+            op("rename_device", "Rename a device.", json!({"name": name, "new_name": {"type": "string"}}), &["name", "new_name"]),
+            op("connect", "Draw a cable between two devices. Interface names are chosen automatically if omitted (eth0, eth1 ... on computers; v-<peer> on switches).", json!({
+                "a": name, "b": {"type": "string"},
+                "a_iface": {"type": "string", "description": "Interface name on a (max 15 chars)"},
+                "b_iface": {"type": "string", "description": "Interface name on b (max 15 chars)"}
+            }), &["a", "b"]),
+            op("disconnect", "Remove the cable(s) between two devices.", json!({"a": name, "b": {"type": "string"}}), &["a", "b"]),
+            op("set_interface", "Change an interface on a device. Omitted fields are left alone. For Vm/External devices the settings are applied to the other end of their cable.", json!({
+                "device": name,
+                "iface": {"type": "string", "description": "Interface name on that device (see get_network)"},
+                "addrs": {"type": "array", "items": {"type": "string"}, "description": "Addresses with prefix, e.g. [\"10.0.0.5/24\"]; replaces the list"},
+                "mtu": {"type": "integer"},
+                "up": {"type": "boolean"},
+                "vlan": vlan,
+                "bridged": {"type": "boolean", "description": "On a Host: attach the interface to the host's bridge"}
+            }), &["device", "iface"]),
+            op("set_device", "Change device settings. Omitted fields are left alone.", json!({
+                "name": name,
+                "gateway": {"type": "string", "description": "Default gateway (Pc/Router/Host); empty string clears"},
+                "forwarding": {"type": "boolean", "description": "IP forwarding (routers)"},
+                "nft": {"type": "string", "description": "nftables rules in nft syntax; empty string clears"},
+                "vm_image": {"type": "string", "description": "VM only: image id from natlabb_list_vm_images"},
+                "vm_addrs": {"type": "array", "items": {"type": "string"}, "description": "VM only: guest addresses with prefix"},
+                "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"}
+            }), &["name"]),
+            op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
+            op("load_template", "Replace the whole drawing with a template (see natlabb_list_templates).", json!({"id": {"type": "string"}}), &["id"]),
+            op("clear", "Empty the drawing.", json!({}), &[])
+        ]
+    })
+}
+
+fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": desc,
+        "inputSchema": {"type": "object", "properties": props, "required": required, "additionalProperties": false}
+    })
+}
+
+/// Alla verktyg med scheman.
+pub fn tools() -> Vec<Value> {
+    vec![
+        tool(
+            "natlabb_get_network",
+            "Get the current drawing as JSON (devices, cables with interface names/addresses/VLANs) plus the mode (built or not; build button or build-directly). Call this first. User-facing text is Swedish.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_list_device_kinds",
+            "Explain the device kinds that can be added with natlabb_edit add_device, and which of them have their own network namespace.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_list_templates",
+            "List the ready-made topologies (id, title, description) that natlabb_edit load_template can load.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_edit",
+            "Apply a list of edits to the drawing, in order, as one undo step; they appear live on the user's canvas (and are built at once in build-directly mode). Stops at the first failing edit and reports it; earlier edits stay applied. Messages are in Swedish.",
+            json!({"edits": {"type": "array", "items": edit_schema(), "minItems": 1}}),
+            &["edits"],
+        ),
+        tool(
+            "natlabb_check",
+            "Validate the drawing. Returns problems (FEL = must fix, VARNING = advice) in Swedish.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_build",
+            "Build the drawing as a real network now (waits until done). Needs root via the app's helper; the user may be asked for a password.",
+            json!({}),
+            &[],
+        ),
+        tool("natlabb_teardown", "Tear down the built network.", json!({}), &[]),
+        tool(
+            "natlabb_diagnose",
+            "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
+            json!({
+                "device": {"type": "string", "description": "Device name"},
+                "command": {"type": "string", "description": "e.g. \"ping -c 3 10.10.110.20\" or \"ip -br addr\""}
+            }),
+            &["device", "command"],
+        ),
+        tool(
+            "natlabb_start_vm",
+            "Start a VM device (downloads its image first if needed; can take a while).",
+            json!({"device": {"type": "string", "description": "Name of a Vm device"}}),
+            &["device"],
+        ),
+        tool(
+            "natlabb_list_vm_images",
+            "List the ready-made VM images that natlabb_edit set_device vm_image can use.",
+            json!({}),
+            &[],
+        ),
+    ]
+}
+
+fn kind_help(k: NodeKind) -> &'static str {
+    match k {
+        NodeKind::Pc => {
+            "Computer: its own network namespace named after the device, interfaces eth0, eth1 ... Gets addresses and a default gateway."
+        }
+        NodeKind::Router => {
+            "Router: a namespace with IP forwarding on. Use one interface per subnet, or VLAN sub-interfaces on one trunk."
+        }
+        NodeKind::Switch => {
+            "Switch: a Linux bridge in the host namespace (no namespace of its own). Name max 15 chars. No addresses."
+        }
+        NodeKind::OvsSwitch => {
+            "Switch (Open vSwitch): like Switch but with VLAN access/trunk ports (set_interface vlan). Host namespace, name max 15 chars."
+        }
+        NodeKind::Host => {
+            "Host (hypervisor): a namespace with its own bridge (br0) and optional VXLAN tunnels; cables to machines are attached to the bridge."
+        }
+        NodeKind::Vm => {
+            "Virtual machine: a real QEMU VM attached by a TAP interface; one cable only; no namespace (config lives on the other end)."
+        }
+        NodeKind::External => {
+            "Existing interface on the computer (a NIC, virbr0, vnet3 ...) plugged into a switch; one cable only; the device name must equal the interface name."
+        }
+    }
+}
+
+fn local_text(name: &str) -> Option<String> {
+    match name {
+        "natlabb_list_device_kinds" => Some(
+            NodeKind::ALL
+                .iter()
+                .map(|k| {
+                    format!(
+                        "{:?} ({}) [namespace: {}]: {}",
+                        k,
+                        k.label(),
+                        if k.has_netns() { "yes" } else { "no" },
+                        kind_help(*k)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        "natlabb_list_templates" => Some(
+            crate::templates::all()
+                .iter()
+                .map(|t| format!("{}: {} - {}", t.id, t.title, t.description))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        "natlabb_list_vm_images" => Some(
+            crate::vm::catalog()
+                .iter()
+                .map(|i| {
+                    format!(
+                        "{}: {} (~{} MB, cloud-init: {}, login: {}, min memory {} MB) - {}",
+                        i.id,
+                        i.title,
+                        i.size_mb,
+                        if i.cloud_init { "yes" } else { "no" },
+                        i.login_hint,
+                        i.min_memory_mb,
+                        i.description
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    }
+}
+
+/// Gör om ett verktygsanrop till en förfrågan. `Err` är ett felmeddelande till AI:n.
+fn to_request(name: &str, args: &Value) -> Result<Request, String> {
+    let s = |k: &str| -> Result<String, String> {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .ok_or_else(|| format!("Parametern \"{k}\" saknas (sträng)."))
+    };
+    Ok(match name {
+        "natlabb_get_network" => Request::GetNetwork,
+        "natlabb_check" => Request::Check,
+        "natlabb_build" => Request::Build,
+        "natlabb_teardown" => Request::Teardown,
+        "natlabb_edit" => {
+            let edits = args
+                .get("edits")
+                .cloned()
+                .ok_or("Parametern \"edits\" saknas (lista).")?;
+            let Value::Array(items) = edits else {
+                return Err("\"edits\" måste vara en lista.".into());
+            };
+            let mut out = Vec::new();
+            for (i, it) in items.into_iter().enumerate() {
+                let e: Edit = serde_json::from_value(it)
+                    .map_err(|e| format!("Ändring nr {} är ogiltig: {e}", i + 1))?;
+                out.push(e);
+            }
+            Request::Edit { edits: out }
+        }
+        "natlabb_diagnose" => {
+            let command = s("command")?;
+            control::diag_allowed(&command)?;
+            Request::Diagnose {
+                device: s("device")?,
+                command,
+            }
+        }
+        "natlabb_start_vm" => Request::StartVm { device: s("device")? },
+        other => return Err(format!("Okänt verktyg {other}")),
+    })
+}
+
+/// (text, är_fel)
+fn call_tool(
+    name: &str,
+    args: &Value,
+    backend: &dyn Fn(&Request) -> anyhow::Result<Response>,
+) -> (String, bool) {
+    if let Some(t) = local_text(name) {
+        return (t, false);
+    }
+    let req = match to_request(name, args) {
+        Ok(r) => r,
+        Err(e) => return (e, true),
+    };
+    match backend(&req) {
+        Ok(r) => {
+            let mut text = if !r.ok && r.message.trim().is_empty() {
+                DISABLED_MSG.to_string()
+            } else {
+                r.message.clone()
+            };
+            if !r.data.is_null() {
+                text.push('\n');
+                text.push_str(&serde_json::to_string_pretty(&r.data).unwrap_or_default());
+            }
+            (text, !r.ok)
+        }
+        Err(e) => (e.to_string(), true),
+    }
+}
+
+// ------------------------------------------------------------ JSON-RPC
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// Svar på en förfrågan, eller `None` för en notifikation.
+fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<Response>) -> Option<Value> {
+    let Some(id) = msg.get("id").filter(|i| !i.is_null()).cloned() else {
+        return None; // notifikation (t.ex. notifications/initialized)
+    };
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let want = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let version = if SUPPORTED.contains(&want) {
+                want
+            } else {
+                SUPPORTED[0]
+            };
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "natlabb", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => {
+            let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            if !tools().iter().any(|t| t["name"] == name) {
+                return Some(error(&id, -32602, &format!("Unknown tool: {name}")));
+            }
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let (text, is_err) = call_tool(name, &args, backend);
+            json!({"content": [{"type": "text", "text": text}], "isError": is_err})
+        }
+        _ => return Some(error(&id, -32601, &format!("Method not found: {method}"))),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+/// Själva protokollet, med utbytbar transport och bakända så att det går att testa.
+pub fn serve<R: BufRead, W: Write>(
+    input: R,
+    mut output: W,
+    backend: &dyn Fn(&Request) -> anyhow::Result<Response>,
+) -> anyhow::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Err(e) => Some(error(&Value::Null, -32700, &format!("Parse error: {e}"))),
+            Ok(Value::Array(_)) => Some(error(&Value::Null, -32600, "Batches are not supported")),
+            Ok(msg) => handle(&msg, backend),
+        };
+        if let Some(r) = reply {
+            writeln!(output, "{r}")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Kör `lines` genom servern med en falsk bakända som loggar förfrågningarna.
+    fn exchange(lines: &[Value], reply: Response) -> (Vec<Value>, Vec<Request>) {
+        let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let seen = RefCell::new(Vec::new());
+        let backend = |r: &Request| -> anyhow::Result<Response> {
+            seen.borrow_mut().push(r.clone());
+            Ok(reply.clone())
+        };
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, &backend).unwrap();
+        let replies = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (replies, seen.into_inner())
+    }
+
+    fn rpc(id: i64, method: &str, params: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    }
+
+    fn call(name: &str, args: Value, reply: Response) -> (Value, Vec<Request>) {
+        let (r, seen) = exchange(
+            &[rpc(1, "tools/call", json!({"name": name, "arguments": args}))],
+            reply,
+        );
+        (r[0].clone(), seen)
+    }
+
+    fn ok(msg: &str) -> Response {
+        Response {
+            ok: true,
+            message: msg.into(),
+            data: Value::Null,
+        }
+    }
+
+    #[test]
+    fn initialize_negotiates_version() {
+        let (r, _) = exchange(
+            &[
+                rpc(
+                    1,
+                    "initialize",
+                    json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
+                ),
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                rpc(2, "initialize", json!({"protocolVersion": "1999-01-01"})),
+                rpc(3, "ping", json!({})),
+            ],
+            ok(""),
+        );
+        assert_eq!(r.len(), 3, "notifikationen ska inte få svar");
+        assert_eq!(r[0]["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(r[0]["result"]["serverInfo"]["name"], "natlabb");
+        assert!(r[0]["result"]["capabilities"]["tools"].is_object());
+        assert!(
+            r[0]["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("natlabb_get_network")
+        );
+        assert_eq!(r[1]["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(r[2]["result"], json!({}));
+        assert_eq!(r[2]["id"], 3);
+    }
+
+    #[test]
+    fn tools_list_is_complete_and_valid() {
+        let (r, _) = exchange(&[rpc(1, "tools/list", json!({}))], ok(""));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "natlabb_get_network",
+                "natlabb_list_device_kinds",
+                "natlabb_list_templates",
+                "natlabb_edit",
+                "natlabb_check",
+                "natlabb_build",
+                "natlabb_teardown",
+                "natlabb_diagnose",
+                "natlabb_start_vm",
+                "natlabb_list_vm_images"
+            ]
+        );
+        for t in tools {
+            assert!(!t["description"].as_str().unwrap().is_empty());
+            let s = &t["inputSchema"];
+            assert_eq!(s["type"], "object");
+            assert!(s["properties"].is_object());
+            for req in s["required"].as_array().unwrap() {
+                assert!(
+                    s["properties"].get(req.as_str().unwrap()).is_some(),
+                    "{}: {req}",
+                    t["name"]
+                );
+            }
+        }
+        let edit = tools.iter().find(|t| t["name"] == "natlabb_edit").unwrap();
+        let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(ops.len(), 10);
+        for o in ops {
+            assert!(o["properties"]["op"]["const"].is_string());
+        }
+    }
+
+    #[test]
+    fn every_edit_in_the_schema_deserializes() {
+        // Exempel för varje op i schemat ska gå att läsa som `Edit`.
+        let examples = [
+            json!({"op": "add_device", "kind": "Pc", "name": "pc1", "pos": [1, 2]}),
+            json!({"op": "remove_device", "name": "pc1"}),
+            json!({"op": "rename_device", "name": "a", "new_name": "b"}),
+            json!({"op": "connect", "a": "a", "b": "b", "a_iface": "x"}),
+            json!({"op": "disconnect", "a": "a", "b": "b"}),
+            json!({"op": "set_interface", "device": "a", "iface": "eth0", "addrs": ["1.2.3.4/24"], "vlan": {"Access": 10}}),
+            json!({"op": "set_device", "name": "a", "gateway": "1.2.3.1"}),
+            json!({"op": "auto_address"}),
+            json!({"op": "load_template", "id": "01a"}),
+            json!({"op": "clear"}),
+        ];
+        for e in examples {
+            serde_json::from_value::<Edit>(e.clone()).unwrap_or_else(|x| panic!("{e}: {x}"));
+        }
+    }
+
+    #[test]
+    fn local_tools_need_no_gui() {
+        for name in [
+            "natlabb_list_device_kinds",
+            "natlabb_list_templates",
+            "natlabb_list_vm_images",
+        ] {
+            let (r, seen) = call(name, json!({}), ok(""));
+            assert!(seen.is_empty(), "{name} ska inte anropa programmet");
+            assert_eq!(r["result"]["isError"], false);
+            assert!(!r["result"]["content"][0]["text"].as_str().unwrap().is_empty());
+        }
+        let (r, _) = call("natlabb_list_device_kinds", json!({}), ok(""));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        for k in NodeKind::ALL {
+            assert!(text.contains(&format!("{k:?}")));
+        }
+    }
+
+    #[test]
+    fn tool_calls_map_to_requests() {
+        let (r, seen) = call(
+            "natlabb_get_network",
+            json!({}),
+            Response {
+                ok: true,
+                message: "Läge: direkt".into(),
+                data: json!({"nodes": []}),
+            },
+        );
+        assert_eq!(seen, [Request::GetNetwork]);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Läge: direkt") && text.contains("\"nodes\""));
+        assert_eq!(r["result"]["isError"], false);
+
+        let (_, seen) = call(
+            "natlabb_edit",
+            json!({"edits": [{"op": "add_device", "kind": "pc"}, {"op": "clear"}]}),
+            ok("klart"),
+        );
+        assert!(matches!(&seen[0], Request::Edit { edits } if edits.len() == 2));
+        assert_eq!(call("natlabb_check", json!({}), ok("")).1, [Request::Check]);
+        assert_eq!(call("natlabb_build", json!({}), ok("")).1, [Request::Build]);
+        assert_eq!(call("natlabb_teardown", json!({}), ok("")).1, [Request::Teardown]);
+        assert_eq!(
+            call("natlabb_start_vm", json!({"device": "vm1"}), ok("")).1,
+            [Request::StartVm { device: "vm1".into() }]
+        );
+        assert_eq!(
+            call(
+                "natlabb_diagnose",
+                json!({"device": "pc1", "command": "ping -c 3 10.0.0.1"}),
+                ok("")
+            )
+            .1,
+            [Request::Diagnose {
+                device: "pc1".into(),
+                command: "ping -c 3 10.0.0.1".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn errors_are_reported_as_tool_errors() {
+        // Programmet nekar.
+        let (r, _) = call(
+            "natlabb_check",
+            json!({}),
+            Response {
+                ok: false,
+                message: "Ritningen har fel".into(),
+                data: Value::Null,
+            },
+        );
+        assert_eq!(r["result"]["isError"], true);
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Ritningen har fel")
+        );
+        // Avstängd styrning utan eget meddelande.
+        let (r, _) = call(
+            "natlabb_check",
+            json!({}),
+            Response {
+                ok: false,
+                ..Default::default()
+            },
+        );
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("AI-styrning är avstängd")
+        );
+        // Ogiltig ändring nekas innan programmet anropas.
+        let (r, seen) = call(
+            "natlabb_edit",
+            json!({"edits": [{"op": "add_device", "kind": "toaster"}]}),
+            ok(""),
+        );
+        assert!(seen.is_empty());
+        assert_eq!(r["result"]["isError"], true);
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("nr 1")
+        );
+        // Otillåtet felsökningskommando nekas lokalt.
+        let (r, seen) = call(
+            "natlabb_diagnose",
+            json!({"device": "pc1", "command": "rm -rf /"}),
+            ok(""),
+        );
+        assert!(seen.is_empty());
+        assert_eq!(r["result"]["isError"], true);
+        // Parameter saknas.
+        let (r, _) = call("natlabb_start_vm", json!({}), ok(""));
+        assert_eq!(r["result"]["isError"], true);
+        // Bakändan misslyckas (t.ex. programmet startade inte).
+        let input = format!(
+            "{}\n",
+            rpc(1, "tools/call", json!({"name": "natlabb_check", "arguments": {}}))
+        );
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, &|_: &Request| {
+            anyhow::bail!("Nätlabb är inte öppet")
+        })
+        .unwrap();
+        let r: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+    }
+
+    #[test]
+    fn protocol_errors() {
+        let (r, _) = exchange(
+            &[
+                rpc(1, "nope", json!({})),
+                rpc(2, "tools/call", json!({"name": "natlabb_nope"})),
+            ],
+            ok(""),
+        );
+        assert_eq!(r[0]["error"]["code"], -32601);
+        assert_eq!(r[1]["error"]["code"], -32602);
+        let mut out = Vec::new();
+        serve("inte json\n".as_bytes(), &mut out, &|_: &Request| {
+            Ok(Response::default())
+        })
+        .unwrap();
+        let r: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(r["error"]["code"], -32700);
+        assert_eq!(r["id"], Value::Null);
+    }
+
+    /// Hela vägen: MCP-servern mot en riktig `ControlServer` över en Unix-socket.
+    #[test]
+    fn end_to_end_over_socket() {
+        let path = std::env::temp_dir()
+            .join(format!("natlabb-mcp-test-{}", std::process::id()))
+            .join("c.sock");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        // Miljövariabeln är processglobal; control-testerna sätter den också, så ta samma väg via en egen sökväg
+        // och serialisera genom att bara läsa den här under testet.
+        let _g = crate::control::test_env_lock();
+        unsafe { std::env::set_var(control::SOCKET_ENV, &path) };
+        let server = control::ControlServer::start().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let st = stop.clone();
+        let h = std::thread::spawn(move || {
+            while !st.load(std::sync::atomic::Ordering::SeqCst) {
+                for p in server.poll() {
+                    let msg = format!("fick {:?}", p.request);
+                    p.reply(Response {
+                        ok: true,
+                        message: msg,
+                        data: Value::Null,
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let input = format!(
+            "{}\n",
+            rpc(1, "tools/call", json!({"name": "natlabb_check", "arguments": {}}))
+        );
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, &gui_backend).unwrap();
+        let r: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(r["result"]["isError"], false);
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Check")
+        );
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        h.join().unwrap();
+        unsafe { std::env::remove_var(control::SOCKET_ENV) };
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

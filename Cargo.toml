@@ -1,13 +1,13 @@
 [package]
 name = "natlabb"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Bygg riktiga virtuella nät (namnrymder, veth, bryggor, Open vSwitch, VXLAN, TAP för VM) i ett grafiskt gränssnitt"
 license = "MIT"
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:winit"]
 
 [[bin]]
 name = "natlabb"
@@ -21,6 +21,9 @@ serde_json = "1"
 shell-words = "1"
 libc = "0.2"
 dirs = "6"
-eframe = { optional = true, version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "persistence"] }
+eframe = { optional = true, version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "persistence", "clipboard", "links"] }
+# Snygga fönsterknappar (stäng/förstora/minimera) på Wayland, t.ex. GNOME.
+# Utan den här ritar winit bara vita fyrkanter som knappar.
+winit = { optional = true, version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]

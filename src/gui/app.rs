@@ -1,10 +1,9 @@
 //! Huvudfönstret.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Vec2};
@@ -13,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::bottom::{self, BottomAction, BottomCtx, BottomState, Capture, LogStatus, Tab};
 use super::canvas::{self, CanvasAction, CanvasState, LiveView, Selection, Tool};
 use super::inspector::{self, InspectorAction, InspectorInfo};
+use super::tutorial::Highlight;
 use crate::discover::{self, Discovered};
 use crate::exec::{Backend, Event, Executor};
 use crate::helper::JobId;
@@ -24,6 +24,8 @@ use crate::validate::{self, Problem};
 
 #[path = "direct.rs"]
 mod direct;
+#[path = "features.rs"]
+mod features;
 #[path = "updater.rs"]
 mod updater;
 
@@ -54,6 +56,12 @@ struct Prefs {
     last_update_check: i64,
     #[serde(default)]
     skipped_version: Option<String>,
+    #[serde(default)]
+    welcome_seen: bool,
+    #[serde(default = "yes")]
+    auto_address: bool,
+    #[serde(default)]
+    ai_enabled: bool,
 }
 
 fn yes() -> bool {
@@ -70,6 +78,9 @@ impl Default for Prefs {
             check_updates: true,
             last_update_check: 0,
             skipped_version: None,
+            welcome_seen: false,
+            auto_address: true,
+            ai_enabled: false,
         }
     }
 }
@@ -82,6 +93,8 @@ enum After {
     Template(usize),
     /// Ta in det inlästa nätet (efter frågan om att spara).
     Adopt,
+    /// Starta guiden (efter frågan om att spara).
+    Tutorial,
     Quit,
 }
 
@@ -93,6 +106,8 @@ enum Then {
     RunScript(PathBuf),
     Discover,
     Install(PathBuf),
+    StartVm(NodeId, crate::vm::Prepared),
+    InstallDeps(Vec<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +144,8 @@ enum Route {
     Script,
     /// Installation av en ny version (loggpostens nyckel).
     Update(u64),
+    /// Installation av paket (loggpostens nyckel).
+    Deps(u64),
 }
 
 struct RunningPlan {
@@ -165,11 +182,6 @@ struct PingDlg {
     count: u32,
     size: u32,
     nofrag: bool,
-}
-
-enum UserMsg {
-    Line(String),
-    Exit(Option<i32>),
 }
 
 pub struct App {
@@ -210,6 +222,7 @@ pub struct App {
     /// (vad som ska göras efter anslutningen, antal ritade bilder sedan begäran).
     connect: Option<(Then, u8)>,
     upd: updater::Upd,
+    feat: features::Feat,
     mode: Mode,
     /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
     pending_since: Option<Instant>,
@@ -220,8 +233,6 @@ pub struct App {
     script_job: Option<JobId>,
     discover_rx: Option<Receiver<anyhow::Result<Discovered>>>,
     pending_discovered: Option<Discovered>,
-    user_tx: Sender<(u64, UserMsg)>,
-    user_rx: Receiver<(u64, UserMsg)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -345,7 +356,6 @@ impl App {
             path = Some(p);
             want_fit = true;
         }
-        let (user_tx, user_rx) = channel();
         let problems = validate::validate(&topo);
         let pending_since = (mode == Mode::Direct
             && !direct::same_net(&applied.clone().unwrap_or_default(), &topo))
@@ -387,6 +397,7 @@ impl App {
             ping: None,
             connect: None,
             upd: updater::Upd::default(),
+            feat: features::Feat::default(),
             mode,
             pending_since,
             last_change: None,
@@ -396,13 +407,12 @@ impl App {
             script_job: None,
             discover_rx: None,
             pending_discovered: None,
-            user_tx,
-            user_rx,
         };
         if auto_connect {
             app.connect = Some((Then::Nothing, 0));
         }
         app.auto_update_check();
+        app.init_features();
         app
     }
 
@@ -512,6 +522,10 @@ impl App {
                 if let Some(d) = self.pending_discovered.take() {
                     self.adopt(d);
                 }
+            }
+            After::Tutorial => {
+                self.replace_confirm(Topology::default(), None);
+                self.start_tutorial();
             }
             After::Quit => {
                 self.quit_ok = true;
@@ -827,6 +841,8 @@ impl App {
                     Then::RunScript(p) => self.run_script_now(p),
                     Then::Discover => self.discover_now(),
                     Then::Install(p) => self.install_now(p),
+                    Then::StartVm(id, p) => self.vm_spawn(id, p),
+                    Then::InstallDeps(p) => self.install_deps_now(p),
                 }
             }
             Err(e) => self.message(
@@ -900,17 +916,23 @@ impl App {
         if let Some(r) = self.round.take() {
             jobs.extend(r.pending.keys().copied());
         }
+        jobs.extend(self.feat.vm_jobs.drain().map(|(_, j)| j));
+        self.feat.vm_queue.clear();
         if let Some(e) = exec {
             for j in jobs {
                 e.kill(j);
             }
         }
         self.routes
-            .retain(|_, r| matches!(r, Route::Log(_) | Route::Script | Route::Update(_)));
+            .retain(|j, r| {
+                matches!(r, Route::Log(_) | Route::Script | Route::Update(_) | Route::Deps(_))
+                    || self.feat.vm_jobs.values().any(|v| v == j)
+            });
     }
 
     fn plan_done(&mut self, ok: bool) {
         let Some(run) = self.running.take() else { return };
+        self.feat.plan_finished = Some((ok, run.failed.clone()));
         if run.diff {
             self.diff_done(run, ok);
         } else if run.build {
@@ -1028,23 +1050,6 @@ impl App {
                 }
             }
         }
-        while let Ok((key, msg)) = self.user_rx.try_recv() {
-            if let Some(e) = self.bottom.log_mut(key) {
-                match msg {
-                    UserMsg::Line(l) => {
-                        e.output.push_str(&l);
-                        e.output.push('\n');
-                    }
-                    UserMsg::Exit(code) => {
-                        e.status = if code == Some(0) {
-                            LogStatus::Ok
-                        } else {
-                            LogStatus::Failed
-                        };
-                    }
-                }
-            }
-        }
     }
 
     fn on_line(&mut self, job: JobId, text: String) {
@@ -1057,6 +1062,12 @@ impl App {
             Some(Route::Capture(id)) => {
                 if let Some(c) = self.bottom.capture_mut(id) {
                     c.print(text);
+                }
+            }
+            Some(Route::Deps(key)) => {
+                if let Some(e) = self.bottom.log_mut(key) {
+                    e.output.push_str(&text);
+                    e.output.push('\n');
                 }
             }
             Some(Route::Poll(_)) => {
@@ -1094,6 +1105,7 @@ impl App {
         };
         match route {
             Route::Console(id) => {
+                self.vm_job_ended(job);
                 if let Some(c) = self.bottom.console_mut(id) {
                     if c.job == Some(job) {
                         c.job = None;
@@ -1135,6 +1147,7 @@ impl App {
                 }
             }
             Route::Update(key) => self.install_exit(key, code, error),
+            Route::Deps(key) => self.deps_exit(key, code, error),
             Route::Script => {
                 self.script_job = None;
                 let b = &mut self.bottom;
@@ -1148,6 +1161,7 @@ impl App {
                 }
             }
             Route::Log(key) => {
+                self.vm_job_ended(job);
                 if let Some(e) = self.bottom.log_mut(key) {
                     if let Some(m) = error {
                         e.output.push_str(&format!("{m}\n"));
@@ -1433,98 +1447,6 @@ impl App {
         );
     }
 
-    fn start_vm(&mut self, id: NodeId) {
-        if self.applied.is_none() {
-            self.message(
-                "Nätet är inte byggt",
-                "Bygg nätet först, så att TAP-gränssnittet finns.",
-            );
-            return;
-        }
-        let Some(node) = self.topo.node(id) else { return };
-        if node.vm.disk.trim().is_empty() {
-            self.message(
-                "Ingen diskavbild",
-                "Ange en diskavbild, eller kopiera QEMU-kommandot / libvirt-XML och starta VM:en själv.",
-            );
-            return;
-        }
-        let name = node.name.clone();
-        let Some(argv) = plan::qemu_argv(&self.topo, id) else {
-            self.message(
-                "Kan inte starta",
-                "Dra en kabel från VM:en till en switch eller dator först.",
-            );
-            return;
-        };
-        let ns = self.applied.as_ref().and_then(|a| a.node_ns(id));
-        let key = self.bottom.push_log(
-            format!("VM {name}: {}", plan::cmd_line(&argv)),
-            LogStatus::Running,
-        );
-        self.bottom.tab = Tab::Log;
-        if ns.is_none() && !is_root() {
-            let tx = self.user_tx.clone();
-            let mut cmd = Command::new(&argv[0]);
-            cmd.args(&argv[1..])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    if let Some(o) = child.stdout.take() {
-                        let tx = tx.clone();
-                        std::thread::spawn(move || {
-                            for l in BufReader::new(o).lines().map_while(Result::ok) {
-                                let _ = tx.send((key, UserMsg::Line(l)));
-                            }
-                        });
-                    }
-                    if let Some(o) = child.stderr.take() {
-                        let tx = tx.clone();
-                        std::thread::spawn(move || {
-                            for l in BufReader::new(o).lines().map_while(Result::ok) {
-                                let _ = tx.send((key, UserMsg::Line(l)));
-                            }
-                        });
-                    }
-                    std::thread::spawn(move || {
-                        let code = child.wait().ok().and_then(|s| s.code());
-                        let _ = tx.send((key, UserMsg::Exit(code)));
-                    });
-                }
-                Err(e) => {
-                    if let Some(en) = self.bottom.log_mut(key) {
-                        en.status = LogStatus::Failed;
-                        en.output = format!("{e}\n");
-                    }
-                }
-            }
-        } else {
-            let Some(exec) = self.live_exec() else {
-                if let Some(en) = self.bottom.log_mut(key) {
-                    en.status = LogStatus::Failed;
-                    en.output = "Inte ansluten. Tryck på Anslut i verktygsfältet.\n".into();
-                }
-                return;
-            };
-            let mut full: Vec<String> = Vec::new();
-            if let Some(ns) = ns {
-                full.extend(["ip", "netns", "exec"].map(String::from));
-                full.push(ns);
-            }
-            full.push("env".into());
-            for var in ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"] {
-                if let Ok(v) = std::env::var(var) {
-                    full.push(format!("{var}={v}"));
-                }
-            }
-            full.extend(argv);
-            let job = exec.spawn(full);
-            self.routes.insert(job, Route::Log(key));
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Åtgärder från paneler
 
@@ -1537,7 +1459,7 @@ impl App {
                 }
                 CanvasAction::OpenTerminal(n) => self.open_terminal(n),
                 CanvasAction::Capture { link, at } => self.open_capture(link, at),
-                CanvasAction::StartVm(n) => self.start_vm(n),
+                CanvasAction::StartVm(n) => self.vm_start(n, None),
                 CanvasAction::Ping(n) => {
                     self.ping = Some(PingDlg {
                         node: n,
@@ -1554,7 +1476,14 @@ impl App {
     fn inspector_actions(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
         for a in actions {
             match a {
-                InspectorAction::StartVm(n) => self.start_vm(n),
+                InspectorAction::StartVm(n) => self.vm_start(n, None),
+                InspectorAction::DownloadImage(i) => self.start_img_download(&i),
+                InspectorAction::StopVm(n) => self.vm_stop(n),
+                InspectorAction::ResetDisk(n) => self.feat.confirm_reset = Some(n),
+                InspectorAction::InstallQemu => {
+                    let pk = self.qemu_packages();
+                    self.install_deps(pk);
+                }
                 InspectorAction::RemoveLink(l) => {
                     self.topo.remove_link(l);
                     self.canvas.selection = Selection::None;
@@ -1610,6 +1539,7 @@ impl App {
                         self.stop_job(j);
                     }
                 }
+                BottomAction::SendInput { console, text } => self.send_input(console, text),
                 BottomAction::LoadFromComputer => self.load_from_computer(),
                 BottomAction::Select(s) => self.canvas.selection = s,
             }
@@ -1787,6 +1717,17 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
+                if ui
+                    .button("Ge adresser automatiskt")
+                    .on_hover_text("Ger alla datorer, routrar och VM:ar som saknar adress en ledig adress")
+                    .clicked()
+                {
+                    self.auto_address_now();
+                    ui.close();
+                }
+                ui.checkbox(&mut self.prefs.auto_address, "Ge nya datorer adresser automatiskt")
+                    .on_hover_text("När du drar en kabel till en switch får datorn en adress direkt");
+                ui.separator();
                 if ui.button("Kontrollera").clicked() {
                     self.problems = validate::validate(&self.topo);
                     self.bottom.tab = Tab::Problems;
@@ -1808,6 +1749,19 @@ impl App {
                 ui.selectable_value(&mut self.prefs.dark, false, "Ljust");
             });
             ui.menu_button("Hjälp", |ui| {
+                if ui.button("Välkommen och guide").clicked() {
+                    self.feat.welcome = true;
+                    ui.close();
+                }
+                if ui.button("Så kör du en VM").clicked() {
+                    self.feat.help_vm = true;
+                    ui.close();
+                }
+                if ui.button("Koppla en AI (MCP)…").clicked() {
+                    self.feat.ai_win = true;
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Om Nätlabb").clicked() {
                     self.help = Some(Help::About);
                     ui.close();
@@ -1816,7 +1770,7 @@ impl App {
                     self.help = Some(Help::Keys);
                     ui.close();
                 }
-                if ui.button("Koppla in en VM").clicked() {
+                if ui.button("VM för vana: TAP och egen QEMU").clicked() {
                     self.help = Some(Help::Vm);
                     ui.close();
                 }
@@ -1837,11 +1791,12 @@ impl App {
             let direct = self.mode == Mode::Direct;
             // Läge.
             let mut want = None;
-            if ui
+            let rd = ui
                 .selectable_label(direct, "Bygg direkt")
-                .on_hover_text("Varje ändring i ritningen byggs på datorn direkt")
-                .clicked()
-            {
+                .on_hover_text("Varje ändring i ritningen byggs på datorn direkt");
+            self.feat.rects.retain(|(h, _)| *h != Highlight::BuildButton);
+            self.feat.rects.push((Highlight::BuildButton, rd.rect));
+            if rd.clicked() {
                 want = Some(Mode::Direct);
             }
             if ui
@@ -1911,7 +1866,13 @@ impl App {
             }
             if direct {
                 if let Some(c) = &self.last_change {
-                    ui.weak(format!("Senaste ändring: {c}"));
+                    // Kort, så att resten av verktygsraden får plats.
+                    let short: String = if c.chars().count() > 40 {
+                        c.chars().take(39).chain(std::iter::once('…')).collect()
+                    } else {
+                        c.clone()
+                    };
+                    ui.weak(short).on_hover_text(format!("Senaste ändring: {c}"));
                 }
             } else if self.applied.is_some() && self.running.is_none() {
                 ui.weak("Nätet finns kvar tills du river det.");
@@ -1948,6 +1909,11 @@ impl App {
                     self.connect = Some((Then::Nothing, 0));
                 }
             }
+            if self.ai_connected() {
+                ui.separator();
+                ui.label(RichText::new("AI ansluten").color(green(dark)))
+                    .on_hover_text("En AI-assistent är kopplad till Nätlabb (Hjälp, Koppla en AI)");
+            }
             ui.separator();
             let name = self
                 .path
@@ -1965,6 +1931,8 @@ impl App {
         label: &str,
         kind: Option<NodeKind>,
         cable: bool,
+        sub: &str,
+        tip: &str,
     ) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
         let v = ui.visuals();
@@ -1981,6 +1949,7 @@ impl App {
             v.text_color()
         };
         let strong = v.strong_text_color();
+        let v_weak = v.weak_text_color();
         if let Some(bg) = bg {
             ui.painter().rect_filled(rect, 4.0, bg);
         }
@@ -2006,24 +1975,62 @@ impl App {
                 );
             }
         }
-        ui.painter().text(
-            egui::pos2(icon.right() + 8.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(14.0),
-            fg,
-        );
-        resp
+        if sub.is_empty() {
+            ui.painter().text(
+                egui::pos2(icon.right() + 8.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(14.0),
+                fg,
+            );
+        } else {
+            ui.painter().text(
+                egui::pos2(icon.right() + 8.0, rect.center().y - 7.0),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(14.0),
+                fg,
+            );
+            ui.painter().text(
+                egui::pos2(icon.right() + 8.0, rect.center().y + 9.0),
+                Align2::LEFT_CENTER,
+                sub,
+                FontId::proportional(10.5),
+                v_weak,
+            );
+        }
+        if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
     }
 
     fn tools_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.label(RichText::new("Verktyg").strong());
-        if Self::tool_button(ui, self.canvas.tool == Tool::Select, "Markera", None, false).clicked() {
+        if Self::tool_button(
+            ui,
+            self.canvas.tool == Tool::Select,
+            "Markera",
+            None,
+            false,
+            "",
+            "Klicka på enheter och kablar för att välja dem och flytta dem",
+        )
+        .clicked()
+        {
             self.canvas.tool = Tool::Select;
             self.canvas.cable_from = None;
         }
-        if Self::tool_button(ui, self.canvas.tool == Tool::Cable, "Kabel", None, true).clicked() {
+        let cable = Self::tool_button(
+            ui,
+            self.canvas.tool == Tool::Cable,
+            "Kabel",
+            None,
+            true,
+            "",
+            "Klicka på två enheter för att koppla ihop dem. Du kan också dra från en enhet till en annan",
+        );
+        self.feat.rects.retain(|(h, _)| *h != Highlight::CableTool);
+        self.feat.rects.push((Highlight::CableTool, cable.rect));
+        if cable.clicked() {
             self.canvas.tool = Tool::Cable;
             self.canvas.cable_from = None;
         }
@@ -2032,7 +2039,19 @@ impl App {
         ui.label(RichText::new("Enheter").strong());
         egui::ScrollArea::vertical().id_salt("tools_scroll").show(ui, |ui| {
             for kind in NodeKind::ALL {
-                if Self::tool_button(ui, self.canvas.tool == Tool::Place(kind), kind.label(), Some(kind), false).clicked() {
+                let (sub, tip) = features::kind_help(kind);
+                let r = Self::tool_button(
+                    ui,
+                    self.canvas.tool == Tool::Place(kind),
+                    kind.label(),
+                    Some(kind),
+                    false,
+                    sub,
+                    tip,
+                );
+                self.feat.rects.retain(|(h, _)| *h != Highlight::Palette(kind));
+                self.feat.rects.push((Highlight::Palette(kind), r.rect));
+                if r.clicked() {
                     self.canvas.tool = Tool::Place(kind);
                     self.canvas.cable_from = None;
                 }
@@ -2281,7 +2300,7 @@ impl App {
             let title = match h {
                 Help::About => "Om Nätlabb",
                 Help::Keys => "Kortkommandon",
-                Help::Vm => "Koppla in en VM",
+                Help::Vm => "VM för vana: TAP och egen QEMU",
             };
             egui::Window::new(title).open(&mut open).default_width(520.0).show(ctx, |ui| match h {
                 Help::About => {
@@ -2458,7 +2477,14 @@ impl App {
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.label(RichText::new(text).color(green(dark)));
+                            // Utan detta radbryts korta meddelanden mitt i ord.
+                            let label = egui::Label::new(RichText::new(text.as_str()).color(green(dark)));
+                            if text.chars().count() <= 60 {
+                                ui.add(label.wrap_mode(egui::TextWrapMode::Extend));
+                            } else {
+                                ui.set_width(380.0);
+                                ui.add(label.wrap());
+                            }
                         });
                     });
             }
@@ -2525,10 +2551,18 @@ impl eframe::App for App {
             .default_size(320.0)
             .min_size(240.0)
             .show(ui, |ui| {
+                self.feat.rects.retain(|(h, _)| *h != Highlight::Inspector);
+                self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
                 let info = InspectorInfo {
                     applied: self.applied.is_some(),
                     status: &self.status,
                     problems: &self.problems,
+                    vm: inspector::VmUi {
+                        downloads: &self.feat.dl_view,
+                        running: &self.feat.run_set,
+                        starting: &self.feat.start_set,
+                        missing_qemu: self.feat.qemu_missing,
+                    },
                 };
                 ins_actions = inspector::show(ui, &mut self.topo, self.canvas.selection, &info);
             });
@@ -2558,9 +2592,11 @@ impl eframe::App for App {
                     status: &self.status,
                     activity: &self.activity,
                     problems: &self.problems,
+                    running_vms: &self.feat.run_set,
                 };
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
                 self.connect_banner(&ctx, self.canvas_rect);
+                self.paint_hint(ui, self.canvas_rect);
             });
 
         self.canvas_actions(canvas_actions);
@@ -2570,9 +2606,23 @@ impl eframe::App for App {
         self.direct_dialogs(&ctx);
         self.update_windows(&ctx);
         self.poll_update(&ctx);
+        if let Some(r) = self.bottom.console_tab_rect {
+            self.feat.rects.retain(|(h, _)| *h != Highlight::ConsoleTab);
+            self.feat.rects.push((Highlight::ConsoleTab, r));
+        }
+        if !self.bottom.consoles.is_empty() {
+            self.feat.tut_console = true;
+        }
+        self.feat_tick(&ctx);
+        self.feat_windows(&ctx);
 
         // Ändringar: ångra-steg, smutsflagga, kontroller.
         if self.topo != before {
+            if std::mem::take(&mut self.feat.from_ai) {
+                // AI-ändringar får inga automatiska adresser.
+            } else if self.skip == Skip::None {
+                self.note_changes(&before);
+            }
             if !direct::same_net(&before, &self.topo) {
                 self.pending_since = Some(Instant::now());
             }

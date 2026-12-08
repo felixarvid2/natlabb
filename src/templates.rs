@@ -179,9 +179,13 @@ fn lab_vm() -> Topology {
     set(&mut t, lp, pc, "eth0", Some("10.20.0.1/24"));
     set(&mut t, lv, sw, "v-vm1", None);
     set(&mut t, lv, vm, "tap-vm1", None);
+    let v = t.node_mut(vm).unwrap();
+    v.vm.image = "alpine".into();
+    v.vm.addrs = vec!["10.20.0.2/24".into()];
     t.name = "Koppla in en riktig VM".into();
-    t.notes = "Ge VM:en adressen 10.20.0.2/24 och kör ping 10.20.0.1 därifrån. \
-               TAP-gränssnittet tap-vm1 kan användas av QEMU eller libvirt."
+    t.notes = "Starta nätet så skapas och startar maskinen vm1 med adressen 10.20.0.2/24. \
+               Logga in och kör ping 10.20.0.1. Vill du använda en egen VM kan du välja bort avbilden; \
+               då skapas bara TAP-gränssnittet tap-vm1, som QEMU eller libvirt kan använda."
         .into();
     t
 }
@@ -319,7 +323,7 @@ mod tests {
 
     #[test]
     fn lab_templates_have_no_warnings() {
-        for tpl in all().iter().filter(|t| t.id != "vm") {
+        for tpl in all().iter() {
             let ps = validate(&(tpl.build)());
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }

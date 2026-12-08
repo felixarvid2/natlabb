@@ -62,6 +62,8 @@ pub struct LiveView<'a> {
     /// Trafik per länk, 0.0–1.0, som tonar ut. Ritas som ett sken längs kabeln.
     pub activity: &'a HashMap<LinkId, f32>,
     pub problems: &'a [Problem],
+    /// VM-enheter vars QEMU körs just nu (får ett grönt "kör"-märke).
+    pub running_vms: &'a std::collections::HashSet<NodeId>,
 }
 
 /// Saker ritytan ber appen göra.
@@ -851,6 +853,12 @@ pub fn show(
             {
                 painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, Color32::from_gray(150));
             }
+        }
+        if live.running_vms.contains(&n.id) {
+            let c = pos2(r.min.x + 12.0 * z, r.min.y + 2.0 * z);
+            let bg = Rect::from_center_size(c, vec2(26.0 * z.max(0.6), 13.0 * z.max(0.6)));
+            painter.rect_filled(bg, CornerRadius::same(4), Color32::from_rgb(40, 160, 70));
+            painter.text(bg.center(), Align2::CENTER_CENTER, "kör", FontId::proportional((10.0 * z).clamp(8.0, 13.0)), Color32::WHITE);
         }
         let probs = node_problems(topo, live, n.id);
         if let Some(sev) = worst(&probs) {

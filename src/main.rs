@@ -45,6 +45,29 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Låt en AI-assistent bygga i det öppna programmet (MCP-server på stdin/stdout).
+    ///
+    /// Starta den inte för hand; en AI-klient startar den. Programmet startas
+    /// av servern om det inte är öppet, och AI-styrningen måste vara påslagen
+    /// i programmet (Hjälp → Koppla en AI (MCP)).
+    ///
+    /// Claude Code:
+    ///
+    ///   claude mcp add natlabb -- natlabb mcp
+    ///
+    /// Claude Desktop, i claude_desktop_config.json:
+    ///
+    ///   {
+    ///     "mcpServers": {
+    ///       "natlabb": { "command": "natlabb", "args": ["mcp"] }
+    ///     }
+    ///   }
+    ///
+    /// Andra MCP-klienter: kommandot är `natlabb` med argumentet `mcp`
+    /// (stdio-transport). Verktygen heter natlabb_get_network, natlabb_edit,
+    /// natlabb_check, natlabb_build, natlabb_diagnose med flera.
+    #[command(verbatim_doc_comment)]
+    Mcp,
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
@@ -94,7 +117,9 @@ mod natlabb_cli {
         if check {
             return Ok(());
         }
-        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("natlabb");
+        let dir = dirs::cache_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("natlabb");
         println!("Laddar ner…");
         let deb = update::download(&rel, &dir)?;
         let argv = update::install_argv(&deb);
@@ -106,7 +131,10 @@ mod natlabb_cli {
             }
             println!("Uppdaterad till {}. Starta om Nätlabb.", rel.version);
         } else {
-            println!("Kör detta som root för att installera:\n  sudo apt install {}", deb.display());
+            println!(
+                "Kör detta som root för att installera:\n  sudo apt install {}",
+                deb.display()
+            );
         }
         Ok(())
     }
@@ -210,6 +238,7 @@ mod natlabb_cli {
                 }
                 Ok(())
             }
+            Command::Mcp => natlabb::mcp::run(),
             Command::Helper => natlabb::helper::run_helper(),
         }
     }
