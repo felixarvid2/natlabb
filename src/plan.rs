@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use crate::azure::{self, Overlay};
 use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 
 /// Ett kommando, som en argumentlista (ingen skalsyntax).
@@ -37,6 +38,9 @@ pub struct PlanOptions {
     /// (`datapath_type=netdev`). Behövs när kärnan saknar modulen
     /// `openvswitch`; se `ovs_needs_userspace`.
     pub ovs_userspace: bool,
+    /// Bygg WireGuard (till Azure-VM:ar) med `wireguard-go` i stället för
+    /// kärnmodulen; se `wg_needs_userspace`.
+    pub wg_userspace: bool,
 }
 
 impl PlanOptions {
@@ -46,6 +50,7 @@ impl PlanOptions {
         PlanOptions {
             tap_owner_uid: owner,
             ovs_userspace: ovs_needs_userspace(),
+            wg_userspace: wg_needs_userspace(),
         }
     }
 }
@@ -55,6 +60,21 @@ impl PlanOptions {
 /// skapa bryggor med kärnans datapath, men användarläget fungerar.
 pub fn ovs_needs_userspace() -> bool {
     !std::path::Path::new("/sys/module/openvswitch").exists()
+}
+
+/// Saknar kärnan WireGuard? Då används `wireguard-go`. Modulen räknas som
+/// tillgänglig om den redan är laddad eller `modprobe` kan hitta den.
+pub fn wg_needs_userspace() -> bool {
+    if std::path::Path::new("/sys/module/wireguard").exists() {
+        return false;
+    }
+    !std::process::Command::new("modprobe")
+        .args(["-n", "wireguard"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 impl Plan {
@@ -177,6 +197,88 @@ fn is_root_host(n: &Node) -> bool {
     n.kind == NodeKind::Host && n.ns.in_root
 }
 
+/// En Azure-nod vars tunnel ska byggas: förberedd (nycklar utbytta) och med
+/// exakt en kabel till en nod med eget gränssnitt. Ger kabeln och overlay-adresserna.
+fn azure_active(t: &Topology, n: &Node) -> Option<(LinkId, Overlay)> {
+    if n.kind != NodeKind::Azure || !n.azure.connected() {
+        return None;
+    }
+    let mut links = t.links_of(n.id).filter(|l| l.a.node != l.b.node);
+    let l = links.next()?;
+    if links.next().is_some() {
+        return None;
+    }
+    if t.node(l.other(n.id)).is_none_or(|p| p.kind.is_single_iface()) {
+        return None;
+    }
+    Some((l.id, azure::overlay(t, n.id)?))
+}
+
+/// Kommandona som skapar WireGuard och VXLAN mot en Azure-VM. VXLAN-enheten
+/// `vx` hamnar sedan där en TAP skulle ha hamnat (se "Kablar" och "Gränssnitt").
+fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> {
+    let wg = ov.local_wg.as_str();
+    let key = azure::local_key_path(&n.azure);
+    let mut c = Vec::new();
+    if opts.wg_userspace {
+        c.push(cmd(&["wireguard-go", wg]));
+    } else {
+        c.push(cmd(&["ip", "link", "add", "name", wg, "type", "wireguard"]));
+    }
+    c.push(cmd_v(vec![
+        "wg".into(),
+        "set".into(),
+        wg.into(),
+        "private-key".into(),
+        key.to_string_lossy().into_owned(),
+        "peer".into(),
+        n.azure.remote_pubkey.clone(),
+        "endpoint".into(),
+        format!("{}:{}", n.azure.public_ip, ov.port),
+        "allowed-ips".into(),
+        format!("{}/32", ov.remote),
+        "persistent-keepalive".into(),
+        "25".into(),
+    ]));
+    c.push(cmd_v(vec![
+        "ip".into(),
+        "addr".into(),
+        "add".into(),
+        format!("{}/{}", ov.local, ov.prefix),
+        "dev".into(),
+        wg.into(),
+    ]));
+    c.push(cmd(&["ip", "link", "set", wg, "up"]));
+    c.push(cmd_v(vec![
+        "ip".into(),
+        "link".into(),
+        "add".into(),
+        "name".into(),
+        vx.into(),
+        "type".into(),
+        "vxlan".into(),
+        "id".into(),
+        ov.vni.to_string(),
+        "local".into(),
+        ov.local.clone(),
+        "remote".into(),
+        ov.remote.clone(),
+        "dstport".into(),
+        "4789".into(),
+        "dev".into(),
+        wg.into(),
+    ]));
+    c.push(cmd_v(vec![
+        "ip".into(),
+        "link".into(),
+        "set".into(),
+        vx.into(),
+        "mtu".into(),
+        azure::VX_MTU.to_string(),
+    ]));
+    c
+}
+
 /// Kommandona som bygger hela topologin från noll.
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
     build_sel(t, opts, &Sel::all())
@@ -252,6 +354,28 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Switchar och bryggor", c));
 
+    // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
+    let mut c = Vec::new();
+    let mut keys = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
+        let Some((lid, ov)) = azure_active(t, n) else { continue };
+        if !sel.link(lid) {
+            continue;
+        }
+        let vx = t
+            .link(lid)
+            .and_then(|l| l.ends_for(n.id))
+            .map(|(me, _)| me.iface.name.clone())
+            .unwrap_or_default();
+        keys.push(azure::local_key_path(&n.azure).display().to_string());
+        c.extend(azure_cmds(opts, n, &ov, &vx));
+    }
+    let title = format!(
+        "Azure-tunnlar (Azure-sidan sätts upp av Nätlabb med Anslut; privat nyckel: {})",
+        keys.join(", ")
+    );
+    steps.extend(step(&title, c));
+
     // Kablar
     let mut c = Vec::new();
     let mut ifaces: Vec<KIface> = Vec::new();
@@ -289,6 +413,12 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let Some(p) = t.placement(owner, single) else {
                     continue;
                 };
+                // En Azure-nod utan byggd tunnel har inget gränssnitt att placera.
+                if t.node(single.node)
+                    .is_some_and(|n| n.kind == NodeKind::Azure && azure_active(t, n).is_none())
+                {
+                    continue;
+                }
                 if is_kind(t, single, NodeKind::Vm) {
                     let mut a = vec![
                         "ip".to_string(),
@@ -547,6 +677,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             Some(n) => {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
+                // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
+                o2.azure.addrs = n.azure.addrs.clone();
+                o2.azure.routes = n.azure.routes.clone();
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
                     dn.insert(o.id);
@@ -677,8 +810,13 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
                 let Some(p) = t.placement(owner, single) else {
                     continue;
                 };
+                if t.node(single.node)
+                    .is_some_and(|n| n.kind == NodeKind::Azure && azure_active(t, n).is_none())
+                {
+                    continue;
+                }
                 ovs_port(&mut c, owner, &p.ifname);
-                if is_kind(t, single, NodeKind::Vm) {
+                if is_kind(t, single, NodeKind::Vm) || is_kind(t, single, NodeKind::Azure) {
                     if !gone(owner) {
                         c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                     }
@@ -688,6 +826,14 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
                 }
             }
             LinkKind::None => {}
+        }
+    }
+    // WireGuard i datorns egen namnrymd; att ta bort den avslutar också wireguard-go.
+    for n in &t.nodes {
+        if let Some((lid, ov)) = azure_active(t, n)
+            && sel.link(lid)
+        {
+            c.push(ign(cmd(&["ip", "link", "del", &ov.local_wg])));
         }
     }
     for n in &t.nodes {
@@ -1296,6 +1442,154 @@ mod tests {
             &p,
             "ovs-vsctl --may-exist add-port nv-gbg vx-bos tag=110 -- set interface vx-bos type=vxlan options:remote_ip=172.16.0.2 options:local_ip=172.16.0.1 options:key=110 options:dst_port=4789"
         ));
+    }
+
+    // ---- Azure ----
+
+    fn az_topo(peer: NodeKind) -> (Topology, NodeId, NodeId, LinkId) {
+        let mut t = Topology::default();
+        let p = named(&mut t, peer, "peer");
+        let az = named(&mut t, NodeKind::Azure, "az1");
+        let l = t.add_link(p, az);
+        let cfg = &mut t.node_mut(az).unwrap().azure;
+        cfg.resource_group = "rg".into();
+        cfg.vm_name = "vm".into();
+        cfg.public_ip = "20.1.2.3".into();
+        cfg.remote_pubkey = "PUBKEY=".into();
+        (t, p, az, l)
+    }
+
+    /// Kommandona vi väntar oss för en ansluten Azure-nod, räknade från `overlay`.
+    fn az_expect(t: &Topology, az: NodeId, userspace: bool) -> Vec<String> {
+        let ov = azure::overlay(t, az).unwrap();
+        let key = azure::local_key_path(&t.node(az).unwrap().azure).display().to_string();
+        let mut v = vec![if userspace {
+            format!("wireguard-go {}", ov.local_wg)
+        } else {
+            format!("ip link add name {} type wireguard", ov.local_wg)
+        }];
+        v.push(format!(
+            "wg set {} private-key {key} peer PUBKEY= endpoint 20.1.2.3:{} allowed-ips {}/32 persistent-keepalive 25",
+            ov.local_wg, ov.port, ov.remote
+        ));
+        v.push(format!("ip addr add {}/30 dev {}", ov.local, ov.local_wg));
+        v.push(format!("ip link set {} up", ov.local_wg));
+        v.push(format!(
+            "ip link add name vx-az1 type vxlan id {} local {} remote {} dstport 4789 dev {}",
+            ov.vni, ov.local, ov.remote, ov.local_wg
+        ));
+        v.push("ip link set vx-az1 mtu 1370".into());
+        v
+    }
+
+    #[test]
+    fn azure_pa_linuxswitch() {
+        let (mut t, ..) = az_topo(NodeKind::Switch);
+        let az = t.nodes.iter().find(|n| n.name == "az1").unwrap().id;
+        t.node_mut(t.nodes.iter().find(|n| n.name == "peer").unwrap().id).unwrap().name = "br0".into();
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        for l in az_expect(&t, az, false) {
+            assert!(v.contains(&l), "saknas: {l}\n{v:#?}");
+        }
+        assert!(v.contains(&"ip link set vx-az1 master br0".to_string()));
+        assert!(v.contains(&"ip link set vx-az1 up".to_string()));
+        // Tunneln skapas före placeringen.
+        let pos = |s: &str| v.iter().position(|x| x == s).unwrap();
+        assert!(pos("ip link set vx-az1 mtu 1370") < pos("ip link set vx-az1 master br0"));
+    }
+
+    #[test]
+    fn azure_pa_dator() {
+        let (mut t, p, az, l) = az_topo(NodeKind::Pc);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.9.0.1/24".into()];
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        for l in az_expect(&t, az, false) {
+            assert!(v.contains(&l), "saknas: {l}");
+        }
+        let ns = &t.node(p).unwrap().name;
+        assert!(v.contains(&format!("ip link set vx-az1 netns {ns}")));
+        assert!(v.contains(&format!("ip netns exec {ns} ip addr add 10.9.0.1/24 dev vx-az1")));
+        assert!(v.contains(&format!("ip netns exec {ns} ip link set vx-az1 up")));
+    }
+
+    #[test]
+    fn azure_pa_ovs_accessport() {
+        let (mut t, _, _, l) = az_topo(NodeKind::OvsSwitch);
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(110);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let sw = &t.nodes[0].name;
+        assert!(v.contains(&format!("ovs-vsctl --may-exist add-port {sw} vx-az1 tag=110")));
+    }
+
+    #[test]
+    fn azure_anvandarlage() {
+        let (t, _, az, _) = az_topo(NodeKind::Switch);
+        let opts = PlanOptions { wg_userspace: true, ..Default::default() };
+        let v = lines(&build_plan(&t, &opts));
+        for l in az_expect(&t, az, true) {
+            assert!(v.contains(&l), "saknas: {l}");
+        }
+        assert!(!v.iter().any(|l| l.contains("type wireguard")));
+    }
+
+    #[test]
+    fn azure_ej_ansluten_hoppas_over() {
+        let (mut t, _, az, _) = az_topo(NodeKind::Switch);
+        t.node_mut(az).unwrap().azure.remote_pubkey.clear();
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(!v.iter().any(|l| l.contains("vx-az1") || l.contains("wireguard") || l.contains("wg ")), "{v:?}");
+        assert!(lines(&teardown_plan(&t)).iter().all(|l| !l.contains("vx-az1")));
+    }
+
+    #[test]
+    fn azure_flera_kablar_hoppas_over() {
+        let (mut t, p, az, _) = az_topo(NodeKind::Switch);
+        t.add_link(p, az);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(!v.iter().any(|l| l.contains("vx-az1")));
+    }
+
+    #[test]
+    fn azure_teardown() {
+        let (t, _, az, _) = az_topo(NodeKind::Pc);
+        let v = lines(&teardown_plan(&t));
+        let wg = azure::overlay(&t, az).unwrap().local_wg;
+        // VXLAN-enheten i en namnrymd försvinner med den.
+        assert!(v.contains(&"ip netns del peer".to_string()), "{v:?}");
+        assert!(v.contains(&format!("ip link del {wg}")));
+        assert!(teardown_plan(&t).cmds().all(|c| c.ignore_error));
+        let (t, ..) = az_topo(NodeKind::Switch);
+        assert!(lines(&teardown_plan(&t)).contains(&"ip link del vx-az1".to_string()));
+    }
+
+    #[test]
+    fn azure_diff() {
+        let (t, _, az, _) = az_topo(NodeKind::Switch);
+        let opts = PlanOptions::default();
+        // Adresser inuti Azure-VM:en rör inte tunneln.
+        let mut u = t.clone();
+        u.node_mut(az).unwrap().azure.addrs = vec!["10.9.0.9/24".into()];
+        assert!(diff_plan(&t, &u, &opts).steps.is_empty());
+        // Ny nyckel: tunneln byggs om.
+        let mut u = t.clone();
+        u.node_mut(az).unwrap().azure.remote_pubkey = "NY=".into();
+        let v = lines(&diff_plan(&t, &u, &opts));
+        let wg = azure::overlay(&t, az).unwrap().local_wg;
+        assert!(v.contains(&format!("ip link del {wg}")));
+        assert!(v.iter().any(|l| l.contains("peer NY=")));
+        // Borttagen nod: bara nedrivning.
+        let mut u = t.clone();
+        u.remove_node(az);
+        let v = lines(&diff_plan(&t, &u, &opts));
+        assert!(v.contains(&"ip link del vx-az1".to_string()));
+        assert!(!v.iter().any(|l| l.contains("wg set")));
+    }
+
+    #[test]
+    fn azure_i_skript() {
+        let (t, ..) = az_topo(NodeKind::Switch);
+        let s = script(&t, &PlanOptions::default(), ScriptKind::Bygg);
+        assert!(s.contains("# Azure-tunnlar (Azure-sidan sätts upp av Nätlabb med Anslut"));
     }
 
     // ---- diff_plan ----

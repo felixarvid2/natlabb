@@ -64,6 +64,8 @@ pub struct LiveView<'a> {
     pub problems: &'a [Problem],
     /// VM-enheter vars QEMU körs just nu (får ett grönt "kör"-märke).
     pub running_vms: &'a std::collections::HashSet<NodeId>,
+    /// Azure-noder med tunnel: sant = kontakt, falskt = ingen kontakt än.
+    pub azure: &'a HashMap<NodeId, bool>,
 }
 
 /// Saker ritytan ber appen göra.
@@ -714,6 +716,17 @@ pub fn show(
                 8.0 * z.max(0.6),
                 5.0 * z.max(0.6),
             ));
+        } else if topo.node(l.a.node).is_some_and(|n| n.kind == NodeKind::Azure)
+            || topo.node(l.b.node).is_some_and(|n| n.kind == NodeKind::Azure)
+        {
+            // Tunnel till Azure: streckad, i Azures blå färg.
+            let blue = Color32::from_rgb(0, 137, 214);
+            painter.extend(Shape::dashed_line(
+                &poly.pts,
+                Stroke::new(width, if selected { ACCENT } else { blue }),
+                9.0 * z.max(0.6),
+                5.0 * z.max(0.6),
+            ));
         } else {
             painter.add(Shape::line(
                 poly.pts.clone(),
@@ -860,6 +873,18 @@ pub fn show(
             let bg = Rect::from_center_size(c, vec2(26.0 * z.max(0.6), 13.0 * z.max(0.6)));
             painter.rect_filled(bg, CornerRadius::same(4), Color32::from_rgb(40, 160, 70));
             painter.text(bg.center(), Align2::CENTER_CENTER, "kör", FontId::proportional((10.0 * z).clamp(8.0, 13.0)), Color32::WHITE);
+        }
+        if let Some(&up) = live.azure.get(&n.id) {
+            let c = pos2(r.min.x + 22.0 * z, r.min.y + 2.0 * z);
+            let bg = Rect::from_center_size(c, vec2(50.0 * z.max(0.6), 13.0 * z.max(0.6)));
+            let (col, text) = if up {
+                (Color32::from_rgb(40, 160, 70), "ansluten")
+            } else {
+                (Color32::from_rgb(190, 80, 70), "ingen kontakt")
+            };
+            let bg = if up { bg } else { bg.expand2(vec2(14.0 * z.max(0.6), 0.0)) };
+            painter.rect_filled(bg, CornerRadius::same(4), col);
+            painter.text(bg.center(), Align2::CENTER_CENTER, text, FontId::proportional((10.0 * z).clamp(8.0, 13.0)), Color32::WHITE);
         }
         let probs = node_problems(topo, live, n.id);
         if let Some(sev) = worst(&probs) {
@@ -1224,18 +1249,55 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
             }
         }
         NodeKind::Azure => {
-            // Ett moln: tre bubblor och en platt botten.
-            let base = rr(0.14, 0.5, 0.86, 0.76);
-            for (cx, cy, r) in [(0.32, 0.54, 0.17), (0.54, 0.42, 0.22), (0.72, 0.56, 0.15)] {
-                painter.circle(p(cx, cy), s * r, fill, st);
+            // Ett moln som en enda form: konturen är unionen av tre cirklar och
+            // en rundad botten. Formen är stjärnformad kring `c`, så den fylls
+            // med en triangelsolfjäder och ritas runt med en enda linje.
+            let bubbles = [(0.31, 0.56, 0.16), (0.53, 0.43, 0.22), (0.73, 0.57, 0.14)];
+            let (bx0, by0, bx1, by1) = (0.15, 0.55, 0.87, 0.75);
+            let c = p(0.52, 0.6);
+            let inside = |q: Pos2, skip: usize| {
+                bubbles.iter().enumerate().any(|(i, &(x, y, r))| i != skip && q.distance(p(x, y)) < s * r - 0.5)
+                    || (q.x > p(bx0, 0.0).x + 0.5 && q.x < p(bx1, 0.0).x - 0.5 && q.y > p(0.0, by0).y + 0.5 && q.y < p(0.0, by1).y - 0.5)
+            };
+            let mut pts: Vec<Pos2> = Vec::new();
+            for (i, &(x, y, r)) in bubbles.iter().enumerate() {
+                for k in 0..48 {
+                    let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                    let q = p(x, y) + vec2(a.cos(), a.sin()) * s * r;
+                    if !inside(q, i) && q.y <= p(0.0, by1).y {
+                        pts.push(q);
+                    }
+                }
             }
-            painter.rect(base, egui::CornerRadius::same((s * 0.13) as u8), fill, st, StrokeKind::Middle);
-            // Täck bubblornas undre kanter så att molnet blir en enda form.
-            painter.rect_filled(rr(0.18, 0.52, 0.82, 0.72), 0, fill);
-            for (cx, cy, r) in [(0.32, 0.54, 0.17), (0.54, 0.42, 0.22), (0.72, 0.56, 0.15)] {
-                painter.circle_filled(p(cx, cy), s * r - st.width, fill);
+            for k in 0..=24 {
+                let t = k as f32 / 24.0;
+                for q in [
+                    p(bx0 + (bx1 - bx0) * t, by1),
+                    p(bx0, by0 + (by1 - by0) * t),
+                    p(bx1, by0 + (by1 - by0) * t),
+                ] {
+                    if !inside(q, usize::MAX) {
+                        pts.push(q);
+                    }
+                }
             }
-            painter.text(p(0.5, 0.62), Align2::CENTER_CENTER, "AZ", font(0.17), color);
+            pts.sort_by(|a, b| {
+                let fa = (a.y - c.y).atan2(a.x - c.x);
+                let fb = (b.y - c.y).atan2(b.x - c.x);
+                fa.total_cmp(&fb)
+            });
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(c, fill);
+            for q in &pts {
+                mesh.colored_vertex(*q, fill);
+            }
+            let n = pts.len() as u32;
+            for i in 0..n {
+                mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+            }
+            painter.add(mesh);
+            painter.add(egui::Shape::closed_line(pts, st));
+            painter.text(p(0.52, 0.63), Align2::CENTER_CENTER, "AZ", font(0.2), color);
         }
     }
 }

@@ -1,5 +1,13 @@
 # Ändringslogg
 
+## 0.3.0
+
+- Azure: logga in med az (kod i webbläsaren), se dina VM:ar, starta och stoppa dem, och koppla in dem i nätet med Anslut. Tunneln är WireGuard med VXLAN inuti, så Azure-VM:en sitter på samma switch som labben. VM:ens sida sätts upp med az vm run-command, utan SSH.
+- Ny enhet Azure-VM med molnikon, steg i panelen och status för tunneln ("ansluten" och senaste kontakt).
+- `natlabb azure status|login|list|connect|disconnect` i terminalen och fem nya MCP-verktyg för Azure.
+- WireGuard i användarläge (wireguard-go) när kärnan saknar WireGuard.
+- Azure-fönstret och välkomstfönstret får plats bättre, och statusraden säger vad du gör härnäst med en Azure-VM.
+
 ## 0.2.0
 
 - Välkomstfönster och en guide i åtta steg som bygger ett första nät tillsammans med användaren. Guiden visar var man ska klicka och kan göra varje steg åt en.

@@ -218,8 +218,10 @@ fn mask(len: u8) -> u32 {
 /// Adresserna på en kabeländes gränssnitt (för en VM: gästens adresser).
 fn end_addrs(t: &Topology, link: LinkId, node: NodeId) -> Vec<String> {
     let Some(n) = t.node(node) else { return Vec::new() };
-    if n.kind == NodeKind::Vm {
-        return n.vm.addrs.clone();
+    match n.kind {
+        NodeKind::Vm => return n.vm.addrs.clone(),
+        NodeKind::Azure => return n.azure.addrs.clone(),
+        _ => {}
     }
     t.link(link)
         .and_then(|l| l.ends_for(node))
@@ -243,6 +245,7 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
     }
     for n in &t.nodes {
         n.vm.addrs.iter().for_each(&mut add);
+        n.azure.addrs.iter().for_each(&mut add);
     }
     set
 }
@@ -301,6 +304,8 @@ fn next_in_subnet(subnet: &str, used: &BTreeSet<Ipv4Addr>, router: bool) -> Opti
 fn set_addr(t: &mut Topology, link: LinkId, node: NodeId, addr: String) {
     if t.node(node).is_some_and(|n| n.kind == NodeKind::Vm) {
         t.node_mut(node).unwrap().vm.addrs = vec![addr];
+    } else if t.node(node).is_some_and(|n| n.kind == NodeKind::Azure) {
+        t.node_mut(node).unwrap().azure.addrs = vec![addr];
     } else if let Some(l) = t.link_mut(link) {
         let ep = if l.a.node == node { &mut l.a } else { &mut l.b };
         ep.iface.addrs = vec![addr];
@@ -326,7 +331,7 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
     for (l, n) in todo {
         let Some(addr) = suggest(t, l, n) else { continue };
         let node = t.node(n).unwrap();
-        let what = if node.kind == NodeKind::Vm {
+        let what = if matches!(node.kind, NodeKind::Vm | NodeKind::Azure) {
             node.name.clone()
         } else {
             let ifname = t
@@ -477,6 +482,24 @@ mod tests {
         let ch = auto_address(&mut t);
         assert_eq!(ch, ["pc1 eth0: 192.168.1.10/24", "vm1: 192.168.1.11/24"]);
         assert_eq!(t.node(v).unwrap().vm.addrs, ["192.168.1.11/24"]);
+    }
+
+    #[test]
+    fn azure_guest_gets_address_but_no_gateway() {
+        let mut t = Topology::default();
+        let s = named(&mut t, Switch, "br0");
+        let r = named(&mut t, Router, "r");
+        let a = named(&mut t, Pc, "pc1");
+        let z = named(&mut t, Azure, "az1");
+        t.add_link(s, r);
+        t.add_link(s, a);
+        t.add_link(s, z);
+        let ch = auto_address(&mut t);
+        assert!(ch.contains(&"az1: 192.168.1.11/24".to_string()), "{ch:?}");
+        assert_eq!(t.node(z).unwrap().azure.addrs, ["192.168.1.11/24"]);
+        assert!(!ch.iter().any(|c| c.starts_with("az1: gateway")));
+        assert!(t.node(z).unwrap().azure.routes.is_empty());
+        assert!(auto_address(&mut t).is_empty());
     }
 
     #[test]

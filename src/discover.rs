@@ -928,7 +928,40 @@ impl<'a> Builder<'a> {
     }
 }
 
-fn build(raw: Raw) -> Discovered {
+/// Tunnelenheter som Nätlabb skapar mot Azure-VM:ar (WireGuard och VXLAN med
+/// adresser i 10.254.0.0/16). De hör till en Azure-nod, inte till labbet.
+fn is_azure_if(i: &RawIf) -> bool {
+    kind_is(i, "wireguard")
+        || (kind_is(i, "tun") && i.name.starts_with("wg-"))
+        || i.vxlan.as_ref().is_some_and(|v| v.local.starts_with("10.254."))
+}
+
+/// Tar bort Azure-tunnlarna ur rådata och ger deras namn.
+fn strip_azure(raw: &mut Raw) -> Vec<String> {
+    let mut names = Vec::new();
+    for ns in std::iter::once(&mut raw.root).chain(raw.spaces.iter_mut()) {
+        ns.ifs.retain(|i| {
+            let az = is_azure_if(i);
+            if az {
+                names.push(i.name.clone());
+            }
+            !az
+        });
+    }
+    for b in &mut raw.ovs {
+        b.ports.retain(|p| !names.contains(&p.name));
+    }
+    names
+}
+
+fn build(mut raw: Raw) -> Discovered {
+    let azure = strip_azure(&mut raw);
+    if !azure.is_empty() {
+        raw.notes.push(format!(
+            "Tunnlar till Azure ({}) hoppades över. Lägg till en Azure-nod för dem.",
+            azure.join(", ")
+        ));
+    }
     let b = Builder {
         raw: &raw,
         t: Topology::default(),
@@ -1346,6 +1379,24 @@ info: Using default fan map value (33)"#;
             "{:?}",
             d.notes
         );
+    }
+
+    #[test]
+    fn azure_tunnels_are_ignored() {
+        let mut raw = sample();
+        let before = build(raw.clone()).topo;
+        raw.root.ifs.push(RawIf { name: "wg-az1".into(), index: 900, kind: Some("wireguard".into()), ..Default::default() });
+        raw.root.ifs.push(RawIf {
+            name: "vx-az1".into(),
+            index: 901,
+            kind: Some("vxlan".into()),
+            master: Some("br9".into()),
+            vxlan: Some(RawVxlan { vni: 4203, local: "10.254.3.1".into(), remote: "10.254.3.2".into(), port: 4789, dev: "wg-az1".into() }),
+            ..Default::default()
+        });
+        let d = build(raw);
+        assert_eq!(d.topo, before);
+        assert!(d.notes.iter().any(|n| n.contains("Azure")));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::model::{
 use crate::plan;
 use crate::vm;
 use crate::addressing;
+use crate::azure::{self, Account, AzVm};
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
 
@@ -22,6 +23,7 @@ pub struct InspectorInfo<'a> {
     pub status: &'a StatusMap,
     pub problems: &'a [Problem],
     pub vm: VmUi<'a>,
+    pub az: AzureUi<'a>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -34,6 +36,37 @@ pub struct VmUi<'a> {
     pub starting: &'a HashSet<NodeId>,
     /// QEMU (eller verktyg som behövs för VM:ar) saknas.
     pub missing_qemu: bool,
+}
+
+/// Hur tunneln till en Azure-nod mår.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tunnel {
+    /// Ännu inte kontrollerad.
+    Unknown,
+    /// Senaste kontakt för så här många sekunder sedan.
+    Up(u64),
+    /// Ingen kontakt, och så här länge har vi väntat.
+    NoContact(u64),
+}
+
+/// Läget för Azure.
+pub struct AzureUi<'a> {
+    /// Finns az på datorn?
+    pub installed: bool,
+    /// `None` = vet inte än (kontrollerar).
+    pub logged_in: Option<bool>,
+    pub account: Option<&'a Account>,
+    pub vms: &'a [AzVm],
+    pub vms_loading: bool,
+    /// Pågående åtgärd per nod ("Ansluter…", "Startar VM:en i Azure…").
+    pub busy: &'a HashMap<NodeId, String>,
+    /// Lägesrader från Anslut per nod.
+    pub progress: &'a HashMap<NodeId, Vec<String>>,
+    pub tunnel: &'a HashMap<NodeId, Tunnel>,
+    /// WireGuard saknas på datorn.
+    pub missing_wg: bool,
+    /// Läget är Bygg med knappen.
+    pub manual: bool,
 }
 
 /// Saker panelen ber appen göra.
@@ -53,6 +86,14 @@ pub enum InspectorAction {
     StopVm(NodeId),
     ResetDisk(NodeId),
     InstallQemu,
+    AzureOpenWindow,
+    AzureRefreshVms,
+    AzureConnect(NodeId),
+    AzureDisconnect(NodeId),
+    AzureStartVm(NodeId),
+    AzureStopVm(NodeId),
+    AzureInstallWg,
+    OpenUrl(String),
 }
 
 pub fn show(
@@ -628,6 +669,9 @@ fn node_view(
         if kind == NodeKind::Vm {
             vm_section(ui, n, info, actions, &mut start_vm, &mut copy_qemu, &mut copy_xml, &mut suggest_vm);
         }
+        if kind == NodeKind::Azure {
+            azure_section(ui, n, info, actions, &mut suggest_vm);
+        }
         if kind == NodeKind::External {
             heading(ui, "Befintligt gränssnitt");
             ui.weak(
@@ -644,7 +688,11 @@ fn node_view(
             .map(|l| l.id)
             .and_then(|l| addressing::suggest(topo, l, id));
         if let (Some(a), Some(n)) = (sug, topo.node_mut(id)) {
-            n.vm.addrs = vec![a];
+            if n.kind == NodeKind::Azure {
+                n.azure.addrs = vec![a];
+            } else {
+                n.vm.addrs = vec![a];
+            }
         }
     }
 
@@ -1103,4 +1151,234 @@ fn vm_section(
             }
         });
     });
+}
+
+/// Är en rutt en standardrutt? Den tillåts aldrig i Azure-VM:en.
+fn is_default_route(r: &str) -> bool {
+    let first = r.split_whitespace().next().unwrap_or("");
+    first == "default" || first == "0.0.0.0/0"
+}
+
+fn parse_routes(s: &str) -> Vec<String> {
+    s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+fn azure_section(
+    ui: &mut egui::Ui,
+    n: &mut crate::model::Node,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+    suggest: &mut bool,
+) {
+    let id = n.id;
+    let az = &info.az;
+    let blue = Color32::from_rgb(70, 160, 235);
+    let green = Color32::from_rgb(70, 190, 100);
+    heading(ui, "Azure-VM");
+    let busy = az.busy.get(&id);
+
+    // 1. Logga in.
+    ui.label(RichText::new("1. Logga in").strong());
+    if !az.installed {
+        ui.colored_label(yellow(ui), "Kommandot az (Azure CLI) saknas på datorn.");
+        if ui.button("Installera az…").on_hover_text("Öppnar Azure-fönstret, där az kan installeras").clicked() {
+            actions.push(InspectorAction::AzureOpenWindow);
+        }
+    } else {
+        match (az.logged_in, az.account) {
+            (Some(true), Some(a)) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(green, "Inloggad");
+                    ui.label(format!("som {} ({})", a.user, a.subscription_name));
+                });
+            }
+            (None, _) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Kontrollerar inloggningen…");
+                });
+            }
+            _ => {
+                ui.label("Inte inloggad i Azure.");
+                if ui.button("Logga in…").on_hover_text("Öppnar Azure-fönstret med inloggning via en kod i webbläsaren").clicked() {
+                    actions.push(InspectorAction::AzureOpenWindow);
+                }
+            }
+        }
+    }
+
+    // 2. Välj VM.
+    ui.add_space(6.0);
+    ui.label(RichText::new("2. Välj VM").strong());
+    let cur = if n.azure.chosen() { format!("{} ({})", n.azure.vm_name, n.azure.resource_group) } else { "Välj en VM…".to_string() };
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt(("az_vm", id)).width(220.0).selected_text(cur).show_ui(ui, |ui| {
+            if az.vms.is_empty() {
+                ui.weak(if az.vms_loading { "Hämtar listan…" } else { "Inga VM:ar hittades. Tryck på uppdatera." });
+            }
+            for v in az.vms {
+                let problem = v.problem();
+                let sel = n.azure.vm_name == v.name && n.azure.resource_group == v.resource_group;
+                let label = match &problem {
+                    Some(p) => format!("{}  ({})", v.name, p),
+                    None => format!("{}  ({}, {})", v.name, v.location, v.power_state),
+                };
+                let r = ui.add_enabled(problem.is_none() || sel, egui::Button::selectable(sel, label));
+                if r.clicked() {
+                    n.azure.vm_name = v.name.clone();
+                    n.azure.resource_group = v.resource_group.clone();
+                    n.azure.public_ip = v.public_ip.clone();
+                    if let Some(a) = az.account {
+                        n.azure.subscription = a.subscription_id.clone();
+                    }
+                    n.azure.remote_pubkey.clear();
+                }
+            }
+        });
+        if az.vms_loading {
+            ui.spinner();
+        } else if ui.small_button("Uppdatera").on_hover_text("Hämtar listan över VM:ar från Azure igen").clicked() {
+            actions.push(InspectorAction::AzureRefreshVms);
+        }
+    });
+    if let Some(v) = az.vms.iter().find(|v| v.name == n.azure.vm_name && v.resource_group == n.azure.resource_group) {
+        if let Some(p) = v.problem() {
+            ui.colored_label(yellow(ui), p);
+        } else {
+            ui.weak(format!("{} i {}, {}. Publik adress {}.", v.size, v.location, v.power_state, v.public_ip));
+        }
+    } else if !n.azure.chosen() {
+        ui.weak("Listan visar VM:arna i din prenumeration. Bara Linux-VM:ar med publik adress går att koppla in.");
+    }
+
+    // 3. Adress.
+    ui.add_space(6.0);
+    ui.label(RichText::new("3. Adress i Azure-VM:en").strong());
+    ui.weak("Adressen på VM:ens nya nätkort (vx-natlabb), alltså labbnätet. VM:ens vanliga Azure-adress rörs inte.");
+    ui.horizontal(|ui| {
+        let key = egui::Id::unique(("az_addrs", id));
+        if let Some(v) = buf_edit(ui, key, &n.azure.addrs, |a| a.join(", "), |s| Some(parse_addrs(s)), "192.168.1.50/24", 150.0) {
+            n.azure.addrs = v;
+        }
+        if ui.button("Föreslå").on_hover_text("Föreslår en ledig adress i samma nät som kabeln").clicked() {
+            *suggest = true;
+        }
+    });
+    ui.label("Extra rutter i VM:en");
+    let key = egui::Id::unique(("az_routes", id));
+    if let Some(v) = buf_edit(ui, key, &n.azure.routes, |a| a.join(", "), |s| Some(parse_routes(s)), "192.168.2.0/24 via 192.168.1.1", 230.0) {
+        n.azure.routes = v;
+    }
+    ui.weak("Exempel: 192.168.2.0/24 via 192.168.1.1, så att VM:en når ett annat labbnät. Skilj flera med komma.");
+    if n.azure.routes.iter().any(|r| is_default_route(r)) {
+        ui.colored_label(
+            red(ui),
+            "En standardrutt (default eller 0.0.0.0/0) är inte tillåten: VM:en skulle tappa kontakten med internet och Azure.",
+        );
+    }
+
+    // 4. Anslut.
+    ui.add_space(6.0);
+    ui.label(RichText::new("4. Anslut").strong());
+    let connected = n.azure.connected();
+    let ready = n.azure.chosen() && az.logged_in == Some(true);
+    if az.missing_wg {
+        ui.colored_label(yellow(ui), "WireGuard saknas på datorn, och tunneln behöver det.");
+        if ui.button("Installera WireGuard").on_hover_text("Installerar wireguard-tools (och wireguard-go om kärnan saknar WireGuard)").clicked() {
+            actions.push(InspectorAction::AzureInstallWg);
+        }
+    }
+    if let Some(label) = busy {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(label);
+        });
+        if let Some(lines) = az.progress.get(&id) {
+            for l in lines.iter().rev().take(4).rev() {
+                ui.weak(l);
+            }
+        }
+    } else if connected {
+        match az.tunnel.get(&id).copied().unwrap_or(Tunnel::Unknown) {
+            _ if !info.applied => {
+                ui.colored_label(yellow(ui), "Ansluten i Azure, men nätet är inte byggt.");
+                if az.manual {
+                    ui.weak("Tryck på Bygg (F5) för att bygga tunneln.");
+                }
+            }
+            Tunnel::Up(s) => {
+                ui.colored_label(green, format!("Tunneln är uppe: senaste kontakt för {s} s sedan"));
+            }
+            Tunnel::Unknown => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Väntar på kontakt…");
+                });
+            }
+            Tunnel::NoContact(s) if s < 30 => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Väntar på kontakt ({s} s)…"));
+                });
+            }
+            Tunnel::NoContact(_) => {
+                ui.colored_label(red(ui), "Ingen kontakt än");
+                ui.weak("Kontrollera att VM:en är igång, att UDP-porten är öppen i Azure (nätverkssäkerhetsgruppen) och att datorn når internet.");
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Koppla från").on_hover_text("Tar bort tunneln i Azure-VM:en och här").clicked() {
+                actions.push(InspectorAction::AzureDisconnect(id));
+            }
+        });
+    } else {
+        let tip = if !n.azure.chosen() {
+            "Välj en VM först"
+        } else if az.logged_in != Some(true) {
+            "Logga in först"
+        } else {
+            "Förbereder Azure-VM:en och bygger tunneln. Tar någon minut"
+        };
+        if ui
+            .add_enabled(ready && !az.missing_wg, egui::Button::new("Anslut"))
+            .on_hover_text(tip)
+            .clicked()
+        {
+            actions.push(InspectorAction::AzureConnect(id));
+        }
+        if !ready {
+            ui.weak(tip);
+        }
+    }
+
+    // VM i Azure.
+    if n.azure.chosen() {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let running = az.vms.iter().find(|v| v.name == n.azure.vm_name && v.resource_group == n.azure.resource_group).map(|v| v.running());
+            if running != Some(true)
+                && ui
+                    .add_enabled(busy.is_none() && az.logged_in == Some(true), egui::Button::new("Starta VM i Azure"))
+                    .on_hover_text("az vm start. Tar någon minut")
+                    .clicked()
+            {
+                actions.push(InspectorAction::AzureStartVm(id));
+            }
+            if running != Some(false)
+                && ui
+                    .add_enabled(busy.is_none() && az.logged_in == Some(true), egui::Button::new("Stoppa"))
+                    .on_hover_text("Stänger av och avallokerar VM:en, så att den inte kostar pengar")
+                    .clicked()
+            {
+                actions.push(InspectorAction::AzureStopVm(id));
+            }
+            if ui.button("Öppna i Azure-portalen").clicked() {
+                actions.push(InspectorAction::OpenUrl(format!(
+                    "https://portal.azure.com/#@/resource/subscriptions/{}/resourceGroups/{}/providers/Microsoft.Compute/virtualMachines/{}/overview",
+                    n.azure.subscription, n.azure.resource_group, n.azure.vm_name
+                )));
+            }
+        });
+    }
+    let _ = (blue, azure::DEFAULT_PORT);
 }

@@ -14,13 +14,16 @@ pub struct Tool {
     pub why: &'static str,
     /// Behövs det för grundfunktionerna (namnrymder, kablar, bryggor)?
     pub required: bool,
+    /// Finns inte som vanligt paket i Debian/Ubuntu (`package` är tomt): visa
+    /// en egen installationsknapp i stället, t.ex. `azure::install_argv`.
+    pub manual: bool,
 }
 
 const fn tool(cmd: &'static str, package: &'static str, why: &'static str, required: bool) -> Tool {
-    Tool { cmd, package, why, required }
+    Tool { cmd, package, why, required, manual: false }
 }
 
-static TOOLS: [Tool; 11] = [
+static TOOLS: [Tool; 14] = [
     tool("ip", "iproute2", "skapar namnrymder, kablar (veth), bryggor och VXLAN", true),
     tool("sysctl", "procps", "slår på och av vidarebefordran och IPv6 i namnrymderna", true),
     tool("curl", "curl", "laddar ner färdiga VM-avbilder och kontrollerar uppdateringar", true),
@@ -32,7 +35,28 @@ static TOOLS: [Tool; 11] = [
     tool("qemu-img", "qemu-utils", "skapar varje VM:s egen disk ovanpå den nedladdade avbilden", false),
     tool("cloud-localds", "cloud-image-utils", "skriver inloggning och adresser till VM:en (cloud-init)", false),
     tool("traceroute", "traceroute", "visar vägen paket tar genom nätet", false),
+    tool("wg", "wireguard-tools", "behövs för Azure-tunnlar (WireGuard-nycklar och tunnel)", false),
+    // Listas bara som saknad när kärnan saknar WireGuard; se `missing`.
+    tool("wireguard-go", "wireguard-go", "WireGuard i användarläge för Azure-tunnlar när kärnan saknar WireGuard", false),
+    Tool {
+        cmd: "az",
+        package: "",
+        why: "loggar in i Azure och kopplar Azure-VM:ar till nätet (installeras med Microsofts eget skript)",
+        required: false,
+        manual: true,
+    },
 ];
+
+/// Har kärnan WireGuard (inbyggt, laddat eller som modul som går att ladda)?
+pub fn kernel_has_wireguard() -> bool {
+    std::path::Path::new("/sys/module/wireguard").exists()
+        || std::process::Command::new("modinfo")
+            .arg("wireguard")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
 
 /// Alla program, de nödvändiga först.
 pub fn tools() -> &'static [Tool] {
@@ -62,7 +86,13 @@ fn is_executable(p: &std::path::Path) -> bool {
 
 /// Program som inte finns i `PATH` (eller i `/usr/sbin`, `/sbin`).
 pub fn missing() -> Vec<&'static Tool> {
-    tools().iter().filter(|t| find_in_path(t.cmd).is_none()).collect()
+    let kernel_wg = kernel_has_wireguard();
+    tools()
+        .iter()
+        .filter(|t| find_in_path(t.cmd).is_none())
+        // wireguard-go behövs bara om kärnan saknar WireGuard.
+        .filter(|t| t.cmd != "wireguard-go" || !kernel_wg)
+        .collect()
 }
 
 /// Kommandot (som root) som installerar paketen: `apt-get install -y ...`.
@@ -70,7 +100,8 @@ pub fn install_argv(packages: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"]
         .map(String::from)
         .to_vec();
-    v.extend(packages.iter().map(|p| p.to_string()));
+    // Program utan vanligt paket (az) har tomt paketnamn och hoppas över.
+    v.extend(packages.iter().filter(|p| !p.is_empty()).map(|p| p.to_string()));
     v
 }
 
@@ -90,6 +121,9 @@ mod tests {
         assert_eq!(n, 3);
         assert!(t[n..].iter().all(|x| !x.required));
         assert!(t.iter().any(|x| x.cmd == "qemu-img" && x.package == "qemu-utils"));
+        assert!(t.iter().any(|x| x.cmd == "wg" && x.package == "wireguard-tools" && !x.manual));
+        let az = t.iter().find(|x| x.cmd == "az").unwrap();
+        assert!(az.manual && az.package.is_empty() && !az.required);
     }
 
     #[test]
@@ -104,5 +138,6 @@ mod tests {
         let v = install_argv(&["curl", "nftables"]);
         assert_eq!(&v[v.len() - 5..], ["apt-get", "install", "-y", "curl", "nftables"]);
         assert_eq!(v[0], "env");
+        assert_eq!(install_argv(&["curl", ""]).last().unwrap(), "curl");
     }
 }

@@ -104,6 +104,25 @@ Saknas QEMU visar panelen knappen **Installera QEMU**. Hjälp → **Så kör du 
 
 Vill du köra en egen VM kan du fortfarande välja en egen diskavbild, kopiera QEMU-kommandot eller ett libvirt-utdrag (`<interface type='ethernet'>`). Enheten **Befintligt gränssnitt** kopplar ett gränssnitt som redan finns på datorn till en switch, till exempel `virbr0`, `vnet0`, `vboxnet0` eller `eth1`.
 
+## Azure-VM:ar
+
+Nätlabb kan koppla in dina VM:ar i Microsoft Azure i nätet du har ritat, som om de satt på samma switch. Det fungerar både på din egen dator och när Nätlabb körs i en VM, även bakom NAT.
+
+1. **Installera az:** Azure CLI behövs. Välj Nät → **Azure…**. Saknas az finns där en knapp som installerar den med Microsofts eget skript.
+2. **Logga in:** tryck på **Logga in**. Nätlabb visar en kod. Öppna https://microsoft.com/devicelogin, skriv koden och logga in med ditt Microsoft-konto.
+3. **Lägg till VM:en:** fönstret visar dina VM:ar med läge och publik IP. Tryck på **Lägg till** vid den VM du vill använda. Där kan du också starta och stoppa VM:ar. Stoppa avallokerar VM:en, så att den inte kostar något.
+4. **Dra en kabel och ge en adress:** dra en kabel från Azure-VM:en till en switch eller dator. Ge den en labbadress under **3. Adress i Azure-VM:en** (Föreslå hittar en ledig).
+5. **Anslut:** tryck på **Anslut**. Efter ungefär en minut står det "ansluten" och du kan pinga Azure-VM:en från datorerna i ritningen.
+
+Så här fungerar det:
+
+- **Tunneln:** Nätlabb bygger en WireGuard-tunnel från den här datorn till VM:ens publika adress, med VXLAN inuti. Azure-VM:en hamnar därför i samma lager 2-nät som labben och får ett eget nätkort `vx-natlabb` med labbadressen.
+- **VM:ens sida:** den sätts upp med `az vm run-command`, så du behöver ingen SSH. Nätlabb öppnar också en UDP-port (51820) i VM:ens nätverkssäkerhetsgrupp. Det kostar inget extra. VM:ens vanliga Azure-nät rörs inte.
+- **Krav:** VM:en måste köra Linux och ha en publik IP-adress. På den här datorn behövs `wireguard-tools`.
+- **Koppla från:** tar bort tunneln i VM:en och stänger porten igen.
+
+I terminalen finns samma sak: `natlabb azure status`, `natlabb azure login`, `natlabb azure list` och `natlabb azure connect FIL ENHET`.
+
 ## Låt en AI bygga (MCP)
 
 En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context Protocol). Den ser ändringarna dyka upp i ritningen medan den arbetar.
@@ -123,7 +142,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser, ladda mallar, bygga och riva nätet, starta VM:ar och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 ## Kommandoraden
 
@@ -137,6 +156,8 @@ sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
 natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
+natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
+natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
 ```
 
 ## Krav och begränsningar

@@ -67,7 +67,7 @@ Architecture: $ARCH
 Maintainer: Felix Arvid <felixarvid@gmail.com>
 Installed-Size: $SIZE
 Depends: $DEPENDS
-Recommends: openvswitch-switch, tcpdump, nftables, pkexec | policykit-1, xdg-utils, iputils-ping, qemu-system-x86, qemu-utils, cloud-image-utils, traceroute
+Recommends: openvswitch-switch, tcpdump, nftables, pkexec | policykit-1, xdg-utils, iputils-ping, qemu-system-x86, qemu-utils, cloud-image-utils, traceroute, wireguard-tools
 Suggests: qemu-system-x86, traceroute
 Homepage: https://github.com/felixarvid2/natlabb
 Vcs-Git: https://github.com/felixarvid2/natlabb.git
