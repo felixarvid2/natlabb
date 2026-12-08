@@ -14,7 +14,9 @@ Ladda ner `natlabb_<version>_amd64.deb` från [Releases](https://github.com/feli
 sudo apt install ./natlabb_*_amd64.deb
 ```
 
-Paketet drar in det programmet behöver. Open vSwitch, tcpdump och nftables följer med som rekommenderade paket. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
+Paketet drar in det programmet behöver. Open vSwitch, tcpdump, nftables och QEMU följer med som rekommenderade paket. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
+
+Första gången visas ett välkomstfönster. Där kan du gå igenom en guide på fem minuter som bygger ett första nät steg för steg, öppna en färdig labb eller börja med en tom ritning. Fönstret kontrollerar också att det som behövs finns på datorn och kan installera det som saknas. Det går att öppna igen under Hjälp → **Välkommen och guide**.
 
 Programmet söker efter nya versioner när det startar, högst en gång per dygn. Finns en ny version visas en rad överst med knappen **Uppdatera**, som laddar ner paketet, kontrollerar summan och installerar det. Under Hjälp finns **Sök efter uppdateringar** och en ruta för att stänga av den automatiska kontrollen. På kommandoraden: `natlabb update --check`, eller `sudo natlabb update` för att installera.
 
@@ -88,13 +90,40 @@ Topologier är JSON-filer. Standardmappen är `~/natlabb`.
 
 ## Riktiga VM:ar
 
-Enheten **Virtuell maskin** skapar ett TAP-gränssnitt som kopplas till switchen. I högerpanelen kan du:
+Nätlabb kan skapa och starta virtuella maskiner själv. Det behövs inga egna diskavbilder och ingen libvirt.
 
-- starta QEMU med en diskavbild,
-- kopiera QEMU-kommandot,
-- kopiera ett libvirt-utdrag `<interface type='ethernet'>`.
+1. Lägg ut en **Virtuell maskin** och dra en kabel från den till en switch.
+2. Markera VM:en och välj en avbild under **1. Välj avbild** i panelen till höger. **Alpine** rekommenderas (160 MB). Debian 12, Ubuntu 24.04 och den lilla CirrOS finns också.
+3. Tryck på **Ladda ner**. Avbilden hämtas en gång och delas av alla VM:ar.
+4. Ge VM:en en adress under **3. Adress i VM:en**. **Föreslå** hittar en ledig adress i rätt nät. Adressen sätts inuti VM:en med cloud-init när den startar.
+5. Tryck på **Starta VM**. En konsol öppnas längst ner. Logga in med `natlabb` / `natlabb` och pinga.
 
-Enheten **Befintligt gränssnitt** kopplar ett gränssnitt som redan finns på datorn till en switch. Exempel: `virbr0`, `vnet0`, `vboxnet0` eller `eth1`.
+Varje VM får en egen disk (en qcow2-kopia ovanpå avbilden) i `~/.local/share/natlabb/vms/`. **Återställ disk** gör den som ny igen. Med KVM startar en VM på några sekunder. Utan KVM, till exempel i en VM som saknar nästlad virtualisering, tar det ett par minuter.
+
+Saknas QEMU visar panelen knappen **Installera QEMU**. Hjälp → **Så kör du en VM** visar stegen igen.
+
+Vill du köra en egen VM kan du fortfarande välja en egen diskavbild, kopiera QEMU-kommandot eller ett libvirt-utdrag (`<interface type='ethernet'>`). Enheten **Befintligt gränssnitt** kopplar ett gränssnitt som redan finns på datorn till en switch, till exempel `virbr0`, `vnet0`, `vboxnet0` eller `eth1`.
+
+## Låt en AI bygga (MCP)
+
+En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context Protocol). Den ser ändringarna dyka upp i ritningen medan den arbetar.
+
+1. Öppna Nätlabb och välj Hjälp → **Koppla en AI (MCP)…**. Kryssa i **Låt AI-assistenter styra Nätlabb**. Det är avstängt från början.
+2. Lägg till Nätlabb i assistenten. I Claude Code:
+
+   ```
+   claude mcp add natlabb -- natlabb mcp
+   ```
+
+   I Claude Desktop, i `claude_desktop_config.json`:
+
+   ```json
+   {"mcpServers": {"natlabb": {"command": "natlabb", "args": ["mcp"]}}}
+   ```
+
+3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
+
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser, ladda mallar, bygga och riva nätet, starta VM:ar och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 ## Kommandoraden
 
@@ -107,6 +136,7 @@ sudo natlabb teardown FIL            # river nätet från filen
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
+natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
 ```
 
 ## Krav och begränsningar
@@ -115,7 +145,7 @@ sudo natlabb update                  # laddar ner och installerar den
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
-- Virtuella maskiner startas med `qemu-system-x86`.
+- Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.
 

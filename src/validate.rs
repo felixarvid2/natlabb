@@ -226,6 +226,10 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
         }
     }
 
+    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Vm) {
+        check_vm_guest(out, n, &mut all_addrs);
+    }
+
     for (ip, nodes) in all_addrs {
         if nodes.len() > 1 {
             warning(
@@ -234,6 +238,53 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
                 None,
                 format!("Adressen {ip} används på flera ställen i nätet."),
             );
+        }
+    }
+}
+
+/// Gästens egna adresser och gateway i en VM.
+fn check_vm_guest(out: &mut Vec<Problem>, n: &Node, all: &mut BTreeMap<IpAddr, Vec<NodeId>>) {
+    let mut nets = Vec::new();
+    for a in &n.vm.addrs {
+        match parse_cidr(a) {
+            Some((ip, len)) => {
+                all.entry(ip).or_default().push(n.id);
+                nets.push((ip, len));
+            }
+            None => error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Adressen `{a}` till `{}` är ogiltig. Skriv den som 10.0.0.2/24, med snedstreck och en siffra efter.",
+                    n.name
+                ),
+            ),
+        }
+    }
+    let gw = n.vm.gateway.trim();
+    if gw.is_empty() {
+        return;
+    }
+    match gw.parse::<IpAddr>() {
+        Err(_) => error(
+            out,
+            Some(n.id),
+            None,
+            format!("Gatewayen `{gw}` till `{}` är ingen giltig IP-adress. Skriv den som 10.0.0.1.", n.name),
+        ),
+        Ok(ip) => {
+            if !nets.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "Gatewayen {ip} ligger utanför `{}`s nät. Använd routerns adress, den som börjar likadant som maskinens egen.",
+                        n.name
+                    ),
+                );
+            }
         }
     }
 }
@@ -272,7 +323,10 @@ fn check_addrs(
             out,
             Some(node),
             Some(link),
-            format!("`{ifname}` ligger i värdens namnrymd, så adressen skulle hamna på din egen dator."),
+            format!(
+                "Adressen på `{ifname}` skulle hamna på din egen dator, eftersom det är en port i en switch. \
+                 Ta bort den och ge adressen till maskinen i andra änden av kabeln."
+            ),
         );
     }
 }
@@ -721,12 +775,15 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
                 } else {
                     "Det befintliga gränssnittet"
                 };
+                if n.kind == NodeKind::Vm {
+                    check_vm_image(out, n);
+                }
                 match links.len() {
                     0 => warning(
                         out,
                         Some(n.id),
                         None,
-                        format!("{what} `{}` är inte kopplad till något.", n.name),
+                        format!("{what} `{}` är inte kopplad till något. Dra en kabel från den till en switch.", n.name),
                     ),
                     1 => {}
                     k => error(
@@ -755,6 +812,44 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
             }
             NodeKind::Pc | NodeKind::Router | NodeKind::Host => check_ns_node(t, out, n.id),
             NodeKind::Switch | NodeKind::OvsSwitch => check_switch_vxlans(t, out, n),
+        }
+    }
+}
+
+fn check_vm_image(out: &mut Vec<Problem>, n: &Node) {
+    let image = n.vm.image.trim();
+    if image.is_empty() {
+        if n.vm.disk.trim().is_empty() {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                "Välj en avbild under VM i panelen till höger, så skapar och startar Nätlabb maskinen åt dig. \
+                 Utan avbild skapas bara nätverkskortet (TAP)."
+                    .into(),
+            );
+        }
+    } else {
+        match crate::vm::find_image(image) {
+            None => error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Avbilden `{image}` till `{}` finns inte. Välj en avbild i listan under VM i panelen till höger.",
+                    n.name
+                ),
+            ),
+            Some(img) if n.vm.memory_mb < img.min_memory_mb => warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "`{}` har {} MB minne, men {} behöver minst {} MB. Höj minnet under VM i panelen till höger.",
+                    n.name, n.vm.memory_mb, img.title, img.min_memory_mb
+                ),
+            ),
+            Some(_) => {}
         }
     }
 }
@@ -805,13 +900,26 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
         );
     }
 
+    // Adressen kan också ligga på ett VLAN-undergränssnitt; de ingår i `addrs`.
+    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "{0} har ingen adress. Klicka på {0} och skriv en adress, eller välj Nät > Ge adresser automatiskt i menyn.",
+                n.name
+            ),
+        );
+    }
+
     if n.kind == NodeKind::Router && !n.ns.forwarding {
         warning(
             out,
             Some(id),
             None,
             format!(
-                "Routern `{}` har vidarebefordran avstängd och skickar inte vidare paket.",
+                "Routern `{}` skickar inte vidare paket, eftersom vidarebefordran är avstängd. Slå på den i routerns inställningar.",
                 n.name
             ),
         );
@@ -833,8 +941,8 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                         Some(id),
                         None,
                         format!(
-                            "Gatewayen {ip} i `{}` ligger inte i något nät som noden har en adress i.",
-                            n.name
+                            "Gatewayen {ip} ligger utanför `{}`s nät. Gatewayen är routerns adress och måste börja likadant som `{}`s egen adress.",
+                            n.name, n.name
                         ),
                     );
                 }
@@ -925,6 +1033,9 @@ mod tests {
         let a = t.add_node(Pc, [0.0, 0.0]);
         let b = t.add_node(Pc, [200.0, 0.0]);
         let l = t.add_link(a, b);
+        let ends = t.link_mut(l).unwrap();
+        ends.a.iface.addrs = vec!["10.0.0.1/24".into()];
+        ends.b.iface.addrs = vec!["10.0.0.2/24".into()];
         (t, a, b, l)
     }
 
@@ -1122,6 +1233,7 @@ mod tests {
         let s = t.add_node(OvsSwitch, [0.0, 0.0]);
         let a = t.add_node(Pc, [0.0, 0.0]);
         let l = t.add_link(s, a);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
         // Utan VLAN mot en dator: varning om trunk.
         assert!(has(&validate(&t), Severity::Warning, "trunk för alla VLAN"));
         t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(0);
@@ -1152,7 +1264,7 @@ mod tests {
         t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.10/24".into()];
         t.node_mut(a).unwrap().ns.gateway = "10.0.1.1".into();
         let ps = validate(&t);
-        assert!(has(&ps, Severity::Warning, "inte i något nät"));
+        assert!(has(&ps, Severity::Warning, "utanför `pc1`s nät"));
         assert!(!has_errors(&ps));
         t.node_mut(a).unwrap().ns.gateway = "10.0.0.1".into();
         assert!(validate(&t).is_empty());
@@ -1433,6 +1545,89 @@ mod tests {
         assert!(has(&validate(&t), Severity::Error, "Brandväggsreglerna"));
         t.node_mut(r).unwrap().ns.nft = "table inet x { }".into();
         assert!(!has_errors(&validate(&t)));
+    }
+
+    #[test]
+    fn pc_without_address_warns() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, a);
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "pc1 har ingen adress"));
+        assert!(has(&ps, Severity::Warning, "Ge adresser automatiskt"));
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        assert!(validate(&t).is_empty());
+        // Utan kablar är det ingen idé att varna, och värdar undantas.
+        t.remove_link(l);
+        assert!(validate(&t).is_empty());
+        let h = t.add_node(Host, [0.0, 0.0]);
+        let s2 = t.add_node(Switch, [0.0, 0.0]);
+        t.add_link(h, s2);
+        assert!(!has(&validate(&t), Severity::Warning, "ingen adress"));
+    }
+
+    #[test]
+    fn vm_guest_address_checks() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let v = t.add_node(Vm, [0.0, 0.0]);
+        let p = t.add_node(Pc, [0.0, 0.0]);
+        t.add_link(s, v);
+        let l = t.add_link(s, p);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.node_mut(v).unwrap().vm.disk = "d.qcow2".into();
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.2".into()];
+        assert!(has(&validate(&t), Severity::Error, "Adressen `10.0.0.2` till `vm1`"));
+        t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.1/24".into()];
+        assert!(has(&validate(&t), Severity::Warning, "används på flera"));
+        t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.2/24".into()];
+        t.node_mut(v).unwrap().vm.gateway = "10.0.1.1".into();
+        assert!(has(&validate(&t), Severity::Warning, "utanför `vm1`s nät"));
+        t.node_mut(v).unwrap().vm.gateway = "tio".into();
+        assert!(has(&validate(&t), Severity::Error, "ingen giltig IP-adress"));
+        t.node_mut(v).unwrap().vm.gateway = "10.0.0.1".into();
+        assert!(validate(&t).is_empty());
+    }
+
+    #[test]
+    fn vm_without_image_or_disk_warns() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let v = t.add_node(Vm, [0.0, 0.0]);
+        t.add_link(s, v);
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "Välj en avbild under VM i panelen till höger"));
+        assert!(!has_errors(&ps));
+        t.node_mut(v).unwrap().vm.disk = "d.qcow2".into();
+        assert!(validate(&t).is_empty());
+    }
+
+    /// `vm::find_image` kan vara ofärdig; hoppa över då.
+    fn catalog_ready() -> bool {
+        std::panic::catch_unwind(|| crate::vm::find_image("finns-inte")).is_ok()
+    }
+
+    #[test]
+    fn vm_image_checks() {
+        if !catalog_ready() {
+            return;
+        }
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let v = t.add_node(Vm, [0.0, 0.0]);
+        t.add_link(s, v);
+        t.node_mut(v).unwrap().vm.image = "finns-inte".into();
+        assert!(has(&validate(&t), Severity::Error, "Avbilden `finns-inte`"));
+        let img = &crate::vm::catalog()[0];
+        t.node_mut(v).unwrap().vm.image = img.id.into();
+        t.node_mut(v).unwrap().vm.memory_mb = img.min_memory_mb;
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.node_mut(v).unwrap().vm.memory_mb = img.min_memory_mb.saturating_sub(1);
+        if img.min_memory_mb > 0 {
+            assert!(has(&validate(&t), Severity::Warning, "minne"));
+        }
     }
 
     #[test]

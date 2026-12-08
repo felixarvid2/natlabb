@@ -53,6 +53,8 @@ pub struct Console {
     pub hist_pos: Option<usize>,
     pub job: Option<JobId>,
     pub focus_input: bool,
+    /// Konsolen är kopplad till en körande VM: det man skriver skickas till dess stdin.
+    pub attached: bool,
 }
 
 impl Console {
@@ -112,6 +114,8 @@ pub struct BottomState {
     pub log: Vec<LogEntry>,
     pub captures: Vec<Capture>,
     pub active_capture: Option<u64>,
+    /// Var Konsol-fliken ritades senast (för guidens markering).
+    pub console_tab_rect: Option<egui::Rect>,
     /// Skriptet som körs eller kördes senast.
     pub script_name: String,
     pub script_lines: VecDeque<String>,
@@ -146,6 +150,7 @@ impl BottomState {
                 hist_pos: None,
                 job: None,
                 focus_input: true,
+                attached: false,
             });
             id
         };
@@ -197,6 +202,8 @@ pub enum BottomAction {
         input: String,
     },
     CancelConsole(u64),
+    /// Text till stdin på VM:en som konsolen är kopplad till.
+    SendInput { console: u64, text: String },
     CloseConsole(u64),
     /// Starta (om) fångsten med nuvarande filter.
     StartCapture(u64),
@@ -211,7 +218,8 @@ pub enum BottomAction {
 pub fn show(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>) -> Vec<BottomAction> {
     let mut actions = Vec::new();
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.tab, Tab::Console, "Konsol");
+        let r = ui.selectable_value(&mut st.tab, Tab::Console, "Konsol");
+        st.console_tab_rect = Some(r.rect);
         ui.selectable_value(&mut st.tab, Tab::Log, "Logg");
         ui.selectable_value(&mut st.tab, Tab::Capture, "Fångst");
         ui.selectable_value(
@@ -297,8 +305,9 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
     };
     let quick = quick_commands(cx.topo, c.node);
 
+    let attached = c.attached;
     ui.horizontal_wrapped(|ui| {
-        for q in &quick {
+        for q in quick.iter().filter(|_| !attached) {
             if ui.small_button(RichText::new(q).monospace()).clicked() {
                 if c.job.is_some() {
                     c.print("Ett kommando körs redan. Tryck på Avbryt först.");
@@ -318,7 +327,11 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
                 .on_hover_text("Avbryt kommandot (Ctrl+C)")
                 .clicked()
             {
-                actions.push(BottomAction::CancelConsole(c.id));
+                if c.attached {
+                    actions.push(BottomAction::SendInput { console: c.id, text: "\x03".into() });
+                } else {
+                    actions.push(BottomAction::CancelConsole(c.id));
+                }
             }
         });
         if ui.button("Rensa").clicked() {
@@ -370,7 +383,11 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
             }
         }
         if c.job.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::C)) {
-            actions.push(BottomAction::CancelConsole(c.id));
+            if c.attached {
+                actions.push(BottomAction::SendInput { console: c.id, text: "\x03".into() });
+            } else {
+                actions.push(BottomAction::CancelConsole(c.id));
+            }
         }
     }
     let mut submit = false;
@@ -396,7 +413,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         c.input.clear();
         c.hist_pos = None;
         c.focus_input = true;
-        if !line.is_empty() {
+        if c.attached {
+            // En körande VM: texten går rakt till dess serieport (ekot kommer därifrån).
+            actions.push(BottomAction::SendInput { console: c.id, text: format!("{line}\n") });
+        } else if !line.is_empty() {
             if c.history.last() != Some(&line) {
                 c.history.push(line.clone());
                 if c.history.len() > 200 {
@@ -632,7 +652,8 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon).color(color));
                     let resp = ui.selectable_label(false, &p.message);
-                    if clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked() {
+                    let show = clickable && ui.small_button("Visa").on_hover_text("Markera i ritytan").clicked();
+                    if show || (clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked()) {
                         if let Some(l) = p.link {
                             actions.push(BottomAction::Select(Selection::Link(l)));
                         } else if let Some(n) = p.node {

@@ -1,5 +1,7 @@
 //! Egenskapspanelen för den markerade enheten eller kabeln.
 
+use std::collections::{HashMap, HashSet};
+
 use eframe::egui::{self, Color32, RichText};
 
 use super::canvas::Selection;
@@ -8,6 +10,8 @@ use crate::model::{
     VlanMode, Vxlan,
 };
 use crate::plan;
+use crate::vm;
+use crate::addressing;
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
 
@@ -17,6 +21,19 @@ pub struct InspectorInfo<'a> {
     pub applied: bool,
     pub status: &'a StatusMap,
     pub problems: &'a [Problem],
+    pub vm: VmUi<'a>,
+}
+
+/// Läget för VM:ar och nedladdningar.
+pub struct VmUi<'a> {
+    /// Avbildens id -> (hämtat, totalt) byte för pågående nedladdningar.
+    pub downloads: &'a HashMap<String, (u64, u64)>,
+    /// VM-enheter som körs.
+    pub running: &'a HashSet<NodeId>,
+    /// VM-enheter som förbereds eller väntar på bygget.
+    pub starting: &'a HashSet<NodeId>,
+    /// QEMU (eller verktyg som behövs för VM:ar) saknas.
+    pub missing_qemu: bool,
 }
 
 /// Saker panelen ber appen göra.
@@ -32,6 +49,10 @@ pub enum InspectorAction {
     },
     /// Visa ett kort meddelande.
     Notice(String),
+    DownloadImage(String),
+    StopVm(NodeId),
+    ResetDisk(NodeId),
+    InstallQemu,
 }
 
 pub fn show(
@@ -449,6 +470,7 @@ fn node_view(
     let mut copy_qemu = false;
     let mut copy_xml = false;
     let mut start_vm = false;
+    let mut suggest_vm = false;
     let mut remove = false;
 
     heading(ui, "Enhet");
@@ -604,59 +626,7 @@ fn node_view(
         }
 
         if kind == NodeKind::Vm {
-            heading(ui, "Virtuell maskin");
-            egui::Grid::new(("vm_grid", id))
-                .num_columns(2)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Diskavbild");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut n.vm.disk)
-                            .desired_width(190.0)
-                            .hint_text("/sökväg/till/disk.qcow2"),
-                    );
-                    ui.end_row();
-                    ui.label("Minne");
-                    ui.add(
-                        egui::DragValue::new(&mut n.vm.memory_mb)
-                            .range(64..=1_048_576)
-                            .suffix(" MB"),
-                    );
-                    ui.end_row();
-                    ui.label("MAC-adress");
-                    let ph = n.vm.mac_for(n.id);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut n.vm.mac)
-                            .desired_width(190.0)
-                            .hint_text(ph),
-                    );
-                    ui.end_row();
-                    ui.label("Extra QEMU-argument");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut n.vm.extra_args)
-                            .desired_width(190.0)
-                            .hint_text("-smp 2 -vga virtio"),
-                    );
-                    ui.end_row();
-                });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Starta VM").clicked() {
-                    start_vm = true;
-                }
-                if ui.button("Kopiera QEMU-kommando").clicked() {
-                    copy_qemu = true;
-                }
-                if ui.button("Kopiera libvirt-XML").clicked() {
-                    copy_xml = true;
-                }
-            });
-            ui.add_space(4.0);
-            ui.weak(
-                "När nätet byggs skapas ett TAP-gränssnitt som VM:en ansluter till. Med en diskavbild kan \
-                 programmet starta QEMU åt dig. Annars kopierar du QEMU-kommandot eller libvirt-XML:en \
-                 och startar VM:en själv (se Hjälp, Koppla in en VM).",
-            );
+            vm_section(ui, n, info, actions, &mut start_vm, &mut copy_qemu, &mut copy_xml, &mut suggest_vm);
         }
         if kind == NodeKind::External {
             heading(ui, "Befintligt gränssnitt");
@@ -664,6 +634,17 @@ fn node_view(
                 "Namnet ska vara ett gränssnitt som redan finns på datorn, t.ex. virbr0, vnet0, vboxnet0 eller eth1. \
                  Det kopplas in som en port i switchen det är kabeln dras till.",
             );
+        }
+    }
+
+    if suggest_vm {
+        let sug = topo
+            .links_of(id)
+            .next()
+            .map(|l| l.id)
+            .and_then(|l| addressing::suggest(topo, l, id));
+        if let (Some(a), Some(n)) = (sug, topo.node_mut(id)) {
+            n.vm.addrs = vec![a];
         }
     }
 
@@ -941,4 +922,185 @@ fn status_block(ui: &mut egui::Ui, info: &InspectorInfo<'_>, place: Option<&Plac
             ui.weak("Gränssnittet har inte lästs av än.");
         }
     }
+}
+
+/// VM-enhetens inställningar som en lista med steg.
+#[allow(clippy::too_many_arguments)]
+fn vm_section(
+    ui: &mut egui::Ui,
+    n: &mut crate::model::Node,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+    start_vm: &mut bool,
+    copy_qemu: &mut bool,
+    copy_xml: &mut bool,
+    suggest: &mut bool,
+) {
+    let id = n.id;
+    heading(ui, "Virtuell maskin");
+    let running = info.vm.running.contains(&id);
+    let starting = info.vm.starting.contains(&id);
+
+    // 1. Avbild.
+    ui.label(RichText::new("1. Välj avbild").strong());
+    let custom_id = ui.make_persistent_id(("vm_custom", id));
+    let custom_flag: bool = ui.data(|d| d.get_temp(custom_id)).unwrap_or(false);
+    let custom = n.vm.image.is_empty() && (custom_flag || !n.vm.disk.trim().is_empty());
+    let cur = match vm::find_image(&n.vm.image) {
+        Some(i) => i.title.to_string(),
+        None if custom => "Egen diskavbild…".to_string(),
+        None => "Ingen (bara nätverkskort)".to_string(),
+    };
+    egui::ComboBox::from_id_salt(("vm_image", id))
+        .width(250.0)
+        .selected_text(cur)
+        .show_ui(ui, |ui| {
+            for img in vm::catalog() {
+                let label = format!("{}  (~{} MB)", img.title, img.size_mb);
+                if ui.selectable_label(n.vm.image == img.id, label).on_hover_text(img.description).clicked() {
+                    n.vm.image = img.id.to_string();
+                    n.vm.disk.clear();
+                    ui.data_mut(|d| d.insert_temp(custom_id, false));
+                }
+            }
+            if ui.selectable_label(custom, "Egen diskavbild…").on_hover_text("Peka ut en egen qcow2- eller img-fil").clicked() {
+                n.vm.image.clear();
+                ui.data_mut(|d| d.insert_temp(custom_id, true));
+            }
+            if ui.selectable_label(!custom && n.vm.image.is_empty(), "Ingen (bara nätverkskort)").on_hover_text("Skapar bara TAP-gränssnittet, så att du kan starta en egen VM").clicked() {
+                n.vm.image.clear();
+                n.vm.disk.clear();
+                ui.data_mut(|d| d.insert_temp(custom_id, false));
+            }
+        });
+    let img = vm::find_image(&n.vm.image);
+    if let Some(i) = img {
+        ui.weak(i.description);
+    }
+    if custom {
+        ui.add(
+            egui::TextEdit::singleline(&mut n.vm.disk)
+                .desired_width(f32::INFINITY)
+                .hint_text("/sökväg/till/disk.qcow2"),
+        )
+        .on_hover_text("Sökvägen till en diskavbild du redan har");
+    }
+
+    // 2. Ladda ner.
+    if let Some(i) = img {
+        ui.add_space(6.0);
+        ui.label(RichText::new("2. Ladda ner").strong());
+        if vm::is_downloaded(i) {
+            ui.label("Nedladdad. Avbilden finns på datorn.");
+        } else if let Some((d, t)) = info.vm.downloads.get(i.id) {
+            let frac = if *t > 0 { *d as f32 / *t as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(frac).text(format!("{} / {} MB", d / 1_000_000, t / 1_000_000)));
+        } else if ui
+            .button(format!("Ladda ner (~{} MB)", i.size_mb))
+            .on_hover_text("Hämtar avbilden en gång. Alla VM:ar av samma sort delar den.")
+            .clicked()
+        {
+            actions.push(InspectorAction::DownloadImage(i.id.to_string()));
+        }
+    }
+
+    // 3. Adress i VM:en.
+    ui.add_space(6.0);
+    ui.label(RichText::new("3. Adress i VM:en").strong());
+    ui.weak("Det här är adressen INUTI VM:en. Den sätts av cloud-init när VM:en startar. Tom = DHCP.");
+    if img.is_some_and(|i| !i.cloud_init) {
+        ui.colored_label(yellow(ui), "Den här avbilden läser inte cloud-init: ställ in adressen i VM:en själv.");
+    }
+    ui.horizontal(|ui| {
+        let key = egui::Id::unique(("vm_addrs", id));
+        if let Some(v) = buf_edit(ui, key, &n.vm.addrs, |a| a.join(", "), |s| Some(parse_addrs(s)), "10.10.110.20/24", 150.0) {
+            n.vm.addrs = v;
+        }
+        if ui.button("Föreslå").on_hover_text("Föreslår en ledig adress i samma nät som kabeln").clicked() {
+            *suggest = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Gateway");
+        ui.add(egui::TextEdit::singleline(&mut n.vm.gateway).desired_width(150.0).hint_text("t.ex. 10.10.110.1"))
+            .on_hover_text("Routern VM:en skickar trafik till andra nät via");
+    });
+
+    // 4. Starta.
+    ui.add_space(6.0);
+    ui.label(RichText::new("4. Starta").strong());
+    if info.vm.missing_qemu {
+        ui.colored_label(yellow(ui), "QEMU saknas på datorn, så VM:ar kan inte startas.");
+        if ui.button("Installera QEMU").on_hover_text("Installerar qemu-system, qemu-utils och cloud-image-utils").clicked() {
+            actions.push(InspectorAction::InstallQemu);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        if running {
+            ui.colored_label(Color32::from_rgb(70, 190, 100), "Kör");
+            if ui.button("Stoppa").on_hover_text("Stänger av VM:en direkt").clicked() {
+                actions.push(InspectorAction::StopVm(id));
+            }
+        } else if starting {
+            ui.spinner();
+            ui.label("Förbereder…");
+        } else if ui
+            .add_enabled(!info.vm.missing_qemu, egui::Button::new("Starta VM"))
+            .on_hover_text("Bygger nätet vid behov, förbereder disken och startar VM:en")
+            .clicked()
+        {
+            *start_vm = true;
+        }
+        if ui
+            .add_enabled(!running, egui::Button::new("Återställ disk"))
+            .on_hover_text("Raderar VM:ens ändringar så att den startar som ny")
+            .clicked()
+        {
+            actions.push(InspectorAction::ResetDisk(id));
+        }
+    });
+    if let Some(i) = img {
+        ui.weak(format!("Inloggning: {}", i.login_hint));
+    }
+
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new("Fler inställningar").id_salt(("vm_more", id)).show(ui, |ui| {
+        egui::Grid::new(("vm_grid", id)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label("Användare");
+            ui.add(egui::TextEdit::singleline(&mut n.vm.user).desired_width(150.0).hint_text("natlabb"))
+                .on_hover_text("Inloggningsnamnet som cloud-init skapar");
+            ui.end_row();
+            ui.label("Lösenord");
+            ui.add(egui::TextEdit::singleline(&mut n.vm.password).desired_width(150.0).hint_text("natlabb"))
+                .on_hover_text("Lösenordet som cloud-init sätter");
+            ui.end_row();
+            ui.label("Minne");
+            let min = img.map(|i| i.min_memory_mb).unwrap_or(64).max(64);
+            ui.add(egui::DragValue::new(&mut n.vm.memory_mb).range(min..=1_048_576).suffix(" MB"))
+                .on_hover_text("Så mycket minne får VM:en");
+            ui.end_row();
+            ui.label("Processorer");
+            ui.add(egui::DragValue::new(&mut n.vm.cpus).range(0..=64)).on_hover_text("0 betyder en processor");
+            ui.end_row();
+            ui.label("MAC-adress");
+            let ph = n.vm.mac_for(n.id);
+            ui.add(egui::TextEdit::singleline(&mut n.vm.mac).desired_width(150.0).hint_text(ph))
+                .on_hover_text("Tom = räknas fram från enhetens id");
+            ui.end_row();
+            ui.label("Extra QEMU-argument");
+            ui.add(egui::TextEdit::singleline(&mut n.vm.extra_args).desired_width(150.0).hint_text("-vga virtio"))
+                .on_hover_text("Läggs till sist på QEMU-kommandot");
+            ui.end_row();
+        });
+        ui.checkbox(&mut n.vm.graphical, "Visa skärm i eget fönster")
+            .on_hover_text("Av: VM:ens textkonsol visas i fliken Konsol. På: QEMU öppnar ett eget fönster.");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Kopiera QEMU-kommando").on_hover_text("För att starta VM:en själv i en terminal").clicked() {
+                *copy_qemu = true;
+            }
+            if ui.button("Kopiera libvirt-XML").on_hover_text("För libvirt/virt-manager").clicked() {
+                *copy_xml = true;
+            }
+        });
+    });
 }
