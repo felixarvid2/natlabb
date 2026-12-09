@@ -159,6 +159,19 @@ Gemensamt för uppgifterna nedan:
   `Service` har `backends`, `algorithm` och `health_check` (standard på) med serde-standardvärden,
   och `ServiceEngine::suits`/`for_kind` låter Nginx passa både webbservern och lastbalanseraren.
   Enhetstester i `src/model.rs` täcker motorerna, backends, standardvärdena och en JSON-runda.
+- [ ] Rätta Bind9-starten: kör `/usr/sbin/named` direkt, inte en kopia i `/run`.
+  Testet `dns_server_answers_for_both_engines` fallerar ibland i CI med
+  `exec of "/run/natlabb/svc/dns0s/s0/named" failed: Permission denied` (PR #21 och #22, där
+  ändringen själv inte rörde DNS). Kopian av `named` i tjänstekatalogen
+  (`cp /usr/sbin/named "$d/named"` i `src/dns.rs`) och undantaget i `src/allow.rs` som låter root
+  köra en fil i `/run/natlabb/svc/` ska bort. Ubuntus AppArmor-profil för named
+  (`/etc/apparmor.d/usr.sbin.named`) tillåter läsning och skrivning under `/var/cache/bind/**`:
+  lägg Bind9-tjänstens konfiguration, zoner, pid-fil, session-nyckel och logg i
+  `/var/cache/bind/natlabb/<nod>/<index>/` (eller en annan plats profilen tillåter), kör
+  `ip netns exec NOD /usr/sbin/named -c .../named.conf -u bind` (eller `-u root` om det krävs),
+  ta bort katalogen vid nedrivning, och uppdatera `allow.rs` (bara de sökvägarna) med tester.
+  Kontrollera med `sudo aa-status` och `sudo dmesg | grep -i apparmor` på runnern att inget nekas.
+  Kör `real-tests.sh real_dns` flera gånger i rad (minst 5) och alla riktiga tester en gång.
 - [ ] Lastbalanserarens konfiguration (HAProxy och Nginx).
   `src/balance.rs` skriver HAProxy:s konfiguration (`defaults`, `frontend` med `bind *:PORT`,
   `backend` med `balance roundrobin|leastconn|source` och `server ... check`) och Nginx
