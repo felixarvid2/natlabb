@@ -48,6 +48,7 @@ impl App {
                 InspectorAction::ContainerLogs(n) => self.ct_logs(n),
                 InspectorAction::ContainerConsole(n) => self.ct_console(n),
                 InspectorAction::ContainerWindow => self.ct_open_window(),
+                InspectorAction::ServiceRestart { node, index } => self.service_restart(node, index),
                 InspectorAction::AzureOpenWindow => self.az.win.open = true,
                 InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
                 InspectorAction::AzureConnect(n) => self.az_connect(n),

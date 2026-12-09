@@ -10,7 +10,8 @@ use super::*;
 use crate::dhcp;
 use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
-use crate::model::{DhcpRelay, DhcpServer};
+use crate::model::{DhcpRelay, DhcpServer, Node, Service, ServiceEngine};
+use crate::services;
 
 /// Utdata från en avläsning.
 #[derive(Clone, Debug, Default)]
@@ -228,6 +229,138 @@ pub(super) fn mac_section(
             );
             ui.weak("Switchen skickar bara ramar vidare till porten där MAC-adressen sågs senast.");
         });
+}
+
+/// Tjänster på en nod: motor, port och egen HTML, samt läget, de senaste
+/// loggraderna och en knapp som startar om tjänsten.
+pub(super) fn services_section(
+    ui: &mut egui::Ui,
+    n: &mut Node,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    heading(ui, "Tjänster");
+    ui.weak(
+        "En tjänst körs inuti enhetens namnrymd, som en webbserver på en egen port. \
+         Konfiguration, startsida och loggar ligger under /run/natlabb/svc.",
+    );
+    let mut del = None;
+    for (i, s) in n.ns.services.iter_mut().enumerate() {
+        let p = services::paths(&n.name, i);
+        ui.group(|ui| {
+            egui::Grid::new(("svc_grid", id, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Motor");
+                    egui::ComboBox::from_id_salt(("svc_engine", id, i))
+                        .selected_text(s.engine.label())
+                        .show_ui(ui, |ui| {
+                            for e in ServiceEngine::ALL {
+                                ui.selectable_value(&mut s.engine, e, e.label());
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Port");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut s.port).range(0..=65535))
+                            .on_hover_text("0 = standardporten");
+                        if s.port == 0 {
+                            ui.weak(format!("(port {})", services::port(s)));
+                        }
+                    });
+                    ui.end_row();
+                });
+            ui.label("Egen HTML");
+            ui.add(
+                egui::TextEdit::multiline(&mut s.page)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(4)
+                    .hint_text("tomt = en enkel sida med nodens namn och adress"),
+            );
+
+            // Läget: pid-filen svarar bara när tjänsten kör.
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if info.applied {
+                    let key = format!("svc-run:{id:?}:{i}");
+                    want(actions, key.clone(), services::check_argv(&n.name, i), 2_000);
+                    match info.reads.get(&key) {
+                        Some(o) if o.error.is_none() => {
+                            ui.colored_label(Color32::from_rgb(80, 200, 110), "kör");
+                        }
+                        Some(_) => {
+                            ui.colored_label(red(ui), "kör inte");
+                        }
+                        None => {
+                            ui.weak("Läser av...");
+                        }
+                    }
+                } else {
+                    ui.weak("Bygg nätet för att se om tjänsten kör.");
+                }
+                if ui
+                    .add_enabled(info.applied, egui::Button::new("Starta om"))
+                    .on_hover_text("Stoppar och startar tjänsten")
+                    .clicked()
+                {
+                    actions.push(InspectorAction::ServiceRestart { node: id, index: i });
+                }
+                if ui.small_button("×").on_hover_text("Ta bort tjänsten").clicked() {
+                    del = Some(i);
+                }
+            });
+
+            // Loggarna läses genom hjälpprocessen (bara under /run/natlabb/svc).
+            egui::CollapsingHeader::new("Senaste loggraderna")
+                .id_salt(("svc_log", id, i))
+                .show(ui, |ui| {
+                    if !info.applied {
+                        ui.weak("Nätet är inte byggt.");
+                        return;
+                    }
+                    for (name, path) in [("access.log", &p.log), ("error.log", &p.error)] {
+                        let key = format!("svc-{name}:{id:?}:{i}");
+                        want(
+                            actions,
+                            key.clone(),
+                            vec!["tail".into(), "-n".into(), "40".into(), path.clone()],
+                            2_000,
+                        );
+                        ui.label(RichText::new(name).weak().small());
+                        match info.reads.get(&key) {
+                            Some(o) if o.error.is_none() => {
+                                if o.text.trim().is_empty() {
+                                    ui.weak("Tomt än.");
+                                } else {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("svc_log_s", id, i, name))
+                                        .max_height(140.0)
+                                        .show(ui, |ui| {
+                                            ui.label(mono(o.text.clone()));
+                                        });
+                                }
+                            }
+                            Some(_) => {
+                                ui.weak("Ingen logg än.");
+                            }
+                            None => {
+                                ui.spinner();
+                            }
+                        }
+                    }
+                });
+        });
+    }
+    if let Some(i) = del {
+        n.ns.services.remove(i);
+    }
+    if n.creates_netns() && ui.button("+ Lägg till webbserver").clicked() {
+        n.ns.services.push(Service::default());
+    }
 }
 
 /// Ett förslag på pool i nätet för gränssnittet (t.ex. .100 till .150 i ett /24).

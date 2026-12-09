@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::gui::overview_win::{self, Theme};
-use crate::model::{LinkId, NodeId, NodeKind, Topology};
+use crate::model::{Appliance, LinkId, NodeId, NodeKind, Topology};
 use crate::overview::{Group, GroupKind};
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
@@ -19,6 +19,8 @@ pub enum Tool {
     Select,
     /// Klicka på ritytan för att placera en enhet av den här sorten.
     Place(NodeKind),
+    /// Klicka på ritytan för att placera en förinställd enhet (t.ex. webbserver).
+    PlaceAppliance(Appliance),
     /// Klicka på en enhet och sedan på en annan för att dra en kabel.
     Cable,
 }
@@ -515,6 +517,10 @@ fn hint_text(state: &CanvasState) -> String {
             "Klicka på ritytan för att placera: {}. Håll Skift för flera. Esc avbryter.",
             k.label()
         ),
+        Tool::PlaceAppliance(a) => format!(
+            "Klicka på ritytan för att placera: {}. Håll Skift för flera. Esc avbryter.",
+            a.label()
+        ),
         Tool::Cable if state.cable_from.is_some() => {
             "Klicka på enheten kabeln ska gå till. Esc avbryter.".into()
         }
@@ -600,6 +606,15 @@ pub fn show(
             Tool::Place(kind) => {
                 let w = xf.to_world(pos);
                 let id = topo.add_node(kind, [w.x, w.y]);
+                state.selection = Selection::Node(id);
+                if !ui.input(|i| i.modifiers.shift) {
+                    state.tool = Tool::Select;
+                }
+                actions.push(CanvasAction::Changed);
+            }
+            Tool::PlaceAppliance(appliance) => {
+                let w = xf.to_world(pos);
+                let id = topo.add_appliance(appliance, [w.x, w.y]);
                 state.selection = Selection::Node(id);
                 if !ui.input(|i| i.modifiers.shift) {
                     state.tool = Tool::Select;
@@ -952,7 +967,12 @@ pub fn show(
         }
         painter.rect_filled(r.shrink(2.0 * z), CornerRadius::same(8), backdrop);
         let in_root = n.kind == NodeKind::Host && n.ns.in_root;
-        paint_icon_variant(&painter, r, n.kind, kind_color(n.kind, theme), in_root);
+        if n.appliance != Appliance::None {
+            let color = kind_color(n.appliance.node_kind(), theme);
+            paint_appliance_icon(&painter, r, n.appliance, color);
+        } else {
+            paint_icon_variant(&painter, r, n.kind, kind_color(n.kind, theme), in_root);
+        }
         if z >= 0.45 {
             let fs = (12.5 * z).clamp(9.0, 18.0);
             let p = pos2(r.center().x, r.max.y + 3.0 * z);
@@ -1272,9 +1292,18 @@ pub fn show(
         painter.galley(r.min + vec2(0.6, 0.0), g, name_col);
     }
 
-    if let (Tool::Place(kind), Some(h)) = (state.tool, response.hover_pos()) {
+    if let Some(h) = response.hover_pos() {
         let r = Rect::from_center_size(h, Vec2::splat(ICON * z));
-        paint_icon(&painter, r, kind, kind_color(kind, theme).gamma_multiply(0.5));
+        match state.tool {
+            Tool::Place(kind) => {
+                paint_icon(&painter, r, kind, kind_color(kind, theme).gamma_multiply(0.5));
+            }
+            Tool::PlaceAppliance(a) => {
+                let color = kind_color(a.node_kind(), theme).gamma_multiply(0.5);
+                paint_appliance_icon(&painter, r, a, color);
+            }
+            _ => {}
+        }
     }
     if let (Some(from), Some(h)) = (
         state.cable_from.and_then(|id| node_screen(topo, xfc, id)),
@@ -1388,6 +1417,30 @@ fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke, head: f32) {
 /// Ritar en enhetsikon (används också i verktygspaletten). `rect` är ikonens yta.
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32) {
     paint_icon_variant(painter, rect, kind, color, false);
+}
+
+/// Ritar ikonen för en förinställning. Webbservern är en dator med en jordglob
+/// på skärmen, så att den syns som en egen enhet i paletten.
+pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
+    match appliance {
+        Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
+        Appliance::Webbserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // Skärmens mitt i enhetsikonen (samma mått som `monitor`).
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let r = s * 0.12;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            painter.circle_stroke(c, r, st);
+            painter.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], st);
+            let mut pts = Vec::with_capacity(25);
+            for k in 0..=24 {
+                let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                pts.push(c + vec2(0.42 * r * a.cos(), r * a.sin()));
+            }
+            painter.add(Shape::closed_line(pts, st));
+        }
+    }
 }
 
 /// Som `paint_icon`; `in_root` ritar en värd som är datorn själv som en bärbar dator.
