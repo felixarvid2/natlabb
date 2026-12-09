@@ -140,7 +140,9 @@ En nod med egen namnrymd kan köra en DNS-server med **Bind9** eller **dnsmasq**
 
 Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar en kopia av `named` i tjänstekatalogen, eftersom Ubuntus AppArmor-profil bara gäller `/usr/sbin/named`. Session-nyckeln och de hanterade nycklarna hamnar också där, så inget på datorn ändras. dnsmasq skriver `dnsmasq.conf` med samma zoner och poster.
 
-Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen.
+Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. Valideringen före bygget varnar för zoner, poster, vidarebefordran och en lyssnande adress som inte är välformade.
+
+Bind9 kräver paketet `bind9` och dnsmasq följer med `dnsmasq-base`. Riktigt test i `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig` för båda motorerna och kontrollerar att nedrivningen städar.
 
 ## Routingtabell, ARP och MAC-tabell
 
@@ -362,7 +364,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.

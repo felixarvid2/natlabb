@@ -32,6 +32,30 @@ pub const RUN_DIR: &str = "/run/natlabb/svc";
 pub const RUN_PARENT: &str = "/run/natlabb";
 /// `$0` i skalskriptet, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-service";
+/// `$0` i stoppskriptet, så att `allow` känner igen det.
+pub const STOP_NAME: &str = "natlabb-stop";
+
+/// Skriptet som stoppar tjänsten och väntar tills processen har gått.
+/// Nginx och Apache tar bort sin pid-fil när de stänger ner. Startas en ny
+/// process direkt kan den gamla därför ta bort den nya pid-filen, och då går
+/// den nya processen inte att stoppa. Väntan gör en omstart säker.
+pub fn stop_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: stoppar tjänsten och väntar tills processen har gått.
+f="$1"
+[ -f "$f" ] || exit 0
+pkill -F "$f" || true
+i=0
+while pkill -0 -F "$f" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then
+        break
+    fi
+    sleep 0.05
+done
+exit 0
+"#
+}
 
 /// Tjänstens port, eller tjänsteslagets standardport (80 eller 53) om den är 0.
 pub fn port(s: &Service) -> u16 {
@@ -364,9 +388,16 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
 }
 
-/// argv som stoppar tjänsten (ignorera fel).
+/// argv som stoppar tjänsten och väntar tills processen har gått (ignorera fel).
 pub fn stop_argv(node: &str, index: usize) -> Vec<String> {
-    vec!["pkill".to_string(), "-F".to_string(), pid_path(node, index)]
+    [
+        "sh".to_string(),
+        "-c".to_string(),
+        stop_script().to_string(),
+        STOP_NAME.to_string(),
+        pid_path(node, index),
+    ]
+    .to_vec()
 }
 
 /// argv som kontrollerar om tjänsten kör: `pkill -0 -F` mot pid-filen.
@@ -543,10 +574,12 @@ mod tests {
             a.contains(&"/run/natlabb/svc/pc1/s0/".to_string())
                 && a.contains(&"/run/natlabb/svc/pc1/s0/error.log".to_string())
         );
-        assert_eq!(
-            stop_argv("pc1", 0),
-            ["pkill", "-F", "/run/natlabb/svc/pc1/s0/service.pid"].map(String::from)
-        );
+        // Stoppet väntar tills processen har gått, så att en omstart inte
+        // tappar bort den nya pid-filen.
+        let stop = stop_argv("pc1", 0);
+        assert_eq!(&stop[..4], ["sh", "-c", stop_script(), "natlabb-stop"]);
+        assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
+        assert!(stop_script().contains("pkill -0 -F"));
         let sv: Vec<&str> = a.iter().map(String::as_str).collect();
         assert_eq!(
             pid_in_argv(&sv).as_deref(),

@@ -31,6 +31,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
+    check_dns(t, &mut out);
     out.sort_by_key(|p| p.severity);
     out
 }
@@ -1140,6 +1141,22 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     n.name
                 ),
             );
+        }
+    }
+}
+
+/// DNS-serverns zoner, poster, vidarebefordran och lyssnande adress. Det som
+/// inte är välformat lämnas bort när konfigurationen skrivs, så det varnas här.
+fn check_dns(t: &Topology, out: &mut Vec<Problem>) {
+    for n in &t.nodes {
+        for s in
+            n.ns.services
+                .iter()
+                .filter(|s| s.kind == crate::model::ServiceKind::Dns)
+        {
+            for message in crate::dns::problems(s) {
+                warning(out, Some(n.id), None, message);
+            }
         }
     }
 }
@@ -2685,5 +2702,52 @@ mod tests {
         if crate::deps::find_in_path("apache2").is_none() {
             assert!(has(&ps, Severity::Warning, "Apache är inte installerat"));
         }
+    }
+
+    #[test]
+    fn dns_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine: crate::model::ServiceEngine::Bind9,
+            ..crate::model::Service::default()
+        };
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "zonen"), "{ps:?}");
+
+        let mut t2 = t.clone();
+        t2.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine: crate::model::ServiceEngine::Bind9,
+            zones: vec![
+                crate::model::Zone {
+                    name: "exempel.se".into(),
+                    records: vec![crate::model::DnsRecord {
+                        kind: crate::model::DnsRecordKind::A,
+                        name: "www".into(),
+                        value: "10.0.0.999".into(),
+                        priority: 0,
+                    }],
+                    ..crate::model::Zone::default()
+                },
+                crate::model::Zone {
+                    name: "ont namn".into(),
+                    ..crate::model::Zone::default()
+                },
+            ],
+            forwarders: vec!["inte-en-adress".into()],
+            listen: "inte-en-adress".into(),
+            ..crate::model::Service::default()
+        };
+        let ps = validate(&t2);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(
+            has(&ps, Severity::Warning, "är inte ett giltigt domännamn"),
+            "{ps:?}"
+        );
+        assert!(has(&ps, Severity::Warning, "ogiltigt värde"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "vidarebefordran"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "att lyssna på"), "{ps:?}");
     }
 }

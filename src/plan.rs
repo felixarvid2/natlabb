@@ -1537,6 +1537,13 @@ mod tests {
         lines(p).iter().any(|x| x == l)
     }
 
+    /// Stoppar planen tjänsten med pid-filen `pid` (via det fasta skriptet)?
+    fn stops(p: &Plan, pid: &str) -> bool {
+        p.cmds().any(|c| {
+            c.argv.iter().any(|a| a == crate::services::STOP_NAME) && c.argv.last().is_some_and(|a| a == pid)
+        })
+    }
+
     fn named(t: &mut Topology, k: NodeKind, name: &str) -> NodeId {
         let id = t.add_node(k, [0.0, 0.0]);
         t.node_mut(id).unwrap().name = name.into();
@@ -2666,14 +2673,19 @@ mod tests {
     #[test]
     fn tjanserna_rivs_fore_namnrymden() {
         let (t, _) = tjanste_topo();
-        let v = lines(&teardown_plan(&t));
+        let down = teardown_plan(&t);
+        let v = lines(&down);
         let pos = |needle: &str| {
             v.iter()
                 .position(|x| x == needle)
                 .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
         };
-        let kill = pos("pkill -F /run/natlabb/svc/ts-web/s0/service.pid");
+        let kill = down
+            .cmds()
+            .position(|c| c.argv.iter().any(|a| a == crate::services::STOP_NAME))
+            .unwrap();
         assert!(kill < pos("ip netns del ts-web"));
+        assert!(stops(&down, "/run/natlabb/svc/ts-web/s0/service.pid"));
         assert!(v.contains(&"rm -rf /run/natlabb/svc/ts-web".to_string()));
         assert!(v.contains(&"rm -rf /run/natlabb/svc".to_string()));
     }
@@ -2685,7 +2697,7 @@ mod tests {
         new.node_mut(pc).unwrap().ns.services[0].port = 8080;
         let p = diff_plan(&old, &new, &PlanOptions::default());
         let v = lines(&p);
-        assert!(v.contains(&"pkill -F /run/natlabb/svc/ts-web/s0/service.pid".to_string()));
+        assert!(stops(&p, "/run/natlabb/svc/ts-web/s0/service.pid"));
         assert!(v.iter().any(|x| x.contains("ip netns exec ts-web nginx ")));
         // Noden byggs inte om.
         assert!(!v.contains(&"ip netns del ts-web".to_string()));
@@ -2701,6 +2713,85 @@ mod tests {
                 .iter()
                 .any(|x| x.contains("nginx"))
         );
+    }
+
+    fn dns_topo() -> (Topology, NodeId) {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "dn-sw");
+        let pc = named(&mut t, NodeKind::Pc, "dn-dns");
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().b.iface.name = "eth0".into();
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.58.0.1/24".into()];
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine: crate::model::ServiceEngine::Bind9,
+            zones: vec![crate::model::Zone {
+                name: "exempel.se".into(),
+                records: vec![crate::model::DnsRecord {
+                    kind: crate::model::DnsRecordKind::A,
+                    name: "www".into(),
+                    value: "10.58.0.2".into(),
+                    priority: 0,
+                }],
+                ..crate::model::Zone::default()
+            }],
+            ..crate::model::Service::default()
+        }];
+        (t, pc)
+    }
+
+    #[test]
+    fn dns_tjansten_startar_och_angras() {
+        let (t, pc) = dns_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        // Konfigurationen och zonfilerna skrivs före starten.
+        assert!(pos("natlabb-dns") < pos("/named -c "));
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == "natlabb-dns"))
+            .unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/dn-dns/s0"].map(String::from)[..])
+        );
+        let start = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a.ends_with("/named")))
+            .unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/dn-dns/s0/service.pid"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar tjänsten innan namnrymden tas bort.
+        let down_plan = teardown_plan(&t);
+        let down = lines(&down_plan);
+        let kill = down_plan
+            .cmds()
+            .position(|c| c.argv.iter().any(|a| a == crate::services::STOP_NAME))
+            .unwrap();
+        let del = down.iter().position(|x| x == "ip netns del dn-dns").unwrap();
+        assert!(kill < del);
+        assert!(stops(&down_plan, "/run/natlabb/svc/dn-dns/s0/service.pid"));
+        assert!(down.contains(&"rm -rf /run/natlabb/svc/dn-dns".to_string()));
+        // En ändrad zon startar bara om tjänsten, inte noden.
+        let mut new = t.clone();
+        new.node_mut(pc).unwrap().ns.services[0].zones[0].records[0].value = "10.58.0.3".into();
+        let d = diff_plan(&t, &new, &PlanOptions::default());
+        let v = lines(&d);
+        assert!(stops(&d, "/run/natlabb/svc/dn-dns/s0/service.pid"));
+        assert!(
+            v.iter()
+                .any(|x| x.contains("/named -c ") && x.contains("/service.conf"))
+        );
+        assert!(!v.contains(&"ip netns del dn-dns".to_string()));
     }
 
     #[test]
