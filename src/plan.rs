@@ -10,12 +10,136 @@ use crate::azure::{self, Overlay};
 use crate::dhcp;
 use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 
+/// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum ResKind {
+    Namespace,
+    /// Ett gränssnitt (veth-ände, VXLAN, WireGuard, VLAN-undergränssnitt ...).
+    Link,
+    /// En Linuxbrygga.
+    Bridge,
+    OvsBridge,
+    OvsPort,
+    Tap,
+    Address,
+    Route,
+    Sysctl,
+    /// En bakgrundsprocess (dnsmasq, DHCP-klient ...).
+    Process,
+    Nft,
+    File,
+}
+
+impl ResKind {
+    /// Svensk etikett, t.ex. "namnrymd".
+    pub fn label(self) -> &'static str {
+        match self {
+            ResKind::Namespace => "namnrymd",
+            ResKind::Link => "gränssnitt",
+            ResKind::Bridge => "brygga",
+            ResKind::OvsBridge => "OVS-brygga",
+            ResKind::OvsPort => "OVS-port",
+            ResKind::Tap => "TAP",
+            ResKind::Address => "adress",
+            ResKind::Route => "rutt",
+            ResKind::Sysctl => "systeminställning",
+            ResKind::Process => "process",
+            ResKind::Nft => "brandvägg",
+            ResKind::File => "fil",
+        }
+    }
+}
+
+/// Resursen ett kommando gäller. `ns` är namnrymden den ligger i (`None` = datorns egen).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Resource {
+    pub kind: ResKind,
+    pub name: String,
+    pub ns: Option<String>,
+}
+
+impl Resource {
+    pub fn new(kind: ResKind, name: &str, ns: Option<&str>) -> Resource {
+        Resource {
+            kind,
+            name: name.to_string(),
+            ns: ns.map(String::from),
+        }
+    }
+
+    /// Läsbar rad: "brygga br0" eller "gränssnitt eth0 (i pc1)".
+    pub fn label(&self) -> String {
+        match &self.ns {
+            Some(ns) => format!("{} {} (i {ns})", self.kind.label(), self.name),
+            None => format!("{} {}", self.kind.label(), self.name),
+        }
+    }
+
+    /// Ligger resursen i datorns egen namnrymd?
+    pub fn in_host(&self) -> bool {
+        self.ns.is_none()
+    }
+}
+
+/// Vad ett kommando gör med sin resurs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Effect {
+    Create,
+    #[default]
+    Change,
+    Delete,
+    Read,
+}
+
+impl Effect {
+    pub fn label(self) -> &'static str {
+        match self {
+            Effect::Create => "skapas",
+            Effect::Change => "ändras",
+            Effect::Delete => "tas bort",
+            Effect::Read => "läses",
+        }
+    }
+}
+
 /// Ett kommando, som en argumentlista (ingen skalsyntax).
+///
+/// `res`, `effect` och `undo` fylls i av `annotate::annotate` när planen byggts:
+/// vilken resurs kommandot rör, vad det gör med den och kommandot som
+/// ångrar det. `undo` är `None` när det inte behövs (resursen ligger i en
+/// namnrymd som planen själv skapar och som tas bort vid ångring) eller inte går.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cmd {
     pub argv: Vec<String>,
     /// Fel ignoreras (används vid nedrivning och för `sysctl` som kanske saknas).
     pub ignore_error: bool,
+    /// Kommandot som ångrar det här (körs bakvänt vid återställning).
+    pub undo: Option<Vec<String>>,
+    pub res: Option<Resource>,
+    /// Fler resurser samma kommando skapar (andra änden av ett veth-par).
+    pub also: Vec<Resource>,
+    pub effect: Effect,
+}
+
+impl Cmd {
+    pub fn new(argv: Vec<String>) -> Cmd {
+        Cmd {
+            argv,
+            ignore_error: false,
+            undo: None,
+            res: None,
+            also: Vec::new(),
+            effect: Effect::Change,
+        }
+    }
+
+    /// Ett läsande kommando (för avläsning av nuläget).
+    pub fn read(argv: Vec<String>) -> Cmd {
+        Cmd {
+            effect: Effect::Read,
+            ..Cmd::new(argv)
+        }
+    }
 }
 
 /// En grupp kommandon med en rubrik, t.ex. "Namnrymder" eller "Kablar".
@@ -28,6 +152,10 @@ pub struct Step {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub steps: Vec<Step>,
+    /// Bara för `diff_plan`: kommandona som bygger upp igen det som diffen
+    /// tog bort, så att en misslyckad uppdatering kan återställa det gamla
+    /// tillståndet (se `backend::NetworkBackend::rollback`). Körs inte vid vanlig körning.
+    pub restore: Vec<Step>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -42,6 +170,10 @@ pub struct PlanOptions {
     /// Bygg WireGuard (till Azure-VM:ar) med `wireguard-go` i stället för
     /// kärnmodulen; se `wg_needs_userspace`.
     pub wg_userspace: bool,
+    /// Märk det som skapas med den här texten (`ip link set dev X alias TEXT`,
+    /// `external_ids:natlabb=...` i Open vSwitch) så att nedrivningen bara rör
+    /// Nätlabbs egna saker. `None` märker inget (tester, äldre labb).
+    pub mark: Option<String>,
 }
 
 impl PlanOptions {
@@ -52,7 +184,23 @@ impl PlanOptions {
             tap_owner_uid: owner,
             ovs_userspace: ovs_needs_userspace(),
             wg_userspace: wg_needs_userspace(),
+            mark: Some(crate::annotate::MARK.to_string()),
         }
+    }
+
+    /// Märk med labbets namn (`natlabb:NAMN`) i stället för bara `natlabb`.
+    pub fn with_lab(mut self, lab: &str) -> PlanOptions {
+        let clean: String = lab
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .take(40)
+            .collect();
+        self.mark = Some(if clean.is_empty() {
+            crate::annotate::MARK.to_string()
+        } else {
+            format!("{}:{clean}", crate::annotate::MARK)
+        });
+        self
     }
 }
 
@@ -85,17 +233,11 @@ impl Plan {
 }
 
 fn cmd(args: &[&str]) -> Cmd {
-    Cmd {
-        argv: args.iter().map(|s| s.to_string()).collect(),
-        ignore_error: false,
-    }
+    Cmd::new(args.iter().map(|s| s.to_string()).collect())
 }
 
 fn cmd_v(argv: Vec<String>) -> Cmd {
-    Cmd {
-        argv,
-        ignore_error: false,
-    }
+    Cmd::new(argv)
 }
 
 fn ign(mut c: Cmd) -> Cmd {
@@ -347,7 +489,9 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
 
 /// Kommandona som bygger hela topologin från noll.
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
-    build_sel(t, opts, &Sel::all())
+    let mut p = build_sel(t, opts, &Sel::all());
+    crate::annotate::annotate(&mut p, &[t], opts.mark.as_deref());
+    p
 }
 
 /// `build_plan`, men bara för de noder och länkar `sel` pekar ut.
@@ -747,7 +891,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("DHCP", c));
 
-    Plan { steps }
+    Plan {
+        steps,
+        restore: Vec::new(),
+    }
 }
 
 /// Vad en delplan gäller: `None` = allt.
@@ -866,21 +1013,43 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         new,
         opts,
         &Sel {
+            nodes: Some(dn.clone()),
+            links: Some(dl.clone()),
+            route: route.clone(),
+            vx: vx.clone(),
+            dhcp: dhcp_changed.clone(),
+        },
+    );
+    // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
+    let mut restore = build_sel(
+        old,
+        opts,
+        &Sel {
             nodes: Some(dn),
             links: Some(dl),
             route,
             vx,
             dhcp: dhcp_changed,
         },
-    );
+    )
+    .steps;
+    for st in &mut restore {
+        for c in &mut st.cmds {
+            c.ignore_error = true;
+        }
+    }
     let mut steps = down.steps;
     steps.extend(up.steps);
-    Plan { steps }
+    let mut p = Plan { steps, restore };
+    crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
+    p
 }
 
 /// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.
 pub fn teardown_plan(t: &Topology) -> Plan {
-    teardown_sel(t, &Sel::all())
+    let mut p = teardown_sel(t, &Sel::all());
+    crate::annotate::annotate(&mut p, &[t], None);
+    p
 }
 
 fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
@@ -1037,7 +1206,10 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Bryggor", c));
 
-    Plan { steps }
+    Plan {
+        steps,
+        restore: Vec::new(),
+    }
 }
 
 /// En rad (eller en heredoc) för ett kommando. `quiet` lägger till
@@ -1824,7 +1996,7 @@ mod tests {
         let e = Topology::default();
         let o = PlanOptions::default();
         assert_eq!(diff_plan(&e, &t, &o), build_plan(&t, &o));
-        assert_eq!(diff_plan(&t, &e, &o), teardown_plan(&t));
+        assert_eq!(diff_plan(&t, &e, &o).steps, teardown_plan(&t).steps);
     }
 
     #[test]
@@ -2036,6 +2208,7 @@ mod tests {
         assert_eq!(last.title, "DHCP");
         let l = lines(&Plan {
             steps: vec![last.clone()],
+            ..Default::default()
         });
         assert!(l[0].starts_with("sh -c "), "{l:?}");
         assert!(l[1].starts_with("ip netns exec dt-r dnsmasq --port=0 "));
@@ -2048,6 +2221,7 @@ mod tests {
         let sh = to_shell_script(
             &Plan {
                 steps: vec![last.clone()],
+                ..Default::default()
             },
             false,
         );
@@ -2166,6 +2340,6 @@ mod tests {
         let e = Topology::default();
         let o = PlanOptions::default();
         assert_eq!(diff_plan(&e, &old, &o), build_plan(&old, &o));
-        assert_eq!(diff_plan(&old, &e, &o), teardown_plan(&old));
+        assert_eq!(diff_plan(&old, &e, &o).steps, teardown_plan(&old).steps);
     }
 }

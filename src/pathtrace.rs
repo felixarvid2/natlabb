@@ -1272,7 +1272,7 @@ impl<'a> Ctx<'a> {
             f = f.with(
                 vec![],
                 &format!(
-                    "Ge {nm} en adress, t.ex. 192.168.1.10/24, eller använd Nät → Ge adresser automatiskt."
+                    "Ge {nm} en adress, t.ex. 192.168.1.10/24, eller använd Nät > Ge adresser automatiskt."
                 ),
                 vec![Edit::AutoAddress],
             );
@@ -1768,7 +1768,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 .with(
                     vec![],
                     &format!(
-                        "Ge {} en adress, t.ex. 192.168.1.10/24, eller använd Nät → Ge adresser automatiskt.",
+                        "Ge {} en adress, t.ex. 192.168.1.10/24, eller använd Nät > Ge adresser automatiskt.",
                         n.name
                     ),
                     vec![Edit::AutoAddress],
@@ -2107,7 +2107,7 @@ pub fn report(t: &Topology, trace: &Trace) -> String {
             (true, true) => String::new(),
             (true, false) => format!(" ({})", h.out_iface),
             (false, true) => format!(" ({})", h.in_iface),
-            (false, false) => format!(" ({} → {})", h.in_iface, h.out_iface),
+            (false, false) => format!(" ({} -> {})", h.in_iface, h.out_iface),
         };
         parts.push(format!("{}{ifs}", nm(h.node)));
     }
@@ -2115,7 +2115,7 @@ pub fn report(t: &Topology, trace: &Trace) -> String {
         "Väg från {} till {}: {}\n",
         nm(trace.from),
         trace.to_ip,
-        parts.join(" → ")
+        parts.join(" -> ")
     );
     match &trace.outcome {
         Outcome::Reached => s.push_str("Resultat: paketet kommer fram och svaret hittar tillbaka.\n"),
@@ -2341,7 +2341,7 @@ mod tests {
         assert!(!tr.hops[0].links.is_empty());
         let text = report(&t, &tr);
         assert!(
-            text.contains("k10 (eth0) → r (trunk.10 → trunk.110) → fil (eth0)"),
+            text.contains("k10 (eth0) -> r (trunk.10 -> trunk.110) -> fil (eth0)"),
             "{text}"
         );
         // Brandväggen på r är en hypotes, inget bevisat fel.
@@ -2977,7 +2977,7 @@ mod tests {
         let tr = trace(&ok, id(&ok, "pc1"), "pc2", None).unwrap();
         let text = report(&ok, &tr);
         assert!(
-            text.contains("pc1 (eth0) → r1 (eth0 → eth1) → pc2 (eth0)"),
+            text.contains("pc1 (eth0) -> r1 (eth0 -> eth1) -> pc2 (eth0)"),
             "{text}"
         );
         assert!(text.contains("kommer fram"));
@@ -3034,6 +3034,6 @@ mod tests {
         t.node_mut(b).unwrap().ns.gateway = "10.0.20.1".into();
         let tr = trace(&t, a, "pc20", None).unwrap();
         assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
-        assert!(report(&t, &tr).contains("r1 (eth0.10 → eth0.20)"));
+        assert!(report(&t, &tr).contains("r1 (eth0.10 -> eth0.20)"));
     }
 }

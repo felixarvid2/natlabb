@@ -1,0 +1,126 @@
+//! Översätter åtgärder från panelerna (ritytan, inspektören, nedre fliken) till ändringar
+//! av tillståndet och till jobb.
+
+use super::*;
+
+impl App {
+    pub(super) fn canvas_actions(&mut self, actions: Vec<CanvasAction>) {
+        for a in actions {
+            match a {
+                CanvasAction::Changed => {}
+                CanvasAction::OpenConsole(n) => {
+                    self.bottom.open_console(&self.topo, n);
+                }
+                CanvasAction::OpenTerminal(n) => self.open_terminal(n),
+                CanvasAction::Capture { link, at } => self.open_capture(link, at),
+                CanvasAction::Wireshark { link, at } => self.open_wireshark(link, Some(at)),
+                CanvasAction::CapturePcap { link, at } => self.capture_pcap_dialog(link, Some(at)),
+                CanvasAction::StartVm(n) => self.vm_start(n, None),
+                CanvasAction::FollowPath(n) => self.open_trace_from(n),
+                CanvasAction::AnimatePing(n) => self.open_flow_from(n),
+                CanvasAction::Ping(n) => {
+                    self.ping = Some(PingDlg {
+                        node: n,
+                        dest: String::new(),
+                        count: 4,
+                        size: 56,
+                        nofrag: false,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn inspector_actions(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
+        for a in actions {
+            match a {
+                InspectorAction::StartVm(n) => self.vm_start(n, None),
+                InspectorAction::DownloadImage(i) => self.start_img_download(&i),
+                InspectorAction::StopVm(n) => self.vm_stop(n),
+                InspectorAction::ResetDisk(n) => self.feat.confirm_reset = Some(n),
+                InspectorAction::Read { key, argv, every_ms } => self.live_want(key, argv, every_ms),
+                InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
+                InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
+                InspectorAction::AzureOpenWindow => self.az.win.open = true,
+                InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
+                InspectorAction::AzureConnect(n) => self.az_connect(n),
+                InspectorAction::AzureDisconnect(n) => self.az_disconnect(n),
+                InspectorAction::AzureStartVm(n) => self.az_start_vm(n),
+                InspectorAction::AzureStopVm(n) => self.az_stop_vm(n),
+                InspectorAction::AzureInstallWg => self.az_install_wg(),
+                InspectorAction::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
+                InspectorAction::InstallQemu => {
+                    let pk = self.qemu_packages();
+                    self.install_deps(pk);
+                }
+                InspectorAction::RemoveLink(l) => {
+                    self.topo.remove_link(l);
+                    self.canvas.selection = Selection::None;
+                }
+                InspectorAction::RemoveNode(n) => {
+                    self.topo.remove_node(n);
+                    self.canvas.selection = Selection::None;
+                }
+                InspectorAction::Copy { text, what } => {
+                    ctx.copy_text(text);
+                    self.toast(format!("Kopierade {what}."));
+                }
+                InspectorAction::Notice(t) => self.toast(t),
+            }
+        }
+    }
+
+    pub(super) fn bottom_actions(&mut self, actions: Vec<BottomAction>) {
+        for a in actions {
+            match a {
+                BottomAction::RunConsole { console, input } => self.run_console(console, input),
+                BottomAction::CancelConsole(id) => {
+                    if let Some(j) = self.bottom.console_mut(id).and_then(|c| c.job) {
+                        self.stop_job(j);
+                    }
+                }
+                BottomAction::CloseConsole(id) => {
+                    if let Some(j) = self.bottom.console_mut(id).and_then(|c| c.job) {
+                        self.stop_job(j);
+                        self.routes.remove(&j);
+                    }
+                    self.bottom.consoles.retain(|c| c.id != id);
+                }
+                BottomAction::StartCapture(id) => self.start_capture(id),
+                BottomAction::OpenWireshark(id) => {
+                    let pt = self
+                        .bottom
+                        .capture_mut(id)
+                        .and_then(|c| c.point.map(|p| (p, c.filter.clone())));
+                    if let Some(((link, node), f)) = pt {
+                        self.open_wireshark_filter(link, node, &f);
+                    }
+                }
+                BottomAction::StopCapture(id) => {
+                    if let Some(j) = self.bottom.capture_mut(id).and_then(|c| c.job.take()) {
+                        self.stop_job(j);
+                        self.routes.remove(&j);
+                        if let Some(c) = self.bottom.capture_mut(id) {
+                            c.print("[stoppad]");
+                        }
+                    }
+                }
+                BottomAction::CloseCapture(id) => {
+                    if let Some(j) = self.bottom.capture_mut(id).and_then(|c| c.job) {
+                        self.stop_job(j);
+                        self.routes.remove(&j);
+                    }
+                    self.bottom.captures.retain(|c| c.id != id);
+                }
+                BottomAction::CancelScript => {
+                    if let Some(j) = self.script_job {
+                        self.stop_job(j);
+                    }
+                }
+                BottomAction::SendInput { console, text } => self.send_input(console, text),
+                BottomAction::LoadFromComputer => self.load_from_computer(),
+                BottomAction::Select(s) => self.canvas.selection = s,
+            }
+        }
+    }
+}

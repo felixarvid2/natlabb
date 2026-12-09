@@ -7,7 +7,9 @@ use eframe::egui::{
     StrokeKind, Vec2, pos2, vec2,
 };
 
+use crate::gui::overview_win::{self, Theme};
 use crate::model::{LinkId, NodeId, NodeKind, Topology};
+use crate::overview::{Group, GroupKind};
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
 
@@ -39,6 +41,14 @@ pub struct CanvasState {
     pub cable_from: Option<NodeId>,
     /// Visa gränssnittsnamn och adresser vid kablarnas ändar.
     pub show_labels: bool,
+    /// Färgtema för ritytan och enheterna.
+    pub theme: Theme,
+    /// Rita nät och VLAN som genomskinliga hullar bakom enheterna.
+    pub show_groups: bool,
+    /// Rita även VLAN-hullar (av som standard: de korsar ofta nätens hullar).
+    pub show_vlans: bool,
+    /// Göm tipsraden (för PNG-export).
+    pub hide_hints: bool,
 }
 
 impl Default for CanvasState {
@@ -50,6 +60,10 @@ impl Default for CanvasState {
             selection: Selection::None,
             cable_from: None,
             show_labels: true,
+            theme: Theme::default(),
+            show_groups: false,
+            show_vlans: false,
+            hide_hints: false,
         }
     }
 }
@@ -70,6 +84,10 @@ pub struct LiveView<'a> {
     pub trace: Option<&'a crate::pathtrace::Trace>,
     /// Enheter som är DHCP-servrar (får märket "DHCP").
     pub dhcp_servers: &'a std::collections::HashSet<NodeId>,
+    /// Paketet från Paketflöde-fönstret som ska ritas (en kuvertpunkt på en kabel eller en enhet).
+    pub flow: Option<&'a crate::gui::packetflow_win::FlowCursor>,
+    /// Nät och VLAN att rita som hullar (när `CanvasState::show_groups` är på).
+    pub groups: &'a [Group],
 }
 
 /// Saker ritytan ber appen göra.
@@ -94,6 +112,8 @@ pub enum CanvasAction {
     Ping(NodeId),
     /// Öppna Felsök nätet med enheten som avsändare.
     FollowPath(NodeId),
+    /// Öppna Paketflöde med enheten som avsändare.
+    AnimatePing(NodeId),
 }
 
 const ZOOM_MIN: f32 = 0.3;
@@ -147,17 +167,8 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(a + ab * t)
 }
 
-fn kind_color(kind: NodeKind) -> Color32 {
-    match kind {
-        NodeKind::Pc => Color32::from_rgb(120, 155, 255),
-        NodeKind::Router => Color32::from_rgb(255, 165, 70),
-        NodeKind::Switch => Color32::from_rgb(90, 205, 140),
-        NodeKind::OvsSwitch => Color32::from_rgb(185, 140, 255),
-        NodeKind::Host => Color32::from_rgb(235, 205, 100),
-        NodeKind::Vm => Color32::from_rgb(245, 125, 175),
-        NodeKind::External => Color32::from_rgb(175, 190, 200),
-        NodeKind::Azure => Color32::from_rgb(0, 137, 214),
-    }
+fn kind_color(kind: NodeKind, theme: Theme) -> Color32 {
+    overview_win::kind_color(kind, theme)
 }
 
 /// En kurva som en polylinje med ackumulerad längd.
@@ -338,11 +349,37 @@ fn vxlan_pairs(topo: &Topology) -> VxlanSplit {
     (pairs, rest)
 }
 
-fn pill(painter: &Painter, centre: Pos2, text: String, font: FontId, color: Color32) -> Rect {
-    let g = painter.layout_no_wrap(text, font, color);
+/// Bakgrund och textfärg för etikettpiller: mörk pill i mörkt tema, ljus pill med mörk text i
+/// Ljust och svart pill med vit text i Hög kontrast.
+fn pill_colors(theme: Theme, text: Color32) -> (Color32, Color32) {
+    match theme {
+        Theme::Mörkt => (Color32::from_black_alpha(165), text),
+        Theme::Ljust => (
+            Color32::from_white_alpha(235),
+            Color32::from_rgb(
+                (text.r() as f32 * 0.45) as u8,
+                (text.g() as f32 * 0.45) as u8,
+                (text.b() as f32 * 0.45) as u8,
+            ),
+        ),
+        Theme::HögKontrast => (Color32::BLACK, Color32::WHITE),
+    }
+}
+
+fn pill(painter: &Painter, theme: Theme, centre: Pos2, text: String, font: FontId, color: Color32) -> Rect {
+    let (bg, fg) = pill_colors(theme, color);
+    let g = painter.layout_no_wrap(text, font, fg);
     let rect = Rect::from_center_size(centre, g.size() + vec2(8.0, 3.0));
-    painter.rect_filled(rect, CornerRadius::same(5), Color32::from_black_alpha(165));
-    painter.galley(centre - g.size() / 2.0, g, color);
+    painter.rect_filled(rect, CornerRadius::same(5), bg);
+    if theme == Theme::Ljust {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, Color32::from_gray(190)),
+            StrokeKind::Inside,
+        );
+    }
+    painter.galley(centre - g.size() / 2.0, g, fg);
     rect
 }
 
@@ -632,6 +669,9 @@ pub fn show(
                 if menu_item(ui, "Följ vägen härifrån…", true) {
                     actions.push(CanvasAction::FollowPath(id));
                 }
+                if menu_item(ui, "Animera en ping härifrån…", true) {
+                    actions.push(CanvasAction::AnimatePing(id));
+                }
                 if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
                     actions.push(CanvasAction::StartVm(id));
                 }
@@ -701,9 +741,10 @@ pub fn show(
 
     // Ritning.
     let xf = Xf::new(rect, state);
+    let theme = state.theme;
     let time = ui.input(|i| i.time);
     let hover = response.hover_pos().filter(|_| !response.context_menu_opened());
-    paint_background(&painter, rect, &xf);
+    paint_background(&painter, rect, &xf, theme);
 
     let z = xf.zoom;
     let xfc = xf;
@@ -711,13 +752,18 @@ pub fn show(
     let applied_anim = if live.applied { time as f32 * 18.0 } else { 0.0 };
     let purple = Color32::from_rgb(190, 120, 255);
 
+    // Nät och VLAN som hullar bakom allt annat.
+    if state.show_groups {
+        paint_groups(&painter, topo, xfc, live.groups, rect, state.show_vlans, theme);
+    }
+
     // Kabelstreck.
     for (l, poly) in topo.links.iter().zip(&polys) {
         let Some(poly) = poly else { continue };
         let oa = end_oper(topo, live, &l.a, &l.b);
         let ob = end_oper(topo, live, &l.b, &l.a);
         let color = if !live.applied {
-            NEUTRAL
+            theme.link_color()
         } else if oa == Oper::Up && ob == Oper::Up {
             Color32::from_rgb(70, 170, 100)
         } else if oa == Oper::Down || ob == Oper::Down {
@@ -867,7 +913,12 @@ pub fn show(
     }
 
     // Enheter.
-    let backdrop = Color32::from_rgb(24, 27, 33);
+    let backdrop = theme.canvas_bg();
+    let name_col = if theme.is_dark() {
+        Color32::from_gray(240)
+    } else {
+        Color32::from_gray(20)
+    };
     let mut blocks: Vec<Rect> = Vec::new();
     let mut names: Vec<(Pos2, String, f32)> = Vec::new();
     for n in &topo.nodes {
@@ -889,7 +940,7 @@ pub fn show(
         }
         painter.rect_filled(r.shrink(2.0 * z), CornerRadius::same(8), backdrop);
         let in_root = n.kind == NodeKind::Host && n.ns.in_root;
-        paint_icon_variant(&painter, r, n.kind, kind_color(n.kind), in_root);
+        paint_icon_variant(&painter, r, n.kind, kind_color(n.kind, theme), in_root);
         if z >= 0.45 {
             let fs = (12.5 * z).clamp(9.0, 18.0);
             let p = pos2(r.center().x, r.max.y + 3.0 * z);
@@ -900,20 +951,19 @@ pub fn show(
             names.push((p, n.name.clone(), fs));
             let sub_font = FontId::proportional((fs * 0.82).max(8.0));
             let sub_pos = pos2(r.center().x, name_rect.max.y + 1.0);
+            let sub_col = match theme {
+                Theme::Mörkt => Color32::from_gray(150),
+                Theme::Ljust => Color32::from_gray(70),
+                Theme::HögKontrast => Color32::WHITE,
+            };
             if in_root {
-                painter.text(
-                    sub_pos,
-                    Align2::CENTER_TOP,
-                    "(datorn)",
-                    sub_font,
-                    Color32::from_gray(150),
-                );
+                painter.text(sub_pos, Align2::CENTER_TOP, "(datorn)", sub_font, sub_col);
             } else if n.netns().is_some()
                 && let Some(a) = topo
                     .links_of(n.id)
                     .find_map(|l| l.ends_for(n.id).and_then(|(e, _)| e.iface.addrs.first()))
             {
-                painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, Color32::from_gray(150));
+                painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, sub_col);
             }
         }
         if live.dhcp_servers.contains(&n.id) {
@@ -1042,11 +1092,34 @@ pub fn show(
     for (pos, text) in vx_labels {
         pill(
             &painter,
+            theme,
             pos,
             text,
             FontId::proportional((10.5 * z).clamp(9.0, 14.0)),
             purple,
         );
+    }
+
+    // Paketet från Paketflöde: ovanpå kablar och enheter, under etiketterna.
+    if let Some(cur) = live.flow {
+        use crate::packetflow::Location;
+        let at = match cur.at {
+            Location::Node(id) => node_screen(topo, xfc, id),
+            Location::Link { link, from_node, .. } => topo
+                .links
+                .iter()
+                .position(|l| l.id == link)
+                .and_then(|i| polys[i].as_ref())
+                .zip(topo.link(link))
+                .map(|(poly, l)| {
+                    let d = poly.len() * cur.progress.clamp(0.0, 1.0);
+                    let d = if l.a.node == from_node { d } else { poly.len() - d };
+                    poly.at(d).0
+                }),
+        };
+        if let Some(p) = at {
+            crate::gui::packetflow_win::paint_packet(&painter, cur, p, p);
+        }
     }
 
     // Statuspunkter och etiketter ovanpå ikonerna.
@@ -1139,7 +1212,7 @@ pub fn show(
                             (rect.max.y - size.y / 2.0).max(rect.min.y),
                         ),
                     );
-                    pill(&painter, c, text.clone(), font.clone(), col);
+                    pill(&painter, theme, c, text.clone(), font.clone(), col);
                 }
             }
         }
@@ -1147,20 +1220,20 @@ pub fn show(
 
     // Enheternas namn överst, med bakgrund så att kablar inte täcker dem.
     for (p, name, fs) in names_late {
-        let g = painter.layout_no_wrap(name, FontId::proportional(fs), Color32::from_gray(240));
+        let g = painter.layout_no_wrap(name, FontId::proportional(fs), name_col);
         let r = Rect::from_min_size(pos2(p.x - g.size().x / 2.0, p.y), g.size());
         painter.rect_filled(
             r.expand2(vec2(3.0, 0.0)),
             CornerRadius::same(3),
-            Color32::from_rgba_unmultiplied(24, 27, 33, 210),
+            theme.canvas_bg().gamma_multiply(0.82),
         );
-        painter.galley(r.min, g.clone(), Color32::from_gray(240));
-        painter.galley(r.min + vec2(0.6, 0.0), g, Color32::from_gray(240));
+        painter.galley(r.min, g.clone(), name_col);
+        painter.galley(r.min + vec2(0.6, 0.0), g, name_col);
     }
 
     if let (Tool::Place(kind), Some(h)) = (state.tool, response.hover_pos()) {
         let r = Rect::from_center_size(h, Vec2::splat(ICON * z));
-        paint_icon(&painter, r, kind, kind_color(kind).gamma_multiply(0.5));
+        paint_icon(&painter, r, kind, kind_color(kind, theme).gamma_multiply(0.5));
     }
     if let (Some(from), Some(h)) = (
         state.cable_from.and_then(|id| node_screen(topo, xfc, id)),
@@ -1170,13 +1243,15 @@ pub fn show(
     }
 
     // Tips.
-    painter.text(
-        rect.min + vec2(10.0, 8.0),
-        Align2::LEFT_TOP,
-        hint_text(state),
-        FontId::proportional(12.5),
-        Color32::from_gray(150),
-    );
+    if !state.hide_hints {
+        painter.text(
+            rect.min + vec2(10.0, 8.0),
+            Align2::LEFT_TOP,
+            hint_text(state),
+            FontId::proportional(12.5),
+            Color32::from_gray(150),
+        );
+    }
     if topo.nodes.is_empty() {
         let g = painter.layout(
             "Välj en enhet till vänster och klicka här för att placera den, eller öppna en mall i Arkiv-menyn.".into(),
@@ -1236,15 +1311,19 @@ fn delete_selection(topo: &mut Topology, state: &mut CanvasState, actions: &mut 
     actions.push(CanvasAction::Changed);
 }
 
-fn paint_background(painter: &Painter, rect: Rect, xf: &Xf) {
-    painter.rect_filled(rect, 0, Color32::from_rgb(24, 27, 33));
+fn paint_background(painter: &Painter, rect: Rect, xf: &Xf, theme: Theme) {
+    painter.rect_filled(rect, 0, theme.canvas_bg());
     let mut step = 40.0 * xf.zoom;
     while step < 14.0 {
         step *= 2.0;
     }
     let sx = (xf.origin.x + xf.offset.x - rect.min.x).rem_euclid(step);
     let sy = (xf.origin.y + xf.offset.y - rect.min.y).rem_euclid(step);
-    let dot = Color32::from_rgb(52, 57, 66);
+    let dot = match theme {
+        Theme::Mörkt => Color32::from_rgb(52, 57, 66),
+        Theme::Ljust => Color32::from_rgb(208, 213, 222),
+        Theme::HögKontrast => Color32::from_rgb(70, 70, 70),
+    };
     let mut x = rect.min.x + sx;
     while x < rect.max.x {
         let mut y = rect.min.y + sy;
@@ -1466,6 +1545,127 @@ fn problem_label(p: Option<crate::pathtrace::Problem>) -> &'static str {
     }
 }
 
+/// Genomskinliga hullar runt nät (heldragna) och, om `vlans`, VLAN (streckade) med en liten
+/// etikett längst upp till vänster inne i hullet. Ett hull som spänner över mer än två rader och
+/// skulle täcka orelaterade enheter hoppas över.
+fn paint_groups(
+    painter: &Painter,
+    topo: &Topology,
+    xf: Xf,
+    groups: &[Group],
+    view: Rect,
+    vlans: bool,
+    theme: Theme,
+) {
+    let z = xf.zoom;
+    for g in groups {
+        let vlan = g.kind == GroupKind::Vlan;
+        if vlan && !vlans {
+            continue;
+        }
+        let pts: Vec<[f32; 2]> = g
+            .nodes
+            .iter()
+            .filter_map(|id| node_screen(topo, xf, *id))
+            .map(|p| [p.x, p.y])
+            .collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let hull = crate::layout::hull(&pts, (if vlan { 46.0 } else { 50.0 }) * z);
+        let hull_pts: Vec<Pos2> = hull.iter().map(|q| pos2(q[0], q[1])).collect();
+        if hull_pts.len() < 3 {
+            continue;
+        }
+        let bounds = Rect::from_points(&hull_pts);
+        if !bounds.intersects(view) {
+            continue;
+        }
+        // Täcker hullet orelaterade enheter och är högt? Hoppa över: det blir bara oreda.
+        let tall = bounds.height() > 1.5 * ROW_SPACING * z;
+        if tall || g.nodes.len() > 3 {
+            let covers_other = topo.nodes.iter().any(|n| {
+                !g.nodes.contains(&n.id)
+                    && node_screen(topo, xf, n.id).is_some_and(|p| point_in_convex(&hull_pts, p))
+            });
+            if covers_other {
+                continue;
+            }
+        }
+        let [r, gr, b] = crate::export::GROUP_COLORS[g.color_idx % crate::export::GROUP_COLORS.len()];
+        let c = Color32::from_rgb(r, gr, b);
+        painter.add(Shape::convex_polygon(
+            hull_pts.clone(),
+            c.gamma_multiply(if vlan { 0.07 } else { 0.12 }),
+            if vlan {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.5, c.gamma_multiply(0.8))
+            },
+        ));
+        if vlan {
+            let mut closed = hull_pts.clone();
+            closed.push(hull_pts[0]);
+            painter.extend(Shape::dashed_line(
+                &closed,
+                Stroke::new(2.0, c.gamma_multiply(0.85)),
+                10.0 * z.max(0.6),
+                6.0 * z.max(0.6),
+            ));
+        }
+        if z >= 0.35 {
+            let font = FontId::proportional((12.0 * z).clamp(10.0, 15.0));
+            // Längst upp till vänster inne i hullet: följ vänsterkanten en bit ner.
+            let y = bounds.min.y + 6.0;
+            let x = left_edge_at(&hull_pts, y + 8.0).unwrap_or(bounds.min.x) + 8.0;
+            let (bg, fg) = pill_colors(theme, c);
+            let gal = painter.layout_no_wrap(g.label.clone(), font, fg);
+            let rect = Rect::from_min_size(pos2(x, y), gal.size() + vec2(8.0, 3.0));
+            painter.rect_filled(rect, CornerRadius::same(4), bg);
+            painter.galley(rect.min + vec2(4.0, 1.5), gal, fg);
+        }
+    }
+}
+
+/// Ungefärligt radavstånd i världskoordinater som auto-placeringen ger.
+const ROW_SPACING: f32 = 130.0;
+
+/// Ligger `p` inuti den konvexa polygonen (valfri lindning)?
+fn point_in_convex(poly: &[Pos2], p: Pos2) -> bool {
+    let (mut pos, mut neg) = (false, false);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let cr = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        pos |= cr > 0.0;
+        neg |= cr < 0.0;
+    }
+    !(pos && neg)
+}
+
+/// Polygonens vänstraste x på höjden `y`.
+fn left_edge_at(poly: &[Pos2], y: f32) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a.y - y) * (b.y - y) <= 0.0 && (a.y - b.y).abs() > 1e-4 {
+            let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+            best = Some(best.map_or(x, |v: f32| v.min(x)));
+        }
+    }
+    best
+}
+
+/// Flyttar vyn så att enheten ligger synligt i `view` (om den inte redan gör det).
+pub fn scroll_to_node(state: &mut CanvasState, topo: &Topology, id: NodeId, view: Rect) {
+    let Some(n) = topo.node(id) else { return };
+    let w = pos2(n.pos[0], n.pos[1]);
+    let on_screen = w.to_vec2() * state.zoom + state.offset;
+    let inner = Rect::from_min_size(pos2(0.0, 0.0), view.size()).shrink(60.0);
+    if !inner.contains(on_screen.to_pos2()) {
+        state.offset = view.size() / 2.0 - w.to_vec2() * state.zoom;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1501,5 +1701,20 @@ mod tests {
         let mid = st.offset + vec2(100.0, 50.0) * st.zoom;
         assert!((mid - view.size() / 2.0).length() < 1e-3);
         assert!(st.zoom <= 1.5 && st.zoom >= 0.3);
+    }
+
+    #[test]
+    fn hull_helpers_and_pill_colors() {
+        let sq = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)];
+        assert!(point_in_convex(&sq, pos2(5.0, 5.0)));
+        assert!(!point_in_convex(&sq, pos2(15.0, 5.0)));
+        assert_eq!(left_edge_at(&sq, 4.0), Some(0.0));
+        assert_eq!(left_edge_at(&sq, 20.0), None);
+        let (bg, fg) = pill_colors(Theme::Ljust, Color32::from_rgb(200, 200, 200));
+        assert!(bg.r() > 200 && fg.r() < 120, "ljus pill, mörk text");
+        assert_eq!(
+            pill_colors(Theme::HögKontrast, Color32::RED),
+            (Color32::BLACK, Color32::WHITE)
+        );
     }
 }

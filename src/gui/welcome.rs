@@ -18,6 +18,8 @@ pub enum WelcomeAction {
     OpenTemplate(String),
     /// Börja med en tom ritning.
     Empty,
+    /// Öppna Nätlabb Academy.
+    OpenAcademy,
     /// Installera paketen (körs som root av appen).
     InstallPackages(Vec<String>),
     /// Stäng fönstret utan att välja.
@@ -116,6 +118,11 @@ pub fn show(ctx: &egui::Context, missing: &[&Tool], has_kvm: bool) -> Option<Wel
                         action = Some(WelcomeAction::Empty);
                     }
                 });
+
+                ui.add_space(6.0);
+                if ui.button("Öppna övningarna (Academy)").clicked() {
+                    action = Some(WelcomeAction::OpenAcademy);
+                }
 
                 if show_list {
                     ui.add_space(8.0);

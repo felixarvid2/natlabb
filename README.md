@@ -52,6 +52,8 @@ Det finns två lägen. Växla dem i början av verktygsraden:
 
 I läget Bygg direkt tar knappen **Töm** ner nätet och byter till läget Bygg med knappen.
 
+Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, ändras och tas bort, vilka risker det finns och vilka kommandon som körs. Se [Säkra byggen](#säkra-byggen-granska-återställning-och-märken) nedan.
+
 ## Se vad som händer
 
 **Logg.** Varje riktigt kommando visas i fliken Logg. Här ser du vad en dragen kabel blev i Linux, till exempel `ip netns add`, `ip link add … type veth` och `ovs-vsctl add-port … tag=110`.
@@ -117,6 +119,61 @@ Wireshark körs som din användare. Paketen kommer från tcpdump, som hjälpproc
 Fångstfilter kontrolleras innan start, och bara BPF-uttryck godkänns. Visningsfilter är filter i Wireshark. Exempel: `icmp`, `arp`, `port 67 or port 68` (DHCP) och `vlan`.
 
 Saknas Wireshark visar programmet en dialog som kan installera det (paketet `wireshark`). Fliken Fångst i Nätlabb fungerar utan Wireshark.
+
+## Nätverksöversikt
+
+Välj **Visa → Nätverksöversikt**. Fönstret visar nätet i siffror:
+
+- Antal enheter, kablar, routrar, switchar, VM:ar, namnrymder, nät och VLAN, och antal enheter per typ.
+- En tabell över näten med subnät, VLAN, gateway och medlemmar, och en över VLAN.
+- Vilka gränssnitt som är uppe och vilka som är nere.
+- En lista över problem. Klicka på ett problem för att markera enheten på ritningen.
+- För en startad VM visas processorns och minnets användning.
+- För ett byggt nät kan du välja gränssnitt och se trafikgrafer: mottaget och skickat per sekund.
+
+**Placera automatiskt** (Redigera → **Ordna automatiskt**, Ctrl+Shift+L) ordnar ritningen. Ctrl+Z ångrar.
+
+Ett nät kan visas som en färgad grupp på ritningen. IP-adresser kan visas som etiketter vid kabeländarna, och du slår av och på dem. Prickarna vid gränssnitten är gröna när de är uppe, röda när de är nere och grå när nätet inte är byggt.
+
+Välj tema: **Mörkt**, **Ljust** eller **Hög kontrast**. Enhetstyperna har tydligt olika färger.
+
+Bilden exporteras med **Arkiv → Exportera bild (SVG/PNG)…**.
+
+## Paketflöde
+
+Välj **Nät → Visa paketets väg (animering)…**, eller högerklicka på en enhet och välj **Animera en ping härifrån…**. Välj **Från** och **Till** och tryck på **Simulera ping**. Paketet rör sig längs kablarna, ett steg i taget:
+
+- ARP-förfrågan och ARP-svar.
+- Ethernet-ramar med MAC-adresser.
+- Switchens MAC-inlärning: när adressen är okänd skickas ramen till alla portar (flooding), annars bara till rätt port.
+- VLAN-taggar på trunkar.
+- Routing: TTL minskar och MAC-adresserna skrivs om.
+- VXLAN-inkapsling.
+- ICMP Echo Request och Echo Reply.
+- Var paketet stannar, om det gör det, och varför.
+
+Använd **Spela** och **Pausa**, **Framåt**, **Bakåt** och **Till början**, och välj hastighet. Klicka på ett steg för att se dess rubrikfält, ungefär som i Wireshark: Ethernet, 802.1Q, ARP, IPv4, ICMP och VXLAN. Steg på lager 2 och lager 3 har olika färger.
+
+**Observera riktig ping** skickar en riktig ping i det byggda nätet och fångar den med tcpdump på varje kabel. Resultatet visas på samma sätt. En banderoll säger **PEDAGOGISK SIMULERING** (det är en simulering) eller **OBSERVERAT** (det är riktig trafik).
+
+## Nätlabb Academy
+
+Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övningar)…**, eller öppna det från välkomstfönstret.
+
+- **1. IP-adresser och subnät:** quiz och uppgifter.
+- **2. VLAN och trunkar.**
+- **3. Routing och default gateway.**
+- **4. NAT och brandväggar:** uppgifter i nftables. Vissa kontrolleras med en riktig ping i det byggda nätet.
+- **5. Felsökning:** uppdrag med avsiktliga fel.
+- **6. OSPF:** kommer senare.
+
+Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
+
+## Felsökningsuppdrag
+
+Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
+
+Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt och att vidarebefordran är av. Fel i NAT ingår inte ännu.
 
 ## Mallar
 
@@ -209,8 +266,10 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
-sudo natlabb apply FIL               # bygger nätet från filen
-sudo natlabb teardown FIL            # river nätet från filen
+natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
+sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
+sudo natlabb teardown FIL [--force] [--dry-run]
+natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
@@ -222,6 +281,15 @@ natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
 natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
 ```
+
+## Säkra byggen: granska, återställning och märken
+
+- **Granska ändringarna.** Under **Bygg** visas vad som skapas, ändras och tas bort, med risker märkta **Info**, **Varning** eller **Fara**. Risker kan vara noder i datorns egen namnrymd, fysiska nätverkskort, rutter och sysctl på datorn, en OVS-port på en befintlig brygga, namn som redan finns och inte är Nätlabbs, och många borttagningar. Kommandona kan kopieras, och **Visa bara risker** döljer resten. En vanlig ny byggning kan hoppa över granskningen med **Visa inte igen för vanliga byggen**. Varningar och faror granskas alltid. I läget Bygg direkt tillämpas ändringar direkt, om de inte har en varning eller fara.
+- **Förhandsgranskning i terminalen.** Samma innehåll som en text. `natlabb plan` (och `apply --dry-run`, utan root) visar vad som skapas, ändras och tas bort, och markerar risker: noder i datorns egen namnrymd, fysiska nätverkskort, rutter och `sysctl` på datorn, namn som redan finns och inte är Nätlabbs. Med `--live` (root) läses datorn av först. Riskfyllda eller borttagande ändringar kräver att du bekräftar (`j` vid frågan, eller `--yes`).
+- **Återställning.** Varje steg noteras när det skapar något. Går ett steg fel ångras det som redan byggts, bakvänt. Dialogen **Bygget misslyckades** visar steget, kommandot, felet, vad som skapats och vad som ångrats. Tryck **Bygg om** för att försöka igen. En misslyckad uppdatering av ett byggt nät återställer det gamla: **Nätet är som före ändringen**. I terminalen gör `natlabb apply` samma sak som standard. `--from GAMMAL` används för uppdateringar.
+- **Behåll det som byggts.** Under Nät finns inställningen **Behåll det som byggts om något går fel**. Då ångras inget. Dialogen erbjuder i stället **Försök igen**, som fortsätter från kommandot som föll, och **Återställ**. Med **Försök igen** antas det som byggts före felet fortfarande finns. I terminalen: `--keep-on-error`, och `apply --resume` fortsätter när orsaken är åtgärdad.
+- **Journal.** Varje körning loggas i `~/.local/state/natlabb/journal/` (flyttas med `NATLABB_STATE_DIR`). Under Nät → **Bygglogg…** visas tidigare körningar med OK eller FEL, steg och vad som ångrats. `natlabb journal FIL [-n N] [--details]` gör detsamma i terminalen.
+- **Märken.** Det Nätlabb skapar märks: länkar, bryggor och TAP-gränssnitt får aliaset `natlabb:LABB` (`ip -d link show`), Open vSwitch-bryggor och -portar `external_ids:natlabb`, och varje namnrymd märks på sin `lo`. `teardown` river bara märkta saker (och namnrymder som finns i journalen). Omärkta saker lämnas kvar med en förklaring att de inte skapats av Nätlabb. **Riv ändå (force)** eller `natlabb teardown FIL --force` river även dem. Labb byggda med 0.4.0 eller äldre saknar märken, så de kräver force en gång. En befintlig brygga med samma namn som en labbswitch stoppar bygget i stället för att ta över den.
 
 ## Krav och begränsningar
 
@@ -276,4 +344,6 @@ Källkoden ligger i `src/`:
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |
 | `status.rs` | Gränssnittens läge och räknare |
 | `update.rs` | Sökning efter nya versioner och installation |
-| `gui/` | Det grafiska programmet |
+| `gui/` | Det grafiska programmet. Huvudfilen är uppdelad i moduler under `gui/app/` (state, persistence, actions, build, events, dialogs, menu, toolbar, keyboard, windows, transaction, overview m.fl.) |
+
+Granskning, bygge och tester använder samma plan och samma backend-gränssnitt. `LinuxBackend` kör riktiga kommandon, `DryRunBackend` visar dem utan att köra dem och `TestBackend` används i testerna.

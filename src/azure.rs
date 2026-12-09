@@ -101,7 +101,7 @@ impl AzVm {
         }
         if self.public_ip.trim().is_empty() {
             return Some(format!(
-                "VM:en saknar publik IP-adress. Ge den en i Azure-portalen (Nätverk → Publik IP) eller med \
+                "VM:en saknar publik IP-adress. Ge den en i Azure-portalen (Nätverk > Publik IP) eller med \
                  `az network public-ip create -g {rg} -n {vm}-ip --sku Standard --allocation-method Static` \
                  och sedan `az network nic ip-config update -g {rg} --nic-name <nätverkskortet> -n ipconfig1 --public-ip-address {vm}-ip`.",
                 rg = self.resource_group,

@@ -2,7 +2,7 @@
 //! kommandoraden.
 
 use crate::helper::{JobId, Request, Response, Stream};
-use crate::plan::Plan;
+use crate::plan::{Cmd, Plan};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -368,6 +368,24 @@ impl Executor {
         out
     }
 
+    /// Kör ett plankommando och väntar (högst 30 s). Samma tillåtelsekontroll som alla andra
+    /// kommandon (hjälpprocessen), så det är säkert att skicka vidare från en bakgrundstråd.
+    pub fn run_cmd_blocking(&self, cmd: &Cmd) -> Output {
+        self.run_blocking(cmd.argv.clone(), Duration::from_secs(30))
+    }
+
+    /// En körare för `backend::LinuxBackend` som skickar varje kommando till hjälpprocessen.
+    /// Äger en klon av anslutningen, så den kan flyttas till en bakgrundstråd.
+    pub fn runner(&self) -> crate::backend::Runner {
+        let ex = self.clone();
+        Arc::new(move |c: &Cmd| Ok(ex.run_cmd_blocking(c)))
+    }
+
+    /// En `LinuxBackend` som kör via den här anslutningen (vid torrkörning lyckas allt utan att något körs).
+    pub fn linux_backend(&self, journal: Option<crate::journal::Journal>) -> crate::backend::LinuxBackend {
+        crate::backend::LinuxBackend::new(self.runner(), journal)
+    }
+
     /// Kör en plan kommando för kommando i en egen tråd. Framstegen kommer
     /// som `PlanCmd`/`PlanCmdDone`/`PlanDone` i `poll`.
     /// `index` räknas från 0.
@@ -479,11 +497,12 @@ mod tests {
                 cmds: cmds
                     .iter()
                     .map(|(a, i)| Cmd {
-                        argv: a.iter().map(|s| s.to_string()).collect(),
                         ignore_error: *i,
+                        ..Cmd::new(a.iter().map(|s| s.to_string()).collect())
                     })
                     .collect(),
             }],
+            ..Default::default()
         }
     }
 

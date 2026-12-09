@@ -584,6 +584,7 @@ impl App {
                     }
                 }
                 WelcomeAction::Empty => {}
+                WelcomeAction::OpenAcademy => self.acad.win.open = true,
                 WelcomeAction::InstallPackages(p) => self.install_deps(p),
             }
             self.feat.welcome = false;
@@ -885,7 +886,7 @@ impl App {
         if !self.prefs.ai_enabled {
             p.reply(resp(
                 false,
-                "AI-styrning är avstängd. Slå på den under Hjälp → Koppla en AI (MCP).",
+                "AI-styrning är avstängd. Slå på den under Hjälp > Koppla en AI (MCP).",
             ));
             return;
         }

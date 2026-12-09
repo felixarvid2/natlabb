@@ -1,5 +1,17 @@
 # Ändringslogg
 
+## 0.5.0
+
+- Granska innan bygget: **Bygg** visar vad som skapas, ändras och tas bort, risker märkta Info, Varning och Fara, och kommandona. `natlabb plan FIL [--from GAMMAL] [--live]` och `natlabb apply FIL --dry-run`. `apply` frågar innan riskfyllda eller borttagande ändringar (`--yes` utan terminal).
+- Bygget är en transaktion: varje steg noteras, och vid fel ångras det som redan byggts. Dialogen "Bygget misslyckades" visar steg, kommando, fel, vad som skapats och vad som ångrats. Inställningen "Behåll det som byggts om något går fel" ger "Försök igen" och "Återställ". En misslyckad uppdatering återställer det gamla nätet.
+- Bygglogg (Nät → Bygglogg…) och `natlabb journal FIL`, med OK eller FEL per körning. `natlabb apply --keep-on-error` och `--resume`. Loggen ligger i `~/.local/state/natlabb/journal`.
+- Märkning: det Nätlabb skapar märks, och `teardown` river bara märkta saker. Omärkta saker lämnas kvar med en förklaring, och `Riv ändå (force)` eller `natlabb teardown FIL --force` river dem. Labb byggda med 0.4.0 eller äldre saknar märken och kräver force en gång. En befintlig brygga med samma namn som en labbswitch stoppar bygget i stället för att ta över den.
+- Nätverksöversikt (Visa → Nätverksöversikt): antal enheter, nät och VLAN, problemlista, gränssnitt uppe och nere, VM:ars CPU och minne, och trafikgrafer för byggda nät. Placera automatiskt (Ctrl+Shift+L, ångra med Ctrl+Z). Nät som färgade grupper, IP-adresser vid kabeländarna, teman Mörkt, Ljust och Hög kontrast, och export till SVG eller PNG.
+- Paketflöde (Nät → Visa paketets väg (animering)…): en ping animeras steg för steg, med ARP, Ethernet, MAC-inlärning, VLAN, routing, VXLAN och ICMP. Klicka på ett steg för rubrikfälten. "Observera riktig ping" fångar en riktig ping med tcpdump.
+- Nätlabb Academy (Hjälp → Nätlabb Academy (övningar)…): kurserna IP-adresser och subnät, VLAN och trunkar, routing och default gateway, NAT och brandväggar, felsökning och OSPF (kommer senare). Uppgifterna rättas automatiskt, med ledtråd och lösning. Nästa lektion låses upp när den föregående är klar.
+- Felsökningsuppdrag (Nät → Felsökningsuppdrag…): en ritning med ett slumpat eller valt fel, med tre nivåer av ledtråd.
+- Utveckling: planen och bygget använder samma backend-gränssnitt (LinuxBackend, DryRunBackend, TestBackend), och GUI:ts huvudfil är uppdelad i moduler under `src/gui/app/`.
+
 ## 0.4.0
 
 - DHCP: DHCP-server på varje gränssnitt (också på VLAN-subgränssnitt) i routrar och datorer, med pool, gateway, DNS och lease-tid. DHCP-relä och "Hämta adress med DHCP" per gränssnitt. Byggs med dnsmasq och dhclient inuti labbets namnrymder.

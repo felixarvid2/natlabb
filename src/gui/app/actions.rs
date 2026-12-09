@@ -1,0 +1,332 @@
+//! Åtgärder användaren kan utföra på ritningen och filerna: öppna/spara/ny/mall, köade
+//! "spara först?"-steg (`request`/`perform`), skript och export, avläsning av datorn,
+//! ångra/gör om och ta bort markering. Bygga och riva ligger i `build.rs`.
+
+use super::*;
+
+impl App {
+    pub(super) fn save_to(&mut self, path: PathBuf) -> bool {
+        let path = if path.extension().is_none() {
+            path.with_extension("json")
+        } else {
+            path
+        };
+        match self.topo.save(&path) {
+            Ok(()) => {
+                self.prefs.last_file = Some(path.clone());
+                self.path = Some(path);
+                self.dirty = false;
+                true
+            }
+            Err(e) => {
+                self.message("Kunde inte spara", format!("{e:#}"));
+                false
+            }
+        }
+    }
+
+    pub(super) fn load_from(&mut self, path: PathBuf) {
+        match Topology::load(&path) {
+            Ok(t) => self.replace_confirm(t, Some(path)),
+            Err(e) => self.message("Kunde inte öppna filen", format!("{}\n\n{e:#}", path.display())),
+        }
+    }
+
+    pub(super) fn replace_topo(&mut self, t: Topology) {
+        self.topo = t;
+        self.pf.reset();
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+        self.skip = Skip::Reset;
+        self.canvas.selection = Selection::None;
+        self.canvas.cable_from = None;
+        self.want_fit = true;
+        self.problems = validate::validate(&self.topo);
+    }
+
+    pub(super) fn request(&mut self, what: After) {
+        if self.dirty {
+            self.ask_save = Some(what)
+        } else {
+            self.perform(what)
+        }
+    }
+
+    pub(super) fn perform(&mut self, what: After) {
+        match what {
+            After::New => self.replace_confirm(Topology::default(), None),
+            After::Open => self.open_file_dialog(false, None),
+            After::Template(i) => {
+                if let Some(t) = templates::all().get(i) {
+                    let topo = (t.build)();
+                    self.replace_confirm(topo, None);
+                }
+            }
+            After::Adopt => {
+                if let Some(d) = self.pending_discovered.take() {
+                    self.adopt(d);
+                }
+            }
+            After::Tutorial => {
+                self.replace_confirm(Topology::default(), None);
+                self.start_tutorial();
+            }
+            After::Quit => {
+                self.quit_ok = true;
+            }
+        }
+    }
+
+    pub(super) fn open_file_dialog(&mut self, save: bool, then: Option<After>) {
+        let dir = lab_dir();
+        let path = if save {
+            match &self.path {
+                Some(p) => p.display().to_string(),
+                None => {
+                    let n = self.topo.name.trim();
+                    dir.join(format!("{}.json", if n.is_empty() { "natverk" } else { n }))
+                        .display()
+                        .to_string()
+                }
+            }
+        } else {
+            dir.display().to_string() + "/"
+        };
+        let purpose = if save { Purpose::Save } else { Purpose::Open };
+        self.file_dialog = Some(FileDialog {
+            purpose,
+            path,
+            files: list_files(&dir, "json"),
+            dir,
+            then,
+        });
+    }
+
+    pub(super) fn script_dir(&self) -> PathBuf {
+        self.prefs
+            .last_script_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
+    }
+
+    pub(super) fn open_script_dialog(&mut self) {
+        let dir = self.script_dir();
+        let path = dir.display().to_string() + "/";
+        self.file_dialog = Some(FileDialog {
+            purpose: Purpose::Script,
+            path,
+            files: list_files(&dir, "sh"),
+            dir,
+            then: None,
+        });
+    }
+
+    pub(super) fn open_export_dialog(&mut self) {
+        let dir = self.script_dir();
+        let path = dir.display().to_string();
+        self.file_dialog = Some(FileDialog {
+            purpose: Purpose::Export,
+            path,
+            files: Vec::new(),
+            dir,
+            then: None,
+        });
+    }
+
+    pub(super) fn export_scripts(&mut self, dir: PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let opts = self.plan_opts();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.message("Kunde inte skapa mappen", format!("{}\n\n{e}", dir.display()));
+            return;
+        }
+        self.prefs.last_script_dir = Some(dir.clone());
+        self.bottom.tab = Tab::Log;
+        for (name, kind) in [("bygg.sh", ScriptKind::Bygg), ("riv.sh", ScriptKind::Riv)] {
+            let text = plan::script(&self.topo, &opts, kind);
+            let p = dir.join(name);
+            let r = std::fs::write(&p, text)
+                .and_then(|_| std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)));
+            match r {
+                Ok(()) => {
+                    self.bottom
+                        .push_log(format!("Skrev {}", p.display()), LogStatus::Ok);
+                }
+                Err(e) => self.message("Kunde inte skriva skriptet", format!("{}\n\n{e}", p.display())),
+            }
+        }
+        self.toast(format!("Exporterade bygg.sh och riv.sh till {}.", dir.display()));
+    }
+
+    // -----------------------------------------------------------------------
+    // Egna skript och avläsning
+
+    pub(super) fn run_script(&mut self, path: PathBuf) {
+        if self.script_job.is_some() {
+            self.message(
+                "Ett skript körs redan",
+                "Vänta tills det är klart, eller tryck på Avbryt i fliken Skript.",
+            );
+            return;
+        }
+        if self.exec_alive() {
+            self.run_script_now(path);
+        } else {
+            self.exec = None;
+            self.connect = Some((Then::RunScript(path), 0));
+        }
+    }
+
+    pub(super) fn run_script_now(&mut self, path: PathBuf) {
+        let Some(exec) = self.live_exec() else { return };
+        let job = exec.spawn(vec!["bash".into(), path.display().to_string()]);
+        self.routes.insert(job, Route::Script);
+        self.script_job = Some(job);
+        let b = &mut self.bottom;
+        b.script_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        b.script_lines.clear();
+        b.script_lines.push_back(format!("$ bash {}", path.display()));
+        b.script_running = true;
+        b.script_exit = None;
+        b.tab = Tab::Script;
+    }
+
+    pub(super) fn load_from_computer(&mut self) {
+        if self.discover_rx.is_some() {
+            return;
+        }
+        if self.exec_alive() {
+            self.discover_now();
+        } else {
+            self.exec = None;
+            self.connect = Some((Then::Discover, 0));
+        }
+    }
+
+    pub(super) fn discover_now(&mut self) {
+        let Some(exec) = self.live_exec() else { return };
+        let (tx, rx) = channel();
+        self.discover_rx = Some(rx);
+        std::thread::spawn(move || {
+            let r = discover::discover(&|argv: &[String]| {
+                exec.run_blocking(argv.to_vec(), Duration::from_secs(10))
+            });
+            let _ = tx.send(r);
+        });
+    }
+
+    pub(super) fn poll_discover(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.discover_rx else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Err(_) => Err(anyhow::anyhow!("avläsningen avbröts oväntat")),
+        };
+        self.discover_rx = None;
+        match res {
+            Ok(d) => {
+                if self.dirty {
+                    self.pending_discovered = Some(d);
+                    self.ask_save = Some(After::Adopt);
+                } else {
+                    self.adopt(d);
+                }
+            }
+            Err(e) => self.message("Kunde inte läsa in nätet", format!("{e:#}")),
+        }
+    }
+
+    /// Gör det avlästa nätet till den öppna topologin, och till det som är byggt.
+    pub(super) fn adopt(&mut self, d: Discovered) {
+        self.applied = Some(d.topo.clone());
+        self.replace_topo(d.topo);
+        self.dirty = true;
+        self.path = None;
+        self.save_state();
+        self.status.clear();
+        self.activity.clear();
+        self.prev_counters.clear();
+        for n in &d.notes {
+            self.bottom.push_log(n.clone(), LogStatus::Info);
+        }
+        if d.notes.is_empty() {
+            self.toast("Nätet lästes in från datorn.");
+        } else {
+            self.bottom.tab = Tab::Log;
+            self.message(
+                "Nätet lästes in",
+                format!(
+                    "Följande kunde inte tolkas eller hoppades över:\n\n{}",
+                    d.notes.join("\n")
+                ),
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Ångra
+
+    pub(super) fn undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.topo, prev));
+            self.after_history();
+        }
+    }
+
+    pub(super) fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.topo, next));
+            self.after_history();
+        }
+    }
+
+    pub(super) fn after_history(&mut self) {
+        self.skip = Skip::NoPush;
+        self.last_edit = None;
+        self.sanitize_selection();
+    }
+
+    pub(super) fn sanitize_selection(&mut self) {
+        let ok = match self.canvas.selection {
+            Selection::None => true,
+            Selection::Node(n) => self.topo.node(n).is_some(),
+            Selection::Link(l) => self.topo.link(l).is_some(),
+        };
+        if !ok {
+            self.canvas.selection = Selection::None;
+        }
+        if self
+            .canvas
+            .cable_from
+            .is_some_and(|n| self.topo.node(n).is_none())
+        {
+            self.canvas.cable_from = None;
+        }
+    }
+
+    pub(super) fn delete_selected(&mut self) {
+        match self.canvas.selection {
+            Selection::Node(n) => self.topo.remove_node(n),
+            Selection::Link(l) => self.topo.remove_link(l),
+            Selection::None => {}
+        }
+        self.canvas.selection = Selection::None;
+    }
+
+    pub(super) fn do_save(&mut self) {
+        match self.path.clone() {
+            Some(p) => {
+                self.save_to(p);
+            }
+            None => self.open_file_dialog(true, None),
+        }
+    }
+}
