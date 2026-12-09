@@ -94,6 +94,26 @@ jobs:
         if: steps.choose.outputs.task != ''
         with:
           node-version: 22
+      # Samma som jobbet `integration` i ci.yml, så att agenten själv kan köra de riktiga
+      # nättesterna (som root via sudo) och se fel innan CI gör det.
+      - name: Install network tools and the services the lab devices run
+        if: steps.choose.outputs.task != ''
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get update
+          sudo -E apt-get install -y iproute2 iputils-ping openvswitch-switch tcpdump nftables \
+            wireguard-tools dnsmasq-base isc-dhcp-client jq curl nginx apache2 haproxy bind9 \
+            bind9-dnsutils dnsmasq postgresql squid tinyproxy openvpn strongswan-swanctl \
+            strongswan-charon suricata snort
+      - name: Kernel modules and Open vSwitch
+        if: steps.choose.outputs.task != ''
+        run: |
+          sudo modprobe 8021q vxlan openvswitch wireguard || true
+          sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
+          sudo ovs-vsctl show
       - name: Install Claude Code
         if: steps.choose.outputs.task != ''
         run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
@@ -103,7 +123,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/agent-out" "$RUNNER_TEMP/agent-context" "$RUNNER_TEMP/agent-tools"
-          cp .github/deepseek/PROMPT.md .github/deepseek/checks.sh .github/deepseek/agent.sh "$RUNNER_TEMP/agent-tools/"
+          cp .github/deepseek/PROMPT.md .github/deepseek/checks.sh .github/deepseek/real-tests.sh \
+            .github/deepseek/agent.sh "$RUNNER_TEMP/agent-tools/"
           gh pr list --repo "$GITHUB_REPOSITORY" --label deepseek --state closed --limit 15 \
             --json title,body,mergedAt \
             --jq '.[] | select(.mergedAt == null) | "## \(.title)\n\n\(.body | .[0:2000])\n"' \
