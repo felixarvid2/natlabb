@@ -1123,14 +1123,20 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 );
             }
         }
-        if crate::services::node_addr(t, n).is_none() {
+        // Bara en webbserver har en startsida som behöver en adress.
+        if let Some(w) =
+            n.ns.services
+                .iter()
+                .find(|s| s.kind == crate::model::ServiceKind::Web)
+            && crate::services::node_addr(t, n).is_none()
+        {
             warning(
                 out,
                 Some(n.id),
                 None,
                 format!(
                     "{} i {} har ingen IPv4-adress att visa på startsidan. Ge enheten en adress.",
-                    n.ns.services[0].kind.label(),
+                    w.kind.label(),
                     n.name
                 ),
             );

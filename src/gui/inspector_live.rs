@@ -257,7 +257,7 @@ pub(super) fn services_section(
                     egui::ComboBox::from_id_salt(("svc_engine", id, i))
                         .selected_text(s.engine.label())
                         .show_ui(ui, |ui| {
-                            for e in ServiceEngine::ALL {
+                            for e in ServiceEngine::for_kind(s.kind) {
                                 ui.selectable_value(&mut s.engine, e, e.label());
                             }
                         });

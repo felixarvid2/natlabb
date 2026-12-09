@@ -107,6 +107,41 @@ En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `ser
 
 Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
 
+## DNS-server
+
+En nod med egen namnrymd kan köra en DNS-server med **Bind9** eller **dnsmasq**. Tjänsten har samma katalog och samma start och stopp som webbservern, och motorerna passar bara till sitt eget tjänsteslag. En labbfil kan till exempel innehålla:
+
+```json
+"services": [{
+  "kind": "dns",
+  "engine": "bind9",
+  "port": 0,
+  "zones": [{
+    "name": "exempel.se",
+    "primary": "ns1.exempel.se",
+    "email": "admin@exempel.se",
+    "records": [
+      {"kind": "a", "name": "www", "value": "10.0.0.2"},
+      {"kind": "aaaa", "name": "www", "value": "fd00::2"},
+      {"kind": "cname", "name": "alias", "value": "www"},
+      {"kind": "mx", "name": "@", "value": "mail", "priority": 10},
+      {"kind": "ptr", "name": "2.0.0.10", "value": "www"}
+    ]
+  }],
+  "forwarders": ["10.0.0.1"],
+  "listen": "10.0.0.53"
+}]
+```
+
+- **Zoner** svarar servern för. Servern blir zonen SOA och NS, och posterna blir A, AAAA, CNAME, MX och PTR. `@` är zonen själv, och ett namn utan avslutande punkt läggs i zonen.
+- **Vidarebefordran** skickar frågor som zonerna inte svarar på till en annan DNS-server. Bara välformade adresser används.
+- **Lyssna** är adressen servern svarar på. Tomt betyder alla nodens adresser.
+- **Port** 0 betyder standardporten 53.
+
+Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar en kopia av `named` i tjänstekatalogen, eftersom Ubuntus AppArmor-profil bara gäller `/usr/sbin/named`. Session-nyckeln och de hanterade nycklarna hamnar också där, så inget på datorn ändras. dnsmasq skriver `dnsmasq.conf` med samma zoner och poster.
+
+Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen.
+
 ## Routingtabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
@@ -370,6 +405,7 @@ Källkoden ligger i `src/`:
 | `model.rs` | Topologin: enheter, kablar och gränssnitt |
 | `plan.rs` | Kommandona som bygger, river och ändrar nätet |
 | `validate.rs` | Kontrollerna före bygget |
+| `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |

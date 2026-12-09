@@ -20,21 +20,22 @@
 //!
 //! Namnrymden har egna portar, så en webbserver på port 80 i labbet krockar
 //! aldrig med en webbserver på datorn.
+//!
+//! DNS-servern (Bind9 och dnsmasq) använder samma katalog och samma start och
+//! stopp, men egna filer; se `crate::dns`.
 
-use crate::model::{Node, Service, ServiceEngine, Topology};
+use crate::model::{Node, Service, ServiceEngine, ServiceKind, Topology};
 
 /// Mappen (som root) för tjänsternas filer.
 pub const RUN_DIR: &str = "/run/natlabb/svc";
 /// Mappen ovanför `RUN_DIR`, som tas bort när den blir tom.
 pub const RUN_PARENT: &str = "/run/natlabb";
-/// Standardport för en webbserver (`Service::port` 0).
-pub const WEB_PORT: u16 = 80;
 /// `$0` i skalskriptet, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-service";
 
-/// Tjänstens port, eller tjänstens standardport om den är 0.
+/// Tjänstens port, eller tjänsteslagets standardport (80 eller 53) om den är 0.
 pub fn port(s: &Service) -> u16 {
-    if s.port == 0 { WEB_PORT } else { s.port }
+    if s.port == 0 { s.kind.port() } else { s.port }
 }
 
 /// Filerna för tjänst `index` på noden `node`.
@@ -247,11 +248,15 @@ fn apache_conf(p: &Paths, port: u16) -> String {
 
 /// Konfigurationen för tjänst `index` på `n`.
 pub fn config(n: &Node, index: usize) -> String {
-    let p = paths(&n.name, index);
     let s = &n.ns.services[index];
+    if s.kind == ServiceKind::Dns {
+        return crate::dns::config(n, index);
+    }
+    let p = paths(&n.name, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
         ServiceEngine::Apache => apache_conf(&p, port(s)),
+        _ => String::new(),
     }
 }
 
@@ -296,8 +301,12 @@ pub fn base64(text: &str) -> String {
 /// argv (utan `ip netns exec`, som planen lägger till) som skriver tjänstens
 /// konfiguration och startsida. `addr` hamnar på startsidan.
 pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
+    let s = &n.ns.services[index];
+    if s.kind == ServiceKind::Dns {
+        return crate::dns::setup_argv(n, index);
+    }
     let p = paths(&n.name, index);
-    let page = page_html(&n.name, addr, &n.ns.services[index].page);
+    let page = page_html(&n.name, addr, &s.page);
     [
         "sh".to_string(),
         "-c".to_string(),
@@ -310,16 +319,31 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     .to_vec()
 }
 
-/// Är `p` ett tjänsteprogram (nginx eller apache2)?
+/// Motorn för ett startprogram. Bind9 körs som en kopia i tjänstekatalogen
+/// (`<katalog>/named`), som också räknas som `named`.
+fn engine_of(program: &str) -> Option<ServiceEngine> {
+    if let Some(e) = ServiceEngine::from_program(program) {
+        return Some(e);
+    }
+    let name = program.rsplit('/').next()?;
+    let e = ServiceEngine::from_program(name)?;
+    (e == ServiceEngine::Bind9 && path_ok(program)).then_some(e)
+}
+
+/// Är `p` ett tjänsteprogram (nginx, apache2, named eller dnsmasq)?
 pub fn is_start(p: &str) -> bool {
-    ServiceEngine::from_program(p).is_some()
+    engine_of(p).is_some()
 }
 
 /// argv (utan `ip netns exec`) som startar tjänsten i bakgrunden. Programmet
 /// skriver sin pid-fil i tjänstens katalog.
 pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
+    let s = &n.ns.services[index];
+    if s.kind == ServiceKind::Dns {
+        return crate::dns::start_argv(n, index);
+    }
     let p = paths(&n.name, index);
-    match n.ns.services[index].engine {
+    match s.engine {
         ServiceEngine::Nginx => vec![
             "nginx".to_string(),
             "-c".to_string(),
@@ -336,6 +360,7 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
             "-f".to_string(),
             p.conf,
         ],
+        _ => Vec::new(),
     }
 }
 
@@ -378,6 +403,10 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
         return None;
     }
     for w in argv.windows(2) {
+        // dnsmasq får pid-filen direkt med `-x`.
+        if w[0] == "-x" && w[1].ends_with(".pid") && path_ok(w[1]) {
+            return Some(w[1].to_string());
+        }
         if matches!(w[0], "-c" | "-p" | "-d") && path_ok(w[1]) {
             let d = w[1].trim_end_matches('/');
             let d = d.strip_suffix("/service.conf").unwrap_or(d);
@@ -395,7 +424,7 @@ pub fn start_line(argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
-    let e = ServiceEngine::from_program(prog)?;
+    let e = engine_of(prog)?;
     Some(format!("startar {} ({}) på {ns}", e.kind().label(), e.label()))
 }
 
@@ -533,6 +562,58 @@ mod tests {
             Some("/run/natlabb/svc/pc1/s0/service.pid")
         );
         assert!(pid_in_argv(&["dnsmasq", "--pid-file=/x.pid"]).is_none());
+    }
+
+    #[test]
+    fn dns_tjansternas_kommandon() {
+        let mut n = node();
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            ..Service::default()
+        };
+        // Konfigurationen och zonfilerna skrivs av DNS-skriptet.
+        let a = setup_argv(&n, 0, "10.0.0.1");
+        assert_eq!(&a[..4], ["sh", "-c", crate::dns::setup_script(), "natlabb-dns"]);
+        assert_eq!(a[4], "/run/natlabb/svc/pc1/s0");
+        // Bind9 startas som kopian i tjänstekatalogen. Förhandsgranskningen
+        // känner igen den och stoppet hittar pid-filen.
+        let s = start_argv(&n, 0);
+        assert_eq!(s[0], "/run/natlabb/svc/pc1/s0/named");
+        assert!(is_start(&s[0]));
+        assert!(!is_start("/usr/bin/named"));
+        let sv: Vec<&str> = s.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/pc1/s0/service.pid")
+        );
+        let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+        argv.extend(s);
+        assert_eq!(
+            start_line(&argv).as_deref(),
+            Some("startar DNS-servern (Bind9) på pc1")
+        );
+        // dnsmasq får pid-filen med `-x`, som stoppet hittar.
+        n.ns.services[0].engine = ServiceEngine::Dnsmasq;
+        let s = start_argv(&n, 0);
+        assert_eq!(
+            s,
+            [
+                "dnsmasq",
+                "-C",
+                "/run/natlabb/svc/pc1/s0/service.conf",
+                "-x",
+                "/run/natlabb/svc/pc1/s0/service.pid"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+        let sv: Vec<&str> = s.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/pc1/s0/service.pid")
+        );
+        assert_eq!(describe(&n.ns.services[0]), "DNS-servern (Dnsmasq) på port 53");
     }
 
     #[test]

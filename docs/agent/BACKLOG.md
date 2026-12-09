@@ -78,14 +78,44 @@ Gemensamt för uppgifterna nedan:
   validering och tester; MCP-schemat och AI-anvisningarna beskriver dem. Mallen "webbserver"
   har en webbserver (Nginx) och en klient på en switch i nätet 10.30.0.0/24, med test.
   README beskriver tjänstefälten, mallen och den uppdaterade mallistan.
-- [ ] DNS-server (Bind9 och dnsmasq).
-  Tjänst DNS med motor Bind9 **och** dnsmasq: zoner med A-, AAAA-, CNAME-, MX- och PTR-poster
-  (tabell i inspektorn), valfri vidarebefordran till en annan DNS i labbet, och lyssnande adress.
-  Datorer i labbet ska kunna få DNS-servern som namnserver (fält på noden; skriv en egen
-  `resolv.conf` via `ip netns exec`, som `/etc/netns/<nod>/resolv.conf`, utan att röra värdens).
-  DHCP-servern i `src/dhcp.rs` kan redan dela ut DNS; koppla ihop så att den föreslår labbets
-  DNS-server. Palettpost "DNS-server". Riktigt test: `dig`/`nslookup` eller `getent hosts` från
-  en dator får rätt svar, för båda motorerna.
+- [x] DNS-server (Bind9 och dnsmasq).
+  Delad i fyra mindre uppgifter nedan: modellen och konfigurationen, planen och säkerheten,
+  gränssnittet, och nodernas namnserver med CLI/MCP. Den första görs först.
+- [x] DNS i modellen och konfigurationen (Bind9 och dnsmasq).
+  `ServiceKind::Dns`, `ServiceEngine::{Bind9, Dnsmasq}`, `DnsRecord`, `DnsRecordKind` och `Zone`
+  i `src/model.rs`. `Service` får `zones`, `forwarders` och `listen` med serde-standardvärden, så
+  gamla labbfiler laddas som förut. Motorerna filtreras per tjänsteslag med
+  `ServiceEngine::for_kind`, och standardporten är 80 för webbservern och 53 för DNS-servern.
+  `src/dns.rs` skriver named.conf och en zonfil per zon för Bind9, samt dnsmasq.conf för dnsmasq.
+  Bind9:s zonfil får SOA och NS, och posterna blir A, AAAA, CNAME, MX och PTR; dnsmasq svarar
+  med samma poster. Vidarebefordran och lyssnande adress stöds. Namn, adresser och poster som
+  inte är välformade lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen.
+  Enhetstester för filerna, posterna och filtreringen.
+  Klart: Modellen har `ServiceKind::Dns` och motorerna Bind9 och dnsmasq med `for_kind`, samt
+  `Zone`, `DnsRecord` och `DnsRecordKind`; `Service` har `zones`, `forwarders` och `listen` med
+  serde-standardvärden. `src/dns.rs` skriver named.conf med SOA/NS och en zonfil per zon för
+  Bind9 (med en adress till namnservern så att zonen laddas), och dnsmasq.conf med samma poster.
+  `services.rs` skickar DNS-tjänsterna dit, känner igen Bind9-kopian i förhandsgranskningen och
+  hittar pid-filen för båda motorerna. Enhetstester täcker poster, filtrering, filer och kommandon.
+- [ ] DNS i planen och säkerheten (Bind9 och dnsmasq).
+  Planen startar och stoppar DNS-tjänsterna som andra tjänster (de gemensamma kommandona finns
+  redan), och `annotate` ger `undo` för både filerna och processen. `src/allow.rs` får regler för
+  Bind9-kopian i tjänstekatalogen, DNS-formen av `dnsmasq` och det fasta DNS-skriptet.
+  `src/deps.rs` och paketets `Suggests` får `bind9`. `validate` varnar för fel i zoner, poster,
+  vidarebefordran och lyssnande adress. Riktigt test i `tests/real_dns.rs`: `dig` från en dator i
+  labbet frågar A, AAAA, CNAME, MX och PTR för båda motorerna.
+- [ ] DNS i gränssnittet: palett, inspektor och liveinfo.
+  Palettposten "DNS-server" skapar en dator med en DNS-tjänst (Bind9) och en egen ikon;
+  inspektorn får en tabell med zonerna och posterna, fält för vidarebefordran och lyssnande
+  adress, och liveinfon visar om servern kör, de senaste loggraderna och en knapp som startar
+  om den. Förhandsgranskningen visar "startar DNS-servern (Bind9) på NOD". README får ett
+  avsnitt om DNS-tjänster.
+- [ ] DNS på noderna, i DHCP och i CLI/MCP.
+  En nod kan få labbets DNS-server som namnserver (fält på noden); planen skriver en egen
+  `resolv.conf` som `/etc/netns/<nod>/resolv.conf` via `ip netns exec`, utan att röra värdens.
+  DHCP-servern i `src/dhcp.rs` föreslår labbets DNS-server när den egna listan är tom.
+  `Edit::SetDevice` får DNS-fälten (zoner, poster, vidarebefordran, lyssnande adress,
+  namnserver) så att CLI:t och MCP:n kan sätta dem, med tester och uppdaterad dokumentation.
 - [ ] Lastbalanserare (HAProxy och Nginx).
   Tjänst lastbalanserare med motor HAProxy **och** Nginx (stream/http upstream): frontend-port,
   lista med backend-adresser och portar, algoritm (round robin, least connections, källa/IP-hash),
