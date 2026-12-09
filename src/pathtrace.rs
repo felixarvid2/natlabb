@@ -300,6 +300,11 @@ fn set_device(
         service_engine: None,
         service_port: None,
         service_page: None,
+        service_zones: None,
+        service_records: None,
+        service_forwarders: None,
+        service_listen: None,
+        nameservers: None,
     }
 }
 

@@ -352,6 +352,14 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
+        ["sh", "-c", script, ..] if *script == crate::dns::resolv_script() => {
+            // Skriptet skriver nodens egen resolv.conf under /etc/netns.
+            let node = a.get(4).copied().unwrap_or("");
+            let path = crate::dns::resolv_path(node);
+            i.res = Some(Resource::new(ResKind::File, &path, None));
+            i.effect = Effect::Create;
+            i.undo = Some(crate::dns::resolv_rm_argv(node));
+        }
         ["sh", "-c", script, ..] if script.starts_with("mkdir -p ") => {
             i.res = Some(Resource::new(ResKind::File, dhcp::RUN_DIR, None));
             i.effect = Effect::Create;

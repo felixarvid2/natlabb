@@ -128,12 +128,21 @@ Gemensamt för uppgifterna nedan:
   (dnsmasq) och knappen "Starta om"; `services::log_paths` väljer rätt loggfil per motor.
   Förhandsgranskningen visar "startar DNS-servern (Bind9) på NOD". README beskriver
   palettposten, inspektorns fält och loggfilerna.
-- [ ] DNS på noderna, i DHCP och i CLI/MCP.
+- [x] DNS på noderna, i DHCP och i CLI/MCP.
   En nod kan få labbets DNS-server som namnserver (fält på noden); planen skriver en egen
   `resolv.conf` som `/etc/netns/<nod>/resolv.conf` via `ip netns exec`, utan att röra värdens.
   DHCP-servern i `src/dhcp.rs` föreslår labbets DNS-server när den egna listan är tom.
   `Edit::SetDevice` får DNS-fälten (zoner, poster, vidarebefordran, lyssnande adress,
   namnserver) så att CLI:t och MCP:n kan sätta dem, med tester och uppdaterad dokumentation.
+  Klart: `NsConfig` har `nameservers`, och planen skriver `/etc/netns/<nod>/resolv.conf`
+  med ett fast skript (bara välformade adresser), tar bort filen och den tomma mappen vid
+  nedrivning samt ger `undo` i `annotate`; `allow` tillåter skriptet och bara nodens egen
+  `resolv.conf`. DHCP-servern föreslår labbets DNS-server (den första DNS-tjänstens
+  lyssnande adress, annars nodens första adress) när serverns `dns`-lista är tom.
+  `Edit::SetDevice` har `service_zones`, `service_records`, `service_forwarders`,
+  `service_listen` och `nameservers`, sätter tjänsteslaget från motorn och gör en tjänst
+  till DNS (Bind9) när DNS-fälten anges utan motor. Enhetstester, riktigt test i
+  `tests/real_dns.rs` och README:s avsnitt om namnserver på noderna.
 - [ ] Lastbalanserare (HAProxy och Nginx).
   Tjänst lastbalanserare med motor HAProxy **och** Nginx (stream/http upstream): frontend-port,
   lista med backend-adresser och portar, algoritm (round robin, least connections, källa/IP-hash),

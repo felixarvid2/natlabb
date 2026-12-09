@@ -583,6 +583,11 @@ pub struct NsConfig {
     /// DHCP-relä (ip helper-address): vidarebefordrar DHCP från `ifaces` till `server`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_relay: Option<DhcpRelay>,
+    /// Namnservrarna i nodens egen `resolv.conf`. Planen skriver dem till
+    /// `/etc/netns/<nod>/resolv.conf`, som `ip netns exec` använder i nodens
+    /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nameservers: Vec<String>,
     /// Tjänster som körs i nodens namnrymd (t.ex. en webbserver). De startas
     /// efter adresserna och rutterna, se `crate::services`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -639,6 +644,7 @@ impl Default for NsConfig {
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
+            nameservers: Vec::new(),
             services: Vec::new(),
         }
     }

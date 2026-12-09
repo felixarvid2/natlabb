@@ -73,7 +73,7 @@ Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, än
 Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett VLAN-subgränssnitt. Markera enheten, välj gränssnittet i högerpanelen och ställ in:
 
 - **Pool:** första och sista adressen som delas ut, till exempel 10.10.10.100–10.10.10.150.
-- **Gateway** och **DNS**, som följer med svaret till klienten.
+- **Gateway** och **DNS**, som följer med svaret till klienten. En tom DNS-lista betyder labbets DNS-server, om labbet har någon (se [DNS-server](#dns-server)).
 - **Lease-tid:** hur länge en klient får behålla adressen.
 
 Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
@@ -103,7 +103,7 @@ Inspektorn för en nod med tjänster visar **Tjänster**:
 
 Varje tjänst får en egen katalog under `/run/natlabb/svc/<nod>/s<nummer>/` med konfiguration, pid-fil, loggar och startsida. Därför krockar en webbserver i labbet aldrig med en webbserver på datorn, och Nätlabb rör aldrig datorns `/etc`. Loggarna läses genom hjälpprocessen, som bara får läsa under `/run/natlabb/svc`.
 
-En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (Nginx eller Apache), `service_port` (0 = standardporten 80) och `service_page` (egen HTML). Fälten gäller nodens första tjänst och skapar den om den saknas. Mallen **Webbserver** visar två datorer på en switch: web1 med Nginx och pc1 som hämtar sidan.
+En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (Nginx, Apache, Bind9 eller Dnsmasq), `service_port` (0 = tjänstens standardport), `service_page` (egen HTML) och för en DNS-tjänst `service_zones`, `service_records`, `service_forwarders` och `service_listen`. Motorn sätter tjänsteslaget, så att Bind9 och Dnsmasq ger en DNS-tjänst. Fälten gäller nodens första tjänst och skapar den om den saknas. Mallen **Webbserver** visar två datorer på en switch: web1 med Nginx och pc1 som hämtar sidan.
 
 Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
 
@@ -155,6 +155,18 @@ Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar en kopia av `
 Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. Valideringen före bygget varnar för zoner, poster, vidarebefordran och en lyssnande adress som inte är välformade.
 
 Bind9 kräver paketet `bind9` och dnsmasq följer med `dnsmasq-base`. Riktigt test i `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig` för båda motorerna och kontrollerar att nedrivningen städar.
+
+### Namnserver på noderna
+
+En nod med egen namnrymd kan få **namnservrar** (fältet `nameservers` i labbfilen). Nätlabb skriver dem till `/etc/netns/<nod>/resolv.conf`. `ip netns exec` monterar den filen över `/etc/resolv.conf` inuti nodens namnrymd, så programmen i noden frågar labbets DNS-server. Datorns egen `/etc/resolv.conf` rörs aldrig, och nedrivningen tar bort filen igen.
+
+```json
+"ns": {"nameservers": ["10.50.0.53", "fd00::53"]}
+```
+
+Bara välformade IP-adresser skrivs; det som inte är en adress visas som en varning i valideringen och lämnas bort. Med `natlabb_edit` och `set_device` sätts fältet som `nameservers`; en tom lista tar bort filen.
+
+En DHCP-server som saknar egen DNS-lista (`dns`) föreslår labbets DNS-server till klienterna (DHCP-option 6). Labbets DNS-server är den första noden med en DNS-tjänst: tjänstens lyssnande adress, annars nodens första adress. Finns ingen DNS-server i labbet får klienterna ingen DNS-server alls, precis som förut.
 
 ## Routingtabell, ARP och MAC-tabell
 
@@ -321,7 +333,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML), ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
 

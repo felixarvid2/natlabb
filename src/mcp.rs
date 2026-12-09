@@ -33,7 +33,8 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), in its own port space under /run/natlabb/svc. The template webbserver has a web server and a computer on a switch.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page) or a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), in its own port space under /run/natlabb/svc. The template webbserver has a web server and a computer on a switch.
+DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
 /// Kör MCP-servern tills stdin stängs.
@@ -115,6 +116,28 @@ fn edit_schema() -> Value {
             {"type": "object", "properties": {"Trunk": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 4094}}}, "required": ["Trunk"], "additionalProperties": false}
         ]
     });
+    let dns_record = json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["a", "aaaa", "cname", "mx", "ptr"]},
+            "name": {"type": "string", "description": "Name in the zone, @ for the zone itself, e.g. www"},
+            "value": {"type": "string", "description": "IPv4 for A, IPv6 for AAAA, a host name for CNAME, MX and PTR"},
+            "priority": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "MX priority; 0 = 10"}
+        },
+        "required": ["kind", "name", "value"],
+        "additionalProperties": false
+    });
+    let dns_zone = json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Zone name, e.g. exempel.se"},
+            "primary": {"type": "string", "description": "Primary name server; empty = ns1.<zone>"},
+            "email": {"type": "string", "description": "Email of the responsible person; empty = hostmaster.<zone>"},
+            "records": {"type": "array", "items": dns_record.clone()}
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    });
     let op = |op: &str, desc: &str, props: Value, required: &[&str]| {
         let mut p = props.as_object().cloned().unwrap_or_default();
         p.insert("op".into(), json!({"const": op}));
@@ -174,9 +197,22 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache"], "description": "Service only: web server engine for the device's first service (created if missing)"},
-                "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port 80 (created if missing)"},
-                "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"}
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web or DNS)"},
+                "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS)"},
+                "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
+                "service_zones": {
+                    "type": "array",
+                    "description": "DNS only: zones, each with records; replaces the list. Makes the first service a DNS service (bind9) if no engine is given",
+                    "items": dns_zone.clone()
+                },
+                "service_records": {
+                    "type": "array",
+                    "description": "DNS only: records of the first zone; replaces the list (the service must have a zone)",
+                    "items": dns_record.clone()
+                },
+                "service_forwarders": {"type": "array", "items": {"type": "string"}, "description": "DNS only: forwarders (IP addresses) for questions the zones do not answer; replaces the list"},
+                "service_listen": {"type": "string", "description": "DNS only: address the server listens on; empty = all of the device's addresses"},
+                "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
             op("load_template", "Replace the whole drawing with a template (see natlabb_list_templates).", json!({"id": {"type": "string"}}), &["id"]),
@@ -757,11 +793,18 @@ mod tests {
             "service_engine",
             "service_port",
             "service_page",
+            "service_zones",
+            "service_records",
+            "service_forwarders",
+            "service_listen",
+            "nameservers",
         ] {
             assert!(sd["properties"].get(f).is_some(), "{f}");
         }
         let se = sd["properties"]["service_engine"]["enum"].as_array().unwrap();
-        assert!(se.iter().any(|e| e == "nginx") && se.iter().any(|e| e == "apache"));
+        for e in ["nginx", "apache", "bind9", "dnsmasq"] {
+            assert!(se.iter().any(|x| x == e), "{e}");
+        }
         for o in ops {
             assert!(o["properties"]["op"]["const"].is_string());
         }
@@ -781,6 +824,9 @@ mod tests {
             json!({"op": "set_interface", "device": "a", "iface": "eth0", "addrs": ["1.2.3.4/24"], "vlan": {"Access": 10}}),
             json!({"op": "set_device", "name": "a", "gateway": "1.2.3.1"}),
             json!({"op": "set_device", "name": "web1", "service_engine": "apache", "service_port": 8080, "service_page": "<h1>Hej</h1>"}),
+            json!({"op": "set_device", "name": "dns1", "service_engine": "bind9",
+                   "service_zones": [{"name": "exempel.se", "records": [{"kind": "a", "name": "www", "value": "10.0.0.2"}]}],
+                   "service_forwarders": ["10.0.0.1"], "service_listen": "10.0.0.53", "nameservers": ["10.0.0.53"]}),
             json!({"op": "auto_address"}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),

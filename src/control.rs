@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Service, ServiceEngine, Topology, VlanMode,
+    DnsRecord, Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Service, ServiceEngine, ServiceKind, Topology,
+    VlanMode, Zone,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -142,7 +143,8 @@ pub enum Edit {
         /// Bara för Container: en container som redan finns och som bara kopplas in.
         existing: Option<bool>,
         /// Bara för en nod med namnrymd: motorn för nodens första tjänst
-        /// (Nginx eller Apache). Skapar tjänsten om den saknas.
+        /// (Nginx, Apache, Bind9 eller Dnsmasq). Skapar tjänsten om den saknas,
+        /// och sätter tjänsteslaget efter motorn.
         service_engine: Option<ServiceEngine>,
         /// Bara för en nod med namnrymd: porten för nodens första tjänst
         /// (0 = tjänstens standardport). Skapar tjänsten om den saknas.
@@ -150,6 +152,19 @@ pub enum Edit {
         /// Bara för en nod med namnrymd: egen HTML till den första tjänstens
         /// startsida (tom = en enkel sida med nodens namn och adress).
         service_page: Option<String>,
+        /// Bara för en DNS-tjänst: zonerna (med poster). Ersätter listan.
+        service_zones: Option<Vec<Zone>>,
+        /// Bara för en DNS-tjänst: posterna i den första zonen. Ersätter listan.
+        service_records: Option<Vec<DnsRecord>>,
+        /// Bara för en DNS-tjänst: DNS-servrar som frågor skickas vidare till.
+        /// Ersätter listan; tom lista = ingen vidarebefordran.
+        service_forwarders: Option<Vec<String>>,
+        /// Bara för en DNS-tjänst: adressen servern lyssnar på (tom = alla).
+        service_listen: Option<String>,
+        /// Bara för en nod med namnrymd: namnservrarna i nodens egen
+        /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
+        /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
+        nameservers: Option<Vec<String>>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -471,9 +486,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_engine,
             service_port,
             service_page,
+            service_zones,
+            service_records,
+            service_forwarders,
+            service_listen,
+            nameservers,
         } => {
             let id = find_node(t, name)?;
             let kind = t.node(id).unwrap().kind;
+            let dns_fields = service_zones.is_some()
+                || service_records.is_some()
+                || service_forwarders.is_some()
+                || service_listen.is_some();
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -504,14 +528,67 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     kind.label()
                 );
             }
-            if (service_engine.is_some() || service_port.is_some() || service_page.is_some())
+            if (service_engine.is_some() || service_port.is_some() || service_page.is_some() || dns_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
-                    "service_engine, service_port och service_page gäller en dator, router eller värd \
-                     med egen namnrymd, inte {}.",
+                    "service_engine, service_port, service_page och DNS-fälten gäller en dator, router \
+                     eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "nameservers gäller en nod med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(e) = service_engine
+                && dns_fields
+                && e.kind() != ServiceKind::Dns
+            {
+                bail!(
+                    "service_zones, service_records, service_forwarders och service_listen gäller en \
+                     DNS-tjänst, men service_engine är {}.",
+                    e.label()
+                );
+            }
+            if let Some(ns) = &nameservers {
+                for a in ns {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::IpAddr>().is_err() {
+                        bail!("Namnservern \"{a}\" är ingen IP-adress.");
+                    }
+                }
+            }
+            if let Some(f) = &service_forwarders {
+                for a in f {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::IpAddr>().is_err() {
+                        bail!("Vidarebefordraren \"{a}\" är ingen IP-adress.");
+                    }
+                }
+            }
+            if let Some(a) = service_listen.as_deref()
+                && !a.trim().is_empty()
+                && a.trim().parse::<std::net::IpAddr>().is_err()
+            {
+                bail!("Den lyssnande adressen \"{}\" är ingen IP-adress.", a.trim());
+            }
+            if service_records.is_some() {
+                let has_zone = match &service_zones {
+                    Some(z) => !z.is_empty(),
+                    None => t
+                        .node(id)
+                        .and_then(|n| n.ns.services.first())
+                        .is_some_and(|s| !s.zones.is_empty()),
+                };
+                if !has_zone {
+                    bail!(
+                        "service_records gäller den första zonen, men tjänsten har ingen zon. \
+                         Sätt service_zones först."
+                    );
+                }
             }
             if (vm_image.is_some() || vm_addrs.is_some() || vm_gateway.is_some()) && kind != NodeKind::Vm {
                 bail!(
@@ -650,7 +727,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "ny container".into()
                 });
             }
-            if service_engine.is_some() || service_port.is_some() || service_page.is_some() {
+            if let Some(ns) = nameservers {
+                n.ns.nameservers = ns
+                    .iter()
+                    .map(|a| a.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                parts.push(if n.ns.nameservers.is_empty() {
+                    "namnservrarna borttagna".into()
+                } else {
+                    "namnservrar".into()
+                });
+            }
+            if service_engine.is_some() || service_port.is_some() || service_page.is_some() || dns_fields {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
                 if n.ns.services.is_empty() {
@@ -658,8 +747,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 let s = &mut n.ns.services[0];
                 if let Some(e) = service_engine {
+                    // Slaget följer motorn, så att en DNS-motor ger en DNS-tjänst.
                     s.engine = *e;
+                    s.kind = e.kind();
                     parts.push(format!("tjänstemotor {}", e.label()));
+                }
+                if dns_fields && (s.kind != ServiceKind::Dns || s.engine.kind() != ServiceKind::Dns) {
+                    // DNS-fälten gör tjänsten till en DNS-server (Bind9) när
+                    // ingen motor angavs.
+                    s.kind = ServiceKind::Dns;
+                    s.engine = ServiceEngine::Bind9;
+                    parts.push("tjänsten blir en DNS-server".into());
                 }
                 if let Some(p) = service_port {
                     s.port = *p;
@@ -672,6 +770,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(x) = service_page {
                     s.page = x.clone();
                     parts.push("egen HTML till tjänsten".into());
+                }
+                if let Some(z) = service_zones {
+                    s.zones = z.clone();
+                    parts.push("tjänstens zoner".into());
+                }
+                if let Some(r) = service_records
+                    && let Some(z) = s.zones.first_mut()
+                {
+                    z.records = r.clone();
+                    parts.push("tjänstens poster".into());
+                }
+                if let Some(f) = service_forwarders {
+                    s.forwarders = f
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("tjänstens vidarebefordran".into());
+                }
+                if let Some(a) = service_listen {
+                    s.listen = a.trim().to_string();
+                    parts.push("tjänstens lyssnande adress".into());
                 }
             }
             Ok(format!(
@@ -1931,6 +2051,102 @@ mod tests {
         .to_string();
         assert!(e.contains("service_engine"), "{e}");
         assert!(node(&t, "sw").ns.services.is_empty());
+    }
+
+    #[test]
+    fn set_device_dns() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "dns1"})).unwrap();
+        // Motorn sätter tjänsteslaget, så att Bind9 ger en DNS-tjänst.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns1", "service_engine": "bind9",
+                   "service_zones": [{"name": "exempel.se", "records": [
+                       {"kind": "a", "name": "www", "value": "10.60.0.2"},
+                       {"kind": "mx", "name": "@", "value": "mail", "priority": 10}]}]}),
+        )
+        .unwrap();
+        let s = &node(&t, "dns1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].kind, s[0].engine), (ServiceKind::Dns, ServiceEngine::Bind9));
+        assert_eq!(s[0].zones.len(), 1);
+        assert_eq!(s[0].zones[0].records[0].kind, crate::model::DnsRecordKind::A);
+        assert_eq!(s[0].zones[0].records[1].priority, 10);
+        // Posterna i den första zonen, vidarebefordran, lyssnande adress och
+        // nodens namnservrar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns1",
+                   "service_records": [{"kind": "aaaa", "name": "www", "value": "fd00::2"}],
+                   "service_forwarders": ["10.60.0.1", " 1.1.1.1 "],
+                   "service_listen": "10.60.0.53",
+                   "nameservers": ["10.60.0.53", " "] }),
+        )
+        .unwrap();
+        let n = node(&t, "dns1");
+        assert_eq!(n.ns.services[0].zones[0].records.len(), 1);
+        assert_eq!(
+            n.ns.services[0].zones[0].records[0].kind,
+            crate::model::DnsRecordKind::Aaaa
+        );
+        assert_eq!(n.ns.services[0].forwarders, ["10.60.0.1", "1.1.1.1"]);
+        assert_eq!(n.ns.services[0].listen, "10.60.0.53");
+        assert_eq!(n.ns.nameservers, ["10.60.0.53"]);
+        // En tom lista tar bort namnservrarna och filen.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns1", "nameservers": []}),
+        )
+        .unwrap();
+        assert!(node(&t, "dns1").ns.nameservers.is_empty());
+        // DNS-fälten gör en webbserver till en DNS-server när ingen motor anges.
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "dns2"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns2", "service_forwarders": ["10.60.0.1"]}),
+        )
+        .unwrap();
+        let s = &node(&t, "dns2").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Dns, ServiceEngine::Bind9));
+        // En uttrycklig webbservermotor och DNS-fält motsäger varandra.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns2",
+                   "service_engine": "apache", "service_zones": []}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("service_engine"), "{e}");
+        // Poster kräver en zon.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns2",
+                   "service_zones": [], "service_records": []}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("service_zones"), "{e}");
+        // En namnserver måste vara en IP-adress.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns2", "nameservers": ["inte-en-adress"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Namnservern"), "{e}");
+        // En switch har ingen namnrymd.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw", "nameservers": ["10.0.0.53"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("namnrymd"), "{e}");
     }
 
     #[test]

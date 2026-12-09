@@ -23,11 +23,14 @@
 //! kan därför inte smyga in egna rader i konfigurationen: en post som inte är
 //! välformad lämnas bort.
 
-use crate::model::{DnsRecordKind, Node, Service, ServiceEngine, Zone};
+use crate::model::{DnsRecordKind, Node, Service, ServiceEngine, ServiceKind, Topology, Zone};
 use std::net::IpAddr;
 
 /// `$0` i det fasta skalskriptet, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-dns";
+
+/// `$0` i skriptet som skriver nodens egen `resolv.conf`.
+pub const RESOLV_NAME: &str = "natlabb-resolv";
 
 /// Zonens namn utan avslutande punkt, om det är välformat.
 fn zone_name(z: &Zone) -> Option<String> {
@@ -154,6 +157,92 @@ fn listen(s: &Service) -> Option<IpAddr> {
 /// Porten tjänsten lyssnar på (0 = 53).
 fn port(s: &Service) -> u16 {
     if s.port == 0 { s.kind.port() } else { s.port }
+}
+
+/// Katalogen för nodens egna filer i `/etc/netns`.
+pub fn resolv_dir(node: &str) -> String {
+    format!("/etc/netns/{node}")
+}
+
+/// Sökvägen till nodens egen `resolv.conf`. `ip netns exec` använder filen
+/// i stället för datorns `/etc/resolv.conf` inuti nodens namnrymd.
+pub fn resolv_path(node: &str) -> String {
+    format!("{}/resolv.conf", resolv_dir(node))
+}
+
+/// Det fasta skriptet som skriver nodens `resolv.conf`. Det tar nodens namn
+/// och sedan namnservrarnas adresser. Filen ligger under `/etc/netns`, så
+/// datorns egen `/etc/resolv.conf` rörs aldrig.
+pub fn resolv_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: skriver en nods egen resolv.conf.
+set -e
+n="$1"
+shift
+case "$n" in
+  ""|.|..|*[!A-Za-z0-9_.@:-]*) echo "ogiltigt namn" >&2; exit 1 ;;
+esac
+d="/etc/netns/$n"
+mkdir -p "$d"
+f="$d/resolv.conf"
+: > "$f"
+for a in "$@"; do
+    printf 'nameserver %s\n' "$a" >> "$f"
+done
+"#
+}
+
+/// argv (utan `ip netns exec`, som läggs till av planen) som skriver nodens
+/// `resolv.conf`. Bara välformade adresser skrivs, och utan dem blir det
+/// ingen fil (`None`): då behåller noden den vanliga `/etc/resolv.conf`.
+pub fn resolv_argv(node: &str, servers: &[String]) -> Option<Vec<String>> {
+    let addrs: Vec<&str> = servers
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| s.parse::<IpAddr>().is_ok())
+        .collect();
+    if addrs.is_empty() {
+        return None;
+    }
+    let mut v: Vec<String> = vec![
+        "sh".into(),
+        "-c".into(),
+        resolv_script().into(),
+        RESOLV_NAME.into(),
+        node.to_string(),
+    ];
+    v.extend(addrs.into_iter().map(String::from));
+    Some(v)
+}
+
+/// argv som tar bort nodens egen `resolv.conf` (ignorera fel).
+pub fn resolv_rm_argv(node: &str) -> Vec<String> {
+    ["rm", "-f", &resolv_path(node)].map(String::from).to_vec()
+}
+
+/// Adressen till labbets DNS-server: den första noden med en DNS-tjänst, helst
+/// tjänstens lyssnande adress, annars nodens första adress. DHCP-servern
+/// föreslår den när dess egen DNS-lista är tom.
+pub fn lab_server_addr(t: &Topology) -> Option<String> {
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let mut has = false;
+        for s in
+            n.ns.services
+                .iter()
+                .filter(|s| s.kind == ServiceKind::Dns && s.engine.kind() == ServiceKind::Dns)
+        {
+            has = true;
+            if let Ok(a) = s.listen.trim().parse::<IpAddr>()
+                && !a.is_unspecified()
+            {
+                return Some(a.to_string());
+            }
+        }
+        if has && let Some(a) = crate::services::node_addr(t, n) {
+            return Some(a);
+        }
+    }
+    None
 }
 
 /// Problem i tjänstens zoner, poster, vidarebefordran och lyssnande adress.
@@ -606,6 +695,65 @@ mod tests {
         // En tom lyssnaradress betyder alla adresser och varnar inte.
         s.listen.clear();
         assert!(!problems(&s).iter().any(|x| x.contains("lyssna på")));
+    }
+
+    #[test]
+    fn nodens_resolv_conf() {
+        let a = resolv_argv(
+            "pc1",
+            &[
+                "10.0.0.53".into(),
+                "fd00::53".into(),
+                "inte-en-adress".into(),
+                " ".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(&a[..5], ["sh", "-c", resolv_script(), RESOLV_NAME, "pc1"]);
+        assert_eq!(&a[5..], ["10.0.0.53", "fd00::53"]);
+        // Utan välformade adresser blir det ingen fil.
+        assert!(resolv_argv("pc1", &["inte-en-adress".into()]).is_none());
+        assert!(resolv_argv("pc1", &[]).is_none());
+        assert_eq!(resolv_path("pc1"), "/etc/netns/pc1/resolv.conf");
+        assert_eq!(
+            resolv_rm_argv("pc1"),
+            ["rm", "-f", "/etc/netns/pc1/resolv.conf"]
+                .map(String::from)
+                .to_vec()
+        );
+        // Skriptet skriver bara under /etc/netns, aldrig datorns egen fil.
+        let s = resolv_script();
+        assert!(s.contains("d=\"/etc/netns/$n\""));
+        assert!(s.contains("mkdir -p \"$d\""));
+        assert!(s.contains("nameserver %s"));
+        assert!(!s.lines().any(|l| l.trim() == "> /etc/resolv.conf"));
+    }
+
+    #[test]
+    fn labbets_dns_server() {
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(id).unwrap().name = "dns1".into();
+        t.node_mut(id).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            listen: "10.0.0.53".into(),
+            ..Service::default()
+        }];
+        assert_eq!(lab_server_addr(&t).as_deref(), Some("10.0.0.53"));
+        // 0.0.0.0 betyder alla adresser och används inte som namnserver.
+        t.node_mut(id).unwrap().ns.services[0].listen = "0.0.0.0".into();
+        assert!(lab_server_addr(&t).is_none());
+        // Utan lyssnande adress används nodens första adress.
+        t.node_mut(id).unwrap().ns.services[0].listen.clear();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let l = t.add_link(sw, id);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.53/24".into()];
+        assert_eq!(lab_server_addr(&t).as_deref(), Some("10.0.0.53"));
+        // En nod utan DNS-tjänst föreslås inte.
+        t.node_mut(id).unwrap().ns.services[0].kind = ServiceKind::Web;
+        t.node_mut(id).unwrap().ns.services[0].engine = ServiceEngine::Nginx;
+        assert!(lab_server_addr(&t).is_none());
     }
 
     #[test]
