@@ -2822,6 +2822,58 @@ mod tests {
     }
 
     #[test]
+    fn lastbalanseraren_startar_och_angras() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "lb-sw");
+        let lb = named(&mut t, NodeKind::Pc, "lb-lb");
+        let l = t.add_link(sw, lb);
+        t.link_mut(l).unwrap().b.iface.name = "eth0".into();
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.61.0.1/24".into()];
+        t.node_mut(lb).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Haproxy,
+            health_check: true,
+            backends: vec![crate::model::Backend {
+                addr: "10.61.0.2".into(),
+                port: 0,
+            }],
+            ..crate::model::Service::default()
+        }];
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        assert!(pos("ip addr add 10.61.0.1/24 dev eth0") < pos(" haproxy "));
+        assert!(pos("natlabb-service") < pos(" haproxy "));
+        assert!(v[pos(" haproxy ")].starts_with("ip netns exec lb-lb haproxy -f "));
+        let start = p.cmds().find(|c| c.argv.iter().any(|a| a == "haproxy")).unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/lb-lb/s0/service.pid"].map(String::from)[..])
+        );
+        // En ändrad backend startar bara om tjänsten, inte noden.
+        let mut new = t.clone();
+        new.node_mut(lb).unwrap().ns.services[0].backends[0].addr = "10.61.0.3".into();
+        let d = diff_plan(&t, &new, &PlanOptions::default());
+        let v = lines(&d);
+        assert!(stops(&d, "/run/natlabb/svc/lb-lb/s0/service.pid"));
+        assert!(v.iter().any(|x| x.contains(" haproxy ")));
+        assert!(!v.contains(&"ip netns del lb-lb".to_string()));
+        // Nedrivningen stoppar lastbalanseraren innan namnrymden tas bort.
+        let down = teardown_plan(&t);
+        let down_lines = lines(&down);
+        let kill = down
+            .cmds()
+            .position(|c| c.argv.iter().any(|a| a == crate::services::STOP_NAME))
+            .unwrap();
+        assert!(kill < down_lines.iter().position(|x| x == "ip netns del lb-lb").unwrap());
+    }
+
+    #[test]
     fn nodens_resolv_conf_skrivs_och_tas_bort() {
         let mut t = Topology::default();
         let sw = named(&mut t, NodeKind::Switch, "rv-sw");

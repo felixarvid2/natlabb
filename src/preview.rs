@@ -172,7 +172,7 @@ pub fn preview_with(
     let commands: Vec<Cmd> = plan.cmds().cloned().collect();
     let services: Vec<String> = commands
         .iter()
-        .filter_map(|c| crate::services::start_line(&c.argv))
+        .filter_map(|c| crate::services::start_line(desired, &c.argv))
         .collect();
 
     // Resurser som planen skapar, för att inte räkna deras egna justeringar som ändringar.

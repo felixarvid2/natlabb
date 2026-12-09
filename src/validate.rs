@@ -32,6 +32,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
     check_dns(t, &mut out);
+    check_balance(t, &mut out);
     out.sort_by_key(|p| p.severity);
     out
 }
@@ -1169,6 +1170,21 @@ fn check_dns(t: &Topology, out: &mut Vec<Problem>) {
                 .filter(|s| s.kind == crate::model::ServiceKind::Dns)
         {
             for message in crate::dns::problems(s) {
+                warning(out, Some(n.id), None, message);
+            }
+        }
+    }
+}
+
+/// Lastbalanserarens backends, algoritm och motor.
+fn check_balance(t: &Topology, out: &mut Vec<Problem>) {
+    for n in &t.nodes {
+        for s in
+            n.ns.services
+                .iter()
+                .filter(|s| s.kind == crate::model::ServiceKind::Balancer)
+        {
+            for message in crate::balance::problems(s) {
                 warning(out, Some(n.id), None, message);
             }
         }
@@ -2716,6 +2732,37 @@ mod tests {
         if crate::deps::find_in_path("apache2").is_none() {
             assert!(has(&ps, Severity::Warning, "Apache är inte installerat"));
         }
+    }
+
+    #[test]
+    fn balancer_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Haproxy,
+            health_check: true,
+            backends: vec![
+                crate::model::Backend {
+                    addr: "10.55.0.2".into(),
+                    port: 80,
+                },
+                crate::model::Backend {
+                    addr: "inte-en-adress".into(),
+                    port: 0,
+                },
+            ],
+            ..crate::model::Service::default()
+        };
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "inte en giltig adress"), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "ingen backend"), "{ps:?}");
+        // En tom lista varnar, men stoppar inte bygget.
+        let mut t2 = t.clone();
+        t2.node_mut(p).unwrap().ns.services[0].backends.clear();
+        let ps = validate(&t2);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen backend"), "{ps:?}");
     }
 
     #[test]
