@@ -7,6 +7,7 @@ pub mod annotate;
 pub mod azure;
 pub mod backend;
 pub mod capture;
+pub mod container;
 pub mod control;
 pub mod deps;
 pub mod dhcp;
