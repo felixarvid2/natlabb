@@ -21,8 +21,9 @@
 //! Namnrymden har egna portar, så en webbserver på port 80 i labbet krockar
 //! aldrig med en webbserver på datorn.
 //!
-//! DNS-servern (Bind9 och dnsmasq) använder samma katalog och samma start och
-//! stopp, men egna filer; se `crate::dns`.
+//! DNS-servern (Bind9 och dnsmasq) använder samma start och stopp, men egna
+//! filer; se `crate::dns`. Bind9 skriver under `BIND_DIR` i stället, eftersom
+//! AppArmors profil för `named` bara tillåter skrivning under `/var/cache/bind`.
 
 use crate::model::{Node, Service, ServiceEngine, ServiceKind, Topology};
 
@@ -30,6 +31,11 @@ use crate::model::{Node, Service, ServiceEngine, ServiceKind, Topology};
 pub const RUN_DIR: &str = "/run/natlabb/svc";
 /// Mappen ovanför `RUN_DIR`, som tas bort när den blir tom.
 pub const RUN_PARENT: &str = "/run/natlabb";
+/// Mappen för Bind9:s filer. Ubuntus AppArmor-profil för `/usr/sbin/named`
+/// tillåter läsning och skrivning under `/var/cache/bind`, men inte under
+/// `RUN_DIR`, så DNS-servern med Bind9 skriver konfiguration, zoner, pid-fil,
+/// session-nyckel och logg här.
+pub const BIND_DIR: &str = "/var/cache/bind/natlabb";
 /// `$0` i skalskriptet, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-service";
 /// `$0` i stoppskriptet, så att `allow` känner igen det.
@@ -79,8 +85,18 @@ pub fn node_dir(node: &str) -> String {
     format!("{RUN_DIR}/{node}")
 }
 
-pub fn paths(node: &str, index: usize) -> Paths {
-    let dir = format!("{}/{node}/s{index}", RUN_DIR);
+/// Katalogen för nodens Bind9-tjänster (`/var/cache/bind/natlabb/<nod>`).
+pub fn bind_node_dir(node: &str) -> String {
+    format!("{BIND_DIR}/{node}")
+}
+
+/// Katalogen för en DNS-server med Bind9 (`/var/cache/bind/natlabb/<nod>/s<nummer>`).
+pub fn bind_dir(node: &str, index: usize) -> String {
+    format!("{BIND_DIR}/{node}/s{index}")
+}
+
+/// Filerna i katalogen `dir`.
+fn paths_in(dir: &str) -> Paths {
     Paths {
         conf: format!("{dir}/service.conf"),
         pid: format!("{dir}/service.pid"),
@@ -88,23 +104,48 @@ pub fn paths(node: &str, index: usize) -> Paths {
         error: format!("{dir}/error.log"),
         www: format!("{dir}/www"),
         page: format!("{dir}/www/index.html"),
-        dir,
+        dir: dir.to_string(),
+    }
+}
+
+/// Filerna för tjänst `index` på noden `node` (alltid under `RUN_DIR`).
+pub fn paths(node: &str, index: usize) -> Paths {
+    paths_in(&format!("{RUN_DIR}/{node}/s{index}"))
+}
+
+/// Filerna för tjänsten `s`: Bind9 skriver under `BIND_DIR` (se den
+/// konstanta beskrivningen ovan), alla andra motorer under `RUN_DIR`.
+pub fn paths_of(node: &str, s: &Service, index: usize) -> Paths {
+    if s.engine == ServiceEngine::Bind9 {
+        paths_in(&bind_dir(node, index))
+    } else {
+        paths(node, index)
     }
 }
 
 /// Pid-filen för tjänst `index` (som stoppet och liveinfon läser).
-pub fn pid_path(node: &str, index: usize) -> String {
-    paths(node, index).pid
+pub fn pid_path(n: &Node, index: usize) -> String {
+    paths_of(&n.name, &n.ns.services[index], index).pid
 }
 
 /// Ligger `p` i Nätlabbs tjänstemapp (eller är den själva roten)?
 /// Används av `allow`; en avslutande `/` (nginx `-p`) tillåts.
 pub fn path_ok(p: &str) -> bool {
+    under_dir(p, RUN_DIR)
+}
+
+/// Ligger `p` i Nätlabbs Bind9-mapp (eller är den själva roten)?
+pub fn bind_path_ok(p: &str) -> bool {
+    under_dir(p, BIND_DIR)
+}
+
+/// Ligger `p` under mappen `root` (eller är den själva roten)?
+fn under_dir(p: &str, root: &str) -> bool {
     if p.contains(' ') || p.chars().any(|c| c.is_control()) {
         return false;
     }
     let p = p.strip_suffix('/').unwrap_or(p);
-    let Some(rest) = p.strip_prefix(RUN_DIR) else {
+    let Some(rest) = p.strip_prefix(root) else {
         return false;
     };
     if rest.is_empty() {
@@ -118,12 +159,12 @@ pub fn path_ok(p: &str) -> bool {
         .any(|c| c.is_empty() || c == "." || c == "..")
 }
 
-/// Är `d` katalogen för en enskild tjänst (`RUN_DIR/<nod>/s<tal>`)?
-pub fn dir_ok(d: &str) -> bool {
-    if !path_ok(d) {
+/// Är `d` katalogen för en enskild tjänst (`MAPP/<nod>/s<tal>`)?
+fn service_dir_ok(d: &str, root: &str) -> bool {
+    if !under_dir(d, root) {
         return false;
     }
-    let Some(rest) = d.strip_prefix(RUN_DIR).and_then(|r| r.strip_prefix('/')) else {
+    let Some(rest) = d.strip_prefix(root).and_then(|r| r.strip_prefix('/')) else {
         return false;
     };
     let parts: Vec<&str> = rest.split('/').collect();
@@ -132,6 +173,16 @@ pub fn dir_ok(d: &str) -> bool {
         && parts[1]
             .strip_prefix('s')
             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Är `d` katalogen för en enskild tjänst (`RUN_DIR/<nod>/s<tal>`)?
+pub fn dir_ok(d: &str) -> bool {
+    service_dir_ok(d, RUN_DIR)
+}
+
+/// Är `d` katalogen för en enskild Bind9-tjänst (`BIND_DIR/<nod>/s<tal>`)?
+pub fn bind_dir_ok(d: &str) -> bool {
+    service_dir_ok(d, BIND_DIR)
 }
 
 /// Första adressen (utan prefix, helst IPv4) på noden, till startsidan.
@@ -276,7 +327,7 @@ pub fn config(n: &Node, index: usize) -> String {
     if s.kind == ServiceKind::Dns {
         return crate::dns::config(n, index);
     }
-    let p = paths(&n.name, index);
+    let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
         ServiceEngine::Apache => apache_conf(&p, port(s)),
@@ -329,7 +380,7 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if s.kind == ServiceKind::Dns {
         return crate::dns::setup_argv(n, index);
     }
-    let p = paths(&n.name, index);
+    let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);
     [
         "sh".to_string(),
@@ -343,15 +394,13 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     .to_vec()
 }
 
-/// Motorn för ett startprogram. Bind9 körs som en kopia i tjänstekatalogen
-/// (`<katalog>/named`), som också räknas som `named`.
+/// Motorn för ett startprogram. Bind9 körs direkt som `crate::dns::BIND9_PROGRAM`
+/// (`/usr/sbin/named`), inte som en kopia i tjänstekatalogen.
 fn engine_of(program: &str) -> Option<ServiceEngine> {
     if let Some(e) = ServiceEngine::from_program(program) {
         return Some(e);
     }
-    let name = program.rsplit('/').next()?;
-    let e = ServiceEngine::from_program(name)?;
-    (e == ServiceEngine::Bind9 && path_ok(program)).then_some(e)
+    (program == crate::dns::BIND9_PROGRAM).then_some(ServiceEngine::Bind9)
 }
 
 /// Är `p` ett tjänsteprogram (nginx, apache2, named eller dnsmasq)?
@@ -366,7 +415,7 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     if s.kind == ServiceKind::Dns {
         return crate::dns::start_argv(n, index);
     }
-    let p = paths(&n.name, index);
+    let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => vec![
             "nginx".to_string(),
@@ -389,25 +438,35 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
 }
 
 /// argv som stoppar tjänsten och väntar tills processen har gått (ignorera fel).
-pub fn stop_argv(node: &str, index: usize) -> Vec<String> {
+pub fn stop_argv(n: &Node, index: usize) -> Vec<String> {
+    stop_argv_for(&n.name, &n.ns.services[index], index)
+}
+
+/// Som `stop_argv`, men för en tjänst som redan är lånad (inspektorn).
+pub fn stop_argv_for(node: &str, s: &Service, index: usize) -> Vec<String> {
     [
         "sh".to_string(),
         "-c".to_string(),
         stop_script().to_string(),
         STOP_NAME.to_string(),
-        pid_path(node, index),
+        paths_of(node, s, index).pid,
     ]
     .to_vec()
 }
 
 /// argv som kontrollerar om tjänsten kör: `pkill -0 -F` mot pid-filen.
 /// Kommandot lyckas bara när processen i pid-filen finns.
-pub fn check_argv(node: &str, index: usize) -> Vec<String> {
+pub fn check_argv(n: &Node, index: usize) -> Vec<String> {
+    check_argv_for(&n.name, &n.ns.services[index], index)
+}
+
+/// Som `check_argv`, men för en tjänst som redan är lånad (inspektorn).
+pub fn check_argv_for(node: &str, s: &Service, index: usize) -> Vec<String> {
     vec![
         "pkill".to_string(),
         "-0".to_string(),
         "-F".to_string(),
-        pid_path(node, index),
+        paths_of(node, s, index).pid,
     ]
 }
 
@@ -420,7 +479,7 @@ pub fn log_paths(n: &Node, index: usize) -> Vec<(&'static str, String)> {
 
 /// Som `log_paths`, men för en nod vars tjänster redan är lånade (inspektorn).
 pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str, String)> {
-    let p = paths(node, index);
+    let p = paths_of(node, s, index);
     if s.kind == ServiceKind::Dns {
         return match s.engine {
             ServiceEngine::Bind9 => vec![("error.log", p.error)],
@@ -433,7 +492,7 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
 
 /// argv som startar om tjänsten: först stoppet, sedan starten.
 pub fn restart_argv(n: &Node, index: usize) -> (Vec<String>, Vec<String>) {
-    (stop_argv(&n.name, index), start_argv(n, index))
+    (stop_argv(n, index), start_argv(n, index))
 }
 
 /// `argv` inuti nodens namnrymd (`ip netns exec NS`), eller oförändrad när
@@ -455,10 +514,11 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     }
     for w in argv.windows(2) {
         // dnsmasq får pid-filen direkt med `-x`.
-        if w[0] == "-x" && w[1].ends_with(".pid") && path_ok(w[1]) {
+        if w[0] == "-x" && w[1].ends_with(".pid") && (path_ok(w[1]) || bind_path_ok(w[1])) {
             return Some(w[1].to_string());
         }
-        if matches!(w[0], "-c" | "-p" | "-d") && path_ok(w[1]) {
+        // Nginx, Apache, dnsmasq och Bind9 får katalogen med `-c`/`-p`/`-d`.
+        if matches!(w[0], "-c" | "-p" | "-d") && (path_ok(w[1]) || bind_path_ok(w[1])) {
             let d = w[1].trim_end_matches('/');
             let d = d.strip_suffix("/service.conf").unwrap_or(d);
             return Some(format!("{d}/service.pid"));
@@ -513,17 +573,52 @@ mod tests {
 
     #[test]
     fn filerna_ligger_under_run_natlabb_svc() {
+        let n = node();
         let p = paths("pc1", 0);
         assert_eq!(p.dir, "/run/natlabb/svc/pc1/s0");
         assert_eq!(p.conf, "/run/natlabb/svc/pc1/s0/service.conf");
         assert_eq!(p.pid, "/run/natlabb/svc/pc1/s0/service.pid");
         assert_eq!(p.page, "/run/natlabb/svc/pc1/s0/www/index.html");
         assert_eq!(node_dir("pc1"), "/run/natlabb/svc/pc1");
-        assert_eq!(pid_path("pc1", 2), "/run/natlabb/svc/pc1/s2/service.pid");
+        // Webbservern skriver under /run/natlabb/svc.
+        assert_eq!(pid_path(&n, 0), "/run/natlabb/svc/pc1/s0/service.pid");
         assert!(dir_ok("/run/natlabb/svc/pc1/s0"));
         assert!(!dir_ok("/run/natlabb/svc/pc1"));
         assert!(!dir_ok("/run/natlabb/svc/pc1/x0"));
         assert!(!dir_ok("/tmp/s0"));
+    }
+
+    #[test]
+    fn bind9_skriver_under_var_cache_bind() {
+        let mut n = node();
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            ..Service::default()
+        };
+        // AppArmors profil för `named` tillåter bara skrivning under /var/cache/bind.
+        let p = paths_of(&n.name, &n.ns.services[0], 2);
+        assert_eq!(p.dir, "/var/cache/bind/natlabb/pc1/s2");
+        assert_eq!(p.conf, "/var/cache/bind/natlabb/pc1/s2/service.conf");
+        assert_eq!(p.pid, "/var/cache/bind/natlabb/pc1/s2/service.pid");
+        assert_eq!(pid_path(&n, 0), "/var/cache/bind/natlabb/pc1/s0/service.pid");
+        assert_eq!(bind_node_dir("pc1"), "/var/cache/bind/natlabb/pc1");
+        assert!(bind_path_ok("/var/cache/bind/natlabb"));
+        assert!(bind_path_ok("/var/cache/bind/natlabb/pc1/s0/service.conf"));
+        assert!(bind_path_ok("/var/cache/bind/natlabb/pc1/s0/"));
+        assert!(!bind_path_ok("/var/cache/bind"));
+        assert!(!bind_path_ok("/var/cache/bind/natlabb/../etc"));
+        assert!(!bind_path_ok("/etc/bind/named.conf"));
+        assert!(bind_dir_ok("/var/cache/bind/natlabb/pc1/s0"));
+        assert!(!bind_dir_ok("/var/cache/bind/natlabb/pc1"));
+        assert!(!bind_dir_ok("/var/cache/bind/natlabb/pc1/x0"));
+        assert!(!bind_dir_ok("/run/natlabb/svc/pc1/s0"));
+        // dnsmasq har ingen profil och skriver kvar under /run/natlabb/svc.
+        n.ns.services[0].engine = ServiceEngine::Dnsmasq;
+        assert_eq!(
+            paths_of(&n.name, &n.ns.services[0], 0).dir,
+            "/run/natlabb/svc/pc1/s0"
+        );
     }
 
     #[test]
@@ -596,7 +691,7 @@ mod tests {
         );
         // Stoppet väntar tills processen har gått, så att en omstart inte
         // tappar bort den nya pid-filen.
-        let stop = stop_argv("pc1", 0);
+        let stop = stop_argv(&n, 0);
         assert_eq!(&stop[..4], ["sh", "-c", stop_script(), "natlabb-stop"]);
         assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
         assert!(stop_script().contains("pkill -0 -F"));
@@ -628,17 +723,19 @@ mod tests {
         // Konfigurationen och zonfilerna skrivs av DNS-skriptet.
         let a = setup_argv(&n, 0, "10.0.0.1");
         assert_eq!(&a[..4], ["sh", "-c", crate::dns::setup_script(), "natlabb-dns"]);
-        assert_eq!(a[4], "/run/natlabb/svc/pc1/s0");
-        // Bind9 startas som kopian i tjänstekatalogen. Förhandsgranskningen
-        // känner igen den och stoppet hittar pid-filen.
+        // Bind9 skriver under /var/cache/bind, som AppArmors profil tillåter.
+        assert_eq!(a[4], "/var/cache/bind/natlabb/pc1/s0");
+        // Bind9 körs direkt. Förhandsgranskningen känner igen den och stoppet
+        // hittar pid-filen; den gamla kopian i tjänstekatalogen är inte längre
+        // ett tjänsteprogram.
         let s = start_argv(&n, 0);
-        assert_eq!(s[0], "/run/natlabb/svc/pc1/s0/named");
+        assert_eq!(s[0], "/usr/sbin/named");
         assert!(is_start(&s[0]));
-        assert!(!is_start("/usr/bin/named"));
+        assert!(!is_start("/run/natlabb/svc/pc1/s0/named"));
         let sv: Vec<&str> = s.iter().map(String::as_str).collect();
         assert_eq!(
             pid_in_argv(&sv).as_deref(),
-            Some("/run/natlabb/svc/pc1/s0/service.pid")
+            Some("/var/cache/bind/natlabb/pc1/s0/service.pid")
         );
         let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
         argv.extend(s);
@@ -685,7 +782,8 @@ mod tests {
                 ("error.log", "/run/natlabb/svc/pc1/s0/error.log".to_string()),
             ]
         );
-        // Bind9 loggar i error.log och dnsmasq i dnsmasq.log.
+        // Bind9 loggar i error.log (under /var/cache/bind) och dnsmasq i
+        // dnsmasq.log (under /run/natlabb/svc).
         n.ns.services[0] = Service {
             kind: ServiceKind::Dns,
             engine: ServiceEngine::Bind9,
@@ -693,7 +791,10 @@ mod tests {
         };
         assert_eq!(
             log_paths(&n, 0),
-            vec![("error.log", "/run/natlabb/svc/pc1/s0/error.log".to_string())]
+            vec![(
+                "error.log",
+                "/var/cache/bind/natlabb/pc1/s0/error.log".to_string()
+            )]
         );
         n.ns.services[0].engine = ServiceEngine::Dnsmasq;
         assert_eq!(
@@ -704,15 +805,15 @@ mod tests {
 
     #[test]
     fn kontroll_och_omstart() {
+        let n = node();
         assert_eq!(
-            check_argv("pc1", 0),
+            check_argv(&n, 0),
             ["pkill", "-0", "-F", "/run/natlabb/svc/pc1/s0/service.pid"]
                 .map(String::from)
                 .to_vec()
         );
-        let n = node();
         let (stop, start) = restart_argv(&n, 0);
-        assert_eq!(stop, stop_argv("pc1", 0));
+        assert_eq!(stop, stop_argv(&n, 0));
         assert_eq!(start, start_argv(&n, 0));
         // I en namnrymd läggs `ip netns exec` framför.
         let a = in_ns(&n, start.clone());

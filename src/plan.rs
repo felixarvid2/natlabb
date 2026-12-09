@@ -10,7 +10,9 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
-use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
+use crate::model::{
+    Endpoint, Iface, LinkId, Node, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan,
+};
 use crate::services;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -1184,13 +1186,18 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
             continue;
         }
         for i in 0..n.ns.services.len() {
-            c.push(ign(cmd_v(services::stop_argv(&n.name, i))));
+            c.push(ign(cmd_v(services::stop_argv(n, i))));
         }
         c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
+        // Bind9 skriver under /var/cache/bind i stället för /run/natlabb/svc.
+        if n.ns.services.iter().any(|s| s.engine == ServiceEngine::Bind9) {
+            c.push(ign(cmd(&["rm", "-rf", &services::bind_node_dir(&n.name)])));
+        }
     }
     if any && all {
         c.push(ign(cmd(&["rm", "-rf", services::RUN_DIR])));
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        c.push(ign(cmd(&["rmdir", services::BIND_DIR])));
     }
     steps.extend(step("Tjänster", c));
 
@@ -2783,19 +2790,22 @@ mod tests {
             .cmds()
             .find(|c| c.argv.iter().any(|a| a == "natlabb-dns"))
             .unwrap();
+        // Bind9 skriver under /var/cache/bind, som AppArmors profil tillåter.
         assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
         assert_eq!(
             setup.undo.as_deref(),
-            Some(&["rm", "-rf", "/run/natlabb/svc/dn-dns/s0"].map(String::from)[..])
+            Some(&["rm", "-rf", "/var/cache/bind/natlabb/dn-dns/s0"].map(String::from)[..])
         );
         let start = p
             .cmds()
             .find(|c| c.argv.iter().any(|a| a.ends_with("/named")))
             .unwrap();
+        // Bind9 körs direkt, inte som en kopia i tjänstekatalogen.
+        assert!(start.argv.contains(&"/usr/sbin/named".to_string()));
         assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
         assert_eq!(
             start.undo.as_deref(),
-            Some(&["pkill", "-F", "/run/natlabb/svc/dn-dns/s0/service.pid"].map(String::from)[..])
+            Some(&["pkill", "-F", "/var/cache/bind/natlabb/dn-dns/s0/service.pid"].map(String::from)[..])
         );
         // Nedrivningen stoppar tjänsten innan namnrymden tas bort.
         let down_plan = teardown_plan(&t);
@@ -2806,14 +2816,16 @@ mod tests {
             .unwrap();
         let del = down.iter().position(|x| x == "ip netns del dn-dns").unwrap();
         assert!(kill < del);
-        assert!(stops(&down_plan, "/run/natlabb/svc/dn-dns/s0/service.pid"));
+        assert!(stops(&down_plan, "/var/cache/bind/natlabb/dn-dns/s0/service.pid"));
         assert!(down.contains(&"rm -rf /run/natlabb/svc/dn-dns".to_string()));
+        assert!(down.contains(&"rm -rf /var/cache/bind/natlabb/dn-dns".to_string()));
+        assert!(down.contains(&"rmdir /var/cache/bind/natlabb".to_string()));
         // En ändrad zon startar bara om tjänsten, inte noden.
         let mut new = t.clone();
         new.node_mut(pc).unwrap().ns.services[0].zones[0].records[0].value = "10.58.0.3".into();
         let d = diff_plan(&t, &new, &PlanOptions::default());
         let v = lines(&d);
-        assert!(stops(&d, "/run/natlabb/svc/dn-dns/s0/service.pid"));
+        assert!(stops(&d, "/var/cache/bind/natlabb/dn-dns/s0/service.pid"));
         assert!(
             v.iter()
                 .any(|x| x.contains("/named -c ") && x.contains("/service.conf"))

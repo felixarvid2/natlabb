@@ -157,11 +157,22 @@ fn dns_server_answers_for_both_engines() {
             engine.label()
         );
 
-        // Nedrivningen stoppar processen och tar bort filerna.
+        // Nedrivningen stoppar processen och tar bort filerna. Bind9 skriver
+        // under /var/cache/bind (AppArmors profil för named) och dnsmasq under
+        // /run/natlabb/svc.
         lab.teardown();
+        let dir = match engine {
+            ServiceEngine::Bind9 => natlabb::services::bind_node_dir(&format!("{p}s")),
+            _ => natlabb::services::node_dir(&format!("{p}s")),
+        };
+        assert!(
+            !std::path::Path::new(&dir).exists(),
+            "{}: tjänstens katalog {dir} finns kvar efter nedrivningen",
+            engine.label()
+        );
         assert!(
             !std::path::Path::new(&natlabb::services::node_dir(&format!("{p}s"))).exists(),
-            "{}: tjänstens katalog finns kvar efter nedrivningen",
+            "{}: katalogen under /run/natlabb/svc finns kvar efter nedrivningen",
             engine.label()
         );
         assert!(
@@ -169,7 +180,7 @@ fn dns_server_answers_for_both_engines() {
             "{}: namnrymden finns kvar efter nedrivningen",
             engine.label()
         );
-        let ps = run(&["pgrep", "-f", &format!("/run/natlabb/svc/{p}s/")]);
+        let ps = run(&["pgrep", "-f", &format!("{dir}/")]);
         assert!(!ps.ok, "{}: processen körs kvar: {}", engine.label(), ps.text());
     }
     if tried == 0 {

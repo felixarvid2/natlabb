@@ -58,14 +58,15 @@
 //!   startsidan, är fast och får bara base64-kodat innehåll och en sådan
 //!   katalog. Stoppskriptet är fast och får bara en pid-fil där; det väntar
 //!   tills processen har gått innan det återvänder.
-//! - **DNS.** Bind9 körs som en kopia i tjänstekatalogen (`KATALOG/named
-//!   -c KATALOG/service.conf -u root`), och dnsmasq som DNS-server bara
+//! - **DNS.** Bind9 körs direkt som `/usr/sbin/named -c
+//!   KATALOG/service.conf -u root` (AppArmors profil för `named` tillåter
+//!   bara filer under `/var/cache/bind`), och dnsmasq som DNS-server bara
 //!   med `-C KATALOG/service.conf -x KATALOG/service.pid`. Deras skript,
 //!   som skriver konfigurationen och zonfilerna, är fast och får bara en
-//!   sådan katalog, motorn `bind9` eller `dnsmasq` och base64-kodat
-//!   innehåll till `service.conf` eller `zones/NAMN.zone`. Skriptet som
-//!   skriver nodens `resolv.conf` är fast och får bara ett giltigt
-//!   namnrymdsnamn och giltiga adresser; det skriver bara under `/etc/netns`.
+//!   sådan katalog och base64-kodat innehåll till `service.conf` eller
+//!   `zones/NAMN.zone`. Skriptet som skriver nodens `resolv.conf` är fast
+//!   och får bara ett giltigt namnrymdsnamn och giltiga adresser; det
+//!   skriver bara under `/etc/netns`.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -314,7 +315,7 @@ fn run_path_ok(p: &str) -> bool {
 
 /// En pid-fil som `pkill -F` och tjänsterna får röra.
 fn pid_path_ok(p: &str) -> bool {
-    (run_path_ok(p) || crate::services::path_ok(p)) && p.ends_with(".pid")
+    (run_path_ok(p) || crate::services::path_ok(p) || crate::services::bind_path_ok(p)) && p.ends_with(".pid")
 }
 
 /// `.deb` som får installeras: under `/tmp`, `/var/tmp` eller i en katalog som
@@ -387,12 +388,6 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
-    // Bind9 körs som en kopia i tjänstekatalogen, inte som `/usr/sbin/named`.
-    if let Some(dir) = first.strip_suffix("/named")
-        && crate::services::dir_ok(dir)
-    {
-        return bind9(ctx, dir, &argv[1..]);
-    }
     let prog = prog_name(first)?;
     let args = &argv[1..];
     match prog {
@@ -419,6 +414,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             Ok(())
         }
         "tcpdump" => tcpdump(args),
+        "named" => named(ctx, first, args),
         "dnsmasq" => dnsmasq(ctx, args),
         "dhclient" => dhclient(args),
         "udhcpc" => udhcpc(args),
@@ -440,15 +436,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::dhcp::RUN_DIR
                     || d == crate::services::RUN_DIR
                     || d == crate::services::RUN_PARENT
+                    || d == crate::services::BIND_DIR
                     || resolv_dir_ok(d) =>
             {
                 Ok(())
             }
-            _ => Err(format!(
-                "rmdir får bara ta bort {} och {}, samt nodens tomma /etc/netns-mapp",
-                crate::dhcp::RUN_PARENT,
-                crate::services::RUN_DIR
-            )),
+            _ => Err(
+                "rmdir får bara ta bort Nätlabbs egna tomma mappar och nodens tomma /etc/netns-mapp"
+                    .into(),
+            ),
         },
         "ping" | "ping6" => ping(args),
         "apt-get" => apt_get(args),
@@ -469,7 +465,13 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         }
         "cat" => match args {
             // DHCP-serverns lånefil och logg samt tjänsternas pid-fil och loggar.
-            [p] if run_path_ok(p) || crate::services::path_ok(p) => Ok(()),
+            // Bind9:s logg ligger under /var/cache/bind/natlabb.
+            [p] if run_path_ok(p)
+                || crate::services::path_ok(p)
+                || crate::services::bind_path_ok(p) =>
+            {
+                Ok(())
+            }
             [p] if ["/proc/sys/net/", "/proc/net/", "/sys/class/net/"]
                 .iter()
                 .any(|d| p.starts_with(d))
@@ -487,7 +489,9 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 if n == "-n"
                     && k.len() <= 6
                     && k.chars().all(|c| c.is_ascii_digit())
-                    && (run_path_ok(p) || crate::services::path_ok(p)) =>
+                    && (run_path_ok(p)
+                        || crate::services::path_ok(p)
+                        || crate::services::bind_path_ok(p)) =>
             {
                 Ok(())
             }
@@ -1326,19 +1330,29 @@ fn udhcpc(args: &[String]) -> R {
     Ok(())
 }
 
-/// Bind9 startas bara som kopian av `named` i tjänstekatalogen, med
-/// tjänstens egen konfiguration. Kopian behövs eftersom Ubuntus AppArmor-profil
-/// för `/usr/sbin/named` bara tillåter läsning under `/etc/bind`.
-fn bind9(ctx: Ctx, dir: &str, args: &[String]) -> R {
+/// Bind9 startas bara som `/usr/sbin/named` med tjänstens egen konfiguration
+/// under `/var/cache/bind/natlabb`, i en namnrymd och som root. AppArmors profil
+/// för `named` gäller just den sökvägen, så ingen kopia får köras.
+fn named(ctx: Ctx, prog: &str, args: &[String]) -> R {
     need_ns(ctx, "named")?;
     let bad = || {
-        "named får bara köras som `KATALOG/named -c KATALOG/service.conf -u root` i en tjänstekatalog under /run/natlabb/svc"
+        "named får bara köras som `/usr/sbin/named -c KATALOG/service.conf -u root` i en \
+         tjänstekatalog under /var/cache/bind/natlabb"
             .to_string()
     };
+    if prog != crate::dns::BIND9_PROGRAM {
+        return Err(bad());
+    }
     let [c, conf, u, user] = args else {
         return Err(bad());
     };
-    if c != "-c" || u != "-u" || user != "root" || conf != &format!("{dir}/service.conf") {
+    if c != "-c" || u != "-u" || user != "root" {
+        return Err(bad());
+    }
+    let Some(dir) = conf.strip_suffix("/service.conf") else {
+        return Err(bad());
+    };
+    if !crate::services::bind_dir_ok(dir) {
         return Err(bad());
     }
     Ok(())
@@ -1404,25 +1418,37 @@ fn resolv_dir_ok(d: &str) -> bool {
 fn rm(args: &[String]) -> R {
     let dir = crate::dhcp::RUN_DIR;
     let svc = crate::services::RUN_DIR;
+    let bind = crate::services::BIND_DIR;
     match args {
         // Tjänstens egen katalog (och nodens mapp) får tas bort helt. `path_ok`
-        // nekar `..`, så inget utanför `/run/natlabb/svc` träffas.
-        [f, d] if f == "-rf" && (d == dir || d == svc || crate::services::path_ok(d)) => Ok(()),
+        // och `bind_path_ok` nekar `..`, så inget utanför Nätlabbs mappar träffas.
+        [f, d]
+            if f == "-rf"
+                && (d == dir
+                    || d == svc
+                    || crate::services::path_ok(d)
+                    || crate::services::bind_path_ok(d)) =>
+        {
+            Ok(())
+        }
         [f, files @ ..] if f == "-f" && !files.is_empty() => {
-            if files
-                .iter()
-                .all(|p| run_path_ok(p) || crate::services::path_ok(p) || resolv_path_ok(p))
-            {
+            if files.iter().all(|p| {
+                run_path_ok(p)
+                    || crate::services::path_ok(p)
+                    || crate::services::bind_path_ok(p)
+                    || resolv_path_ok(p)
+            }) {
                 Ok(())
             } else {
                 Err(format!(
-                    "rm får bara ta bort filer under {dir} och {svc} samt nodernas resolv.conf"
+                    "rm får bara ta bort filer under {dir}, {svc} och {bind} samt nodernas \
+                     resolv.conf"
                 ))
             }
         }
         _ => Err(format!(
-            "rm får bara köras som `rm -rf KATALOG` eller `rm -f FIL...` under {dir} och {svc} \
-             samt nodernas resolv.conf"
+            "rm får bara köras som `rm -rf KATALOG` eller `rm -f FIL...` under {dir}, {svc} och \
+             {bind} samt nodernas resolv.conf"
         )),
     }
 }
@@ -1789,7 +1815,9 @@ fn script_args(kind: Script, rest: &[String]) -> R {
         Script::ServiceStop => match rest {
             [n, pid] if n == crate::services::STOP_NAME => {
                 // Bara pid-filer i en tjänstekatalog; `path_ok` nekar `..`.
-                if !crate::services::path_ok(pid) || !pid.ends_with(".pid") {
+                if !(crate::services::path_ok(pid) || crate::services::bind_path_ok(pid))
+                    || !pid.ends_with(".pid")
+                {
                     return Err(format!(
                         "stoppskriptets pid-fil {} ligger inte i en tjänstekatalog",
                         short(pid)
@@ -1800,25 +1828,21 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             _ => Err("stoppskriptet tar en pid-fil".into()),
         },
         Script::DnsSetup => {
-            let [n, dir, engine, pairs @ ..] = rest else {
-                return Err("DNS-skriptet tar katalog, motor och filer".into());
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("DNS-skriptet tar katalog och filer".into());
             };
             // Samma fasta form som tjänsteskriptet, men med zonfilerna
-            // `zones/NAMN.zone` och motorn `bind9` eller `dnsmasq`.
+            // `zones/NAMN.zone`. Bind9 skriver under /var/cache/bind, de
+            // andra motorerna under /run/natlabb/svc.
             if n != crate::dns::SETUP_NAME {
                 return Err("DNS-skriptet har fel skriptnamn".into());
             }
-            if !crate::services::dir_ok(dir) {
+            if !crate::dns::dir_ok(dir) {
                 return Err(format!(
-                    "DNS-serverns katalog {} ligger inte under {}",
+                    "DNS-serverns katalog {} ligger varken under {} eller {}",
                     short(dir),
-                    crate::services::RUN_DIR
-                ));
-            }
-            if !matches!(engine.as_str(), "bind9" | "dnsmasq") {
-                return Err(format!(
-                    "\"{}\" är inte en DNS-motor (bind9 eller dnsmasq)",
-                    short(engine)
+                    crate::services::RUN_DIR,
+                    crate::services::BIND_DIR
                 ));
             }
             if pairs.len() % 2 != 0 {
@@ -2998,7 +3022,9 @@ mod tests {
 
     #[test]
     fn the_service_stop_script_is_exact() {
-        let a = crate::services::stop_argv("srv1", 0);
+        let t = service_lab();
+        let n = t.nodes.iter().find(|n| n.name == "srv1").unwrap();
+        let a = crate::services::stop_argv(n, 0);
         assert_eq!(
             &a[..4],
             ["sh", "-c", crate::services::stop_script(), "natlabb-stop"]
@@ -3043,12 +3069,14 @@ mod tests {
             );
         }
         all_ok("dns", &cmds);
-        // Bind9-kopian, dnsmasq-formen och det fasta DNS-skriptet finns med.
+        // Bind9 (direkt från /usr/sbin), dnsmasq-formen och det fasta
+        // DNS-skriptet finns med.
         assert!(
             cmds.iter()
-                .any(|c| c.iter().any(|a| a.ends_with("/named")) && c.contains(&"-u".to_string())),
+                .any(|c| c.contains(&"/usr/sbin/named".to_string()) && c.contains(&"-u".to_string())),
             "{cmds:?}"
         );
+        assert!(!cmds.iter().any(|c| c.iter().any(|a| a.ends_with("/s0/named"))));
         assert!(cmds.iter().any(|c| c.contains(&"dnsmasq".to_string())
             && c.contains(&"-C".to_string())
             && c.contains(&"-x".to_string())));
@@ -3061,27 +3089,37 @@ mod tests {
 
     #[test]
     fn dns_programs_are_locked_down() {
-        ok(
-            "ip netns exec dns1 /run/natlabb/svc/dns1/s0/named -c /run/natlabb/svc/dns1/s0/service.conf -u root",
-        );
+        // Bind9 körs direkt med sin egen konfiguration under /var/cache/bind.
+        ok("ip netns exec dns1 /usr/sbin/named -c /var/cache/bind/natlabb/dns1/s0/service.conf -u root");
         ok(
             "ip netns exec dns1 dnsmasq -C /run/natlabb/svc/dns1/s0/service.conf -x /run/natlabb/svc/dns1/s0/service.pid",
         );
-        // Bara kopian i tjänstekatalogen, bara i en namnrymd, bara dess egen
-        // konfiguration och bara som root.
-        deny("/run/natlabb/svc/dns1/s0/named -c /run/natlabb/svc/dns1/s0/service.conf -u root");
+        // Bara i en namnrymd, bara under /var/cache/bind/natlabb, bara dess
+        // egen konfiguration och bara som root.
+        deny("/usr/sbin/named -c /var/cache/bind/natlabb/dns1/s0/service.conf -u root");
         deny("ip netns exec dns1 /usr/sbin/named -c /run/natlabb/svc/dns1/s0/service.conf -u root");
-        deny("ip netns exec dns1 /tmp/named -c /tmp/service.conf -u root");
-        deny("ip netns exec dns1 /run/natlabb/svc/dns1/s0/named -c /etc/bind/named.conf -u root");
+        deny("ip netns exec dns1 /usr/sbin/named -c /var/cache/bind/natlabb/../service.conf -u root");
+        deny("ip netns exec dns1 /usr/sbin/named -c /etc/bind/named.conf -u root");
+        deny("ip netns exec dns1 /usr/sbin/named -c /var/cache/bind/natlabb/dns1/s0/service.conf -u nobody");
+        deny("ip netns exec dns1 /usr/sbin/named -c /var/cache/bind/natlabb/dns1/s0/service.conf");
+        deny("ip netns exec dns1 /tmp/named -c /var/cache/bind/natlabb/dns1/s0/service.conf -u root");
+        // AppArmors profil gäller just /usr/sbin/named, inte andra sökvägar.
+        deny("ip netns exec dns1 /usr/bin/named -c /var/cache/bind/natlabb/dns1/s0/service.conf -u root");
+        // Kopian i tjänstekatalogen får inte köras längre.
         deny(
-            "ip netns exec dns1 /run/natlabb/svc/dns1/s0/named -c /run/natlabb/svc/dns1/s0/service.conf -u nobody",
+            "ip netns exec dns1 /run/natlabb/svc/dns1/s0/named -c /run/natlabb/svc/dns1/s0/service.conf -u root",
         );
-        deny("ip netns exec dns1 /run/natlabb/svc/dns1/s0/named -c /run/natlabb/svc/dns1/s0/service.conf");
         // dnsmasq som DNS-server: bara tjänstens egen konfiguration och pid-fil.
         deny("ip netns exec dns1 dnsmasq -C /etc/dnsmasq.conf -x /run/natlabb/svc/dns1/s0/service.pid");
         deny("ip netns exec dns1 dnsmasq -C /run/natlabb/svc/dns1/s0/service.conf -x /tmp/service.pid");
         deny("ip netns exec dns1 dnsmasq -C /run/natlabb/svc/dns1/s0/service.conf");
         deny("dnsmasq -C /run/natlabb/svc/dns1/s0/service.conf -x /run/natlabb/svc/dns1/s0/service.pid");
+        // Bind9:s pid-fil och logg får läsas, men bara under Nätlabbs mappar.
+        ok("cat /var/cache/bind/natlabb/dns1/s0/error.log");
+        ok("tail -n 40 /var/cache/bind/natlabb/dns1/s0/error.log");
+        ok("pkill -0 -F /var/cache/bind/natlabb/dns1/s0/service.pid");
+        deny("cat /var/cache/bind/db.root");
+        deny("cat /etc/bind/named.conf.local");
     }
 
     #[test]
@@ -3090,17 +3128,13 @@ mod tests {
         let n = t.nodes.iter().find(|n| n.name == "dns1").unwrap();
         let a = crate::dns::setup_argv(n, 0);
         assert!(check_with(&a, &fake()).is_ok());
-        // En annan motor är också en av de två.
+        // Bind9:s katalog under /var/cache/bind är också en tjänstekatalog.
         let mut ok2 = a.clone();
-        ok2[5] = "dnsmasq".into();
+        ok2[4] = "/run/natlabb/svc/dns1/s0".into();
         assert!(check_with(&ok2, &fake()).is_ok());
         // Fel katalog.
         let mut bad = a.clone();
         bad[4] = "/tmp/s0".into();
-        assert!(check(&bad).is_err());
-        // Fel motor.
-        let mut bad = a.clone();
-        bad[5] = "nginx".into();
         assert!(check(&bad).is_err());
         // Skriptnamnet och skriptets text är fasta.
         let mut bad = a.clone();
@@ -3112,17 +3146,17 @@ mod tests {
         let a = crate::dns::setup_argv(n, 0);
         // Bara `service.conf` och `zones/NAMN.zone`, och base64-kodat innehåll.
         for (i, name) in [
-            (6, "annat.conf"),
-            (6, "zones/../service.conf"),
-            (6, "zones/ont namn.zone"),
-            (8, "zones/exempel.se"),
+            (5, "annat.conf"),
+            (5, "zones/../service.conf"),
+            (5, "zones/ont namn.zone"),
+            (7, "zones/exempel.se"),
         ] {
             let mut bad = a.clone();
             bad[i] = name.into();
             assert!(check(&bad).is_err(), "{name}");
         }
         let mut bad = a.clone();
-        bad[7] = "#!/bin/sh".into();
+        bad[6] = "#!/bin/sh".into();
         assert!(check(&bad).is_err());
         // Ett udda antal filargument.
         let mut bad = a;
