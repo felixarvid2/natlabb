@@ -33,6 +33,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), in its own port space under /run/natlabb/svc. The template webbserver has a web server and a computer on a switch.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
 /// Kör MCP-servern tills stdin stängs.
@@ -172,7 +173,10 @@ fn edit_schema() -> Value {
                 "image": {"type": "string", "description": "Container only: image, e.g. alpine:latest or nginx:alpine (required unless existing)"},
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
-                "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"}
+                "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache"], "description": "Service only: web server engine for the device's first service (created if missing)"},
+                "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port 80 (created if missing)"},
+                "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
             op("load_template", "Replace the whole drawing with a template (see natlabb_list_templates).", json!({"id": {"type": "string"}}), &["id"]),
@@ -745,9 +749,19 @@ mod tests {
             .iter()
             .find(|o| o["properties"]["op"]["const"] == "set_device")
             .unwrap();
-        for f in ["azure_vm", "azure_addrs", "azure_routes", "azure_port"] {
+        for f in [
+            "azure_vm",
+            "azure_addrs",
+            "azure_routes",
+            "azure_port",
+            "service_engine",
+            "service_port",
+            "service_page",
+        ] {
             assert!(sd["properties"].get(f).is_some(), "{f}");
         }
+        let se = sd["properties"]["service_engine"]["enum"].as_array().unwrap();
+        assert!(se.iter().any(|e| e == "nginx") && se.iter().any(|e| e == "apache"));
         for o in ops {
             assert!(o["properties"]["op"]["const"].is_string());
         }
@@ -766,6 +780,7 @@ mod tests {
             json!({"op": "disconnect", "a": "a", "b": "b"}),
             json!({"op": "set_interface", "device": "a", "iface": "eth0", "addrs": ["1.2.3.4/24"], "vlan": {"Access": 10}}),
             json!({"op": "set_device", "name": "a", "gateway": "1.2.3.1"}),
+            json!({"op": "set_device", "name": "web1", "service_engine": "apache", "service_port": 8080, "service_page": "<h1>Hej</h1>"}),
             json!({"op": "auto_address"}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),

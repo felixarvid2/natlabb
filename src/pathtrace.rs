@@ -297,6 +297,9 @@ fn set_device(
         command: None,
         container_name: None,
         existing: None,
+        service_engine: None,
+        service_port: None,
+        service_page: None,
     }
 }
 

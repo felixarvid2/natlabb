@@ -12,7 +12,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::model::{Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Topology, VlanMode};
+use crate::model::{
+    Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Service, ServiceEngine, Topology, VlanMode,
+};
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
 pub const SOCKET_ENV: &str = "NATLABB_CONTROL_SOCKET";
@@ -139,6 +141,15 @@ pub enum Edit {
         container_name: Option<String>,
         /// Bara för Container: en container som redan finns och som bara kopplas in.
         existing: Option<bool>,
+        /// Bara för en nod med namnrymd: motorn för nodens första tjänst
+        /// (Nginx eller Apache). Skapar tjänsten om den saknas.
+        service_engine: Option<ServiceEngine>,
+        /// Bara för en nod med namnrymd: porten för nodens första tjänst
+        /// (0 = tjänstens standardport). Skapar tjänsten om den saknas.
+        service_port: Option<u16>,
+        /// Bara för en nod med namnrymd: egen HTML till den första tjänstens
+        /// startsida (tom = en enkel sida med nodens namn och adress).
+        service_page: Option<String>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -457,6 +468,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             command,
             container_name,
             existing,
+            service_engine,
+            service_port,
+            service_page,
         } => {
             let id = find_node(t, name)?;
             let kind = t.node(id).unwrap().kind;
@@ -487,6 +501,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if (gateway.is_some() || forwarding.is_some() || nft.is_some()) && !kind.has_netns() {
                 bail!(
                     "Gateway, vidarebefordran och brandvägg gäller Pc, Router och Host, inte {}.",
+                    kind.label()
+                );
+            }
+            if (service_engine.is_some() || service_port.is_some() || service_page.is_some())
+                && !t.node(id).unwrap().creates_netns()
+            {
+                bail!(
+                    "service_engine, service_port och service_page gäller en dator, router eller värd \
+                     med egen namnrymd, inte {}.",
                     kind.label()
                 );
             }
@@ -626,6 +649,30 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     "ny container".into()
                 });
+            }
+            if service_engine.is_some() || service_port.is_some() || service_page.is_some() {
+                // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
+                // den, så att t.ex. bara porten kan sättas.
+                if n.ns.services.is_empty() {
+                    n.ns.services.push(Service::default());
+                }
+                let s = &mut n.ns.services[0];
+                if let Some(e) = service_engine {
+                    s.engine = *e;
+                    parts.push(format!("tjänstemotor {}", e.label()));
+                }
+                if let Some(p) = service_port {
+                    s.port = *p;
+                    parts.push(if *p == 0 {
+                        "tjänsten på standardporten".into()
+                    } else {
+                        format!("tjänsteport {p}")
+                    });
+                }
+                if let Some(x) = service_page {
+                    s.page = x.clone();
+                    parts.push("egen HTML till tjänsten".into());
+                }
             }
             Ok(format!(
                 "Ändrade \"{name}\": {}.",
@@ -1835,6 +1882,55 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("Okänd avbild"), "{e}");
+    }
+
+    #[test]
+    fn set_device_services() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "web1"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        // Fälten skapar tjänsten om den saknas.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "web1", "service_engine": "apache",
+                   "service_port": 8080, "service_page": "<h1>Hej</h1>"}),
+        )
+        .unwrap();
+        let s = &node(&t, "web1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].engine, ServiceEngine::Apache);
+        assert_eq!(s[0].port, 8080);
+        assert_eq!(s[0].page, "<h1>Hej</h1>");
+        // Bara porten ändras; motor och HTML är kvar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "web1", "service_port": 0}),
+        )
+        .unwrap();
+        let s = &node(&t, "web1").ns.services;
+        assert_eq!(s[0].port, 0);
+        assert_eq!(s[0].engine, ServiceEngine::Apache);
+        assert_eq!(s[0].page, "<h1>Hej</h1>");
+        // Andra fält lämnar tjänsterna i fred.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "web1", "gateway": "10.30.0.10"}),
+        )
+        .unwrap();
+        assert_eq!(node(&t, "web1").ns.services.len(), 1);
+        // En switch har ingen namnrymd att köra tjänsten i.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw", "service_port": 80}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("service_engine"), "{e}");
+        assert!(node(&t, "sw").ns.services.is_empty());
     }
 
     #[test]
