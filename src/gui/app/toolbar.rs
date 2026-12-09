@@ -1,6 +1,7 @@
 //! Verktygsraden överst och verktygspanelen till vänster (enhetstyper, kabel, markering).
 
 use super::*;
+use crate::model::Appliance;
 
 impl App {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, changed_since_build: bool) {
@@ -151,11 +152,13 @@ impl App {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn tool_button(
         ui: &mut egui::Ui,
         selected: bool,
         label: &str,
         kind: Option<NodeKind>,
+        appliance: Option<Appliance>,
         cable: bool,
         sub: &str,
         tip: &str,
@@ -180,9 +183,12 @@ impl App {
             ui.painter().rect_filled(rect, 4.0, bg);
         }
         let icon = egui::Rect::from_min_size(rect.min + Vec2::new(4.0, 3.0), Vec2::splat(32.0));
-        match kind {
-            Some(k) => canvas::paint_icon(ui.painter(), icon, k, if selected { fg } else { strong }),
-            None if cable => {
+        match (kind, appliance) {
+            (Some(k), _) => canvas::paint_icon(ui.painter(), icon, k, if selected { fg } else { strong }),
+            (None, Some(a)) => {
+                canvas::paint_appliance_icon(ui.painter(), icon, a, if selected { fg } else { strong })
+            }
+            (None, None) if cable => {
                 ui.painter().line_segment(
                     [
                         icon.left_bottom() + Vec2::new(3.0, -6.0),
@@ -191,7 +197,7 @@ impl App {
                     egui::Stroke::new(2.5, fg),
                 );
             }
-            None => {
+            (None, None) => {
                 ui.painter().text(
                     icon.center(),
                     Align2::CENTER_CENTER,
@@ -240,6 +246,7 @@ impl App {
             self.canvas.tool == Tool::Select,
             "Markera",
             None,
+            None,
             false,
             "",
             "Klicka på enheter och kablar för att välja dem och flytta dem",
@@ -253,6 +260,7 @@ impl App {
             ui,
             self.canvas.tool == Tool::Cable,
             "Kabel",
+            None,
             None,
             true,
             "",
@@ -275,6 +283,7 @@ impl App {
                     self.canvas.tool == Tool::Place(kind),
                     kind.label(),
                     Some(kind),
+                    None,
                     false,
                     sub,
                     tip,
@@ -283,6 +292,25 @@ impl App {
                 self.feat.rects.push((Highlight::Palette(kind), r.rect));
                 if r.clicked() {
                     self.canvas.tool = Tool::Place(kind);
+                    self.canvas.cable_from = None;
+                }
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Förinställningar").strong());
+            for appliance in Appliance::ALL {
+                let (sub, tip) = appliance.help();
+                let r = Self::tool_button(
+                    ui,
+                    matches!(self.canvas.tool, Tool::PlaceAppliance(a) if a == appliance),
+                    appliance.label(),
+                    None,
+                    Some(appliance),
+                    false,
+                    sub,
+                    tip,
+                );
+                if r.clicked() {
+                    self.canvas.tool = Tool::PlaceAppliance(appliance);
                     self.canvas.cable_from = None;
                 }
             }

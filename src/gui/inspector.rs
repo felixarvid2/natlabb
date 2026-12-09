@@ -11,8 +11,8 @@ use crate::azure::{self, Account, AzVm};
 #[path = "inspector_live.rs"]
 mod live;
 use crate::model::{
-    Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface, Topology,
-    VlanMode, Vxlan,
+    Appliance, Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface,
+    Topology, VlanMode, Vxlan,
 };
 use crate::plan;
 use crate::status::StatusMap;
@@ -95,6 +95,11 @@ pub enum InspectorAction {
     ContainerLogs(NodeId),
     ContainerConsole(NodeId),
     ContainerWindow,
+    /// Starta om tjänsten `index` på noden.
+    ServiceRestart {
+        node: NodeId,
+        index: usize,
+    },
     ResetDisk(NodeId),
     InstallQemu,
     AzureOpenWindow,
@@ -565,6 +570,10 @@ fn node_view(
 
         if kind == NodeKind::Container {
             live::container_section(ui, n, id, info, actions);
+        }
+
+        if !n.ns.services.is_empty() || n.appliance == Appliance::Webbserver {
+            live::services_section(ui, n, id, info, actions);
         }
 
         if kind.has_netns() {

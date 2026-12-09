@@ -11,12 +11,19 @@ use super::*;
 use crate::addressing;
 use crate::control::{self, ControlServer, Pending, Request, Response};
 use crate::deps::{self, Tool as DepTool};
+use crate::services;
 use crate::vm::{self, Prepared};
 
 pub(super) struct Download {
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     rx: Receiver<anyhow::Result<PathBuf>>,
+}
+
+/// En omstart av en tjänst som pågår i bakgrunden.
+pub(super) struct SvcOp {
+    what: String,
+    rx: Receiver<Result<(), String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +64,7 @@ pub(super) struct Feat {
     pub plan_finished: Option<(bool, Option<(String, String)>)>,
     pub last_event: Option<(String, Instant)>,
     pub rects: Vec<(Highlight, egui::Rect)>,
+    pub svc_ops: Vec<SvcOp>,
     pub dl_view: HashMap<String, (u64, u64)>,
     pub run_set: HashSet<NodeId>,
     pub start_set: HashSet<NodeId>,
@@ -106,6 +114,78 @@ impl App {
 
     pub(super) fn qemu_missing(&self) -> bool {
         self.feat.missing.iter().any(|t| qemu_related(t))
+    }
+
+    /// Startar om en tjänst: stoppar den (fel ignoreras), väntar tills pid-filen
+    /// slutar svara och startar den sedan. Körs i bakgrunden så att gränssnittet
+    /// inte stannar.
+    pub(super) fn service_restart(&mut self, id: NodeId, index: usize) {
+        if self.applied.is_none() {
+            self.message("Nätet är inte byggt", "Bygg nätet först, så att tjänsten finns.");
+            return;
+        }
+        let Some(exec) = self.live_exec() else {
+            self.message(
+                "Inte ansluten",
+                "Tryck på Anslut i verktygsfältet och försök igen.",
+            );
+            return;
+        };
+        let Some(n) = self.topo.node(id) else { return };
+        let Some(s) = n.ns.services.get(index) else {
+            return;
+        };
+        let what = format!("Omstart av {}", services::describe(s));
+        let (stop, start) = services::restart_argv(n, index);
+        let stop = services::in_ns(n, stop);
+        let start = services::in_ns(n, start);
+        let check = services::check_argv(&n.name, index);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            // Stoppet får misslyckas: tjänsten kan redan vara stoppad.
+            let _ = exec.run_blocking(stop, Duration::from_secs(10));
+            for _ in 0..30 {
+                if !exec.run_blocking(check.clone(), Duration::from_secs(2)).ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let o = exec.run_blocking(start, Duration::from_secs(20));
+            let r = if o.ok() {
+                Ok(())
+            } else {
+                let e = o.stderr.trim();
+                Err(if e.is_empty() {
+                    "kommandot misslyckades".to_string()
+                } else {
+                    e.to_string()
+                })
+            };
+            let _ = tx.send(r);
+        });
+        self.feat.svc_ops.push(SvcOp { what, rx });
+    }
+
+    /// Svar från omstarter i bakgrunden.
+    pub(super) fn service_tick(&mut self, ctx: &egui::Context) {
+        let mut done: Vec<(String, Result<(), String>)> = Vec::new();
+        self.feat.svc_ops.retain(|op| match op.rx.try_recv() {
+            Ok(r) => {
+                done.push((op.what.clone(), r));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (what, r) in done {
+            match r {
+                Ok(()) => self.toast(format!("{what} klar.")),
+                Err(e) => self.message(&format!("{what} misslyckades"), e),
+            }
+        }
+        if !self.feat.svc_ops.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
     }
 
     pub(super) fn event(&mut self, text: impl Into<String>) {
@@ -543,6 +623,7 @@ impl App {
             .copied()
             .collect();
         self.feat.qemu_missing = self.qemu_missing();
+        self.service_tick(ctx);
         self.vm_tick(ctx);
         self.control_tick(ctx);
         if self.feat.tutorial.is_some() {
@@ -1108,6 +1189,7 @@ impl App {
                 None => "Dra en kabel: klicka på den första enheten och sedan på nästa.".into(),
             },
             Tool::Place(k) => format!("Klicka i ritytan för att placera: {}.", k.label()),
+            Tool::PlaceAppliance(a) => format!("Klicka i ritytan för att placera: {}.", a.label()),
             Tool::Select => {
                 if self.topo.nodes.is_empty() {
                     return "Välj en enhet i listan till vänster och klicka i ritytan.".into();

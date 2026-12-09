@@ -344,6 +344,33 @@ pub fn stop_argv(node: &str, index: usize) -> Vec<String> {
     vec!["pkill".to_string(), "-F".to_string(), pid_path(node, index)]
 }
 
+/// argv som kontrollerar om tjänsten kör: `pkill -0 -F` mot pid-filen.
+/// Kommandot lyckas bara när processen i pid-filen finns.
+pub fn check_argv(node: &str, index: usize) -> Vec<String> {
+    vec![
+        "pkill".to_string(),
+        "-0".to_string(),
+        "-F".to_string(),
+        pid_path(node, index),
+    ]
+}
+
+/// argv som startar om tjänsten: först stoppet, sedan starten.
+pub fn restart_argv(n: &Node, index: usize) -> (Vec<String>, Vec<String>) {
+    (stop_argv(&n.name, index), start_argv(n, index))
+}
+
+/// `argv` inuti nodens namnrymd (`ip netns exec NS`), eller oförändrad när
+/// noden kör i datorns egen namnrymd (en `Host` som är datorn själv).
+pub fn in_ns(n: &Node, argv: Vec<String>) -> Vec<String> {
+    let Some(ns) = n.netns() else {
+        return argv;
+    };
+    let mut v: Vec<String> = ["ip", "netns", "exec", ns].map(String::from).to_vec();
+    v.extend(argv);
+    v
+}
+
 /// Pid-filen som ett start- eller stoppkommando gäller, om det är en tjänst.
 /// `annotate` använder den för att ge starten ett ångra-kommando.
 pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
@@ -506,6 +533,31 @@ mod tests {
             Some("/run/natlabb/svc/pc1/s0/service.pid")
         );
         assert!(pid_in_argv(&["dnsmasq", "--pid-file=/x.pid"]).is_none());
+    }
+
+    #[test]
+    fn kontroll_och_omstart() {
+        assert_eq!(
+            check_argv("pc1", 0),
+            ["pkill", "-0", "-F", "/run/natlabb/svc/pc1/s0/service.pid"]
+                .map(String::from)
+                .to_vec()
+        );
+        let n = node();
+        let (stop, start) = restart_argv(&n, 0);
+        assert_eq!(stop, stop_argv("pc1", 0));
+        assert_eq!(start, start_argv(&n, 0));
+        // I en namnrymd läggs `ip netns exec` framför.
+        let a = in_ns(&n, start.clone());
+        assert_eq!(&a[..4], ["ip", "netns", "exec", "pc1"]);
+        assert_eq!(&a[4..], start.as_slice());
+        // En värd som är datorn själv har ingen namnrymd.
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Host, [0.0, 0.0]);
+        let host = t.node_mut(id).unwrap();
+        host.name = "vard".into();
+        host.ns.in_root = true;
+        assert_eq!(in_ns(host, start.clone()), start);
     }
 
     #[test]

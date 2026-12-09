@@ -46,8 +46,9 @@
 //!   nätverk och andra rättigheter nekas, och `rm` finns inte: en container tas
 //!   bort av ett registrerat skript som först kontrollerar etiketten.
 //! - **Filer.** `rm` bara på `/run/natlabb/dhcp` och `/run/natlabb/svc` med
-//!   filerna där, `rmdir` bara `/run/natlabb` och de två mapparna; `pkill -F`
-//!   bara mot pid-filer där; skrivning (`tcpdump -w`, fångstfil) bara under
+//!   filerna där, `rmdir` bara `/run/natlabb` och de två mapparna; `cat` och
+//!   `tail -n N` läser bara filer där; `pkill -F` och `pkill -0 -F` bara mot
+//!   pid-filer där; skrivning (`tcpdump -w`, fångstfil) bara under
 //!   hemkatalog, `/tmp`, `/var/tmp`, `/run/user`, `/run/natlabb`, `/mnt`
 //!   och `/media`.
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
@@ -400,9 +401,11 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "nginx" => nginx(ctx, args),
         "apache2" => apache2(ctx, args),
         "pkill" => match args {
+            // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
+            [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
             [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
             _ => Err(
-                "pkill får bara köras som `pkill -F PID-FIL` mot en pid-fil under /run/natlabb/dhcp eller /run/natlabb/svc"
+                "pkill får bara köras som `pkill -F PID-FIL` eller `pkill -0 -F PID-FIL` mot en pid-fil under /run/natlabb/dhcp eller /run/natlabb/svc"
                     .into(),
             ),
         },
@@ -440,8 +443,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             qemu(args)
         }
         "cat" => match args {
-            // DHCP-serverns lånefil och logg (inspektören läser dem).
-            [p] if run_path_ok(p) => Ok(()),
+            // DHCP-serverns lånefil och logg samt tjänsternas pid-fil och loggar.
+            [p] if run_path_ok(p) || crate::services::path_ok(p) => Ok(()),
             [p] if ["/proc/sys/net/", "/proc/net/", "/sys/class/net/"]
                 .iter()
                 .any(|d| p.starts_with(d))
@@ -449,17 +452,24 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             {
                 plain(p)
             }
-            _ => Err("cat får bara läsa under /proc/sys/net/, /proc/net/ och /sys/class/net/".into()),
+            _ => Err(
+                "cat får bara läsa under /run/natlabb/dhcp, /run/natlabb/svc, /proc/sys/net/, /proc/net/ och /sys/class/net/"
+                    .into(),
+            ),
         },
         "tail" => match args {
             [n, k, p]
-                if n == "-n" && k.len() <= 6 && k.chars().all(|c| c.is_ascii_digit()) && run_path_ok(p) =>
+                if n == "-n"
+                    && k.len() <= 6
+                    && k.chars().all(|c| c.is_ascii_digit())
+                    && (run_path_ok(p) || crate::services::path_ok(p)) =>
             {
                 Ok(())
             }
             _ => Err(format!(
-                "tail får bara köras som `tail -n N FIL` under {}",
-                crate::dhcp::RUN_DIR
+                "tail får bara köras som `tail -n N FIL` under {} eller {}",
+                crate::dhcp::RUN_DIR,
+                crate::services::RUN_DIR
             )),
         },
         "echo" | "true" | "false" => plain_all(args),
@@ -2715,6 +2725,16 @@ mod tests {
         deny("pkill -F /etc/x.pid");
         deny("pkill -F /run/natlabb/svc/srv1/s0/service.conf");
         ok("pkill -F /run/natlabb/svc/srv1/s0/service.pid");
+        // Läget läses med `-0`, som bara frågar om processen finns.
+        ok("pkill -0 -F /run/natlabb/svc/srv1/s0/service.pid");
+        deny("pkill -0 -F /etc/x.pid");
+        deny("pkill -0 sshd");
+        // Pid-filen och loggarna får läsas, men bara under tjänstekatalogen.
+        ok("cat /run/natlabb/svc/srv1/s0/service.pid");
+        ok("cat /run/natlabb/svc/srv1/s0/access.log");
+        deny("cat /run/natlabb/svc/../etc/passwd");
+        ok("tail -n 40 /run/natlabb/svc/srv1/s0/error.log");
+        deny("tail -n 40 /etc/passwd");
         // Filer får bara tas bort under tjänstekatalogen.
         ok("rm -rf /run/natlabb/svc/srv1/s0");
         ok("rm -rf /run/natlabb/svc");

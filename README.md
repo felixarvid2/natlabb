@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin och Befintligt gränssnitt.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt och Webbserver.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -87,6 +87,23 @@ Inspektorn för en DHCP-server visar **Aktiva lån** och **DHCP-logg**. Loggen v
 Valideringen före bygget varnar bland annat för pooler utanför nätet, pooler som är mindre än antalet klienter, klienter utan server och två servrar i samma nät. Hjälp → **Så fungerar DHCP i Nätlabb** förklarar stegen.
 
 Mallen **dhcp** ("Labb: DHCP och relä") visar router on a stick med VLAN 10 och 20. Routern r1 är DHCP-server för VLAN 10. För VLAN 20 vidarebefordrar r1 till en egen DHCP-server, dhcp1.
+
+## Webbserver (tjänster)
+
+Palettposten **Webbserver** skapar en dator med en webbserver. Koppla den till en switch, ge den en adress och bygg nätet. Då startar Nätlabb värdens egen webbserver inuti datorns namnrymd och skriver startsidan. Öppna den från en annan dator med `curl http://ADRESS/` eller i en webbläsare.
+
+Inspektorn för en nod med tjänster visar **Tjänster**:
+
+- **Motor:** Nginx eller Apache.
+- **Port:** vilken port servern lyssnar på. 0 betyder standardporten 80.
+- **Egen HTML:** startsidans innehåll. Lämnas det tomt blir det en enkel sida med nodens namn och adress.
+- **Läge:** om tjänsten kör, alltså om pid-filen svarar.
+- **Senaste loggraderna:** de sista raderna ur `access.log` och `error.log`.
+- **Starta om** stoppar och startar tjänsten igen.
+
+Varje tjänst får en egen katalog under `/run/natlabb/svc/<nod>/s<nummer>/` med konfiguration, pid-fil, loggar och startsida. Därför krockar en webbserver i labbet aldrig med en webbserver på datorn, och Nätlabb rör aldrig datorns `/etc`. Loggarna läses genom hjälpprocessen, som bara får läsa under `/run/natlabb/svc`.
+
+Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
 
 ## Routingtabell, ARP och MAC-tabell
 

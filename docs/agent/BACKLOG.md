@@ -59,12 +59,17 @@ Gemensamt för uppgifterna nedan:
   `src/services.rs` med Nginx- och Apache-konfiguration, startsida, base64-skript och
   pid-fil, planens "Tjänster"-steg, kontroll av att motorn finns (varning), förhandsgranskning
   och `tests/real_services.rs` där `curl` hämtar sidan för båda motorerna.
-- [ ] Tjänster i gränssnittet: palettpost, inspektor och liveinfo.
+- [x] Tjänster i gränssnittet: palettpost, inspektor och liveinfo.
   Palettposten "Webbserver" skapar en dator med `Appliance::Webbserver` och en egen ikon;
   inspektorn får en sektion för nodens tjänster (motor Nginx/Apache, port, egen HTML) och
   liveinfon visar om tjänsten kör (pid-filen), de senaste loggraderna (`access.log`/`error.log`
   via hjälpprocessen) och en knapp som startar om den. Läs loggarna genom `allow.rs` (bara
   under `/run/natlabb/svc`). README får ett avsnitt om tjänster.
+  Klart: Palettposten "Webbserver" placerar en dator med `Appliance::Webbserver` och en egen
+  ikon (en dator med en jordglob). Inspektorn har en "Tjänster"-sektion med motor, port, egen
+  HTML, körläge från pid-filen, de senaste raderna ur `access.log` och `error.log` samt knappen
+  "Starta om". Loggar och läget läses genom hjälpprocessen, och `allow.rs` tillåter `cat`,
+  `tail -n` och `pkill -0 -F` under `/run/natlabb/svc`. README har ett avsnitt om tjänster.
 - [ ] Tjänster i CLI och MCP samt mall och dokumentation.
   `Edit::SetDevice` får tjänstefälten (motor, port, egen HTML) så att CLI:t och MCP:n kan
   sätta dem som inspektorn, med tester. En mall "Webbserver" med två datorer på en switch.
