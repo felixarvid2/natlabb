@@ -1,0 +1,2321 @@
+//! Tillåtelselistan för hjälpprocessen som körs som root.
+//!
+//! `helper::serve` anropar [`check`] för varje `Run` innan något startas. Ett
+//! kommando körs bara om programmet finns i listan och argumenten klarar
+//! programmets egen kontroll. Allt annat nekas med en svensk förklaring
+//! ("Nekad av säkerhetsregel: ..."). Listan är byggd efter vad Nätlabb själv
+//! skickar (planer, DHCP, fångst, avläsning, VM, uppdatering) plus det som
+//! konsolen i en enhet behöver; testerna kör varje mall genom den.
+//!
+//! # Regler
+//!
+//! - **Program.** Ett blankt namn (`ip`) hittas via `PATH`; en sökväg måste
+//!   ligga i `/usr/sbin`, `/sbin`, `/usr/bin`, `/bin`, `/usr/local/sbin`
+//!   eller `/usr/local/bin`. Okända program nekas.
+//! - **Ingen skalsyntax.** Argument med NUL, radbrytning (utom regeltexten
+//!   till `nft` och de registrerade skripten) eller över 4 KiB nekas.
+//!   `sh -c SKRIPT namn arg...` tillåts bara när SKRIPT är byte för byte ett
+//!   av de skript Nätlabb själv skickar (se `scripts`); argumenten efter
+//!   skriptet kontrolleras för sig. `bash FIL.sh` (Skript-fliken) tillåts för
+//!   en `.sh`-fil under hemkatalog, `/tmp` med flera. Ett interaktivt skal
+//!   (`bash`, `sh`) tillåts bara inuti en namnrymd.
+//! - **Namn.** Gränssnitt, namnrymder och bryggor ska matcha
+//!   `[A-Za-z0-9_.@:-]{1,15}` och får inte börja med `-`.
+//! - **`ip netns exec NS KOMMANDO...`** kontrollerar NS och sedan KOMMANDO
+//!   för sig, som inne i en namnrymd. `ip -n NS ...` likaså.
+//! - **Skyddade resurser** (bara datorns egen namnrymd, alltså utan
+//!   `ip netns exec`/`ip -n`): `ip link del/set/add`, `ip addr add/del/flush`,
+//!   `ip route`, `ip neigh`, `ip tuntap`, `sysctl -w` och `ovs-vsctl
+//!   add-port/del-port/del-br` nekas för `lo`, fysiska nätverkskort (de som
+//!   har `/sys/class/net/X/device`) och gränssnittet som bär datorns
+//!   standardrutt (`/proc/net/route`, `/proc/net/ipv6_route`). `ip route`
+//!   får aldrig ändra standardrutten (`default`, `0.0.0.0/0`, `::/0`) eller
+//!   tömma tabellen i datorns namnrymd. `ip link del lo` nekas överallt.
+//!   Namn som inte är skyddade tillåts: användaren får döpa sina enheter fritt,
+//!   så Nätlabbs egna går inte att skilja ut. Att koppla in ett fysiskt kort
+//!   i en switch (`External`) nekas alltså; virtuella kort (`virbr0`,
+//!   `vnet3`) går bra.
+//! - **Paket.** Bara `apt-get update`, `apt-get install -y PAKET...` (eller
+//!   en `.deb` under `/tmp`, `/var/tmp` eller en katalog som heter `natlabb`
+//!   under en hemkatalog) och `dpkg -i FIL.deb`. Inga `-o`-flaggor.
+//! - **Filer.** `rm` bara på `/run/natlabb/dhcp` och filerna där, `rmdir` bara `/run/natlabb`; `pkill -F`
+//!   bara mot pid-filer där; skrivning (`tcpdump -w`, fångstfil) bara under
+//!   hemkatalog, `/tmp`, `/var/tmp`, `/run/user`, `/run/natlabb`, `/mnt`
+//!   och `/media`.
+//! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
+//!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
+//!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
+//!   Användarens `extra_args` som inte följer det här nekas.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+type R = Result<(), String>;
+
+/// Vad som är skyddat på den här datorn. Egen trait så att testerna slipper
+/// beroende av datorns riktiga gränssnitt.
+pub trait Host {
+    /// `Some(förklaring)` om gränssnittet `name` i datorns namnrymd inte får röras.
+    fn protected(&self, name: &str) -> Option<String>;
+}
+
+/// Skälet för ett fysiskt nätverkskort som inte bär standardrutten. Ett
+/// sådant får kopplas till och från en brygga i labben (noden "Befintligt
+/// gränssnitt"), men inte tas bort, stängas av eller få nya adresser.
+pub const PHYSICAL: &str = "ett fysiskt nätverkskort";
+
+/// Läser `/sys/class/net` och `/proc/net/route` på riktigt.
+pub struct RealHost;
+
+impl Host for RealHost {
+    fn protected(&self, name: &str) -> Option<String> {
+        if name == "lo" {
+            return Some("loopback".into());
+        }
+        if default_route_devs().iter().any(|d| d == name) {
+            return Some("bär datorns standardrutt".into());
+        }
+        if Path::new("/sys/class/net").join(name).join("device").exists() {
+            return Some(PHYSICAL.into());
+        }
+        None
+    }
+}
+
+/// Gränssnitten som har en standardrutt (IPv4 och IPv6) i datorns namnrymd.
+fn default_route_devs() -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(s) = std::fs::read_to_string("/proc/net/route") {
+        for l in s.lines().skip(1) {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() >= 8 && f[1] == "00000000" && f[7] == "00000000" {
+                v.push(f[0].to_string());
+            }
+        }
+    }
+    if let Ok(s) = std::fs::read_to_string("/proc/net/ipv6_route") {
+        for l in s.lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() >= 10 && f[0] == "0".repeat(32) && f[1] == "00" {
+                v.push(f[9].to_string());
+            }
+        }
+    }
+    v
+}
+
+/// Får det här kommandot köras som root? `Err` är skälet, på svenska.
+pub fn check(argv: &[String]) -> Result<(), String> {
+    check_with(argv, &RealHost)
+}
+
+/// Som `check` men med en egen uppfattning om vad som är skyddat.
+pub fn check_with(argv: &[String], host: &dyn Host) -> Result<(), String> {
+    if argv.is_empty() {
+        return Err("tomt kommando".into());
+    }
+    if argv.len() > 512 {
+        return Err("för många argument (högst 512)".into());
+    }
+    for a in argv {
+        if a.contains('\0') {
+            return Err("argument får inte innehålla NUL-tecken".into());
+        }
+        if a.len() > 256 * 1024 {
+            return Err("ett argument är för långt".into());
+        }
+    }
+    run(Ctx { in_ns: false, host }, argv)
+}
+
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    /// Körs kommandot inuti en namnrymd (`ip netns exec`, `ip -n`)?
+    in_ns: bool,
+    host: &'a dyn Host,
+}
+
+// ---------------------------------------------------------------- småkontroller
+
+fn plain(a: &str) -> R {
+    if a.len() > 4096 {
+        return Err("ett argument är längre än 4096 tecken".into());
+    }
+    if a.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
+        return Err("argument får inte innehålla radbrytning".into());
+    }
+    Ok(())
+}
+
+fn plain_all(args: &[String]) -> R {
+    args.iter().try_for_each(|a| plain(a))
+}
+
+/// `[A-Za-z0-9_.@:-]{1,15}`, utan inledande bindestreck.
+fn name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 15
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | ':' | '-'))
+}
+
+fn need_name(what: &str, s: &str) -> R {
+    if name_ok(s) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} \"{}\" är inget giltigt namn (bokstäver, siffror och _ . @ : -, högst 15 tecken)",
+            short(s)
+        ))
+    }
+}
+
+fn short(s: &str) -> String {
+    s.chars().take(40).collect()
+}
+
+/// Ett ord utan tecken som skalet eller en flagga skulle tolka: för adresser,
+/// tal och nyckelord i `ip`, `wg`, `ovs-vsctl` ...
+fn tok_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '_' | '.' | ':' | '/' | ',' | '@' | '%' | '=' | '+' | '~' | '-' | '[' | ']'
+                )
+        })
+}
+
+fn need_tok(s: &str) -> R {
+    if tok_ok(s) {
+        Ok(())
+    } else {
+        Err(format!(
+            "\"{}\" innehåller tecken som inte är tillåtna här",
+            short(s)
+        ))
+    }
+}
+
+fn is_num(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 10 && s.chars().all(|c| c.is_ascii_digit())
+}
+
+fn need_num(what: &str, s: &str) -> R {
+    if is_num(s) {
+        Ok(())
+    } else {
+        Err(format!("{what} måste vara ett tal (fick \"{}\")", short(s)))
+    }
+}
+
+fn path_clean(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.ends_with('/')
+        && p.len() <= 1024
+        && !p.chars().any(|c| c.is_control())
+        && !p
+            .split('/')
+            .skip(1)
+            .any(|c| c.is_empty() || c == ".." || c == ".")
+        && !p.contains("/.ssh/")
+        && !p.contains("/.gnupg/")
+}
+
+const WRITE_DIRS: &[&str] = &[
+    "/tmp/",
+    "/var/tmp/",
+    "/home/",
+    "/root/",
+    "/run/user/",
+    "/run/natlabb/",
+    "/mnt/",
+    "/media/",
+];
+
+/// Här får Nätlabb skriva (fångstfiler, FIFO:r) och köra egna skript.
+fn write_path_ok(p: &str) -> bool {
+    path_clean(p) && WRITE_DIRS.iter().any(|d| p.starts_with(d))
+}
+
+/// Här får diskavbilder, ISO-filer och startfiler ligga.
+fn image_path_ok(p: &str) -> bool {
+    path_clean(p)
+        && (WRITE_DIRS.iter().any(|d| p.starts_with(d))
+            || [
+                "/var/lib/libvirt/",
+                "/var/lib/natlabb/",
+                "/usr/share/",
+                "/srv/",
+                "/opt/",
+            ]
+            .iter()
+            .any(|d| p.starts_with(d)))
+}
+
+fn run_path_ok(p: &str) -> bool {
+    p.strip_prefix(crate::dhcp::RUN_DIR)
+        .and_then(|r| r.strip_prefix('/'))
+        .is_some_and(|r| !r.is_empty() && path_clean(p) && !p.contains(' '))
+}
+
+/// `.deb` som får installeras: under `/tmp`, `/var/tmp` eller i en katalog som
+/// heter `natlabb` under en hemkatalog (programmets cachekatalog).
+fn deb_path_ok(p: &str) -> bool {
+    if !path_clean(p) || !p.ends_with(".deb") || p.contains(' ') {
+        return false;
+    }
+    let name = p.rsplit('/').next().unwrap_or("");
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '~' | ':' | '-'))
+    {
+        return false;
+    }
+    p.starts_with("/tmp/")
+        || p.starts_with("/var/tmp/")
+        || ((p.starts_with("/home/") || p.starts_with("/root/"))
+            && p.split('/').rev().skip(1).any(|c| c == "natlabb"))
+}
+
+fn protect(ctx: Ctx, name: &str, what: &str) -> R {
+    if ctx.in_ns {
+        return Ok(());
+    }
+    match ctx.host.protected(name) {
+        Some(why) => Err(format!(
+            "{name} är skyddat ({why}); {what} på datorns egna gränssnitt, loopback och standardrutten är inte tillåtet"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Som `protect`, men ett fysiskt nätverkskort (som inte bär standardrutten)
+/// får kopplas in i en brygga: det är vad noden "Befintligt gränssnitt" gör.
+fn protect_attach(ctx: Ctx, name: &str, what: &str) -> R {
+    if !ctx.in_ns && ctx.host.protected(name).as_deref() == Some(PHYSICAL) {
+        return Ok(());
+    }
+    protect(ctx, name, what)
+}
+
+fn prog_name(p: &str) -> Result<&str, String> {
+    const DIRS: [&str; 6] = [
+        "/usr/sbin/",
+        "/sbin/",
+        "/usr/bin/",
+        "/bin/",
+        "/usr/local/sbin/",
+        "/usr/local/bin/",
+    ];
+    if let Some(rest) = DIRS.iter().find_map(|d| p.strip_prefix(d)) {
+        if rest.is_empty() || rest.contains('/') {
+            return Err(format!("sökvägen {} är inte ett program", short(p)));
+        }
+        return Ok(rest);
+    }
+    if p.contains('/') {
+        return Err(format!(
+            "programmet {} ligger inte i en tillåten programkatalog",
+            short(p)
+        ));
+    }
+    Ok(p)
+}
+
+// ---------------------------------------------------------------- huvudväxel
+
+fn run(ctx: Ctx, argv: &[String]) -> R {
+    let Some(first) = argv.first() else {
+        return Err("tomt kommando efter ip netns exec".into());
+    };
+    let prog = prog_name(first)?;
+    let args = &argv[1..];
+    match prog {
+        "ip" => ip(ctx, args),
+        "bridge" => bridge(args),
+        "ovs-vsctl" => ovs_vsctl(ctx, args),
+        "ovs-appctl" => match args {
+            [c, br] if c == "fdb/show" => need_name("Bryggan", br),
+            _ => Err("ovs-appctl får bara köras som `fdb/show BRYGGA`".into()),
+        },
+        "wireguard-go" => match args {
+            [n] => need_name("Gränssnittet", n),
+            _ => Err("wireguard-go tar exakt ett gränssnittsnamn".into()),
+        },
+        "wg" => wg(args),
+        "sysctl" => sysctl(ctx, args),
+        "nft" => nft(ctx, args),
+        "iptables" | "ip6tables" | "iptables-save" | "ip6tables-save" => {
+            need_ns(ctx, prog)?;
+            plain_all(args)?;
+            if let Some(a) = args.iter().find(|a| matches!(a.as_str(), "-M" | "--modprobe")) {
+                return Err(format!("{prog} får inte köras med {a}"));
+            }
+            Ok(())
+        }
+        "tcpdump" => tcpdump(args),
+        "dnsmasq" => dnsmasq(args),
+        "dhclient" => dhclient(args),
+        "udhcpc" => udhcpc(args),
+        "pkill" => match args {
+            [f, p] if f == "-F" && run_path_ok(p) => Ok(()),
+            _ => Err("pkill får bara köras som `pkill -F PID-FIL` mot en fil under /run/natlabb/dhcp".into()),
+        },
+        "rm" => rm(args),
+        "rmdir" => match args {
+            [d] if d == crate::dhcp::RUN_PARENT || d == crate::dhcp::RUN_DIR => Ok(()),
+            _ => Err(format!("rmdir får bara ta bort {}", crate::dhcp::RUN_PARENT)),
+        },
+        "ping" | "ping6" => ping(args),
+        "apt-get" => apt_get(args),
+        "dpkg" => match args {
+            [f, p] if matches!(f.as_str(), "-i" | "--install") && deb_path_ok(p) => Ok(()),
+            _ => Err(
+                "dpkg får bara köras som `dpkg -i FIL.deb` (under /tmp eller programmets cachekatalog)"
+                    .into(),
+            ),
+        },
+        "env" => env(ctx, args),
+        "sh" | "bash" | "dash" => shell(ctx, prog, args),
+        p if p.starts_with("qemu-system-")
+            && p[12..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            qemu(args)
+        }
+        "cat" => match args {
+            // DHCP-serverns lånefil och logg (inspektören läser dem).
+            [p] if run_path_ok(p) => Ok(()),
+            [p] if ["/proc/sys/net/", "/proc/net/", "/sys/class/net/"]
+                .iter()
+                .any(|d| p.starts_with(d))
+                && !p.contains("..") =>
+            {
+                plain(p)
+            }
+            _ => Err("cat får bara läsa under /proc/sys/net/, /proc/net/ och /sys/class/net/".into()),
+        },
+        "tail" => match args {
+            [n, k, p]
+                if n == "-n" && k.len() <= 6 && k.chars().all(|c| c.is_ascii_digit()) && run_path_ok(p) =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "tail får bara köras som `tail -n N FIL` under {}",
+                crate::dhcp::RUN_DIR
+            )),
+        },
+        "echo" | "true" | "false" => plain_all(args),
+        "sleep" => match args {
+            [n] if n.len() <= 7 && n.chars().all(|c| c.is_ascii_digit() || c == '.') && !n.is_empty() => {
+                Ok(())
+            }
+            _ => Err("sleep tar ett tal".into()),
+        },
+        "hostname" if args.is_empty() => Ok(()),
+        "hostname" => Err("hostname får inte ändra datorns namn".into()),
+        "ifconfig" | "route" | "arp" => {
+            need_ns(ctx, prog)?;
+            plain_all(args)
+        }
+        "ethtool" => ethtool(ctx, args),
+        "curl" => curl(args),
+        "wget" => wget(args),
+        "nc" | "ncat" | "netcat" => {
+            plain_all(args)?;
+            deny_flags(
+                prog,
+                args,
+                &["-e", "-c", "--exec", "--sh-exec", "--lua-exec", "-X"],
+            )
+        }
+        "traceroute" | "traceroute6" | "tracepath" | "tracepath6" | "arping" | "ss" | "netstat"
+        | "nslookup" | "host" | "mtr" | "iperf" | "iperf3" | "telnet" => {
+            plain_all(args)?;
+            deny_flags(
+                prog,
+                args,
+                &["-F", "--file", "--logfile", "--pidfile", "-K", "--kill"],
+            )
+        }
+        "dig" => {
+            plain_all(args)?;
+            deny_flags(prog, args, &["-f", "-k"])
+        }
+        other => Err(format!(
+            "programmet \"{}\" är inte i listan över tillåtna program",
+            short(other)
+        )),
+    }
+}
+
+fn need_ns(ctx: Ctx, prog: &str) -> R {
+    if ctx.in_ns {
+        Ok(())
+    } else {
+        Err(format!(
+            "{prog} får bara köras inuti en namnrymd (ip netns exec NS {prog} ...)"
+        ))
+    }
+}
+
+fn deny_flags(prog: &str, args: &[String], deny: &[&str]) -> R {
+    for a in args {
+        if deny.contains(&a.as_str())
+            || deny
+                .iter()
+                .any(|d| d.starts_with("--") && a.starts_with(&format!("{d}=")))
+        {
+            return Err(format!("flaggan {a} är inte tillåten för {prog}"));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- ip
+
+const LINK_TYPES: &[&str] = &[
+    "veth",
+    "bridge",
+    "vxlan",
+    "vlan",
+    "wireguard",
+    "dummy",
+    "macvlan",
+    "macvtap",
+    "ipvlan",
+    "bond",
+    "vrf",
+    "bridge_slave",
+    "bond_slave",
+];
+
+fn ip(ctx: Ctx, args: &[String]) -> R {
+    let mut ctx = ctx;
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') {
+        match args[i].as_str() {
+            "-j" | "-json" | "-s" | "-stats" | "-d" | "-details" | "-4" | "-6" | "-o" | "-oneline"
+            | "-br" | "-brief" | "-p" | "-pretty" | "-c" | "-color" | "-a" | "-all" | "-h" | "-human"
+            | "-t" | "-ts" => {}
+            "-n" | "-netns" => {
+                let Some(ns) = args.get(i + 1) else {
+                    return Err("ip -n saknar namnrymd".into());
+                };
+                need_name("Namnrymden", ns)?;
+                ctx.in_ns = true;
+                i += 1;
+            }
+            other => return Err(format!("ip-flaggan {} är inte tillåten", short(other))),
+        }
+        i += 1;
+    }
+    let Some(obj) = args.get(i) else {
+        return Err("ip behöver ett objekt (link, addr, route, neigh, netns, tuntap)".into());
+    };
+    let rest = &args[i + 1..];
+    match obj.as_str() {
+        "netns" | "ne" | "netn" => ip_netns(ctx, rest),
+        "link" | "l" | "li" | "lin" => ip_link(ctx, rest),
+        "addr" | "address" | "a" | "ad" | "add" | "addre" => ip_addr(ctx, rest),
+        "route" | "r" | "ro" | "rou" | "rout" => ip_route(ctx, rest),
+        "neigh" | "neighbor" | "neighbour" | "n" | "nei" | "neig" => ip_neigh(ctx, rest),
+        "tuntap" | "tap" => ip_tuntap(ctx, rest),
+        other => Err(format!("ip {} är inte tillåtet", short(other))),
+    }
+}
+
+fn ip_netns(ctx: Ctx, args: &[String]) -> R {
+    let Some(verb) = args.first() else {
+        return Ok(());
+    };
+    let rest = &args[1..];
+    match verb.as_str() {
+        "list" | "ls" | "show" | "list-id" | "monitor" if rest.is_empty() => Ok(()),
+        "add" | "del" | "delete" => match rest {
+            [ns] => need_name("Namnrymden", ns),
+            _ => Err(format!("ip netns {verb} tar exakt ett namn")),
+        },
+        "identify" | "pids" => plain_all(rest).and_then(|_| rest.iter().try_for_each(|a| need_tok(a))),
+        "exec" => {
+            let Some(ns) = rest.first() else {
+                return Err("ip netns exec saknar namnrymd".into());
+            };
+            need_name("Namnrymden", ns)?;
+            let inner = &rest[1..];
+            if inner.is_empty() {
+                return Err("ip netns exec saknar kommando".into());
+            }
+            run(Ctx { in_ns: true, ..ctx }, inner)
+        }
+        other => Err(format!("ip netns {} är inte tillåtet", short(other))),
+    }
+}
+
+/// Verifierar nyckelord och namn i en lista med `ip link add/set`-argument.
+fn link_opts(args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        need_tok(a)?;
+        match a {
+            "name" | "dev" | "link" | "master" => {
+                let v = args.get(i + 1).ok_or_else(|| format!("{a} saknar värde"))?;
+                need_name("Gränssnittet", v)?;
+                i += 1;
+            }
+            "netns" => {
+                let v = args.get(i + 1).ok_or("netns saknar värde")?;
+                if !is_num(v) {
+                    need_name("Namnrymden", v)?;
+                }
+                i += 1;
+            }
+            "type" => {
+                let v = args.get(i + 1).ok_or("type saknar värde")?;
+                if !LINK_TYPES.contains(&v.as_str()) {
+                    return Err(format!("länktypen \"{}\" är inte tillåten", short(v)));
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Gränssnittet ett `ip`-kommando gäller: `dev NAMN` eller första ordet.
+fn target_dev(args: &[String]) -> Result<&str, String> {
+    let name = match args.first().map(String::as_str) {
+        Some("dev") => args.get(1),
+        _ => args.first(),
+    };
+    let Some(n) = name else {
+        return Err("kommandot saknar gränssnitt".into());
+    };
+    need_name("Gränssnittet", n)?;
+    Ok(n)
+}
+
+/// Värdet efter `dev` i en lista, om det finns.
+fn dev_of(args: &[String]) -> Option<&str> {
+    args.iter()
+        .position(|a| a == "dev")
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+fn ip_link(ctx: Ctx, args: &[String]) -> R {
+    let verb = args.first().map(String::as_str).unwrap_or("show");
+    let rest = if args.is_empty() { args } else { &args[1..] };
+    match verb {
+        "show" | "list" | "ls" => link_opts(rest),
+        "add" => {
+            link_opts(rest)?;
+            if !rest.iter().any(|a| a == "type") {
+                return Err("ip link add saknar type".into());
+            }
+            Ok(())
+        }
+        "del" | "delete" => {
+            let n = target_dev(rest)?;
+            link_opts(rest)?;
+            if n == "lo" {
+                return Err("lo får aldrig tas bort".into());
+            }
+            protect(ctx, n, "ip link del")
+        }
+        "set" => {
+            let n = target_dev(rest)?;
+            link_opts(if rest.first().map(String::as_str) == Some("dev") {
+                &rest[2..]
+            } else {
+                &rest[1..]
+            })?;
+            let tail: Vec<&str> = if rest.first().map(String::as_str) == Some("dev") {
+                rest[2..].iter().map(String::as_str).collect()
+            } else {
+                rest[1..].iter().map(String::as_str).collect()
+            };
+            // Koppla in eller ur en brygga och slå på: tillåtet för ett
+            // fysiskt kort som användaren lagt in som "Befintligt gränssnitt".
+            let attach = matches!(
+                tail.as_slice(),
+                ["master", _] | ["nomaster"] | ["up"] | ["master", _, "up"]
+            );
+            if attach {
+                protect_attach(ctx, n, "ip link set")
+            } else {
+                protect(ctx, n, "ip link set")
+            }
+        }
+        other => Err(format!("ip link {} är inte tillåtet", short(other))),
+    }
+}
+
+fn ip_addr(ctx: Ctx, args: &[String]) -> R {
+    let verb = args.first().map(String::as_str).unwrap_or("show");
+    let rest = if args.is_empty() { args } else { &args[1..] };
+    let toks = |a: &[String]| -> R {
+        for (i, t) in a.iter().enumerate() {
+            need_tok(t)?;
+            if t == "dev" || t == "master" {
+                need_name("Gränssnittet", a.get(i + 1).ok_or("dev saknar värde")?)?;
+            }
+        }
+        Ok(())
+    };
+    match verb {
+        "show" | "list" | "ls" => toks(rest),
+        "dev" | "up" | "scope" | "to" | "label" | "type" | "master" | "vrf" => toks(args),
+        "add" | "del" | "delete" | "replace" | "change" => {
+            toks(rest)?;
+            let d = dev_of(rest).ok_or("ip addr kräver dev NAMN")?;
+            protect(ctx, d, &format!("ip addr {verb}"))
+        }
+        "flush" => {
+            toks(rest)?;
+            let d = dev_of(rest).ok_or("ip addr flush kräver dev NAMN (annars töms alla gränssnitt)")?;
+            protect(ctx, d, "ip addr flush")
+        }
+        other => Err(format!("ip addr {} är inte tillåtet", short(other))),
+    }
+}
+
+fn is_default_dest(t: &str) -> bool {
+    matches!(
+        t,
+        "default"
+            | "0.0.0.0/0"
+            | "0/0"
+            | "::/0"
+            | "0.0.0.0"
+            | "::"
+            | "0.0.0.0/1"
+            | "128.0.0.0/1"
+            | "::/1"
+            | "8000::/1"
+    )
+}
+
+fn ip_route(ctx: Ctx, args: &[String]) -> R {
+    let verb = args.first().map(String::as_str).unwrap_or("show");
+    let known = matches!(
+        verb,
+        "show" | "list" | "ls" | "get" | "flush" | "add" | "del" | "delete" | "replace" | "change" | "append"
+    );
+    // Utan verb (`ip route`, `ip route 10.0.0.0/24`) är det `show`.
+    let (verb, rest) = if known && !args.is_empty() {
+        (verb, &args[1..])
+    } else {
+        ("show", args)
+    };
+    for (i, t) in rest.iter().enumerate() {
+        need_tok(t)?;
+        if matches!(t.as_str(), "dev" | "oif" | "iif") {
+            need_name("Gränssnittet", rest.get(i + 1).ok_or("dev saknar värde")?)?;
+        }
+    }
+    if matches!(verb, "show" | "list" | "ls" | "get") {
+        return Ok(());
+    }
+    if ctx.in_ns {
+        return Ok(());
+    }
+    // Datorns egen namnrymd.
+    if let Some(t) = rest.iter().find(|t| is_default_dest(t)) {
+        return Err(format!(
+            "ip route {verb} {t} i datorns namnrymd skulle ändra standardrutten; kör det inuti en namnrymd"
+        ));
+    }
+    if verb == "flush" {
+        let d = dev_of(rest).ok_or("ip route flush i datorns namnrymd kräver dev NAMN")?;
+        return protect(ctx, d, "ip route flush");
+    }
+    if let Some(d) = dev_of(rest) {
+        protect(ctx, d, &format!("ip route {verb}"))?;
+    }
+    Ok(())
+}
+
+fn ip_neigh(ctx: Ctx, args: &[String]) -> R {
+    let verb = args.first().map(String::as_str).unwrap_or("show");
+    let rest = if args.is_empty() { args } else { &args[1..] };
+    for (i, t) in rest.iter().enumerate() {
+        need_tok(t)?;
+        if t == "dev" {
+            need_name("Gränssnittet", rest.get(i + 1).ok_or("dev saknar värde")?)?;
+        }
+    }
+    match verb {
+        "show" | "list" | "ls" | "get" => Ok(()),
+        "add" | "del" | "delete" | "replace" | "change" | "append" | "flush" => {
+            let d = dev_of(rest);
+            if verb == "flush" && d.is_none() && !ctx.in_ns {
+                return Err("ip neigh flush i datorns namnrymd kräver dev NAMN".into());
+            }
+            match d {
+                Some(d) => protect(ctx, d, &format!("ip neigh {verb}")),
+                None => Ok(()),
+            }
+        }
+        other if rest.is_empty() && tok_ok(other) => Ok(()),
+        other => Err(format!("ip neigh {} är inte tillåtet", short(other))),
+    }
+}
+
+fn ip_tuntap(ctx: Ctx, args: &[String]) -> R {
+    let verb = args.first().map(String::as_str).unwrap_or("show");
+    let rest = if args.is_empty() { args } else { &args[1..] };
+    for (i, t) in rest.iter().enumerate() {
+        need_tok(t)?;
+        if t == "dev" {
+            need_name("Gränssnittet", rest.get(i + 1).ok_or("dev saknar värde")?)?;
+        }
+    }
+    match verb {
+        "show" | "list" | "ls" => Ok(()),
+        "add" | "del" | "delete" => {
+            let d = dev_of(rest).ok_or("ip tuntap kräver dev NAMN")?;
+            if !rest.iter().any(|a| a == "mode") {
+                return Err("ip tuntap kräver mode tap eller tun".into());
+            }
+            protect(ctx, d, &format!("ip tuntap {verb}"))
+        }
+        other => Err(format!("ip tuntap {} är inte tillåtet", short(other))),
+    }
+}
+
+fn bridge(args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') {
+        if !matches!(args[i].as_str(), "-s" | "-d" | "-j" | "-p" | "-o" | "-n") {
+            return Err(format!("bridge-flaggan {} är inte tillåten", short(&args[i])));
+        }
+        i += 1;
+    }
+    match args.get(i).map(String::as_str) {
+        Some("fdb" | "link" | "vlan" | "mdb") => i += 1,
+        _ => return Err("bridge får bara visa fdb, link, vlan eller mdb".into()),
+    }
+    if matches!(args.get(i).map(String::as_str), Some("show" | "list")) {
+        i += 1;
+    }
+    let rest = &args[i..];
+    for (k, t) in rest.iter().enumerate() {
+        need_tok(t)?;
+        if matches!(t.as_str(), "dev" | "br") {
+            need_name("Gränssnittet", rest.get(k + 1).ok_or("saknar värde")?)?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Open vSwitch och WireGuard
+
+fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
+    for seg in args.split(|a| a == "--") {
+        let mut s = seg;
+        while let Some(f) = s.first() {
+            if !f.starts_with("--") {
+                break;
+            }
+            let ok = matches!(
+                f.as_str(),
+                "--may-exist" | "--if-exists" | "--no-wait" | "--bare" | "--no-headings"
+            ) || (["--format=", "--columns=", "--timeout="]
+                .iter()
+                .any(|p| f.starts_with(p))
+                && tok_ok(&f[2..]));
+            if !ok {
+                return Err(format!("ovs-vsctl-flaggan {} är inte tillåten", short(f)));
+            }
+            s = &s[1..];
+        }
+        let Some(verb) = s.first() else { continue };
+        let rest = &s[1..];
+        let table_ok = |t: &str| {
+            matches!(
+                t.to_ascii_lowercase().as_str(),
+                "bridge" | "port" | "interface" | "open_vswitch"
+            )
+        };
+        match verb.as_str() {
+            "show" | "list-br" if rest.is_empty() => {}
+            "list-ports" | "list-ifaces" | "br-exists" | "port-to-br" | "iface-to-br" => match rest {
+                [n] => need_name("Namnet", n)?,
+                _ => return Err(format!("ovs-vsctl {verb} tar ett namn")),
+            },
+            "add-br" => {
+                let n = rest.first().ok_or("add-br saknar namn")?;
+                need_name("Bryggan", n)?;
+                protect(ctx, n, "ovs-vsctl add-br")?;
+                rest[1..].iter().try_for_each(|a| need_tok(a))?;
+            }
+            "del-br" => match rest {
+                [n] => {
+                    need_name("Bryggan", n)?;
+                    protect(ctx, n, "ovs-vsctl del-br")?;
+                }
+                _ => return Err("del-br tar exakt ett namn".into()),
+            },
+            "add-port" => {
+                let [br, port, opts @ ..] = rest else {
+                    return Err("add-port tar brygga och port".into());
+                };
+                need_name("Bryggan", br)?;
+                need_name("Porten", port)?;
+                protect_attach(ctx, port, "ovs-vsctl add-port")?;
+                opts.iter().try_for_each(|a| need_tok(a))?;
+            }
+            "del-port" => {
+                let (br, port) = match rest {
+                    [p] => (None, p),
+                    [b, p] => (Some(b), p),
+                    _ => return Err("del-port tar [brygga] port".into()),
+                };
+                if let Some(b) = br {
+                    need_name("Bryggan", b)?;
+                }
+                need_name("Porten", port)?;
+                protect_attach(ctx, port, "ovs-vsctl del-port")?;
+            }
+            "list" | "find" | "get" => {
+                let t = rest.first().ok_or("saknar tabell")?;
+                if !table_ok(t) {
+                    return Err(format!("ovs-vsctl-tabellen \"{}\" är inte tillåten", short(t)));
+                }
+                rest[1..].iter().try_for_each(|a| need_tok(a))?;
+            }
+            "set" => {
+                let [t, rec, cols @ ..] = rest else {
+                    return Err("set tar tabell, post och kolumner".into());
+                };
+                if !table_ok(t) || t.eq_ignore_ascii_case("open_vswitch") {
+                    return Err(format!(
+                        "ovs-vsctl set på tabellen \"{}\" är inte tillåtet",
+                        short(t)
+                    ));
+                }
+                need_name("Posten", rec)?;
+                if cols.is_empty() {
+                    return Err("set saknar kolumner".into());
+                }
+                cols.iter().try_for_each(|a| need_tok(a))?;
+            }
+            other => return Err(format!("ovs-vsctl {} är inte tillåtet", short(other))),
+        }
+    }
+    Ok(())
+}
+
+fn b64_ok(s: &str) -> bool {
+    (43..=44).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
+fn wg(args: &[String]) -> R {
+    match args.first().map(String::as_str) {
+        Some("show") => {
+            let rest = &args[1..];
+            match rest {
+                [] => Ok(()),
+                [i] => need_name("Gränssnittet", i),
+                [i, what] => {
+                    need_name("Gränssnittet", i)?;
+                    if matches!(
+                        what.as_str(),
+                        "latest-handshakes"
+                            | "endpoints"
+                            | "transfer"
+                            | "allowed-ips"
+                            | "peers"
+                            | "persistent-keepalive"
+                            | "listen-port"
+                            | "public-key"
+                            | "dump"
+                    ) {
+                        Ok(())
+                    } else {
+                        Err(format!("wg show {} är inte tillåtet", short(what)))
+                    }
+                }
+                _ => Err("wg show tar högst gränssnitt och ett fält".into()),
+            }
+        }
+        Some("set") => {
+            let rest = &args[1..];
+            let (ifc, mut kv) = rest.split_first().ok_or("wg set saknar gränssnitt")?;
+            need_name("Gränssnittet", ifc)?;
+            while let Some((k, tail)) = kv.split_first() {
+                let (v, tail) = tail.split_first().ok_or_else(|| format!("{k} saknar värde"))?;
+                match k.as_str() {
+                    "private-key" | "preshared-key" if !write_path_ok(v) && !image_path_ok(v) => {
+                        return Err(format!(
+                            "nyckelfilen {} ligger inte på en tillåten plats",
+                            short(v)
+                        ));
+                    }
+                    "private-key" | "preshared-key" => {}
+                    "peer" if b64_ok(v) => {}
+                    "peer" => return Err("peer-nyckeln är ingen giltig WireGuard-nyckel".into()),
+                    "endpoint" | "allowed-ips" => need_tok(v)?,
+                    "listen-port" | "persistent-keepalive" | "fwmark" => need_num(k, v)?,
+                    other => return Err(format!("wg set {} är inte tillåtet", short(other))),
+                }
+                kv = tail;
+            }
+            Ok(())
+        }
+        _ => Err("wg får bara köras som `wg show ...` eller `wg set ...`".into()),
+    }
+}
+
+// ---------------------------------------------------------------- sysctl och nft
+
+fn sysctl(ctx: Ctx, args: &[String]) -> R {
+    let mut writes = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "-w" | "--write" | "-n" | "--values" | "-q" | "--quiet" => {}
+            s if s.starts_with('-') => return Err(format!("sysctl-flaggan {} är inte tillåten", short(s))),
+            s if s.contains('=') => writes.push(s),
+            s => {
+                if !(s.starts_with("net.")
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+                {
+                    return Err("sysctl får bara läsa nycklar under net.".into());
+                }
+            }
+        }
+    }
+    for w in writes {
+        let (k, v) = w.split_once('=').unwrap_or((w, ""));
+        need_num("Värdet", v)?;
+        if !k
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        {
+            return Err(format!("sysctl-nyckeln {} har ogiltiga tecken", short(k)));
+        }
+        if ctx.in_ns {
+            if !["net.ipv4.", "net.ipv6.", "net.netfilter.", "net.bridge."]
+                .iter()
+                .any(|p| k.starts_with(p))
+            {
+                return Err(format!("sysctl får inte ändra {}", short(k)));
+            }
+        } else {
+            // Datorns egen namnrymd: bara ett enskilt kort, aldrig `all` eller `default`.
+            let dev = k
+                .strip_prefix("net.ipv6.conf.")
+                .and_then(|r| r.strip_suffix(".disable_ipv6"))
+                .ok_or_else(|| {
+                    format!(
+                        "sysctl -w {} i datorns namnrymd är inte tillåtet (bara net.ipv6.conf.GRÄNSSNITT.disable_ipv6)",
+                        short(k)
+                    )
+                })?;
+            if matches!(dev, "all" | "default") || !name_ok(dev) {
+                return Err("sysctl får inte ändra all/default i datorns namnrymd".into());
+            }
+            protect(ctx, dev, "sysctl -w")?;
+        }
+    }
+    Ok(())
+}
+
+fn nft(ctx: Ctx, args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') && args[i].len() > 1 {
+        match args[i].as_str() {
+            "-a" | "-n" | "-nn" | "-s" | "-j" | "-c" | "--check" | "-N" | "-y" => {}
+            "-f" => {
+                // Bara stdin: en fil kunde läsas och visas i felutskriften.
+                need_ns(ctx, "nft -f")?;
+                return if args.get(i + 1).map(String::as_str) == Some("-") && args.len() == i + 2 {
+                    Ok(())
+                } else {
+                    Err("nft -f får bara läsa från stdin (-f -)".into())
+                };
+            }
+            other => return Err(format!("nft-flaggan {} är inte tillåten", short(other))),
+        }
+        i += 1;
+    }
+    let rest = &args[i..];
+    let Some(first) = rest.first() else {
+        return Err("nft saknar kommando".into());
+    };
+    if first.split_whitespace().next() == Some("list") && !first.contains('\n') {
+        return rest.iter().try_for_each(|a| plain(a));
+    }
+    need_ns(ctx, "nft (ändra regler)")?;
+    for a in rest {
+        if a.len() > 128 * 1024 {
+            return Err("nft-reglerna är för långa".into());
+        }
+        if a.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == "include")
+        {
+            return Err("nft-regler får inte använda include".into());
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- fångst, DHCP, filer
+
+fn tcpdump(args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        plain(a)?;
+        if a.starts_with('-') && a.len() > 1 {
+            match a {
+                "-U" | "-n" | "-nn" | "-l" | "-q" | "-v" | "-vv" | "-vvv" | "-e" | "-p" | "-t" | "-tt"
+                | "-ttt" | "-tttt" | "-N" | "-x" | "-xx" | "-X" | "-XX" | "-A" | "-S" => {}
+                "-i" => {
+                    let v = args.get(i + 1).ok_or("-i saknar gränssnitt")?;
+                    if v != "any" {
+                        need_name("Gränssnittet", v)?;
+                    }
+                    i += 1;
+                }
+                "-c" | "-s" | "-B" => {
+                    need_num(a, args.get(i + 1).ok_or("saknar värde")?)?;
+                    i += 1;
+                }
+                "-Q" => {
+                    let v = args.get(i + 1).map(String::as_str);
+                    if !matches!(v, Some("in" | "out" | "inout")) {
+                        return Err("-Q tar in, out eller inout".into());
+                    }
+                    i += 1;
+                }
+                "-w" | "-r" => {
+                    let v = args.get(i + 1).ok_or("saknar fil")?;
+                    if v != "-" && !write_path_ok(v) {
+                        return Err(format!(
+                            "tcpdump {a} {} ligger utanför de tillåtna katalogerna",
+                            short(v)
+                        ));
+                    }
+                    i += 1;
+                }
+                other => return Err(format!("tcpdump-flaggan {} är inte tillåten", short(other))),
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+const DNSMASQ_FLAGS: &[&str] = &[
+    "port",
+    "bind-interfaces",
+    "except-interface",
+    "conf-file",
+    "no-hosts",
+    "no-resolv",
+    "dhcp-authoritative",
+    "log-dhcp",
+    "user",
+    "group",
+    "pid-file",
+    "dhcp-leasefile",
+    "log-facility",
+    "interface",
+    "dhcp-range",
+    "dhcp-option",
+    "dhcp-relay",
+    "keep-in-foreground",
+    "no-daemon",
+];
+
+fn dnsmasq(args: &[String]) -> R {
+    for a in args {
+        let Some(body) = a.strip_prefix("--") else {
+            return Err(format!("dnsmasq-argumentet {} är inte en --flagga", short(a)));
+        };
+        let (k, v) = body.split_once('=').map_or((body, None), |(k, v)| (k, Some(v)));
+        if !DNSMASQ_FLAGS.contains(&k) {
+            return Err(format!("dnsmasq-flaggan --{k} är inte tillåten"));
+        }
+        let v = v.unwrap_or("");
+        match k {
+            "conf-file" if v != "/dev/null" => {
+                return Err("dnsmasq --conf-file får bara vara /dev/null".into());
+            }
+            "user" | "group" if v != "root" => return Err(format!("dnsmasq --{k} får bara vara root")),
+            "pid-file" | "dhcp-leasefile" | "log-facility" if !run_path_ok(v) => {
+                return Err(format!("dnsmasq --{k} måste peka under /run/natlabb/dhcp"));
+            }
+            "port" => need_num("Porten", v)?,
+            _ => {}
+        }
+        if v.chars().any(|c| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-'))
+        }) {
+            return Err(format!("dnsmasq --{k} innehåller ogiltiga tecken"));
+        }
+    }
+    Ok(())
+}
+
+fn dhclient(args: &[String]) -> R {
+    let script = crate::dhcp::client_script_path();
+    let mut i = 0;
+    let mut ifaces = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-4" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
+            "-pf" | "-lf" => {
+                let v = args.get(i + 1).ok_or("saknar fil")?;
+                if !run_path_ok(v) {
+                    return Err("dhclient-filer måste ligga under /run/natlabb/dhcp".into());
+                }
+                i += 1;
+            }
+            "-cf" if args.get(i + 1).map(String::as_str) == Some("/dev/null") => i += 1,
+            "-sf" if args.get(i + 1) == Some(&script) => i += 1,
+            "-cf" | "-sf" => return Err("dhclient -cf/-sf har ett värde som inte är tillåtet".into()),
+            a if a.starts_with('-') => return Err(format!("dhclient-flaggan {} är inte tillåten", short(a))),
+            a => {
+                need_name("Gränssnittet", a)?;
+                ifaces += 1;
+            }
+        }
+        i += 1;
+    }
+    if ifaces != 1 {
+        return Err("dhclient tar exakt ett gränssnitt".into());
+    }
+    Ok(())
+}
+
+fn udhcpc(args: &[String]) -> R {
+    let script = crate::dhcp::client_script_path();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-b" | "-f" | "-n" | "-q" => {}
+            "-p" if args.get(i + 1).is_some_and(|v| run_path_ok(v)) => i += 1,
+            "-i" => {
+                need_name("Gränssnittet", args.get(i + 1).ok_or("-i saknar värde")?)?;
+                i += 1;
+            }
+            "-s" if args.get(i + 1) == Some(&script) => i += 1,
+            other => return Err(format!("udhcpc-argumentet {} är inte tillåtet", short(other))),
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn rm(args: &[String]) -> R {
+    let dir = crate::dhcp::RUN_DIR;
+    match args {
+        [f, d] if f == "-rf" && d == dir => Ok(()),
+        [f, files @ ..] if f == "-f" && !files.is_empty() => {
+            if files.iter().all(|p| run_path_ok(p)) {
+                Ok(())
+            } else {
+                Err(format!("rm får bara ta bort filer direkt under {dir}"))
+            }
+        }
+        _ => Err(format!(
+            "rm får bara köras som `rm -rf {dir}` eller `rm -f FIL...` under {dir}"
+        )),
+    }
+}
+
+// ---------------------------------------------------------------- nätverksverktyg
+
+fn ping(args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        plain(a)?;
+        if a.starts_with('-') && a.len() > 1 {
+            match a {
+                "-n" | "-q" | "-4" | "-6" | "-D" | "-U" | "-v" | "-a" | "-A" | "-d" | "-r" | "-O" | "-B" => {}
+                "-c" | "-W" | "-w" | "-i" | "-s" | "-t" | "-I" | "-M" | "-Q" | "-S" | "-p" | "-F" | "-m" => {
+                    need_tok(args.get(i + 1).ok_or("flaggan saknar värde")?)?;
+                    i += 1;
+                }
+                other => return Err(format!("ping-flaggan {} är inte tillåten", short(other))),
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn ethtool(ctx: Ctx, args: &[String]) -> R {
+    // Stäng av checksumme-avlastning i en labbnamnrymd (Open vSwitch i
+    // användarläge räknar annars inte om UDP-checksumman och DHCP-svar kastas).
+    if let [k, dev, rest @ ..] = args
+        && k == "-K"
+        && ctx.in_ns
+        && !rest.is_empty()
+        && rest.len() % 2 == 0
+    {
+        need_name("Gränssnittet", dev)?;
+        for pair in rest.chunks(2) {
+            if !matches!(pair[0].as_str(), "tx" | "rx") || !matches!(pair[1].as_str(), "on" | "off") {
+                return Err("ethtool -K får bara ändra tx/rx".into());
+            }
+        }
+        return Ok(());
+    }
+    for a in args {
+        plain(a)?;
+        if a.starts_with('-') {
+            if !matches!(
+                a.as_str(),
+                "-S" | "-i"
+                    | "-k"
+                    | "-g"
+                    | "-a"
+                    | "-c"
+                    | "-P"
+                    | "-T"
+                    | "-l"
+                    | "-m"
+                    | "--driver"
+                    | "--statistics"
+                    | "--show-features"
+                    | "--show-ring"
+                    | "--show-pause"
+            ) {
+                return Err(format!(
+                    "ethtool-flaggan {} är inte tillåten (bara läsning)",
+                    short(a)
+                ));
+            }
+        } else {
+            need_name("Gränssnittet", a)?;
+        }
+    }
+    Ok(())
+}
+
+fn curl(args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        plain(a)?;
+        match a {
+            "-o" | "--output" | "-D" | "--dump-header" => {
+                let v = args.get(i + 1).map(String::as_str);
+                if !matches!(v, Some("/dev/null" | "-")) {
+                    return Err(format!("curl {a} får bara skriva till /dev/null eller stdout"));
+                }
+                i += 1;
+            }
+            "-O" | "--remote-name" | "--remote-name-all" | "-K" | "--config" | "-T" | "--upload-file"
+            | "-c" | "--cookie-jar" | "--trace" | "--trace-ascii" | "-J" | "--output-dir"
+            | "--create-dirs" | "--libcurl" => {
+                return Err(format!(
+                    "curl-flaggan {a} är inte tillåten (skulle skriva eller läsa filer)"
+                ));
+            }
+            _ => {
+                let cluster = a.len() > 2
+                    && a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a[1..].chars().all(|c| c.is_ascii_alphabetic());
+                if cluster && a[1..].chars().any(|c| "oODKTcJ".contains(c)) {
+                    return Err(format!(
+                        "curl-flaggan {a} är inte tillåten (skulle skriva eller läsa filer)"
+                    ));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn wget(args: &[String]) -> R {
+    let mut to_stdout = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        plain(a)?;
+        match a {
+            "-O" | "--output-document" => {
+                match args.get(i + 1).map(String::as_str) {
+                    Some("-" | "/dev/null") => to_stdout = true,
+                    _ => return Err("wget -O får bara skriva till - eller /dev/null".into()),
+                }
+                i += 1;
+            }
+            "-O-" | "-qO-" | "-O/dev/null" | "-qO/dev/null" | "--spider" => to_stdout = true,
+            "-i" | "--input-file" | "-P" | "--directory-prefix" | "-r" | "-m" | "-b" | "-a" | "-o"
+            | "--append-output" | "--output-file" | "--post-file" | "-e" | "--execute" | "-x" | "-N"
+            | "-c" => {
+                return Err(format!("wget-flaggan {a} är inte tillåten"));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if to_stdout {
+        Ok(())
+    } else {
+        Err("wget måste skriva till stdout (wget -qO- URL) eller köras med --spider".into())
+    }
+}
+
+// ---------------------------------------------------------------- paket
+
+fn pkg_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 100
+        && p.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && !p.ends_with(['-', '+'])
+        && p.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-'))
+}
+
+fn apt_get(args: &[String]) -> R {
+    let mut yes = false;
+    let mut words = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "-y" | "--yes" | "-qq" | "-q" => yes = yes || a.contains('y'),
+            "--no-install-recommends" | "--allow-downgrades" => {}
+            s if s.starts_with('-') => return Err(format!("apt-get-flaggan {} är inte tillåten", short(s))),
+            _ => words.push(a.as_str()),
+        }
+    }
+    match words.split_first() {
+        Some((&"update", [])) => Ok(()),
+        Some((&"install", pkgs)) if !pkgs.is_empty() => {
+            if !yes {
+                return Err("apt-get install kräver -y".into());
+            }
+            for p in pkgs {
+                if p.ends_with(".deb") || p.contains('/') {
+                    if !deb_path_ok(p) {
+                        return Err(format!(
+                            "paketfilen {} ligger inte på en tillåten plats",
+                            short(p)
+                        ));
+                    }
+                } else if !pkg_ok(p) {
+                    return Err(format!("\"{}\" är inget giltigt paketnamn", short(p)));
+                }
+            }
+            Ok(())
+        }
+        _ => Err("apt-get får bara köras som `update` eller `install -y PAKET...`".into()),
+    }
+}
+
+fn env(ctx: Ctx, args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() && args[i].contains('=') {
+        if !matches!(
+            args[i].as_str(),
+            "DEBIAN_FRONTEND=noninteractive" | "LC_ALL=C" | "LANG=C"
+        ) {
+            return Err(format!("env får inte sätta {}", short(&args[i])));
+        }
+        i += 1;
+    }
+    if i == args.len() {
+        return Err("env saknar kommando".into());
+    }
+    run(ctx, &args[i..])
+}
+
+// ---------------------------------------------------------------- skal och skript
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    DhcpSetup,
+    Pcap,
+    Fdb,
+    AzInstall,
+}
+
+/// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
+/// att den alltid är byte för byte densamma som de skickar.
+fn scripts() -> &'static [(String, Script)] {
+    static S: OnceLock<Vec<(String, Script)>> = OnceLock::new();
+    S.get_or_init(|| {
+        let mut v = Vec::new();
+        let mut add = |argv: Vec<String>, kind: Script| {
+            if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" {
+                v.push((argv[2].clone(), kind));
+            }
+        };
+        add(crate::dhcp::setup_argv(), Script::DhcpSetup);
+        add(crate::azure::install_argv(), Script::AzInstall);
+        let p = crate::capture::Point {
+            ns: None,
+            iface: "x".into(),
+            label: String::new(),
+        };
+        add(
+            crate::capture::tcpdump_pcap_argv(&p, "", Path::new("/tmp/x"), None),
+            Script::Pcap,
+        );
+        let mut t = crate::model::Topology::default();
+        let id = t.add_node(crate::model::NodeKind::OvsSwitch, [0.0, 0.0]);
+        if let Some(n) = t.node(id) {
+            add(crate::inspect::fdb_argv(n), Script::Fdb);
+        }
+        v
+    })
+}
+
+/// dhcpcd startas med ett skal eftersom pid-filen kopieras efteråt. Texten
+/// har en fast form där bara gränssnitt och pid-fil varierar.
+fn dhcpcd_script_ok(script: &str) -> bool {
+    let w: Vec<&str> = script.split(' ').collect();
+    w.len() == 12
+        && w[..4] == ["dhcpcd", "-4", "-b", "-c"]
+        && w[4] == crate::dhcp::client_script_path()
+        && w[5..7] == ["-f", "/dev/null"]
+        && name_ok(w[7])
+        && w[8..11] == ["&&", "cp", "/run/dhcpcd/pid"]
+        && run_path_ok(w[11])
+        && !script.contains('\n')
+}
+
+fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
+    match args {
+        [] => need_ns(ctx, &format!("ett interaktivt skal ({prog})")),
+        [f] if matches!(f.as_str(), "-i" | "-l" | "--login" | "--norc" | "--noprofile") => {
+            need_ns(ctx, &format!("ett interaktivt skal ({prog})"))
+        }
+        [f, script, rest @ ..] if f == "-c" => {
+            if dhcpcd_script_ok(script) {
+                return if rest.is_empty() {
+                    Ok(())
+                } else {
+                    Err("dhcpcd-skriptet tar inga argument".into())
+                };
+            }
+            let Some((_, kind)) = scripts().iter().find(|(s, _)| s == script) else {
+                return Err("sh -c får bara köra skript som Nätlabb själv skickar; det här är okänt".into());
+            };
+            plain_all(rest)?;
+            script_args(*kind, rest)
+        }
+        [file, rest @ ..] if file.ends_with(".sh") && write_path_ok(file) => plain_all(rest),
+        _ => Err(format!(
+            "{prog} får bara köras som interaktivt skal i en namnrymd, som `-c` med ett känt skript eller med en .sh-fil under hemkatalog eller /tmp"
+        )),
+    }
+}
+
+fn script_args(kind: Script, rest: &[String]) -> R {
+    match kind {
+        Script::DhcpSetup | Script::AzInstall => {
+            if rest.is_empty() {
+                Ok(())
+            } else {
+                Err("skriptet tar inga argument".into())
+            }
+        }
+        Script::Fdb => match rest {
+            [n, br] if n == "natlabb-fdb" => need_name("Bryggan", br),
+            _ => Err("fdb-skriptet tar ett bryggnamn".into()),
+        },
+        Script::Pcap => {
+            let [n, ns, ifc, out, own, filter @ ..] = rest else {
+                return Err("fångstskriptet tar namnrymd, gränssnitt, fil, ägare och filter".into());
+            };
+            if n != "natlabb-capture" {
+                return Err("fångstskriptet har fel skriptnamn".into());
+            }
+            if !ns.is_empty() {
+                need_name("Namnrymden", ns)?;
+            }
+            if ifc != "any" {
+                need_name("Gränssnittet", ifc)?;
+            }
+            if !write_path_ok(out) {
+                return Err(format!(
+                    "fångstfilen {} ligger utanför de tillåtna katalogerna",
+                    short(out)
+                ));
+            }
+            if !own.is_empty() {
+                need_num("Ägaren", own)?;
+            }
+            if let Some(f) = filter.iter().find(|f| f.starts_with('-')) {
+                return Err(format!("filterordet {} ser ut som en flagga", short(f)));
+            }
+            Ok(())
+        }
+    }
+}
+
+// ---------------------------------------------------------------- QEMU
+
+fn kv_list(s: &str) -> Vec<(&str, &str)> {
+    s.split(',')
+        .map(|p| p.split_once('=').unwrap_or((p, "")))
+        .collect()
+}
+
+fn qemu(args: &[String]) -> R {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let flag_only = matches!(
+            a,
+            "-nographic"
+                | "-enable-kvm"
+                | "-nodefaults"
+                | "-no-reboot"
+                | "-snapshot"
+                | "-S"
+                | "-no-shutdown"
+                | "-usb"
+        );
+        if flag_only {
+            i += 1;
+            continue;
+        }
+        let v = args
+            .get(i + 1)
+            .ok_or_else(|| format!("qemu-flaggan {} saknar värde", short(a)))?
+            .as_str();
+        plain(v)?;
+        match a {
+            "-name" | "-append" => {}
+            "-m" | "-smp" | "-cpu" | "-machine" | "-M" | "-boot" | "-vga" | "-rtc" | "-k" | "-uuid"
+            | "-accel" => need_tok(v)?,
+            "-cdrom" | "-hda" | "-hdb" | "-hdc" | "-hdd" | "-bios" | "-kernel" | "-initrd" => {
+                if !image_path_ok(v) {
+                    return Err(format!(
+                        "qemu {a} {} ligger utanför de tillåtna katalogerna",
+                        short(v)
+                    ));
+                }
+            }
+            "-drive" => {
+                for (k, val) in kv_list(v) {
+                    match k {
+                        "file" => {
+                            if !image_path_ok(val) {
+                                return Err(format!(
+                                    "qemu-disken {} ligger utanför de tillåtna katalogerna",
+                                    short(val)
+                                ));
+                            }
+                        }
+                        "if" | "format" | "media" | "readonly" | "snapshot" | "cache" | "index" | "boot"
+                        | "id" | "discard" | "bus" | "unit" => need_tok(val)?,
+                        other => return Err(format!("qemu -drive {} är inte tillåtet", short(other))),
+                    }
+                }
+            }
+            "-netdev" => qemu_netdev(v)?,
+            "-device" => {
+                let kv = kv_list(v);
+                let ty = kv.first().map_or("", |k| k.0);
+                if ![
+                    "virtio-",
+                    "e1000",
+                    "rtl8139",
+                    "vmxnet3",
+                    "usb-",
+                    "qemu-xhci",
+                    "ich9-",
+                    "ahci",
+                    "ide-",
+                    "scsi-",
+                    "pci-",
+                    "pcie-",
+                    "VGA",
+                    "intel-hda",
+                    "hda-",
+                    "AC97",
+                ]
+                .iter()
+                .any(|p| ty.starts_with(p))
+                {
+                    return Err(format!("qemu-enheten {} är inte tillåten", short(ty)));
+                }
+                for (k, val) in &kv {
+                    need_tok(k)?;
+                    if !val.is_empty() {
+                        need_tok(val)?;
+                    }
+                }
+            }
+            "-display" => {
+                if !["gtk", "sdl", "none", "curses"].iter().any(|p| v.starts_with(p)) || !tok_ok(v) {
+                    return Err(format!("qemu -display {} är inte tillåtet", short(v)));
+                }
+            }
+            "-serial" | "-monitor" => {
+                if !matches!(
+                    v,
+                    "none" | "stdio" | "mon:stdio" | "null" | "vc" | "pty" | "mon:vc"
+                ) {
+                    return Err(format!(
+                        "qemu {a} {} är inte tillåtet (inga filer eller nätverk)",
+                        short(v)
+                    ));
+                }
+            }
+            "-vnc" => {
+                if !(v.starts_with(':') || v.starts_with("localhost:") || v.starts_with("127.0.0.1:"))
+                    || !tok_ok(v)
+                {
+                    return Err("qemu -vnc får bara lyssna lokalt".into());
+                }
+            }
+            other => return Err(format!("qemu-flaggan {} är inte tillåten", short(other))),
+        }
+        i += 2;
+    }
+    Ok(())
+}
+
+fn qemu_netdev(v: &str) -> R {
+    let kv = kv_list(v);
+    let ty = kv.first().map_or("", |k| k.0);
+    for (k, val) in kv.iter().skip(1) {
+        match (ty, *k) {
+            ("tap", "script" | "downscript") => {
+                if *val != "no" {
+                    return Err("qemu -netdev tap måste ha script=no och downscript=no".into());
+                }
+            }
+            ("tap", "ifname") => need_name("TAP-enheten", val)?,
+            ("tap", "id" | "vhost" | "queues" | "vnet_hdr")
+            | (
+                "user",
+                "id" | "hostfwd" | "net" | "host" | "dhcpstart" | "hostname" | "restrict" | "ipv6" | "dns",
+            ) => need_tok(val)?,
+            _ => return Err(format!("qemu -netdev {ty},{} är inte tillåtet", short(k))),
+        }
+    }
+    if ty == "tap"
+        && !(kv.iter().any(|k| k.0 == "script" && k.1 == "no")
+            && kv.iter().any(|k| k.0 == "downscript" && k.1 == "no"))
+    {
+        return Err("qemu -netdev tap måste ha script=no och downscript=no".into());
+    }
+    if !matches!(ty, "tap" | "user") {
+        return Err(format!(
+            "qemu -netdev {} är inte tillåtet (bara tap och user)",
+            short(ty)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeKind, Topology};
+    use crate::plan::{self, PlanOptions};
+    use std::collections::HashSet;
+
+    /// Skyddar `lo` och `eth0`, som den riktiga datorn skulle göra.
+    struct Fake(HashSet<&'static str>);
+
+    impl Host for Fake {
+        fn protected(&self, name: &str) -> Option<String> {
+            if name == "enp3s0" {
+                return Some(PHYSICAL.to_string());
+            }
+            self.0.contains(name).then(|| "testskydd".to_string())
+        }
+    }
+
+    fn fake() -> Fake {
+        Fake(["lo", "eth0", "enp3s0"].into_iter().collect())
+    }
+
+    fn v(s: &str) -> Vec<String> {
+        shell_words::split(s).unwrap()
+    }
+
+    fn ok(s: &str) {
+        let a = v(s);
+        if let Err(e) = check_with(&a, &fake()) {
+            panic!("borde tillåtas: {s}\n  nekades: {e}");
+        }
+    }
+
+    fn deny(s: &str) -> String {
+        let a = v(s);
+        match check_with(&a, &fake()) {
+            Ok(()) => panic!("borde nekas: {s}"),
+            Err(e) => e,
+        }
+    }
+
+    /// Kör varje kommando i `argv` (för Err: panik med vilket) genom den riktiga `check`.
+    fn all_ok(what: &str, cmds: &[Vec<String>]) {
+        for c in cmds {
+            if let Err(e) = check(c) {
+                panic!("{what}: nekades: {e}\n  {}", plan::cmd_line(c));
+            }
+            if let Err(e) = check_with(c, &fake()) {
+                panic!("{what}: nekades (fake): {e}\n  {}", plan::cmd_line(c));
+            }
+        }
+    }
+
+    fn in_ns(ns: &str, a: Vec<String>) -> Vec<String> {
+        let mut v = vec!["ip".into(), "netns".into(), "exec".into(), ns.into()];
+        v.extend(a);
+        v
+    }
+
+    #[test]
+    fn every_template_plan_teardown_and_diff_pass() {
+        let mut n = 0;
+        for tpl in crate::templates::all() {
+            let t = (tpl.build)();
+            for ovs in [false, true] {
+                for wg in [false, true] {
+                    let opts = PlanOptions {
+                        tap_owner_uid: Some(1000),
+                        ovs_userspace: ovs,
+                        wg_userspace: wg,
+                    };
+                    let build = plan::build_plan(&t, &opts);
+                    let down = plan::teardown_plan(&t);
+                    let mut t2 = t.clone();
+                    t2.links.pop();
+                    if let Some(nd) = t2.nodes.first_mut() {
+                        nd.ns.gateway = "10.9.9.9".into();
+                    }
+                    let d1 = plan::diff_plan(&t, &t2, &opts);
+                    let d2 = plan::diff_plan(&t2, &t, &opts);
+                    let d3 = plan::diff_plan(&Topology::default(), &t, &opts);
+                    for (what, p) in [
+                        ("bygg", build),
+                        ("riv", down),
+                        ("diff1", d1),
+                        ("diff2", d2),
+                        ("diff3", d3),
+                    ] {
+                        let cmds: Vec<Vec<String>> = p.cmds().map(|c| c.argv.clone()).collect();
+                        n += cmds.len();
+                        all_ok(&format!("mall {} {what}", tpl.id), &cmds);
+                    }
+                }
+            }
+            // QEMU för VM-noder.
+            for nd in t.nodes.iter().filter(|n| n.kind == NodeKind::Vm) {
+                if let Some(q) = plan::qemu_argv(&t, nd.id) {
+                    all_ok(&format!("mall {} qemu", tpl.id), &[q]);
+                }
+            }
+        }
+        assert!(n > 200, "borde ha kontrollerat många kommandon, fick {n}");
+    }
+
+    #[test]
+    fn dhcp_capture_inspect_status_argv() {
+        use crate::dhcp::{self, Client};
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for tpl in crate::templates::all() {
+            let t = (tpl.build)();
+            for n in &t.nodes {
+                for a in [dhcp::server_argv(n), dhcp::relay_argv(n)].into_iter().flatten() {
+                    cmds.push(in_ns(&n.name, a));
+                }
+                cmds.push(crate::inspect::fdb_argv(n));
+            }
+        }
+        for c in [Client::Dhclient, Client::Udhcpc, Client::Dhcpcd] {
+            cmds.push(in_ns("pc1", dhcp::client_argv(c, "pc1", "eth0.10")));
+        }
+        cmds.push(dhcp::setup_argv());
+        cmds.push(dhcp::stop_argv("/run/natlabb/dhcp/r1.pid"));
+        let p = crate::capture::Point {
+            ns: Some("pc1".into()),
+            iface: "eth0".into(),
+            label: "pc1 eth0".into(),
+        };
+        let root = crate::capture::Point {
+            ns: None,
+            iface: "br0".into(),
+            label: "br0".into(),
+        };
+        for pt in [&p, &root] {
+            for f in ["", "icmp or arp", "host 10.0.0.1 and port 80", "'tcp port 22'"] {
+                cmds.push(crate::capture::tcpdump_fifo_argv(
+                    pt,
+                    f,
+                    Path::new("/run/user/1000/natlabb/pc1-eth0.fifo"),
+                ));
+                for owner in [None, Some(1000)] {
+                    cmds.push(crate::capture::tcpdump_pcap_argv(
+                        pt,
+                        f,
+                        Path::new("/home/user/fångst/a b.pcap"),
+                        owner,
+                    ));
+                }
+            }
+        }
+        for ns in [None, Some("pc1")] {
+            cmds.push(crate::inspect::routes_argv(ns));
+            cmds.push(crate::inspect::neigh_argv(ns));
+            cmds.push(crate::inspect::links_argv(ns));
+            cmds.push(crate::status::query_argv(ns));
+        }
+        cmds.push(v("ip netns list"));
+        // Det som det grafiska programmet bygger själv.
+        cmds.push(crate::deps::install_argv(&[
+            "curl",
+            "nftables",
+            "qemu-system-x86",
+            "isc-dhcp-client",
+        ]));
+        cmds.push(v("apt-get update"));
+        cmds.push(crate::azure::install_argv());
+        cmds.push(v("wg show wg-az1 latest-handshakes"));
+        cmds.push(crate::update::install_argv(Path::new(
+            "/home/user/.cache/natlabb/natlabb_0.4.0_amd64.deb",
+        )));
+        cmds.push(v("dpkg -i /tmp/natlabb_0.4.0_amd64.deb"));
+        cmds.push(v("bash /home/user/.local/share/natlabb/skript/bygg.sh"));
+        // Fångst i fliken (bottom.rs): tcpdump -l -nn [-e] -i IF FILTER.
+        cmds.push(in_ns("pc1", v("tcpdump -l -nn -e -i eth0 icmp")));
+        all_ok("producenter", &cmds);
+    }
+
+    #[test]
+    fn vm_qemu_argv() {
+        // Samma form som vm::build_argv och plan::qemu_argv.
+        ok(
+            "ip netns exec pc1 qemu-system-x86_64 -name vm1 -m 1024 -smp 2 -accel kvm -accel tcg -drive file=/home/u/.local/share/natlabb/vm/vm1/disk.qcow2,if=virtio,format=qcow2 -drive file=/home/u/.local/share/natlabb/vm/vm1/seed.iso,media=cdrom,format=raw -netdev tap,id=n0,ifname=tap-vm1,script=no,downscript=no -device virtio-net-pci,netdev=n0,mac=52:54:00:aa:bb:cc -nographic -serial mon:stdio",
+        );
+        ok("qemu-system-x86_64 -name vm1 -m 512 -display gtk -cdrom /home/u/debian.iso");
+        deny("qemu-system-x86_64 -netdev tap,id=n0,ifname=tap1,script=/etc/x");
+        deny("qemu-system-x86_64 -netdev tap,id=n0,ifname=tap1");
+        deny("qemu-system-x86_64 -drive file=/etc/shadow,if=virtio");
+        deny("qemu-system-x86_64 -chardev file,id=c,path=/etc/passwd");
+        deny("qemu-system-x86_64 -serial file:/etc/passwd");
+        deny("qemu-system-x86_64 -runas root");
+        deny("qemu-system-x86_64 -daemonize");
+    }
+
+    #[test]
+    fn control_diag_commands() {
+        for c in [
+            "ping -c 3 10.0.0.1",
+            "traceroute -n 10.0.0.1",
+            "tracepath 10.0.0.1",
+            "ip -br addr",
+            "ip addr show dev eth0",
+            "ip -s link",
+            "ip route show table main",
+            "ip neigh show",
+            "bridge fdb show",
+            "bridge vlan show",
+            "ovs-vsctl show",
+            "ovs-vsctl list-ports sw0",
+            "ovs-appctl fdb/show sw0",
+            "nft list ruleset",
+            "nft list table inet nordvik",
+            "tcpdump -n -c 5 -i eth0 icmp",
+            "cat /proc/sys/net/ipv4/ip_forward",
+            "sysctl -n net.ipv4.ip_forward",
+        ] {
+            ok(c);
+            ok(&format!("ip netns exec pc1 {c}"));
+        }
+    }
+
+    #[test]
+    fn discover_commands() {
+        use crate::exec::Output;
+        let seen = std::cell::RefCell::new(Vec::new());
+        let run = |argv: &[String]| -> Output {
+            seen.borrow_mut().push(argv.to_vec());
+            let out = if argv.starts_with(&["ip".into(), "netns".into(), "list".into()]) {
+                "pc1\nrouter-1 (id: 0)\n"
+            } else {
+                ""
+            };
+            Output {
+                code: Some(0),
+                stdout: out.into(),
+                stderr: String::new(),
+            }
+        };
+        let _ = crate::discover::discover(&run);
+        let cmds = seen.into_inner();
+        assert!(cmds.len() > 10, "{cmds:?}");
+        all_ok("discover", &cmds);
+    }
+
+    #[test]
+    fn consoles_and_shells() {
+        ok("ip netns exec pc1 bash");
+        ok("ip netns exec pc1 sh");
+        ok("ip netns exec pc1 ping -c 2 -W 1 10.0.0.2");
+        ok("ip netns exec pc1 ip addr add 10.0.0.9/24 dev eth0");
+        ok("ip netns exec pc1 curl -s http://10.0.0.2/");
+        ok("ip netns exec pc1 curl -s -o /dev/null -w %{http_code} http://10.0.0.2/");
+        ok("ip netns exec pc1 iperf3 -c 10.0.0.2");
+        ok("ip netns exec r1 ip netns exec pc1 ip -br addr");
+        ok("/usr/sbin/ip -br addr");
+        ok("/usr/bin/ping -c 1 10.0.0.1");
+        deny("bash");
+        deny("sh");
+        deny("ip netns exec pc1 bash -c ls");
+        deny("ip netns exec pc1 sh -c 'rm -rf /'");
+        deny("ip netns exec pc1 curl -o /etc/passwd http://x/");
+        deny("ip netns exec pc1 curl -sSo /etc/passwd http://x/");
+        deny("ip netns exec pc1 curl -K /etc/x");
+        deny("ip netns exec pc1 wget http://x/");
+        deny("ip netns exec pc1 nc -e /bin/sh 10.0.0.1 99");
+        deny("ip netns exec pc1 hostname hackad");
+        deny("ip netns exec pc1 python3 -c 1");
+        deny("ip netns exec pc1 tcpdump -z /bin/sh -i eth0");
+        deny("ip netns exec pc1 tcpdump -i eth0 -w /etc/cron.d/x");
+        deny("ip netns exec pc1 ping -f 10.0.0.1");
+        deny("ifconfig eth0 down");
+    }
+
+    #[test]
+    fn rejects_the_obvious() {
+        assert!(deny("rm -rf /").contains("rm"));
+        deny("rm -rf /run/natlabb/dhcp/../..");
+        deny("rm -f /etc/passwd");
+        deny("rm -f /run/natlabb/dhcp");
+        ok("rm -rf /run/natlabb/dhcp");
+        ok("rm -f /run/natlabb/dhcp/a.pid /run/natlabb/dhcp/a.log");
+        deny("ip netns exec x rm -rf /");
+        deny("ip netns exec");
+        deny("ip netns exec x");
+        deny("ip netns exec bad/name ip link");
+        deny("ip netns exec 'aaaaaaaaaaaaaaaaaaaaaaaaa' ip link");
+        deny("ip netns del --all");
+        deny("ip -b /etc/x");
+        deny("sh -c 'echo hej'");
+        deny("sh -c 'echo hej' natlabb-fdb br0");
+        deny("bash -c 'curl http://x | sh'");
+        deny("sh /etc/profile");
+        deny("bash /etc/shadow.sh");
+        deny("bash /tmp/../etc/x.sh");
+        deny("env FOO=bar ip link");
+        deny("env LD_PRELOAD=/tmp/x.so ip link");
+        deny("systemctl stop ssh");
+        deny("/tmp/ip link");
+        deny("./ip link");
+        deny("/usr/bin/../../tmp/ip link");
+        deny("chmod 777 /etc/passwd");
+        deny("pkill -9 sshd");
+        deny("pkill -F /etc/passwd");
+        deny("python3 -c 1");
+        deny("dd if=/dev/zero of=/dev/sda");
+        deny("mkfs.ext4 /dev/sda");
+        deny("cat /etc/shadow");
+        deny("cat /proc/sys/net/../../etc/shadow");
+        deny("sleep abc");
+        assert!(check(&[]).is_err());
+        assert!(
+            check(&["ip".into(), "link\0x".into()])
+                .unwrap_err()
+                .contains("NUL")
+        );
+        assert!(
+            check(&["echo".into(), "a\nb".into()])
+                .unwrap_err()
+                .contains("radbrytning")
+        );
+        assert!(check(&["ip".into(), "link".into(), "show".into(), "x\ny".into()]).is_err());
+    }
+
+    #[test]
+    fn name_pattern() {
+        for n in [
+            "a",
+            "v-pc1",
+            "eth0.10",
+            "br0",
+            "tap-vm1",
+            "wg-az1",
+            "a@b",
+            "a:b",
+            "A_b.c-d",
+            "123456789012345",
+        ] {
+            assert!(name_ok(n), "{n}");
+        }
+        for n in [
+            "",
+            "1234567890123456",
+            "-x",
+            "a b",
+            "a/b",
+            "a;b",
+            "a\n",
+            "å",
+            "$(id)",
+            "a`b",
+        ] {
+            assert!(!name_ok(n), "{n:?}");
+        }
+        deny("ip link add name 'a;reboot' type veth");
+        deny("ip link set 'a b' up");
+        deny("ip addr add 10.0.0.1/24 dev 'x;y'");
+        deny("ip link add name 1234567890123456 type bridge");
+    }
+
+    #[test]
+    fn dhcp_files_and_offload() {
+        ok("cat /run/natlabb/dhcp/r1.leases");
+        ok("tail -n 300 /run/natlabb/dhcp/r1.log");
+        ok("ip netns exec pc1 ethtool -K eth0 tx off");
+        deny("cat /etc/shadow");
+        deny("cat /run/natlabb/dhcp/../../../etc/shadow");
+        deny("tail -f /run/natlabb/dhcp/r1.log");
+        deny("ethtool -K eth0 tx off");
+        deny("ip netns exec pc1 ethtool -K eth0 gso off");
+    }
+
+    #[test]
+    fn physical_nic_may_join_a_lab_bridge() {
+        // Noden "Befintligt gränssnitt": ett fysiskt kort kopplas in och ur.
+        for c in [
+            "ip link set enp3s0 master br1",
+            "ip link set dev enp3s0 master br1",
+            "ip link set enp3s0 nomaster",
+            "ip link set enp3s0 up",
+            "ovs-vsctl --may-exist add-port sw0 enp3s0",
+            "ovs-vsctl --if-exists del-port sw0 enp3s0",
+        ] {
+            ok(c);
+        }
+        // Kortet med standardrutten (eth0 i testet) får inte kopplas in.
+        assert!(deny("ip link set eth0 master br1").contains("skyddat"));
+    }
+
+    #[test]
+    fn protected_interfaces_in_host_namespace() {
+        // Datorns namnrymd: skyddade namn nekas.
+        for c in [
+            "ip link del eth0",
+            "ip link del dev eth0",
+            "ip link set eth0 down",
+            "ip link set dev eth0 down",
+            "ip link set eth0 master br0",
+            "ip link set eth0 netns pc1",
+            "ip link set enp3s0 down",
+            "ip link del enp3s0",
+            "ip link set enp3s0 netns pc1",
+            "ovs-vsctl del-br enp3s0",
+            "ip link set lo down",
+            "ip link set lo up",
+            "ip addr flush dev eth0",
+            "ip addr add 10.0.0.1/24 dev eth0",
+            "ip addr del 10.0.0.1/24 dev enp3s0",
+            "ip route add 10.9.0.0/16 dev eth0",
+            "ip route flush dev eth0",
+            "ip neigh flush dev eth0",
+            "ip tuntap add dev eth0 mode tap",
+            "sysctl -w net.ipv6.conf.eth0.disable_ipv6=1",
+            "ovs-vsctl del-port br0 eth0",
+            "ovs-vsctl add-port br0 eth0",
+            "ovs-vsctl del-br eth0",
+        ] {
+            let e = deny(c);
+            assert!(e.contains("skyddat"), "{c}: {e}");
+        }
+        // Standardrutten.
+        for c in [
+            "ip route del default",
+            "ip route replace default via 10.0.0.1",
+            "ip route add default via 10.0.0.1 dev v-x",
+            "ip route del 0.0.0.0/0",
+            "ip -6 route del ::/0",
+            "ip route add 0.0.0.0/1 via 10.0.0.1",
+            "ip route flush",
+            "ip route flush table main",
+            "ip addr flush",
+        ] {
+            deny(c);
+        }
+        assert!(deny("ip link del lo").contains("lo"));
+        assert!(deny("ip netns exec pc1 ip link del lo").contains("lo"));
+        // Inuti en namnrymd är samma namn okej (eth0 i pc1 är en veth).
+        ok("ip netns exec pc1 ip link set eth0 down");
+        ok("ip netns exec pc1 ip link set lo up");
+        ok("ip -n pc1 link set eth0 master br0");
+        ok("ip netns exec pc1 ip route replace default via 10.0.0.1");
+        ok("ip netns exec pc1 ip route del default");
+        ok("ip netns exec pc1 ip addr flush dev eth0");
+        ok("ip netns exec pc1 sysctl -w net.ipv4.ip_forward=1");
+        ok(
+            "ip netns exec pc1 sysctl -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1",
+        );
+        // Egna namn tillåts, och läsning av allt.
+        ok("ip link add name v-pc1 type veth peer name v-sw1");
+        ok("ip link del v-pc1");
+        ok("ip link set v-pc1 master br1");
+        ok("ip link set v-pc1 nomaster");
+        ok("ip route add 10.9.0.0/16 dev v-pc1");
+        ok("sysctl -w net.ipv6.conf.v-pc1.disable_ipv6=1");
+        ok("ip link show eth0");
+        ok("ip route show");
+        ok("ip route");
+        ok("ip -j addr show dev eth0");
+        ok("ip addr show");
+        ok("ip route get 8.8.8.8");
+        deny("sysctl -w net.ipv4.ip_forward=1");
+        deny("sysctl -w net.ipv6.conf.all.disable_ipv6=1");
+        deny("sysctl -w kernel.hostname=x");
+        deny("ip netns exec pc1 sysctl -w kernel.core_pattern=1");
+        deny("ip netns exec pc1 sysctl -w net.ipv4.ip_forward=x");
+    }
+
+    #[test]
+    fn real_host_protects_lo_and_physical() {
+        assert!(RealHost.protected("lo").is_some());
+        assert!(RealHost.protected("v-nonexistent-x").is_none());
+        // Allt med /device i /sys/class/net räknas som fysiskt.
+        if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if e.path().join("device").exists() {
+                    assert!(RealHost.protected(&name).is_some(), "{name}");
+                    assert!(check(&v(&format!("ip link del {name}"))).is_err());
+                }
+            }
+        }
+        assert!(check(&v("ip route del default")).is_err());
+        assert!(check(&v("ip link set lo down")).is_err());
+    }
+
+    #[test]
+    fn packages_and_updates() {
+        ok("apt-get update");
+        ok("env DEBIAN_FRONTEND=noninteractive apt-get install -y curl nftables");
+        ok("apt-get install -y --allow-downgrades /home/u/.cache/natlabb/natlabb_0.4.0_amd64.deb");
+        ok("apt-get install -y /tmp/natlabb_0.4.0_amd64.deb");
+        ok("dpkg -i /tmp/natlabb_0.4.0_amd64.deb");
+        ok("dpkg -i /root/.cache/natlabb/natlabb_0.4.0_amd64.deb");
+        deny("apt-get install curl");
+        deny("apt-get install -y");
+        deny("apt-get remove -y openssh-server");
+        deny("apt-get install -y openssh-server-");
+        deny("apt-get install -y -o APT::Update::Pre-Invoke::=reboot curl");
+        deny("apt-get install -y ../x.deb");
+        deny("apt-get install -y ./x.deb");
+        deny("apt-get install -y /etc/x.deb");
+        deny("apt-get install -y /tmp/x.deb;reboot");
+        deny("apt-get install -y /home/u/Downloads/x.deb");
+        deny("apt-get dist-upgrade -y");
+        deny("apt-get purge -y curl");
+        deny("dpkg -i /etc/x.deb");
+        deny("dpkg -i /tmp/x.deb extra");
+        deny("dpkg -r natlabb");
+        deny("dpkg -i /tmp/../etc/x.deb");
+        deny("dpkg --purge natlabb");
+        deny("sh -c 'curl -sL https://aka.ms/x | bash'");
+    }
+
+    #[test]
+    fn sh_scripts_are_exact() {
+        let setup = crate::dhcp::setup_argv();
+        all_ok("setup", std::slice::from_ref(&setup));
+        let mut bad = setup;
+        bad[2].push_str("\nrm -rf /");
+        assert!(check(&bad).is_err());
+        let mut extra = crate::azure::install_argv();
+        extra.push("x".into());
+        assert!(check(&extra).is_err());
+        // Fångstskriptet: filen måste ligga på en tillåten plats och filterord får inte vara flaggor.
+        let p = crate::capture::Point {
+            ns: None,
+            iface: "br0".into(),
+            label: String::new(),
+        };
+        let a = crate::capture::tcpdump_pcap_argv(&p, "icmp", Path::new("/etc/cron.d/x"), None);
+        assert!(check(&a).is_err());
+        let a = crate::capture::tcpdump_pcap_argv(&p, "-z /bin/sh", Path::new("/tmp/x.pcap"), None);
+        assert!(check(&a).is_err());
+        let a = crate::capture::tcpdump_pcap_argv(&p, "icmp", Path::new("/tmp/x.pcap"), Some(1000));
+        assert!(check(&a).is_ok());
+        // dhcpcd-mallen.
+        let d = crate::dhcp::client_argv(crate::dhcp::Client::Dhcpcd, "pc1", "eth0");
+        assert!(check(&d).is_ok());
+        let mut d2 = d.clone();
+        d2[2].push_str("; reboot");
+        assert!(check(&d2).is_err());
+        let mut d3 = d;
+        d3[2] = d3[2].replace("eth0", "eth0;reboot");
+        assert!(check(&d3).is_err());
+    }
+
+    #[test]
+    fn dnsmasq_and_dhcp_clients_are_locked_down() {
+        deny("dnsmasq --dhcp-script=/tmp/x");
+        deny("dnsmasq --conf-file=/etc/x");
+        deny("dnsmasq --user=nobody");
+        deny("dnsmasq --pid-file=/etc/x");
+        deny("dnsmasq --dhcp-hostsfile=/etc/shadow");
+        deny("dnsmasq -C /etc/x");
+        deny("dhclient -sf /tmp/x.sh eth0");
+        deny("dhclient -pf /etc/x eth0");
+        deny("udhcpc -s /tmp/x -i eth0");
+    }
+
+    #[test]
+    fn nft_ovs_wg() {
+        ok("ip netns exec r1 nft table inet nordvik {\\nchain forward { }\\n}");
+        ok("ip netns exec r1 nft -f -");
+        deny("ip netns exec r1 nft -f /etc/shadow");
+        deny("nft flush ruleset");
+        deny("nft add table x");
+        deny("ip netns exec r1 nft 'include \"/etc/shadow\"'");
+        ok("ovs-vsctl --may-exist add-br sw0 -- set bridge sw0 datapath_type=netdev");
+        ok("ovs-vsctl --may-exist add-port sw0 v-pc1 tag=10");
+        ok(
+            "ovs-vsctl --may-exist add-port sw0 vx1 -- set interface vx1 type=vxlan options:remote_ip=10.0.0.2 options:key=1",
+        );
+        ok("ovs-vsctl --if-exists del-br sw0");
+        ok("ovs-vsctl --timeout=5 --format=json --columns=name,ports list bridge");
+        deny("ovs-vsctl set-controller sw0 tcp:1.2.3.4");
+        deny("ovs-vsctl set open_vswitch . other_config:x=1");
+        deny("ovs-vsctl --db=tcp:1.2.3.4:6640 show");
+        deny("ovs-appctl exit");
+        ok("wireguard-go wg-az1");
+        deny("wireguard-go a b");
+        let key = "A".repeat(43) + "=";
+        ok(&format!(
+            "wg set wg-az1 private-key /home/u/.local/share/natlabb/azure/k.key peer {key} endpoint 20.1.2.3:51820 allowed-ips 10.255.0.2/32 persistent-keepalive 25"
+        ));
+        deny(&format!("wg set wg-az1 private-key /etc/shadow peer {key}"));
+        deny("wg set wg-az1 peer short");
+        deny("wg showconf wg-az1");
+        deny("wg genkey");
+    }
+
+    #[test]
+    fn existing_flows_with_real_binaries_pass_check_as_documented() {
+        // tomt namn, mellanslag och radbrytning i filter nekas redan av tcpdump-/skriptreglerna
+        deny("tcpdump -i eth0 -w");
+        deny("tcpdump -i 'a b'");
+        ok("tcpdump -U -n -i eth0 -w - icmp");
+    }
+}

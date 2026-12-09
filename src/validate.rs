@@ -29,6 +29,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_links(t, &mut out);
     check_interface_names(t, &mut out);
     check_nodes(t, &mut out);
+    check_dhcp(t, &mut out);
     out.sort_by_key(|p| p.severity);
     out
 }
@@ -965,6 +966,345 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
     }
 }
 
+// ---------- DHCP ----------
+
+fn v4(s: &str) -> Option<std::net::Ipv4Addr> {
+    s.trim().parse().ok()
+}
+
+fn v4_cidr(s: &str) -> Option<(std::net::Ipv4Addr, u8)> {
+    match parse_cidr(s)? {
+        (IpAddr::V4(a), l) => Some((a, l)),
+        _ => None,
+    }
+}
+
+/// Ett L3-gränssnitt för DHCP-kontrollerna.
+struct DIf {
+    node: NodeId,
+    name: String,
+    key: (LinkId, NodeId, Option<u16>),
+    addr: Option<(std::net::Ipv4Addr, u8)>,
+    dhcp: bool,
+    static_addrs: Vec<std::net::Ipv4Addr>,
+}
+
+fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
+    // DHCP på ändar som inte kan ha det.
+    for l in &t.links {
+        for (ep, _) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(n) = t.node(ep.node) else { continue };
+            if ep.iface.dhcp && !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!(
+                        "DHCP går bara att slå på på en dator, router eller värd, inte på {}. Ta bort DHCP från `{}`.",
+                        n.kind.label(),
+                        ep.iface.name
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut ifs: Vec<DIf> = Vec::new();
+    for l in &t.links {
+        if l.a.node == l.b.node {
+            continue;
+        }
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(n) = t.node(ep.node) else { continue };
+            if !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+                || t.node(peer.node).is_none()
+            {
+                continue;
+            }
+            if n.kind == NodeKind::Host && ep.iface.bridged {
+                continue;
+            }
+            let name = t
+                .placement(ep, peer)
+                .map(|p| p.ifname)
+                .unwrap_or_else(|| ep.iface.name.clone());
+            let statics: Vec<_> = ep.iface.addrs.iter().filter_map(|a| v4_cidr(a)).collect();
+            if ep.iface.dhcp && !ep.iface.addrs.is_empty() {
+                warning(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!(
+                        "{} {name} hämtar adress med DHCP, så de fasta adresserna där används inte. Ta bort dem eller slå av DHCP.",
+                        n.name
+                    ),
+                );
+            }
+            ifs.push(DIf {
+                node: n.id,
+                name: name.clone(),
+                key: (l.id, n.id, None),
+                addr: statics.first().copied(),
+                dhcp: ep.iface.dhcp,
+                static_addrs: statics.iter().map(|a| a.0).collect(),
+            });
+            for s in &ep.iface.vlans {
+                let sa: Vec<_> = s.addrs.iter().filter_map(|a| v4_cidr(a)).collect();
+                ifs.push(DIf {
+                    node: n.id,
+                    name: s.name(&name),
+                    key: (l.id, n.id, Some(s.vid)),
+                    addr: sa.first().copied(),
+                    dhcp: false,
+                    static_addrs: sa.iter().map(|a| a.0).collect(),
+                });
+            }
+        }
+    }
+    let segs = crate::addressing::l2_segments(t);
+    let seg_of = |key: (LinkId, NodeId, Option<u16>)| segs.iter().position(|s| s.ends.contains(&key));
+
+    // Servrar: (nod, server, gränssnittets index).
+    let mut servers: Vec<(NodeId, &crate::model::DhcpServer, Option<usize>)> = Vec::new();
+    for n in &t.nodes {
+        for srv in &n.ns.dhcp_servers {
+            let idx = ifs.iter().position(|i| i.node == n.id && i.name == srv.iface);
+            servers.push((n.id, srv, idx));
+            let who = format!("DHCP-servern i {}", n.name);
+            let Some(ii) = idx else {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{who} använder gränssnittet `{}`, men det finns inte i {}. Välj ett gränssnitt som har en kabel.",
+                        srv.iface, n.name
+                    ),
+                );
+                continue;
+            };
+            let Some((ip, len)) = ifs[ii].addr else {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{who} svarar på `{}`, men gränssnittet har ingen adress. Ge det en adress, t.ex. 192.168.1.1/24.",
+                        srv.iface
+                    ),
+                );
+                continue;
+            };
+            let (a, b) = (v4(&srv.pool_start), v4(&srv.pool_end));
+            let (Some(a), Some(b)) = (a, b) else {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{who}: poolens första och sista adress måste vara IPv4-adresser, t.ex. 192.168.1.100 och 192.168.1.150."
+                    ),
+                );
+                continue;
+            };
+            let net = u32::from(ip)
+                & if len == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - u32::from(len))
+                };
+            let inside = |x: std::net::Ipv4Addr| {
+                u32::from(x)
+                    & if len == 0 {
+                        0
+                    } else {
+                        u32::MAX << (32 - u32::from(len))
+                    }
+                    == net
+            };
+            // En server som nås genom ett relä väljer pool efter reläets nät, inte sitt eget.
+            let relayed = t.nodes.iter().any(|rn| {
+                rn.ns.dhcp_relay.as_ref().is_some_and(|r| {
+                    v4(&r.server).is_some_and(|sip| {
+                        ifs.iter()
+                            .any(|f| f.node == n.id && f.addr.is_some_and(|x| x.0 == sip))
+                    }) && r.ifaces.iter().any(|ri| {
+                        ifs.iter().any(|f| {
+                            f.node == rn.id
+                                && &f.name == ri
+                                && f.addr.is_some_and(|(rip, rlen)| {
+                                    let m = if rlen == 0 {
+                                        0
+                                    } else {
+                                        u32::MAX << (32 - u32::from(rlen))
+                                    };
+                                    u32::from(rip) & m == u32::from(a) & m
+                                        && u32::from(rip) & m == u32::from(b) & m
+                                })
+                        })
+                    })
+                })
+            });
+            if !relayed && (!inside(a) || !inside(b)) {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{who}: poolen {a}–{b} ligger utanför nätet {ip}/{len} som `{}` har adress i. Välj adresser i samma nät.",
+                        srv.iface
+                    ),
+                );
+            }
+            if u32::from(a) > u32::from(b) {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!("{who}: poolens första adress {a} är större än den sista {b}. Byt plats på dem."),
+                );
+            }
+            if !srv.gateway.trim().is_empty() && v4(&srv.gateway).is_none() {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!("{who}: gatewayen `{}` är ingen giltig IPv4-adress.", srv.gateway),
+                );
+            }
+            for d in srv.dns.iter().filter(|d| v4(d).is_none()) {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!("{who}: DNS-servern `{d}` är ingen giltig IPv4-adress."),
+                );
+            }
+            // Fasta adresser som ligger i poolen.
+            if let Some(seg) = seg_of(ifs[ii].key) {
+                let (lo, hi) = (u32::from(a), u32::from(b));
+                for e in &segs[seg].ends {
+                    for o in ifs.iter().filter(|o| o.key == *e && o.key != ifs[ii].key) {
+                        if let Some(x) = o
+                            .static_addrs
+                            .iter()
+                            .find(|x| (lo..=hi).contains(&u32::from(**x)))
+                        {
+                            warning(
+                                out,
+                                Some(o.node),
+                                None,
+                                format!(
+                                    "Adressen {x} på {} {} ligger i DHCP-poolen {a}–{b} i {}. Då kan två maskiner få samma adress. Flytta den utanför poolen.",
+                                    t.node(o.node).map(|n| n.name.as_str()).unwrap_or(""),
+                                    o.name,
+                                    n.name
+                                ),
+                            );
+                        }
+                    }
+                }
+                // Poolen räcker till alla klienter i segmentet?
+                let clients = segs[seg]
+                    .ends
+                    .iter()
+                    .filter(|e| ifs.iter().any(|o| o.key == **e && o.dhcp))
+                    .count() as u64;
+                let size = u64::from(hi.saturating_sub(lo)) + 1;
+                if u32::from(a) <= u32::from(b) && clients > size {
+                    warning(
+                        out,
+                        Some(n.id),
+                        None,
+                        format!(
+                            "DHCP-poolen {a}–{b} i {} har {size} adresser men {clients} datorer ska hämta adress. Poolen tar slut; gör den större.",
+                            n.name
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(r) = &n.ns.dhcp_relay {
+            let who = format!("DHCP-reläet i {}", n.name);
+            if v4(&r.server).is_none() {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{who}: serveradressen `{}` är ingen giltig IPv4-adress.",
+                        r.server
+                    ),
+                );
+            }
+            for i in &r.ifaces {
+                if !ifs.iter().any(|f| f.node == n.id && &f.name == i) {
+                    error(
+                        out,
+                        Some(n.id),
+                        None,
+                        format!(
+                            "{who} lyssnar på `{i}`, men det gränssnittet finns inte i {}.",
+                            n.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    // Två servrar i ett segment.
+    for (i, (na, _, ia)) in servers.iter().enumerate() {
+        let Some(sa) = ia.and_then(|x| seg_of(ifs[x].key)) else {
+            continue;
+        };
+        for (nb, _, ib) in &servers[i + 1..] {
+            if ib.and_then(|x| seg_of(ifs[x].key)) == Some(sa) {
+                let name = |n: &NodeId| t.node(*n).map(|n| n.name.clone()).unwrap_or_default();
+                warning(
+                    out,
+                    Some(*nb),
+                    None,
+                    format!(
+                        "{} och {} har båda en DHCP-server i samma nät. Klienterna kan få olika svar; behåll en av dem.",
+                        name(na),
+                        name(nb)
+                    ),
+                );
+            }
+        }
+    }
+
+    // Klienter utan server.
+    for f in ifs.iter().filter(|f| f.dhcp) {
+        let Some(seg) = seg_of(f.key) else { continue };
+        let served = segs[seg].ends.iter().any(|e| {
+            ifs.iter().any(|o| {
+                o.key == *e
+                    && t.node(o.node).is_some_and(|n| {
+                        n.ns.dhcp_servers.iter().any(|s| s.iface == o.name)
+                            || n.ns
+                                .dhcp_relay
+                                .as_ref()
+                                .is_some_and(|r| r.ifaces.contains(&o.name))
+                    })
+            })
+        });
+        if !served {
+            let nm = t.node(f.node).map(|n| n.name.as_str()).unwrap_or("");
+            warning(
+                out,
+                Some(f.node),
+                None,
+                format!(
+                    "{nm} {} hämtar adress med DHCP, men ingen DHCP-server finns i dess nät. Lägg till en DHCP-server på en router i samma nät (klicka på routern och välj DHCP), eller ge {nm} en fast adress.",
+                    f.name
+                ),
+            );
+        }
+    }
+}
+
 fn check_vm_image(out: &mut Vec<Problem>, n: &Node) {
     let image = n.vm.image.trim();
     if image.is_empty() {
@@ -1010,8 +1350,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let mut ifnames: Vec<String> = Vec::new();
     let mut addrs: Vec<(IpAddr, u8)> = Vec::new();
     let mut subnames: Vec<String> = Vec::new();
+    let mut has_dhcp = false;
     for l in t.links_of(id).filter(|l| l.a.node != l.b.node) {
         if let Some((ep, peer)) = l.ends_for(id) {
+            has_dhcp |= ep.iface.dhcp;
             let pname = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
             addrs.extend(ep.iface.addrs.iter().filter_map(|a| parse_cidr(a)));
             for s in &ep.iface.vlans {
@@ -1050,7 +1392,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     }
 
     // Adressen kan också ligga på ett VLAN-undergränssnitt; de ingår i `addrs`.
-    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() {
+    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() && !has_dhcp {
         warning(
             out,
             Some(id),
@@ -1084,7 +1426,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 format!("Gatewayen `{gw}` i `{}` är ingen giltig IP-adress.", n.name),
             ),
             Ok(ip) => {
-                if !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
+                if !has_dhcp && !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
                     warning(
                         out,
                         Some(id),
@@ -1876,6 +2218,167 @@ mod tests {
         assert!(has(&validate(&t), Severity::Error, "redan vald"));
         connect(&mut t, b, "annan");
         assert!(!has_errors(&validate(&t)));
+    }
+
+    // ---- DHCP ----
+
+    use crate::model::{DhcpRelay, DhcpServer};
+
+    fn dhcp_net() -> (Topology, NodeId, NodeId, LinkId, LinkId) {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let r = t.add_node(Router, [0.0, 0.0]);
+        let p = t.add_node(Pc, [0.0, 0.0]);
+        let lr = t.add_link(s, r);
+        let lp = t.add_link(s, p);
+        t.link_mut(lr).unwrap().b.iface.addrs = vec!["192.168.10.1/24".into()];
+        t.link_mut(lp).unwrap().b.iface.dhcp = true;
+        t.node_mut(r).unwrap().ns.dhcp_servers = vec![DhcpServer {
+            iface: "eth0".into(),
+            pool_start: "192.168.10.100".into(),
+            pool_end: "192.168.10.150".into(),
+            gateway: "192.168.10.1".into(),
+            dns: vec!["192.168.10.1".into()],
+            lease_secs: 0,
+        }];
+        (t, r, p, lr, lp)
+    }
+
+    #[test]
+    fn dhcp_good_setup_is_clean() {
+        let (t, ..) = dhcp_net();
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+    }
+
+    #[test]
+    fn dhcp_server_checks() {
+        let (mut t, r, ..) = dhcp_net();
+        let set =
+            |t: &mut Topology, f: &dyn Fn(&mut DhcpServer)| f(&mut t.node_mut(r).unwrap().ns.dhcp_servers[0]);
+        set(&mut t, &|s| s.iface = "eth7".into());
+        assert!(has(&validate(&t), Severity::Error, "`eth7`, men det finns inte"));
+        set(&mut t, &|s| s.iface = "eth0".into());
+        set(&mut t, &|s| s.pool_start = "192.168.20.5".into());
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "utanför nätet 192.168.10.1/24"
+        ));
+        set(&mut t, &|s| s.pool_start = "192.168.10.200".into());
+        assert!(has(&validate(&t), Severity::Error, "större än den sista"));
+        set(&mut t, &|s| s.pool_start = "x".into());
+        assert!(has(&validate(&t), Severity::Error, "måste vara IPv4-adresser"));
+        set(&mut t, &|s| s.pool_start = "192.168.10.100".into());
+        set(&mut t, &|s| s.gateway = "gw".into());
+        assert!(has(&validate(&t), Severity::Error, "gatewayen `gw`"));
+        set(&mut t, &|s| s.gateway = String::new());
+        set(&mut t, &|s| s.dns = vec!["dns".into()]);
+        assert!(has(&validate(&t), Severity::Error, "DNS-servern `dns`"));
+    }
+
+    #[test]
+    fn dhcp_server_iface_without_address() {
+        let (mut t, _, _, lr, _) = dhcp_net();
+        t.link_mut(lr).unwrap().b.iface.addrs.clear();
+        assert!(has(&validate(&t), Severity::Error, "har ingen adress"));
+    }
+
+    #[test]
+    fn dhcp_pool_overlaps_static_address() {
+        let (mut t, _, _, lr, _) = dhcp_net();
+        let s = t.nodes.iter().find(|n| n.kind == Switch).unwrap().id;
+        let p2 = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, p2);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["192.168.10.120/24".into()];
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "ligger i DHCP-poolen"));
+        assert!(!has_errors(&ps));
+        let _ = lr;
+    }
+
+    #[test]
+    fn dhcp_two_servers_in_one_segment() {
+        let (mut t, ..) = dhcp_net();
+        let s = t.nodes.iter().find(|n| n.kind == Switch).unwrap().id;
+        let r2 = t.add_node(Router, [0.0, 0.0]);
+        let l = t.add_link(s, r2);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["192.168.10.2/24".into()];
+        t.node_mut(r2).unwrap().ns.dhcp_servers = vec![DhcpServer {
+            iface: "eth0".into(),
+            pool_start: "192.168.10.160".into(),
+            pool_end: "192.168.10.170".into(),
+            ..Default::default()
+        }];
+        assert!(has(&validate(&t), Severity::Warning, "båda en DHCP-server"));
+    }
+
+    #[test]
+    fn dhcp_client_without_server_warns() {
+        let (mut t, r, ..) = dhcp_net();
+        t.node_mut(r).unwrap().ns.dhcp_servers.clear();
+        let ps = validate(&t);
+        assert!(has(
+            &ps,
+            Severity::Warning,
+            "pc1 eth0 hämtar adress med DHCP, men ingen DHCP-server finns i dess nät. Lägg till en DHCP-server"
+        ));
+        assert!(
+            !has(&ps, Severity::Warning, "ingen adress"),
+            "klienten ska inte också varnas för saknad adress"
+        );
+        // Ett relä på routern räcker.
+        t.node_mut(r).unwrap().ns.dhcp_relay = Some(DhcpRelay {
+            ifaces: vec!["eth0".into()],
+            server: "10.9.9.9".into(),
+        });
+        assert!(!has(&validate(&t), Severity::Warning, "ingen DHCP-server"));
+    }
+
+    #[test]
+    fn dhcp_with_static_addresses_warns() {
+        let (mut t, _, _, _, lp) = dhcp_net();
+        t.link_mut(lp).unwrap().b.iface.addrs = vec!["192.168.10.5/24".into()];
+        assert!(has(
+            &validate(&t),
+            Severity::Warning,
+            "fasta adresserna där används inte"
+        ));
+    }
+
+    #[test]
+    fn dhcp_on_switch_or_vm_is_an_error() {
+        let (mut t, _, _, lr, _) = dhcp_net();
+        let s = t.nodes.iter().find(|n| n.kind == Switch).unwrap().id;
+        t.link_mut(lr).unwrap().a.iface.dhcp = true;
+        assert!(has(&validate(&t), Severity::Error, "DHCP går bara att slå på"));
+        t.link_mut(lr).unwrap().a.iface.dhcp = false;
+        let v = t.add_node(Vm, [0.0, 0.0]);
+        let l = t.add_link(s, v);
+        t.link_mut(l).unwrap().b.iface.dhcp = true;
+        assert!(has(&validate(&t), Severity::Error, "Virtuell maskin"));
+    }
+
+    #[test]
+    fn dhcp_relay_checks() {
+        let (mut t, r, ..) = dhcp_net();
+        t.node_mut(r).unwrap().ns.dhcp_relay = Some(DhcpRelay {
+            ifaces: vec!["eth5".into()],
+            server: "inte-ip".into(),
+        });
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Error, "serveradressen `inte-ip`"));
+        assert!(has(&ps, Severity::Error, "`eth5`"));
+    }
+
+    #[test]
+    fn dhcp_pool_too_small() {
+        let (mut t, r, ..) = dhcp_net();
+        let s = t.nodes.iter().find(|n| n.kind == Switch).unwrap().id;
+        t.node_mut(r).unwrap().ns.dhcp_servers[0].pool_end = "192.168.10.100".into();
+        let p2 = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, p2);
+        t.link_mut(l).unwrap().b.iface.dhcp = true;
+        assert!(has(&validate(&t), Severity::Warning, "Poolen tar slut"));
     }
 
     #[test]

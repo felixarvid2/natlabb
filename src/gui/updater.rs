@@ -28,7 +28,16 @@ pub(super) struct Upd {
     notes_open: bool,
     win: Option<CheckWin>,
     phase: Phase,
-    dl_rx: Option<Receiver<anyhow::Result<PathBuf>>>,
+    dl_rx: Option<Receiver<anyhow::Result<update::Verified>>>,
+    /// Paketet som klarat alla kontroller (kontrollsumma, version, adress). Bara
+    /// det här får installeras, och bara om filen fortfarande är densamma.
+    verified: Option<update::Verified>,
+}
+
+/// Kan Nätlabb installera `r` själv? Bara från ett installerat paket och när
+/// releasen har paket, kontrollsumma och adresser som godkänns.
+fn can_install(r: &Release) -> bool {
+    update::installed_from_package() && r.install_blocker().is_none()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,8 +142,10 @@ impl App {
         }
         if let Some(rx) = &self.upd.dl_rx {
             match rx.try_recv() {
-                Ok(Ok(path)) => {
+                Ok(Ok(v)) => {
                     self.upd.dl_rx = None;
+                    let path = v.path.clone();
+                    self.upd.verified = Some(v);
                     self.begin_install(path);
                 }
                 Ok(Err(e)) => {
@@ -156,6 +167,11 @@ impl App {
         let Some(rel) = self.upd.available.clone() else {
             return;
         };
+        if let Some(why) = rel.install_blocker() {
+            self.upd.phase = Phase::Failed(why);
+            return;
+        }
+        self.upd.verified = None;
         self.upd.phase = Phase::Downloading;
         let dir = dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
@@ -163,7 +179,7 @@ impl App {
         let (tx, rx) = channel();
         self.upd.dl_rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(update::download(&rel, &dir));
+            let _ = tx.send(update::download_verified(&rel, &dir));
         });
     }
 
@@ -178,6 +194,20 @@ impl App {
     }
 
     pub(super) fn install_now(&mut self, path: PathBuf) {
+        // Filen kan ha legat och väntat på lösenordsrutan: kontrollera att den är densamma som
+        // den som verifierades, annars installeras ingenting.
+        let same = self
+            .upd
+            .verified
+            .as_ref()
+            .is_some_and(|v| v.path == path && update::sha256_of(&path).is_ok_and(|h| h == v.sha256));
+        if !same {
+            self.upd.phase = Phase::Failed(
+                "Paketet är inte kontrollerat eller har ändrats efter kontrollen, så det installeras inte. Försök igen."
+                    .into(),
+            );
+            return;
+        }
         let Some(exec) = self.live_exec() else { return };
         let argv = update::install_argv(&path);
         let key = self.bottom.push_log(plan::cmd_line(&argv), LogStatus::Running);
@@ -297,12 +327,27 @@ impl App {
                 }
                 Phase::Installing => {
                     ui.spinner();
-                    ui.label("Installerar uppdateringen…");
+                    let text = self
+                        .upd
+                        .verified
+                        .as_ref()
+                        .map(|v| v.installing_text())
+                        .unwrap_or_else(|| "Installerar uppdateringen…".into());
+                    ui.add(egui::Label::new(text.as_str()).truncate())
+                        .on_hover_text(text);
                 }
                 Phase::Done(v) => {
-                    ui.label(format!(
-                        "Uppdaterad till {v}. Starta om Nätlabb för att använda den nya versionen."
-                    ));
+                    let from = self
+                        .upd
+                        .verified
+                        .as_ref()
+                        .map(|v| format!(" {}.", v.installed_text()))
+                        .unwrap_or_default();
+                    let text = format!(
+                        "Uppdaterad till {v}.{from} Starta om Nätlabb för att använda den nya versionen."
+                    );
+                    ui.add(egui::Label::new(text.as_str()).truncate())
+                        .on_hover_text(text);
                     if ui.button("Starta om nu").clicked() {
                         restart = true;
                     }
@@ -323,7 +368,13 @@ impl App {
                             r.version,
                             update::CURRENT
                         ));
-                        act = buttons(ui, update::installed_from_package() && r.deb.is_some(), true);
+                        act = buttons(ui, can_install(r), true);
+                        if update::installed_from_package()
+                            && let Some(why) = r.install_blocker()
+                        {
+                            ui.weak(why)
+                                .on_hover_text("Öppna releasen och installera paketet för hand.");
+                        }
                     }
                 }
             });
@@ -371,9 +422,7 @@ impl App {
                                 r.version,
                                 update::CURRENT
                             ));
-                            ui.horizontal(|ui| {
-                                act = buttons(ui, update::installed_from_package() && r.deb.is_some(), false)
-                            });
+                            ui.horizontal(|ui| act = buttons(ui, can_install(r), false));
                         }
                     }
                 });

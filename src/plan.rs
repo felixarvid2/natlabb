@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use crate::azure::{self, Overlay};
+use crate::dhcp;
 use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 
 /// Ett kommando, som en argumentlista (ingen skalsyntax).
@@ -110,6 +111,71 @@ fn in_ns(ns: Option<&str>, args: &[&str]) -> Cmd {
     }
     argv.extend(args.iter().map(|s| s.to_string()));
     cmd_v(argv)
+}
+
+/// Som `in_ns` men med en färdig argumentlista.
+fn in_ns_v(ns: Option<&str>, args: Vec<String>) -> Cmd {
+    let mut argv: Vec<String> = Vec::new();
+    if let Some(ns) = ns {
+        argv.extend(["ip", "netns", "exec", ns].map(String::from));
+    }
+    argv.extend(args);
+    cmd_v(argv)
+}
+
+/// Gränssnitt (som de heter i nodens namnrymd) som ska ha en DHCP-klient.
+/// Bara noder med egen namnrymd; datorns egen namnrymd rörs inte.
+fn dhcp_client_ifaces(t: &Topology, n: &Node) -> Vec<String> {
+    if !n.creates_netns() {
+        return Vec::new();
+    }
+    t.links_of(n.id)
+        .filter_map(|l| {
+            let (me, other) = l.ends_for(n.id)?;
+            if !me.iface.dhcp {
+                return None;
+            }
+            Some(t.placement(me, other)?.ifname)
+        })
+        .collect()
+}
+
+/// Kör noden några DHCP-processer (server, relä eller klient)?
+fn has_dhcp(t: &Topology, n: &Node) -> bool {
+    n.creates_netns()
+        && (!n.ns.dhcp_servers.is_empty()
+            || n.ns.dhcp_relay.is_some()
+            || !dhcp_client_ifaces(t, n).is_empty())
+}
+
+/// Första adressen (med prefix) på gränssnittet `ifname` i noden, även för
+/// VLAN-subgränssnitt.
+fn iface_cidr(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
+    for l in t.links_of(n.id) {
+        let Some((me, other)) = l.ends_for(n.id) else {
+            continue;
+        };
+        let Some(p) = t.placement(me, other) else { continue };
+        let first = |v: &[String]| {
+            v.iter()
+                .map(|a| a.trim())
+                .find(|a| !a.is_empty())
+                .map(String::from)
+        };
+        if p.ifname == ifname
+            && let Some(a) = first(&me.iface.addrs)
+        {
+            return Some(a);
+        }
+        for sub in &me.iface.vlans {
+            if sub.name(&p.ifname) == ifname
+                && let Some(a) = first(&sub.addrs)
+            {
+                return Some(a);
+            }
+        }
+    }
+    None
 }
 
 fn step(title: &str, cmds: Vec<Cmd>) -> Option<Step> {
@@ -493,11 +559,18 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 &format!("net.ipv6.conf.{name}.disable_ipv6=1"),
             ])));
         }
-        for a in &k.cfg.addrs {
+        // Med DHCP får gränssnittet sin adress av klienten, inte av modellen.
+        for a in k.cfg.addrs.iter().filter(|_| !k.cfg.dhcp) {
             let a = a.trim();
             if !a.is_empty() {
                 c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", name]));
             }
+        }
+        // Open vSwitch i användarläge räknar inte om checksummor som kärnan
+        // lämnat åt nätverkskortet; då kastar t.ex. dhclient DHCP-svaren.
+        // Stäng av avlastningen i labbens namnrymder (ignoreras utan ethtool).
+        if opts.ovs_userspace && ns.is_some() && t.nodes.iter().any(|n| n.kind == NodeKind::OvsSwitch) {
+            c.push(ign(in_ns(ns, &["ethtool", "-K", name, "tx", "off"])));
         }
         if k.cfg.up {
             c.push(in_ns(ns, &["ip", "link", "set", name, "up"]));
@@ -604,7 +677,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         let gw = n.ns.gateway.trim();
         if !gw.is_empty() {
-            c2.push(in_ns(ns, &["ip", "route", verb, "default", "via", gw]));
+            c2.push(in_ns(
+                ns,
+                &["ip", "route", verb, "default", "via", gw, "proto", "static"],
+            ));
         }
         for r in &n.ns.routes {
             let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
@@ -618,6 +694,8 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             if !dev.is_empty() {
                 a.extend(["dev", dev]);
             }
+            // `proto static` så att routtabellen kan visa dem som statiska.
+            a.extend(["proto", "static"]);
             c2.push(in_ns(ns, &a));
         }
         // Utan ny namnrymd kan gatewayen ligga tillfälligt onåbar: tolerera.
@@ -635,6 +713,40 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Brandvägg", c));
 
+    // DHCP: servrar och reläer först, sedan klienterna. Allt körs i nodens
+    // namnrymd och startas i bakgrunden när adresserna och rutterna finns.
+    let mut c = Vec::new();
+    let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_dhcp(t, n) && (sel.node(n.id) || sel.dhcp.contains(&n.id)))
+    {
+        let ns = Some(n.name.as_str());
+        if c.is_empty() {
+            c.push(cmd_v(dhcp::setup_argv()));
+        }
+        // En pool utanför gränssnittets nät (DHCP via relä) får /24 om inget annat sägs.
+        let mask_of = |s: &crate::model::DhcpServer| match iface_cidr(t, n, &s.iface)
+            .and_then(|a| dhcp::split_cidr(&a).map(|(_, p)| (a, p)))
+        {
+            Some((a, p)) if dhcp::ip_in_subnet(&s.pool_start, &a) => Some(dhcp::netmask(p)),
+            _ => Some("255.255.255.0".to_string()),
+        };
+        if let Some(a) = dhcp::server_argv_with(n, &mask_of) {
+            c.push(in_ns_v(ns, a));
+        }
+        let addr_of =
+            |i: &str| iface_cidr(t, n, i).and_then(|a| dhcp::split_cidr(&a).map(|(ip, _)| ip.to_string()));
+        if let Some(a) = dhcp::relay_argv_with(n, &addr_of) {
+            c.push(in_ns_v(ns, a));
+        }
+        for i in dhcp_client_ifaces(t, n) {
+            c.push(in_ns_v(ns, dhcp::client_argv(client, &n.name, &i)));
+        }
+    }
+    steps.extend(step("DHCP", c));
+
     Plan { steps }
 }
 
@@ -646,6 +758,8 @@ struct Sel {
     route: HashSet<NodeId>,
     /// Orörda värdar vars tunnlar ska skapas om.
     vx: HashSet<NodeId>,
+    /// Orörda noder vars DHCP-processer ska startas om.
+    dhcp: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -655,6 +769,7 @@ impl Sel {
             links: None,
             route: HashSet::new(),
             vx: HashSet::new(),
+            dhcp: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -671,6 +786,7 @@ impl Sel {
 /// positionen ändrats. En länk som rör en ändrad nod räknas också som ändrad.
 pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dn: HashSet<NodeId> = HashSet::new();
+    let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
             None => {
@@ -682,6 +798,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
+                // DHCP-inställningar startar bara om DHCP-processerna, inte noden.
+                o2.ns.dhcp_servers = n.ns.dhcp_servers.clone();
+                o2.ns.dhcp_relay = n.ns.dhcp_relay.clone();
+                if o.ns.dhcp_servers != n.ns.dhcp_servers || o.ns.dhcp_relay != n.ns.dhcp_relay {
+                    dhcp_changed.insert(o.id);
+                }
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
                     dn.insert(o.id);
@@ -722,6 +844,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             }
             if n.creates_netns() {
                 route.insert(id);
+                // Kabeln byts: DHCP-processerna på den hänger annars kvar på det gamla kortet.
+                dhcp_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
@@ -735,6 +859,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             links: Some(dl.clone()),
             route: HashSet::new(),
             vx: vx.clone(),
+            dhcp: dhcp_changed.clone(),
         },
     );
     let up = build_sel(
@@ -745,6 +870,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             links: Some(dl),
             route,
             vx,
+            dhcp: dhcp_changed,
         },
     );
     let mut steps = down.steps;
@@ -760,6 +886,44 @@ pub fn teardown_plan(t: &Topology) -> Plan {
 fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     let mut steps = Vec::new();
     let dirty = |id: NodeId| sel.node(id);
+
+    // DHCP-processerna först: de överlever annars att namnrymden tas bort.
+    let mut c = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let (mut any, mut all) = (false, true);
+    for n in t.nodes.iter().filter(|n| has_dhcp(t, n)) {
+        any = true;
+        if !(dirty(n.id) || sel.dhcp.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        let mut stop = |pid: String, rest: &[String]| {
+            c.push(ign(cmd_v(dhcp::stop_argv(&pid))));
+            files.push(pid);
+            files.extend(rest.iter().cloned());
+        };
+        if !n.ns.dhcp_servers.is_empty() {
+            let (pid, leases, log) = dhcp::server_paths(&n.name);
+            stop(pid, &[leases, log]);
+        }
+        if n.ns.dhcp_relay.is_some() {
+            let (pid, log) = dhcp::relay_paths(&n.name);
+            stop(pid, &[log]);
+        }
+        for i in dhcp_client_ifaces(t, n) {
+            let (pid, leases) = dhcp::client_paths(&n.name, &i);
+            stop(pid, &[leases]);
+        }
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", dhcp::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", dhcp::RUN_PARENT])));
+    } else if !files.is_empty() {
+        let mut a = vec!["rm".to_string(), "-f".to_string()];
+        a.extend(files);
+        c.push(ign(cmd_v(a)));
+    }
+    steps.extend(step("DHCP", c));
 
     let c = t
         .nodes
@@ -882,6 +1046,13 @@ fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
     let mut s = String::new();
     if sudo {
         s.push_str("sudo ");
+    }
+    // `sh -c <flera rader>` skrivs som en heredoc till sh.
+    if c.argv.len() == 3 && c.argv[0] == "sh" && c.argv[1] == "-c" && c.argv[2].contains('\n') {
+        s.push_str("sh <<'NATLABB_SH'\n");
+        s.push_str(c.argv[2].trim_end());
+        s.push_str("\nNATLABB_SH");
+        return s;
     }
     // `... nft <regelverk>` skrivs som en heredoc så att det går att läsa.
     let heredoc =
@@ -1282,6 +1453,19 @@ mod tests {
         assert!(v.contains(
             &"ovs-vsctl --may-exist add-br sw0 -- set bridge sw0 datapath_type=netdev".to_string()
         ));
+        // Med en dator på switchen stängs checksumme-avlastningen av i dess namnrymd.
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        t.add_link(sw, pc);
+        let p = build_plan(&t, &opts);
+        let c = p
+            .cmds()
+            .find(|c| cmd_line(&c.argv) == "ip netns exec pc1 ethtool -K eth0 tx off")
+            .expect("ethtool-steget saknas");
+        assert!(c.ignore_error);
+        assert!(crate::allow::check(&c.argv).is_ok());
+        let kernel = build_plan(&t, &PlanOptions::default());
+        assert!(!kernel.cmds().any(|c| c.argv.iter().any(|a| a == "ethtool")));
     }
 
     fn vx_bos() -> Vxlan {
@@ -1673,7 +1857,9 @@ mod tests {
         assert_eq!(v[0], "ovs-vsctl --if-exists del-port dt-sw v-dt-a");
         assert_eq!(v[1], "ip link del v-dt-a");
         assert!(v.contains(&"ip netns exec dt-a ip addr add 10.77.0.9/24 dev eth0".to_string()));
-        assert!(v.contains(&"ip netns exec dt-a ip route replace default via 10.77.0.254".to_string()));
+        assert!(v.contains(
+            &"ip netns exec dt-a ip route replace default via 10.77.0.254 proto static".to_string()
+        ));
         assert!(!v.iter().any(|x| x.contains("dt-b")
             || x.contains("netns add")
             || x.contains("netns del")
@@ -1715,7 +1901,7 @@ mod tests {
         assert!(v.contains(&"ovs-vsctl --may-exist add-port dt-sx v-dt-a".to_string()));
         for pc in ["dt-a", "dt-b"] {
             assert!(v.contains(&format!(
-                "ip netns exec {pc} ip route replace default via 10.77.0.254"
+                "ip netns exec {pc} ip route replace default via 10.77.0.254 proto static"
             )));
         }
     }
@@ -1808,5 +1994,178 @@ mod tests {
 
         apply(&t5, &t0);
         assert!(!netns().contains("dt-"), "efter nedrivning: {}", netns());
+    }
+
+    // ---- DHCP ----
+
+    /// r1 med server på eth0 (pool 192.168.10.100–110) och dator `pc` med klient.
+    fn dhcp_topo() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "dt-sw");
+        let r = named(&mut t, NodeKind::Router, "dt-r");
+        let pc = named(&mut t, NodeKind::Pc, "dt-pc");
+        let l1 = t.add_link(sw, r);
+        t.link_mut(l1).unwrap().b.iface.addrs = vec!["192.168.10.1/24".into()];
+        let l2 = t.add_link(sw, pc);
+        t.link_mut(l2).unwrap().b.iface.dhcp = true;
+        t.link_mut(l2).unwrap().b.iface.addrs = vec!["10.9.9.9/24".into()];
+        t.node_mut(r).unwrap().ns.dhcp_servers = vec![crate::model::DhcpServer {
+            iface: "eth0".into(),
+            pool_start: "192.168.10.100".into(),
+            pool_end: "192.168.10.110".into(),
+            gateway: "192.168.10.1".into(),
+            dns: vec!["9.9.9.9".into()],
+            lease_secs: 0,
+        }];
+        (t, r, pc)
+    }
+
+    fn client() -> dhcp::Client {
+        dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient)
+    }
+
+    #[test]
+    fn dhcp_bygg() {
+        let (t, _, _) = dhcp_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        // Klienten får ingen statisk adress.
+        assert!(!v.iter().any(|x| x.contains("10.9.9.9")));
+        assert!(v.contains(&"ip netns exec dt-r ip addr add 192.168.10.1/24 dev eth0".to_string()));
+        let last = p.steps.last().unwrap();
+        assert_eq!(last.title, "DHCP");
+        let l = lines(&Plan {
+            steps: vec![last.clone()],
+        });
+        assert!(l[0].starts_with("sh -c "), "{l:?}");
+        assert!(l[1].starts_with("ip netns exec dt-r dnsmasq --port=0 "));
+        assert!(l[1].contains("--dhcp-range=set:n0,192.168.10.100,192.168.10.110,255.255.255.0,3600s"));
+        assert!(l[1].contains("--dhcp-option=tag:n0,3,192.168.10.1"));
+        let c = dhcp::client_argv(client(), "dt-pc", "eth0").join(" ");
+        assert_eq!(l[2], format!("ip netns exec dt-pc {c}"));
+        assert_eq!(l.len(), 3);
+        // Skriptet visas som en heredoc, inte som en lång citerad sträng.
+        let sh = to_shell_script(
+            &Plan {
+                steps: vec![last.clone()],
+            },
+            false,
+        );
+        assert!(
+            sh.contains("sh <<'NATLABB_SH'\nmkdir -p /run/natlabb/dhcp && cat >"),
+            "{sh}"
+        );
+        assert!(sh.contains("\nNATLABB_SH\n"));
+    }
+
+    #[test]
+    fn dhcp_rela() {
+        let (mut t, r, _) = dhcp_topo();
+        t.node_mut(r).unwrap().ns.dhcp_servers.clear();
+        t.node_mut(r).unwrap().ns.dhcp_relay = Some(crate::model::DhcpRelay {
+            ifaces: vec!["eth0".into()],
+            server: "10.0.0.2".into(),
+        });
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(v.iter().any(|x| x.starts_with("ip netns exec dt-r dnsmasq ")
+            && x.contains("--dhcp-relay=192.168.10.1,10.0.0.2")));
+        // Pool utanför gränssnittets nät får /24.
+        let (mut t2, r2, _) = dhcp_topo();
+        t2.node_mut(r2).unwrap().ns.dhcp_servers[0].pool_start = "172.16.5.10".into();
+        t2.node_mut(r2).unwrap().ns.dhcp_servers[0].pool_end = "172.16.5.20".into();
+        let v = lines(&build_plan(&t2, &PlanOptions::default()));
+        assert!(
+            v.iter()
+                .any(|x| x.contains("--dhcp-range=set:n0,172.16.5.10,172.16.5.20,255.255.255.0,3600s"))
+        );
+    }
+
+    #[test]
+    fn dhcp_rutter_ar_statiska() {
+        let (mut t, _, pc) = dhcp_topo();
+        let n = t.node_mut(pc).unwrap();
+        n.ns.gateway = "10.9.9.1".into();
+        n.ns.routes = vec![crate::model::Route {
+            dest: "172.16.0.0/16".into(),
+            via: "10.9.9.2".into(),
+            dev: String::new(),
+        }];
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(
+            v.contains(&"ip netns exec dt-pc ip route add default via 10.9.9.1 proto static".to_string())
+        );
+        assert!(v.contains(
+            &"ip netns exec dt-pc ip route add 172.16.0.0/16 via 10.9.9.2 proto static".to_string()
+        ));
+    }
+
+    #[test]
+    fn dhcp_teardown_stoppar_forst() {
+        let (t, _, _) = dhcp_topo();
+        let p = teardown_plan(&t);
+        assert_eq!(p.steps[0].title, "DHCP");
+        assert!(p.cmds().all(|c| c.ignore_error));
+        let v = lines(&p);
+        let first_ns = v.iter().position(|x| x.starts_with("ip netns del")).unwrap();
+        let stop_srv = v
+            .iter()
+            .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-r.pid")
+            .unwrap();
+        let stop_cli = v
+            .iter()
+            .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid")
+            .unwrap();
+        assert!(stop_srv < first_ns && stop_cli < first_ns);
+        assert!(v.contains(&"rm -rf /run/natlabb/dhcp".to_string()));
+        assert!(v.contains(&"rmdir /run/natlabb".to_string()));
+        // Utan DHCP finns inget DHCP-steg.
+        let (mut t2, r, pc) = dhcp_topo();
+        t2.node_mut(r).unwrap().ns.dhcp_servers.clear();
+        for l in &mut t2.links {
+            l.a.iface.dhcp = false;
+            l.b.iface.dhcp = false;
+        }
+        let _ = pc;
+        assert!(teardown_plan(&t2).steps.iter().all(|s| s.title != "DHCP"));
+        assert!(
+            build_plan(&t2, &PlanOptions::default())
+                .steps
+                .iter()
+                .all(|s| s.title != "DHCP")
+        );
+    }
+
+    #[test]
+    fn dhcp_diff_startar_bara_om_processerna() {
+        let (old, r, _) = dhcp_topo();
+        let mut new = old.clone();
+        new.node_mut(r).unwrap().ns.dhcp_servers[0].pool_end = "192.168.10.120".into();
+        let v = dp(&old, &new);
+        // Servern stoppas och startas om; ingenting annat rörs.
+        assert!(v.contains(&"pkill -F /run/natlabb/dhcp/dt-r.pid".to_string()));
+        assert!(
+            v.iter()
+                .any(|x| x.starts_with("ip netns exec dt-r dnsmasq ") && x.contains("192.168.10.120"))
+        );
+        assert!(!v.iter().any(|x| x.contains("netns add")
+            || x.contains("netns del")
+            || x.contains("link add")
+            || x.starts_with("ip netns exec dt-pc")));
+        assert!(!v.contains(&"rm -rf /run/natlabb/dhcp".to_string()));
+        // Samma topologi: ingenting.
+        assert!(dp(&old, &old).is_empty());
+        // Kabeln till klienten byts: klienten startas om, servern lämnas.
+        let mut new2 = old.clone();
+        new2.links[1].b.iface.mtu = Some(1400);
+        let v = dp(&old, &new2);
+        assert!(v.contains(&"pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid".to_string()));
+        assert!(!v.iter().any(|x| x.contains("dt-r.pid")));
+        let c = dhcp::client_argv(client(), "dt-pc", "eth0").join(" ");
+        assert!(v.contains(&format!("ip netns exec dt-pc {c}")));
+        // Tomt till nät och nät till tomt ger samma som bygg och rivning.
+        let e = Topology::default();
+        let o = PlanOptions::default();
+        assert_eq!(diff_plan(&e, &old, &o), build_plan(&old, &o));
+        assert_eq!(diff_plan(&old, &e, &o), teardown_plan(&old));
     }
 }

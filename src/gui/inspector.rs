@@ -7,6 +7,9 @@ use eframe::egui::{self, Color32, RichText};
 use super::canvas::Selection;
 use crate::addressing;
 use crate::azure::{self, Account, AzVm};
+
+#[path = "inspector_live.rs"]
+mod live;
 use crate::model::{
     Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface, Topology,
     VlanMode, Vxlan,
@@ -15,6 +18,7 @@ use crate::plan;
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
 use crate::vm;
+pub use live::ReadOut;
 
 /// Det panelen behöver veta om läget utanför topologin.
 pub struct InspectorInfo<'a> {
@@ -24,6 +28,8 @@ pub struct InspectorInfo<'a> {
     pub problems: &'a [Problem],
     pub vm: VmUi<'a>,
     pub az: AzureUi<'a>,
+    /// Avläsningar som appen gjort (nyckel från `InspectorAction::Read`).
+    pub reads: &'a HashMap<String, ReadOut>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -94,6 +100,22 @@ pub enum InspectorAction {
     AzureStopVm(NodeId),
     AzureInstallWg,
     OpenUrl(String),
+    /// Läs av något som root (körs om i bakgrunden så länge sektionen visas).
+    Read {
+        key: String,
+        argv: Vec<String>,
+        every_ms: u64,
+    },
+    /// Öppna kabeln eller gränssnittet i Wireshark.
+    OpenWireshark {
+        link: LinkId,
+        node: Option<NodeId>,
+    },
+    /// Fånga till en PCAP-fil.
+    CapturePcap {
+        link: LinkId,
+        node: Option<NodeId>,
+    },
 }
 
 pub fn show(
@@ -705,6 +727,10 @@ fn node_view(
         }
     }
 
+    live::dhcp_section(ui, topo, id, info, actions);
+    live::tables_section(ui, topo, id, info, actions);
+    live::mac_section(ui, topo, id, info, actions);
+
     // Gränssnitt.
     heading(ui, "Gränssnitt");
     let link_ids: Vec<LinkId> = topo.links_of(id).map(|l| l.id).collect();
@@ -713,7 +739,7 @@ fn node_view(
     }
     for lid in link_ids {
         let title = end_title(topo, lid, id, true);
-        end_editor(ui, topo, lid, id, info, &title, true);
+        end_editor(ui, topo, lid, id, info, &title, true, actions);
     }
 
     ui.add_space(10.0);
@@ -771,7 +797,7 @@ fn link_view(
     heading(ui, "Kabel");
     for node in [a, b] {
         let title = end_title(topo, id, node, false);
-        end_editor(ui, topo, id, node, info, &title, false);
+        end_editor(ui, topo, id, node, info, &title, false, actions);
     }
     ui.add_space(10.0);
     if ui.button("Ta bort kabeln").clicked() {
@@ -801,6 +827,7 @@ fn end_title(topo: &Topology, lid: LinkId, node: NodeId, show_peer: bool) -> Str
 
 /// Redigerar ena änden av en kabel. `delegate`: för en VM/ett kort, visa den
 /// andra ändens inställningar (som är de som gäller).
+#[allow(clippy::too_many_arguments)]
 fn end_editor(
     ui: &mut egui::Ui,
     topo: &mut Topology,
@@ -809,6 +836,7 @@ fn end_editor(
     info: &InspectorInfo<'_>,
     title: &str,
     delegate: bool,
+    actions: &mut Vec<InspectorAction>,
 ) {
     let Some(l) = topo.link(lid) else { return };
     let Some((own, peer)) = l.ends_for(node) else {
@@ -825,6 +853,31 @@ fn end_editor(
         .id_salt(("end", lid, node))
         .default_open(true)
         .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let tip = "Öppnar kabeln i Wireshark på den här enhetens ände. Kräver ett byggt nät.";
+                if ui
+                    .add_enabled(info.applied, egui::Button::new("Öppna i Wireshark"))
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text("Bygg nätet först.")
+                    .clicked()
+                {
+                    actions.push(InspectorAction::OpenWireshark {
+                        link: lid,
+                        node: Some(node),
+                    });
+                }
+                if ui
+                    .add_enabled(info.applied, egui::Button::new("Fånga till PCAP-fil…"))
+                    .on_hover_text("Sparar trafiken på den här änden i en .pcap-fil.")
+                    .on_disabled_hover_text("Bygg nätet först.")
+                    .clicked()
+                {
+                    actions.push(InspectorAction::CapturePcap {
+                        link: lid,
+                        node: Some(node),
+                    });
+                }
+            });
             let Some(l) = topo.link_mut(lid) else { return };
             let (own, peer) = ends_mut(l, node);
             if own_kind.is_single_iface() {
@@ -894,19 +947,28 @@ fn iface_fields(
             }
             ui.end_row();
 
+            if matches!(owner, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+                ui.label("");
+                ui.checkbox(&mut iface.dhcp, "Hämta adress med DHCP")
+                    .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
+                ui.end_row();
+            }
+
             ui.label("Adresser");
             let id = egui::Id::unique(("addrs", key));
-            if let Some(v) = buf_edit(
-                ui,
-                id,
-                &iface.addrs,
-                |a| a.join(", "),
-                |s| Some(parse_addrs(s)),
-                "10.10.110.10/24, ...",
-                190.0,
-            ) {
-                iface.addrs = v;
-            }
+            ui.add_enabled_ui(!iface.dhcp, |ui| {
+                if let Some(v) = buf_edit(
+                    ui,
+                    id,
+                    &iface.addrs,
+                    |a| a.join(", "),
+                    |s| Some(parse_addrs(s)),
+                    if iface.dhcp { "ges av DHCP" } else { "10.10.110.10/24, ..." },
+                    190.0,
+                ) {
+                    iface.addrs = v;
+                }
+            });
             ui.end_row();
 
             ui.label("MTU");

@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 14] = [
+static TOOLS: [Tool; 18] = [
     tool(
         "ip",
         "iproute2",
@@ -84,6 +84,20 @@ static TOOLS: [Tool; 14] = [
         "traceroute",
         "traceroute",
         "visar vägen paket tar genom nätet",
+        false,
+    ),
+    tool(
+        "dnsmasq",
+        "dnsmasq-base",
+        "behövs för DHCP-servrar och DHCP-relä i labben",
+        false,
+    ),
+    tool("dhclient", "isc-dhcp-client", "DHCP-klient i datorerna", false),
+    tool("wireshark", "wireshark", "Wireshark för paketfångst", false),
+    tool(
+        "ethtool",
+        "ethtool",
+        "behövs för DHCP med Open vSwitch utan kärnmodul",
         false,
     ),
     tool(

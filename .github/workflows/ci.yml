@@ -1,0 +1,99 @@
+name: CI
+
+# Kontroller på varje pull request och push till main. De riktiga nättesterna (tests/real_*.rs)
+# bygger nät i kärnan och körs som root i jobbet `integration`; i övriga jobb hoppas de över.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # eframe laddar X11, Wayland och OpenGL vid körning (dlopen), så release.yml bygger utan
+      # utvecklingspaket. Samma här.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tester
+        run: cargo test --locked
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Sårbarheter i beroenden
+        run: cargo audit
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Release (med gränssnitt)
+        run: cargo build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Kommandoraden utan gränssnitt
+        run: cargo build --locked --no-default-features
+
+  integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Installera nätverksverktyg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 iputils-ping openvswitch-switch tcpdump nftables \
+            wireguard-tools dnsmasq-base isc-dhcp-client jq
+      - name: Kärnmoduler och Open vSwitch
+        run: |
+          sudo modprobe 8021q vxlan openvswitch wireguard || true
+          sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
+          sudo ovs-vsctl show
+      # Bygg som runner-användaren (cargo och rustup finns bara i dess miljö) och kör själva
+      # testprogrammen som root. Utan gränssnittet, som testerna inte behöver.
+      - name: Bygg testerna
+        run: |
+          cargo test --locked --no-default-features --test '*' --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .profile.test == true) | .executable' > "$RUNNER_TEMP/real-tests.txt"
+          cat "$RUNNER_TEMP/real-tests.txt"
+          test -s "$RUNNER_TEMP/real-tests.txt"
+      - name: Riktiga nättester (root)
+        run: |
+          status=0
+          while read -r exe; do
+            echo "::group::$(basename "$exe")"
+            sudo env NATLABB_REAL=1 "$exe" --test-threads=1 --nocapture || status=1
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/real-tests.txt"
+          exit $status
+      - name: Kontrollera att inget blev kvar
+        if: always()
+        run: |
+          ip netns list
+          sudo ovs-vsctl list-br

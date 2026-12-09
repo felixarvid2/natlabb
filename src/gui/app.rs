@@ -13,6 +13,7 @@ use super::bottom::{self, BottomAction, BottomCtx, BottomState, Capture, LogStat
 use super::canvas::{self, CanvasAction, CanvasState, LiveView, Selection, Tool};
 use super::inspector::{self, InspectorAction, InspectorInfo};
 use super::tutorial::Highlight;
+use crate::capture;
 use crate::discover::{self, Discovered};
 use crate::exec::{Backend, Event, Executor};
 use crate::helper::JobId;
@@ -22,12 +23,20 @@ use crate::status::{self, StatusMap};
 use crate::templates;
 use crate::validate::{self, Problem};
 
+#[path = "ai_feat.rs"]
+mod ai_feat;
 #[path = "azure_feat.rs"]
 mod azure_feat;
+#[path = "capture_feat.rs"]
+mod capture_feat;
 #[path = "direct.rs"]
 mod direct;
 #[path = "features.rs"]
 mod features;
+#[path = "live_feat.rs"]
+mod live_feat;
+#[path = "trace_feat.rs"]
+mod trace_feat;
 #[path = "updater.rs"]
 mod updater;
 
@@ -64,6 +73,8 @@ struct Prefs {
     auto_address: bool,
     #[serde(default)]
     ai_enabled: bool,
+    #[serde(default)]
+    ai_auto_apply: bool,
 }
 
 fn yes() -> bool {
@@ -83,6 +94,7 @@ impl Default for Prefs {
             welcome_seen: false,
             auto_address: true,
             ai_enabled: false,
+            ai_auto_apply: false,
         }
     }
 }
@@ -227,6 +239,10 @@ pub struct App {
     upd: updater::Upd,
     feat: features::Feat,
     az: azure_feat::AzState,
+    live: live_feat::Live,
+    ai: ai_feat::AiState,
+    tr: trace_feat::TraceState,
+    cap: capture_feat::CapState,
     mode: Mode,
     /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
     pending_since: Option<Instant>,
@@ -403,6 +419,10 @@ impl App {
             upd: updater::Upd::default(),
             feat: features::Feat::default(),
             az: azure_feat::AzState::default(),
+            live: live_feat::Live::default(),
+            ai: ai_feat::AiState::default(),
+            tr: trace_feat::TraceState::default(),
+            cap: capture_feat::CapState::default(),
             mode,
             pending_since,
             last_change: None,
@@ -1128,6 +1148,7 @@ impl App {
                 }
             }
             Route::Capture(id) => {
+                self.capture_ended(id);
                 if let Some(c) = self.bottom.capture_mut(id) {
                     if c.job == Some(job) {
                         c.job = None;
@@ -1361,7 +1382,14 @@ impl App {
             c.id
         } else {
             let id = self.bottom.alloc();
+            let label = capture::point(&self.topo, link, Some(at))
+                .map(|p| p.label)
+                .unwrap_or_default();
             self.bottom.captures.push(Capture {
+                kind: bottom::CapKind::Text,
+                label,
+                point: Some((link, Some(at))),
+                fifo: None,
                 id,
                 title,
                 ns: p.ns,
@@ -1466,7 +1494,10 @@ impl App {
                 }
                 CanvasAction::OpenTerminal(n) => self.open_terminal(n),
                 CanvasAction::Capture { link, at } => self.open_capture(link, at),
+                CanvasAction::Wireshark { link, at } => self.open_wireshark(link, Some(at)),
+                CanvasAction::CapturePcap { link, at } => self.capture_pcap_dialog(link, Some(at)),
                 CanvasAction::StartVm(n) => self.vm_start(n, None),
+                CanvasAction::FollowPath(n) => self.open_trace_from(n),
                 CanvasAction::Ping(n) => {
                     self.ping = Some(PingDlg {
                         node: n,
@@ -1487,6 +1518,9 @@ impl App {
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),
                 InspectorAction::StopVm(n) => self.vm_stop(n),
                 InspectorAction::ResetDisk(n) => self.feat.confirm_reset = Some(n),
+                InspectorAction::Read { key, argv, every_ms } => self.live_want(key, argv, every_ms),
+                InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
+                InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
                 InspectorAction::AzureOpenWindow => self.az.win.open = true,
                 InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
                 InspectorAction::AzureConnect(n) => self.az_connect(n),
@@ -1533,6 +1567,15 @@ impl App {
                     self.bottom.consoles.retain(|c| c.id != id);
                 }
                 BottomAction::StartCapture(id) => self.start_capture(id),
+                BottomAction::OpenWireshark(id) => {
+                    let pt = self
+                        .bottom
+                        .capture_mut(id)
+                        .and_then(|c| c.point.map(|p| (p, c.filter.clone())));
+                    if let Some(((link, node), f)) = pt {
+                        self.open_wireshark_filter(link, node, &f);
+                    }
+                }
                 BottomAction::StopCapture(id) => {
                     if let Some(j) = self.bottom.capture_mut(id).and_then(|c| c.job.take()) {
                         self.stop_job(j);
@@ -1681,6 +1724,10 @@ impl App {
                 }
             });
             ui.menu_button("Nät", |ui| {
+                if ui.button("Felsök nätet…").clicked() {
+                    self.tr.win.open = true;
+                    ui.close();
+                }
                 if ui
                     .add_enabled(
                         self.running.is_none(),
@@ -1785,6 +1832,10 @@ impl App {
                 }
                 if ui.button("Så kör du en VM").clicked() {
                     self.feat.help_vm = true;
+                    ui.close();
+                }
+                if ui.button("Så fungerar DHCP i Nätlabb").clicked() {
+                    self.tr.dhcp_help = true;
                     ui.close();
                 }
                 if ui.button("Koppla en AI (MCP)…").clicked() {
@@ -2602,6 +2653,7 @@ impl eframe::App for App {
                     applied: self.applied.is_some(),
                     status: &self.status,
                     problems: &self.problems,
+                    reads: &self.live.out,
                     az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
                     vm: inspector::VmUi {
                         downloads: &self.feat.dl_view,
@@ -2633,6 +2685,13 @@ impl eframe::App for App {
                     self.want_fit = false;
                     canvas::zoom_to_fit(&mut self.canvas, &self.topo, self.canvas_rect);
                 }
+                let dhcp_servers: std::collections::HashSet<NodeId> = self
+                    .topo
+                    .nodes
+                    .iter()
+                    .filter(|n| !n.ns.dhcp_servers.is_empty())
+                    .map(|n| n.id)
+                    .collect();
                 let live = LiveView {
                     applied: self.applied.is_some(),
                     status: &self.status,
@@ -2640,6 +2699,8 @@ impl eframe::App for App {
                     problems: &self.problems,
                     running_vms: &self.feat.run_set,
                     azure: &self.az.badge,
+                    trace: self.tr.highlight.as_ref(),
+                    dhcp_servers: &dhcp_servers,
                 };
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
                 self.connect_banner(&ctx, self.canvas_rect);
@@ -2662,6 +2723,10 @@ impl eframe::App for App {
         }
         self.feat_tick(&ctx);
         self.az_tick(&ctx);
+        self.live_tick(&ctx);
+        self.capture_windows(&ctx);
+        self.ai_windows(&ctx);
+        self.trace_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
         self.feat_windows(&ctx);

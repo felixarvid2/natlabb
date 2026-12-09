@@ -53,7 +53,7 @@ pub(super) struct Feat {
     pub ai_win: bool,
     pub control: Option<ControlServer>,
     waits: Vec<AiWait>,
-    diag: Vec<(Receiver<Response>, Pending)>,
+    pub diag: Vec<(Receiver<Response>, Pending)>,
     pub plan_finished: Option<(bool, Option<(String, String)>)>,
     pub last_event: Option<(String, Instant)>,
     pub rects: Vec<(Highlight, egui::Rect)>,
@@ -714,11 +714,25 @@ impl App {
         egui::Window::new("Koppla en AI (MCP)").open(&mut open).default_width(520.0).show(ctx, |ui| {
             ui.checkbox(&mut self.prefs.ai_enabled, "Låt AI-assistenter styra Nätlabb")
                 .on_hover_text("När detta är av svarar Nätlabb nej på alla förfrågningar från AI-assistenter");
+            ui.add_enabled(
+                self.prefs.ai_enabled,
+                egui::Checkbox::new(&mut self.prefs.ai_auto_apply, "Låt AI:n ändra utan att fråga"),
+            )
+            .on_hover_text("Av (rekommenderas): varje ändring visas först och görs bara om du godkänner");
+            if !self.prefs.ai_auto_apply {
+                ui.weak("AI:n analyserar och föreslår. Du godkänner ändringar innan de görs.");
+            } else {
+                ui.colored_label(Color32::from_rgb(230, 180, 80), "AI:n ändrar nätet direkt, utan att du godkänner varje ändring.");
+            }
             ui.add_space(4.0);
             ui.label(
-                "En AI-assistent (t.ex. Claude) kan då ändra ritningen: lägga ut enheter, dra kablar och sätta \
-                 adresser, bygga och riva nätet, och köra läsande felsökning som ping och ip addr. Den kan inte \
-                 köra godtyckliga kommandon.",
+                "En AI-assistent (t.ex. Claude) kan läsa ritningen, följa vägen för ett paket, läsa routing-, MAC- och \
+                 ARP-tabeller och köra läsande felsökning som ping och ip addr. Ändringar (lägga ut enheter, dra \
+                 kablar, sätta adresser) visas för dig först. Den kan inte köra godtyckliga kommandon.",
+            );
+            ui.add_space(4.0);
+            ui.weak(
+                "Nätlabb skickar inget till någon AI-tjänst. Det du ser här läses bara av den AI-assistent du själv kopplar in.",
             );
             if self.feat.control.is_none() {
                 ui.colored_label(Color32::from_rgb(230, 180, 80), "Lyssnaren startade inte (kanske kör ett annat Nätlabb redan).");
@@ -875,6 +889,17 @@ impl App {
             ));
             return;
         }
+        let read = match &p.request {
+            Request::GetNetwork => Some("ritningen".to_string()),
+            Request::Check => Some("kontroll av ritningen".to_string()),
+            Request::Diagnose { device, command } => Some(format!("{command} i {device}")),
+            Request::AzureStatus => Some("Azure-status".to_string()),
+            Request::AzureListVms { .. } => Some("Azure-VM:ar".to_string()),
+            _ => None,
+        };
+        if let Some(r) = read {
+            self.ai_log_read(&r);
+        }
         match p.request.clone() {
             Request::GetNetwork => {
                 let built = self
@@ -898,39 +923,13 @@ impl App {
                     data,
                 });
             }
-            Request::Edit { edits } => {
-                let mut t = self.topo.clone();
-                let mut descs = Vec::new();
-                for (i, e) in edits.iter().enumerate() {
-                    match control::apply_edit(&mut t, e) {
-                        Ok(d) => descs.push(d),
-                        Err(er) => {
-                            p.reply(resp(
-                                false,
-                                format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1),
-                            ));
-                            return;
-                        }
-                    }
-                }
-                self.topo = t;
-                self.feat.from_ai = true;
-                self.last_edit = None;
-                self.want_fit = true;
-                for d in &descs {
-                    self.bottom.push_log(format!("AI: {d}"), LogStatus::Info);
-                }
-                if let Some(d) = descs.first() {
-                    self.toast(format!("AI: {d}"));
-                    self.event(format!("AI: {d}"));
-                }
-                let note = if self.mode == Mode::Direct {
-                    "Ritningen byggs automatiskt."
-                } else {
-                    "Tryck på Bygg för att bygga."
-                };
-                p.reply(resp(true, format!("{} {note}", descs.join("; "))));
-            }
+            Request::Edit { edits } => self.ai_propose(p, edits, String::new()),
+            Request::ProposeEdits { edits, reason } => self.ai_propose(p, edits, reason),
+            Request::Routes { .. }
+            | Request::MacTable { .. }
+            | Request::Neighbors { .. }
+            | Request::Trace { .. }
+            | Request::Troubleshoot { .. } => self.ai_read(p),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);
                 let list: Vec<String> = self.problems.iter().map(|p| p.message.clone()).collect();

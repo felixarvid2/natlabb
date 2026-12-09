@@ -1,5 +1,22 @@
 # Ändringslogg
 
+## 0.4.0
+
+- DHCP: DHCP-server på varje gränssnitt (också på VLAN-subgränssnitt) i routrar och datorer, med pool, gateway, DNS och lease-tid. DHCP-relä och "Hämta adress med DHCP" per gränssnitt. Byggs med dnsmasq och dhclient inuti labbets namnrymder.
+- Inspektorn visar aktiva lån och DHCP-logg med stegen DORA. En full pool visas i rött. Valideringen varnar för pooler utanför nätet, för små pooler, klienter utan server och två servrar i samma nät.
+- Ny mall "dhcp" (Labb: DHCP och relä) och hjälpen Så fungerar DHCP i Nätlabb.
+- Statiska routes läggs till med `proto static`.
+- MAC-tabell i switchens inspektör för Linux-bryggor och Open vSwitch, med filter för VLAN, port och MAC, och automatisk uppdatering. Adresser som bytt port markeras. `natlabb mac`.
+- Routingtabell och ARP-tabell i inspektorn för routrar och datorer. Innan nätet är byggt visas tabellen som ritningen ger. `natlabb routes`.
+- Felsök nätet: Följ vägen mellan två enheter eller IP-adresser, och Sök fel i hela nätet. Fynd märks VERIFIERAT eller HYPOTES, med underlag och förslag på åtgärd. Tillämpa… frågar först. Kopiera rapporten ger text att klistra in i en AI. `natlabb trace` och `natlabb troubleshoot`.
+- Wireshark: öppna en kabel eller ett gränssnitt i Wireshark, eller fånga till en PCAP-fil. Fångstfilter och visningsfilter. Saknas Wireshark kan programmet installera det.
+- AI (MCP): sex nya verktyg, 21 totalt. Ändringar från AI:n visas i dialogen "AI vill ändra nätet" och måste godkännas. Inställningen "Låt AI:n ändra utan att fråga" är av från början.
+- Tester och CI: GitHub Actions kör formatering, clippy, tester, cargo audit, release-bygge och ett jobb med riktiga nättester med sudo.
+- Säkerhet: hjälpprocessen som kör som root har en lista över tillåtna kommandon och kontrollerar argumenten innan något körs. Datorns egna nätverkskort, loopback och standardrutten skyddas: de får inte tas bort, stängas av eller få nya adresser. Ett fysiskt kort som du lagt in som "Befintligt gränssnitt" får kopplas till och från en brygga, men inte kortet som bär standardrutten. Kommandoraden följer samma regler.
+- Säkerhet: jobb som root har tidsgräns, och hjälpprocessen tar emot högst 64 jobb och rader på högst 64 KiB. Kontrollsocketen tar högst fyra klienter och förfrågningar på högst 1 MiB.
+- Uppdateringar installeras bara om kontrollsumman (SHA-256) finns och stämmer, paketet kommer från projektets releaser på GitHub och versionen i paketet är den som visas. Rutan visar version och adress innan installationen.
+- Med Open vSwitch i användarläge stängs checksumme-avlastningen av i labbens namnrymder (med ethtool), så att DHCP fungerar även utan kärnmodulen.
+
 ## 0.3.0
 
 - Azure: logga in med az (kod i webbläsaren), se dina VM:ar, starta och stoppa dem, och koppla in dem i nätet med Anslut. Tunneln är WireGuard med VXLAN inuti, så Azure-VM:en sitter på samma switch som labben. VM:ens sida sätts upp med az vm run-command, utan SSH.

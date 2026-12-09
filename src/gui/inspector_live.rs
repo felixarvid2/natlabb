@@ -1,0 +1,544 @@
+//! Avläsning och DHCP i egenskapspanelen: routingtabell, ARP-tabell, MAC-adresstabell,
+//! DHCP-servrar, relä, lån och logg.
+//!
+//! Panelen läser inget själv. Den ber appen läsa (`InspectorAction::Read`) så länge en
+//! sektion är öppen, och visar det som kommit tillbaka (`InspectorInfo::reads`).
+
+use std::net::Ipv4Addr;
+
+use super::*;
+use crate::dhcp;
+use crate::gui::tables::{MacTable, NeighTable, RouteTable};
+use crate::inspect;
+use crate::model::{DhcpRelay, DhcpServer};
+
+/// Utdata från en avläsning.
+#[derive(Clone, Debug, Default)]
+pub struct ReadOut {
+    pub text: String,
+    pub error: Option<String>,
+    /// Hur länge sedan den lästes.
+    pub age_secs: u64,
+}
+
+fn want(actions: &mut Vec<InspectorAction>, key: String, argv: Vec<String>, every_ms: u64) {
+    actions.push(InspectorAction::Read { key, argv, every_ms });
+}
+
+/// IPv4-adress med prefix → (adress, prefix).
+fn parse_v4(s: &str) -> Option<(Ipv4Addr, u8)> {
+    let (a, p) = s.split_once('/')?;
+    let ip: Ipv4Addr = a.trim().parse().ok()?;
+    let p: u8 = p.trim().parse().ok().filter(|p| *p <= 32)?;
+    Some((ip, p))
+}
+
+fn net_of(ip: Ipv4Addr, p: u8) -> (u32, u32) {
+    let mask = if p == 0 { 0 } else { u32::MAX << (32 - p as u32) };
+    let net = u32::from(ip) & mask;
+    (net, net | !mask)
+}
+
+/// Gränssnitt med adresser på en nod: (namn i kärnan, adresser), inklusive VLAN-subgränssnitt.
+pub(super) fn l3_ifaces(topo: &Topology, id: NodeId) -> Vec<(String, Vec<String>)> {
+    let mut v: Vec<(String, Vec<String>)> = Vec::new();
+    for l in topo.links_of(id) {
+        let Some((own, peer)) = l.ends_for(id) else {
+            continue;
+        };
+        let Some(p) = topo.placement(own, peer) else {
+            continue;
+        };
+        if v.iter().any(|(n, _)| *n == p.ifname) {
+            continue;
+        }
+        v.push((p.ifname.clone(), own.iface.addrs.clone()));
+        for s in &own.iface.vlans {
+            v.push((s.name(&p.ifname), s.addrs.clone()));
+        }
+    }
+    v
+}
+
+fn table(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    heads: &[&str],
+    rows: Vec<Vec<RichText>>,
+) {
+    egui::Grid::new(salt)
+        .striped(true)
+        .spacing([10.0, 2.0])
+        .show(ui, |ui| {
+            for h in heads {
+                ui.label(RichText::new(*h).weak().small());
+            }
+            ui.end_row();
+            for r in rows {
+                for c in r {
+                    ui.label(c);
+                }
+                ui.end_row();
+            }
+        });
+}
+
+fn mono(s: impl Into<String>) -> RichText {
+    RichText::new(s.into()).monospace()
+}
+
+/// En tabell från `tables.rs` med sin avläsning. Ligger i egui:s minne per nod, så
+/// filter och "flyttad"-markeringar finns kvar medan panelen ritas om.
+#[derive(Clone, Default)]
+struct Tab<T> {
+    table: T,
+    /// Löpnummer på avläsningen; ett nytt nummer ger en ny avläsning.
+    generation: u32,
+    /// Vilket löpnummer som matats in i tabellen.
+    fed: Option<u32>,
+}
+
+/// Ritar en tabell och sköter avläsningen: en avläsning när sektionen öppnas, och sedan
+/// när tabellen ber om det (Uppdatera eller automatiskt).
+#[allow(clippy::too_many_arguments)]
+fn live_table<T: Clone + Default + Send + Sync + 'static, E>(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    what: &str,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+    argv: impl Fn() -> Vec<String>,
+    parse: impl Fn(&str) -> anyhow::Result<Vec<E>>,
+    set: impl Fn(&mut T, Vec<E>),
+    show: impl Fn(&mut T, &mut egui::Ui, bool) -> bool,
+) {
+    let tid = ui.make_persistent_id((what, id));
+    let mut tab: Tab<T> = ui.data_mut(|d| d.remove_temp(tid)).unwrap_or_default();
+    let key = format!("{what}:{id:?}:{}", tab.generation);
+    if info.applied {
+        // En enda avläsning per nyckel (en timme mellan omläsningar); `Uppdatera` byter nyckel.
+        want(actions, key.clone(), argv(), 3_600_000);
+        if tab.fed != Some(tab.generation)
+            && let Some(o) = info.reads.get(&key)
+        {
+            if let Some(e) = &o.error {
+                ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                tab.fed = Some(tab.generation);
+            } else {
+                match parse(&o.text) {
+                    Ok(rows) => set(&mut tab.table, rows),
+                    Err(e) => {
+                        ui.colored_label(red(ui), format!("{e:#}"));
+                    }
+                }
+                tab.fed = Some(tab.generation);
+            }
+        }
+    }
+    ui.push_id(tid, |ui| {
+        if show(&mut tab.table, ui, info.applied) {
+            tab.generation += 1;
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(tid, tab));
+}
+
+/// Routingtabell och ARP-tabell för en nod med namnrymd.
+pub(super) fn tables_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(n) = topo.node(id) else { return };
+    if !(n.kind.has_netns() || matches!(n.kind, NodeKind::Vm | NodeKind::Azure)) {
+        return;
+    }
+    let ns = topo.node_ns(id);
+    egui::CollapsingHeader::new(RichText::new("Routingtabell").strong())
+        .id_salt(("rt", id))
+        .show(ui, |ui| {
+            if !info.applied {
+                let tid = ui.make_persistent_id(("routes_model", id));
+                let mut t: RouteTable = ui.data_mut(|d| d.remove_temp(tid)).unwrap_or_default();
+                t.set_data(crate::pathtrace::model_routes(topo, id));
+                ui.push_id(tid, |ui| t.ui_model(ui));
+                ui.data_mut(|d| d.insert_temp(tid, t));
+                ui.weak("Enligt ritningen. Bygg nätet för att se den riktiga tabellen.");
+                return;
+            }
+            live_table::<RouteTable, _>(
+                ui,
+                id,
+                "routes",
+                info,
+                actions,
+                || inspect::routes_argv(ns.as_deref()),
+                inspect::parse_routes,
+                |t, r| t.set_data(r),
+                |t, ui, built| t.ui(ui, built).refresh,
+            );
+            ui.weak("Så ser tabellen ut i datorn just nu.");
+        });
+    egui::CollapsingHeader::new(RichText::new("ARP-tabell").strong())
+        .id_salt(("arp", id))
+        .show(ui, |ui| {
+            live_table::<NeighTable, _>(
+                ui,
+                id,
+                "neigh",
+                info,
+                actions,
+                || inspect::neigh_argv(ns.as_deref()),
+                inspect::parse_neigh,
+                |t, r| t.set_data(r),
+                |t, ui, built| t.ui(ui, built).refresh,
+            );
+            ui.weak("ARP kopplar en IP-adress till en MAC-adress. Så vet enheten vem den ska skicka till.");
+        });
+}
+
+/// Switchens MAC-adresstabell.
+pub(super) fn mac_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(n) = topo.node(id) else { return };
+    if !n.kind.is_switch() {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new("MAC-adresstabell").strong())
+        .id_salt(("fdb", id))
+        .default_open(info.applied)
+        .show(ui, |ui| {
+            live_table::<MacTable, _>(
+                ui,
+                id,
+                "fdb",
+                info,
+                actions,
+                || inspect::fdb_argv(n),
+                |text| inspect::parse_fdb(n, text),
+                |t, r| t.set_data(r),
+                |t, ui, built| t.ui(ui, built).refresh,
+            );
+            ui.weak("Switchen skickar bara ramar vidare till porten där MAC-adressen sågs senast.");
+        });
+}
+
+/// Ett förslag på pool i nätet för gränssnittet (t.ex. .100 till .150 i ett /24).
+pub(super) fn suggest_pool(addr: &str) -> Option<(String, String, String)> {
+    let (ip, p) = parse_v4(addr)?;
+    if p >= 31 {
+        return None;
+    }
+    let (net, bcast) = net_of(ip, p);
+    let size = bcast - net - 1;
+    let (s, e) = if size >= 160 {
+        (net + 100, net + 150)
+    } else {
+        (net + 1 + size / 3, net + 1 + size * 2 / 3)
+    };
+    Some((
+        Ipv4Addr::from(s).to_string(),
+        Ipv4Addr::from(e).to_string(),
+        ip.to_string(),
+    ))
+}
+
+/// DHCP-server och relä för Pc och Router.
+pub(super) fn dhcp_section(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(kind) = topo.node(id).map(|n| n.kind) else {
+        return;
+    };
+    if !matches!(kind, NodeKind::Pc | NodeKind::Router) {
+        return;
+    }
+    let ifs = l3_ifaces(topo, id);
+    let name = topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let Some(n) = topo.node_mut(id) else { return };
+
+    heading(ui, "DHCP-server");
+    ui.weak("Delar ut adresser till andra enheter, som routern hemma. Ge enheten en adress i nätet och välj gränssnittet.");
+    let mut del = None;
+    for (i, s) in n.ns.dhcp_servers.iter_mut().enumerate() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("Gränssnitt");
+                egui::ComboBox::from_id_salt(("dhcp_if", id, i))
+                    .selected_text(if s.iface.is_empty() { "välj…" } else { &s.iface })
+                    .show_ui(ui, |ui| {
+                        for (nm, _) in &ifs {
+                            ui.selectable_value(&mut s.iface, nm.clone(), nm);
+                        }
+                    });
+                if ui.small_button("×").on_hover_text("Ta bort servern").clicked() {
+                    del = Some(i);
+                }
+            });
+            let own_addr = ifs
+                .iter()
+                .find(|(nm, _)| *nm == s.iface)
+                .and_then(|(_, a)| a.first().cloned());
+            if s.iface.is_empty() {
+                ui.weak("Välj vilket gränssnitt servern lyssnar på.");
+            } else if own_addr.is_none() {
+                ui.colored_label(
+                    yellow(ui),
+                    format!(
+                        "{} har ingen adress än. Servern behöver en adress i samma nät som poolen.",
+                        s.iface
+                    ),
+                );
+            }
+            egui::Grid::new(("dhcp_grid", id, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Pool, första");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut s.pool_start)
+                            .desired_width(130.0)
+                            .hint_text("192.168.10.100"),
+                    );
+                    ui.end_row();
+                    ui.label("Pool, sista");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut s.pool_end)
+                                .desired_width(130.0)
+                                .hint_text("192.168.10.150"),
+                        );
+                        if ui
+                            .button("Föreslå")
+                            .on_hover_text("Föreslår en pool i nätet: till exempel .100 till .150")
+                            .clicked()
+                            && let Some((a, b, gw)) = own_addr.as_deref().and_then(suggest_pool)
+                        {
+                            s.pool_start = a;
+                            s.pool_end = b;
+                            if s.gateway.is_empty() {
+                                s.gateway = gw;
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Gateway");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut s.gateway)
+                            .desired_width(130.0)
+                            .hint_text("standard: egen adress"),
+                    )
+                    .on_hover_text("Routern klienterna skickar trafik till andra nät via");
+                    ui.end_row();
+                    ui.label("DNS");
+                    let key = egui::Id::unique(("dhcp_dns", id, i));
+                    if let Some(v) = buf_edit(
+                        ui,
+                        key,
+                        &s.dns,
+                        |a| a.join(", "),
+                        |t| Some(parse_addrs(t)),
+                        "1.1.1.1, 8.8.8.8",
+                        130.0,
+                    ) {
+                        s.dns = v;
+                    }
+                    ui.end_row();
+                    ui.label("Lånetid");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut s.lease_secs)
+                                .range(0..=864_000)
+                                .suffix(" s"),
+                        )
+                        .on_hover_text("0 = en timme");
+                        ui.weak(if s.lease_secs == 0 { "(en timme)" } else { "" });
+                    });
+                    ui.end_row();
+                });
+            if !s.pool_start.is_empty() || !s.pool_end.is_empty() {
+                match dhcp::pool_size(s) {
+                    Ok(n) => {
+                        ui.weak(format!("Poolen rymmer {n} adresser."));
+                    }
+                    Err(e) => {
+                        ui.colored_label(red(ui), format!("{e:#}"));
+                    }
+                }
+            }
+        });
+    }
+    if let Some(i) = del {
+        n.ns.dhcp_servers.remove(i);
+    }
+    if ui.button("+ Lägg till DHCP-server").clicked() {
+        let first = ifs.iter().find(|(_, a)| !a.is_empty()).or(ifs.first());
+        let mut s = DhcpServer {
+            iface: first.map(|(n, _)| n.clone()).unwrap_or_default(),
+            ..Default::default()
+        };
+        if let Some((a, b, gw)) = first.and_then(|(_, a)| a.first()).and_then(|a| suggest_pool(a)) {
+            s.pool_start = a;
+            s.pool_end = b;
+            s.gateway = gw;
+        }
+        n.ns.dhcp_servers.push(s);
+    }
+
+    // Relä.
+    heading(ui, "DHCP-relä");
+    ui.weak("Skickar vidare DHCP-frågor till en server i ett annat nät (som ip helper-address i Cisco).");
+    let mut on = n.ns.dhcp_relay.is_some();
+    if ui.checkbox(&mut on, "Använd relä").changed() {
+        n.ns.dhcp_relay = on.then(DhcpRelay::default);
+    }
+    if let Some(r) = &mut n.ns.dhcp_relay {
+        ui.label("Gränssnitt där klienterna finns");
+        ui.horizontal_wrapped(|ui| {
+            for (nm, _) in &ifs {
+                let mut sel = r.ifaces.contains(nm);
+                if ui.checkbox(&mut sel, nm).changed() {
+                    if sel {
+                        r.ifaces.push(nm.clone());
+                    } else {
+                        r.ifaces.retain(|x| x != nm);
+                    }
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Serverns adress");
+            ui.add(
+                egui::TextEdit::singleline(&mut r.server)
+                    .desired_width(120.0)
+                    .hint_text("10.0.0.2"),
+            );
+        });
+    }
+
+    // Live: lån och logg.
+    let serving = !n.ns.dhcp_servers.is_empty();
+    if serving {
+        let (_, leasefile, logfile) = dhcp::server_paths(&name);
+        egui::CollapsingHeader::new(RichText::new("Aktiva lån").strong())
+            .id_salt(("leases", id))
+            .show(ui, |ui| {
+                if !info.applied {
+                    ui.weak("Nätet är inte byggt. Bygg det så börjar servern dela ut adresser.");
+                    return;
+                }
+                let key = format!("leases:{id:?}");
+                want(actions, key.clone(), vec!["cat".into(), leasefile.clone()], 2000);
+                match info.reads.get(&key) {
+                    Some(o) if o.error.is_none() => {
+                        let leases = dhcp::parse_leases(&o.text);
+                        if leases.is_empty() {
+                            ui.weak("Inga lån än. En klient får ett lån när den frågar efter en adress.");
+                        } else {
+                            table(
+                                ui,
+                                ("lease_g", id),
+                                &["IP", "MAC", "Namn", "Går ut"],
+                                leases
+                                    .iter()
+                                    .map(|l| {
+                                        vec![
+                                            mono(&l.ip),
+                                            mono(&l.mac),
+                                            RichText::new(if l.hostname.is_empty() {
+                                                "-"
+                                            } else {
+                                                &l.hostname
+                                            }),
+                                            RichText::new(lease_left(l.expires)).weak(),
+                                        ]
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    Some(_) => {
+                        ui.weak("Inga lån än (lånefilen finns inte).");
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+            });
+        egui::CollapsingHeader::new(RichText::new("DHCP-logg").strong())
+            .id_salt(("dhcplog", id))
+            .show(ui, |ui| {
+                if !info.applied {
+                    ui.weak("Nätet är inte byggt.");
+                    return;
+                }
+                let key = format!("dhcplog:{id:?}");
+                want(
+                    actions,
+                    key.clone(),
+                    vec!["tail".into(), "-n".into(), "300".into(), logfile.clone()],
+                    2000,
+                );
+                match info.reads.get(&key) {
+                    Some(o) if o.error.is_none() => {
+                        let mut ev = dhcp::parse_log(&o.text);
+                        ev.reverse();
+                        if ev.is_empty() {
+                            ui.weak(
+                                "Inget har hänt än. DHCP går i fyra steg: Discover, Offer, Request, Ack.",
+                            );
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .id_salt(("dhcplog_s", id))
+                            .show(ui, |ui| {
+                                for e in ev.iter().take(60) {
+                                    let bad =
+                                        matches!(e.kind, dhcp::EventKind::NoAddress | dhcp::EventKind::Nak);
+                                    let step = format!("{:?}", e.kind);
+                                    let line =
+                                        format!("{} {} {} {}", e.time, step.to_uppercase(), e.mac, e.ip);
+                                    let rt = mono(line.trim().to_string());
+                                    ui.label(if bad { rt.color(red(ui)) } else { rt });
+                                    let ex = RichText::new(e.kind.explain()).small();
+                                    ui.label(if bad { ex.color(red(ui)) } else { ex.weak() });
+                                }
+                            });
+                    }
+                    Some(_) => {
+                        ui.weak("Ingen logg än.");
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+            });
+    }
+}
+
+fn lease_left(expires: u64) -> String {
+    if expires == 0 {
+        return "aldrig".into();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match expires.checked_sub(now) {
+        Some(s) if s >= 3600 => format!("om {} h {} min", s / 3600, (s % 3600) / 60),
+        Some(s) if s >= 60 => format!("om {} min", s / 60),
+        Some(s) => format!("om {s} s"),
+        None => "utgånget".into(),
+    }
+}

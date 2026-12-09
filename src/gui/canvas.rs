@@ -66,6 +66,10 @@ pub struct LiveView<'a> {
     pub running_vms: &'a std::collections::HashSet<NodeId>,
     /// Azure-noder med tunnel: sant = kontakt, falskt = ingen kontakt än.
     pub azure: &'a HashMap<NodeId, bool>,
+    /// Vägen från Felsök nätet som ska markeras.
+    pub trace: Option<&'a crate::pathtrace::Trace>,
+    /// Enheter som är DHCP-servrar (får märket "DHCP").
+    pub dhcp_servers: &'a std::collections::HashSet<NodeId>,
 }
 
 /// Saker ritytan ber appen göra.
@@ -80,10 +84,16 @@ pub enum CanvasAction {
     OpenTerminal(NodeId),
     /// Fånga trafik på kabeln, på den här enhetens ände.
     Capture { link: LinkId, at: NodeId },
+    /// Öppna kabeln i Wireshark, på den här enhetens ände.
+    Wireshark { link: LinkId, at: NodeId },
+    /// Fånga till en PCAP-fil.
+    CapturePcap { link: LinkId, at: NodeId },
     /// Starta VM:en med QEMU.
     StartVm(NodeId),
     /// Visa ping-dialogen med enheten som källa.
     Ping(NodeId),
+    /// Öppna Felsök nätet med enheten som avsändare.
+    FollowPath(NodeId),
 }
 
 const ZOOM_MIN: f32 = 0.3;
@@ -619,6 +629,9 @@ pub fn show(
                 if menu_item(ui, "Pinga härifrån…", on) {
                     actions.push(CanvasAction::Ping(id));
                 }
+                if menu_item(ui, "Följ vägen härifrån…", true) {
+                    actions.push(CanvasAction::FollowPath(id));
+                }
                 if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
                     actions.push(CanvasAction::StartVm(id));
                 }
@@ -653,6 +666,12 @@ pub fn show(
                 for (at, name) in &ends {
                     if menu_item(ui, &format!("Fånga trafik vid {name}"), live.applied) {
                         actions.push(CanvasAction::Capture { link: id, at: *at });
+                    }
+                    if menu_item(ui, &format!("Öppna i Wireshark vid {name}"), live.applied) {
+                        actions.push(CanvasAction::Wireshark { link: id, at: *at });
+                    }
+                    if menu_item(ui, &format!("Fånga till PCAP-fil vid {name}…"), live.applied) {
+                        actions.push(CanvasAction::CapturePcap { link: id, at: *at });
                     }
                 }
                 if !ends.is_empty() {
@@ -818,6 +837,35 @@ pub fn show(
         vx_labels.push((poly.at(poly.len() / 2.0).0, format!("VXLAN {vni}")));
     }
 
+    // Vägen från Felsök nätet: gröna kablar fram till stoppet, rött där det tar slut.
+    if let Some(tr) = live.trace {
+        let stop = match tr.outcome {
+            crate::pathtrace::Outcome::Stopped { at } => Some(at),
+            _ => None,
+        };
+        let stop_link = tr.findings.first().and_then(|f| f.link);
+        let pulse = (0.65 + 0.35 * (time as f32 * 4.0).sin()).clamp(0.3, 1.0);
+        for h in &tr.hops {
+            let bad_hop = stop == Some(h.node) && tr.hops.last().map(|l| l.node) == Some(h.node);
+            for lid in &h.links {
+                let Some(i) = topo.links.iter().position(|l| l.id == *lid) else {
+                    continue;
+                };
+                let Some(poly) = &polys[i] else { continue };
+                let red = bad_hop || stop_link == Some(*lid);
+                let col = if red { RED } else { GREEN };
+                painter.add(Shape::line(
+                    poly.pts.clone(),
+                    Stroke::new((9.0 * z).clamp(5.0, 12.0), col.gamma_multiply(0.22 * pulse)),
+                ));
+                painter.add(Shape::line(
+                    poly.pts.clone(),
+                    Stroke::new((3.5 * z).clamp(2.0, 5.0), col),
+                ));
+            }
+        }
+    }
+
     // Enheter.
     let backdrop = Color32::from_rgb(24, 27, 33);
     let mut blocks: Vec<Rect> = Vec::new();
@@ -866,6 +914,60 @@ pub fn show(
                     .find_map(|l| l.ends_for(n.id).and_then(|(e, _)| e.iface.addrs.first()))
             {
                 painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, Color32::from_gray(150));
+            }
+        }
+        if live.dhcp_servers.contains(&n.id) {
+            let c = pos2(r.max.x - 14.0 * z, r.max.y - 2.0 * z);
+            let bg = Rect::from_center_size(c, vec2(32.0 * z.max(0.6), 13.0 * z.max(0.6)));
+            painter.rect_filled(bg, CornerRadius::same(4), Color32::from_rgb(60, 110, 190));
+            painter.text(
+                bg.center(),
+                Align2::CENTER_CENTER,
+                "DHCP",
+                FontId::proportional((10.0 * z).clamp(8.0, 13.0)),
+                Color32::WHITE,
+            );
+        }
+        if let Some(tr) = live.trace {
+            let stopped_here = matches!(tr.outcome, crate::pathtrace::Outcome::Stopped { at } if at == n.id);
+            if stopped_here {
+                painter.rect_stroke(
+                    r.expand(5.0 * z),
+                    CornerRadius::same(9),
+                    Stroke::new(3.0, RED),
+                    StrokeKind::Middle,
+                );
+                let text = problem_label(
+                    tr.findings
+                        .iter()
+                        .find(|f| f.node == Some(n.id))
+                        .or(tr.findings.first())
+                        .map(|f| f.problem),
+                );
+                let c = pos2(r.center().x, r.min.y - 12.0 * z);
+                let w = text.chars().count() as f32 * 6.4 * z.max(0.7) + 12.0;
+                let bg = Rect::from_center_size(c, vec2(w, 16.0 * z.max(0.7)));
+                painter.rect_filled(bg, CornerRadius::same(4), RED);
+                painter.text(
+                    bg.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional((11.0 * z).clamp(9.0, 14.0)),
+                    Color32::WHITE,
+                );
+            }
+            for (i, _) in tr.hops.iter().enumerate().filter(|(_, h)| h.node == n.id) {
+                let c = pos2(r.min.x - 2.0 * z, r.min.y - 2.0 * z);
+                let rad = (8.5 * z).clamp(7.0, 12.0);
+                let col = if stopped_here { RED } else { GREEN };
+                painter.circle_filled(c, rad, col);
+                painter.text(
+                    c,
+                    Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    FontId::proportional((rad * 1.15).clamp(9.0, 14.0)),
+                    Color32::BLACK,
+                );
             }
         }
         if live.running_vms.contains(&n.id) {
@@ -1344,6 +1446,24 @@ pub fn zoom_to_fit(state: &mut CanvasState, topo: &Topology, view: Rect) {
     state.zoom = zx.min(zy).clamp(ZOOM_MIN, 1.5);
     let c = min + size / 2.0;
     state.offset = view.size() / 2.0 - c.to_vec2() * state.zoom;
+}
+
+/// Kort text för problemtypen på den nod där vägen tar slut.
+fn problem_label(p: Option<crate::pathtrace::Problem>) -> &'static str {
+    use crate::pathtrace::Problem::*;
+    match p {
+        Some(NoAddress) => "ingen adress",
+        Some(MissingRoute) => "ingen rutt",
+        Some(WrongGateway) => "fel gateway",
+        Some(IfaceDown) => "gränssnitt nere",
+        Some(WrongMask) => "fel nätmask",
+        Some(VlanMismatch) => "VLAN stämmer inte",
+        Some(ForwardingOff) => "vidarebefordrar inte",
+        Some(Firewall) => "brandvägg",
+        Some(NoPath) => "ingen väg",
+        Some(NoReturnRoute) => "ingen returväg",
+        _ => "stannar här",
+    }
 }
 
 #[cfg(test)]

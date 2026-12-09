@@ -1,6 +1,7 @@
 //! Nätlabb: bygg riktiga virtuella nät i Linux från en ritad topologi.
 
 pub mod addressing;
+pub mod allow;
 pub mod azure;
 pub mod capture;
 pub mod control;
