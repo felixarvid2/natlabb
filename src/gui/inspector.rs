@@ -11,8 +11,8 @@ use crate::azure::{self, Account, AzVm};
 #[path = "inspector_live.rs"]
 mod live;
 use crate::model::{
-    Appliance, Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface,
-    Topology, VlanMode, Vxlan,
+    Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface, Topology,
+    VlanMode, Vxlan,
 };
 use crate::plan;
 use crate::status::StatusMap;
@@ -572,7 +572,7 @@ fn node_view(
             live::container_section(ui, n, id, info, actions);
         }
 
-        if !n.ns.services.is_empty() || n.appliance == Appliance::Webbserver {
+        if !n.ns.services.is_empty() || !n.appliance.is_none() {
             live::services_section(ui, n, id, info, actions);
         }
 

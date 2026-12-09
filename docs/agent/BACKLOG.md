@@ -113,12 +113,21 @@ Gemensamt för uppgifterna nedan:
   `bind9`. `validate` varnar för ogiltiga zoner, poster, vidarebefordrare och lyssnaradress
   via `dns::problems`. `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig`
   för båda motorerna, startar om efter en ändrad post och kontrollerar nedrivningen.
-- [ ] DNS i gränssnittet: palett, inspektor och liveinfo.
+- [x] DNS i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "DNS-server" skapar en dator med en DNS-tjänst (Bind9) och en egen ikon;
   inspektorn får en tabell med zonerna och posterna, fält för vidarebefordran och lyssnande
   adress, och liveinfon visar om servern kör, de senaste loggraderna och en knapp som startar
   om den. Förhandsgranskningen visar "startar DNS-servern (Bind9) på NOD". README får ett
   avsnitt om DNS-tjänster.
+  Klart: `Appliance::Dns` ("DNS-server") är en egen palettpost som skapar en dator med en
+  DNS-tjänst (Bind9), och ikonen är en dator med ett förstoringsglas. Inspektorns
+  "Tjänster"-sektion har en ruta per zon med zonnamn, namnserver och e-post samt en tabell med
+  posterna (typ, namn, värde och prioritet), knappar för att lägga till och ta bort zoner och
+  poster, fält för vidarebefordran och lyssnande adress, och varningar från `dns::problems`.
+  Liveinfon visar om servern kör, loggraderna ur `error.log` (Bind9) eller `dnsmasq.log`
+  (dnsmasq) och knappen "Starta om"; `services::log_paths` väljer rätt loggfil per motor.
+  Förhandsgranskningen visar "startar DNS-servern (Bind9) på NOD". README beskriver
+  palettposten, inspektorns fält och loggfilerna.
 - [ ] DNS på noderna, i DHCP och i CLI/MCP.
   En nod kan få labbets DNS-server som namnserver (fält på noden); planen skriver en egen
   `resolv.conf` som `/etc/netns/<nod>/resolv.conf` via `ip netns exec`, utan att röra värdens.

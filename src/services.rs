@@ -411,6 +411,26 @@ pub fn check_argv(node: &str, index: usize) -> Vec<String> {
     ]
 }
 
+/// Loggfilerna liveinfon visar för tjänst `index`: namn och sökväg. Webbservern
+/// skriver `access.log` och `error.log`; Bind9:s `logging` går till `error.log`
+/// och dnsmasq loggar i `dnsmasq.log`.
+pub fn log_paths(n: &Node, index: usize) -> Vec<(&'static str, String)> {
+    log_paths_for(&n.name, &n.ns.services[index], index)
+}
+
+/// Som `log_paths`, men för en nod vars tjänster redan är lånade (inspektorn).
+pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str, String)> {
+    let p = paths(node, index);
+    if s.kind == ServiceKind::Dns {
+        return match s.engine {
+            ServiceEngine::Bind9 => vec![("error.log", p.error)],
+            ServiceEngine::Dnsmasq => vec![("dnsmasq.log", format!("{}/dnsmasq.log", p.dir))],
+            _ => Vec::new(),
+        };
+    }
+    vec![("access.log", p.log), ("error.log", p.error)]
+}
+
 /// argv som startar om tjänsten: först stoppet, sedan starten.
 pub fn restart_argv(n: &Node, index: usize) -> (Vec<String>, Vec<String>) {
     (stop_argv(&n.name, index), start_argv(n, index))
@@ -647,6 +667,39 @@ mod tests {
             Some("/run/natlabb/svc/pc1/s0/service.pid")
         );
         assert_eq!(describe(&n.ns.services[0]), "DNS-servern (Dnsmasq) på port 53");
+        let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+        argv.extend(s);
+        assert_eq!(
+            start_line(&argv).as_deref(),
+            Some("startar DNS-servern (Dnsmasq) på pc1")
+        );
+    }
+
+    #[test]
+    fn loggfilerna_for_varje_tjanst() {
+        let mut n = node();
+        assert_eq!(
+            log_paths(&n, 0),
+            vec![
+                ("access.log", "/run/natlabb/svc/pc1/s0/access.log".to_string()),
+                ("error.log", "/run/natlabb/svc/pc1/s0/error.log".to_string()),
+            ]
+        );
+        // Bind9 loggar i error.log och dnsmasq i dnsmasq.log.
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            ..Service::default()
+        };
+        assert_eq!(
+            log_paths(&n, 0),
+            vec![("error.log", "/run/natlabb/svc/pc1/s0/error.log".to_string())]
+        );
+        n.ns.services[0].engine = ServiceEngine::Dnsmasq;
+        assert_eq!(
+            log_paths(&n, 0),
+            vec![("dnsmasq.log", "/run/natlabb/svc/pc1/s0/dnsmasq.log".to_string())]
+        );
     }
 
     #[test]

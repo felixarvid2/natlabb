@@ -1420,7 +1420,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32)
 }
 
 /// Ritar ikonen för en förinställning. Webbservern är en dator med en jordglob
-/// på skärmen, så att den syns som en egen enhet i paletten.
+/// på skärmen och DNS-servern en dator med ett förstoringsglas, så att de syns
+/// som egna enheter i paletten.
 pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
     match appliance {
         Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
@@ -1439,6 +1440,17 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
                 pts.push(c + vec2(0.42 * r * a.cos(), r * a.sin()));
             }
             painter.add(Shape::closed_line(pts, st));
+        }
+        Appliance::Dns => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // Ett förstoringsglas på skärmen: en uppslagning i namnservern.
+            let c = rect.center() + vec2(0.0, -s * 0.12) - vec2(s * 0.02, 0.0);
+            let r = s * 0.11;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            painter.circle_stroke(c, r, st);
+            let grip = vec2(r * 0.72, r * 0.72);
+            painter.line_segment([c + grip, c + grip * 1.9], st);
         }
     }
 }
