@@ -158,11 +158,13 @@ pub enum Appliance {
     Webbserver,
     /// En dator med en DNS-server (Bind9 som standard).
     Dns,
+    /// En dator med en lastbalanserare (HAProxy som standard).
+    Lastbalanserare,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 2] = [Appliance::Webbserver, Appliance::Dns];
+    pub const ALL: [Appliance; 3] = [Appliance::Webbserver, Appliance::Dns, Appliance::Lastbalanserare];
 
     /// Namnet i paletten och i inspektorn.
     pub fn label(self) -> &'static str {
@@ -170,6 +172,7 @@ impl Appliance {
             Appliance::None => "Ingen",
             Appliance::Webbserver => "Webbserver",
             Appliance::Dns => "DNS-server",
+            Appliance::Lastbalanserare => "Lastbalanserare",
         }
     }
 
@@ -187,13 +190,20 @@ impl Appliance {
                 "En dator med en DNS-server (Bind9 eller dnsmasq) som svarar för zoner och \
                  vidarebefordrar resten. Koppla den till en switch och fråga den med dig",
             ),
+            Appliance::Lastbalanserare => (
+                "dator som delar trafiken",
+                "En dator med en lastbalanserare (HAProxy eller Nginx) som delar trafiken mellan \
+                 webbservrarna i labbet. Välj backends i egenskapspanelen",
+            ),
         }
     }
 
     /// Enhetstypen förinställningen skapar.
     pub fn node_kind(self) -> NodeKind {
         match self {
-            Appliance::None | Appliance::Webbserver | Appliance::Dns => NodeKind::Pc,
+            Appliance::None | Appliance::Webbserver | Appliance::Dns | Appliance::Lastbalanserare => {
+                NodeKind::Pc
+            }
         }
     }
 
@@ -213,6 +223,11 @@ impl Appliance {
             Appliance::Dns => n.ns.services.push(Service {
                 kind: ServiceKind::Dns,
                 engine: ServiceEngine::Bind9,
+                ..Service::default()
+            }),
+            Appliance::Lastbalanserare => n.ns.services.push(Service {
+                kind: ServiceKind::Balancer,
+                engine: ServiceEngine::Haproxy,
                 ..Service::default()
             }),
         }
@@ -1421,6 +1436,30 @@ mod tests {
         assert!(Appliance::ALL.contains(&Appliance::Dns));
         let s = t.to_json().unwrap();
         assert!(s.contains("\"appliance\": \"dns\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn lastbalanserarforinstallningen_skapar_en_lastbalanserare() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Lastbalanserare, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Pc);
+        assert_eq!(n.appliance, Appliance::Lastbalanserare);
+        assert_eq!(
+            n.ns.services,
+            vec![Service {
+                kind: ServiceKind::Balancer,
+                engine: ServiceEngine::Haproxy,
+                ..Service::default()
+            }]
+        );
+        // Förinställningen har ett eget namn i paletten och en egen ikon.
+        assert_eq!(Appliance::Lastbalanserare.label(), "Lastbalanserare");
+        assert_eq!(Appliance::Lastbalanserare.node_kind(), NodeKind::Pc);
+        assert!(Appliance::ALL.contains(&Appliance::Lastbalanserare));
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"lastbalanserare\""));
         assert_eq!(Topology::from_json(&s).unwrap(), t);
     }
 

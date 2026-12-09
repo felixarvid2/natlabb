@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver och DNS-server.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server och Lastbalanserare.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -170,6 +170,8 @@ En DHCP-server som saknar egen DNS-lista (`dns`) föreslår labbets DNS-server t
 
 ## Lastbalanserare
 
+Palettposten **Lastbalanserare** skapar en dator med en lastbalanserare (HAProxy). Koppla den till samma switch som webbservrarna, ge den en adress och bygg nätet, och öppna sedan sidan från en annan dator med `curl http://ADRESS/`. Trafiken går då till webbservrarna i tur och ordning.
+
 En nod med egen namnrymd kan köra en lastbalanserare med **HAProxy** eller **Nginx**. Tjänsten har samma katalog och samma start och stopp som webbservern, och den delar trafiken mellan **backends** (adress och port). En labbfil kan till exempel innehålla:
 
 ```json
@@ -189,6 +191,8 @@ En nod med egen namnrymd kan köra en lastbalanserare med **HAProxy** eller **Ng
 - **Algoritm** är `roundrobin` (varvtur), `leastconn` (minst antal anslutningar) eller `source` (samma klientadress hamnar på samma backend).
 - **Hälsokontroll** slår på HAProxy:s `check` för backends. Med den av skriver Nginx `max_fails=0`, så att en backend inte tas ur rullningen efter ett fel.
 - **Port** 0 betyder standardporten 80, både för lastbalanseraren och för en backend.
+
+Inspektorn har en sektion för lastbalanseraren med **Motor**, **Frontend-port**, **Algoritm**, **Hälsokontroll** och en lista med **Backends**. Där skriver du backendens adress och port, eller väljer en webbserver som redan finns i labbet ur listan, så läggs den till med sin adress och port. Liveinfon visar om lastbalanseraren kör och om varje backend svarar; kontrollen körs med `curl` i lastbalanserarens namnrymd genom hjälpprocessen.
 
 Nginx passar både webbservern och lastbalanseraren, och de andra motorerna passar bara sitt eget tjänsteslag. En backend-adress som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. IPv6 skrivs inom hakparenteser. Valideringen före bygget varnar för en lastbalanserare utan backends, för en backend med felformad adress och för en motor som inte passar tjänsteslaget.
 

@@ -2574,6 +2574,8 @@ mod tests {
         ok("ip netns exec pc1 ip addr add 10.0.0.9/24 dev eth0");
         ok("ip netns exec pc1 curl -s http://10.0.0.2/");
         ok("ip netns exec pc1 curl -s -o /dev/null -w %{http_code} http://10.0.0.2/");
+        // Liveinfons kontroll av en backend i lastbalanserarens namnrymd.
+        ok("ip netns exec lb1 curl -s -o /dev/null --max-time 2 -w %{http_code} http://10.0.0.2:80/");
         ok("ip netns exec pc1 iperf3 -c 10.0.0.2");
         ok("ip netns exec r1 ip netns exec pc1 ip -br addr");
         ok("/usr/sbin/ip -br addr");

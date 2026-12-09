@@ -214,12 +214,21 @@ Gemensamt för uppgifterna nedan:
   `src/plan.rs`, `src/preview.rs`, `src/allow.rs`, `src/deps.rs` och `src/validate.rs`, samt ett
   riktigt test i `tests/real_services.rs` där `curl` når båda webbservrarna genom HAProxy och
   Nginx och lastbalanseraren startas om med en ny port. README har ett avsnitt om lastbalanserare.
-- [ ] Lastbalanseraren i gränssnittet: palett, inspektor och liveinfo.
+- [x] Lastbalanseraren i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "Lastbalanserare" skapar en dator med `Appliance::Lastbalanserare` och en egen
   ikon. Inspektorn får en sektion med motor, frontend-port, backends (adress och port), algoritm
   och hälsokontroll, där webbservrarna i labbet kan väljas som backends. Liveinfon visar om
   lastbalanseraren kör och vilka backends som svarar (via `check_argv`/hjälpprocessen). README får
   ett avsnitt om lastbalanserare.
+  Klart: `Appliance::Lastbalanserare` ("Lastbalanserare") är en egen palettpost som skapar en dator
+  med en lastbalanserare (HAProxy), och ikonen är en dator med en förgrening. Inspektorn har
+  en "Tjänster"-sektion med motor, frontend-port, algoritm, hälsokontroll och en lista med backends
+  (adress och port), där `balance::candidates` listar labbets webbservrar med adress och port så att
+  de läggs till med ett klick. Liveinfon visar om lastbalanseraren kör och om varje backend svarar;
+  `balance::check_argv` kör `curl` mot backendens adress i lastbalanserarens namnrymd genom
+  hjälpprocessen. Enhetstester i `src/model.rs` och `src/balance.rs` täcker förinställningen,
+  förslagen, tillägget av en backend och kontrollkommandot. README beskriver palettposten,
+  inspektorns fält och liveinfon.
 - [ ] Lastbalanseraren i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får lastbalanserarfälten (backends, algoritm och hälsokontroll) med tester.
   En mall "Lastbalanserade webbservrar" (två webbservrar, en lastbalanserare och en klient).

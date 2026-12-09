@@ -1420,8 +1420,9 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32)
 }
 
 /// Ritar ikonen för en förinställning. Webbservern är en dator med en jordglob
-/// på skärmen och DNS-servern en dator med ett förstoringsglas, så att de syns
-/// som egna enheter i paletten.
+/// på skärmen, DNS-servern en dator med ett förstoringsglas och
+/// lastbalanseraren en dator med en förgrening, så att de syns som egna enheter
+/// i paletten.
 pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
     match appliance {
         Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
@@ -1451,6 +1452,18 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             painter.circle_stroke(c, r, st);
             let grip = vec2(r * 0.72, r * 0.72);
             painter.line_segment([c + grip, c + grip * 1.9], st);
+        }
+        Appliance::Lastbalanserare => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En förgrening på skärmen: trafiken delas mellan två servrar.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let head = s * 0.05;
+            let start = c - vec2(s * 0.13, 0.0);
+            painter.line_segment([start, c], st);
+            arrow(painter, c, c + vec2(s * 0.14, -s * 0.08), st, head);
+            arrow(painter, c, c + vec2(s * 0.14, s * 0.08), st, head);
         }
     }
 }
