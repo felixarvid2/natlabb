@@ -1,7 +1,7 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::model::{
-    DhcpRelay, DhcpServer, Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan,
+    Appliance, DhcpRelay, DhcpServer, Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan,
 };
 
 pub struct Template {
@@ -54,6 +54,12 @@ pub fn all() -> Vec<Template> {
             title: "Containrar på en switch",
             description: "Två Alpine-containrar, en nginx-container och en dator på en Linuxbrygga (Docker eller Podman).",
             build: containrar,
+        },
+        Template {
+            id: "webbserver",
+            title: "Webbserver på en switch",
+            description: "En dator med webbserver och en klient på samma switch, nät 10.30.0.0/24.",
+            build: webbserver,
         },
     ]
 }
@@ -123,6 +129,27 @@ fn containrar() -> Topology {
     t.notes = "Tre containrar (två Alpine och en nginx) och en vanlig dator på samma Linuxbrygga, nät 10.0.50.0/24. \
                Kräver Docker eller Podman och en avbild som går att hämta första gången. \
                Starta nätet och kör ping 10.0.50.12 från ct-alpine1, eller hämta http://10.0.50.20/ från pc1."
+        .into();
+    t
+}
+
+fn webbserver() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let web = t.add_appliance(Appliance::Webbserver, [200.0, 360.0]);
+    t.node_mut(web).unwrap().name = "web1".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [600.0, 360.0]);
+    let lw = t.add_link(sw, web);
+    set(&mut t, lw, sw, "v-web1", None);
+    set(&mut t, lw, web, "eth0", Some("10.30.0.10/24"));
+    let lp = t.add_link(sw, pc);
+    set(&mut t, lp, sw, "v-pc1", None);
+    set(&mut t, lp, pc, "eth0", Some("10.30.0.20/24"));
+    t.name = "Webbserver på en switch".into();
+    t.notes = "web1 är en dator med en webbserver (Nginx) på port 80, pc1 är klienten. \
+               Starta nätet och hämta sidan från pc1 med curl http://10.30.0.10/. \
+               Byt motor, port eller egen HTML i inspektorn för web1, eller med \
+               natlabb_edit set_device service_engine, service_port och service_page."
         .into();
     t
 }
@@ -424,7 +451,19 @@ mod tests {
     #[test]
     fn templates_with_ids() {
         let ids: Vec<_> = all().iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["01a", "01b", "02a", "vm", "dhcp", "nordvik", "containrar"]);
+        assert_eq!(
+            ids,
+            [
+                "01a",
+                "01b",
+                "02a",
+                "vm",
+                "dhcp",
+                "nordvik",
+                "containrar",
+                "webbserver"
+            ]
+        );
     }
 
     #[test]
@@ -460,6 +499,22 @@ mod tests {
             }
             assert_eq!(Topology::from_json(&t.to_json().unwrap()).unwrap(), t);
         }
+    }
+
+    #[test]
+    fn webbserver_template_has_server_and_client() {
+        let t = webbserver();
+        assert_eq!(t.nodes.len(), 3);
+        assert_eq!(t.links.len(), 2);
+        let web = t.nodes.iter().find(|n| n.name == "web1").unwrap();
+        assert_eq!(web.appliance, Appliance::Webbserver);
+        assert_eq!(web.ns.services.len(), 1);
+        assert_eq!(web.ns.services[0].engine, crate::model::ServiceEngine::Nginx);
+        let pc = t.nodes.iter().find(|n| n.name == "pc1").unwrap();
+        assert_eq!(pc.appliance, Appliance::None);
+        assert!(pc.ns.services.is_empty());
+        // Båda har en adress i samma nät.
+        assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
     }
 
     #[test]

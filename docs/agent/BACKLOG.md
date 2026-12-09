@@ -70,10 +70,14 @@ Gemensamt för uppgifterna nedan:
   HTML, körläge från pid-filen, de senaste raderna ur `access.log` och `error.log` samt knappen
   "Starta om". Loggar och läget läses genom hjälpprocessen, och `allow.rs` tillåter `cat`,
   `tail -n` och `pkill -0 -F` under `/run/natlabb/svc`. README har ett avsnitt om tjänster.
-- [ ] Tjänster i CLI och MCP samt mall och dokumentation.
+- [x] Tjänster i CLI och MCP samt mall och dokumentation.
   `Edit::SetDevice` får tjänstefälten (motor, port, egen HTML) så att CLI:t och MCP:n kan
   sätta dem som inspektorn, med tester. En mall "Webbserver" med två datorer på en switch.
   README:s avsnitt om enheter och kommandon uppdateras.
+  Klart: `Edit::SetDevice` har fått `service_engine`, `service_port` och `service_page` med
+  validering och tester; MCP-schemat och AI-anvisningarna beskriver dem. Mallen "webbserver"
+  har en webbserver (Nginx) och en klient på en switch i nätet 10.30.0.0/24, med test.
+  README beskriver tjänstefälten, mallen och den uppdaterade mallistan.
 - [ ] DNS-server (Bind9 och dnsmasq).
   Tjänst DNS med motor Bind9 **och** dnsmasq: zoner med A-, AAAA-, CNAME-, MX- och PTR-poster
   (tabell i inspektorn), valfri vidarebefordran till en annan DNS i labbet, och lyssnande adress.
