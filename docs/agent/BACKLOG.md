@@ -143,13 +143,47 @@ Gemensamt för uppgifterna nedan:
   `service_listen` och `nameservers`, sätter tjänsteslaget från motorn och gör en tjänst
   till DNS (Bind9) när DNS-fälten anges utan motor. Enhetstester, riktigt test i
   `tests/real_dns.rs` och README:s avsnitt om namnserver på noderna.
-- [ ] Lastbalanserare (HAProxy och Nginx).
-  Tjänst lastbalanserare med motor HAProxy **och** Nginx (stream/http upstream): frontend-port,
-  lista med backend-adresser och portar, algoritm (round robin, least connections, källa/IP-hash),
-  hälsokontroll av/på. Inspektorn kan välja webbservrar i labbet som backends. Liveinfon visar
-  vilka backends som är uppe. Palettpost "Lastbalanserare". Mall "Lastbalanserade webbservrar"
-  (två webbservrar, en lastbalanserare, en klient). Riktigt test: upprepade anrop från klienten
-  når båda webbservrarna, för båda motorerna.
+- [x] Lastbalanserare (HAProxy och Nginx).
+  Delad i fem mindre uppgifter nedan: modellen, konfigurationen, planen och säkerheten,
+  gränssnittet, och CLI/MCP med mallen och dokumentationen. Den första görs först.
+- [x] Lastbalanseraren i modellen: tjänsteslag, motor, backends och algoritm.
+  `ServiceKind::Balancer` ("lastbalanseraren", standardport 80), `ServiceEngine::Haproxy` och
+  `BalanceAlgorithm` (varvtur, minst antal anslutningar och samma klientadress) samt `Backend`
+  med adress och port (0 = 80) i `src/model.rs`. `Service` får `backends`, `algorithm` och
+  `health_check` med serde-standardvärden, så att gamla labbfiler laddas som förut; standard är
+  inga backends, varvtur och hälsokontroll på. `ServiceEngine::suits` låter Nginx passa både
+  webbservern och lastbalanseraren, och `for_kind` filtrerar med den.
+  Klart: `ServiceKind::Balancer` (standardport 80), `ServiceEngine::Haproxy` (program, paket och
+  etikett som `haproxy`/`HAProxy`) och `BalanceAlgorithm` med etiketterna "varvtur", "minst antal
+  anslutningar" och "samma klientadress", samt `Backend` med `port()` som ger 80 när porten är 0.
+  `Service` har `backends`, `algorithm` och `health_check` (standard på) med serde-standardvärden,
+  och `ServiceEngine::suits`/`for_kind` låter Nginx passa både webbservern och lastbalanseraren.
+  Enhetstester i `src/model.rs` täcker motorerna, backends, standardvärdena och en JSON-runda.
+- [ ] Lastbalanserarens konfiguration (HAProxy och Nginx).
+  `src/balance.rs` skriver HAProxy:s konfiguration (`defaults`, `frontend` med `bind *:PORT`,
+  `backend` med `balance roundrobin|leastconn|source` och `server ... check`) och Nginx
+  `upstream` (samma algoritmer via `least_conn`/`ip_hash`, och `max_fails=0` när hälsokontrollen
+  är av). Adresser som inte är välformade lämnas bort, och IPv6 skrivs med hakparenteser.
+  Enhetstester för båda motorernas filer och filtreringen.
+- [ ] Lastbalanseraren i planen och säkerheten.
+  `services.rs` skickar lastbalanseraren till `balance.rs` och startar HAProxy med
+  `-f service.conf -p service.pid -D`; stoppet hittar pid-filen och `annotate` ger starten ett
+  `pkill -F`. `start_line` hämtar tjänsteslaget från topologin, så att Nginx som lastbalanserare
+  visas som lastbalanseraren i förhandsgranskningen. `allow.rs` tillåter bara
+  `haproxy -f KATALOG/service.conf -p KATALOG/service.pid -D` i en tjänstekatalog under
+  `/run/natlabb/svc`, och `deps.rs` och paketets `Suggests` har `haproxy`. `validate` varnar för
+  en lastbalanserare utan backends eller med felformade adresser, och för en motor som inte passar
+  tjänsteslaget.
+- [ ] Lastbalanseraren i gränssnittet: palett, inspektor och liveinfo.
+  Palettposten "Lastbalanserare" skapar en dator med `Appliance::Lastbalanserare` och en egen
+  ikon. Inspektorn får en sektion med motor, frontend-port, backends (adress och port), algoritm
+  och hälsokontroll, där webbservrarna i labbet kan väljas som backends. Liveinfon visar om
+  lastbalanseraren kör och vilka backends som svarar (via `check_argv`/hjälpprocessen). README får
+  ett avsnitt om lastbalanserare.
+- [ ] Lastbalanseraren i CLI/MCP, mall och dokumentation.
+  `Edit::SetDevice` får lastbalanserarfälten (backends, algoritm och hälsokontroll) med tester.
+  En mall "Lastbalanserade webbservrar" (två webbservrar, en lastbalanserare och en klient).
+  README:s avsnitt om enheter, kommandon och mallistan uppdateras.
 - [ ] Databasserver (PostgreSQL).
   Tjänst databas med PostgreSQL: `initdb` i tjänstens datakatalog som användaren `postgres`,
   egen `postgresql.conf`/`pg_hba.conf` (lyssna på nodens adresser, tillåt valda nät), databasnamn,
