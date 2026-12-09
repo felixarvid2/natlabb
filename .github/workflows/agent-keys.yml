@@ -1,0 +1,39 @@
+name: Agent keys check
+
+# Kör för hand (Actions > Agent keys check > Run workflow) för att se om GitHub Actions kan läsa
+# nyckeln till DeepSeek-agenten (secret OPENSCALE_API, eller OPENSCALE_API_KEY) och om openscale
+# accepterar den. Skriver bara "set" eller "missing" och HTTP-status för en liten förfrågan, aldrig
+# nyckeln.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the key
+        env:
+          OPENSCALE_KEY: ${{ secrets.OPENSCALE_API || secrets.OPENSCALE_API_KEY }}
+          MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek/deepseek-v4.1-flash' }}
+        run: |
+          report() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          report "## Agent key"
+          if [ -z "$OPENSCALE_KEY" ]; then
+            report "- OPENSCALE_API: missing (add the repository secret OPENSCALE_API)"
+            exit 1
+          fi
+          status="$(curl -s -o /tmp/answer.json -w '%{http_code}' https://api.openscale.so/v1/messages \
+            -H "authorization: Bearer $OPENSCALE_KEY" -H 'anthropic-version: 2023-06-01' \
+            -H 'content-type: application/json' \
+            -d "{\"model\":\"$MODEL\",\"max_tokens\":5,\"messages\":[{\"role\":\"user\",\"content\":\"Say ok\"}]}")"
+          if [ "$status" = 200 ]; then
+            report "- OPENSCALE_API: set, accepted (HTTP 200, model $MODEL)"
+          else
+            report "- OPENSCALE_API: set, refused (HTTP $status: $(jq -r '.error.type // .error.message // "no error type"' /tmp/answer.json 2>/dev/null | head -c 200))"
+            exit 1
+          fi

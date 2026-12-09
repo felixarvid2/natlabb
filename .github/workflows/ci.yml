@@ -1,11 +1,14 @@
 name: CI
 
-# Kontroller på varje pull request och push till main. De riktiga nättesterna (tests/real_*.rs)
+# Kontroller på varje pull request och push till main, och för hand (workflow_dispatch). DeepSeek-agenten
+# startar CI på sin gren med workflow_dispatch, eftersom en PR som GITHUB_TOKEN öppnar inte startar
+# pull_request-körningar. De riktiga nättesterna (tests/real_*.rs)
 # bygger nät i kärnan och körs som root i jobbet `integration`; i övriga jobb hoppas de över.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -70,6 +73,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y iproute2 iputils-ping openvswitch-switch tcpdump nftables \
             wireguard-tools dnsmasq-base isc-dhcp-client jq
+      # Tjänsterna som labbens enheter kör (webb, DNS, lastbalanserare, databas, proxy, VPN, IPsec,
+      # IDS/IPS). De körs bara i testernas namnrymder, så policy-rc.d hindrar paketen från att
+      # starta sina egna tjänster på värden.
+      - name: Installera tjänster för labbens enheter
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo -E apt-get install -y curl nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
+            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard || true

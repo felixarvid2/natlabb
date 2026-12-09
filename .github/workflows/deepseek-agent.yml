@@ -1,0 +1,216 @@
+name: DeepSeek agent
+
+# En autonom kodagent (DeepSeek genom openscale, styrd av Claude Code CLI) som tar en uppgift i
+# taget från docs/agent/BACKLOG.md. Ingen Claude-granskning och inget Anthropic-API: bara DeepSeek.
+# Varje ändring mergas till main först när spärren och hela CI (ci.yml) är gröna. Se
+# docs/agent/README.md.
+#
+# Pausa: lägg en tom docs/agent/PAUSED på main (gate-jobbet läser den från senaste main, så köade
+# körningar stoppar också), sätt repository-variabeln DEEPSEEK_AGENT_PAUSED till true, eller
+# stäng av workflowet under Actions.
+
+on:
+  schedule:
+    - cron: "23,53 * * * *"
+  workflow_dispatch:
+
+# En körning i taget; en ny schemalagd körning väntar på den pågående.
+concurrency:
+  group: deepseek-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Modellen kan bytas med repository-variabeln DEEPSEEK_MODEL (se GET https://api.openscale.so/v1/models).
+  AGENT_MODEL: ${{ vars.DEEPSEEK_MODEL || 'deepseek/deepseek-v4.1-flash' }}
+  CLAUDE_CODE_VERSION: 2.1.337
+
+jobs:
+  gate:
+    # Stoppar körningen när agenten är pausad: repository-variabeln, eller docs/agent/PAUSED på
+    # senaste main (läst via API:t, inte från den commit körningen startade på, så en körning som
+    # köades före pausen stoppar också).
+    if: github.ref == 'refs/heads/main' && vars.DEEPSEEK_AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      paused: ${{ steps.pause.outputs.paused }}
+    steps:
+      - id: pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Bara 404 betyder "inte pausad"; varje annat API-fel fäller gaten, så körningen stoppar.
+        run: |
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
+            echo "docs/agent/PAUSED is on main: the agent is paused."
+            echo "paused=true" >> "$GITHUB_OUTPUT"
+          elif grep -q "HTTP 404" <<<"$out"; then
+            echo "paused=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out"
+            exit 1
+          fi
+
+  agent:
+    needs: gate
+    if: needs.gate.outputs.paused == 'false'
+    runs-on: ubuntu-latest
+    # Högsta värdet på GitHub-hostade runners. Agenten har ingen egen tids- eller turgräns.
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      has_change: ${{ steps.result.outputs.has_change }}
+      task: ${{ steps.choose.outputs.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Tom backlog: inget att göra, och då hoppas allt nedan över (inga tokens går åt).
+      - name: Choose the next task
+        id: choose
+        run: python3 .github/deepseek/choose.py decide --backlog docs/agent/BACKLOG.md
+      - name: No task in the backlog
+        if: steps.choose.outputs.task == ''
+        run: echo "The backlog has no open task, so there is nothing to do and no next run is started." >> "$GITHUB_STEP_SUMMARY"
+      # Samma verktygskedja som jobbet `check` i ci.yml. eframe laddar X11, Wayland och OpenGL
+      # vid körning, så inga utvecklingspaket behövs.
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.choose.outputs.task != ''
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        if: steps.choose.outputs.task != ''
+      - uses: actions/setup-node@v4
+        if: steps.choose.outputs.task != ''
+        with:
+          node-version: 22
+      - name: Install Claude Code
+        if: steps.choose.outputs.task != ''
+        run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - name: Prepare tools and context
+        if: steps.choose.outputs.task != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-out" "$RUNNER_TEMP/agent-context" "$RUNNER_TEMP/agent-tools"
+          cp .github/deepseek/PROMPT.md .github/deepseek/checks.sh .github/deepseek/agent.sh "$RUNNER_TEMP/agent-tools/"
+          gh pr list --repo "$GITHUB_REPOSITORY" --label deepseek --state closed --limit 15 \
+            --json title,body,mergedAt \
+            --jq '.[] | select(.mergedAt == null) | "## \(.title)\n\n\(.body | .[0:2000])\n"' \
+            > "$RUNNER_TEMP/agent-context/recent-failures.md" || true
+      - name: Run the agent (DeepSeek)
+        if: steps.choose.outputs.task != ''
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          NEXT_TASK: ${{ steps.choose.outputs.task }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out
+          AGENT_CONTEXT: ${{ runner.temp }}/agent-context
+          AGENT_TOOLS: ${{ runner.temp }}/agent-tools
+          AGENT_REPAIR_ROUNDS: ${{ vars.DEEPSEEK_REPAIR_ROUNDS || '3' }}
+          ANTHROPIC_BASE_URL: https://api.openscale.so
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENSCALE_API || secrets.OPENSCALE_API_KEY }}
+          ANTHROPIC_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ env.AGENT_MODEL }}
+          CLAUDE_CODE_SUBAGENT_MODEL: ${{ env.AGENT_MODEL }}
+          DISABLE_TELEMETRY: "1"
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
+            echo "::error::Add the repository secret OPENSCALE_API (the openscale key)."
+            exit 1
+          fi
+          bash "$RUNNER_TEMP/agent-tools/agent.sh"
+      - id: result
+        run: |
+          if [ -s "$RUNNER_TEMP/agent-out/change.patch" ]; then
+            echo "has_change=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_change=false" >> "$GITHUB_OUTPUT"
+            echo "The agent made no change." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Färsk runner med skrivrättigheter. Den applicerar patchen som data och kör aldrig agentskriven
+  # kod; hela CI körs på den pushade grenen i ci.yml med läsrättigheter.
+  publish:
+    needs: agent
+    if: needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true'
+    runs-on: ubuntu-latest
+    # Väntar på hela CI, inklusive de riktiga nättesterna.
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+      - name: Guard, push, open the PR, run CI and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          cp .github/deepseek/guard.sh .github/deepseek/publish.sh "$RUNNER_TEMP/"
+          GUARD="$RUNNER_TEMP/guard.sh" bash "$RUNNER_TEMP/publish.sh"
+
+  next:
+    # Håller agenten igång utan att bero på GitHubs cron, som kan starta sent eller utebli i
+    # timmar: en körning vars agent gjorde en ändring startar nästa körning, vare sig ändringen
+    # mergades eller avvisades (recent-failures.md styr nästa körning bort från en uppgift som
+    # misslyckas). En körning utan ändring (tom backlog, avbrott hos modell-API:t) kedjar inte;
+    # då tar schemat över, så det kan inte bli en tät loop. Concurrency-gruppen köar den nya
+    # körningen tills denna är klar. Paus (DEEPSEEK_AGENT_PAUSED=true eller docs/agent/PAUSED på
+    # main) stoppar också kedjan.
+    needs: [agent, publish]
+    if: >-
+      always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
+      vars.DEEPSEEK_AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start the next agent run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if out="$(gh api "repos/$GH_REPO/contents/docs/agent/PAUSED?ref=main" --jq .path 2>&1)"; then
+            echo "docs/agent/PAUSED is on main: not starting the next run."
+            exit 0
+          elif ! grep -q "HTTP 404" <<<"$out"; then
+            echo "$out"
+            exit 1
+          fi
+          gh workflow run deepseek-agent.yml --ref main
