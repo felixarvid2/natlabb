@@ -1,0 +1,487 @@
+//! Fyller i vad varje kommando i en plan gör: vilken resurs det rör
+//! (`Cmd::res`), om den skapas, ändras eller tas bort (`Cmd::effect`) och
+//! kommandot som ångrar det (`Cmd::undo`). Märker också det som skapas i
+//! datorns egen namnrymd så att nedrivningen bara rör Nätlabbs egna saker.
+//!
+//! Allt härleds ur kommandots argv, så byggarna i `plan` behöver inte känna
+//! till det. Regler:
+//!
+//! - Det som skapas i en namnrymd som samma plan skapar får ingen egen
+//!   ångra-rad: att ta bort namnrymden tar bort det (en veth-ände i en sådan
+//!   namnrymd tar med sig sin motsats i datorns namnrymd).
+//! - Det som läggs på något som fanns innan (en ny veth-ände i en gammal
+//!   namnrymd vid en diff, en adress på ett befintligt kort) får ett ångra-kommando.
+//! - `sysctl` och `ethtool` får aldrig något: det gamla värdet är okänt.
+//!   De flaggas som risk i förhandsgranskningen när de rör datorns namnrymd.
+//!
+//! # Märken
+//!
+//! Med `PlanOptions::mark` sätts efter varje skapad länk eller brygga i datorns
+//! namnrymd `ip link set dev X alias natlabb[:labb]`, Open vSwitch-bryggor och
+//! -portar får `external_ids:natlabb=...` och varje ny namnrymd får märket på
+//! sin `lo`. `--may-exist` tas bort från `add-br` så att en främmande brygga
+//! med samma namn ger fel i stället för att tas över.
+
+use std::collections::HashSet;
+
+use crate::dhcp;
+use crate::model::{NodeKind, Topology};
+use crate::plan::{Cmd, Effect, Plan, ResKind, Resource};
+
+/// Märket som Nätlabb sätter (`ip link set dev X alias natlabb`).
+pub const MARK: &str = "natlabb";
+
+/// Är `alias` (ifalias från `ip -j link`) ett märke från Nätlabb?
+pub fn is_marked(alias: &str) -> bool {
+    alias == MARK || alias.starts_with("natlabb:")
+}
+
+/// Värdet i `external_ids:natlabb=VÄRDE` för märket `mark`.
+pub fn ovs_value(mark: &str) -> String {
+    match mark.split_once(':') {
+        Some((_, lab)) if !lab.is_empty() => lab.to_string(),
+        _ => "1".to_string(),
+    }
+}
+
+/// Fyller i `res`, `effect` och `undo` för alla kommandon i `plan` (även
+/// `restore`) och lägger till märkeskommandon om `mark` är satt.
+pub fn annotate(plan: &mut Plan, topos: &[&Topology], mark: Option<&str>) {
+    let bridges: HashSet<String> = topos
+        .iter()
+        .flat_map(|t| t.nodes.iter())
+        .filter_map(|n| match n.kind {
+            NodeKind::Switch => Some(n.name.clone()),
+            NodeKind::Host => Some(n.ns.bridge_name().to_string()),
+            _ => None,
+        })
+        .collect();
+    for steps in [&mut plan.steps, &mut plan.restore] {
+        let mut st = St {
+            ns: HashSet::new(),
+            links: HashSet::new(),
+            bridges: bridges.clone(),
+        };
+        for step in steps.iter_mut() {
+            let old = std::mem::take(&mut step.cmds);
+            for mut c in old {
+                let info = classify(&mut c, &mut st, mark);
+                c.res = info.res;
+                c.also = info.also;
+                c.effect = info.effect;
+                c.undo = info.undo;
+                let res = c.res.clone();
+                let ign = c.ignore_error;
+                step.cmds.push(c);
+                let Some(mark) = mark else { continue };
+                let mut push = |argv: Vec<String>, res: Option<Resource>| {
+                    let mut m = Cmd::new(argv);
+                    m.res = res;
+                    m.ignore_error = ign;
+                    step.cmds.push(m);
+                };
+                if let Some(ns) = info.mark_ns {
+                    push(
+                        in_ns(Some(&ns), &["ip", "link", "set", "dev", "lo", "alias", mark]),
+                        Some(Resource::new(ResKind::Namespace, &ns, None)),
+                    );
+                }
+                for (name, kind) in info.mark_links {
+                    push(
+                        s(&["ip", "link", "set", "dev", &name, "alias", mark]),
+                        Some(Resource::new(kind, &name, None)),
+                    );
+                }
+                if let Some(b) = info.mark_ovs {
+                    push(
+                        s(&[
+                            "ovs-vsctl",
+                            "set",
+                            "bridge",
+                            &b,
+                            &format!("external_ids:natlabb={}", ovs_value(mark)),
+                        ]),
+                        res.filter(|r| r.kind == ResKind::OvsBridge),
+                    );
+                }
+            }
+        }
+    }
+}
+
+struct St {
+    /// Namnrymder som planen har skapat hittills.
+    ns: HashSet<String>,
+    /// Gränssnitt (namnrymd, namn) som planen har skapat hittills.
+    links: HashSet<(Option<String>, String)>,
+    /// Namn på Linuxbryggor i topologin (för att skilja bryggor från andra länkar vid borttagning).
+    bridges: HashSet<String>,
+}
+
+impl St {
+    /// Går `name` i `ns` bort av sig själv när planen ångras?
+    fn covered(&self, ns: Option<&str>, name: &str) -> bool {
+        ns.is_some_and(|n| self.ns.contains(n))
+            || self.links.contains(&(ns.map(String::from), name.to_string()))
+    }
+}
+
+#[derive(Default)]
+struct Info {
+    res: Option<Resource>,
+    effect: Effect,
+    undo: Option<Vec<String>>,
+    also: Vec<Resource>,
+    mark_ns: Option<String>,
+    mark_links: Vec<(String, ResKind)>,
+    mark_ovs: Option<String>,
+}
+
+fn s(a: &[&str]) -> Vec<String> {
+    a.iter().map(|x| x.to_string()).collect()
+}
+
+fn in_ns(ns: Option<&str>, a: &[&str]) -> Vec<String> {
+    let mut v = Vec::new();
+    if let Some(ns) = ns {
+        v.extend(s(&["ip", "netns", "exec", ns]));
+    }
+    v.extend(s(a));
+    v
+}
+
+/// `ip netns exec NS KOMMANDO...` delas upp i (NS, KOMMANDO...).
+fn split_ns(argv: &[String]) -> (Option<&str>, &[String]) {
+    if argv.len() > 4 && argv[0] == "ip" && argv[1] == "netns" && argv[2] == "exec" {
+        (Some(argv[3].as_str()), &argv[4..])
+    } else {
+        (None, argv)
+    }
+}
+
+/// Pid-filen ett DHCP-kommando skriver, om någon.
+fn pidfile(a: &[&str]) -> Option<String> {
+    let tokens: Vec<&str> = a
+        .iter()
+        .flat_map(|x| x.split_whitespace().collect::<Vec<_>>())
+        .collect();
+    for t in tokens {
+        if let Some(p) = t.strip_prefix("--pid-file=") {
+            return Some(p.to_string());
+        }
+        if t.starts_with(dhcp::RUN_DIR) && t.ends_with(".pid") {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+fn base(p: &str) -> String {
+    p.rsplit('/').next().unwrap_or(p).to_string()
+}
+
+fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
+    let argv = c.argv.clone();
+    let (ns, inner) = split_ns(&argv);
+    let a: Vec<&str> = inner.iter().map(String::as_str).collect();
+    let in_created = ns.is_some_and(|n| st.ns.contains(n));
+    let mut i = Info::default();
+    let res = |kind, name: &str| Some(Resource::new(kind, name, ns));
+    match a.as_slice() {
+        ["ip", "netns", "add", x] => {
+            i.res = Some(Resource::new(ResKind::Namespace, x, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["ip", "netns", "del", x]));
+            st.ns.insert(x.to_string());
+            if mark.is_some() {
+                i.mark_ns = Some(x.to_string());
+            }
+        }
+        ["ip", "netns", "del", x] => {
+            i.res = Some(Resource::new(ResKind::Namespace, x, None));
+            i.effect = Effect::Delete;
+            st.ns.remove(*x);
+            st.links.retain(|(n, _)| n.as_deref() != Some(*x));
+        }
+        ["ip", "link", "add", rest @ ..] => link_add(&mut i, st, ns, rest, mark.is_some()),
+        ["ip", "tuntap", "add", "dev", n, ..] => {
+            let covered = in_created;
+            i.res = res(ResKind::Tap, n);
+            i.effect = Effect::Create;
+            if !covered {
+                i.undo = Some(in_ns(ns, &["ip", "tuntap", "del", "dev", n, "mode", "tap"]));
+            }
+            st.links.insert((ns.map(String::from), n.to_string()));
+            if ns.is_none() && mark.is_some() {
+                i.mark_links.push((n.to_string(), ResKind::Tap));
+            }
+        }
+        ["ip", "tuntap", "del", "dev", n, ..] => {
+            i.res = res(ResKind::Tap, n);
+            i.effect = Effect::Delete;
+        }
+        ["ip", "link", "del", "dev", n, ..] | ["ip", "link", "del", n, ..] => {
+            let kind = if st.bridges.contains(*n) {
+                ResKind::Bridge
+            } else {
+                ResKind::Link
+            };
+            i.res = res(kind, n);
+            i.effect = Effect::Delete;
+            st.links.remove(&(ns.map(String::from), n.to_string()));
+        }
+        ["ip", "link", "set", rest @ ..] => link_set(&mut i, st, ns, rest),
+        [
+            "ip",
+            "addr",
+            verb @ ("add" | "del" | "replace"),
+            addr,
+            "dev",
+            n,
+            ..,
+        ] => {
+            let name = format!("{addr} på {n}");
+            i.res = res(ResKind::Address, &name);
+            match *verb {
+                "add" => {
+                    i.effect = Effect::Create;
+                    if !in_created && !st.covered(ns, n) {
+                        i.undo = Some(in_ns(ns, &["ip", "addr", "del", addr, "dev", n]));
+                    }
+                }
+                "del" => i.effect = Effect::Delete,
+                _ => i.effect = Effect::Change,
+            }
+        }
+        [
+            "ip",
+            "route",
+            verb @ ("add" | "replace" | "del" | "delete"),
+            rest @ ..,
+        ] if !rest.is_empty() => {
+            // `proto static` är bara en etikett och hör inte till rutten.
+            let mut r: Vec<&str> = Vec::new();
+            let mut k = 0;
+            while k < rest.len() {
+                if rest[k] == "proto" {
+                    k += 2;
+                    continue;
+                }
+                r.push(rest[k]);
+                k += 1;
+            }
+            i.res = res(ResKind::Route, &r.join(" "));
+            match *verb {
+                "add" => {
+                    i.effect = Effect::Create;
+                    if !in_created {
+                        let mut u = vec!["ip", "route", "del"];
+                        u.extend(&r);
+                        i.undo = Some(in_ns(ns, &u));
+                    }
+                }
+                "replace" => i.effect = Effect::Change,
+                _ => i.effect = Effect::Delete,
+            }
+        }
+        ["sysctl", "-w", first, ..] => {
+            let key = first.split('=').next().unwrap_or(first);
+            i.res = res(ResKind::Sysctl, key);
+        }
+        ["ethtool", "-K", n, ..] => i.res = res(ResKind::Link, n),
+        ["nft", ..] => {
+            i.res = res(ResKind::Nft, "regelverk");
+            i.effect = Effect::Create;
+        }
+        ["wireguard-go", n] => {
+            i.res = res(ResKind::Link, n);
+            i.effect = Effect::Create;
+            i.undo = Some(in_ns(ns, &["ip", "link", "del", n]));
+            st.links.insert((ns.map(String::from), n.to_string()));
+            if ns.is_none() && mark.is_some() {
+                i.mark_links.push((n.to_string(), ResKind::Link));
+            }
+        }
+        ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
+        ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        ["sh", "-c", script, ..] if script.starts_with("mkdir -p ") => {
+            i.res = Some(Resource::new(ResKind::File, dhcp::RUN_DIR, None));
+            i.effect = Effect::Create;
+        }
+        ["sh", "-c", script, ..] if script.contains("dhcpcd") => process(&mut i, ns, &a),
+        ["pkill", "-F", f] => {
+            i.res = Some(Resource::new(ResKind::Process, &base(f), None));
+            i.effect = Effect::Delete;
+        }
+        ["rm", .., last] | ["rmdir", last] => {
+            i.res = Some(Resource::new(ResKind::File, last, None));
+            i.effect = Effect::Delete;
+        }
+        ["ovs-vsctl", rest @ ..] => ovs(&mut i, st, c, rest, mark),
+        _ => {
+            let reads = a.first() == Some(&"ip")
+                && a.iter().any(|x| matches!(*x, "show" | "list" | "ls"))
+                && !a.iter().any(|x| matches!(*x, "add" | "del" | "set" | "delete"));
+            if reads || matches!(a.first(), Some(&"cat" | &"ping")) {
+                i.effect = Effect::Read;
+            }
+        }
+    }
+    i
+}
+
+fn process(i: &mut Info, ns: Option<&str>, a: &[&str]) {
+    let pid = pidfile(a);
+    let name = pid.as_deref().map(base).unwrap_or_else(|| a[0].to_string());
+    i.res = Some(Resource::new(ResKind::Process, &name, ns));
+    i.effect = Effect::Create;
+    if let Some(p) = pid {
+        i.undo = Some(s(&["pkill", "-F", &p]));
+    }
+}
+
+struct End<'a> {
+    name: Option<&'a str>,
+    ns: Option<&'a str>,
+}
+
+fn link_add(i: &mut Info, st: &mut St, ns: Option<&str>, rest: &[&str], mark: bool) {
+    let mut ends = vec![End { name: None, ns }];
+    let (mut typ, mut parent) = (None, None);
+    let mut k = 0;
+    while k < rest.len() {
+        let next = rest.get(k + 1).copied();
+        match (rest[k], next) {
+            ("name", Some(v)) => {
+                ends.last_mut().unwrap().name = Some(v);
+                k += 1;
+            }
+            ("netns", Some(v)) if v.parse::<u32>().is_err() => {
+                ends.last_mut().unwrap().ns = Some(v);
+                k += 1;
+            }
+            ("type", Some(v)) => {
+                typ = Some(v);
+                k += 1;
+            }
+            ("link", Some(v)) => {
+                parent = Some(v);
+                k += 1;
+            }
+            ("peer", _) => ends.push(End { name: None, ns }),
+            _ => {}
+        }
+        k += 1;
+    }
+    let Some(first) = ends[0].name else {
+        return;
+    };
+    let kind = if typ == Some("bridge") {
+        ResKind::Bridge
+    } else {
+        ResKind::Link
+    };
+    i.res = Some(Resource::new(kind, first, ends[0].ns));
+    i.effect = Effect::Create;
+    let covered = ends.iter().any(|e| e.ns.is_some_and(|n| st.ns.contains(n)))
+        || parent.is_some_and(|p| st.covered(ns, p));
+    if !covered {
+        i.undo = Some(in_ns(ends[0].ns, &["ip", "link", "del", first]));
+    }
+    for e in &ends {
+        let Some(n) = e.name else { continue };
+        if e.name != Some(first) {
+            i.also.push(Resource::new(ResKind::Link, n, e.ns));
+        }
+        st.links.insert((e.ns.map(String::from), n.to_string()));
+        if e.ns.is_none() && mark {
+            let k = if e.name == Some(first) {
+                kind
+            } else {
+                ResKind::Link
+            };
+            i.mark_links.push((n.to_string(), k));
+        }
+    }
+}
+
+fn link_set(i: &mut Info, st: &mut St, ns: Option<&str>, rest: &[&str]) {
+    let (name, tail) = match rest {
+        ["dev", n, t @ ..] => (*n, t),
+        [n, t @ ..] => (*n, t),
+        _ => return,
+    };
+    let kind = if st.bridges.contains(name) {
+        ResKind::Bridge
+    } else {
+        ResKind::Link
+    };
+    i.res = Some(Resource::new(kind, name, ns));
+    i.effect = Effect::Change;
+    let covered = st.covered(ns, name);
+    match tail {
+        // Flyttas tillbaka till datorns namnrymd (pid 1) när det ångras.
+        ["netns", target, ..] if target.parse::<u32>().is_err() => {
+            i.undo = Some(in_ns(Some(target), &["ip", "link", "set", name, "netns", "1"]));
+            if st.links.remove(&(ns.map(String::from), name.to_string())) {
+                st.links.insert((Some(target.to_string()), name.to_string()));
+            }
+        }
+        ["master", _, ..] if !covered => {
+            i.undo = Some(in_ns(ns, &["ip", "link", "set", name, "nomaster"]));
+        }
+        _ => {}
+    }
+}
+
+fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
+    let Some(vi) = r.iter().position(|x| !x.starts_with("--")) else {
+        return;
+    };
+    let args = &r[vi + 1..];
+    match (r[vi], args) {
+        ("add-br", [b, ..]) => {
+            i.res = Some(Resource::new(ResKind::OvsBridge, b, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["ovs-vsctl", "--if-exists", "del-br", b]));
+            st.links.insert((None, b.to_string()));
+            if mark.is_some() {
+                // En främmande brygga med samma namn ska ge fel, inte tas över.
+                c.argv.retain(|a| a != "--may-exist");
+                i.mark_ovs = Some(b.to_string());
+            }
+        }
+        ("add-port", [br, p, ..]) => {
+            i.res = Some(Resource::new(ResKind::OvsPort, p, None));
+            i.effect = Effect::Create;
+            if !st.covered(None, br) {
+                i.undo = Some(s(&["ovs-vsctl", "--if-exists", "del-port", br, p]));
+            }
+            if let Some(m) = mark {
+                c.argv.extend(s(&[
+                    "--",
+                    "set",
+                    "port",
+                    p,
+                    &format!("external_ids:natlabb={}", ovs_value(m)),
+                ]));
+            }
+        }
+        ("del-br", [b]) => {
+            i.res = Some(Resource::new(ResKind::OvsBridge, b, None));
+            i.effect = Effect::Delete;
+            st.links.remove(&(None, b.to_string()));
+        }
+        ("del-port", [.., p]) => {
+            i.res = Some(Resource::new(ResKind::OvsPort, p, None));
+            i.effect = Effect::Delete;
+        }
+        ("set", ["bridge", b, ..]) => {
+            i.res = Some(Resource::new(ResKind::OvsBridge, b, None));
+        }
+        ("get" | "list" | "find" | "show" | "list-br" | "list-ports" | "br-exists", _) => {
+            i.effect = Effect::Read;
+        }
+        _ => {}
+    }
+}

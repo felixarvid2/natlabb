@@ -1790,31 +1790,46 @@ mod tests {
             let t = (tpl.build)();
             for ovs in [false, true] {
                 for wg in [false, true] {
-                    let opts = PlanOptions {
-                        tap_owner_uid: Some(1000),
-                        ovs_userspace: ovs,
-                        wg_userspace: wg,
-                    };
-                    let build = plan::build_plan(&t, &opts);
-                    let down = plan::teardown_plan(&t);
-                    let mut t2 = t.clone();
-                    t2.links.pop();
-                    if let Some(nd) = t2.nodes.first_mut() {
-                        nd.ns.gateway = "10.9.9.9".into();
-                    }
-                    let d1 = plan::diff_plan(&t, &t2, &opts);
-                    let d2 = plan::diff_plan(&t2, &t, &opts);
-                    let d3 = plan::diff_plan(&Topology::default(), &t, &opts);
-                    for (what, p) in [
-                        ("bygg", build),
-                        ("riv", down),
-                        ("diff1", d1),
-                        ("diff2", d2),
-                        ("diff3", d3),
-                    ] {
-                        let cmds: Vec<Vec<String>> = p.cmds().map(|c| c.argv.clone()).collect();
-                        n += cmds.len();
-                        all_ok(&format!("mall {} {what}", tpl.id), &cmds);
+                    for mark in [None, Some("natlabb:lab".to_string())] {
+                        let opts = PlanOptions {
+                            tap_owner_uid: Some(1000),
+                            ovs_userspace: ovs,
+                            wg_userspace: wg,
+                            mark,
+                        };
+                        let build = plan::build_plan(&t, &opts);
+                        let down = plan::teardown_plan(&t);
+                        let mut t2 = t.clone();
+                        t2.links.pop();
+                        if let Some(nd) = t2.nodes.first_mut() {
+                            nd.ns.gateway = "10.9.9.9".into();
+                        }
+                        let d1 = plan::diff_plan(&t, &t2, &opts);
+                        let d2 = plan::diff_plan(&t2, &t, &opts);
+                        let d3 = plan::diff_plan(&Topology::default(), &t, &opts);
+                        for (what, p) in [
+                            ("bygg", build),
+                            ("riv", down),
+                            ("diff1", d1),
+                            ("diff2", d2),
+                            ("diff3", d3),
+                        ] {
+                            let mut cmds: Vec<Vec<String>> = p.cmds().map(|c| c.argv.clone()).collect();
+                            // Ångra-kommandona och återställningen går också genom hjälpprocessen.
+                            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+                            cmds.extend(
+                                p.restore
+                                    .iter()
+                                    .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+                            );
+                            cmds.extend(
+                                p.restore
+                                    .iter()
+                                    .flat_map(|s| s.cmds.iter().filter_map(|c| c.undo.clone())),
+                            );
+                            n += cmds.len();
+                            all_ok(&format!("mall {} {what}", tpl.id), &cmds);
+                        }
                     }
                 }
             }
@@ -1826,6 +1841,21 @@ mod tests {
             }
         }
         assert!(n > 200, "borde ha kontrollerat många kommandon, fick {n}");
+    }
+
+    #[test]
+    fn marker_reads_and_writes() {
+        ok("ip -j link show");
+        ok("ip netns exec pc1 ip -j link show lo");
+        ok("ip netns exec pc1 ip link set dev lo alias natlabb:lab");
+        ok("ip link set dev v-pc1 alias natlabb");
+        ok("ovs-vsctl --format=json --columns=name,external_ids list bridge");
+        ok("ovs-vsctl --format=json --columns=name,external_ids list port");
+        ok("ovs-vsctl set bridge sw0 external_ids:natlabb=lab");
+        ok("ovs-vsctl add-br sw0");
+        ok("ovs-vsctl --may-exist add-port sw0 p1 tag=10 -- set port p1 external_ids:natlabb=1");
+        ok("ip netns exec pc1 ip link set eth0 netns 1");
+        ok("ip tuntap del dev tap0 mode tap");
     }
 
     #[test]

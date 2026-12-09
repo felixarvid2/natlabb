@@ -1,10 +1,14 @@
 //! Det grafiska programmet.
 
+mod academy_win;
 mod app;
 mod azure_win;
 mod bottom;
 mod canvas;
+mod graphs;
 mod inspector;
+mod overview_win;
+pub mod packetflow_win;
 mod tables;
 mod troubleshoot_win;
 mod tutorial;

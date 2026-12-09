@@ -36,7 +36,7 @@ impl App {
             }
             Mode::Direct => {
                 let old = self.applied.clone().unwrap_or_default();
-                let n = plan::diff_plan(&old, &self.topo, &PlanOptions::detect(tap_owner()))
+                let n = plan::diff_plan(&old, &self.topo, &self.plan_opts())
                     .cmds()
                     .count();
                 if n == 0 {
@@ -64,6 +64,9 @@ impl App {
 
     pub(super) fn do_replace(&mut self, t: Topology, path: Option<PathBuf>) {
         self.replace_topo(t);
+        if let Some(old) = self.keep_undo.take() {
+            self.undo.push(old);
+        }
         if let Some(p) = &path {
             self.prefs.last_file = Some(p.clone());
         }
@@ -77,7 +80,7 @@ impl App {
             return;
         }
         let Some(since) = self.pending_since else { return };
-        if self.running.is_some() {
+        if self.running.is_some() || self.tx.busy() {
             return;
         }
         let left = SETTLE.saturating_sub(since.elapsed());
@@ -91,73 +94,13 @@ impl App {
         self.start_diff();
     }
 
+    /// Räknar ut ändringen (förhandsgranskning) och bygger den; frågar bara om den är riskabel.
     pub(super) fn start_diff(&mut self) {
         self.pending_since = None;
-        let Some(exec) = self.live_exec() else { return };
-        let snapshot = self.topo.clone();
-        let old = self.applied.clone().unwrap_or_default();
-        let opts = PlanOptions::detect(tap_owner());
-        let plan = plan::diff_plan(&old, &snapshot, &opts);
-        let total = plan.cmds().count();
-        if total == 0 {
-            if !same_net(&old, &snapshot) || self.applied.is_some() {
-                self.applied = if snapshot.nodes.is_empty() {
-                    None
-                } else {
-                    Some(snapshot)
-                };
-                self.save_state();
-            }
+        if self.live_exec().is_none() || self.tx.busy() {
             return;
         }
-        let label = plan
-            .steps
-            .iter()
-            .filter(|s| !s.cmds.is_empty())
-            .map(|s| s.title.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
-        self.bottom
-            .push_log(format!("== Ändring: {label} =="), LogStatus::Info);
-        let id = exec.run_plan(plan);
-        self.running = Some(RunningPlan {
-            id,
-            build: true,
-            diff: true,
-            label,
-            done: 0,
-            total,
-            snapshot: Some(snapshot),
-            failed: None,
-            keys: HashMap::new(),
-        });
-    }
-
-    /// Efter en körd ändring: det byggda är nu ritningen som den var då.
-    pub(super) fn diff_done(&mut self, run: RunningPlan, ok: bool) {
-        let snapshot = run.snapshot.unwrap_or_default();
-        self.applied = if snapshot.nodes.is_empty() && ok {
-            None
-        } else {
-            Some(snapshot)
-        };
-        self.save_state();
-        self.status.clear();
-        self.prev_counters.clear();
-        self.last_change = Some(format!(
-            "{}: {} kommandon, {}",
-            run.label,
-            run.total,
-            if ok { "klart" } else { "misslyckades" }
-        ));
-        if !ok {
-            let (line, out) = run.failed.unwrap_or_default();
-            self.bottom.tab = Tab::Log;
-            self.message(
-                "Ändringen misslyckades",
-                format!("Kommandot som misslyckades:\n{line}\n\n{out}\n\nDet som hann byggas finns kvar. Rätta ritningen så byggs resten om."),
-            );
-        }
+        self.start_preview(TxPurpose::Direct);
     }
 
     /// Chipets text och färg i direktläget.
@@ -167,6 +110,9 @@ impl App {
                 format!("Bygger… {}/{}", r.done.min(r.total), r.total),
                 amber(dark),
             );
+        }
+        if self.tx.busy() {
+            return ("Väntar på granskning…".into(), amber(dark));
         }
         if self.pending_since.is_some() {
             if validate::has_errors(&self.problems) {
@@ -254,7 +200,10 @@ impl App {
                         self.do_replace(t, p);
                     }
                 }
-                Some(false) => self.pending_replace = None,
+                Some(false) => {
+                    self.pending_replace = None;
+                    self.academy_cancel_replace();
+                }
                 None => {}
             }
         }

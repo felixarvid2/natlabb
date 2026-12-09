@@ -24,10 +24,59 @@ enum Command {
     },
     /// Kontrollera topologin.
     Check { file: PathBuf },
-    /// Bygg topologin på riktigt (kräver root).
-    Apply { file: PathBuf },
-    /// Riv topologin (kräver root).
-    Teardown { file: PathBuf },
+    /// Visa vad ett bygge (eller en uppdatering) skulle göra, utan att köra något: det som
+    /// skapas, ändras och tas bort, risker och kommandona.
+    Plan {
+        file: PathBuf,
+        /// Det som redan är byggt (en tidigare version av topologin): visa uppdateringen därifrån.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Läs också av datorn (kräver root): namn som redan finns och vad Nätlabb äger.
+        #[arg(long)]
+        live: bool,
+        /// Visa inte kommandona.
+        #[arg(long)]
+        no_commands: bool,
+    },
+    /// Bygg topologin på riktigt (kräver root). Misslyckas ett kommando ångras det som byggts.
+    Apply {
+        file: PathBuf,
+        /// Visa bara vad som skulle köras (kräver inte root).
+        #[arg(long)]
+        dry_run: bool,
+        /// Låt det som byggts ligga kvar om något misslyckas (fortsätt sedan med --resume).
+        #[arg(long)]
+        keep_on_error: bool,
+        /// Försök igen från kommandot som misslyckades i förra körningen (efter --keep-on-error).
+        #[arg(long)]
+        resume: bool,
+        /// Uppdatera ett byggt nät i stället för att bygga från noll: FIL är det nya, detta det som är byggt.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Bekräfta utan att fråga (annars frågar CLI:t före riskfyllda eller borttagande ändringar).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Riv topologin (kräver root). Rör bara det Nätlabb själv skapat (märkt med `natlabb`).
+    Teardown {
+        file: PathBuf,
+        /// Riv också det som saknar märke, t.ex. labb byggda av Nätlabb 0.4.0.
+        #[arg(long)]
+        force: bool,
+        /// Visa bara vad som skulle rivas och vad som lämnas kvar.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Visa journalen över de senaste körningarna för topologin (byggen, uppdateringar, nedrivningar).
+    Journal {
+        file: PathBuf,
+        /// Så många körningar (nyast först).
+        #[arg(short = 'n', long, default_value_t = 5)]
+        last: usize,
+        /// Visa alla kommandon i den senaste körningen.
+        #[arg(long)]
+        details: bool,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -139,8 +188,10 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 mod natlabb_cli {
     use super::{AzureCmd, Command};
     use anyhow::{Context, bail};
+    use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
     use natlabb::plan::{self, Plan, PlanOptions};
+    use natlabb::preview;
     use natlabb::validate::{self, Problem, Severity};
 
     fn update(check: bool) -> anyhow::Result<()> {
@@ -566,25 +617,22 @@ mod natlabb_cli {
                 }
                 Ok(())
             }
-            Command::Apply { file } => {
-                let t = Topology::load(&file)?;
-                let problems = validate::validate(&t);
-                if validate::has_errors(&problems) {
-                    print_problems(&t, &problems);
-                    bail!("topologin har fel; inget byggdes");
-                }
-                if unsafe { libc::geteuid() } != 0 {
-                    bail!("Kör med sudo: sudo natlabb apply FIL");
-                }
-                run_plan(&plan::build_plan(&t, &options()), true)
-            }
-            Command::Teardown { file } => {
-                let t = Topology::load(&file)?;
-                if unsafe { libc::geteuid() } != 0 {
-                    bail!("Kör med sudo: sudo natlabb teardown FIL");
-                }
-                run_plan(&plan::teardown_plan(&t), false)
-            }
+            Command::Plan {
+                file,
+                from,
+                live,
+                no_commands,
+            } => plan_cmd(&file, from.as_deref(), live, !no_commands),
+            Command::Apply {
+                file,
+                dry_run,
+                keep_on_error,
+                resume,
+                from,
+                yes,
+            } => apply(&file, dry_run, keep_on_error, resume, from.as_deref(), yes),
+            Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
+            Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -667,37 +715,247 @@ mod natlabb_cli {
         }
     }
 
-    /// Kör kommandona direkt som den här processen (som är root).
-    fn run_plan(p: &Plan, stop_on_error: bool) -> anyhow::Result<()> {
-        for cmd in p.cmds() {
-            println!("$ {}", plan::cmd_line(&cmd.argv));
-            let Some((prog, args)) = cmd.argv.split_first() else {
-                continue;
-            };
-            if let Err(e) = natlabb::allow::check(&cmd.argv) {
-                println!("Nekad av säkerhetsregel: {e}");
-                if !cmd.ignore_error && stop_on_error {
-                    bail!("kommandot nekades: {}", plan::cmd_line(&cmd.argv));
-                }
-                continue;
+    fn options_for(file: &std::path::Path) -> PlanOptions {
+        let lab = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        options().with_lab(&lab)
+    }
+
+    /// Journalen för topologifilen `file` (i användarens tillståndskatalog, se `natlabb::journal`).
+    fn journal_of(file: &std::path::Path) -> natlabb::journal::Journal {
+        natlabb::journal::Journal::open(&natlabb::journal::lab_key(file))
+    }
+
+    fn load_checked(file: &std::path::Path) -> anyhow::Result<Topology> {
+        let t = Topology::load(file)?;
+        let problems = validate::validate(&t);
+        if validate::has_errors(&problems) {
+            print_problems(&t, &problems);
+            bail!("topologin har fel; inget byggdes");
+        }
+        Ok(t)
+    }
+
+    fn plan_cmd(
+        file: &std::path::Path,
+        from: Option<&std::path::Path>,
+        live: bool,
+        commands: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::backend::NetworkBackend;
+        let t = Topology::load(file)?;
+        let old = from.map(Topology::load).transpose()?;
+        let problems = validate::validate(&t);
+        if !problems.is_empty() {
+            print_problems(&t, &problems);
+            println!();
+        }
+        let opts = options_for(file);
+        let (state, owners) = if live {
+            if !is_root() {
+                bail!("Kör med sudo för att läsa av datorn: sudo natlabb plan FIL --live");
             }
-            let res = std::process::Command::new(prog).args(args).output();
-            let ok = match res {
-                Ok(o) => {
-                    print!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    );
-                    o.status.success()
-                }
-                Err(e) => {
-                    println!("{prog}: {e}");
-                    false
-                }
+            let b = LinuxBackend::new(local_runner(), Some(journal_of(file)));
+            (Some(b.inspect(&t)), Some(b.owners(&t)))
+        } else {
+            (None, None)
+        };
+        let p = preview::preview(old.as_ref(), &t, &opts, state.as_ref(), owners.as_ref());
+        print!("{}", p.to_text(commands));
+        println!("{}", p.summary());
+        Ok(())
+    }
+
+    /// Fråga användaren; utan terminal nekas det så att inget riskfyllt körs av misstag i ett skript.
+    fn confirm(question: &str) -> bool {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return false;
+        }
+        eprint!("{question} [j/N] ");
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s).is_ok()
+            && matches!(s.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes")
+    }
+
+    fn print_progress() -> natlabb::backend::ProgressFn {
+        use natlabb::backend::Progress;
+        Box::new(|p| match p {
+            Progress::Start { line, .. } => println!("$ {line}"),
+            Progress::Done { output, .. } if !output.is_empty() => println!("{output}"),
+            Progress::UndoStart { line, .. } => println!("ångra: $ {line}"),
+            Progress::UndoDone {
+                ok: false, output, ..
+            } => println!("{output}"),
+            Progress::Note(n) => println!("{n}"),
+            _ => {}
+        })
+    }
+
+    fn apply(
+        file: &std::path::Path,
+        dry_run: bool,
+        keep: bool,
+        resume: bool,
+        from: Option<&std::path::Path>,
+        yes: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::backend::{ApplyMode, DryRunBackend, NetworkBackend, Pos};
+        let t = load_checked(file)?;
+        let old = from.map(Topology::load).transpose()?;
+        if !dry_run && !is_root() {
+            bail!("Kör med sudo: sudo natlabb apply FIL");
+        }
+        let opts = options_for(file);
+        let owners = (!dry_run).then(|| LinuxBackend::new(local_runner(), Some(journal_of(file))).owners(&t));
+        let p = preview::preview(old.as_ref(), &t, &opts, None, owners.as_ref());
+        let mode = if keep {
+            ApplyMode::StopAndKeep
+        } else {
+            ApplyMode::StopAndRollback
+        };
+        if dry_run {
+            print!("{}", p.to_text(true));
+            let denied: Vec<String> = p
+                .plan
+                .cmds()
+                .filter_map(|c| {
+                    natlabb::allow::check(&c.argv)
+                        .err()
+                        .map(|e| format!("{}: {e}", plan::cmd_line(&c.argv)))
+                })
+                .collect();
+            for d in &denied {
+                println!("Skulle nekas av säkerhetsregel: {d}");
+            }
+            let mut b = DryRunBackend::new();
+            let r = b.apply(&p.plan, mode);
+            println!("Torrkörning: {} kommandon, inget kördes.", r.done.len());
+            return Ok(());
+        }
+        let mut backend = LinuxBackend::new(local_runner(), Some(journal_of(file)));
+        let mut from_pos = Pos::default();
+        if resume {
+            let run = backend
+                .journal()
+                .and_then(|j| j.last_run())
+                .context("ingen tidigare körning i journalen; kör apply utan --resume")?;
+            let Some((step, cmd)) = run.failed_at() else {
+                bail!("förra körningen misslyckades inte; kör apply utan --resume");
             };
-            if !ok && !cmd.ignore_error && stop_on_error {
-                bail!("kommandot misslyckades: {}", plan::cmd_line(&cmd.argv));
+            if run.undone() > 0 {
+                bail!("förra körningen ångrades (det som byggts är borta); kör apply utan --resume");
+            }
+            if run.header.plan_hash != natlabb::journal::plan_hash(&p.plan) {
+                bail!("topologin har ändrats sedan körningen som misslyckades; kör apply utan --resume");
+            }
+            from_pos = Pos { step, cmd };
+            println!(
+                "Fortsätter från steg {}, kommando {} i förra körningen.",
+                step + 1,
+                cmd + 1
+            );
+        } else if p.needs_confirmation && !yes {
+            print!("{}", p.to_text(false));
+            if !confirm("Det här är en riskfylld eller borttagande ändring. Fortsätta?") {
+                bail!("avbrutet; inget byggdes (kör om med --yes för att godkänna)");
+            }
+        }
+        backend.set_progress(Some(print_progress()));
+        let r = if resume {
+            backend.resume(&p.plan, from_pos, mode)
+        } else {
+            backend.apply(&p.plan, mode)
+        };
+        println!();
+        print!("{}", r.report());
+        if let Some(path) = &r.journal_path {
+            println!("Journal: {}", path.display());
+        }
+        if !r.ok {
+            bail!("bygget misslyckades");
+        }
+        Ok(())
+    }
+
+    fn teardown(file: &std::path::Path, force: bool, dry_run: bool) -> anyhow::Result<()> {
+        use natlabb::backend::NetworkBackend;
+        let t = Topology::load(file)?;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb teardown FIL");
+        }
+        let _ = dry_run;
+        let mut backend = LinuxBackend::new(local_runner(), Some(journal_of(file)));
+        if dry_run {
+            let owners = backend.owners(&t);
+            let (p, skipped) = backend_filter(&t, &owners, force);
+            for c in p.cmds() {
+                println!("$ {}", plan::cmd_line(&c.argv));
+            }
+            for k in &skipped {
+                println!("Lämnas kvar: {}", k.reason);
+            }
+            println!("Torrkörning: inget kördes.");
+            return Ok(());
+        }
+        backend.set_progress(Some(print_progress()));
+        let r = backend.teardown(&t, force);
+        println!();
+        print!("{}", r.report());
+        if !r.skipped.is_empty() {
+            println!(
+                "Allt som saknar märke lämnades kvar. Byggdes nätet av Nätlabb 0.4.0 (utan märken)? Kör då om med --force."
+            );
+        }
+        if !r.ok {
+            bail!("nedrivningen misslyckades");
+        }
+        Ok(())
+    }
+
+    fn backend_filter(
+        t: &Topology,
+        owners: &natlabb::backend::Owners,
+        force: bool,
+    ) -> (Plan, Vec<natlabb::backend::Skipped>) {
+        natlabb::backend::filter_teardown(&plan::teardown_plan(t), owners, force)
+    }
+
+    fn journal_cmd(file: &std::path::Path, last: usize, details: bool) -> anyhow::Result<()> {
+        let j = journal_of(file);
+        let runs = j.last_runs(last.max(1));
+        if runs.is_empty() {
+            println!(
+                "Ingen journal än för {} (förväntad plats: {}).",
+                file.display(),
+                j.path().map(|p| p.display().to_string()).unwrap_or_default()
+            );
+            return Ok(());
+        }
+        for r in &runs {
+            println!("#{}  {}", r.header.id, r.summary());
+        }
+        if details {
+            let r = &runs[0];
+            println!();
+            for e in &r.entries {
+                let st = match &e.status {
+                    natlabb::journal::Status::Ok => "ok".to_string(),
+                    natlabb::journal::Status::Failed(m) => format!("FEL: {m}"),
+                    natlabb::journal::Status::Skipped(m) => format!("hoppade över: {m}"),
+                    natlabb::journal::Status::Undone => "ångrad".to_string(),
+                    natlabb::journal::Status::UndoFailed(m) => format!("kunde inte ångras: {m}"),
+                };
+                println!(
+                    "{:?} {}.{}  {}  [{}]",
+                    e.phase,
+                    e.step + 1,
+                    e.cmd + 1,
+                    plan::cmd_line(&e.argv),
+                    st
+                );
             }
         }
         Ok(())

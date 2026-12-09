@@ -259,3 +259,108 @@ pub fn cable(t: &mut Topology, a: (NodeId, &str, Option<&str>), b: (NodeId, &str
     set(t, l, b.0, b.1, b.2);
     l
 }
+
+// ------------------------------------------------- transaktioner och märken
+
+use natlabb::backend::{LinuxBackend, local_runner};
+use natlabb::journal::Journal;
+
+/// En tillfällig journalkatalog som tas bort i `Drop`.
+pub struct StateDir(pub std::path::PathBuf);
+
+impl StateDir {
+    pub fn new(name: &str) -> StateDir {
+        let d = std::env::temp_dir().join(format!("natlabb-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        StateDir(d)
+    }
+
+    pub fn journal(&self, lab: &str) -> Journal {
+        Journal::open_in(&self.0, lab)
+    }
+
+    /// En riktig baksida (kör som den här processen, root) med journal i katalogen.
+    pub fn backend(&self, lab: &str) -> LinuxBackend {
+        LinuxBackend::new(local_runner(), Some(self.journal(lab)))
+    }
+}
+
+impl Drop for StateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Saker som någon annan än Nätlabb äger (en brygga eller ett dummy-kort med samma namn som i labbet).
+/// De tas bort när värdet släpps.
+#[derive(Default)]
+pub struct Foreign {
+    links: Vec<String>,
+    ovs: Vec<String>,
+}
+
+impl Foreign {
+    pub fn new() -> Foreign {
+        Foreign::default()
+    }
+
+    /// Skapar ett gränssnitt av typen `kind` (`bridge`) som Nätlabb inte äger.
+    pub fn link(&mut self, name: &str, kind: &str) {
+        self.links.push(name.to_string());
+        let o = run(&["ip", "link", "add", "name", name, "type", kind]);
+        assert!(o.ok, "kunde inte skapa främmande {name}: {}", o.text());
+    }
+
+    pub fn ovs_bridge(&mut self, name: &str) {
+        self.ovs.push(name.to_string());
+        let o = run(&["ovs-vsctl", "--timeout=10", "add-br", name]);
+        assert!(o.ok, "kunde inte skapa främmande OVS-brygga {name}: {}", o.text());
+    }
+
+    /// Finns alla främmande gränssnitt kvar (rördes inte)?
+    pub fn links_exist(&self) -> bool {
+        self.links.iter().all(|l| link_exists(l))
+    }
+
+    /// Tar bort ett av gränssnitten nu (orsaken till felet är åtgärdad).
+    pub fn remove_link(&mut self, name: &str) {
+        let _ = run(&["ip", "link", "del", name]);
+        self.links.retain(|l| l != name);
+    }
+}
+
+impl Drop for Foreign {
+    fn drop(&mut self) {
+        for l in &self.links {
+            let _ = run(&["ip", "link", "del", l]);
+        }
+        for b in &self.ovs {
+            let _ = run(&["ovs-vsctl", "--timeout=10", "--if-exists", "del-br", b]);
+        }
+    }
+}
+
+/// `ifalias` på ett gränssnitt (i en namnrymd om `ns` är satt), som `ip -j link show` ger det.
+pub fn alias_of(ns_name: Option<&str>, link: &str) -> Option<String> {
+    let o = match ns_name {
+        Some(n) => ns(n, &["ip", "-j", "link", "show", link]),
+        None => run(&["ip", "-j", "link", "show", link]),
+    };
+    if !o.ok {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).ok()?;
+    Some(
+        v.get(0)?
+            .get("ifalias")
+            .and_then(|a| a.as_str())
+            .unwrap_or("")
+            .to_string(),
+    )
+}
+
+/// Finns OVS-bryggan?
+pub fn ovs_bridge_exists(name: &str) -> bool {
+    run(&["ovs-vsctl", "--timeout=10", "br-exists", name]).ok
+}

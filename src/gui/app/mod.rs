@@ -1,0 +1,266 @@
+//! Huvudfönstret: `App` och orkestreringen av en bild (`eframe::App::ui`). Själva koden är delad
+//! efter ansvar i modulerna nedan; funktionerna är `impl App`-block som delar tillståndet i `state.rs`.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Vec2};
+use serde::{Deserialize, Serialize};
+
+use super::bottom::{self, BottomAction, BottomCtx, BottomState, Capture, LogStatus, Tab};
+use super::canvas::{self, CanvasAction, CanvasState, LiveView, Selection, Tool};
+use super::inspector::{self, InspectorAction, InspectorInfo};
+use super::overview_win::Theme;
+use super::tutorial::Highlight;
+use crate::capture;
+use crate::discover::{self, Discovered};
+use crate::exec::{Backend, Event, Executor};
+use crate::helper::JobId;
+use crate::model::{LinkId, NodeId, NodeKind, Topology};
+use crate::plan::{self, Plan, PlanOptions, ScriptKind};
+use crate::status::{self, StatusMap};
+use crate::templates;
+use crate::validate::{self, Problem};
+
+#[path = "../ai_feat.rs"]
+mod ai_feat;
+#[path = "../azure_feat.rs"]
+mod azure_feat;
+#[path = "../capture_feat.rs"]
+mod capture_feat;
+#[path = "../direct.rs"]
+mod direct;
+#[path = "../features.rs"]
+mod features;
+#[path = "../live_feat.rs"]
+mod live_feat;
+#[path = "../trace_feat.rs"]
+mod trace_feat;
+#[path = "../updater.rs"]
+mod updater;
+
+mod actions;
+mod build;
+mod dialogs;
+mod events;
+mod helpers;
+mod jobs;
+mod keyboard;
+mod menu;
+mod overview;
+mod panel_actions;
+mod persistence;
+mod state;
+mod toolbar;
+mod transaction;
+mod windows;
+
+use helpers::*;
+use persistence::*;
+pub use state::App;
+use state::*;
+use transaction::*;
+use windows::*;
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let dt = ctx.input(|i| i.stable_dt).min(0.5);
+        let before = self.topo.clone();
+
+        self.ov_theme(&ctx);
+        // Anslutning: först efter en ritad bild med texten "Väntar på lösenord…".
+        match self.connect.take() {
+            Some((then, 1)) => self.do_connect(then),
+            Some((then, _)) => {
+                self.connect = Some((then, 1));
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+        self.handle_events();
+        self.tx_tick(&ctx);
+        self.poll_discover(&ctx);
+        self.poll_status(dt);
+        self.shortcuts(&ctx);
+
+        // Stäng fönstret.
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.quit_ok {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_save = Some(After::Quit);
+        }
+        if self.quit_ok {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        let changed_since_build = self
+            .applied
+            .as_ref()
+            .is_some_and(|a| !direct::same_net(a, &self.topo));
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(2.0);
+            self.toolbar(ui, changed_since_build);
+            ui.add_space(2.0);
+        });
+        self.update_banner(ui);
+        egui::Panel::left("tools")
+            .resizable(false)
+            .exact_size(200.0)
+            .show(ui, |ui| self.tools_panel(ui));
+        let mut ins_actions = Vec::new();
+        let missing_wg = self.wg_missing();
+        egui::Panel::right("inspector")
+            .resizable(true)
+            .default_size(320.0)
+            .min_size(240.0)
+            .show(ui, |ui| {
+                self.feat.rects.retain(|(h, _)| *h != Highlight::Inspector);
+                self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
+                let info = InspectorInfo {
+                    applied: self.applied.is_some(),
+                    status: &self.status,
+                    problems: &self.problems,
+                    reads: &self.live.out,
+                    az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
+                    vm: inspector::VmUi {
+                        downloads: &self.feat.dl_view,
+                        running: &self.feat.run_set,
+                        starting: &self.feat.start_set,
+                        missing_qemu: self.feat.qemu_missing,
+                    },
+                };
+                ins_actions = inspector::show(ui, &mut self.topo, self.canvas.selection, &info);
+            });
+        let mut bottom_actions = Vec::new();
+        egui::Panel::bottom("bottom")
+            .resizable(true)
+            .default_size(240.0)
+            .min_size(90.0)
+            .show(ui, |ui| {
+                let cx = BottomCtx {
+                    topo: &self.topo,
+                    problems: &self.problems,
+                };
+                bottom_actions = bottom::show(ui, &mut self.bottom, &cx);
+            });
+        let mut canvas_actions = Vec::new();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                self.canvas_rect = ui.available_rect_before_wrap();
+                if self.want_fit {
+                    self.want_fit = false;
+                    canvas::zoom_to_fit(&mut self.canvas, &self.topo, self.canvas_rect);
+                }
+                let dhcp_servers: std::collections::HashSet<NodeId> = self
+                    .topo
+                    .nodes
+                    .iter()
+                    .filter(|n| !n.ns.dhcp_servers.is_empty())
+                    .map(|n| n.id)
+                    .collect();
+                let groups: &[crate::overview::Group] =
+                    self.ov.groups.as_ref().map_or(&[], |(_, g)| g.as_slice());
+                let live = LiveView {
+                    applied: self.applied.is_some(),
+                    status: &self.status,
+                    activity: &self.activity,
+                    problems: &self.problems,
+                    running_vms: &self.feat.run_set,
+                    azure: &self.az.badge,
+                    trace: self.tr.highlight.as_ref(),
+                    dhcp_servers: &dhcp_servers,
+                    flow: self.pf.cursor.as_ref(),
+                    groups,
+                };
+                canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
+                self.connect_banner(&ctx, self.canvas_rect);
+                if !self.canvas.hide_hints {
+                    self.paint_hint(ui, self.canvas_rect);
+                }
+            });
+
+        self.canvas_actions(canvas_actions);
+        self.inspector_actions(&ctx, ins_actions);
+        self.bottom_actions(bottom_actions);
+        self.dialogs(&ctx);
+        self.academy_dialogs(&ctx);
+        self.tx_dialogs(&ctx);
+        self.journal_window(&ctx);
+        self.direct_dialogs(&ctx);
+        self.update_windows(&ctx);
+        self.poll_update(&ctx);
+        if let Some(r) = self.bottom.console_tab_rect {
+            self.feat.rects.retain(|(h, _)| *h != Highlight::ConsoleTab);
+            self.feat.rects.push((Highlight::ConsoleTab, r));
+        }
+        if !self.bottom.consoles.is_empty() {
+            self.feat.tut_console = true;
+        }
+        self.feat_tick(&ctx);
+        self.az_tick(&ctx);
+        self.live_tick(&ctx);
+        self.capture_windows(&ctx);
+        self.ai_windows(&ctx);
+        self.trace_windows(&ctx);
+        self.az_help_window(&ctx);
+        self.az_window(&ctx);
+        self.feat_windows(&ctx);
+        self.packetflow_windows(&ctx);
+        self.academy_windows(&ctx);
+        self.overview_windows(&ctx);
+
+        // Ändringar: ångra-steg, smutsflagga, kontroller.
+        if self.topo != before {
+            if std::mem::take(&mut self.feat.from_ai) {
+                // AI-ändringar får inga automatiska adresser.
+            } else if self.skip == Skip::None {
+                self.note_changes(&before);
+            }
+            if !direct::same_net(&before, &self.topo) {
+                self.pending_since = Some(Instant::now());
+            }
+            self.sanitize_selection();
+            match std::mem::replace(&mut self.skip, Skip::None) {
+                Skip::Reset => {}
+                Skip::NoPush => self.dirty = true,
+                Skip::None => {
+                    if self
+                        .last_edit
+                        .is_none_or(|t| t.elapsed() > Duration::from_millis(800))
+                    {
+                        self.undo.push(before);
+                        if self.undo.len() > MAX_UNDO {
+                            self.undo.remove(0);
+                        }
+                    }
+                    self.last_edit = Some(Instant::now());
+                    self.redo.clear();
+                    self.dirty = true;
+                }
+            }
+            self.problems = validate::validate(&self.topo);
+        } else {
+            self.skip = Skip::None;
+        }
+
+        self.direct_tick(&ctx);
+        let title = self.title();
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+        if self.applied.is_some() || self.running.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, PREFS_KEY, &self.prefs);
+    }
+}

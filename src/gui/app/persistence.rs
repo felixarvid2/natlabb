@@ -1,0 +1,141 @@
+//! Det som sparas mellan körningar: inställningarna (`Prefs`, eframe-lagringens nyckel),
+//! sparade nätets tillstånd (`applied.json`), labbkatalogen och fillistor.
+
+use super::*;
+
+pub(super) const PREFS_KEY: &str = "natlabb_prefs";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Prefs {
+    #[serde(default)]
+    pub(super) mode: Mode,
+    pub(super) last_file: Option<PathBuf>,
+    pub(super) dark: bool,
+    #[serde(default)]
+    pub(super) last_script_dir: Option<PathBuf>,
+    #[serde(default = "yes")]
+    pub(super) check_updates: bool,
+    #[serde(default)]
+    pub(super) last_update_check: i64,
+    #[serde(default)]
+    pub(super) skipped_version: Option<String>,
+    #[serde(default)]
+    pub(super) welcome_seen: bool,
+    #[serde(default = "yes")]
+    pub(super) auto_address: bool,
+    #[serde(default)]
+    pub(super) ai_enabled: bool,
+    #[serde(default)]
+    pub(super) ai_auto_apply: bool,
+    /// Klara uppgifter i Nätlabb Academy.
+    /// Valt färgtema. `None` = enligt `dark` (äldre inställningar).
+    #[serde(default)]
+    pub(super) theme: Option<Theme>,
+    #[serde(default)]
+    pub(super) progress: crate::academy::Progress,
+    /// Visa inte förhandsgranskningen för vanliga (riskfria) byggen av ett nytt labb.
+    #[serde(default)]
+    pub(super) skip_plain_preview: bool,
+    /// Behåll det som byggts om något går fel (annars ångras det).
+    #[serde(default)]
+    pub(super) keep_on_error: bool,
+}
+
+pub(super) fn yes() -> bool {
+    true
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            mode: Mode::Direct,
+            last_file: None,
+            dark: true,
+            last_script_dir: None,
+            check_updates: true,
+            last_update_check: 0,
+            skipped_version: None,
+            welcome_seen: false,
+            auto_address: true,
+            ai_enabled: false,
+            ai_auto_apply: false,
+            theme: None,
+            progress: Default::default(),
+            skip_plain_preview: false,
+            keep_on_error: false,
+        }
+    }
+}
+
+pub(super) fn state_path() -> Option<PathBuf> {
+    dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .map(|d| d.join("natlabb").join("applied.json"))
+}
+
+pub(super) fn lab_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("natlabb")
+}
+
+pub(super) fn list_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == ext)
+                        && p.file_name().is_some_and(|n| n != "applied.json")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+pub(super) fn expand_home(s: &str) -> PathBuf {
+    let s = s.trim();
+    if let Some(rest) = s.strip_prefix("~/")
+        && let Some(h) = dirs::home_dir()
+    {
+        return h.join(rest);
+    }
+    PathBuf::from(s)
+}
+
+impl App {
+    pub(super) fn save_state(&mut self) {
+        let Some(p) = state_path() else { return };
+        match &self.applied {
+            Some(t) => {
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Ok(s) = t.to_json() {
+                    let _ = std::fs::write(&p, s);
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_prefs_without_progress_still_load() {
+        let old = r#"{"last_file":null,"dark":true}"#;
+        let p: Prefs = serde_json::from_str(old).unwrap();
+        assert!(p.progress.done.is_empty());
+        let mut p = p;
+        p.progress.done.insert("t1".into());
+        let back: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(back.progress.is_done("t1"));
+    }
+}

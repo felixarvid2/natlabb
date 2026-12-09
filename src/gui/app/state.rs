@@ -1,0 +1,308 @@
+//! Programmets tillstånd: `App` och dess delstrukturer, enumerna som styr köade åtgärder
+//! (`After`, `Then`, `Route` ...) samt konstruktorn. Här finns inget ritande och ingen logik
+//! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
+
+use super::*;
+
+pub(super) const MAX_UNDO: usize = 100;
+
+/// Hur ritningen blir ett riktigt nät.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Mode {
+    /// Varje ändring byggs direkt på datorn.
+    #[default]
+    Direct,
+    /// Ändra fritt och tryck på Bygg.
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum After {
+    New,
+    Open,
+    Template(usize),
+    /// Ta in det inlästa nätet (efter frågan om att spara).
+    Adopt,
+    /// Starta guiden (efter frågan om att spara).
+    Tutorial,
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Then {
+    Nothing,
+    Build,
+    Teardown,
+    RunScript(PathBuf),
+    Discover,
+    Install(PathBuf),
+    StartVm(NodeId, crate::vm::Prepared),
+    InstallDeps(Vec<String>),
+    InstallAz,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Open,
+    Save,
+    Script,
+    Export,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Skip {
+    None,
+    /// Ändringen är redan hanterad (ångra/gör om): markera bara som ändrad.
+    NoPush,
+    /// Ny topologi (öppna, ny, mall): ingen historik, inte ändrad.
+    Reset,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Help {
+    About,
+    Keys,
+    Vm,
+}
+
+/// Vart en jobbhändelse ska.
+#[derive(Clone, Debug)]
+pub(super) enum Route {
+    Console(u64),
+    Capture(u64),
+    Poll(Option<String>),
+    Log(u64),
+    Script,
+    /// Installation av en ny version (loggpostens nyckel).
+    Update(u64),
+    /// Installation av paket (loggpostens nyckel).
+    Deps(u64),
+}
+
+pub(super) struct RunningPlan {
+    pub(super) build: bool,
+    pub(super) label: String,
+    pub(super) done: usize,
+    pub(super) total: usize,
+    pub(super) failed: Option<(String, String)>,
+    /// Loggpostens nyckel per kommando (och per ångra-kommando).
+    pub(super) keys: HashMap<crate::backend::Pos, u64>,
+    pub(super) undo_keys: HashMap<crate::backend::Pos, u64>,
+}
+
+pub(super) struct PollRound {
+    pub(super) pending: HashMap<JobId, Option<String>>,
+    pub(super) buf: HashMap<JobId, String>,
+    pub(super) map: StatusMap,
+    pub(super) started: Instant,
+}
+
+pub(super) struct FileDialog {
+    pub(super) purpose: Purpose,
+    pub(super) path: String,
+    pub(super) dir: PathBuf,
+    pub(super) files: Vec<PathBuf>,
+    pub(super) then: Option<After>,
+}
+
+pub(super) struct PingDlg {
+    pub(super) node: NodeId,
+    pub(super) dest: String,
+    pub(super) count: u32,
+    pub(super) size: u32,
+    pub(super) nofrag: bool,
+}
+
+pub struct App {
+    pub(super) topo: Topology,
+    pub(super) path: Option<PathBuf>,
+    pub(super) dirty: bool,
+    pub(super) canvas: CanvasState,
+    pub(super) undo: Vec<Topology>,
+    pub(super) redo: Vec<Topology>,
+    pub(super) last_edit: Option<Instant>,
+    pub(super) skip: Skip,
+    pub(super) exec: Option<Executor>,
+    pub(super) backend: Backend,
+    pub(super) applied: Option<Topology>,
+    pub(super) running: Option<RunningPlan>,
+    pub(super) bottom: BottomState,
+    pub(super) problems: Vec<Problem>,
+    pub(super) status: StatusMap,
+    pub(super) activity: HashMap<LinkId, f32>,
+    pub(super) prev_counters: HashMap<LinkId, u64>,
+    pub(super) routes: HashMap<JobId, Route>,
+    pub(super) round: Option<PollRound>,
+    pub(super) last_poll: Option<Instant>,
+    pub(super) prefs: Prefs,
+    pub(super) theme_applied: Option<Theme>,
+    pub(super) last_title: String,
+    pub(super) canvas_rect: egui::Rect,
+    pub(super) want_fit: bool,
+    // Dialoger.
+    pub(super) messages: VecDeque<(String, String)>,
+    pub(super) toast: Option<(String, Instant)>,
+    pub(super) file_dialog: Option<FileDialog>,
+    pub(super) ask_save: Option<After>,
+    pub(super) quit_ok: bool,
+    pub(super) script: Option<bool>,
+    pub(super) help: Option<Help>,
+    pub(super) ping: Option<PingDlg>,
+    /// (vad som ska göras efter anslutningen, antal ritade bilder sedan begäran).
+    pub(super) connect: Option<(Then, u8)>,
+    pub(super) upd: updater::Upd,
+    pub(super) feat: features::Feat,
+    pub(super) az: azure_feat::AzState,
+    pub(super) live: live_feat::Live,
+    pub(super) ai: ai_feat::AiState,
+    pub(super) tr: trace_feat::TraceState,
+    pub(super) cap: capture_feat::CapState,
+    pub(super) mode: Mode,
+    /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
+    pub(super) pending_since: Option<Instant>,
+    pub(super) last_change: Option<String>,
+    pub(super) confirm_riv: bool,
+    pub(super) confirm_mode: Option<usize>,
+    pub(super) pending_replace: Option<(Topology, Option<PathBuf>)>,
+    pub(super) script_job: Option<JobId>,
+    pub(super) discover_rx: Option<Receiver<anyhow::Result<Discovered>>>,
+    pub(super) pending_discovered: Option<Discovered>,
+    pub(super) pf: PacketFlowState,
+    pub(super) acad: AcademyState,
+    /// Ritningen som ersätts av en lektion: blir ett ångra-steg när ersättningen är gjord.
+    pub(super) keep_undo: Option<Topology>,
+    /// Förhandsgranskning, körning via backend, fel och bygglogg (se `transaction.rs`).
+    pub(super) tx: TxState,
+    /// Nätverksöversikten, temat och exporten av bild.
+    pub(super) ov: overview::OvState,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
+        let prefs: Prefs = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, PREFS_KEY))
+            .unwrap_or_default();
+        let applied = state_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| Topology::from_json(&s).ok());
+        let (mut topo, mut path) = (Topology::default(), None);
+        let mode = prefs.mode;
+        let candidate = file.or_else(|| {
+            if mode == Mode::Direct {
+                None
+            } else {
+                prefs.last_file.clone().filter(|p| p.exists())
+            }
+        });
+        let mut want_fit = false;
+        // Direktläget utgår från det som är byggt, så att ritningen stämmer med datorn.
+        if candidate.is_none()
+            && mode == Mode::Direct
+            && let Some(a) = &applied
+        {
+            topo = a.clone();
+            want_fit = true;
+        }
+        if let Some(p) = candidate
+            && let Ok(t) = Topology::load(&p)
+        {
+            topo = t;
+            path = Some(p);
+            want_fit = true;
+        }
+        let problems = validate::validate(&topo);
+        let pending_since = (mode == Mode::Direct
+            && !direct::same_net(&applied.clone().unwrap_or_default(), &topo))
+        .then(Instant::now);
+        let auto_connect = mode == Mode::Direct && Backend::detect() == Backend::Direct;
+        let mut app = App {
+            topo,
+            path,
+            dirty: false,
+            canvas: CanvasState::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: None,
+            skip: Skip::None,
+            exec: None,
+            backend: Backend::detect(),
+            applied,
+            running: None,
+            bottom: BottomState::default(),
+            problems,
+            status: StatusMap::new(),
+            activity: HashMap::new(),
+            prev_counters: HashMap::new(),
+            routes: HashMap::new(),
+            round: None,
+            last_poll: None,
+            prefs,
+            theme_applied: None,
+            last_title: String::new(),
+            canvas_rect: egui::Rect::NOTHING,
+            want_fit,
+            messages: VecDeque::new(),
+            toast: None,
+            file_dialog: None,
+            ask_save: None,
+            quit_ok: false,
+            script: None,
+            help: None,
+            ping: None,
+            connect: None,
+            upd: updater::Upd::default(),
+            feat: features::Feat::default(),
+            az: azure_feat::AzState::default(),
+            live: live_feat::Live::default(),
+            ai: ai_feat::AiState::default(),
+            tr: trace_feat::TraceState::default(),
+            cap: capture_feat::CapState::default(),
+            mode,
+            pending_since,
+            last_change: None,
+            confirm_riv: false,
+            confirm_mode: None,
+            pending_replace: None,
+            script_job: None,
+            discover_rx: None,
+            pending_discovered: None,
+            pf: PacketFlowState::default(),
+            acad: AcademyState::default(),
+            keep_undo: None,
+            tx: TxState::default(),
+            ov: overview::OvState::default(),
+        };
+        if auto_connect {
+            app.connect = Some((Then::Nothing, 0));
+        }
+        app.auto_update_check();
+        app.init_features();
+        app
+    }
+
+    pub(super) fn message(&mut self, title: &str, text: impl Into<String>) {
+        self.messages.push_back((title.to_string(), text.into()));
+    }
+
+    pub(super) fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+    }
+
+    pub(super) fn exec_alive(&self) -> bool {
+        self.exec.as_ref().is_some_and(|e| e.alive())
+    }
+
+    pub(super) fn live_exec(&self) -> Option<Executor> {
+        self.exec.clone().filter(|e| e.alive())
+    }
+
+    pub(super) fn title(&self) -> String {
+        let n = if self.topo.name.trim().is_empty() {
+            "namnlös"
+        } else {
+            self.topo.name.trim()
+        };
+        format!("Nätlabb – {n}{}", if self.dirty { " *" } else { "" })
+    }
+}

@@ -7,8 +7,10 @@
 //! utdatan till en topologi. All tolkning är rena funktioner över strängar,
 //! så den går att testa med sparade exempel.
 
+use crate::annotate::is_marked;
 use crate::exec::Output;
 use crate::model::{Iface, LinkId, NodeId, NodeKind, Route, SubIface, Topology, VlanMode, Vxlan};
+use crate::plan::{ResKind, Resource};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -18,6 +20,11 @@ pub struct Discovered {
     pub topo: Topology,
     /// Saker som inte gick att tolka eller hoppades över, på svenska.
     pub notes: Vec<String>,
+    /// Namnrymder och gränssnitt (bryggor, veth, VXLAN ...) i datorns namnrymd som Nätlabb
+    /// själv skapat (märket `natlabb`, se `crate::annotate`).
+    pub ours: Vec<Resource>,
+    /// Samma slags saker utan märke: skapade av annat, eller av Nätlabb 0.4.0 som inte märkte.
+    pub foreign: Vec<Resource>,
 }
 
 // ---------------------------------------------------------------- råa data
@@ -47,6 +54,8 @@ struct RawIf {
     parent: Option<String>,
     vlan_id: Option<u16>,
     vxlan: Option<RawVxlan>,
+    /// `ifalias`: märket Nätlabb sätter på det den skapar.
+    alias: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -202,6 +211,7 @@ fn parse_ifs(json: &str) -> Vec<RawIf> {
             parent,
             vlan_id,
             vxlan,
+            alias: jstr(&it, "ifalias"),
         });
     }
     out
@@ -973,8 +983,43 @@ fn build(mut raw: Raw) -> Discovered {
         ends: HashMap::new(),
         ignored: HashSet::new(),
     };
-    let (topo, notes) = b.run();
-    Discovered { topo, notes }
+    let (topo, mut notes) = b.run();
+    let (ours, foreign) = classify_owners(&raw);
+    if !ours.is_empty() {
+        notes.push(format!(
+            "{} av resurserna är märkta som Nätlabbs; resten ({}) skapades av annat och rörs inte vid nedrivning.",
+            ours.len(),
+            foreign.len()
+        ));
+    }
+    Discovered {
+        topo,
+        notes,
+        ours,
+        foreign,
+    }
+}
+
+/// Sorterar namnrymder och värdens gränssnitt efter om Nätlabb märkt dem.
+fn classify_owners(raw: &Raw) -> (Vec<Resource>, Vec<Resource>) {
+    let (mut ours, mut foreign) = (Vec::new(), Vec::new());
+    let mut put = |marked: bool, r: Resource| {
+        if marked { ours.push(r) } else { foreign.push(r) }
+    };
+    for ns in &raw.spaces {
+        let Some(name) = &ns.name else { continue };
+        let marked = ns.ifs.iter().any(|i| i.name == "lo" && is_marked(&i.alias));
+        put(marked, Resource::new(ResKind::Namespace, name, None));
+    }
+    for i in &raw.root.ifs {
+        let kind = match i.kind.as_deref() {
+            Some("bridge") => ResKind::Bridge,
+            Some("veth" | "vxlan" | "wireguard" | "tun") => ResKind::Link,
+            _ => continue,
+        };
+        put(is_marked(&i.alias), Resource::new(kind, &i.name, None));
+    }
+    (ours, foreign)
 }
 
 // ------------------------------------------------------------- layout
@@ -1380,6 +1425,33 @@ info: Using default fan map value (33)"#;
             "{:?}",
             d.notes
         );
+    }
+
+    #[test]
+    fn marks_tell_ours_from_foreign() {
+        let json = r#"[{"ifname":"br0","ifindex":5,"flags":["UP"],"linkinfo":{"info_kind":"bridge"}},
+            {"ifname":"nl-sw","ifindex":6,"flags":["UP"],"ifalias":"natlabb:lab","linkinfo":{"info_kind":"bridge"}}]"#;
+        let mut raw = Raw::default();
+        raw.root.ifs = parse_ifs(json);
+        let lo = |alias: &str| NsData {
+            name: Some("pc1".into()),
+            ifs: vec![RawIf {
+                name: "lo".into(),
+                alias: alias.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        raw.spaces.push(lo("natlabb:lab"));
+        let mut other = lo("");
+        other.name = Some("docker1".into());
+        raw.spaces.push(other);
+        let (ours, foreign) = classify_owners(&raw);
+        assert!(ours.contains(&Resource::new(ResKind::Bridge, "nl-sw", None)));
+        assert!(ours.contains(&Resource::new(ResKind::Namespace, "pc1", None)));
+        assert!(foreign.contains(&Resource::new(ResKind::Bridge, "br0", None)));
+        assert!(foreign.contains(&Resource::new(ResKind::Namespace, "docker1", None)));
+        assert_eq!(ours.len() + foreign.len(), 4);
     }
 
     #[test]
