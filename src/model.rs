@@ -230,6 +230,46 @@ pub struct NsConfig {
     /// direkt på datorn. Routning och vidarebefordran rörs inte.
     #[serde(default)]
     pub in_root: bool,
+    /// DHCP-servrar i den här namnrymden, en per gränssnitt (t.ex. en per
+    /// VLAN-subgränssnitt på en router). Byggs som en `dnsmasq` per nod, se `crate::dhcp`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhcp_servers: Vec<DhcpServer>,
+    /// DHCP-relä (ip helper-address): vidarebefordrar DHCP från `ifaces` till `server`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhcp_relay: Option<DhcpRelay>,
+}
+
+/// En DHCP-server på ett gränssnitt i en namnrymd.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DhcpServer {
+    /// Gränssnittet den svarar på, t.ex. `eth0` eller `eth0.10`. Gränssnittet
+    /// måste ha en adress i samma nät som poolen.
+    pub iface: String,
+    /// Första och sista adressen som delas ut, t.ex. `192.168.10.100`–`192.168.10.150`.
+    pub pool_start: String,
+    pub pool_end: String,
+    /// Standardgateway till klienterna (DHCP-option 3). Tom = ingen.
+    #[serde(default)]
+    pub gateway: String,
+    /// DNS-servrar till klienterna (option 6).
+    #[serde(default)]
+    pub dns: Vec<String>,
+    /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
+    #[serde(default)]
+    pub lease_secs: u32,
+}
+
+/// DHCP-relä (som `ip helper-address` i Cisco).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DhcpRelay {
+    /// Gränssnitten där klienterna finns.
+    pub ifaces: Vec<String>,
+    /// DHCP-serverns adress.
+    pub server: String,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn yes() -> bool {
@@ -247,6 +287,8 @@ impl Default for NsConfig {
             vxlans: Vec::new(),
             nft: String::new(),
             in_root: false,
+            dhcp_servers: Vec::new(),
+            dhcp_relay: None,
         }
     }
 }
@@ -444,6 +486,10 @@ pub struct Iface {
     /// `ip link add link trunk name trunk.10 type vlan id 10`.
     #[serde(default)]
     pub vlans: Vec<SubIface>,
+    /// Hämta adressen med DHCP (en DHCP-klient startas i namnrymden när
+    /// nätet byggs). `addrs` används inte då.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dhcp: bool,
 }
 
 /// Ett VLAN-subgränssnitt, `<gränssnitt>.<vid>`.
