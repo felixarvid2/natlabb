@@ -358,3 +358,7 @@ Källkoden ligger i `src/`:
 | `gui/` | Det grafiska programmet. Huvudfilen är uppdelad i moduler under `gui/app/` (state, persistence, actions, build, events, dialogs, menu, toolbar, keyboard, windows, transaction, overview m.fl.) |
 
 Granskning, bygge och tester använder samma plan och samma backend-gränssnitt. `LinuxBackend` kör riktiga kommandon, `DryRunBackend` visar dem utan att köra dem och `TestBackend` används i testerna.
+
+## DeepSeek-agenten
+
+En autonom agent (DeepSeek genom openscale, i GitHub Actions) tar uppgifter ur `docs/agent/BACKLOG.md`, implementerar dem med tester och mergar ändringen till `main` när hela CI är grön. Hur den fungerar, hur den sätts upp och hur den pausas står i [docs/agent/README.md](docs/agent/README.md).

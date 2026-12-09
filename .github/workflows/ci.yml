@@ -1,11 +1,14 @@
 name: CI
 
-# Kontroller på varje pull request och push till main. De riktiga nättesterna (tests/real_*.rs)
+# Kontroller på varje pull request och push till main, och för hand (workflow_dispatch). DeepSeek-agenten
+# startar CI på sin gren med workflow_dispatch, eftersom en PR som GITHUB_TOKEN öppnar inte startar
+# pull_request-körningar. De riktiga nättesterna (tests/real_*.rs)
 # bygger nät i kärnan och körs som root i jobbet `integration`; i övriga jobb hoppas de över.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

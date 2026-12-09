@@ -15,3 +15,10 @@ höj `version` i `Cargo.toml`, lägg till en rad i `CHANGELOG.md` och skriv `doc
 (releasetexten). När PR:en mergas till `main` bygger `.github/workflows/release.yml` Debianpaketet och
 publicerar release `vX.Y.Z` med `.deb` och `.sha256`. Programmets uppdateringskontroll hittar den sedan.
 Kontrollera resultatet med `gh api repos/felixarvid2/natlabb/releases/tags/vX.Y.Z`.
+
+## DeepSeek-agenten
+
+En autonom agent arbetar mot `docs/agent/BACKLOG.md` (se `docs/agent/README.md`). Märk en uppgift
+`(claimed: claude)` på `main` innan du börjar på den, så att agenten hoppar över den. Ändra inte
+`docs/agent/PAUSED` om du inte blir ombedd: filen är användarens av-knapp. Ändra bara de rader i
+backloggen som din uppgift behöver; nya uppgifter läggs sist.
