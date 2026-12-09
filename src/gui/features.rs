@@ -139,7 +139,7 @@ impl App {
         let (stop, start) = services::restart_argv(n, index);
         let stop = services::in_ns(n, stop);
         let start = services::in_ns(n, start);
-        let check = services::check_argv(&n.name, index);
+        let check = services::check_argv(n, index);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             // Stoppet får misslyckas: tjänsten kan redan vara stoppad.

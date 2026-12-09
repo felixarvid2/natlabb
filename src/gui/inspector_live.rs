@@ -246,9 +246,11 @@ pub(super) fn services_section(
     heading(ui, "Tjänster");
     ui.weak(
         "En tjänst körs inuti enhetens namnrymd, som en webbserver eller DNS-server på en egen \
-         port. Konfiguration, zoner och loggar ligger under /run/natlabb/svc.",
+         port. Konfiguration, zoner och loggar ligger under /run/natlabb/svc, utom Bind9:s som \
+         ligger under /var/cache/bind/natlabb.",
     );
     let mut del = None;
+    let node = n.name.clone();
     for (i, s) in n.ns.services.iter_mut().enumerate() {
         ui.group(|ui| {
             egui::Grid::new(("svc_grid", id, i))
@@ -293,7 +295,7 @@ pub(super) fn services_section(
             ui.horizontal(|ui| {
                 if info.applied {
                     let key = format!("svc-run:{id:?}:{i}");
-                    want(actions, key.clone(), services::check_argv(&n.name, i), 2_000);
+                    want(actions, key.clone(), services::check_argv_for(&node, s, i), 2_000);
                     match info.reads.get(&key) {
                         Some(o) if o.error.is_none() => {
                             ui.colored_label(Color32::from_rgb(80, 200, 110), "kör");
@@ -320,7 +322,8 @@ pub(super) fn services_section(
                 }
             });
 
-            // Loggarna läses genom hjälpprocessen (bara under /run/natlabb/svc).
+            // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
+            // /var/cache/bind/natlabb för Bind9).
             let logs = services::log_paths_for(&n.name, s, i);
             egui::CollapsingHeader::new("Senaste loggraderna")
                 .id_salt(("svc_log", id, i))

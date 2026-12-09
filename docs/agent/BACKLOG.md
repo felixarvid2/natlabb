@@ -159,7 +159,7 @@ Gemensamt för uppgifterna nedan:
   `Service` har `backends`, `algorithm` och `health_check` (standard på) med serde-standardvärden,
   och `ServiceEngine::suits`/`for_kind` låter Nginx passa både webbservern och lastbalanseraren.
   Enhetstester i `src/model.rs` täcker motorerna, backends, standardvärdena och en JSON-runda.
-- [ ] Rätta Bind9-starten: kör `/usr/sbin/named` direkt, inte en kopia i `/run`.
+- [x] Rätta Bind9-starten: kör `/usr/sbin/named` direkt, inte en kopia i `/run`.
   Testet `dns_server_answers_for_both_engines` fallerar ibland i CI med
   `exec of "/run/natlabb/svc/dns0s/s0/named" failed: Permission denied` (PR #21 och #22, där
   ändringen själv inte rörde DNS). Kopian av `named` i tjänstekatalogen
@@ -172,6 +172,14 @@ Gemensamt för uppgifterna nedan:
   ta bort katalogen vid nedrivning, och uppdatera `allow.rs` (bara de sökvägarna) med tester.
   Kontrollera med `sudo aa-status` och `sudo dmesg | grep -i apparmor` på runnern att inget nekas.
   Kör `real-tests.sh real_dns` flera gånger i rad (minst 5) och alla riktiga tester en gång.
+  Klart: Bind9 körs direkt som `/usr/sbin/named -c KATALOG/service.conf -u root` inuti nodens
+  namnrymd; kopian och undantaget i `allow.rs` är borta, och `allow.rs` tillåter bara just den
+  sökvägen. Tjänsten skriver konfiguration, zoner, pid-fil, session-nyckel och logg i
+  `/var/cache/bind/natlabb/<nod>/s<nummer>/` (`services::BIND_DIR`, `bind_dir`, `bind_path_ok`),
+  och nedrivningen tar bort katalogen och `rmdir`-ar mappen. `allow.rs` läser, stoppar och tar bort
+  bara under den mappen, med tester för tillåtna och nekade former. `real-tests.sh real_dns` gick
+  igenom fem gånger i rad utan `SKIPPAR`, och `dmesg` visar inga nekade öppningar av tjänstens
+  filer (bara named:s egna prober av `/proc/version_signature` och `capability sys_admin`).
 - [ ] Lastbalanserarens konfiguration (HAProxy och Nginx).
   `src/balance.rs` skriver HAProxy:s konfiguration (`defaults`, `frontend` med `bind *:PORT`,
   `backend` med `balance roundrobin|leastconn|source` och `server ... check`) och Nginx

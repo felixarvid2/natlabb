@@ -101,7 +101,7 @@ Inspektorn för en nod med tjänster visar **Tjänster**:
 - **Senaste loggraderna:** de sista raderna ur `access.log` och `error.log`.
 - **Starta om** stoppar och startar tjänsten igen.
 
-Varje tjänst får en egen katalog under `/run/natlabb/svc/<nod>/s<nummer>/` med konfiguration, pid-fil, loggar och startsida. Därför krockar en webbserver i labbet aldrig med en webbserver på datorn, och Nätlabb rör aldrig datorns `/etc`. Loggarna läses genom hjälpprocessen, som bara får läsa under `/run/natlabb/svc`.
+Varje tjänst får en egen katalog under `/run/natlabb/svc/<nod>/s<nummer>/` med konfiguration, pid-fil, loggar och startsida. Därför krockar en webbserver i labbet aldrig med en webbserver på datorn, och Nätlabb rör aldrig datorns `/etc`. Loggarna läses genom hjälpprocessen, som bara får läsa under `/run/natlabb/svc` och `/var/cache/bind/natlabb`.
 
 En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (Nginx, Apache, Bind9 eller Dnsmasq), `service_port` (0 = tjänstens standardport), `service_page` (egen HTML) och för en DNS-tjänst `service_zones`, `service_records`, `service_forwarders` och `service_listen`. Motorn sätter tjänsteslaget, så att Bind9 och Dnsmasq ger en DNS-tjänst. Fälten gäller nodens första tjänst och skapar den om den saknas. Mallen **Webbserver** visar två datorer på en switch: web1 med Nginx och pc1 som hämtar sidan.
 
@@ -150,7 +150,7 @@ Inspektorn för en nod med tjänster visar **Tjänster** med samma fält som web
 
 Det som inte är välformat visas som en varning i inspektorn redan innan nätet byggs.
 
-Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar en kopia av `named` i tjänstekatalogen, eftersom Ubuntus AppArmor-profil bara gäller `/usr/sbin/named`. Session-nyckeln och de hanterade nycklarna hamnar också där, så inget på datorn ändras. dnsmasq skriver `dnsmasq.conf` med samma zoner och poster.
+Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar `/usr/sbin/named` direkt som root inuti nodens namnrymd. Ubuntus AppArmor-profil för `named` tillåter bara filer under `/etc/bind`, `/var/lib/bind` och `/var/cache/bind`, så Bind9:s konfiguration, zoner, pid-fil, session-nyckel och logg ligger under `/var/cache/bind/natlabb/<nod>/s<nummer>/`. Inget på datorn ändras, och nedrivningen tar bort katalogen. dnsmasq har ingen profil och skriver `dnsmasq.conf` med samma zoner och poster under `/run/natlabb/svc`.
 
 Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. Valideringen före bygget varnar för zoner, poster, vidarebefordran och en lyssnande adress som inte är välformade.
 

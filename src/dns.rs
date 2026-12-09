@@ -1,23 +1,24 @@
 //! DNS-server i labben: Bind9 och dnsmasq.
 //!
 //! En DNS-tjänst är en vanlig L3-nod med `ns.services`, som webbservern i
-//! `crate::services`. Nätlabb skriver konfigurationen i tjänstens katalog
-//! (`/run/natlabb/svc/<nod>/s<nummer>/`) och startar värdens eget program
-//! inuti nodens namnrymd.
+//! `crate::services`. Nätlabb skriver konfigurationen i tjänstens katalog och
+//! startar värdens eget program inuti nodens namnrymd.
 //!
 //! ```text
-//! /run/natlabb/svc/<nod>/<tjänst>/
+//! /run/natlabb/svc/<nod>/s<nummer>/      dnsmasq
+//! /var/cache/bind/natlabb/<nod>/s<nummer>/  Bind9 (se nedan)
 //!     service.conf      named.conf eller dnsmasq.conf
 //!     zones/<zon>.zone  en zonfil per zon (bara Bind9)
-//!     named             en kopia av /usr/sbin/named (bara Bind9)
 //!     service.pid       pid-filen som stoppet och liveinfon läser
+//!     error.log         loggraderna liveinfon visar (bara Bind9)
 //! ```
 //!
-//! Bind9 körs som en kopia i tjänstekatalogen. Ubuntus AppArmor-profil för
-//! `/usr/sbin/named` tillåter bara läsning under `/etc/bind`, `/var/lib/bind`
-//! och `/var/cache/bind`; kopian har ingen profil och läser labbets egen
-//! konfiguration. Session-nyckeln och de hanterade nycklarna hamnar också i
-//! tjänstekatalogen, så inget på datorn ändras.
+//! Bind9 körs direkt som `/usr/sbin/named`, inte som en kopia. Ubuntus
+//! AppArmor-profil för `/usr/sbin/named` tillåter bara läsning och skrivning
+//! under `/etc/bind`, `/var/lib/bind` och `/var/cache/bind`, så dess
+//! konfiguration, zoner, pid-fil, session-nyckel och logg ligger i
+//! `/var/cache/bind/natlabb/` (se `crate::services::BIND_DIR`). dnsmasq har
+//! ingen profil och skriver i `/run/natlabb/svc` som förut.
 //!
 //! Zonnamn, postnamn och adresser kontrolleras innan de skrivs. En labbfil
 //! kan därför inte smyga in egna rader i konfigurationen: en post som inte är
@@ -31,6 +32,21 @@ pub const SETUP_NAME: &str = "natlabb-dns";
 
 /// `$0` i skriptet som skriver nodens egen `resolv.conf`.
 pub const RESOLV_NAME: &str = "natlabb-resolv";
+
+/// Bind9:s program. Det körs direkt: AppArmors profil för `named` gäller för
+/// just den sökvägen, och en kopia i tjänstekatalogen fick köras utan profil.
+pub const BIND9_PROGRAM: &str = "/usr/sbin/named";
+
+/// Katalogen en DNS-tjänst skriver i: `BIND_DIR` för Bind9 (se
+/// `crate::services`), annars tjänstekatalogen under `RUN_DIR`.
+pub fn dir_ok(d: &str) -> bool {
+    crate::services::dir_ok(d) || crate::services::bind_dir_ok(d)
+}
+
+/// Filerna för DNS-tjänst `index` på `n`.
+fn paths(n: &Node, index: usize) -> crate::services::Paths {
+    crate::services::paths_of(&n.name, &n.ns.services[index], index)
+}
 
 /// Zonens namn utan avslutande punkt, om det är välformat.
 fn zone_name(z: &Zone) -> Option<String> {
@@ -375,7 +391,7 @@ pub fn zone_file(z: &Zone, zone: &str, listen: Option<IpAddr>) -> String {
 
 /// named.conf för Bind9.
 fn named_conf(n: &Node, index: usize) -> String {
-    let p = crate::services::paths(&n.name, index);
+    let p = paths(n, index);
     let s = &n.ns.services[index];
     let port = port(s);
     // Bind9 lyssnar på alla adresser om ingen är angiven. En IPv4-adress
@@ -441,7 +457,7 @@ fn named_conf(n: &Node, index: usize) -> String {
 /// dnsmasq.conf för dnsmasq. dnsmasq tar hand om SOA och NS själv när
 /// zonen är en `auth-zone`, och posterna skrivs som egna rader.
 fn dnsmasq_conf(n: &Node, index: usize) -> String {
-    let p = crate::services::paths(&n.name, index);
+    let p = paths(n, index);
     let s = &n.ns.services[index];
     let mut out = format!(
         "# Nätlabb: dnsmasq.conf för {node}\n\
@@ -525,45 +541,32 @@ pub fn files(n: &Node, index: usize) -> Vec<(String, String)> {
     v
 }
 
-/// Det fasta skalskriptet. Det tar tjänstekatalogen, motorn och sedan par av
-/// filnamn och base64-kodat innehåll, och kopierar `named` för Bind9.
+/// Det fasta skalskriptet. Det tar tjänstekatalogen och sedan par av
+/// filnamn och base64-kodat innehåll.
 pub fn setup_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: skriver en DNS-servers konfiguration och zonfiler.
 set -e
 d="$1"
-e="$2"
 mkdir -p "$d/zones"
-shift 2
+shift
 while [ "$#" -ge 2 ]; do
     printf '%s' "$2" | base64 -d > "$d/$1"
     shift 2
 done
-if [ "$e" = bind9 ]; then
-    cp /usr/sbin/named "$d/named"
-fi
 "#
-}
-
-fn engine_arg(e: ServiceEngine) -> &'static str {
-    match e {
-        ServiceEngine::Bind9 => "bind9",
-        _ => "dnsmasq",
-    }
 }
 
 /// argv (utan `ip netns exec`, som planen lägger till) som skriver
 /// konfigurationen och zonfilerna.
 pub fn setup_argv(n: &Node, index: usize) -> Vec<String> {
-    let p = crate::services::paths(&n.name, index);
-    let s = &n.ns.services[index];
+    let p = paths(n, index);
     let mut v: Vec<String> = vec![
         "sh".into(),
         "-c".into(),
         setup_script().into(),
         SETUP_NAME.into(),
         p.dir,
-        engine_arg(s.engine).into(),
     ];
     for (name, content) in files(n, index) {
         v.push(name);
@@ -572,13 +575,14 @@ pub fn setup_argv(n: &Node, index: usize) -> Vec<String> {
     v
 }
 
-/// argv (utan `ip netns exec`) som startar DNS-servern. Bind9 kör kopian i
-/// tjänstekatalogen; dnsmasq får pid-filen med `-x`, så att stoppet hittar den.
+/// argv (utan `ip netns exec`) som startar DNS-servern. Bind9 kör
+/// `/usr/sbin/named` direkt (AppArmors profil gäller den sökvägen) som root
+/// inuti namnrymden; dnsmasq får pid-filen med `-x`, så att stoppet hittar den.
 pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
-    let p = crate::services::paths(&n.name, index);
+    let p = paths(n, index);
     match n.ns.services[index].engine {
         ServiceEngine::Bind9 => vec![
-            format!("{}/named", p.dir),
+            BIND9_PROGRAM.into(),
             "-c".into(),
             p.conf,
             "-u".into(),
@@ -843,7 +847,9 @@ mod tests {
             },
         ];
         let c = config(&n, 0);
-        let p = crate::services::paths("dns1", 0);
+        let p = paths(&n, 0);
+        // Bind9 skriver under /var/cache/bind, som AppArmors profil tillåter.
+        assert_eq!(p.dir, "/var/cache/bind/natlabb/dns1/s0");
         assert!(c.contains(&format!("directory \"{}\";", p.dir)));
         assert!(c.contains(&format!("pid-file \"{}\";", p.pid)));
         assert!(c.contains("listen-on port 53 { 10.0.0.53; };"));
@@ -898,21 +904,24 @@ mod tests {
         let n = node(ServiceEngine::Bind9);
         let a = setup_argv(&n, 0);
         assert_eq!(&a[..4], ["sh", "-c", setup_script(), "natlabb-dns"]);
-        assert_eq!(a[4], "/run/natlabb/svc/dns1/s0");
-        assert_eq!(a[5], "bind9");
-        assert_eq!(a[6], "service.conf");
+        assert_eq!(a[4], "/var/cache/bind/natlabb/dns1/s0");
+        // Skriptet kopierar inte längre `named`.
+        assert!(!setup_script().contains("cp "));
+        assert_eq!(a[5], "service.conf");
         // Bara base64-kodat innehåll efter filnamnen.
-        for x in a[7..].iter().step_by(2) {
+        for x in a[6..].iter().step_by(2) {
             assert!(
                 x.chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
             );
         }
-        assert!(a[6].ends_with("service.conf"));
+        assert!(a[5].ends_with("service.conf"));
         let s = start_argv(&n, 0);
-        assert_eq!(s[0], "/run/natlabb/svc/dns1/s0/named");
-        assert_eq!(&s[1..3], ["-c", "/run/natlabb/svc/dns1/s0/service.conf"]);
-        assert!(s.contains(&"root".to_string()));
+        // Bind9 körs direkt, inte som en kopia i tjänstekatalogen.
+        assert_eq!(s[0], "/usr/sbin/named");
+        assert_eq!(s[0], BIND9_PROGRAM);
+        assert_eq!(&s[1..3], ["-c", "/var/cache/bind/natlabb/dns1/s0/service.conf"]);
+        assert_eq!(&s[3..], ["-u", "root"]);
         let mut d = node(ServiceEngine::Dnsmasq);
         d.ns.services[0].listen.clear();
         let s = start_argv(&d, 0);
