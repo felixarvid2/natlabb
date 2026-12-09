@@ -64,7 +64,9 @@ fn web_server_answers_for_both_engines() {
             continue;
         }
         tried += 1;
-        let p = format!("it{}", 10 + i);
+        // Egna prefix ("web0", "web1"): andra testfiler använder "itN", och kärnan tar bort
+        // veth-par asynkront efter `ip netns del`, så återanvända namn kan krocka.
+        let p = format!("web{i}");
         // Eget Lab per motor, så att nedrivningen bara gäller den här labben
         // (tjänstekatalogen delas av alla labb på datorn).
         let mut lab = Lab::new();

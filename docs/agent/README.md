@@ -26,9 +26,14 @@ utan ändring kedjar inte, och schemat tar över.
 2. **agent** (bara läsrättigheter):
    - `.github/deepseek/choose.py` väljer första olösta uppgiften i `docs/agent/BACKLOG.md`. Finns
      ingen hoppas allt över (ingen installation, inga tokens) och körningen slutar tyst.
+   - Runnern får samma paket, kärnmoduler och Open vSwitch som CI-jobbet `integration`, så att
+     agenten har root (sudo) och kan köra de riktiga nättesterna själv medan den arbetar:
+     `.github/deepseek/real-tests.sh [testfil] [testnamn]` bygger testerna och kör dem som root,
+     visar en sammanfattning med fel och överhoppade tester, och fallerar om namnrymder blir kvar.
    - Agenten läser `.github/deepseek/PROMPT.md`, genomför uppgiften med tester och bockar av den.
-   - Sedan körs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` och
-     `cargo test --locked` (`.github/deepseek/checks.sh`). Misslyckas de får agenten reparationsrundor
+   - Sedan körs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+     `cargo test --locked` och de riktiga nättesterna (`.github/deepseek/checks.sh`, samma som
+     CI-jobben `check` och `integration`). Misslyckas de får agenten reparationsrundor
      (standard 3, ändras med variabeln `DEEPSEEK_REPAIR_ROUNDS`; ingen tidsgräns per runda).
    - Resultatet blir en patch som artefakt. Jobbet kan inte skriva till repot.
 3. **publish** (skrivrättigheter, färsk runner; kör aldrig agentens kod):

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Kontrollerna som agentens ändring ska klara i agentjobbet. Hela CI (ci.yml) körs igen på den
-# pushade grenen innan något mergas, bland annat de riktiga nättesterna som kräver root.
+# Kontrollerna som agentens ändring ska klara i agentjobbet: samma som jobben `check` och
+# `integration` i ci.yml, så att fel i de riktiga nättesterna hittas här och kan lagas i en
+# reparationsrunda i stället för att stoppa PR:en. Hela CI körs ändå igen innan något mergas.
 # Skriver en kort felrapport till stdout och avslutar med fel vid första misslyckade kontrollen.
 set -uo pipefail
 
@@ -19,8 +20,8 @@ run() {
   echo "ok: $name"
 }
 
-# Samma kommandon som jobbet `check` i ci.yml. De riktiga nättesterna hoppar över sig själva utan
-# NATLABB_REAL=1, så de körs inte här.
+here="$(dirname "${BASH_SOURCE[0]}")"
 run fmt cargo fmt --check &&
   run clippy cargo clippy --locked --all-targets -- -D warnings &&
-  run test cargo test --locked
+  run test cargo test --locked &&
+  run "real network tests (root)" bash "$here/real-tests.sh"

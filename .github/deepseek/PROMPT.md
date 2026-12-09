@@ -33,17 +33,38 @@ Read `README.md` and `CLAUDE.md` before you change anything, and the modules you
 
 Do exactly one task per run. Keep the diff focused on that task.
 
-## Checks (the same as the CI job `check`; all must pass)
+## Checks (the same as the CI jobs `check` and `integration`; all must pass)
 
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+bash "$AGENT_TOOLS/real-tests.sh"            # the real network tests, as root
 ```
 
-Run `cargo fmt` to fix formatting (rustfmt `max_width = 110`, see `rustfmt.toml`). The tests in
-`tests/real_*.rs` build real networks in the kernel and need root; they skip themselves without
-`NATLABB_REAL=1`. Do not try to run them. The full CI runs them before the merge.
+Run `cargo fmt` to fix formatting (rustfmt `max_width = 110`, see `rustfmt.toml`).
+
+The tests in `tests/real_*.rs` build real networks in the kernel and need root. This machine is a
+throwaway GitHub runner where you **do have root** through passwordless `sudo`, the kernel modules and
+Open vSwitch are loaded, and the same packages as in CI are installed (iproute2, nftables, Open
+vSwitch, WireGuard, dnsmasq, Docker and Podman, nginx, apache2, haproxy, bind9, postgresql, squid,
+tinyproxy, openvpn, strongSwan, suricata, snort ...). Use them:
+
+- `bash "$AGENT_TOOLS/real-tests.sh" real_services` runs one test file as root (the first argument
+  filters test files by name, an optional second argument filters test names). Without arguments it
+  runs all of them, as CI does. It fails if a test fails or leaves a namespace behind.
+- Run the real tests for the area you changed **before** you finish, and read their output: a test
+  that prints `SKIPPAR` did not test anything. Fix the cause (a wrong program path, a missing
+  package name in `deps.rs`) instead of accepting the skip.
+- To try things by hand, `sudo ip netns add x`, `sudo ip netns exec x ...` and so on work. Clean up
+  everything you create (`sudo ip netns del x`, `sudo ip link del ...`).
+- Give every real test its own name prefix for namespaces, bridges and veths (check with
+  `grep -rn '"it[0-9]' tests/` and pick one nobody uses, e.g. `dns0`). The kernel removes veth pairs
+  asynchronously after `ip netns del`, so a name another test file just used can still exist.
+- Look up where a program really is (`command -v named || ls /usr/sbin/named`) instead of guessing.
+
+The checks after your session run all of the above, and the full CI runs them again before the
+merge.
 
 ## Rules
 
@@ -51,14 +72,16 @@ Run `cargo fmt` to fix formatting (rustfmt `max_width = 110`, see `rustfmt.toml`
   project. Identifiers are in English where the code already does so.
 - Do not use `→`, emoji or other special symbols in egui UI strings: the font renders them as boxes.
   Use plain words or ASCII (`->` is fine in text that is not shown in the GUI).
-- Tests are required: every change in behaviour gets a test. Pure logic gets unit tests; the real
-  kernel is not available to you, so use the existing test backends (`TestBackend`, `DryRunBackend`).
+- Tests are required: every change in behaviour gets a test. Pure logic gets unit tests with the
+  existing test backends (`TestBackend`, `DryRunBackend`). Anything that runs a program or builds
+  something in the kernel also gets a real test in `tests/real_*.rs`, and you run it here (see Checks).
 - Never weaken a test to make it pass (this is advice, and a change that does so is a bad change):
   do not delete, skip or `#[ignore]` a test, and do not loosen an assertion. When a test fails,
   fix the code.
 - Never report a check as passing unless you ran it and saw it pass.
-- The program changes the computer's network as root. Never add code that touches the network of
-  the machine running the tests; use the test backends.
+- The program changes the computer's network as root. Code and tests only touch what the lab itself
+  creates (namespaces, veth pairs, bridges with the lab's names), never the machine's own
+  interfaces, routes or services. Real tests clean up after themselves.
 - Follow the existing style and module layout. Prefer no new dependency.
 - Do not edit files under `.github/workflows/`: GitHub refuses to push workflow files with the
   token the publish job uses, so the change could not be published.
