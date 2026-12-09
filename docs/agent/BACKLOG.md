@@ -180,12 +180,19 @@ Gemensamt för uppgifterna nedan:
   bara under den mappen, med tester för tillåtna och nekade former. `real-tests.sh real_dns` gick
   igenom fem gånger i rad utan `SKIPPAR`, och `dmesg` visar inga nekade öppningar av tjänstens
   filer (bara named:s egna prober av `/proc/version_signature` och `capability sys_admin`).
-- [ ] Lastbalanserarens konfiguration (HAProxy och Nginx).
+- [x] Lastbalanserarens konfiguration (HAProxy och Nginx).
   `src/balance.rs` skriver HAProxy:s konfiguration (`defaults`, `frontend` med `bind *:PORT`,
   `backend` med `balance roundrobin|leastconn|source` och `server ... check`) och Nginx
   `upstream` (samma algoritmer via `least_conn`/`ip_hash`, och `max_fails=0` när hälsokontrollen
   är av). Adresser som inte är välformade lämnas bort, och IPv6 skrivs med hakparenteser.
   Enhetstester för båda motorernas filer och filtreringen.
+  Klart: `src/balance.rs` skriver HAProxy:s konfiguration (`global` med pidfil, `defaults`,
+  `frontend` med `bind *:PORT` och `backend servers` med `balance roundrobin|leastconn|source`
+  och `server ... check`; `check` lämnas bort när hälsokontrollen är av) och Nginx:s
+  konfiguration med `upstream backend` (`least_conn`/`ip_hash`, `max_fails=0` när hälsokontrollen
+  är av) och `proxy_pass`. Backend-adresser som inte är välformade lämnas bort, och IPv6 skrivs
+  inom hakparenteser. Enhetstester täcker båda motorernas filer, portar, algoritmer och
+  filtreringen; båda konfigurationerna kontrollerades dessutom med `haproxy -c` och `nginx -t`.
 - [ ] Lastbalanseraren i planen och säkerheten.
   `services.rs` skickar lastbalanseraren till `balance.rs` och startar HAProxy med
   `-f service.conf -p service.pid -D`; stoppet hittar pid-filen och `annotate` ger starten ett

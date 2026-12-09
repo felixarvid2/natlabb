@@ -1,0 +1,261 @@
+//! Lastbalanserare i labben: HAProxy och Nginx.
+//!
+//! En lastbalanserare är en vanlig L3-nod med `ns.services` och
+//! `ServiceKind::Balancer`, som webbservern i `crate::services`. Modulen
+//! skriver tjänstens konfiguration: HAProxy:s `haproxy.cfg` eller Nginx:s
+//! `nginx.conf` med ett `upstream`-block.
+//!
+//! Backend-servrarnas adresser kontrolleras innan de skrivs. En adress som
+//! inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader
+//! i konfigurationen. En IPv6-adress skrivs inom hakparenteser (`[fd00::2]:80`),
+//! som både HAProxy och Nginx kräver.
+//!
+//! ```text
+//! /run/natlabb/svc/<nod>/s<nummer>/
+//!     service.conf   haproxy.cfg eller nginx.conf
+//!     service.pid    pid-filen som stoppet och liveinfon läser
+//! ```
+
+use std::net::IpAddr;
+
+use crate::model::{Backend, BalanceAlgorithm, Node, Service, ServiceEngine};
+
+/// Konfigurationen för lastbalanseraren i tjänst `index` på `n`.
+pub fn config(n: &Node, index: usize) -> String {
+    match n.ns.services[index].engine {
+        ServiceEngine::Haproxy => haproxy_conf(n, index),
+        ServiceEngine::Nginx => nginx_conf(n, index),
+        _ => String::new(),
+    }
+}
+
+/// Backendarnas adress och port som de skrivs i konfigurationen, med
+/// hakparenteser runt IPv6. En adress som inte är välformad lämnas bort.
+fn backend_addr(b: &Backend) -> Option<(String, u16)> {
+    let addr: IpAddr = b.address.trim().parse().ok()?;
+    let host = match addr {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => format!("[{a}]"),
+    };
+    Some((host, b.port()))
+}
+
+/// De välformade backend-servrarna (adress och port), i tjänstens ordning.
+fn backends(s: &Service) -> Vec<(String, u16)> {
+    s.backends.iter().filter_map(backend_addr).collect()
+}
+
+/// HAProxy:s namn på en algoritm.
+fn haproxy_balance(a: BalanceAlgorithm) -> &'static str {
+    match a {
+        BalanceAlgorithm::Roundrobin => "roundrobin",
+        BalanceAlgorithm::Leastconn => "leastconn",
+        BalanceAlgorithm::Source => "source",
+    }
+}
+
+/// HAProxy:s konfiguration. `frontend` lyssnar på tjänstens port och skickar
+/// vidare till `backend servers`, som väljer backend efter algoritmen och
+/// hälsokontrollerar dem när inställningen är på.
+fn haproxy_conf(n: &Node, index: usize) -> String {
+    let s = &n.ns.services[index];
+    let p = crate::services::paths_of(&n.name, s, index);
+    let mut out = format!(
+        "# Nätlabb: HAProxy för {node}\n\
+         global\n\
+         \x20   daemon\n\
+         \x20   pidfile {pid}\n\
+         \n\
+         defaults\n\
+         \x20   mode http\n\
+         \x20   timeout connect 5s\n\
+         \x20   timeout client 30s\n\
+         \x20   timeout server 30s\n\
+         \n\
+         frontend http\n\
+         \x20   bind *:{port}\n\
+         \x20   default_backend servers\n\
+         \n\
+         backend servers\n\
+         \x20   balance {algo}\n",
+        node = n.name,
+        pid = p.pid,
+        port = crate::services::port(s),
+        algo = haproxy_balance(s.algorithm)
+    );
+    for (i, (addr, port)) in backends(s).iter().enumerate() {
+        out.push_str(&format!("    server s{i} {addr}:{port}", i = i + 1));
+        if s.health_check {
+            out.push_str(" check");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Nginx:s konfiguration. `upstream backend` väljer backend efter algoritmen;
+/// varvtur är Nginx standard och skrivs inte. Med hälsokontrollen av får varje
+/// server `max_fails=0`, så att Nginx inte tar bort den ur rullningen.
+fn nginx_conf(n: &Node, index: usize) -> String {
+    let s = &n.ns.services[index];
+    let p = crate::services::paths_of(&n.name, s, index);
+    let mut out = format!(
+        "# Nätlabb: Nginx för {node}\n\
+         worker_processes 1;\n\
+         pid {pid};\n\
+         error_log {error} warn;\n\
+         \n\
+         events {{\n\
+         \x20   worker_connections 64;\n\
+         }}\n\
+         \n\
+         http {{\n\
+         \x20   access_log {log};\n\
+         \n\
+         \x20   upstream backend {{\n",
+        node = n.name,
+        pid = p.pid,
+        error = p.error,
+        log = p.log
+    );
+    match s.algorithm {
+        BalanceAlgorithm::Leastconn => out.push_str("        least_conn;\n"),
+        BalanceAlgorithm::Source => out.push_str("        ip_hash;\n"),
+        BalanceAlgorithm::Roundrobin => {}
+    }
+    for (addr, port) in backends(s) {
+        out.push_str(&format!("        server {addr}:{port}"));
+        if !s.health_check {
+            out.push_str(" max_fails=0");
+        }
+        out.push_str(";\n");
+    }
+    out.push_str(&format!(
+        "    }}\n\
+         \n\
+         \x20   server {{\n\
+         \x20       listen {port};\n\
+         \x20       server_name _;\n\
+         \x20       location / {{\n\
+         \x20           proxy_pass http://backend;\n\
+         \x20       }}\n\
+         \x20   }}\n\
+         }}\n",
+        port = crate::services::port(s)
+    ));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeKind, ServiceKind, Topology};
+
+    fn node(engine: ServiceEngine) -> Node {
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let mut n = t.node(id).unwrap().clone();
+        n.name = "lb1".into();
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Balancer,
+            engine,
+            ..Service::default()
+        }];
+        n
+    }
+
+    fn backend(address: &str, port: u16) -> Backend {
+        Backend {
+            address: address.into(),
+            port,
+        }
+    }
+
+    #[test]
+    fn haproxy_konfigurationen() {
+        let mut n = node(ServiceEngine::Haproxy);
+        n.ns.services[0].port = 8080;
+        n.ns.services[0].algorithm = BalanceAlgorithm::Leastconn;
+        n.ns.services[0].backends = vec![
+            backend("10.0.0.2", 0),
+            backend("10.0.0.3", 8080),
+            backend("fd00::2", 0),
+        ];
+        let c = config(&n, 0);
+        let p = crate::services::paths("lb1", 0);
+        assert!(c.contains(&format!("pidfile {}", p.pid)));
+        assert!(c.contains("defaults") && c.contains("frontend http"));
+        assert!(c.contains("bind *:8080"));
+        assert!(c.contains("default_backend servers"));
+        assert!(c.contains("balance leastconn"));
+        assert!(c.contains("server s1 10.0.0.2:80 check"));
+        assert!(c.contains("server s2 10.0.0.3:8080 check"));
+        // IPv6 skrivs med hakparenteser.
+        assert!(c.contains("server s3 [fd00::2]:80 check"));
+        // Hälsokontrollen av: inget `check` på serverraderna.
+        n.ns.services[0].health_check = false;
+        let c = config(&n, 0);
+        assert!(!c.contains(" check"));
+        // Algoritmerna skrivs som HAProxy vill ha dem.
+        for (a, name) in [
+            (BalanceAlgorithm::Roundrobin, "roundrobin"),
+            (BalanceAlgorithm::Source, "source"),
+        ] {
+            n.ns.services[0].algorithm = a;
+            assert!(config(&n, 0).contains(&format!("balance {name}")));
+        }
+    }
+
+    #[test]
+    fn nginx_konfigurationen() {
+        let mut n = node(ServiceEngine::Nginx);
+        n.ns.services[0].algorithm = BalanceAlgorithm::Source;
+        n.ns.services[0].health_check = false;
+        n.ns.services[0].backends = vec![backend("10.0.0.2", 0), backend("fd00::2", 8080)];
+        let c = config(&n, 0);
+        let p = crate::services::paths("lb1", 0);
+        assert!(c.contains(&format!("pid {};", p.pid)));
+        assert!(c.contains("upstream backend {"));
+        assert!(c.contains("ip_hash;"));
+        assert!(c.contains("server 10.0.0.2:80 max_fails=0;"));
+        // IPv6 skrivs med hakparenteser.
+        assert!(c.contains("server [fd00::2]:8080 max_fails=0;"));
+        assert!(c.contains("listen 80;"));
+        assert!(c.contains("proxy_pass http://backend;"));
+        // Hälsokontrollen på: ingen `max_fails=0`.
+        n.ns.services[0].health_check = true;
+        assert!(!config(&n, 0).contains("max_fails"));
+        // Varvtur är Nginx standard och skrivs inte.
+        n.ns.services[0].algorithm = BalanceAlgorithm::Roundrobin;
+        let c = config(&n, 0);
+        assert!(!c.contains("ip_hash") && !c.contains("least_conn"));
+        n.ns.services[0].algorithm = BalanceAlgorithm::Leastconn;
+        assert!(config(&n, 0).contains("least_conn;"));
+        // Tjänstens egen port används i stället för standardporten.
+        n.ns.services[0].port = 8081;
+        assert!(config(&n, 0).contains("listen 8081;"));
+    }
+
+    #[test]
+    fn felformade_adresser_lamnas_bort() {
+        let mut n = node(ServiceEngine::Haproxy);
+        n.ns.services[0].backends = vec![
+            backend("inte-en-adress", 80),
+            backend("", 80),
+            backend("10.0.0.2; ont", 80),
+            backend("10.0.0.9", 0),
+        ];
+        let c = config(&n, 0);
+        assert!(c.contains("server s1 10.0.0.9:80 check"));
+        assert!(!c.contains("s2"));
+        assert!(!c.contains("inte-en-adress"));
+        assert!(!c.contains("; ont"));
+        // En tom adress ger ingen serverrad.
+        let mut e = node(ServiceEngine::Nginx);
+        e.ns.services[0].backends = vec![backend("", 80), backend(" ", 80)];
+        assert!(!config(&e, 0).contains(":80"));
+        // En motor som inte passar lastbalanseraren ger ingen konfiguration.
+        let a = node(ServiceEngine::Apache);
+        assert!(config(&a, 0).is_empty());
+    }
+}
