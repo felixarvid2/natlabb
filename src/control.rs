@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::model::{LinkId, MAX_IFNAME, NodeId, NodeKind, Topology, VlanMode};
+use crate::model::{Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Topology, VlanMode};
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
 pub const SOCKET_ENV: &str = "NATLABB_CONTROL_SOCKET";
@@ -71,6 +71,8 @@ pub fn parse_kind(s: &str) -> Option<NodeKind> {
 /// En ändring av ritningen. Enheter anges med namn, så att en AI kan använda dem.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
+// `SetDevice` har många valfria fält; en `Edit` är kortlivad, så storleken spelar ingen roll.
+#[allow(clippy::large_enum_variant)]
 pub enum Edit {
     /// Lägg till en enhet. Namn och position väljs automatiskt om de saknas.
     AddDevice {
@@ -127,6 +129,16 @@ pub enum Edit {
         azure_routes: Option<Vec<String>>,
         /// Bara för Azure-VM: UDP-port för WireGuard i VM:en (0 = standard).
         azure_port: Option<u16>,
+        /// Bara för Container: `docker` eller `podman`.
+        engine: Option<Engine>,
+        /// Bara för Container: avbild (`alpine:latest`).
+        image: Option<String>,
+        /// Bara för Container: kommando som ersätter avbildens (tom lista = avbildens eget).
+        command: Option<Vec<String>>,
+        /// Bara för Container: namnet hos Docker/Podman (tomt = enhetens namn).
+        container_name: Option<String>,
+        /// Bara för Container: en container som redan finns och som bara kopplas in.
+        existing: Option<bool>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -209,6 +221,12 @@ pub enum Request {
     AzureStartVm { device: String },
     /// Stäng av och avallokera VM:en i Azure (kostar då inget).
     AzureStopVm { device: String },
+    /// Containrar hos Docker och Podman (som root, samma lista som i
+    /// gränssnittet). `data` = lista från `container::list_json`.
+    ListContainers {
+        #[serde(default)]
+        engine: Option<Engine>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -434,9 +452,38 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             azure_addrs,
             azure_routes,
             azure_port,
+            engine,
+            image,
+            command,
+            container_name,
+            existing,
         } => {
             let id = find_node(t, name)?;
             let kind = t.node(id).unwrap().kind;
+            if (engine.is_some()
+                || image.is_some()
+                || command.is_some()
+                || container_name.is_some()
+                || existing.is_some())
+                && kind != NodeKind::Container
+            {
+                bail!(
+                    "engine, image, command, container_name och existing gäller bara en container, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(c) = container_name
+                && !c.trim().is_empty()
+                && !crate::container::valid_name(c.trim())
+            {
+                bail!("Containernamnet \"{c}\" får bara ha bokstäver, siffror, _, . och -.");
+            }
+            if let Some(i) = image
+                && !i.trim().is_empty()
+                && !crate::container::valid_image(i.trim())
+            {
+                bail!("Avbilden \"{i}\" är inget giltigt avbildsnamn (t.ex. alpine:latest).");
+            }
             if (gateway.is_some() || forwarding.is_some() || nft.is_some()) && !kind.has_netns() {
                 bail!(
                     "Gateway, vidarebefordran och brandvägg gäller Pc, Router och Host, inte {}.",
@@ -555,6 +602,30 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(p) = azure_port {
                 n.azure.port = *p;
                 parts.push(format!("port {p}"));
+            }
+            if let Some(e) = engine {
+                n.container.engine = *e;
+                parts.push(format!("motor {}", e.label()));
+            }
+            if let Some(i) = image {
+                n.container.image = i.trim().to_string();
+                parts.push(format!("avbild \"{}\"", i.trim()));
+            }
+            if let Some(c) = command {
+                n.container.command = c.clone();
+                parts.push("kommando".into());
+            }
+            if let Some(c) = container_name {
+                n.container.name = c.trim().to_string();
+                parts.push(format!("containernamn \"{}\"", c.trim()));
+            }
+            if let Some(x) = existing {
+                n.container.existing = *x;
+                parts.push(if *x {
+                    "befintlig container".into()
+                } else {
+                    "ny container".into()
+                });
             }
             Ok(format!(
                 "Ändrade \"{name}\": {}.",
@@ -801,7 +872,7 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
     let row = |k: NodeKind| match k {
         NodeKind::Router | NodeKind::External => 0,
         NodeKind::Switch | NodeKind::OvsSwitch | NodeKind::Host => 1,
-        NodeKind::Pc | NodeKind::Vm | NodeKind::Azure => 2,
+        NodeKind::Pc | NodeKind::Container | NodeKind::Vm | NodeKind::Azure => 2,
     };
     let base_y = 120.0 + row(kind) as f32 * DY;
     let max_x = t
@@ -1778,7 +1849,7 @@ mod tests {
         apply(&mut t, json!({"op": "auto_address"})).unwrap();
         apply(&mut t, json!({"op": "clear"})).unwrap();
         assert!(t.nodes.is_empty() && t.links.is_empty());
-        assert_eq!(NodeKind::ALL.len(), 8);
+        assert_eq!(NodeKind::ALL.len(), 9);
     }
 
     #[test]
@@ -1853,6 +1924,66 @@ mod tests {
             let e = diag_allowed(c).expect_err(c);
             assert!(!e.is_empty(), "{c}");
         }
+    }
+
+    #[test]
+    fn container_edits() {
+        use crate::model::Engine;
+        let mut t = Topology::default();
+        for (k, n) in [("container", "ct1"), ("Pc", "pc1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        assert_eq!(node(&t, "ct1").kind, NodeKind::Container);
+        assert_eq!(node(&t, "ct1").container.image, "alpine:latest");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ct1", "engine": "podman", "image": " nginx:alpine ",
+                "command": ["nginx", "-g", "daemon off;"], "container_name": "web1", "gateway": "10.0.0.254"}),
+        )
+        .unwrap();
+        let c = node(&t, "ct1").container.clone();
+        assert_eq!(c.engine, Engine::Podman);
+        assert_eq!(c.image, "nginx:alpine");
+        assert_eq!(c.command, ["nginx", "-g", "daemon off;"]);
+        assert_eq!(c.name, "web1");
+        assert_eq!(node(&t, "ct1").container_name(), "web1");
+        assert_eq!(node(&t, "ct1").ns.gateway, "10.0.0.254");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ct1", "existing": true}),
+        )
+        .unwrap();
+        assert!(node(&t, "ct1").container.existing);
+        for bad in [
+            json!({"image": "alpine"}),
+            json!({"existing": true}),
+            json!({"engine": "docker"}),
+        ] {
+            let mut e = bad.as_object().unwrap().clone();
+            e.insert("op".into(), json!("set_device"));
+            e.insert("name".into(), json!("pc1"));
+            let err = apply(&mut t, serde_json::Value::Object(e))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("gäller bara en container"), "{err}");
+        }
+        for bad in [
+            json!({"container_name": "-x"}),
+            json!({"container_name": "a b"}),
+            json!({"image": "a b"}),
+            json!({"image": "-x"}),
+        ] {
+            let mut e = bad.as_object().unwrap().clone();
+            e.insert("op".into(), json!("set_device"));
+            e.insert("name".into(), json!("ct1"));
+            assert!(apply(&mut t, serde_json::Value::Object(e)).is_err(), "{bad}");
+        }
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"req": "list_containers", "engine": "docker"})).unwrap(),
+            Request::ListContainers {
+                engine: Some(Engine::Docker)
+            }
+        );
     }
 
     #[test]

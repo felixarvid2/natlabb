@@ -12,6 +12,8 @@ impl App {
                     self.bottom.open_console(&self.topo, n);
                 }
                 CanvasAction::OpenTerminal(n) => self.open_terminal(n),
+                CanvasAction::ContainerConsole(n) => self.ct_console(n),
+                CanvasAction::ContainerLogs(n) => self.ct_logs(n),
                 CanvasAction::Capture { link, at } => self.open_capture(link, at),
                 CanvasAction::Wireshark { link, at } => self.open_wireshark(link, Some(at)),
                 CanvasAction::CapturePcap { link, at } => self.capture_pcap_dialog(link, Some(at)),
@@ -41,6 +43,11 @@ impl App {
                 InspectorAction::Read { key, argv, every_ms } => self.live_want(key, argv, every_ms),
                 InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
                 InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
+                InspectorAction::ContainerStart(n) => self.ct_start(n),
+                InspectorAction::ContainerStop(n) => self.ct_stop(n),
+                InspectorAction::ContainerLogs(n) => self.ct_logs(n),
+                InspectorAction::ContainerConsole(n) => self.ct_console(n),
+                InspectorAction::ContainerWindow => self.ct_open_window(),
                 InspectorAction::AzureOpenWindow => self.az.win.open = true,
                 InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
                 InspectorAction::AzureConnect(n) => self.az_connect(n),

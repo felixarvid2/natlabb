@@ -107,7 +107,7 @@ fn attach(t: &Topology, node: NodeId, vlan: &VlanMode, bridged: bool, all_vids: 
             tagged: vec![],
             sw: None,
         },
-        NodeKind::Pc | NodeKind::Router | NodeKind::Host => Attach::L3,
+        NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => Attach::L3,
         NodeKind::Vm | NodeKind::Azure => Attach::Guest,
         NodeKind::External => Attach::Other,
     }
@@ -515,7 +515,7 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
         for (l, n) in &seg.ends {
             let Some(node) = t.node(*n) else { continue };
             let has_gw = match node.kind {
-                NodeKind::Pc => !node.ns.gateway.trim().is_empty(),
+                NodeKind::Pc | NodeKind::Container => !node.ns.gateway.trim().is_empty(),
                 NodeKind::Vm => !node.vm.gateway.trim().is_empty(),
                 _ => continue,
             };
@@ -528,7 +528,7 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
             }
             changes.push(format!("{}: gateway {gw}", node.name));
             let node = t.node_mut(*n).unwrap();
-            if node.kind == NodeKind::Pc {
+            if matches!(node.kind, NodeKind::Pc | NodeKind::Container) {
                 node.ns.gateway = gw.to_string();
             } else {
                 node.vm.gateway = gw.to_string();

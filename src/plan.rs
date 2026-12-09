@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use crate::azure::{self, Overlay};
+use crate::container;
 use crate::dhcp;
 use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 
@@ -28,6 +29,8 @@ pub enum ResKind {
     Process,
     Nft,
     File,
+    /// En Docker- eller Podman-container.
+    Container,
 }
 
 impl ResKind {
@@ -46,6 +49,7 @@ impl ResKind {
             ResKind::Process => "process",
             ResKind::Nft => "brandvägg",
             ResKind::File => "fil",
+            ResKind::Container => "container",
         }
     }
 }
@@ -363,6 +367,10 @@ fn classify<'a>(t: &Topology, a: &'a Endpoint, b: &'a Endpoint) -> LinkKind<'a> 
     }
 }
 
+fn is_container(t: &Topology, e: &Endpoint) -> bool {
+    t.node(e.node).is_some_and(|n| n.attaches_netns())
+}
+
 fn is_kind(t: &Topology, e: &Endpoint, k: NodeKind) -> bool {
     t.node(e.node).is_some_and(|n| n.kind == k)
 }
@@ -498,10 +506,30 @@ pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
 fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut steps = Vec::new();
 
+    // Containrar som Nätlabb skapar (befintliga kopplas bara in, se "Namnrymder").
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id))
+    {
+        c.push(cmd_v(container::pull_argv(
+            n.container.engine,
+            n.container.image.trim(),
+        )));
+        c.push(cmd_v(container::run_argv(n, opts.mark.as_deref())));
+    }
+    steps.extend(step("Containrar", c));
+
     // Namnrymder
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        c.push(cmd(&["ip", "netns", "add", &n.name]));
+        if n.attaches_netns() {
+            // Containerns egen namnrymd får nodens namn.
+            c.push(cmd_v(container::attach_argv(n)));
+        } else {
+            c.push(cmd(&["ip", "netns", "add", &n.name]));
+        }
         c.push(in_ns(Some(&n.name), &["ip", "link", "set", "lo", "up"]));
         if n.ns.disable_ipv6 {
             // Kärnor utan IPv6 saknar nyckeln.
@@ -1102,6 +1130,45 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         .collect();
     steps.extend(step("Open vSwitch", c));
 
+    // En containers namnrymd lever kvar när den kopplas ur, och tar inte med sig
+    // veth-ändar och TAP:ar. De tas bort här, före `ip netns del`.
+    let mut c = Vec::new();
+    for l in t.links.iter().filter(|l| sel.link(l.id)) {
+        match classify(t, &l.a, &l.b) {
+            LinkKind::Veth(a, b) => {
+                let (Some(pa), Some(pb)) = (t.placement(a, b), t.placement(b, a)) else {
+                    continue;
+                };
+                // Att ta bort ena änden tar bort båda.
+                if let Some((p, _)) = [(&pa, a), (&pb, b)]
+                    .into_iter()
+                    .find(|(_, e)| dirty(e.node) && is_container(t, e))
+                {
+                    c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
+                }
+            }
+            LinkKind::Single { owner, single } => {
+                let Some(p) = t.placement(owner, single) else {
+                    continue;
+                };
+                if !(dirty(owner.node) && is_container(t, owner)) {
+                    continue;
+                }
+                if is_kind(t, single, NodeKind::Vm) || is_kind(t, single, NodeKind::Azure) {
+                    c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
+                } else {
+                    // Ett befintligt kort flyttas tillbaka till datorns namnrymd.
+                    c.push(ign(in_ns(
+                        p.ns.as_deref(),
+                        &["ip", "link", "set", &p.ifname, "netns", "1"],
+                    )));
+                }
+            }
+            LinkKind::None => {}
+        }
+    }
+    steps.extend(step("Containrarnas kablar", c));
+
     // Att ta bort namnrymden tar också bort veth-ändar och TAP:ar i den.
     let c = t
         .nodes
@@ -1110,6 +1177,16 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         .map(|n| ign(cmd(&["ip", "netns", "del", &n.name])))
         .collect();
     steps.extend(step("Namnrymder", c));
+
+    // Bara containrar Nätlabb skapat tas bort (skriptet kontrollerar etiketten);
+    // en befintlig container lämnas igång.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| n.attaches_netns() && !n.container.existing && dirty(n.id))
+        .map(|n| ign(cmd_v(container::rm_argv(n.container.engine, n.container_name()))))
+        .collect();
+    steps.extend(step("Containrar", c));
 
     // En ände i en namnrymd som tas bort försvinner av sig själv.
     let gone = |e: &Endpoint| dirty(e.node) && t.node(e.node).is_some_and(|n| n.creates_netns());
@@ -2341,5 +2418,167 @@ mod tests {
         let o = PlanOptions::default();
         assert_eq!(diff_plan(&e, &old, &o), build_plan(&old, &o));
         assert_eq!(diff_plan(&old, &e, &o).steps, teardown_plan(&old).steps);
+    }
+
+    /// Två nya containrar (en Docker, en Podman) och en befintlig, på en switch.
+    fn ct_topo() -> Topology {
+        use crate::model::Engine;
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br0");
+        let c1 = named(&mut t, NodeKind::Container, "ct1");
+        let c2 = named(&mut t, NodeKind::Container, "ct2");
+        let ex = named(&mut t, NodeKind::Container, "ct3");
+        t.node_mut(c1).unwrap().container.image = "alpine:latest".into();
+        t.node_mut(c1).unwrap().container.command = vec!["sleep".into(), "600".into()];
+        t.node_mut(c2).unwrap().container.engine = Engine::Podman;
+        t.node_mut(c2).unwrap().container.image = "nginx:alpine".into();
+        {
+            let n = t.node_mut(ex).unwrap();
+            n.container.existing = true;
+            n.container.name = "webb".into();
+            n.container.image.clear();
+        }
+        for (i, c) in [c1, c2, ex].into_iter().enumerate() {
+            let l = t.add_link(sw, c);
+            let e = end(&mut t, l, c);
+            e.addrs = vec![format!("10.0.50.{}/24", i + 1)];
+        }
+        t.node_mut(c1).unwrap().ns.gateway = "10.0.50.254".into();
+        t
+    }
+
+    fn end(t: &mut Topology, l: LinkId, n: NodeId) -> &mut Iface {
+        let l = t.link_mut(l).unwrap();
+        if l.a.node == n {
+            &mut l.a.iface
+        } else {
+            &mut l.b.iface
+        }
+    }
+
+    fn pos(v: &[String], needle: &str) -> usize {
+        v.iter()
+            .position(|x| x.contains(needle))
+            .unwrap_or_else(|| panic!("saknar {needle}: {v:#?}"))
+    }
+
+    #[test]
+    fn container_bygg_ordning_och_inga_netns_add() {
+        let t = ct_topo();
+        let opts = PlanOptions {
+            mark: Some("lab1".into()),
+            ..Default::default()
+        };
+        let p = build_plan(&t, &opts);
+        let v = lines(&p);
+        assert!(!v.iter().any(|x| x.starts_with("ip netns add")), "{v:#?}");
+        let pull1 = pos(&v, "natlabb-ct-pull docker alpine:latest");
+        let run1 = v
+            .iter()
+            .position(|x| x.starts_with("docker run -d -i -t --name ct1 --hostname ct1 --network none --label natlabb=lab1 --cap-add NET_ADMIN --cap-add NET_RAW alpine:latest sleep 600"))
+            .unwrap_or_else(|| panic!("{v:#?}"));
+        let run2 = pos(
+            &v,
+            "podman run -d -i -t --name ct2 --hostname ct2 --network none --label natlabb=lab1 --cap-add NET_ADMIN --cap-add NET_RAW nginx:alpine",
+        );
+        let at1 = pos(&v, "natlabb-ct-attach docker ct1 ct1");
+        let at2 = pos(&v, "natlabb-ct-attach podman ct2 ct2");
+        // Den befintliga containern heter `webb` hos motorn men `ct3` i labbet.
+        let at3 = pos(&v, "natlabb-ct-attach docker ct3 webb");
+        assert!(pull1 < run1 && run1 < run2 && run2 < at1 && at1 < at2 && at2 < at3);
+        // Befintliga containrar skapas och hämtas inte.
+        assert!(
+            !v.iter()
+                .any(|x| x.contains("pull docker webb") || x.contains("--name webb"))
+        );
+        assert_eq!(v.iter().filter(|x| x.contains("natlabb-ct-pull")).count(), 2);
+        // Allt annat som för en dator, i containerns namnrymd.
+        assert!(v.contains(&"ip netns exec ct1 ip link set lo up".to_string()));
+        assert!(v.contains(&"ip netns exec ct1 ip addr add 10.0.50.1/24 dev eth0".to_string()));
+        assert!(
+            v.contains(&"ip netns exec ct1 ip route add default via 10.0.50.254 proto static".to_string())
+        );
+        // Märkningen av namnrymden finns kvar.
+        assert!(v.contains(&"ip netns exec ct3 ip link set dev lo alias lab1".to_string()));
+        // Utan märke heter etiketten natlabb=natlabb.
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(v.iter().any(|x| x.contains("--label natlabb=natlabb ")));
+    }
+
+    #[test]
+    fn container_riv_tar_veth_fore_netns_del_och_bara_egna() {
+        let t = ct_topo();
+        let p = teardown_plan(&t);
+        let v = lines(&p);
+        for ns in ["ct1", "ct2", "ct3"] {
+            let veth = pos(&v, &format!("ip netns exec {ns} ip link del eth0"));
+            let del = pos(&v, &format!("ip netns del {ns}"));
+            assert!(veth < del, "{ns}: {v:#?}");
+        }
+        let rm: Vec<_> = v.iter().filter(|x| x.contains("natlabb-ct-rm")).collect();
+        assert_eq!(rm.len(), 2, "{v:#?}");
+        assert!(rm.iter().any(|x| x.ends_with("natlabb-ct-rm docker ct1")));
+        assert!(rm.iter().any(|x| x.ends_with("natlabb-ct-rm podman ct2")));
+        // Borttagningen kommer efter att namnrymderna kopplats ur, och den befintliga rörs aldrig.
+        assert!(pos(&v, "ip netns del ct3") < pos(&v, "natlabb-ct-rm"));
+        assert!(!v.iter().any(|x| x.contains("webb") && x.contains("rm")));
+        assert!(p.cmds().all(|c| c.ignore_error));
+    }
+
+    #[test]
+    fn container_annotering_undo_och_resurser() {
+        let t = ct_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let run = p
+            .cmds()
+            .find(|c| c.argv.get(1).map(String::as_str) == Some("run") && c.argv.contains(&"ct1".to_string()))
+            .unwrap();
+        assert_eq!(run.res, Some(Resource::new(ResKind::Container, "ct1", None)));
+        assert_eq!(run.effect, Effect::Create);
+        assert_eq!(
+            run.undo.as_deref(),
+            Some(crate::container::rm_argv(crate::model::Engine::Docker, "ct1").as_slice())
+        );
+        let at = p
+            .cmds()
+            .find(|c| cmd_line(&c.argv).contains("natlabb-ct-attach docker ct3"))
+            .unwrap();
+        assert_eq!(at.res, Some(Resource::new(ResKind::Namespace, "ct3", None)));
+        assert_eq!(
+            at.undo,
+            Some(["ip", "netns", "del", "ct3"].map(String::from).to_vec())
+        );
+        // Namnrymden räknas inte som skapad av planen: veth-paret får ett eget ångra-kommando
+        // (annars blir änden kvar i switchen när containern lever vidare).
+        let veth = p
+            .cmds()
+            .find(|c| cmd_line(&c.argv).starts_with("ip link add name v-ct3"))
+            .or_else(|| {
+                p.cmds()
+                    .find(|c| cmd_line(&c.argv).contains("peer name eth0 netns ct3"))
+            })
+            .unwrap();
+        assert!(veth.undo.is_some(), "{:?}", veth.argv);
+    }
+
+    #[test]
+    fn container_diff_ny_och_borttagen() {
+        let old = ct_topo();
+        let mut new = old.clone();
+        // Ta bort den nya Docker-containern ct1 och den befintliga ct3.
+        let c1 = new.nodes.iter().find(|n| n.name == "ct1").unwrap().id;
+        let c3 = new.nodes.iter().find(|n| n.name == "ct3").unwrap().id;
+        new.links
+            .retain(|l| ![l.a.node, l.b.node].contains(&c1) && ![l.a.node, l.b.node].contains(&c3));
+        new.nodes.retain(|n| n.id != c1 && n.id != c3);
+        let v = lines(&diff_plan(&old, &new, &PlanOptions::default()));
+        assert!(v.iter().any(|x| x.ends_with("natlabb-ct-rm docker ct1")));
+        assert!(
+            !v.iter()
+                .any(|x| x.contains("natlabb-ct-rm") && x.contains("webb"))
+        );
+        assert!(v.contains(&"ip netns del ct3".to_string()));
+        // ct2 är orörd.
+        assert!(!v.iter().any(|x| x.contains("ct2")));
     }
 }

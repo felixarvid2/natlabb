@@ -206,7 +206,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                     dhcp: false,
                     assumed: false,
                 }),
-                NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+                NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
                     if n.kind == NodeKind::Host && ep.iface.bridged {
                         continue;
                     }
@@ -292,12 +292,17 @@ fn set_device(
         azure_addrs: None,
         azure_routes: None,
         azure_port: None,
+        engine: None,
+        image: None,
+        command: None,
+        container_name: None,
+        existing: None,
     }
 }
 
 fn edit_gateway(n: &Node, gw: &str) -> Option<Edit> {
     match n.kind {
-        NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+        NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
             Some(set_device(&n.name, Some(gw.to_string()), None, None))
         }
         NodeKind::Vm => Some(set_device(&n.name, None, None, Some(gw.to_string()))),
@@ -392,7 +397,10 @@ impl<'a> Ctx<'a> {
 
     fn ns_state(&self, n: NodeId) -> Option<&'a NsState> {
         let node = self.t.node(n)?;
-        if !matches!(node.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+        if !matches!(
+            node.kind,
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+        ) {
             return None;
         }
         self.live?.ns.get(node.netns().unwrap_or(""))
@@ -581,7 +589,10 @@ impl<'a> Ctx<'a> {
 
     fn forwards(&self, n: NodeId) -> bool {
         let Some(node) = self.t.node(n) else { return false };
-        if !matches!(node.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+        if !matches!(
+            node.kind,
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+        ) {
             return false;
         }
         self.live_ns(n)
@@ -1140,7 +1151,7 @@ impl<'a> Ctx<'a> {
                         {
                             let on = self.name(o.node);
                             let fixed = format!("{}/{}", b.0, a.1);
-                            if self.t.node(o.node).is_some_and(|n| matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)) && o.vid.is_none() {
+                            if self.t.node(o.node).is_some_and(|n| matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container)) && o.vid.is_none() {
                                 vec![edit_iface(&on, &o.parent, Some(vec![fixed]), None, None)]
                             } else {
                                 vec![]
@@ -1316,7 +1327,10 @@ impl<'a> Ctx<'a> {
                         if let Some(sug) = addressing::suggest_in_subnet(self.t, &net, false)
                             && a.vid.is_none()
                             && self.t.node(cur).is_some_and(|n| {
-                                matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+                                matches!(
+                                    n.kind,
+                                    NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+                                )
                             })
                         {
                             text = format!("Ge {nm} {} adressen {sug}.", a.name);
@@ -1751,7 +1765,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
         let _ = n;
     }
     for n in &t.nodes {
-        if !matches!(n.kind, NodeKind::Pc | NodeKind::Router) {
+        if !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Container) {
             continue;
         }
         let mine = ctx.node_ifs(n.id);
@@ -1780,7 +1794,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
     // Gateway utanför sitt nät / ingen svarar.
     for n in &t.nodes {
         let gw = match n.kind {
-            NodeKind::Pc | NodeKind::Router | NodeKind::Host => n.ns.gateway.trim(),
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => n.ns.gateway.trim(),
             NodeKind::Vm => n.vm.gateway.trim(),
             _ => "",
         };

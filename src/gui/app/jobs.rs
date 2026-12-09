@@ -168,6 +168,11 @@ impl App {
             }
             None => inner.push(if root { "bash".into() } else { "-i".into() }),
         }
+        self.spawn_terminal(inner);
+    }
+
+    /// Kör `inner` i ett nytt terminalfönster (första terminalemulatorn som finns).
+    pub(super) fn spawn_terminal(&mut self, inner: Vec<String>) {
         let candidates: [(&str, &str); 7] = [
             ("x-terminal-emulator", "-e"),
             ("gnome-terminal", "--"),

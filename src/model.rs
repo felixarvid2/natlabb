@@ -96,7 +96,10 @@ impl NodeKind {
 
     /// Har noden en egen nätverksnamnrymd?
     pub fn has_netns(self) -> bool {
-        matches!(self, NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container)
+        matches!(
+            self,
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+        )
     }
 
     /// Är noden en switch i värdens namnrymd?
@@ -734,7 +737,11 @@ impl Topology {
                 && t.node(other).is_some_and(|o| {
                     matches!(
                         o.kind,
-                        NodeKind::Pc | NodeKind::Vm | NodeKind::Switch | NodeKind::OvsSwitch
+                        NodeKind::Pc
+                            | NodeKind::Container
+                            | NodeKind::Vm
+                            | NodeKind::Switch
+                            | NodeKind::OvsSwitch
                     )
                 })
         };
@@ -777,7 +784,7 @@ impl Topology {
         let peer_name = self.node(peer).map(|p| p.name.as_str()).unwrap_or("x");
         let used = self.used_ifnames_root();
         match n.kind {
-            NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
                 let taken: Vec<&str> = self
                     .links_of(node)
                     .map(|l| {

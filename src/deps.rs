@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 18] = [
+static TOOLS: [Tool; 20] = [
     tool(
         "ip",
         "iproute2",
@@ -106,6 +106,18 @@ static TOOLS: [Tool; 18] = [
         "behövs för Azure-tunnlar (WireGuard-nycklar och tunnel)",
         false,
     ),
+    tool(
+        "docker",
+        "docker.io",
+        "kör containrar (Docker) som enheter i labbet",
+        false,
+    ),
+    tool(
+        "podman",
+        "podman",
+        "kör containrar (Podman) som enheter i labbet",
+        false,
+    ),
     // Listas bara som saknad när kärnan saknar WireGuard; se `missing`.
     tool(
         "wireguard-go",
@@ -162,11 +174,16 @@ fn is_executable(p: &std::path::Path) -> bool {
 /// Program som inte finns i `PATH` (eller i `/usr/sbin`, `/sbin`).
 pub fn missing() -> Vec<&'static Tool> {
     let kernel_wg = kernel_has_wireguard();
+    // Ett av containerprogrammen räcker: erbjud inte att installera båda.
+    let engine = crate::model::Engine::ALL
+        .iter()
+        .any(|e| find_in_path(e.program()).is_some());
     tools()
         .iter()
         .filter(|t| find_in_path(t.cmd).is_none())
         // wireguard-go behövs bara om kärnan saknar WireGuard.
         .filter(|t| t.cmd != "wireguard-go" || !kernel_wg)
+        .filter(|t| !engine || crate::model::Engine::from_program(t.cmd).is_none())
         .collect()
 }
 

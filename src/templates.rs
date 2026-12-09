@@ -49,6 +49,12 @@ pub fn all() -> Vec<Template> {
             description: "Hela Nordviks nät: VLAN i Göteborg, router på en pinne och VXLAN till Borås.",
             build: nordvik,
         },
+        Template {
+            id: "containrar",
+            title: "Containrar på en switch",
+            description: "Två Alpine-containrar, en nginx-container och en dator på en Linuxbrygga (Docker eller Podman).",
+            build: containrar,
+        },
     ]
 }
 
@@ -88,6 +94,35 @@ fn lab_01a() -> Topology {
     t.name = "Labb 01A – Ett första virtuellt nät".into();
     t.notes = "Två datorer i samma nät, kopplade till en Linuxbrygga. \
                Starta nätet och kör ping 192.168.10.2 från a. Följ gärna paketen med en fångst på v-a."
+        .into();
+    t
+}
+
+fn containrar() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 120.0]);
+    let a = node(&mut t, NodeKind::Container, "ct-alpine1", [100.0, 340.0]);
+    let b = node(&mut t, NodeKind::Container, "ct-alpine2", [300.0, 340.0]);
+    let w = node(&mut t, NodeKind::Container, "ct-web", [500.0, 340.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [700.0, 340.0]);
+    for (n, img) in [(a, "alpine:latest"), (b, "alpine:latest"), (w, "nginx:alpine")] {
+        t.node_mut(n).unwrap().container.image = img.into();
+    }
+    for (n, addr) in [
+        (a, "10.0.50.11/24"),
+        (b, "10.0.50.12/24"),
+        (w, "10.0.50.20/24"),
+        (pc, "10.0.50.30/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    t.name = "Containrar på en switch".into();
+    t.notes = "Tre containrar (två Alpine och en nginx) och en vanlig dator på samma Linuxbrygga, nät 10.0.50.0/24. \
+               Kräver Docker eller Podman och en avbild som går att hämta första gången. \
+               Starta nätet och kör ping 10.0.50.12 från ct-alpine1, eller hämta http://10.0.50.20/ från pc1."
         .into();
     t
 }
@@ -387,9 +422,9 @@ mod tests {
     use crate::validate::{Severity, validate};
 
     #[test]
-    fn six_templates_with_ids() {
+    fn templates_with_ids() {
         let ids: Vec<_> = all().iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["01a", "01b", "02a", "vm", "dhcp", "nordvik"]);
+        assert_eq!(ids, ["01a", "01b", "02a", "vm", "dhcp", "nordvik", "containrar"]);
     }
 
     #[test]
@@ -407,7 +442,11 @@ mod tests {
     #[test]
     fn lab_templates_have_no_warnings() {
         for tpl in all().iter() {
-            let ps = validate(&(tpl.build)());
+            // Att Docker eller Podman saknas på just den här datorn är ingen brist i mallen.
+            let ps: Vec<_> = validate(&(tpl.build)())
+                .into_iter()
+                .filter(|p| !p.message.contains("är inte installerat"))
+                .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }
     }

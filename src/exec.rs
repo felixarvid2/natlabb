@@ -149,6 +149,12 @@ pub struct Executor {
     inner: Arc<Inner>,
 }
 
+/// Tidsgränsen för ett plankommando: 30 s, men att hämta en avbild eller
+/// starta en container får ta längre.
+fn cmd_timeout(argv: &[String]) -> Duration {
+    Duration::from_secs(crate::container::timeout_secs(argv).unwrap_or(30))
+}
+
 impl Executor {
     /// Startar hjälpprocessen och väntar på `Hello` (högst 60 s, så att
     /// användaren hinner skriva lösenordet).
@@ -368,10 +374,10 @@ impl Executor {
         out
     }
 
-    /// Kör ett plankommando och väntar (högst 30 s). Samma tillåtelsekontroll som alla andra
+    /// Kör ett plankommando och väntar (högst 30 s; en container får längre, se `cmd_timeout`). Samma tillåtelsekontroll som alla andra
     /// kommandon (hjälpprocessen), så det är säkert att skicka vidare från en bakgrundstråd.
     pub fn run_cmd_blocking(&self, cmd: &Cmd) -> Output {
-        self.run_blocking(cmd.argv.clone(), Duration::from_secs(30))
+        self.run_blocking(cmd.argv.clone(), cmd_timeout(&cmd.argv))
     }
 
     /// En körare för `backend::LinuxBackend` som skickar varje kommando till hjälpprocessen.
@@ -402,7 +408,7 @@ impl Executor {
                     total,
                     line: crate::plan::cmd_line(&cmd.argv),
                 });
-                let o = ex.run_blocking(cmd.argv.clone(), Duration::from_secs(30));
+                let o = ex.run_blocking(cmd.argv.clone(), cmd_timeout(&cmd.argv));
                 let ok = o.ok();
                 let output = format!("{}{}", o.stdout, o.stderr).trim().to_string();
                 ex.push(Event::PlanCmdDone {

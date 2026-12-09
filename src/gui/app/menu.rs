@@ -182,6 +182,14 @@ impl App {
                     self.az.win.open = true;
                     ui.close();
                 }
+                if ui
+                    .button("Containrar…")
+                    .on_hover_text("Docker- och Podman-containrar: lägg till en befintlig eller skapa en ny")
+                    .clicked()
+                {
+                    self.ct_open_window();
+                    ui.close();
+                }
                 ui.checkbox(
                     &mut self.prefs.auto_address,
                     "Ge nya datorer adresser automatiskt",

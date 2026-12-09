@@ -90,6 +90,11 @@ pub enum InspectorAction {
     Notice(String),
     DownloadImage(String),
     StopVm(NodeId),
+    ContainerStart(NodeId),
+    ContainerStop(NodeId),
+    ContainerLogs(NodeId),
+    ContainerConsole(NodeId),
+    ContainerWindow,
     ResetDisk(NodeId),
     InstallQemu,
     AzureOpenWindow,
@@ -558,6 +563,10 @@ fn node_view(
             ui.colored_label(yellow(ui), format!("Namnet är längre än {MAX_IFNAME} tecken."));
         }
 
+        if kind == NodeKind::Container {
+            live::container_section(ui, n, id, info, actions);
+        }
+
         if kind.has_netns() {
             heading(ui, "Namnrymd");
             ui.checkbox(&mut n.ns.forwarding, "Vidarebefordra IP-trafik (routing)")
@@ -947,7 +956,10 @@ fn iface_fields(
             }
             ui.end_row();
 
-            if matches!(owner, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+            if matches!(
+        owner,
+        NodeKind::Pc | NodeKind::Container | NodeKind::Router | NodeKind::Host
+    ) {
                 ui.label("");
                 ui.checkbox(&mut iface.dhcp, "Hämta adress med DHCP")
                     .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
@@ -1002,7 +1014,10 @@ fn iface_fields(
                 ui.end_row();
             }
         });
-    if matches!(owner, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+    if matches!(
+        owner,
+        NodeKind::Pc | NodeKind::Container | NodeKind::Router | NodeKind::Host
+    ) {
         subif_list(ui, key, parent, &mut iface.vlans);
     }
 }

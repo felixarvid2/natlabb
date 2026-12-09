@@ -24,8 +24,9 @@
 
 use std::collections::HashSet;
 
+use crate::container;
 use crate::dhcp;
-use crate::model::{NodeKind, Topology};
+use crate::model::{Engine, NodeKind, Topology};
 use crate::plan::{Cmd, Effect, Plan, ResKind, Resource};
 
 /// Märket som Nätlabb sätter (`ip link set dev X alias natlabb`).
@@ -195,6 +196,35 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             st.ns.insert(x.to_string());
             if mark.is_some() {
                 i.mark_ns = Some(x.to_string());
+            }
+        }
+        // En containers namnrymd kopplas in, inte skapas. Den lever kvar när den
+        // kopplas ur och tar inte med sig sina veth-ändar, så den räknas inte
+        // som en namnrymd planen själv skapat (`st.ns`): det som läggs i den
+        // får egna ångra-kommandon.
+        ["sh", "-c", _, container::ATTACH_NAME, _, x, _] => {
+            i.res = Some(Resource::new(ResKind::Namespace, x, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["ip", "netns", "del", x]));
+            if mark.is_some() {
+                i.mark_ns = Some(x.to_string());
+            }
+        }
+        ["sh", "-c", _, container::RM_NAME, _, x] => {
+            i.res = Some(Resource::new(ResKind::Container, x, None));
+            i.effect = Effect::Delete;
+        }
+        [engine, "run", rest @ ..] if Engine::from_program(engine).is_some() => {
+            if let Some(name) = rest
+                .iter()
+                .position(|x| *x == "--name")
+                .and_then(|p| rest.get(p + 1))
+            {
+                i.res = Some(Resource::new(ResKind::Container, name, None));
+                i.effect = Effect::Create;
+                if let Some(e) = Engine::from_program(engine) {
+                    i.undo = Some(container::rm_argv(e, name));
+                }
             }
         }
         ["ip", "netns", "del", x] => {

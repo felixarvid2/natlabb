@@ -280,6 +280,25 @@ fn node_risks(t: &Topology, host: &dyn Host, out: &mut Vec<Risk>) {
                 ),
                 resource: None,
             }),
+            NodeKind::Container if n.container.existing => out.push(Risk {
+                level: RiskLevel::Info,
+                text: format!(
+                    "kopplar in befintlig container {} ({}); den lämnas igång vid nedrivning.",
+                    n.container_name(),
+                    n.container.engine.label()
+                ),
+                resource: Some(Resource::new(ResKind::Container, n.container_name(), None)),
+            }),
+            NodeKind::Container => out.push(Risk {
+                level: RiskLevel::Info,
+                text: format!(
+                    "skapar container {} (avbild {}) med {}; den tas bort vid nedrivning. Första gången kan avbilden behöva hämtas.",
+                    n.container_name(),
+                    n.container.image.trim(),
+                    n.container.engine.label()
+                ),
+                resource: Some(Resource::new(ResKind::Container, n.container_name(), None)),
+            }),
             NodeKind::External => {
                 // Gränssnittsnamnet står på den andra sidan av kabeln.
                 let names: Vec<String> = t
@@ -610,6 +629,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn containers_are_described_and_an_existing_one_is_never_deleted() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "sw0");
+        let a = named(&mut t, NodeKind::Container, "ct1");
+        let b = named(&mut t, NodeKind::Container, "ct2");
+        t.node_mut(b).unwrap().container.existing = true;
+        t.node_mut(b).unwrap().container.name = "webb".into();
+        t.add_link(sw, a);
+        t.add_link(sw, b);
+        let p = pv(None, &t, None);
+        let texts: Vec<&str> = p.risks.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            texts
+                .iter()
+                .any(|x| x.contains("skapar container ct1 (avbild alpine:latest)")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|x| x.contains("kopplar in befintlig container webb")),
+            "{texts:?}"
+        );
+        assert!(p.risks.iter().all(|r| r.level == RiskLevel::Info));
+        assert!(
+            p.creates
+                .iter()
+                .any(|c| c.res == Resource::new(ResKind::Container, "ct1", None))
+        );
+        // Rivning: bara den egna tas bort.
+        let d = pv(Some(&t), &Topology::default(), None);
+        assert!(
+            d.deletes
+                .iter()
+                .any(|c| c.res == Resource::new(ResKind::Container, "ct1", None))
+        );
+        assert!(!d.deletes.iter().any(|c| c.res.name == "webb"));
     }
 
     #[test]

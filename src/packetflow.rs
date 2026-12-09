@@ -551,7 +551,9 @@ impl<'a> Sim<'a> {
         let parent = ifname.split('.').next().unwrap_or(ifname);
         if let (Some(live), Some(n)) = (self.live, self.t.node(node)) {
             let key = match n.kind {
-                NodeKind::Pc | NodeKind::Router | NodeKind::Host => n.netns().unwrap_or("").to_string(),
+                NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
+                    n.netns().unwrap_or("").to_string()
+                }
                 _ => String::new(),
             };
             let found = live.ns.get(&key).and_then(|s| {

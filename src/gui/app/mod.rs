@@ -31,6 +31,8 @@ mod ai_feat;
 mod azure_feat;
 #[path = "../capture_feat.rs"]
 mod capture_feat;
+#[path = "../container_feat.rs"]
+mod container_feat;
 #[path = "../direct.rs"]
 mod direct;
 #[path = "../features.rs"]
@@ -210,6 +212,7 @@ impl eframe::App for App {
         self.trace_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
+        self.ct_windows(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.academy_windows(&ctx);

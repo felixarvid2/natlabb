@@ -114,6 +114,10 @@ pub enum CanvasAction {
     FollowPath(NodeId),
     /// Öppna Paketflöde med enheten som avsändare.
     AnimatePing(NodeId),
+    /// Öppna ett skal i containern (`docker exec`) i ett terminalfönster.
+    ContainerConsole(NodeId),
+    /// Visa containerns logg.
+    ContainerLogs(NodeId),
 }
 
 const ZOOM_MIN: f32 = 0.3;
@@ -675,6 +679,14 @@ pub fn show(
                 if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
                     actions.push(CanvasAction::StartVm(id));
                 }
+                if kind == Some(NodeKind::Container) {
+                    if menu_item(ui, "Öppna konsol i containern", on) {
+                        actions.push(CanvasAction::ContainerConsole(id));
+                    }
+                    if menu_item(ui, "Visa loggar", on) {
+                        actions.push(CanvasAction::ContainerLogs(id));
+                    }
+                }
                 ui.separator();
                 if menu_item(ui, "Ta bort", true) {
                     topo.remove_node(id);
@@ -965,6 +977,35 @@ pub fn show(
             {
                 painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, sub_col);
             }
+        }
+        if n.kind == NodeKind::Container {
+            if n.container.existing {
+                // En befintlig container: streckad ram, så den skiljs från en som Nätlabb skapar.
+                let f = r.expand(1.0 * z);
+                let pts = [
+                    f.left_top(),
+                    f.right_top(),
+                    f.right_bottom(),
+                    f.left_bottom(),
+                    f.left_top(),
+                ];
+                painter.extend(Shape::dashed_line(
+                    &pts,
+                    Stroke::new(1.3, kind_color(n.kind, theme).gamma_multiply(0.8)),
+                    5.0 * z,
+                    4.0 * z,
+                ));
+            }
+            let c = pos2(r.min.x + 9.0 * z, r.max.y - 5.0 * z);
+            let bg = Rect::from_center_size(c, vec2(14.0 * z.max(0.6), 13.0 * z.max(0.6)));
+            painter.rect_filled(bg, CornerRadius::same(3), kind_color(n.kind, theme));
+            painter.text(
+                bg.center(),
+                Align2::CENTER_CENTER,
+                n.container.engine.label().chars().next().unwrap_or('?'),
+                FontId::proportional((10.0 * z).clamp(8.0, 13.0)),
+                Color32::BLACK,
+            );
         }
         if live.dhcp_servers.contains(&n.id) {
             let c = pos2(r.max.x - 14.0 * z, r.max.y - 2.0 * z);
@@ -1435,6 +1476,15 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
             ));
             monitor(rr(0.18, 0.17, 0.82, 0.58), true);
             painter.text(p(0.5, 0.375), Align2::CENTER_CENTER, "VM", font(0.2), color);
+        }
+        NodeKind::Container => {
+            // En låda av travade lådor: tre rader med små hål.
+            for (i, y) in [0.2, 0.42, 0.64].into_iter().enumerate() {
+                painter.rect(rr(0.1, y, 0.9, y + 0.2), round, fill, st, StrokeKind::Middle);
+                let x = 0.2 + 0.1 * (i % 2) as f32;
+                painter.line_segment([p(x, y + 0.1), p(x + 0.22, y + 0.1)], st);
+                painter.circle_filled(p(0.8, y + 0.1), s * 0.03, color);
+            }
         }
         NodeKind::External => {
             painter.rect(rr(0.12, 0.28, 0.92, 0.7), round, fill, st, StrokeKind::Middle);
