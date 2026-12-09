@@ -228,22 +228,25 @@ pub enum ServiceKind {
     Web,
     /// En DNS-server med Bind9 eller dnsmasq.
     Dns,
+    /// En lastbalanserare med HAProxy eller Nginx.
+    Balancer,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 2] = [ServiceKind::Web, ServiceKind::Dns];
+    pub const ALL: [ServiceKind; 3] = [ServiceKind::Web, ServiceKind::Dns, ServiceKind::Balancer];
 
     pub fn label(self) -> &'static str {
         match self {
             ServiceKind::Web => "webbservern",
             ServiceKind::Dns => "DNS-servern",
+            ServiceKind::Balancer => "lastbalanseraren",
         }
     }
 
     /// Tjänstens standardport när `Service::port` är 0.
     pub fn port(self) -> u16 {
         match self {
-            ServiceKind::Web => 80,
+            ServiceKind::Web | ServiceKind::Balancer => 80,
             ServiceKind::Dns => 53,
         }
     }
@@ -258,23 +261,27 @@ pub enum ServiceEngine {
     Apache,
     Bind9,
     Dnsmasq,
+    /// Lastbalanseraren HAProxy.
+    Haproxy,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 4] = [
+    pub const ALL: [ServiceEngine; 5] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
         ServiceEngine::Dnsmasq,
+        ServiceEngine::Haproxy,
     ];
 
-    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`).
+    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`).
     pub fn program(self) -> &'static str {
         match self {
             ServiceEngine::Nginx => "nginx",
             ServiceEngine::Apache => "apache2",
             ServiceEngine::Bind9 => "named",
             ServiceEngine::Dnsmasq => "dnsmasq",
+            ServiceEngine::Haproxy => "haproxy",
         }
     }
 
@@ -285,6 +292,7 @@ impl ServiceEngine {
             ServiceEngine::Apache => "apache2",
             ServiceEngine::Bind9 => "bind9",
             ServiceEngine::Dnsmasq => "dnsmasq",
+            ServiceEngine::Haproxy => "haproxy",
         }
     }
 
@@ -294,23 +302,33 @@ impl ServiceEngine {
             ServiceEngine::Apache => "Apache",
             ServiceEngine::Bind9 => "Bind9",
             ServiceEngine::Dnsmasq => "Dnsmasq",
+            ServiceEngine::Haproxy => "HAProxy",
         }
     }
 
-    /// Slaget av tjänst motorn passar till.
+    /// Slaget av tjänst motorn i första hand är.
     pub fn kind(self) -> ServiceKind {
         match self {
             ServiceEngine::Nginx | ServiceEngine::Apache => ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => ServiceKind::Dns,
+            ServiceEngine::Haproxy => ServiceKind::Balancer,
+        }
+    }
+
+    /// Passar motorn till ett tjänsteslag? Nginx är både webbserver och
+    /// lastbalanserare.
+    pub fn suits(self, kind: ServiceKind) -> bool {
+        match self {
+            ServiceEngine::Nginx => matches!(kind, ServiceKind::Web | ServiceKind::Balancer),
+            ServiceEngine::Apache => kind == ServiceKind::Web,
+            ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
+            ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
         }
     }
 
     /// Motorerna som passar till ett tjänsteslag.
     pub fn for_kind(kind: ServiceKind) -> Vec<ServiceEngine> {
-        ServiceEngine::ALL
-            .into_iter()
-            .filter(|e| e.kind() == kind)
-            .collect()
+        ServiceEngine::ALL.into_iter().filter(|e| e.suits(kind)).collect()
     }
 
     pub fn from_program(s: &str) -> Option<ServiceEngine> {
@@ -384,9 +402,57 @@ pub struct Zone {
     pub records: Vec<DnsRecord>,
 }
 
+/// Hur en lastbalanserare väljer bland backend-servrarna.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BalanceAlgorithm {
+    /// Varvtur: en backend i taget, i tur och ordning.
+    #[default]
+    Roundrobin,
+    /// Minst antal anslutningar: den backend som har minst att göra.
+    Leastconn,
+    /// Samma klientadress hamnar alltid på samma backend.
+    Source,
+}
+
+impl BalanceAlgorithm {
+    pub const ALL: [BalanceAlgorithm; 3] = [
+        BalanceAlgorithm::Roundrobin,
+        BalanceAlgorithm::Leastconn,
+        BalanceAlgorithm::Source,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BalanceAlgorithm::Roundrobin => "varvtur",
+            BalanceAlgorithm::Leastconn => "minst antal anslutningar",
+            BalanceAlgorithm::Source => "samma klientadress",
+        }
+    }
+}
+
+/// En backend-server som en lastbalanserare skickar trafiken till, t.ex.
+/// `10.0.0.2` på port 80.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Backend {
+    /// Serverns adress (IPv4 eller IPv6).
+    #[serde(default)]
+    pub address: String,
+    /// Serverns port. 0 = 80.
+    #[serde(default)]
+    pub port: u16,
+}
+
+impl Backend {
+    /// Porten, eller 80 när den är 0.
+    pub fn port(&self) -> u16 {
+        if self.port == 0 { 80 } else { self.port }
+    }
+}
+
 /// En tjänst i en L3-nods namnrymd (t.ex. en webbserver på port 80 eller en
 /// DNS-server på port 53).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Service {
     #[serde(default)]
     pub kind: ServiceKind,
@@ -408,6 +474,32 @@ pub struct Service {
     /// Adressen DNS-servern lyssnar på. Tom = alla nodens adresser.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub listen: String,
+    /// Servrarna en lastbalanserare skickar trafiken till.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backends: Vec<Backend>,
+    /// Hur lastbalanseraren väljer bland backend-servrarna.
+    #[serde(default)]
+    pub algorithm: BalanceAlgorithm,
+    /// Kontrollerar lastbalanseraren att backend-servrarna svarar? Standard: ja.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub health_check: bool,
+}
+
+impl Default for Service {
+    fn default() -> Self {
+        Service {
+            kind: ServiceKind::default(),
+            engine: ServiceEngine::default(),
+            port: 0,
+            page: String::new(),
+            zones: Vec::new(),
+            forwarders: Vec::new(),
+            listen: String::new(),
+            backends: Vec::new(),
+            algorithm: BalanceAlgorithm::default(),
+            health_check: true,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -625,6 +717,10 @@ pub struct DhcpRelay {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn yes() -> bool {
@@ -1381,6 +1477,82 @@ mod tests {
         let s: Service = serde_json::from_str(old).unwrap();
         assert!(s.zones.is_empty() && s.forwarders.is_empty());
         assert!(s.listen.is_empty());
+    }
+
+    #[test]
+    fn lastbalanseraren_och_backendarna() {
+        // Nginx passar både webbservern och lastbalanseraren, HAProxy bara
+        // lastbalanseraren.
+        assert!(ServiceEngine::Nginx.suits(ServiceKind::Web));
+        assert!(ServiceEngine::Nginx.suits(ServiceKind::Balancer));
+        assert!(ServiceEngine::Haproxy.suits(ServiceKind::Balancer));
+        assert!(!ServiceEngine::Haproxy.suits(ServiceKind::Web));
+        assert!(!ServiceEngine::Apache.suits(ServiceKind::Balancer));
+        assert!(!ServiceEngine::Bind9.suits(ServiceKind::Balancer));
+        assert_eq!(
+            ServiceEngine::for_kind(ServiceKind::Balancer),
+            vec![ServiceEngine::Nginx, ServiceEngine::Haproxy]
+        );
+        assert_eq!(
+            ServiceEngine::from_program("haproxy"),
+            Some(ServiceEngine::Haproxy)
+        );
+        assert_eq!(ServiceEngine::Haproxy.package(), "haproxy");
+        assert_eq!(ServiceEngine::Haproxy.label(), "HAProxy");
+        assert_eq!(ServiceEngine::Haproxy.kind(), ServiceKind::Balancer);
+        assert_eq!(ServiceKind::Balancer.port(), 80);
+        assert_eq!(ServiceKind::Balancer.label(), "lastbalanseraren");
+        assert_eq!(BalanceAlgorithm::Leastconn.label(), "minst antal anslutningar");
+        assert_eq!(BalanceAlgorithm::Source.label(), "samma klientadress");
+        // Backendens port 0 betyder 80.
+        let b = Backend {
+            address: "10.0.0.2".into(),
+            port: 0,
+        };
+        assert_eq!(b.port(), 80);
+        assert_eq!(
+            Backend {
+                port: 8080,
+                ..b.clone()
+            }
+            .port(),
+            8080
+        );
+        // Standardvärdena för en ny tjänst: inga backends, varvtur och
+        // hälsokontroll på.
+        let s = Service::default();
+        assert!(s.backends.is_empty());
+        assert_eq!(s.algorithm, BalanceAlgorithm::Roundrobin);
+        assert!(s.health_check);
+        // En lastbalanserare med backends överlever en JSON-runda.
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(id).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Balancer,
+            engine: ServiceEngine::Haproxy,
+            backends: vec![
+                b.clone(),
+                Backend {
+                    address: "fd00::2".into(),
+                    port: 8080,
+                },
+            ],
+            algorithm: BalanceAlgorithm::Source,
+            health_check: false,
+            ..Service::default()
+        }];
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"kind\": \"balancer\"") && s.contains("\"engine\": \"haproxy\""));
+        assert!(s.contains("\"backends\"") && s.contains("\"algorithm\": \"source\""));
+        assert!(s.contains("\"health_check\": false"));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+        // En gammal fil utan de nya fälten får inga backends, varvtur och
+        // hälsokontroll på.
+        let old = r#"{"kind":"balancer","engine":"haproxy","port":0,"page":""}"#;
+        let s: Service = serde_json::from_str(old).unwrap();
+        assert!(s.backends.is_empty());
+        assert_eq!(s.algorithm, BalanceAlgorithm::Roundrobin);
+        assert!(s.health_check);
     }
 
     #[test]
