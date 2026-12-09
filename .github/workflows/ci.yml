@@ -73,6 +73,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y iproute2 iputils-ping openvswitch-switch tcpdump nftables \
             wireguard-tools dnsmasq-base isc-dhcp-client jq
+      # Tjänsterna som labbens enheter kör (webb, DNS, lastbalanserare, databas, proxy, VPN, IPsec,
+      # IDS/IPS). De körs bara i testernas namnrymder, så policy-rc.d hindrar paketen från att
+      # starta sina egna tjänster på värden.
+      - name: Installera tjänster för labbens enheter
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo -E apt-get install -y curl nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
+            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard || true
