@@ -280,7 +280,18 @@ sudo natlabb update                  # laddar ner och installerar den
 natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
 natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
+sudo natlabb container list [--engine docker|podman]  # Docker- och Podman-containrar
+natlabb container images             # avbilder som gränssnittet föreslår
 ```
+
+## Containrar (Docker och Podman)
+
+En enhet av typen **Container** är en Docker- eller Podman-container som kopplas in i nätet som en dator. Nätlabb startar den med `--network none` (och etiketten `natlabb`), kopplar in dess namnrymd med `ip netns attach` och bygger sedan kablar, adresser, gateway och rutter som för en dator. Välj motor, avbild (`alpine:latest`, `nginx:alpine` ...) och eventuellt ett eget kommando i panelen till höger. Första bygget hämtar avbilden om den saknas, vilket kan ta en stund. Mallen **Containrar på en switch** visar hur det ser ut.
+
+- **Befintliga containrar.** Kryssa i att containern redan finns, så kopplas den bara in och ut. Den måste köra, och Nätlabb tar aldrig bort den. Containrar som Nätlabb själv skapat tas bort vid nedrivning, men bara om de har etiketten `natlabb`.
+- **Root.** Containerkommandona körs som root genom hjälpprocessen, så att labbet och listan i gränssnittet ser samma containrar (Podman har en egen samling per användare).
+- **Terminal.** `natlabb container list` visar containrarna och vilka som Nätlabb skapat, och MCP-verktyget `natlabb_list_containers` gör samma sak för en AI.
+- Docker eller Podman måste vara installerade (`docker.io` eller `podman`); annars varnar kontrollen.
 
 ## Säkra byggen: granska, återställning och märken
 

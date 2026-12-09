@@ -32,6 +32,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 3. Never change the network to fix a problem without proposing it first: use natlabb_propose_edits with a clear `reason` in plain language (Swedish if the user writes Swedish). The user sees the changes and approves or rejects; if they reject, do not retry the same change. Explain to the user why each change is needed.
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
+Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
 /// Kör MCP-servern tills stdin stängs.
@@ -77,6 +78,7 @@ fn request_timeout(req: &Request) -> Duration {
         Request::Diagnose { .. }
         | Request::AzureListVms { .. }
         | Request::Trace { .. }
+        | Request::ListContainers { .. }
         | Request::Troubleshoot { .. } => 120,
         // Användaren ska hinna läsa och godkänna.
         Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
@@ -165,7 +167,12 @@ fn edit_schema() -> Value {
                 },
                 "azure_addrs": {"type": "array", "items": {"type": "string"}, "description": "Azure device only: lab addresses with prefix set inside the Azure VM, e.g. [\"192.168.1.50/24\"] (or use auto_address)"},
                 "azure_routes": {"type": "array", "items": {"type": "string"}, "description": "Azure device only: extra routes inside the Azure VM, e.g. [\"192.168.2.0/24 via 192.168.1.1\"]; never a default route"},
-                "azure_port": {"type": "integer", "description": "Azure device only: UDP port for WireGuard in the Azure VM (0 = default 51820)"}
+                "azure_port": {"type": "integer", "description": "Azure device only: UDP port for WireGuard in the Azure VM (0 = default 51820)"},
+                "engine": {"type": "string", "enum": ["docker", "podman"], "description": "Container only: which program runs the container"},
+                "image": {"type": "string", "description": "Container only: image, e.g. alpine:latest or nginx:alpine (required unless existing)"},
+                "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
+                "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
+                "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
             op("load_template", "Replace the whole drawing with a template (see natlabb_list_templates).", json!({"id": {"type": "string"}}), &["id"]),
@@ -313,6 +320,12 @@ pub fn tools() -> Vec<Value> {
             &["device", "action"],
         ),
         tool(
+            "natlabb_list_containers",
+            "List the Docker and Podman containers on this computer (name, engine, image, state, and the natlabb label that marks containers Nätlabb created). Use a name from the list with natlabb_edit set_device existing=true to attach a container that is already running.",
+            json!({"engine": {"type": "string", "enum": ["docker", "podman"], "description": "Only this engine; default both"}}),
+            &[],
+        ),
+        tool(
             "natlabb_list_vm_images",
             "List the ready-made VM images that natlabb_edit set_device vm_image can use.",
             json!({}),
@@ -325,6 +338,9 @@ fn kind_help(k: NodeKind) -> &'static str {
     match k {
         NodeKind::Pc => {
             "Computer: its own network namespace named after the device, interfaces eth0, eth1 ... Gets addresses and a default gateway."
+        }
+        NodeKind::Container => {
+            "Container: a Docker or Podman container (set_device engine, image, command, container_name, existing) with its own network namespace, started with --network none and wired like a computer (eth0, eth1 ..., addresses, default gateway). With existing=true an already running container is attached and never removed."
         }
         NodeKind::Router => {
             "Router: a namespace with IP forwarding on. Use one interface per subnet, or VLAN sub-interfaces on one trunk."
@@ -474,6 +490,18 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         },
         "natlabb_azure_connect" => Request::AzureConnect { device: s("device")? },
         "natlabb_azure_disconnect" => Request::AzureDisconnect { device: s("device")? },
+        "natlabb_list_containers" => Request::ListContainers {
+            engine: match args
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                None => None,
+                Some(e) => Some(crate::model::Engine::from_program(e).ok_or_else(|| {
+                    format!("engine måste vara \"docker\" eller \"podman\" (fick \"{e}\").")
+                })?),
+            },
+        },
         "natlabb_azure_power" => match s("action")?.as_str() {
             "start" => Request::AzureStartVm { device: s("device")? },
             "stop" => Request::AzureStopVm { device: s("device")? },
@@ -689,6 +717,7 @@ mod tests {
                 "natlabb_azure_connect",
                 "natlabb_azure_disconnect",
                 "natlabb_azure_power",
+                "natlabb_list_containers",
                 "natlabb_list_vm_images"
             ]
         );
@@ -883,6 +912,57 @@ mod tests {
             }),
             Duration::from_secs(120)
         );
+    }
+
+    #[test]
+    fn container_tools_and_fields() {
+        use crate::model::Engine;
+        assert_eq!(
+            call("natlabb_list_containers", json!({}), ok("")).1,
+            [Request::ListContainers { engine: None }]
+        );
+        assert_eq!(
+            call("natlabb_list_containers", json!({"engine": "podman"}), ok("")).1,
+            [Request::ListContainers {
+                engine: Some(Engine::Podman)
+            }]
+        );
+        let (r, seen) = call("natlabb_list_containers", json!({"engine": "lxc"}), ok(""));
+        assert!(seen.is_empty() && r["result"]["isError"] == true);
+        assert_eq!(
+            request_timeout(&Request::ListContainers { engine: None }),
+            Duration::from_secs(120)
+        );
+        let (r, _) = exchange(&[rpc(1, "tools/list", json!({}))], ok(""));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let edit = tools.iter().find(|t| t["name"] == "natlabb_edit").unwrap();
+        let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert!(
+            ops[0]["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "Container")
+        );
+        let sd = ops
+            .iter()
+            .find(|o| o["properties"]["op"]["const"] == "set_device")
+            .unwrap();
+        for f in ["engine", "image", "command", "container_name", "existing"] {
+            assert!(sd["properties"].get(f).is_some(), "{f}");
+        }
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "ct1", "engine": "podman",
+            "image": "nginx:alpine", "command": ["nginx", "-g", "daemon off;"], "container_name": "web", "existing": false}))
+        .unwrap();
+        assert!(matches!(
+            e,
+            Edit::SetDevice {
+                engine: Some(Engine::Podman),
+                ..
+            }
+        ));
     }
 
     #[test]

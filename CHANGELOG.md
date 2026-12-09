@@ -1,5 +1,11 @@
 # Ändringslogg
 
+## 0.6.0
+
+- Containrar: Docker- och Podman-containrar som enheter i nätet (`Container`). Nätlabb startar dem med `--network none`, kopplar in namnrymden och bygger kablar, adresser, gateway och rutter som för en dator. Riv tar bort bara containrar som Nätlabb skapat.
+- Befintliga containrar: Nät → Containrar… listar Docker- och Podman-containrar, och "Lägg till i labbet" kopplar in dem. De lämnas orörda vid nedrivning. Containern måste köra när du bygger.
+- Inspektorn visar status och knapparna Starta, Stoppa, Loggar och Konsol. Ny mall "Containrar på en switch", `natlabb container list|images` och MCP-verktyget `natlabb_list_containers` (22 verktyg totalt).
+
 ## 0.5.0
 
 - Granska innan bygget: **Bygg** visar vad som skapas, ändras och tas bort, risker märkta Info, Varning och Fara, och kommandona. `natlabb plan FIL [--from GAMMAL] [--live]` och `natlabb apply FIL --dry-run`. `apply` frågar innan riskfyllda eller borttagande ändringar (`--yes` utan terminal).

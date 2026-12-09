@@ -1,6 +1,6 @@
 [package]
 name = "natlabb"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Bygg riktiga virtuella nät (namnrymder, veth, bryggor, Open vSwitch, VXLAN, TAP för VM) i ett grafiskt gränssnitt"
 license = "MIT"

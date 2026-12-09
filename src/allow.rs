@@ -38,6 +38,13 @@
 //! - **Paket.** Bara `apt-get update`, `apt-get install -y PAKET...` (eller
 //!   en `.deb` under `/tmp`, `/var/tmp` eller en katalog som heter `natlabb`
 //!   under en hemkatalog) och `dpkg -i FIL.deb`. Inga `-o`-flaggor.
+//! - **Containrar.** `docker` och `podman` bara som `ps -a --format json`,
+//!   `inspect`, `image inspect`, `logs --tail N`, `start`, `stop`, `exec -it NAMN sh`
+//!   och `run` i Nätlabbs form: `-d -i -t`, `--name`, `--network none`, en etikett
+//!   `natlabb=...`, högst `--cap-add NET_ADMIN|NET_RAW` och sedan avbilden (kommandot
+//!   efter den körs inuti containern). Volymer, `--privileged`, portar, andra
+//!   nätverk och andra rättigheter nekas, och `rm` finns inte: en container tas
+//!   bort av ett registrerat skript som först kontrollerar etiketten.
 //! - **Filer.** `rm` bara på `/run/natlabb/dhcp` och filerna där, `rmdir` bara `/run/natlabb`; `pkill -F`
 //!   bara mot pid-filer där; skrivning (`tcpdump -w`, fångstfil) bara under
 //!   hemkatalog, `/tmp`, `/var/tmp`, `/run/user`, `/run/natlabb`, `/mnt`
@@ -380,6 +387,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             ),
         },
         "env" => env(ctx, args),
+        "docker" | "podman" => engine(ctx, prog, args),
         "sh" | "bash" | "dash" => shell(ctx, prog, args),
         p if p.starts_with("qemu-system-")
             && p[12..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
@@ -1447,6 +1455,9 @@ enum Script {
     Pcap,
     Fdb,
     AzInstall,
+    CtPull,
+    CtAttach,
+    CtRm,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -1471,7 +1482,23 @@ fn scripts() -> &'static [(String, Script)] {
             crate::capture::tcpdump_pcap_argv(&p, "", Path::new("/tmp/x"), None),
             Script::Pcap,
         );
+        for (argv, kind) in [
+            (
+                crate::container::pull_argv(crate::model::Engine::Docker, "x"),
+                Script::CtPull,
+            ),
+            (
+                crate::container::rm_argv(crate::model::Engine::Docker, "x"),
+                Script::CtRm,
+            ),
+        ] {
+            add(argv, kind);
+        }
         let mut t = crate::model::Topology::default();
+        let id = t.add_node(crate::model::NodeKind::Container, [0.0, 0.0]);
+        if let Some(n) = t.node(id) {
+            add(crate::container::attach_argv(n), Script::CtAttach);
+        }
         let id = t.add_node(crate::model::NodeKind::OvsSwitch, [0.0, 0.0]);
         if let Some(n) = t.node(id) {
             add(crate::inspect::fdb_argv(n), Script::Fdb);
@@ -1530,6 +1557,28 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Err("skriptet tar inga argument".into())
             }
         }
+        Script::CtPull => match rest {
+            [n, e, img] if n == crate::container::PULL_NAME => {
+                need_engine(e)?;
+                need_image(img)
+            }
+            _ => Err("avbildsskriptet tar motor och avbild".into()),
+        },
+        Script::CtAttach => match rest {
+            [n, e, ns, name] if n == crate::container::ATTACH_NAME => {
+                need_engine(e)?;
+                need_name("Namnrymden", ns)?;
+                need_container("Containern", name)
+            }
+            _ => Err("inkopplingsskriptet tar motor, namnrymd och containernamn".into()),
+        },
+        Script::CtRm => match rest {
+            [n, e, name] if n == crate::container::RM_NAME => {
+                need_engine(e)?;
+                need_container("Containern", name)
+            }
+            _ => Err("borttagningsskriptet tar motor och containernamn".into()),
+        },
         Script::Fdb => match rest {
             [n, br] if n == "natlabb-fdb" => need_name("Bryggan", br),
             _ => Err("fdb-skriptet tar ett bryggnamn".into()),
@@ -1561,6 +1610,180 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+    }
+}
+
+// ---------------------------------------------------------------- Docker och Podman
+
+fn need_engine(e: &str) -> R {
+    if crate::model::Engine::from_program(e).is_some() {
+        Ok(())
+    } else {
+        Err(format!("\"{}\" är inte docker eller podman", short(e)))
+    }
+}
+
+fn need_container(what: &str, s: &str) -> R {
+    if s.len() <= 128 && crate::container::valid_name(s) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} \"{}\" har ett ogiltigt namn (bokstäver, siffror och _ . -, högst 128 tecken, börjar med bokstav eller siffra)",
+            short(s)
+        ))
+    }
+}
+
+fn need_image(s: &str) -> R {
+    if s.len() <= 256 && crate::container::valid_image(s) {
+        Ok(())
+    } else {
+        Err(format!("\"{}\" är inget giltigt avbildsnamn", short(s)))
+    }
+}
+
+/// `[A-Za-z0-9][A-Za-z0-9.-]{0,62}`
+fn hostname_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+/// Docker och Podman (som root, för containernoderna). Bara det Nätlabb själv
+/// behöver: lista, läsa av, starta, stoppa, konsol, logg och `run` i en strikt form.
+/// Inget `rm`: en container tas bara bort av det registrerade skriptet som
+/// först kontrollerar etiketten `natlabb`.
+fn engine(ctx: Ctx, prog: &str, args: &[String]) -> R {
+    if ctx.in_ns {
+        return Err(format!("{prog} körs inte inuti en namnrymd"));
+    }
+    plain_all(args)?;
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["info"] | ["version"] => Ok(()),
+        ["ps", "-a", "--format", "json"] => Ok(()),
+        ["image", "inspect", img] => need_image(img),
+        ["inspect", rest @ ..] => {
+            let mut rest = rest;
+            if let ["--type", "container", r @ ..] = rest {
+                rest = r;
+            }
+            if let [f, tmpl, r @ ..] = rest
+                && matches!(*f, "-f" | "--format")
+            {
+                if tmpl.len() > 200 {
+                    return Err("inspect: formatet är för långt".into());
+                }
+                rest = r;
+            }
+            match rest {
+                [name] => need_container("Containern", name),
+                _ => Err(format!("{prog} inspect tar [--type container] [-f FORMAT] NAMN")),
+            }
+        }
+        ["logs", "--tail", n, name] => {
+            need_num("Antalet rader", n)?;
+            need_container("Containern", name)
+        }
+        ["start", name] => need_container("Containern", name),
+        ["stop", name] => need_container("Containern", name),
+        ["stop", "-t", n, name] => {
+            need_num("Tiden", n)?;
+            need_container("Containern", name)
+        }
+        ["exec", flags, name, "sh"] if matches!(*flags, "-it" | "-ti" | "-i" | "-t") => {
+            need_container("Containern", name)
+        }
+        ["run", rest @ ..] => engine_run(prog, rest),
+        ["rm", ..] | ["kill", ..] | ["rmi", ..] => Err(format!(
+            "{prog} {} nekas: containrar tas bara bort av Nätlabbs eget skript, och bara om de har etiketten natlabb",
+            a[0]
+        )),
+        _ => Err(format!(
+            "{prog} får bara köras som ps -a --format json, inspect, logs --tail N, start, stop, exec -it NAMN sh eller run i Nätlabbs form"
+        )),
+    }
+}
+
+/// `run -d -i -t --name N [--hostname H] --network none --label natlabb=V
+/// [--cap-add NET_ADMIN|NET_RAW]... AVBILD [KOMMANDO...]`. Allt efter avbilden
+/// körs inuti containern och är fritt.
+fn engine_run(prog: &str, args: &[&str]) -> R {
+    let (mut name, mut net, mut label) = (false, false, false);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        let val = args.get(i + 1).copied();
+        match (a, val) {
+            ("-d" | "-i" | "-t" | "-it" | "-ti" | "-dit" | "-dti" | "-idt" | "-itd" | "-tid" | "-tdi", _) => {
+            }
+            ("--name", Some(v)) => {
+                need_container("Containern", v)?;
+                name = true;
+                i += 1;
+            }
+            ("--hostname", Some(v)) => {
+                if !hostname_ok(v) {
+                    return Err(format!("värdnamnet \"{}\" är ogiltigt", short(v)));
+                }
+                i += 1;
+            }
+            ("--network" | "--net", Some("none")) => {
+                net = true;
+                i += 1;
+            }
+            ("--network" | "--net", Some(v)) => {
+                return Err(format!(
+                    "{prog} run får bara ha --network none (fick {}): containern kopplas in av Nätlabb",
+                    short(v)
+                ));
+            }
+            ("--label", Some(v)) => {
+                let Some(val) = v.strip_prefix("natlabb=") else {
+                    return Err("--label måste vara natlabb=VÄRDE".into());
+                };
+                if val.is_empty()
+                    || val.len() > 64
+                    || !val
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+                {
+                    return Err("etikettens värde har ogiltiga tecken".into());
+                }
+                label = true;
+                i += 1;
+            }
+            ("--cap-add", Some("NET_ADMIN" | "NET_RAW")) => i += 1,
+            ("--cap-add", Some(v)) => {
+                return Err(format!(
+                    "--cap-add {} nekas; bara NET_ADMIN och NET_RAW tillåts",
+                    short(v)
+                ));
+            }
+            (
+                "--privileged" | "-v" | "--volume" | "--mount" | "--device" | "--pid" | "--ipc" | "--userns"
+                | "--security-opt" | "-p" | "--publish" | "-P" | "--uts" | "--cgroupns",
+                _,
+            ) => {
+                return Err(format!("{prog} run får inte ha {a}"));
+            }
+            _ if a.starts_with('-') => {
+                return Err(format!("{prog} run: flaggan {} är inte tillåten", short(a)));
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    if !name || !net || !label {
+        return Err(format!(
+            "{prog} run måste ha --name, --network none och --label natlabb=VÄRDE"
+        ));
+    }
+    match args.get(i) {
+        Some(img) => need_image(img),
+        None => Err(format!("{prog} run saknar avbild")),
     }
 }
 
@@ -2347,5 +2570,127 @@ mod tests {
         deny("tcpdump -i eth0 -w");
         deny("tcpdump -i 'a b'");
         ok("tcpdump -U -n -i eth0 -w - icmp");
+    }
+
+    #[test]
+    fn containers_accepted_shapes() {
+        let run = "docker run -d -i -t --name ct1 --hostname ct1 --network none --label natlabb=natlabb:lab \
+                   --cap-add NET_ADMIN --cap-add NET_RAW alpine:latest";
+        ok(run);
+        // Kommandot efter avbilden körs inuti containern och är fritt.
+        ok(&format!("{run} sh -c 'while true; do sleep 1; done'"));
+        ok(&format!("{run} -v /etc:/x --privileged"));
+        ok(
+            "podman run -d -i -t --name web.1 --network none --label natlabb=1 docker.io/library/nginx:1.27-alpine",
+        );
+        ok("podman run -d --name a --net none --label natlabb=x ghcr.io/a/b@sha256:abc");
+        for c in [
+            "docker ps -a --format json",
+            "podman ps -a --format json",
+            "docker inspect ct1",
+            "docker inspect -f '{{.State.Pid}}' ct1",
+            "podman inspect --type container --format '{{index .Config.Labels \"natlabb\"}}' ct1",
+            "docker image inspect alpine:latest",
+            "docker logs --tail 200 ct1",
+            "docker start ct1",
+            "podman stop ct1",
+            "podman stop -t 2 ct1",
+            "docker exec -it ct1 sh",
+            "docker info",
+        ] {
+            ok(c);
+        }
+        // Skripten Nätlabb själv skickar, med och utan hela sökvägen till motorn.
+        use crate::model::{Engine, NodeKind};
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Container, [0.0, 0.0]);
+        let n = t.node(id).unwrap();
+        let cmds = [
+            crate::container::pull_argv(Engine::Podman, "alpine:latest"),
+            crate::container::run_argv(n, Some("natlabb:lab")),
+            crate::container::run_argv(n, None),
+            crate::container::attach_argv(n),
+            crate::container::rm_argv(Engine::Docker, "ct1"),
+            crate::container::rm_argv(Engine::Podman, "ct1"),
+            crate::container::ps_argv(Engine::Podman),
+            crate::container::console_argv(n),
+            crate::container::logs_argv(n),
+            crate::container::start_argv(n),
+            crate::container::stop_argv(n),
+        ];
+        all_ok("container", &cmds);
+    }
+
+    #[test]
+    fn containers_rejected_shapes() {
+        let base = "docker run -d -i -t --name ct1 --network none --label natlabb=x";
+        for extra in [
+            "--privileged",
+            "-v /:/host",
+            "--volume /:/host",
+            "--mount type=bind,src=/,dst=/h",
+            "--device /dev/sda",
+            "--pid host",
+            "--ipc host",
+            "--userns host",
+            "--security-opt seccomp=unconfined",
+            "--cap-add SYS_ADMIN",
+            "--cap-add ALL",
+            "-p 80:80",
+            "--publish 80:80",
+            "--network host",
+            "--uts host",
+            "--rm",
+            "-e A=b",
+            "--entrypoint /bin/sh",
+        ] {
+            deny(&format!("{base} {extra} alpine"));
+        }
+        // Kräver namn, --network none och etikett.
+        deny("docker run -d --network none --label natlabb=x alpine");
+        deny("docker run -d --name ct1 --label natlabb=x alpine");
+        deny("docker run -d --name ct1 --network none alpine");
+        deny("docker run -d --name ct1 --network none --label foo=x alpine");
+        deny("docker run -d --name ct1 --network bridge --label natlabb=x alpine");
+        deny("docker run -d --name ct1 --network none --label natlabb=x");
+        // Namn och avbilder.
+        deny("docker run -d --name -x --network none --label natlabb=x alpine");
+        deny("docker run -d --name a/b --network none --label natlabb=x alpine");
+        deny("docker run -d --name ct1 --network none --label natlabb=x -alpine");
+        deny("docker run -d --name ct1 --network none --label natlabb=x al$pine");
+        deny("docker run -d --name ct1 --network none --label natlabb=x 'a b'");
+        deny("docker start -a");
+        deny("docker start 'a b'");
+        // Inget `rm` och inget annat.
+        deny("docker rm -f ct1");
+        deny("podman rm -f ct1");
+        deny("docker kill ct1");
+        deny("docker rmi alpine");
+        deny("docker exec ct1 rm -rf /");
+        deny("docker exec -it ct1 bash");
+        deny("docker cp ct1:/etc/shadow /tmp/x");
+        deny("docker build .");
+        deny("docker ps");
+        deny("docker logs ct1");
+        deny("docker stop -t x ct1");
+        // Inte i en namnrymd, och skripten tar bara kända argument.
+        deny("ip netns exec pc1 docker ps -a --format json");
+        deny("sh -c 'docker rm -f x'");
+        deny("sh -c 'docker rm -f \"$2\"' natlabb-ct-rm docker x");
+        let e = deny("sh -c 'echo $1' natlabb-ct-rm docker x");
+        assert!(e.contains("okänt"), "{e}");
+        let pull = crate::container::pull_argv(crate::model::Engine::Docker, "x");
+        let mut bad = pull.clone();
+        bad[4] = "sudo".into();
+        assert!(check_with(&bad, &fake()).is_err());
+        let mut bad = pull.clone();
+        bad[5] = "a b".into();
+        assert!(check_with(&bad, &fake()).is_err());
+        let mut bad = crate::container::rm_argv(crate::model::Engine::Podman, "x");
+        bad[5] = "-f".into();
+        assert!(check_with(&bad, &fake()).is_err());
+        let mut bad = crate::container::rm_argv(crate::model::Engine::Podman, "x");
+        bad.push("extra".into());
+        assert!(check_with(&bad, &fake()).is_err());
     }
 }

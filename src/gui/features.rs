@@ -467,7 +467,9 @@ impl App {
                 let kind = n.kind;
                 let nm = n.name.clone();
                 let has = match kind {
-                    NodeKind::Pc => l.ends_for(node).is_some_and(|(e, _)| !e.iface.addrs.is_empty()),
+                    NodeKind::Pc | NodeKind::Container => {
+                        l.ends_for(node).is_some_and(|(e, _)| !e.iface.addrs.is_empty())
+                    }
                     NodeKind::Vm => !n.vm.addrs.is_empty(),
                     NodeKind::Azure => !n.azure.addrs.is_empty(),
                     _ => true,
@@ -479,7 +481,7 @@ impl App {
                     continue;
                 };
                 match kind {
-                    NodeKind::Pc => {
+                    NodeKind::Pc | NodeKind::Container => {
                         if let Some(link) = self.topo.link_mut(l.id) {
                             let ep = if link.a.node == node {
                                 &mut link.a
@@ -896,6 +898,7 @@ impl App {
             Request::Diagnose { device, command } => Some(format!("{command} i {device}")),
             Request::AzureStatus => Some("Azure-status".to_string()),
             Request::AzureListVms { .. } => Some("Azure-VM:ar".to_string()),
+            Request::ListContainers { .. } => Some("containrar".to_string()),
             _ => None,
         };
         if let Some(r) = read {
@@ -1061,6 +1064,7 @@ impl App {
             }
             Request::AzureConnect { device } => self.az_request(&device, "connect", p),
             Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
+            Request::ListContainers { engine } => self.ct_ai_list(engine, p),
             Request::AzureStartVm { device } => self.az_request(&device, "start", p),
             Request::AzureStopVm { device } => self.az_request(&device, "stop", p),
             Request::StartVm { device } => {
@@ -1227,6 +1231,10 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
         NodeKind::Azure => (
             "VM i Microsoft Azure",
             "En VM i Azure som kopplas in genom en tunnel (kräver az)",
+        ),
+        NodeKind::Container => (
+            "Docker eller Podman",
+            "En Docker- eller Podman-container som kopplas in i nätet. Den får egna adresser som en dator",
         ),
         NodeKind::External => (
             "befintligt nätkort",

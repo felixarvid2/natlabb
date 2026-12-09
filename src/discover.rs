@@ -105,6 +105,9 @@ struct Raw {
     spaces: Vec<NsData>,
     ovs: Vec<OvsBridge>,
     notes: Vec<String>,
+    /// Containrar som Nätlabb skapat (etiketten `natlabb`). En namnrymd med
+    /// samma namn är en containers, inte en vanlig dator.
+    containers: Vec<crate::container::ContainerInfo>,
 }
 
 // ------------------------------------------------------------ tolkning
@@ -433,6 +436,23 @@ fn gather(run: &dyn Fn(&[String]) -> Output) -> anyhow::Result<Raw> {
             )),
         }
     }
+    // Docker och Podman saknas ofta: tyst hopp över.
+    for e in crate::model::Engine::ALL {
+        let o = sh(
+            run,
+            &crate::container::ps_argv(e)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        if o.ok() {
+            raw.containers.extend(
+                crate::container::parse_ps(e, &o.stdout)
+                    .into_iter()
+                    .filter(|c| c.natlabb.is_some()),
+            );
+        }
+    }
     let ovs = |table: &str, cols: &str| {
         sh(
             run,
@@ -678,7 +698,10 @@ impl<'a> Builder<'a> {
             let name = s.name.clone().unwrap();
             let has_bridge = s.ifs.iter().any(|i| kind_is(i, "bridge"));
             let has_vxlan = s.ifs.iter().any(|i| kind_is(i, "vxlan"));
-            let kind = if has_bridge || has_vxlan {
+            let container = raw.containers.iter().find(|c| c.name == name);
+            let kind = if container.is_some() {
+                NodeKind::Container
+            } else if has_bridge || has_vxlan {
                 NodeKind::Host
             } else if s.forwarding {
                 NodeKind::Router
@@ -686,6 +709,11 @@ impl<'a> Builder<'a> {
                 NodeKind::Pc
             };
             let id = self.new_node(kind, &name);
+            if let Some(c) = container {
+                let n = self.t.node_mut(id).unwrap();
+                n.container.engine = c.engine;
+                n.container.image = c.image.clone();
+            }
             self.ns_node.insert(name.clone(), id);
             let mut cfg = crate::model::NsConfig {
                 forwarding: s.forwarding,
@@ -1312,6 +1340,7 @@ info: Using default fan map value (33)"#;
             spaces: vec![a, r, b, h],
             ovs: parse_ovs(OVS_BRIDGES, OVS_PORTS, OVS_IFACES),
             notes: vec![],
+            containers: vec![],
         }
     }
 
@@ -1337,6 +1366,54 @@ info: Using default fan map value (33)"#;
         } else {
             (&l.b.iface, &l.a.iface)
         }
+    }
+
+    #[test]
+    fn namespace_of_a_labelled_container_becomes_a_container_node() {
+        use crate::container::ContainerInfo;
+        use crate::model::Engine;
+        let mut raw = sample();
+        let info = |name: &str, natlabb: Option<&str>| ContainerInfo {
+            engine: Engine::Podman,
+            name: name.into(),
+            image: "alpine:latest".into(),
+            state: "running".into(),
+            natlabb: natlabb.map(String::from),
+            ..Default::default()
+        };
+        // `gather` släpper redan containrar utan etikett; här provas bara matchningen på namn.
+        raw.containers = vec![info("a", Some("natlabb")), info("r1", Some("natlabb"))];
+        let t = build(raw).topo;
+        assert_eq!(kind_of(&t, "a"), NodeKind::Container);
+        let a = t.nodes.iter().find(|n| n.name == "a").unwrap();
+        assert_eq!(a.container.engine, Engine::Podman);
+        assert_eq!(a.container.image, "alpine:latest");
+        assert!(!a.container.existing);
+        // De andra är som förut.
+        assert_eq!(kind_of(&t, "r"), NodeKind::Router);
+    }
+
+    #[test]
+    fn gather_asks_for_containers_and_ignores_missing_engines() {
+        use crate::exec::Output;
+        let run = |argv: &[String]| -> Output {
+            let (code, out) = match argv.first().map(String::as_str) {
+                Some("docker") => (None, String::new()),
+                Some("podman") => (
+                    Some(0),
+                    r#"[{"Id":"1068b832429b5eff","Names":["pc1"],"Image":"alpine","State":"running","Labels":{"natlabb":"x"}},{"Id":"22","Names":["andras"],"Image":"nginx","State":"running","Labels":{}}]"#.to_string(),
+                ),
+                _ if argv.starts_with(&["ip".into(), "netns".into(), "list".into()]) => (Some(0), "pc1\n".into()),
+                _ => (Some(0), String::new()),
+            };
+            Output {
+                code,
+                stdout: out,
+                stderr: String::new(),
+            }
+        };
+        let d = discover(&run).unwrap();
+        assert_eq!(kind_of(&d.topo, "pc1"), NodeKind::Container);
     }
 
     #[test]

@@ -465,7 +465,7 @@ fn check_vlan(
     let ok = |id: u16| (1..=4094).contains(&id);
     match vlan {
         VlanMode::None => {
-            if matches!(peer_kind, NodeKind::Pc | NodeKind::Vm) {
+            if matches!(peer_kind, NodeKind::Pc | NodeKind::Container | NodeKind::Vm) {
                 warning(
                     out,
                     Some(node),
@@ -876,8 +876,92 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
                 }
             }
             NodeKind::Pc | NodeKind::Router | NodeKind::Host => check_ns_node(t, out, n.id),
+            NodeKind::Container => {
+                check_container(t, out, n);
+                check_ns_node(t, out, n.id);
+            }
             NodeKind::Switch | NodeKind::OvsSwitch => check_switch_vxlans(t, out, n),
         }
+    }
+}
+
+/// En container: avbild (om den inte redan finns), namn och att motorn är installerad.
+fn check_container(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
+    let c = &n.container;
+    if !c.existing && c.image.trim().is_empty() {
+        error(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "Containern `{}` har ingen avbild. Välj en avbild (t.ex. alpine:latest) under Container i panelen till höger.",
+                n.name
+            ),
+        );
+    } else if !c.existing && !crate::container::valid_image(c.image.trim()) {
+        error(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "Avbilden `{}` till `{}` är inget giltigt avbildsnamn. Skriv t.ex. alpine:latest eller nginx:alpine.",
+                c.image.trim(),
+                n.name
+            ),
+        );
+    }
+    if !crate::container::valid_name(n.container_name()) {
+        error(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "Containernamnet `{}` får bara ha bokstäver, siffror, _, . och -, och börja med en bokstav eller siffra.",
+                n.container_name()
+            ),
+        );
+    }
+    if !c.command.iter().all(|a| !a.contains('\0')) {
+        error(
+            out,
+            Some(n.id),
+            None,
+            format!("Kommandot till `{}` får inte innehålla NUL-tecken.", n.name),
+        );
+    }
+    // Samma containernamn hos samma motor i två noder går inte.
+    if t.nodes.iter().any(|o| {
+        o.id < n.id
+            && o.kind == NodeKind::Container
+            && o.container.engine == c.engine
+            && o.container_name() == n.container_name()
+    }) {
+        error(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "Containernamnet `{}` används av en annan container i nätet. Ge dem olika namn.",
+                n.container_name()
+            ),
+        );
+    }
+    if crate::deps::find_in_path(c.engine.program()).is_none() {
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "{} är inte installerat, så containern `{}` kan inte startas. Installera paketet {}.",
+                c.engine.label(),
+                n.name,
+                if c.engine == crate::model::Engine::Docker {
+                    "docker.io"
+                } else {
+                    "podman"
+                }
+            ),
+        );
     }
 }
 
@@ -994,7 +1078,12 @@ fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
     for l in &t.links {
         for (ep, _) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(n) = t.node(ep.node) else { continue };
-            if ep.iface.dhcp && !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+            if ep.iface.dhcp
+                && !matches!(
+                    n.kind,
+                    NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+                )
+            {
                 error(
                     out,
                     Some(n.id),
@@ -1016,8 +1105,10 @@ fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
         }
         for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(n) = t.node(ep.node) else { continue };
-            if !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
-                || t.node(peer.node).is_none()
+            if !matches!(
+                n.kind,
+                NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+            ) || t.node(peer.node).is_none()
             {
                 continue;
             }
@@ -1528,6 +1619,64 @@ mod tests {
         ends.a.iface.addrs = vec!["10.0.0.1/24".into()];
         ends.b.iface.addrs = vec!["10.0.0.2/24".into()];
         (t, a, b, l)
+    }
+
+    #[test]
+    fn container_checks() {
+        let (mut t, a, _, _) = pc_pc();
+        {
+            let n = t.node_mut(a).unwrap();
+            n.kind = Container;
+            n.name = "ct1".into();
+            n.container.image = "alpine:latest".into();
+        }
+        let errors = |t: &Topology| -> Vec<String> {
+            validate(t)
+                .into_iter()
+                .filter(|p| p.severity == Severity::Error)
+                .map(|p| p.message)
+                .collect()
+        };
+        assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+        // Avbild krävs om containern inte redan finns.
+        t.node_mut(a).unwrap().container.image.clear();
+        assert!(has(&validate(&t), Severity::Error, "har ingen avbild"));
+        t.node_mut(a).unwrap().container.existing = true;
+        assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+        t.node_mut(a).unwrap().container.existing = false;
+        t.node_mut(a).unwrap().container.image = "a b".into();
+        assert!(has(&validate(&t), Severity::Error, "inget giltigt avbildsnamn"));
+        t.node_mut(a).unwrap().container.image = "alpine".into();
+        // Namn.
+        t.node_mut(a).unwrap().container.name = "-x".into();
+        assert!(has(&validate(&t), Severity::Error, "Containernamnet"));
+        t.node_mut(a).unwrap().container.name = "ok.name_1".into();
+        assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+        // Samma containernamn hos samma motor i två noder.
+        let b = t.nodes.iter().find(|n| n.id != a).unwrap().id;
+        {
+            let n = t.node_mut(b).unwrap();
+            n.kind = Container;
+            n.container.image = "alpine".into();
+            n.container.name = "ok.name_1".into();
+        }
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "används av en annan container"
+        ));
+        t.node_mut(b).unwrap().container.engine = crate::model::Engine::Podman;
+        assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+        // Bara en varning om motorn saknas, aldrig ett fel.
+        let missing = validate(&t)
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.message.contains("är inte installerat"));
+        assert_eq!(
+            missing,
+            ["docker", "podman"]
+                .iter()
+                .any(|e| crate::deps::find_in_path(e).is_none())
+        );
     }
 
     #[test]

@@ -44,10 +44,15 @@ pub enum NodeKind {
     /// (WireGuard med VXLAN inuti, se `crate::azure`). Som `Vm` har den ett
     /// enda gränssnitt (VXLAN-enheten) som hamnar hos den andra sidan.
     Azure,
+    /// En Docker- eller Podman-container. Containern startas med
+    /// `--network none` (eller är en som redan finns), och dess namnrymd kopplas
+    /// in med `ip netns attach`. Sedan byggs den som en `Pc`: veth-par,
+    /// adresser, gateway och rutter. Se `crate::container`.
+    Container,
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 8] = [
+    pub const ALL: [NodeKind; 9] = [
         NodeKind::Pc,
         NodeKind::Router,
         NodeKind::Switch,
@@ -56,6 +61,7 @@ impl NodeKind {
         NodeKind::Vm,
         NodeKind::External,
         NodeKind::Azure,
+        NodeKind::Container,
     ];
 
     /// Svenskt namn att visa i gränssnittet.
@@ -69,6 +75,7 @@ impl NodeKind {
             NodeKind::Vm => "Virtuell maskin",
             NodeKind::External => "Befintligt gränssnitt",
             NodeKind::Azure => "Azure-VM",
+            NodeKind::Container => "Container",
         }
     }
 
@@ -83,12 +90,16 @@ impl NodeKind {
             NodeKind::Vm => "vm",
             NodeKind::External => "ext",
             NodeKind::Azure => "az",
+            NodeKind::Container => "ct",
         }
     }
 
     /// Har noden en egen nätverksnamnrymd?
     pub fn has_netns(self) -> bool {
-        matches!(self, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+        matches!(
+            self,
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container
+        )
     }
 
     /// Är noden en switch i värdens namnrymd?
@@ -152,6 +163,69 @@ pub struct Node {
     /// För `Azure`.
     #[serde(default, skip_serializing_if = "AzureConfig::is_empty")]
     pub azure: AzureConfig,
+    /// För `Container`.
+    #[serde(default, skip_serializing_if = "ContainerConfig::is_empty")]
+    pub container: ContainerConfig,
+}
+
+/// Vilket containerprogram som kör containern.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    #[default]
+    Docker,
+    Podman,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 2] = [Engine::Docker, Engine::Podman];
+
+    /// Programmets namn, som också är kommandot (`docker`, `podman`).
+    pub fn program(self) -> &'static str {
+        match self {
+            Engine::Docker => "docker",
+            Engine::Podman => "podman",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::Docker => "Docker",
+            Engine::Podman => "Podman",
+        }
+    }
+
+    pub fn from_program(s: &str) -> Option<Engine> {
+        Engine::ALL.into_iter().find(|e| e.program() == s)
+    }
+}
+
+/// En Docker- eller Podman-container i labbet. Adresser, gateway och rutter
+/// ligger som för en `Pc` på portarna och i `Node::ns`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ContainerConfig {
+    #[serde(default)]
+    pub engine: Engine,
+    /// Avbild, t.ex. `alpine:latest` eller `nginx`. Krävs om `existing` är falskt.
+    #[serde(default)]
+    pub image: String,
+    /// Kommando som ersätter avbildens (`docker run IMAGE <command...>`).
+    /// Tomt = avbildens eget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Containerns namn hos Docker/Podman. Tomt = nodens namn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Sant = containern finns redan och skapades inte av Nätlabb. Den kopplas
+    /// bara in och ut, och tas aldrig bort.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub existing: bool,
+}
+
+impl ContainerConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == ContainerConfig::default()
+    }
 }
 
 /// En Azure-VM som kopplas in i nätet. Allt utom `addrs`, `routes` och
@@ -541,9 +615,27 @@ impl Node {
         }
     }
 
-    /// Skapar programmet en namnrymd för noden?
+    /// Har noden en namnrymd i planen (skapad med `ip netns add`, eller
+    /// inkopplad med `ip netns attach` för en `Container`)? Steg som bara
+    /// gäller själva skapandet ska också titta på `attaches_netns`.
     pub fn creates_netns(&self) -> bool {
         self.netns().is_some()
+    }
+
+    /// Kopplas namnrymden in från en container (`ip netns attach`) i stället
+    /// för att skapas? Den lever då så länge containern lever, och dess
+    /// veth-par måste tas bort uttryckligen vid nedrivning.
+    pub fn attaches_netns(&self) -> bool {
+        self.kind == NodeKind::Container
+    }
+
+    /// Containerns namn hos Docker/Podman (`container.name` eller nodens namn).
+    pub fn container_name(&self) -> &str {
+        if self.container.name.is_empty() {
+            &self.name
+        } else {
+            &self.container.name
+        }
     }
 
     /// Ligger nodens gränssnitt någonstans (namnrymd eller värdens egen)
@@ -609,6 +701,14 @@ impl Topology {
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
             azure: AzureConfig::default(),
+            container: if kind == NodeKind::Container {
+                ContainerConfig {
+                    image: "alpine:latest".into(),
+                    ..ContainerConfig::default()
+                }
+            } else {
+                ContainerConfig::default()
+            },
         });
         id
     }
@@ -637,7 +737,11 @@ impl Topology {
                 && t.node(other).is_some_and(|o| {
                     matches!(
                         o.kind,
-                        NodeKind::Pc | NodeKind::Vm | NodeKind::Switch | NodeKind::OvsSwitch
+                        NodeKind::Pc
+                            | NodeKind::Container
+                            | NodeKind::Vm
+                            | NodeKind::Switch
+                            | NodeKind::OvsSwitch
                     )
                 })
         };
@@ -680,7 +784,7 @@ impl Topology {
         let peer_name = self.node(peer).map(|p| p.name.as_str()).unwrap_or("x");
         let used = self.used_ifnames_root();
         match n.kind {
-            NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
                 let taken: Vec<&str> = self
                     .links_of(node)
                     .map(|l| {

@@ -58,6 +58,7 @@ pub fn kind_rgb(kind: NodeKind, theme: SvgTheme) -> [u8; 3] {
             NodeKind::Vm => [245, 125, 175],
             NodeKind::External => [175, 190, 200],
             NodeKind::Azure => [0, 150, 235],
+            NodeKind::Container => [45, 200, 195],
         },
         SvgTheme::Light => match kind {
             NodeKind::Pc => [40, 80, 200],
@@ -68,6 +69,7 @@ pub fn kind_rgb(kind: NodeKind, theme: SvgTheme) -> [u8; 3] {
             NodeKind::Vm => [200, 40, 120],
             NodeKind::External => [95, 110, 125],
             NodeKind::Azure => [0, 100, 180],
+            NodeKind::Container => [0, 125, 125],
         },
         SvgTheme::HighContrast => match kind {
             NodeKind::Pc => [90, 150, 255],
@@ -78,6 +80,7 @@ pub fn kind_rgb(kind: NodeKind, theme: SvgTheme) -> [u8; 3] {
             NodeKind::Vm => [255, 90, 190],
             NodeKind::External => [255, 255, 255],
             NodeKind::Azure => [0, 220, 255],
+            NodeKind::Container => [0, 240, 210],
         },
     }
 }
@@ -179,6 +182,13 @@ fn icon(kind: NodeKind, color: &str, p: &Pal, o: &mut String) {
             let _ = write!(
                 o,
                 r#"<rect x="-20" y="-19" width="40" height="27" rx="3" fill="{panel}" stroke="{color}" stroke-width="{sw}"/><rect x="-15" y="-14" width="30" height="17" fill="{color}" fill-opacity="0.28"/><path d="M0 8V16M-11 17H11" stroke="{color}" stroke-width="{sw}" stroke-linecap="round" fill="none"/>"#
+            );
+        }
+        NodeKind::Container => {
+            // En container: en kub med ett lock.
+            let _ = write!(
+                o,
+                r#"<rect x="-22" y="-12" width="44" height="28" rx="3" fill="{panel}" stroke="{color}" stroke-width="{sw}"/><path d="M-22-12L-16-20H16L22-12M-8-12V16M8-12V16" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
             );
         }
         NodeKind::Router => {
@@ -833,7 +843,7 @@ mod tests {
         let svg = to_svg(&t, &SvgOpts::default());
         check_xml(&svg);
         assert!(svg.contains("Trunk"));
-        // Varje slag har en egen ikon: ritar alla åtta utan fel.
+        // Varje slag har en egen ikon: ritar alla nio utan fel.
         let mut t = Topology::default();
         for (i, k) in NodeKind::ALL.iter().enumerate() {
             t.add_node(*k, [i as f32 * 120.0, 0.0]);
@@ -841,7 +851,7 @@ mod tests {
         let svg = to_svg(&t, &SvgOpts::default());
         check_xml(&svg);
         assert!(svg.contains("OVS") && svg.contains(">VM<"));
-        assert_eq!(kinds_in(&t).len(), 8);
+        assert_eq!(kinds_in(&t).len(), 9);
     }
 
     #[test]

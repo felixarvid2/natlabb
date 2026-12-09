@@ -542,3 +542,182 @@ fn lease_left(expires: u64) -> String {
         None => "utgånget".into(),
     }
 }
+
+/// Containerns inställningar (motor, avbild, kommando, namn) och, när nätet är byggt, läget.
+pub(super) fn container_section(
+    ui: &mut egui::Ui,
+    n: &mut crate::model::Node,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    use crate::container;
+    use crate::model::Engine;
+
+    heading(ui, "Container");
+    let existing = n.container.existing;
+    egui::Grid::new(("ct_grid", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Motor");
+            egui::ComboBox::from_id_salt(("ct_engine", id))
+                .selected_text(n.container.engine.label())
+                .show_ui(ui, |ui| {
+                    for e in Engine::ALL {
+                        ui.selectable_value(&mut n.container.engine, e, e.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Avbild");
+            ui.horizontal(|ui| {
+                ui.add_enabled(
+                    !existing,
+                    egui::TextEdit::singleline(&mut n.container.image)
+                        .desired_width(130.0)
+                        .hint_text(if existing {
+                            "följer containern"
+                        } else {
+                            "alpine:latest"
+                        }),
+                );
+                ui.add_enabled_ui(!existing, |ui| {
+                    egui::ComboBox::from_id_salt(("ct_catalog", id))
+                        .selected_text("Välj")
+                        .width(50.0)
+                        .show_ui(ui, |ui| {
+                            for (image, desc) in container::CATALOG {
+                                if ui
+                                    .selectable_label(false, format!("{image}  -  {desc}"))
+                                    .clicked()
+                                {
+                                    n.container.image = (*image).to_string();
+                                }
+                            }
+                        });
+                });
+            });
+            ui.end_row();
+
+            ui.label("Kommando");
+            // Texten sparas i minnet så att ett mellanslag sist i fältet inte försvinner medan man skriver.
+            let tid = ui.make_persistent_id(("ct_cmd", id));
+            let mut buf: String = ui
+                .data_mut(|d| d.get_temp::<String>(tid))
+                .filter(|b| {
+                    b.split_whitespace()
+                        .eq(n.container.command.iter().map(String::as_str))
+                })
+                .unwrap_or_else(|| n.container.command.join(" "));
+            let r = ui.add_enabled(
+                !existing,
+                egui::TextEdit::singleline(&mut buf)
+                    .desired_width(190.0)
+                    .hint_text("tomt = avbildens eget"),
+            );
+            if r.changed() {
+                n.container.command = buf.split_whitespace().map(String::from).collect();
+            }
+            ui.data_mut(|d| d.insert_temp(tid, buf));
+            ui.end_row();
+
+            ui.label("Containernamn");
+            ui.add(
+                egui::TextEdit::singleline(&mut n.container.name)
+                    .desired_width(190.0)
+                    .hint_text("tomt = nodens namn"),
+            );
+            ui.end_row();
+        });
+    ui.checkbox(
+        &mut n.container.existing,
+        "Befintlig container (kopplas bara in, tas aldrig bort)",
+    )
+    .on_hover_text("Containern finns redan hos Docker/Podman. Nätlabb startar och tar aldrig bort den.");
+    if !existing && n.container.image.trim().is_empty() {
+        ui.colored_label(red(ui), "Ange en avbild, t.ex. alpine:latest.");
+    }
+    ui.weak("Containern startas med --network none och kopplas in i labbets namnrymd när du bygger.");
+
+    // Läget hos motorn.
+    let engine = n.container.engine;
+    let name = n.container_name().to_string();
+    let key = format!("ct-ps:{}", engine.program());
+    if info.applied {
+        want(actions, key.clone(), container::ps_argv(engine), 3000);
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Läge").strong());
+    let state = if !info.applied {
+        None
+    } else {
+        info.reads.get(&key).map(|o| match &o.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(container::parse_ps(engine, &o.text)),
+        })
+    };
+    let mut running = false;
+    match &state {
+        None if !info.applied => {
+            ui.weak("Bygg nätet för att se containerns läge.");
+        }
+        None => {
+            ui.weak("Läser av...");
+        }
+        Some(Err(e)) => {
+            ui.colored_label(red(ui), format!("{} svarar inte: {e}", engine.label()));
+        }
+        Some(Ok(list)) => match list.iter().find(|c| c.name == name) {
+            Some(c) => {
+                running = c.running();
+                let (txt, col) = if running {
+                    ("körs", Color32::from_rgb(80, 200, 110))
+                } else {
+                    (c.state.as_str(), yellow(ui))
+                };
+                ui.horizontal(|ui| {
+                    ui.colored_label(col, txt);
+                    ui.weak(format!("({}, {})", c.image, c.id));
+                });
+            }
+            None => {
+                ui.weak("Containern finns inte hos motorn just nu.");
+            }
+        },
+    }
+    ui.horizontal_wrapped(|ui| {
+        let on = info.applied;
+        if ui
+            .add_enabled(on && !running, egui::Button::new("Starta"))
+            .on_hover_text("Startar containern (docker/podman start)")
+            .clicked()
+        {
+            actions.push(InspectorAction::ContainerStart(id));
+        }
+        if ui
+            .add_enabled(on && running, egui::Button::new("Stoppa"))
+            .on_hover_text("Stoppar containern (docker/podman stop)")
+            .clicked()
+        {
+            actions.push(InspectorAction::ContainerStop(id));
+        }
+        if ui
+            .add_enabled(on, egui::Button::new("Loggar"))
+            .on_hover_text("Visar de senaste 200 raderna ur containerns logg")
+            .clicked()
+        {
+            actions.push(InspectorAction::ContainerLogs(id));
+        }
+        if ui
+            .add_enabled(on, egui::Button::new("Konsol"))
+            .on_hover_text("Öppnar ett skal i containern i ett terminalfönster")
+            .clicked()
+        {
+            actions.push(InspectorAction::ContainerConsole(id));
+        }
+        if ui.button("Containrar...").clicked() {
+            actions.push(InspectorAction::ContainerWindow);
+        }
+    });
+}

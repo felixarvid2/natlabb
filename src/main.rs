@@ -113,6 +113,11 @@ enum Command {
         #[command(subcommand)]
         cmd: AzureCmd,
     },
+    /// Docker- och Podman-containrar som kan vara enheter i labbet.
+    Container {
+        #[command(subcommand)]
+        cmd: ContainerCmd,
+    },
     /// Sök efter en nyare version på GitHub och installera den.
     Update {
         /// Bara visa om det finns en nyare version.
@@ -167,6 +172,20 @@ enum AzureCmd {
     Disconnect { file: PathBuf, device: String },
 }
 
+/// Kommandon för containrar (Docker och Podman).
+#[derive(Subcommand)]
+enum ContainerCmd {
+    /// Lista containrarna som Docker och Podman har (kräver root, som bygget).
+    /// Kolumnen NATLABB visar märket på containrar som Nätlabb skapat.
+    List {
+        /// Bara den här motorn. Utan: båda.
+        #[arg(long, value_parser = ["docker", "podman"])]
+        engine: Option<String>,
+    },
+    /// Visa avbilderna som gränssnittet föreslår.
+    Images,
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -186,7 +205,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command};
+    use super::{AzureCmd, Command, ContainerCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -289,6 +308,65 @@ mod natlabb_cli {
             out.push_str(&line(r.iter().map(String::as_str).collect()));
         }
         out
+    }
+
+    /// Tabellen som `natlabb container list` skriver.
+    pub fn container_table(list: &[natlabb::container::ContainerInfo]) -> String {
+        let rows: Vec<Vec<String>> = list
+            .iter()
+            .map(|c| {
+                vec![
+                    c.name.clone(),
+                    c.engine.program().to_string(),
+                    c.image.clone(),
+                    c.state.clone(),
+                    c.natlabb.clone().unwrap_or_else(|| "-".into()),
+                ]
+            })
+            .collect();
+        text_table(&["NAMN", "MOTOR", "AVBILD", "LÄGE", "NATLABB"], &rows)
+    }
+
+    fn container(cmd: ContainerCmd) -> anyhow::Result<()> {
+        use natlabb::model::Engine;
+        match cmd {
+            ContainerCmd::Images => {
+                let rows: Vec<Vec<String>> = natlabb::container::CATALOG
+                    .iter()
+                    .map(|(i, d)| vec![i.to_string(), d.to_string()])
+                    .collect();
+                print!("{}", text_table(&["AVBILD", "BESKRIVNING"], &rows));
+                Ok(())
+            }
+            ContainerCmd::List { engine } => {
+                if !is_root() {
+                    bail!(
+                        "Kör med sudo, så att du ser samma containrar som labbet: sudo natlabb container list"
+                    );
+                }
+                let engines: Vec<Engine> = match engine.as_deref().and_then(Engine::from_program) {
+                    Some(e) => vec![e],
+                    None => Engine::ALL.to_vec(),
+                };
+                let mut all = Vec::new();
+                for e in engines {
+                    if natlabb::deps::find_in_path(e.program()).is_none() {
+                        eprintln!("{} finns inte installerat; hoppar över.", e.label());
+                        continue;
+                    }
+                    match local_run(&natlabb::container::ps_argv(e)) {
+                        Ok(out) => all.extend(natlabb::container::parse_ps(e, &out)),
+                        Err(err) => eprintln!("{}: {err:#}", e.label()),
+                    }
+                }
+                if all.is_empty() {
+                    println!("Inga containrar.");
+                } else {
+                    print!("{}", container_table(&all));
+                }
+                Ok(())
+            }
+        }
     }
 
     pub fn routes_table(routes: &[natlabb::inspect::RouteEntry]) -> String {
@@ -590,6 +668,7 @@ mod natlabb_cli {
         match c {
             Command::Update { check } => update(check),
             Command::Azure { cmd } => azure(cmd),
+            Command::Container { cmd } => container(cmd),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
@@ -1001,6 +1080,30 @@ mod tests {
         assert!(parse(&["azure", "connect", "lab.json"]).is_err());
         assert!(parse(&["azure", "disconnect", "lab.json", "az1"]).is_ok());
         assert!(parse(&["mcp"]).is_ok());
+    }
+
+    #[test]
+    fn container_args_and_table() {
+        match parse(&["container", "list", "--engine", "podman"]).unwrap().cmd {
+            Some(Command::Container {
+                cmd: ContainerCmd::List { engine },
+            }) => assert_eq!(engine.as_deref(), Some("podman")),
+            _ => panic!(),
+        }
+        assert!(parse(&["container", "list"]).is_ok());
+        assert!(parse(&["container", "images"]).is_ok());
+        assert!(parse(&["container", "list", "--engine", "lxc"]).is_err());
+        let list = natlabb::container::parse_ps(
+            natlabb::model::Engine::Docker,
+            r#"{"ID":"4ccd5ac80de7","Image":"alpine","Labels":"natlabb=lab1","Names":"ct1","State":"running"}
+{"ID":"99","Image":"nginx","Labels":"","Names":"webb","State":"exited"}"#,
+        );
+        let out = natlabb_cli::container_table(&list);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("NAMN") && lines[0].contains("NATLABB"));
+        assert!(lines[1].contains("ct1") && lines[1].contains("docker") && lines[1].ends_with("lab1"));
+        assert!(lines[2].ends_with('-'));
     }
 
     #[test]

@@ -228,6 +228,15 @@ pub fn paint_kind_icon(painter: &Painter, center: Pos2, size: f32, kind: NodeKin
                 c,
             );
         }
+        NodeKind::Container => {
+            // En låda med travade lister och en liten ögla ovanpå.
+            painter.rect(rect(-21.0, -15.0, 21.0, 17.0), cr, fill, st, StrokeKind::Middle);
+            for y in [-4.0, 7.0] {
+                painter.line_segment([p(-21.0, y), p(21.0, y)], st);
+            }
+            painter.line_segment([p(-8.0, -15.0), p(-8.0, -21.0)], st);
+            painter.line_segment([p(8.0, -15.0), p(8.0, -21.0)], st);
+        }
         NodeKind::External => {
             painter.rect(rect(-19.0, -17.0, 19.0, 7.0), 2, fill, st, StrokeKind::Middle);
             for x in [-12.0, -6.0, 0.0, 6.0, 12.0] {
@@ -444,7 +453,12 @@ impl OverviewPanel {
 
         // Räknare.
         ui.horizontal_wrapped(|ui| {
-            let tiles: [(usize, &str, Option<Color32>); 8] = [
+            let containers = summary
+                .by_kind
+                .iter()
+                .find(|(k, _)| *k == NodeKind::Container)
+                .map_or(0, |(_, n)| *n);
+            let tiles: [(usize, &str, Option<Color32>); 9] = [
                 (summary.nodes, "Enheter", None),
                 (summary.links, "Länkar", None),
                 (summary.routers, "Routrar", Some(kind_color(NodeKind::Router, th))),
@@ -454,11 +468,17 @@ impl OverviewPanel {
                     Some(kind_color(NodeKind::Switch, th)),
                 ),
                 (summary.vms, "VM", Some(kind_color(NodeKind::Vm, th))),
+                (
+                    containers,
+                    "Containrar",
+                    Some(kind_color(NodeKind::Container, th)),
+                ),
                 (summary.namespaces, "Namnrymder", None),
                 (summary.subnets.len(), "Nät", None),
                 (summary.vlans.len(), "VLAN", None),
             ];
-            for (n, label, color) in tiles {
+            // Rutan för containrar visas bara när labbet har några.
+            for (n, label, color) in tiles.into_iter().filter(|t| t.1 != "Containrar" || t.0 > 0) {
                 egui::Frame::NONE
                     .fill(ui.visuals().faint_bg_color)
                     .corner_radius(6)
