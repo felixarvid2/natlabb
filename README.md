@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt och Webbserver.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver och DNS-server.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -109,6 +109,8 @@ Valideringen före bygget varnar om motorn inte är installerad, om två tjänst
 
 ## DNS-server
 
+Palettposten **DNS-server** skapar en dator med en DNS-server (Bind9). Koppla den till en switch, ge den en adress och bygg nätet, och fråga den sedan från en annan dator med `dig @ADRESS www.exempel.se`.
+
 En nod med egen namnrymd kan köra en DNS-server med **Bind9** eller **dnsmasq**. Tjänsten har samma katalog och samma start och stopp som webbservern, och motorerna passar bara till sitt eget tjänsteslag. En labbfil kan till exempel innehålla:
 
 ```json
@@ -137,6 +139,16 @@ En nod med egen namnrymd kan köra en DNS-server med **Bind9** eller **dnsmasq**
 - **Vidarebefordran** skickar frågor som zonerna inte svarar på till en annan DNS-server. Bara välformade adresser används.
 - **Lyssna** är adressen servern svarar på. Tomt betyder alla nodens adresser.
 - **Port** 0 betyder standardporten 53.
+
+Inspektorn för en nod med tjänster visar **Tjänster** med samma fält som webbservern. För en DNS-tjänst visar den dessutom:
+
+- **Zoner:** en ruta per zon med zonnamn, namnserver och e-post, och en tabell med posterna (typ, namn, värde och prioritet). **Lägg till zon** och **Lägg till post** fyller på, och krysset tar bort.
+- **Vidarebefordran och Lyssna:** samma fält som beskrivs ovan.
+- **Läge:** om servern kör, alltså om pid-filen svarar.
+- **Senaste loggraderna:** de sista raderna ur `error.log` för Bind9 och `dnsmasq.log` för dnsmasq.
+- **Starta om** stoppar och startar servern igen.
+
+Det som inte är välformat visas som en varning i inspektorn redan innan nätet byggs.
 
 Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar en kopia av `named` i tjänstekatalogen, eftersom Ubuntus AppArmor-profil bara gäller `/usr/sbin/named`. Session-nyckeln och de hanterade nycklarna hamnar också där, så inget på datorn ändras. dnsmasq skriver `dnsmasq.conf` med samma zoner och poster.
 

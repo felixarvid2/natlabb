@@ -8,9 +8,12 @@ use std::net::Ipv4Addr;
 
 use super::*;
 use crate::dhcp;
+use crate::dns;
 use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
-use crate::model::{DhcpRelay, DhcpServer, Node, Service, ServiceEngine};
+use crate::model::{
+    DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Node, Service, ServiceEngine, ServiceKind, Zone,
+};
 use crate::services;
 
 /// Utdata från en avläsning.
@@ -242,12 +245,11 @@ pub(super) fn services_section(
 ) {
     heading(ui, "Tjänster");
     ui.weak(
-        "En tjänst körs inuti enhetens namnrymd, som en webbserver på en egen port. \
-         Konfiguration, startsida och loggar ligger under /run/natlabb/svc.",
+        "En tjänst körs inuti enhetens namnrymd, som en webbserver eller DNS-server på en egen \
+         port. Konfiguration, zoner och loggar ligger under /run/natlabb/svc.",
     );
     let mut del = None;
     for (i, s) in n.ns.services.iter_mut().enumerate() {
-        let p = services::paths(&n.name, i);
         ui.group(|ui| {
             egui::Grid::new(("svc_grid", id, i))
                 .num_columns(2)
@@ -273,14 +275,18 @@ pub(super) fn services_section(
                     });
                     ui.end_row();
                 });
-            ui.label("Egen HTML");
-            ui.add(
-                egui::TextEdit::multiline(&mut s.page)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(4)
-                    .hint_text("tomt = en enkel sida med nodens namn och adress"),
-            );
+            if s.kind == ServiceKind::Dns {
+                dns_fields(ui, s, id, i);
+            } else {
+                ui.label("Egen HTML");
+                ui.add(
+                    egui::TextEdit::multiline(&mut s.page)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(4)
+                        .hint_text("tomt = en enkel sida med nodens namn och adress"),
+                );
+            }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
             ui.add_space(4.0);
@@ -315,6 +321,7 @@ pub(super) fn services_section(
             });
 
             // Loggarna läses genom hjälpprocessen (bara under /run/natlabb/svc).
+            let logs = services::log_paths_for(&n.name, s, i);
             egui::CollapsingHeader::new("Senaste loggraderna")
                 .id_salt(("svc_log", id, i))
                 .show(ui, |ui| {
@@ -322,7 +329,7 @@ pub(super) fn services_section(
                         ui.weak("Nätet är inte byggt.");
                         return;
                     }
-                    for (name, path) in [("access.log", &p.log), ("error.log", &p.error)] {
+                    for (name, path) in &logs {
                         let key = format!("svc-{name}:{id:?}:{i}");
                         want(
                             actions,
@@ -330,7 +337,7 @@ pub(super) fn services_section(
                             vec!["tail".into(), "-n".into(), "40".into(), path.clone()],
                             2_000,
                         );
-                        ui.label(RichText::new(name).weak().small());
+                        ui.label(RichText::new(*name).weak().small());
                         match info.reads.get(&key) {
                             Some(o) if o.error.is_none() => {
                                 if o.text.trim().is_empty() {
@@ -358,8 +365,145 @@ pub(super) fn services_section(
     if let Some(i) = del {
         n.ns.services.remove(i);
     }
-    if n.creates_netns() && ui.button("+ Lägg till webbserver").clicked() {
-        n.ns.services.push(Service::default());
+    if n.creates_netns() {
+        ui.horizontal(|ui| {
+            if ui.button("+ Lägg till webbserver").clicked() {
+                n.ns.services.push(Service::default());
+            }
+            if ui.button("+ Lägg till DNS-server").clicked() {
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Dns,
+                    engine: ServiceEngine::Bind9,
+                    ..Service::default()
+                });
+            }
+        });
+    }
+}
+
+/// Zoner med poster, vidarebefordran och lyssnande adress för en DNS-tjänst.
+fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Zoner").strong());
+    let mut del_zone = None;
+    for (zi, z) in s.zones.iter_mut().enumerate() {
+        ui.group(|ui| {
+            egui::Grid::new(("zone_grid", id, i, zi))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Zon");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut z.name)
+                            .desired_width(150.0)
+                            .hint_text("exempel.se"),
+                    );
+                    ui.end_row();
+                    ui.label("Namnserver");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut z.primary)
+                            .desired_width(150.0)
+                            .hint_text("ns1.exempel.se"),
+                    )
+                    .on_hover_text("Tomt = ns1.<zonnamn>");
+                    ui.end_row();
+                    ui.label("E-post");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut z.email)
+                            .desired_width(150.0)
+                            .hint_text("admin@exempel.se"),
+                    )
+                    .on_hover_text("Tomt = hostmaster.<zonnamn>");
+                    ui.end_row();
+                });
+            // Posterna i zonen.
+            let mut del_record = None;
+            egui::Grid::new(("record_grid", id, i, zi))
+                .num_columns(5)
+                .spacing([4.0, 3.0])
+                .show(ui, |ui| {
+                    for h in ["Typ", "Namn", "Värde", "Prio"] {
+                        ui.label(RichText::new(h).weak().small());
+                    }
+                    ui.end_row();
+                    for (ri, r) in z.records.iter_mut().enumerate() {
+                        egui::ComboBox::from_id_salt(("record_kind", id, i, zi, ri))
+                            .selected_text(r.kind.label())
+                            .width(64.0)
+                            .show_ui(ui, |ui| {
+                                for k in DnsRecordKind::ALL {
+                                    ui.selectable_value(&mut r.kind, k, k.label());
+                                }
+                            });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut r.name)
+                                .desired_width(70.0)
+                                .hint_text("www"),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut r.value)
+                                .desired_width(78.0)
+                                .hint_text("10.0.0.2"),
+                        );
+                        ui.add(egui::DragValue::new(&mut r.priority).range(0..=65535))
+                            .on_hover_text("Prioritet för MX. 0 = 10");
+                        if ui.small_button("×").on_hover_text("Ta bort posten").clicked() {
+                            del_record = Some(ri);
+                        }
+                        ui.end_row();
+                    }
+                });
+            if let Some(ri) = del_record {
+                z.records.remove(ri);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("+ Lägg till post").clicked() {
+                    z.records.push(DnsRecord::default());
+                }
+                if ui.small_button("× Ta bort zonen").clicked() {
+                    del_zone = Some(zi);
+                }
+            });
+        });
+    }
+    if let Some(zi) = del_zone {
+        s.zones.remove(zi);
+    }
+    if ui.button("+ Lägg till zon").clicked() {
+        s.zones.push(Zone::default());
+    }
+
+    // Vidarebefordran och lyssnande adress.
+    egui::Grid::new(("dns_grid", id, i))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Vidarebefordran");
+            let key = egui::Id::unique(("dns_fwd", id, i));
+            if let Some(v) = buf_edit(
+                ui,
+                key,
+                &s.forwarders,
+                |a| a.join(", "),
+                |t| Some(parse_addrs(t)),
+                "1.1.1.1, 8.8.8.8",
+                130.0,
+            ) {
+                s.forwarders = v;
+            }
+            ui.end_row();
+            ui.label("Lyssna");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.listen)
+                    .desired_width(130.0)
+                    .hint_text("alla nodens adresser"),
+            );
+            ui.end_row();
+        });
+
+    // Det som inte är välformat lämnas bort när konfigurationen skrivs.
+    for p in dns::problems(s) {
+        ui.colored_label(yellow(ui), p);
     }
 }
 

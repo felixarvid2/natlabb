@@ -156,17 +156,20 @@ pub enum Appliance {
     None,
     /// En dator med en webbserver (Nginx som standard).
     Webbserver,
+    /// En dator med en DNS-server (Bind9 som standard).
+    Dns,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 1] = [Appliance::Webbserver];
+    pub const ALL: [Appliance; 2] = [Appliance::Webbserver, Appliance::Dns];
 
     /// Namnet i paletten och i inspektorn.
     pub fn label(self) -> &'static str {
         match self {
             Appliance::None => "Ingen",
             Appliance::Webbserver => "Webbserver",
+            Appliance::Dns => "DNS-server",
         }
     }
 
@@ -179,13 +182,18 @@ impl Appliance {
                 "En dator med en webbserver (Nginx eller Apache) som svarar på en egen port. \
                  Koppla den till en switch och öppna sidan med curl eller en webbläsare",
             ),
+            Appliance::Dns => (
+                "dator med namnserver",
+                "En dator med en DNS-server (Bind9 eller dnsmasq) som svarar för zoner och \
+                 vidarebefordrar resten. Koppla den till en switch och fråga den med dig",
+            ),
         }
     }
 
     /// Enhetstypen förinställningen skapar.
     pub fn node_kind(self) -> NodeKind {
         match self {
-            Appliance::None | Appliance::Webbserver => NodeKind::Pc,
+            Appliance::None | Appliance::Webbserver | Appliance::Dns => NodeKind::Pc,
         }
     }
 
@@ -195,12 +203,18 @@ impl Appliance {
 
     /// Sätter förinställningens standardvärden på noden (inte dess typ).
     pub fn configure(self, n: &mut Node) {
-        if self == Appliance::Webbserver {
-            n.ns.services.push(Service {
+        match self {
+            Appliance::None => {}
+            Appliance::Webbserver => n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
                 ..Service::default()
-            });
+            }),
+            Appliance::Dns => n.ns.services.push(Service {
+                kind: ServiceKind::Dns,
+                engine: ServiceEngine::Bind9,
+                ..Service::default()
+            }),
         }
     }
 }
@@ -1282,6 +1296,30 @@ mod tests {
         let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
         assert_eq!(t.node(pc).unwrap().appliance, Appliance::None);
         assert!(t.node(pc).unwrap().ns.services.is_empty());
+    }
+
+    #[test]
+    fn dns_forinstallningen_skapar_en_dns_tjanst() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Dns, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Pc);
+        assert_eq!(n.appliance, Appliance::Dns);
+        assert_eq!(
+            n.ns.services,
+            vec![Service {
+                kind: ServiceKind::Dns,
+                engine: ServiceEngine::Bind9,
+                ..Service::default()
+            }]
+        );
+        // Förinställningen syns i paletten med ett eget namn.
+        assert_eq!(Appliance::Dns.label(), "DNS-server");
+        assert_eq!(Appliance::Dns.node_kind(), NodeKind::Pc);
+        assert!(Appliance::ALL.contains(&Appliance::Dns));
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"dns\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
     }
 
     #[test]
