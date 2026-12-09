@@ -143,6 +143,147 @@ impl Default for Topology {
     }
 }
 
+/// En förinställning för paletten (en "enhetstyp" ovanpå en vanlig nod).
+///
+/// Appliance styr bara namnet, ikonen och standardvärdena. Det som byggs är
+/// alltid nodens `kind`, gränssnitt och `ns` (t.ex. `services`), så gamla
+/// labbfiler och planen behöver aldrig känna till den.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Appliance {
+    /// Ingen förinställning: en vanlig enhet av sin typ.
+    #[default]
+    None,
+    /// En dator med en webbserver (Nginx som standard).
+    Webbserver,
+}
+
+impl Appliance {
+    /// Förinställningarna som paletten visar (utöver enheternas egna typer).
+    pub const ALL: [Appliance; 1] = [Appliance::Webbserver];
+
+    /// Namnet i paletten och i inspektorn.
+    pub fn label(self) -> &'static str {
+        match self {
+            Appliance::None => "Ingen",
+            Appliance::Webbserver => "Webbserver",
+        }
+    }
+
+    /// Kort undertext och förklaring till paletten.
+    pub fn help(self) -> (&'static str, &'static str) {
+        match self {
+            Appliance::None => ("", ""),
+            Appliance::Webbserver => (
+                "dator med webbsida",
+                "En dator med en webbserver (Nginx eller Apache) som svarar på en egen port. \
+                 Koppla den till en switch och öppna sidan med curl eller en webbläsare",
+            ),
+        }
+    }
+
+    /// Enhetstypen förinställningen skapar.
+    pub fn node_kind(self) -> NodeKind {
+        match self {
+            Appliance::None | Appliance::Webbserver => NodeKind::Pc,
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        *self == Appliance::None
+    }
+
+    /// Sätter förinställningens standardvärden på noden (inte dess typ).
+    pub fn configure(self, n: &mut Node) {
+        if self == Appliance::Webbserver {
+            n.ns.services.push(Service {
+                kind: ServiceKind::Web,
+                engine: ServiceEngine::Nginx,
+                port: 0,
+                page: String::new(),
+            });
+        }
+    }
+}
+
+/// Slag av tjänst som körs i en nods namnrymd.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceKind {
+    /// En webbserver med Nginx eller Apache.
+    #[default]
+    Web,
+}
+
+impl ServiceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ServiceKind::Web => "webbservern",
+        }
+    }
+}
+
+/// Motorn en tjänst körs med (värdens eget program, inuti nodens namnrymd).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceEngine {
+    #[default]
+    Nginx,
+    Apache,
+}
+
+impl ServiceEngine {
+    pub const ALL: [ServiceEngine; 2] = [ServiceEngine::Nginx, ServiceEngine::Apache];
+
+    /// Programmet som startas (`nginx`, `apache2`).
+    pub fn program(self) -> &'static str {
+        match self {
+            ServiceEngine::Nginx => "nginx",
+            ServiceEngine::Apache => "apache2",
+        }
+    }
+
+    /// Paketet som programmet ligger i.
+    pub fn package(self) -> &'static str {
+        match self {
+            ServiceEngine::Nginx => "nginx",
+            ServiceEngine::Apache => "apache2",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ServiceEngine::Nginx => "Nginx",
+            ServiceEngine::Apache => "Apache",
+        }
+    }
+
+    /// Slaget av tjänst motorn passar till.
+    pub fn kind(self) -> ServiceKind {
+        ServiceKind::Web
+    }
+
+    pub fn from_program(s: &str) -> Option<ServiceEngine> {
+        ServiceEngine::ALL.into_iter().find(|e| e.program() == s)
+    }
+}
+
+/// En tjänst i en L3-nods namnrymd (t.ex. en webbserver på port 80).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Service {
+    #[serde(default)]
+    pub kind: ServiceKind,
+    /// Motorn som kör tjänsten.
+    #[serde(default)]
+    pub engine: ServiceEngine,
+    /// Porten tjänsten lyssnar på. 0 = tjänstens standardport (80).
+    #[serde(default)]
+    pub port: u16,
+    /// Egen HTML till startsidan. Tom = en enkel sida med nodens namn och IP.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Node {
     pub id: NodeId,
@@ -151,6 +292,11 @@ pub struct Node {
     pub kind: NodeKind,
     /// Position på ritytan (i ritytans koordinater).
     pub pos: [f32; 2],
+    /// Förinställning från paletten (t.ex. webbserver). Den styr namn, ikon och
+    /// standardvärden, inte beteendet: det som byggs står i `ns` och på
+    /// gränssnitten. Gamla labbfiler saknar fältet och läses som `None`.
+    #[serde(default, skip_serializing_if = "Appliance::is_none")]
+    pub appliance: Appliance,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -311,6 +457,10 @@ pub struct NsConfig {
     /// DHCP-relä (ip helper-address): vidarebefordrar DHCP från `ifaces` till `server`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_relay: Option<DhcpRelay>,
+    /// Tjänster som körs i nodens namnrymd (t.ex. en webbserver). De startas
+    /// efter adresserna och rutterna, se `crate::services`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<Service>,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -363,6 +513,7 @@ impl Default for NsConfig {
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
+            services: Vec::new(),
         }
     }
 }
@@ -697,6 +848,7 @@ impl Topology {
             name,
             kind,
             pos,
+            appliance: Appliance::None,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
@@ -710,6 +862,18 @@ impl Topology {
                 ContainerConfig::default()
             },
         });
+        id
+    }
+
+    /// Lägger till noden för en förinställning (t.ex. en webbserver) med dess
+    /// standardvärden. Nodens typ och det som byggs styrs av `ns`, inte av
+    /// `appliance`, så planen behöver inte känna till förinställningen.
+    pub fn add_appliance(&mut self, appliance: Appliance, pos: [f32; 2]) -> NodeId {
+        let id = self.add_node(appliance.node_kind(), pos);
+        if let Some(n) = self.node_mut(id) {
+            n.appliance = appliance;
+            appliance.configure(n);
+        }
         id
     }
 
@@ -966,6 +1130,47 @@ mod tests {
             }
         );
         assert!(t.placement(&l.b, &l.a).is_none());
+    }
+
+    #[test]
+    fn gamla_labb_saknar_tjanster() {
+        // En labbfil från före tjänsterna: inga `services` och ingen `appliance`.
+        let s = r#"{"name":"gammal","nodes":[{"id":1,"name":"pc1","kind":"Pc","pos":[0.0,0.0],
+            "ns":{"gateway":""}}],"links":[],"next_id":2}"#;
+        let t = Topology::from_json(s).unwrap();
+        let n = t.node(1).unwrap();
+        assert!(n.ns.services.is_empty());
+        assert_eq!(n.appliance, Appliance::None);
+        // Standardvärdena skrivs inte ut, så filen blir som förut.
+        let out = t.to_json().unwrap();
+        assert!(!out.contains("services") && !out.contains("appliance"));
+    }
+
+    #[test]
+    fn tjanster_och_forinstallningar() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Webbserver, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Pc);
+        assert_eq!(n.appliance, Appliance::Webbserver);
+        assert_eq!(
+            n.ns.services,
+            vec![Service {
+                kind: ServiceKind::Web,
+                engine: ServiceEngine::Nginx,
+                port: 0,
+                page: String::new(),
+            }]
+        );
+        // Förinställningen ändrar ingen typ och inga gränssnitt.
+        assert_eq!(t.links_of(id).count(), 0);
+        let s = t.to_json().unwrap();
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+        assert!(s.contains("\"appliance\": \"webbserver\""));
+        // En vanlig nod har ingen förinställning och inga tjänster.
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        assert_eq!(t.node(pc).unwrap().appliance, Appliance::None);
+        assert!(t.node(pc).unwrap().ns.services.is_empty());
     }
 
     #[test]

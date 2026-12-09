@@ -62,6 +62,8 @@ pub struct Preview {
     pub deletes: Vec<ResourceChange>,
     /// Alla kommandon i ordning (samma som `plan`, med resurs och ångra-kommando).
     pub commands: Vec<Cmd>,
+    /// Tjänster som planen startar, som text ("startar webbservern (Nginx) på pc1").
+    pub services: Vec<String>,
     pub risks: Vec<Risk>,
     /// Ska användaren bekräfta uttryckligen innan det körs?
     pub needs_confirmation: bool,
@@ -105,6 +107,13 @@ impl Preview {
         section("Skapas", &self.creates);
         section("Ändras", &self.changes);
         section("Tas bort", &self.deletes);
+        if !self.services.is_empty() {
+            s.push_str(&format!("Tjänster ({}):\n", self.services.len()));
+            for line in &self.services {
+                s.push_str(&format!("  {line}\n"));
+            }
+            s.push('\n');
+        }
         if !self.risks.is_empty() {
             s.push_str("Risker:\n");
             let mut r: Vec<&Risk> = self.risks.iter().collect();
@@ -161,6 +170,10 @@ pub fn preview_with(
         None => plan::build_plan(desired, opts),
     };
     let commands: Vec<Cmd> = plan.cmds().cloned().collect();
+    let services: Vec<String> = commands
+        .iter()
+        .filter_map(|c| crate::services::start_line(&c.argv))
+        .collect();
 
     // Resurser som planen skapar, för att inte räkna deras egna justeringar som ändringar.
     let created: HashSet<(ResKind, String, Option<String>)> = commands
@@ -254,6 +267,7 @@ pub fn preview_with(
         changes,
         deletes,
         commands,
+        services,
         risks,
         needs_confirmation,
     }
@@ -830,5 +844,20 @@ mod tests {
             "{:?}",
             p.risks
         );
+    }
+
+    #[test]
+    fn services_are_listed_as_starting() {
+        let mut t = lab();
+        let pc1 = t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+        t.node_mut(pc1).unwrap().ns.services = vec![crate::model::Service::default()];
+        let p = pv(None, &t, None);
+        assert_eq!(p.services, ["startar webbservern (Nginx) på pc1"]);
+        assert!(p.to_text(false).contains("startar webbservern (Nginx) på pc1"));
+        // En tjänst som redan är byggd och orörd startas inte om.
+        let mut old = t.clone();
+        old.node_mut(pc1).unwrap().pos = [5.0, 5.0];
+        let p = pv(Some(&old), &t, None);
+        assert!(p.services.is_empty());
     }
 }

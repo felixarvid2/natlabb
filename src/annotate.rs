@@ -162,6 +162,9 @@ fn split_ns(argv: &[String]) -> (Option<&str>, &[String]) {
 
 /// Pid-filen ett DHCP-kommando skriver, om någon.
 fn pidfile(a: &[&str]) -> Option<String> {
+    if let Some(p) = crate::services::pid_in_argv(a) {
+        return Some(p);
+    }
     let tokens: Vec<&str> = a
         .iter()
         .flat_map(|x| x.split_whitespace().collect::<Vec<_>>())
@@ -334,6 +337,14 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
+        ["sh", "-c", script, ..] if *script == crate::services::setup_script() => {
+            // Skriptet skriver tjänstens konfiguration och startsida.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
         ["sh", "-c", script, ..] if script.starts_with("mkdir -p ") => {
             i.res = Some(Resource::new(ResKind::File, dhcp::RUN_DIR, None));
             i.effect = Effect::Create;

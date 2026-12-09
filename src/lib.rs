@@ -26,6 +26,7 @@ pub mod pathtrace;
 pub mod plan;
 pub mod preview;
 pub mod scenario;
+pub mod services;
 pub mod stats;
 pub mod status;
 pub mod templates;

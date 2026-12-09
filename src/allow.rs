@@ -45,10 +45,17 @@
 //!   efter den körs inuti containern). Volymer, `--privileged`, portar, andra
 //!   nätverk och andra rättigheter nekas, och `rm` finns inte: en container tas
 //!   bort av ett registrerat skript som först kontrollerar etiketten.
-//! - **Filer.** `rm` bara på `/run/natlabb/dhcp` och filerna där, `rmdir` bara `/run/natlabb`; `pkill -F`
+//! - **Filer.** `rm` bara på `/run/natlabb/dhcp` och `/run/natlabb/svc` med
+//!   filerna där, `rmdir` bara `/run/natlabb` och de två mapparna; `pkill -F`
 //!   bara mot pid-filer där; skrivning (`tcpdump -w`, fångstfil) bara under
 //!   hemkatalog, `/tmp`, `/var/tmp`, `/run/user`, `/run/natlabb`, `/mnt`
 //!   och `/media`.
+//! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
+//!   -e KATALOG/error.log` och `apache2` bara som `-d KATALOG -f
+//!   KATALOG/service.conf`, alltid i en tjänstekatalog under
+//!   `/run/natlabb/svc`. Deras skript, som skriver konfigurationen och
+//!   startsidan, är fast och får bara base64-kodat innehåll och en sådan
+//!   katalog.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -219,6 +226,23 @@ fn need_num(what: &str, s: &str) -> R {
     }
 }
 
+/// Base64-kodat innehåll (tjänsternas konfiguration och startsida).
+fn base64_ok(s: &str) -> R {
+    if s.is_empty() {
+        return Err("innehållet får inte vara tomt".into());
+    }
+    if s.len() > 200_000 {
+        return Err("innehållet är för långt (högst 200 000 tecken)".into());
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+    {
+        return Err("innehållet är inte base64-kodat".into());
+    }
+    Ok(())
+}
+
 fn path_clean(p: &str) -> bool {
     p.starts_with('/')
         && !p.ends_with('/')
@@ -267,6 +291,11 @@ fn run_path_ok(p: &str) -> bool {
     p.strip_prefix(crate::dhcp::RUN_DIR)
         .and_then(|r| r.strip_prefix('/'))
         .is_some_and(|r| !r.is_empty() && path_clean(p) && !p.contains(' '))
+}
+
+/// En pid-fil som `pkill -F` och tjänsterna får röra.
+fn pid_path_ok(p: &str) -> bool {
+    (run_path_ok(p) || crate::services::path_ok(p)) && p.ends_with(".pid")
 }
 
 /// `.deb` som får installeras: under `/tmp`, `/var/tmp` eller i en katalog som
@@ -368,14 +397,30 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "dnsmasq" => dnsmasq(args),
         "dhclient" => dhclient(args),
         "udhcpc" => udhcpc(args),
+        "nginx" => nginx(ctx, args),
+        "apache2" => apache2(ctx, args),
         "pkill" => match args {
-            [f, p] if f == "-F" && run_path_ok(p) => Ok(()),
-            _ => Err("pkill får bara köras som `pkill -F PID-FIL` mot en fil under /run/natlabb/dhcp".into()),
+            [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
+            _ => Err(
+                "pkill får bara köras som `pkill -F PID-FIL` mot en pid-fil under /run/natlabb/dhcp eller /run/natlabb/svc"
+                    .into(),
+            ),
         },
         "rm" => rm(args),
         "rmdir" => match args {
-            [d] if d == crate::dhcp::RUN_PARENT || d == crate::dhcp::RUN_DIR => Ok(()),
-            _ => Err(format!("rmdir får bara ta bort {}", crate::dhcp::RUN_PARENT)),
+            [d]
+                if d == crate::dhcp::RUN_PARENT
+                    || d == crate::dhcp::RUN_DIR
+                    || d == crate::services::RUN_DIR
+                    || d == crate::services::RUN_PARENT =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "rmdir får bara ta bort {} och {}",
+                crate::dhcp::RUN_PARENT,
+                crate::services::RUN_DIR
+            )),
         },
         "ping" | "ping6" => ping(args),
         "apt-get" => apt_get(args),
@@ -1228,19 +1273,64 @@ fn udhcpc(args: &[String]) -> R {
     Ok(())
 }
 
+/// Nginx startas bara med tjänstens egen konfiguration, prefix och fellogg,
+/// alla i tjänstens katalog. `-c`, `-p` och `-e` är de enda flaggorna.
+fn nginx(ctx: Ctx, args: &[String]) -> R {
+    need_ns(ctx, "nginx")?;
+    let bad = || {
+        "nginx får bara köras som `nginx -c KATALOG/service.conf -p KATALOG/ -e KATALOG/error.log` i en tjänstekatalog under /run/natlabb/svc"
+            .to_string()
+    };
+    let [c, conf, p, prefix, e, error] = args else {
+        return Err(bad());
+    };
+    if c != "-c" || p != "-p" || e != "-e" {
+        return Err(bad());
+    }
+    let Some(dir) = conf.strip_suffix("/service.conf") else {
+        return Err(bad());
+    };
+    if !crate::services::dir_ok(dir) || prefix != &format!("{dir}/") || error != &format!("{dir}/error.log") {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// Apache startas bara med tjänstens egen katalog och konfiguration.
+fn apache2(ctx: Ctx, args: &[String]) -> R {
+    need_ns(ctx, "apache2")?;
+    let bad = || {
+        "apache2 får bara köras som `apache2 -d KATALOG -f KATALOG/service.conf` i en tjänstekatalog under /run/natlabb/svc"
+            .to_string()
+    };
+    let [d, dir, f, conf] = args else {
+        return Err(bad());
+    };
+    if d != "-d" || f != "-f" || !crate::services::dir_ok(dir) || conf != &format!("{dir}/service.conf") {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 fn rm(args: &[String]) -> R {
     let dir = crate::dhcp::RUN_DIR;
+    let svc = crate::services::RUN_DIR;
     match args {
-        [f, d] if f == "-rf" && d == dir => Ok(()),
+        // Tjänstens egen katalog (och nodens mapp) får tas bort helt. `path_ok`
+        // nekar `..`, så inget utanför `/run/natlabb/svc` träffas.
+        [f, d] if f == "-rf" && (d == dir || d == svc || crate::services::path_ok(d)) => Ok(()),
         [f, files @ ..] if f == "-f" && !files.is_empty() => {
-            if files.iter().all(|p| run_path_ok(p)) {
+            if files
+                .iter()
+                .all(|p| run_path_ok(p) || crate::services::path_ok(p))
+            {
                 Ok(())
             } else {
-                Err(format!("rm får bara ta bort filer direkt under {dir}"))
+                Err(format!("rm får bara ta bort filer under {dir} och {svc}"))
             }
         }
         _ => Err(format!(
-            "rm får bara köras som `rm -rf {dir}` eller `rm -f FIL...` under {dir}"
+            "rm får bara köras som `rm -rf KATALOG` eller `rm -f FIL...` under {dir} och {svc}"
         )),
     }
 }
@@ -1452,6 +1542,7 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     DhcpSetup,
+    ServiceSetup,
     Pcap,
     Fdb,
     AzInstall,
@@ -1472,6 +1563,12 @@ fn scripts() -> &'static [(String, Script)] {
             }
         };
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
+        add(
+            ["sh", "-c", crate::services::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ServiceSetup,
+        );
         add(crate::azure::install_argv(), Script::AzInstall);
         let p = crate::capture::Point {
             ns: None,
@@ -1556,6 +1653,25 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             } else {
                 Err("skriptet tar inga argument".into())
             }
+        }
+        Script::ServiceSetup => {
+            let [n, dir, conf, page] = rest else {
+                return Err("tjänsteskriptet tar katalog, konfiguration och startsida".into());
+            };
+            // Skriptet får bara skriva i tjänstens egen katalog, med det
+            // fasta namnet på skriptet och base64-kodat innehåll.
+            if n != crate::services::SETUP_NAME {
+                return Err("tjänsteskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "tjänstens katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            base64_ok(conf)?;
+            base64_ok(page)
         }
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
@@ -2518,6 +2634,120 @@ mod tests {
         let mut d3 = d;
         d3[2] = d3[2].replace("eth0", "eth0;reboot");
         assert!(check(&d3).is_err());
+    }
+
+    fn service_lab() -> Topology {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "srv1".into();
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.55.0.1/24".into()];
+        t.node_mut(pc).unwrap().ns.services = vec![
+            crate::model::Service::default(),
+            crate::model::Service {
+                engine: crate::model::ServiceEngine::Apache,
+                port: 8080,
+                page: "<h1>hej</h1>".into(),
+                ..crate::model::Service::default()
+            },
+        ];
+        t
+    }
+
+    #[test]
+    fn service_commands_are_allowed() {
+        let t = service_lab();
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&t, &Topology::default(), &opts),
+            plan::diff_plan(&Topology::default(), &t, &opts),
+        ] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+            cmds.extend(
+                p.restore
+                    .iter()
+                    .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+            );
+        }
+        all_ok("tjänster", &cmds);
+        // Båda motorerna och båda portarna finns med.
+        assert!(cmds.iter().any(|c| c.contains(&"nginx".to_string())));
+        assert!(cmds.iter().any(|c| c.contains(&"apache2".to_string())));
+    }
+
+    #[test]
+    fn service_programs_are_locked_down() {
+        ok(
+            "ip netns exec srv1 nginx -c /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/ -e /run/natlabb/svc/srv1/s0/error.log",
+        );
+        ok("ip netns exec srv1 apache2 -d /run/natlabb/svc/srv1/s0 -f /run/natlabb/svc/srv1/s0/service.conf");
+        // Bara inuti en namnrymd, aldrig i datorns egen.
+        deny(
+            "nginx -c /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/ -e /run/natlabb/svc/srv1/s0/error.log",
+        );
+        deny("apache2 -d /run/natlabb/svc/srv1/s0 -f /run/natlabb/svc/srv1/s0/service.conf");
+        // Konfigurationen måste ligga i tjänstens egen katalog.
+        deny(
+            "ip netns exec srv1 nginx -c /etc/nginx/nginx.conf -p /run/natlabb/svc/srv1/s0/ -e /run/natlabb/svc/srv1/s0/error.log",
+        );
+        deny(
+            "ip netns exec srv1 nginx -c /run/natlabb/svc/srv1/s0/service.conf -p /tmp/ -e /run/natlabb/svc/srv1/s0/error.log",
+        );
+        deny(
+            "ip netns exec srv1 nginx -c /run/natlabb/svc/srv1/s0/annan.conf -p /run/natlabb/svc/srv1/s0/ -e /run/natlabb/svc/srv1/s0/error.log",
+        );
+        deny(
+            "ip netns exec srv1 nginx -c /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/ -e /tmp/e.log",
+        );
+        deny(
+            "ip netns exec srv1 nginx -c /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/ -e /run/natlabb/svc/srv1/s0/error.log -g daemon off;",
+        );
+        deny("apache2 -d /run/natlabb/svc/srv1/s0 -f /etc/apache2/apache2.conf");
+        deny("apache2 -f /run/natlabb/svc/srv1/s0/service.conf");
+        deny("apache2 -d /tmp -f /tmp/service.conf");
+        deny("apache2 -d /run/natlabb/svc/srv1/s0 -f /run/natlabb/svc/srv1/s0/service.conf -D FOREGROUND");
+        // Bara pid-filer får stoppas, och bara under Nätlabbs mappar.
+        deny("pkill -F /etc/x.pid");
+        deny("pkill -F /run/natlabb/svc/srv1/s0/service.conf");
+        ok("pkill -F /run/natlabb/svc/srv1/s0/service.pid");
+        // Filer får bara tas bort under tjänstekatalogen.
+        ok("rm -rf /run/natlabb/svc/srv1/s0");
+        ok("rm -rf /run/natlabb/svc");
+        deny("rm -rf /run/natlabb/svc/../etc");
+        deny("rm -rf /etc");
+        ok("rmdir /run/natlabb/svc");
+    }
+
+    #[test]
+    fn the_service_script_is_exact() {
+        let t = service_lab();
+        let n = t.nodes.iter().find(|n| n.name == "srv1").unwrap();
+        let a = crate::services::setup_argv(n, 0, "10.55.0.1");
+        assert!(check_with(&a, &fake()).is_ok());
+        // Fel katalog.
+        let mut bad = a.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        // Fel skriptnamn.
+        let mut bad = a.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        // Innehållet måste vara base64.
+        let mut bad = a.clone();
+        bad[5] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        let mut bad = a.clone();
+        bad[6].clear();
+        assert!(check(&bad).is_err());
+        // Skriptets text får inte ändras (då blir det ett okänt skript).
+        let mut bad = a;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
     }
 
     #[test]

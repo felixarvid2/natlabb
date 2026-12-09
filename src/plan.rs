@@ -10,6 +10,7 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
+use crate::services;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -292,6 +293,11 @@ fn has_dhcp(t: &Topology, n: &Node) -> bool {
         && (!n.ns.dhcp_servers.is_empty()
             || n.ns.dhcp_relay.is_some()
             || !dhcp_client_ifaces(t, n).is_empty())
+}
+
+/// Kör noden några tjänster (t.ex. en webbserver)?
+fn has_services(n: &Node) -> bool {
+    n.creates_netns() && !n.ns.services.is_empty()
 }
 
 /// Första adressen (med prefix) på gränssnittet `ifname` i noden, även för
@@ -919,6 +925,23 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("DHCP", c));
 
+    // Tjänster: först skrivs konfigurationen och startsidan, sedan startas
+    // programmen i nodens namnrymd. Det sker efter adresserna och rutterna, så
+    // att startsidan kan visa nodens IP.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        let addr = services::node_addr(t, n).unwrap_or_default();
+        for i in 0..n.ns.services.len() {
+            c.push(cmd_v(services::setup_argv(n, i, &addr)));
+            c.push(in_ns_v(n.netns(), services::start_argv(n, i)));
+        }
+    }
+    steps.extend(step("Tjänster", c));
+
     Plan {
         steps,
         restore: Vec::new(),
@@ -935,6 +958,8 @@ struct Sel {
     vx: HashSet<NodeId>,
     /// Orörda noder vars DHCP-processer ska startas om.
     dhcp: HashSet<NodeId>,
+    /// Orörda noder vars tjänster ska startas om.
+    svc: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -945,6 +970,7 @@ impl Sel {
             route: HashSet::new(),
             vx: HashSet::new(),
             dhcp: HashSet::new(),
+            svc: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -962,6 +988,7 @@ impl Sel {
 pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
+    let mut svc_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
             None => {
@@ -978,6 +1005,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.dhcp_relay = n.ns.dhcp_relay.clone();
                 if o.ns.dhcp_servers != n.ns.dhcp_servers || o.ns.dhcp_relay != n.ns.dhcp_relay {
                     dhcp_changed.insert(o.id);
+                }
+                // Tjänsterna startas om när inställningarna ändras, inte noden.
+                o2.ns.services = n.ns.services.clone();
+                if o.ns.services != n.ns.services {
+                    svc_changed.insert(o.id);
                 }
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
@@ -1021,6 +1053,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 route.insert(id);
                 // Kabeln byts: DHCP-processerna på den hänger annars kvar på det gamla kortet.
                 dhcp_changed.insert(id);
+                // Tjänsternas startsida visar adressen, så den skrivs om.
+                svc_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
@@ -1035,6 +1069,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             route: HashSet::new(),
             vx: vx.clone(),
             dhcp: dhcp_changed.clone(),
+            svc: svc_changed.clone(),
         },
     );
     let up = build_sel(
@@ -1046,6 +1081,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             route: route.clone(),
             vx: vx.clone(),
             dhcp: dhcp_changed.clone(),
+            svc: svc_changed.clone(),
         },
     );
     // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
@@ -1058,6 +1094,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             route,
             vx,
             dhcp: dhcp_changed,
+            svc: svc_changed,
         },
     )
     .steps;
@@ -1121,6 +1158,28 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(a)));
     }
     steps.extend(step("DHCP", c));
+
+    // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
+    // dem), och deras filer tas bort.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| has_services(n)) {
+        any = true;
+        if !(dirty(n.id) || sel.svc.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        for i in 0..n.ns.services.len() {
+            c.push(ign(cmd_v(services::stop_argv(&n.name, i))));
+        }
+        c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", services::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Tjänster", c));
 
     let c = t
         .nodes
@@ -2559,6 +2618,89 @@ mod tests {
             })
             .unwrap();
         assert!(veth.undo.is_some(), "{:?}", veth.argv);
+    }
+
+    fn tjanste_topo() -> (Topology, NodeId) {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "ts-sw");
+        let pc = named(&mut t, NodeKind::Pc, "ts-web");
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().b.iface.name = "eth0".into();
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.55.0.1/24".into()];
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service::default()];
+        (t, pc)
+    }
+
+    #[test]
+    fn tjanster_startar_efter_adresserna() {
+        let (t, _) = tjanste_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        assert!(pos("ip addr add 10.55.0.1/24 dev eth0") < pos(" nginx "));
+        // Konfigurationen och startsidan skrivs före starten.
+        assert!(pos("natlabb-service") < pos(" nginx "));
+        assert!(v[pos(" nginx ")].starts_with("ip netns exec ts-web nginx -c "));
+        assert!(v[pos(" nginx ")].contains("/run/natlabb/svc/ts-web/s0/service.conf"));
+        // Det sista steget är tjänsterna.
+        assert_eq!(p.steps.last().unwrap().title, "Tjänster");
+        // Starten har ett ångra-kommando, och skriptet ett som tar bort filerna.
+        let start = p.cmds().find(|c| c.argv.iter().any(|a| a == "nginx")).unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/ts-web/s0/service.pid"].map(String::from)[..])
+        );
+        let setup = p.cmds().find(|c| c.argv[0] == "sh").unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/ts-web/s0"].map(String::from)[..])
+        );
+    }
+
+    #[test]
+    fn tjanserna_rivs_fore_namnrymden() {
+        let (t, _) = tjanste_topo();
+        let v = lines(&teardown_plan(&t));
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x == needle)
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        let kill = pos("pkill -F /run/natlabb/svc/ts-web/s0/service.pid");
+        assert!(kill < pos("ip netns del ts-web"));
+        assert!(v.contains(&"rm -rf /run/natlabb/svc/ts-web".to_string()));
+        assert!(v.contains(&"rm -rf /run/natlabb/svc".to_string()));
+    }
+
+    #[test]
+    fn tjanste_diff_startar_bara_om_tjansten() {
+        let (old, pc) = tjanste_topo();
+        let mut new = old.clone();
+        new.node_mut(pc).unwrap().ns.services[0].port = 8080;
+        let p = diff_plan(&old, &new, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.contains(&"pkill -F /run/natlabb/svc/ts-web/s0/service.pid".to_string()));
+        assert!(v.iter().any(|x| x.contains("ip netns exec ts-web nginx ")));
+        // Noden byggs inte om.
+        assert!(!v.contains(&"ip netns del ts-web".to_string()));
+        // Inget händer när inget ändrats.
+        assert_eq!(diff_plan(&old, &old, &PlanOptions::default()).cmds().count(), 0);
+        // En ny nod utan tjänster startar inga processer.
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "u-sw");
+        let pcn = named(&mut t, NodeKind::Pc, "u-pc");
+        t.add_link(sw, pcn);
+        assert!(
+            !lines(&build_plan(&t, &PlanOptions::default()))
+                .iter()
+                .any(|x| x.contains("nginx"))
+        );
     }
 
     #[test]
