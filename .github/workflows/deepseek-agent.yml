@@ -59,7 +59,9 @@ jobs:
   agent:
     needs: gate
     if: needs.gate.outputs.paused == 'false'
-    runs-on: ubuntu-latest
+    # Samma version som CI-jobbet `integration`: paketen (t.ex. snort) finns där, men inte i
+    # ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     # Högsta värdet på GitHub-hostade runners. Agenten har ingen egen tids- eller turgräns.
     timeout-minutes: 360
     permissions:
