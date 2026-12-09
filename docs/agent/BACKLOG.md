@@ -78,14 +78,33 @@ Gemensamt för uppgifterna nedan:
   validering och tester; MCP-schemat och AI-anvisningarna beskriver dem. Mallen "webbserver"
   har en webbserver (Nginx) och en klient på en switch i nätet 10.30.0.0/24, med test.
   README beskriver tjänstefälten, mallen och den uppdaterade mallistan.
-- [ ] DNS-server (Bind9 och dnsmasq).
-  Tjänst DNS med motor Bind9 **och** dnsmasq: zoner med A-, AAAA-, CNAME-, MX- och PTR-poster
-  (tabell i inspektorn), valfri vidarebefordran till en annan DNS i labbet, och lyssnande adress.
-  Datorer i labbet ska kunna få DNS-servern som namnserver (fält på noden; skriv en egen
-  `resolv.conf` via `ip netns exec`, som `/etc/netns/<nod>/resolv.conf`, utan att röra värdens).
-  DHCP-servern i `src/dhcp.rs` kan redan dela ut DNS; koppla ihop så att den föreslår labbets
-  DNS-server. Palettpost "DNS-server". Riktigt test: `dig`/`nslookup` eller `getent hosts` från
-  en dator får rätt svar, för båda motorerna.
+- [x] DNS-server (Bind9 och dnsmasq).
+  Delad i tre mindre uppgifter nedan: först motorerna och planen, sedan gränssnittet, sist
+  namnservern, DHCP, CLI/MCP och dokumentationen.
+- [x] DNS i planen: modell, motorer och konfiguration (Bind9 och dnsmasq).
+  Tjänsten får `ServiceKind::Dns`, motorerna Bind9 och dnsmasq, zoner med A-, AAAA-, CNAME-,
+  MX- och PTR-poster, valfri vidarebefordran och lyssnande adress i `src/model.rs`. `src/dns.rs`
+  skriver `named.conf` och zonfiler för Bind9 samt `dnsmasq.conf` för dnsmasq i tjänstekatalogen
+  och startar och stoppar programmen i nodens namnrymd. `allow.rs` och `deps.rs` får reglerna,
+  planen startar tjänsten efter adresserna och rutterna, `validate` varnar för fel i zoner och
+  adresser, förhandsgranskningen visar "startar DNS-servern (Bind9) på NOD", och
+  `tests/real_dns.rs` hämtar poster med `dig` för båda motorerna.
+  Klart: `ServiceKind::Dns`, `ServiceEngine::{Bind9, Dnsmasq}`, `DnsRecord`, `DnsRecordKind`,
+  `Zone` och DNS-fälten på `Service` i `src/model.rs`; `src/dns.rs` skriver `named.conf`,
+  `dnsmasq.conf` och zonfilerna, kopierar `named` förbi AppArmor-profilen och startar och stoppar
+  motorerna i namnrymden; `allow.rs` och `deps.rs` har reglerna; planen startar tjänsten efter
+  adresserna och rutterna med `undo`; `validate`, förhandsgranskningen och `Edit::SetDevice`
+  hanterar DNS; `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig` för båda
+  motorerna.
+- [ ] DNS i gränssnittet: palettpost, inspektor och liveinfo.
+  Palettposten "DNS-server" skapar en dator med en DNS-tjänst. Inspektorn visar motor, lyssnande
+  adress, vidarebefordran och en tabell över zoner och poster (lägg till, ändra och ta bort), och
+  liveinfon visar om tjänsten kör, de senaste loggraderna och knappen "Starta om".
+- [ ] DNS: nodens namnserver, DHCP-koppling och CLI/MCP.
+  Ett fält på noden väljer en DNS-server i labbet, och planen skriver nodens egen
+  `/etc/netns/<nod>/resolv.conf` (aldrig värdens). DHCP-servern föreslår labbets DNS-server.
+  `Edit::SetDevice` och MCP-schemat får DNS-fälten. README beskriver DNS-servern, mallen och de
+  nya fälten.
 - [ ] Lastbalanserare (HAProxy och Nginx).
   Tjänst lastbalanserare med motor HAProxy **och** Nginx (stream/http upstream): frontend-port,
   lista med backend-adresser och portar, algoritm (round robin, least connections, källa/IP-hash),

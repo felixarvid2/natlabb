@@ -652,12 +652,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             if service_engine.is_some() || service_port.is_some() || service_page.is_some() {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
-                // den, så att t.ex. bara porten kan sättas.
+                // den, så att t.ex. bara porten kan sättas. En ny tjänst får
+                // motorns slag (webb eller DNS).
                 if n.ns.services.is_empty() {
-                    n.ns.services.push(Service::default());
+                    n.ns.services.push(Service {
+                        kind: service_engine.map(|e| e.kind()).unwrap_or_default(),
+                        ..Service::default()
+                    });
                 }
                 let s = &mut n.ns.services[0];
                 if let Some(e) = service_engine {
+                    if e.kind() != s.kind {
+                        bail!(
+                            "service_engine {} passar inte på {}; motorn gäller {}.",
+                            e.label(),
+                            s.kind.label(),
+                            e.kind().label()
+                        );
+                    }
                     s.engine = *e;
                     parts.push(format!("tjänstemotor {}", e.label()));
                 }
@@ -1931,6 +1943,38 @@ mod tests {
         .to_string();
         assert!(e.contains("service_engine"), "{e}");
         assert!(node(&t, "sw").ns.services.is_empty());
+    }
+
+    #[test]
+    fn set_device_dns_engine() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "dns1"})).unwrap();
+        // En ny tjänst får motorns slag.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns1", "service_engine": "bind9"}),
+        )
+        .unwrap();
+        let s = &node(&t, "dns1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].kind, crate::model::ServiceKind::Dns);
+        assert_eq!(s[0].engine, ServiceEngine::Bind9);
+        // En webbservermotor passar inte på DNS-tjänsten.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns1", "service_engine": "nginx"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("passar inte på DNS-servern"), "{e}");
+        assert_eq!(node(&t, "dns1").ns.services[0].engine, ServiceEngine::Bind9);
+        // Båda DNS-motorerna passar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "dns1", "service_engine": "dnsmasq"}),
+        )
+        .unwrap();
+        assert_eq!(node(&t, "dns1").ns.services[0].engine, ServiceEngine::Dnsmasq);
     }
 
     #[test]

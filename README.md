@@ -107,6 +107,23 @@ En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `ser
 
 Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
 
+## DNS-server (tjänster)
+
+En nod kan också ha en DNS-tjänst med motor **Bind9** eller **dnsmasq**. Tjänsten har:
+
+- **Zoner** med poster av slaget A, AAAA, CNAME, MX och PTR. `@` betyder zonen själv, ett namn
+  som `www` ligger i zonen och ett namn som slutar med punkt är fullständigt.
+- **Vidarebefordran** till en annan DNS-server i labbet, en IP-adress per rad. Utan den svarar
+  servern bara för labbets egna zoner.
+- **Lyssnande adress.** Tom betyder alla nodens adresser.
+
+Nätlabb skriver konfigurationen i tjänstekatalogen under `/run/natlabb/svc/<nod>/s<nummer>/`:
+`service.conf` med `named.conf` respektive `dnsmasq.conf`, och för Bind9 också en zonfil per zon
+under `zones/`. Servern startas inuti nodens namnrymd på port 53, så den krockar aldrig med en
+DNS-server på datorn. Bind9 körs som en kopia i tjänstekatalogen, eftersom Ubuntus AppArmor-profil
+bara låter `/usr/sbin/named` läsa under `/etc/bind`; kopian läser labbets egen konfiguration och
+inget på datorn ändras.
+
 ## Routingtabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
@@ -327,7 +344,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-tjänster kräver `bind9` (Bind9) eller `dnsmasq-base` (dnsmasq). Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
@@ -370,6 +387,7 @@ Källkoden ligger i `src/`:
 | `model.rs` | Topologin: enheter, kablar och gränssnitt |
 | `plan.rs` | Kommandona som bygger, river och ändrar nätet |
 | `validate.rs` | Kontrollerna före bygget |
+| `services.rs`, `dns.rs` | Tjänsterna i labbens noder (webb och DNS) |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |

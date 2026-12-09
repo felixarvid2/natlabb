@@ -345,6 +345,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
+        ["sh", "-c", script, ..] if *script == crate::dns::setup_script() => {
+            // Skriptet skriver DNS-serverns konfiguration och zoner.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
         ["sh", "-c", script, ..] if script.starts_with("mkdir -p ") => {
             i.res = Some(Resource::new(ResKind::File, dhcp::RUN_DIR, None));
             i.effect = Effect::Create;

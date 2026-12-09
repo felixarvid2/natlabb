@@ -1095,9 +1095,24 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             continue;
         }
         let mut ports: Vec<u16> = Vec::new();
-        for s in &n.ns.services {
+        let addr = crate::services::node_addr(t, n);
+        for (i, s) in n.ns.services.iter().enumerate() {
             let port = crate::services::port(s);
             let who = format!("{} ({}) i {}", s.kind.label(), s.engine.label(), n.name);
+            if s.engine.kind() != s.kind {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{} i {} är {} men motorn {} passar inte. Byt motor.",
+                        s.engine.label(),
+                        n.name,
+                        s.kind.label(),
+                        s.engine.label()
+                    ),
+                );
+            }
             if ports.contains(&port) {
                 error(
                     out,
@@ -1122,15 +1137,24 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
+            if s.kind == crate::model::ServiceKind::Dns {
+                for msg in crate::dns::problems(n, i, addr.as_deref()) {
+                    warning(out, Some(n.id), None, msg);
+                }
+            }
         }
-        if crate::services::node_addr(t, n).is_none() {
+        if n.ns
+            .services
+            .iter()
+            .any(|s| s.kind == crate::model::ServiceKind::Web)
+            && addr.is_none()
+        {
             warning(
                 out,
                 Some(n.id),
                 None,
                 format!(
-                    "{} i {} har ingen IPv4-adress att visa på startsidan. Ge enheten en adress.",
-                    n.ns.services[0].kind.label(),
+                    "webbservern i {} har ingen IPv4-adress att visa på startsidan. Ge enheten en adress.",
                     n.name
                 ),
             );
@@ -2657,6 +2681,37 @@ mod tests {
         // Olika portar går bra.
         t.node_mut(p).unwrap().ns.services[1].port = 8080;
         assert!(!has_errors(&validate(&t)), "{:?}", validate(&t));
+    }
+
+    #[test]
+    fn dns_services_are_checked() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine: crate::model::ServiceEngine::Bind9,
+            listen: "10.55.0.1".into(),
+            zones: vec![crate::model::Zone {
+                name: "example.se".into(),
+                records: vec![crate::model::DnsRecord {
+                    kind: crate::model::DnsRecordKind::A,
+                    name: "www".into(),
+                    value: "10.55.0.10".into(),
+                    ..crate::model::DnsRecord::default()
+                }],
+            }],
+            ..crate::model::Service::default()
+        }];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "giltig IPv4"));
+        // En A-post med fel värde varnas.
+        let mut bad = t.clone();
+        bad.node_mut(p).unwrap().ns.services[0].zones[0].records[0].value = "inte-en-adress".into();
+        assert!(has(&validate(&bad), Severity::Warning, "giltig IPv4"));
+        // En motor som inte passar slaget av tjänst är ett fel.
+        let mut wrong = t.clone();
+        wrong.node_mut(p).unwrap().ns.services[0].engine = crate::model::ServiceEngine::Nginx;
+        assert!(has(&validate(&wrong), Severity::Error, "passar inte"));
     }
 
     #[test]

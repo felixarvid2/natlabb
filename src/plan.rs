@@ -2703,6 +2703,84 @@ mod tests {
         );
     }
 
+    fn dns_topo(engine: crate::model::ServiceEngine) -> (Topology, NodeId) {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "td-sw");
+        let dns = named(&mut t, NodeKind::Pc, "td-dns");
+        let l = t.add_link(sw, dns);
+        t.link_mut(l).unwrap().b.iface.name = "eth0".into();
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.58.0.1/24".into()];
+        t.node_mut(dns).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine,
+            zones: vec![crate::model::Zone {
+                name: "example.se".into(),
+                records: vec![crate::model::DnsRecord {
+                    kind: crate::model::DnsRecordKind::A,
+                    name: "www".into(),
+                    value: "10.58.0.10".into(),
+                    ..crate::model::DnsRecord::default()
+                }],
+            }],
+            ..crate::model::Service::default()
+        }];
+        (t, dns)
+    }
+
+    #[test]
+    fn dns_tjanster_startar_efter_adresserna() {
+        let (t, _) = dns_topo(crate::model::ServiceEngine::Bind9);
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        assert!(pos("ip addr add 10.58.0.1/24 dev eth0") < pos("/named -c "));
+        // Konfigurationen och zonfilerna skrivs före starten.
+        assert!(pos("natlabb-dns") < pos("/named -c "));
+        assert_eq!(p.steps.last().unwrap().title, "Tjänster");
+        // Bind9 startas som kopian i tjänstekatalogen, och stoppet tar pid-filen.
+        let start = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a.ends_with("/named")))
+            .unwrap();
+        assert_eq!(start.argv[4], "/run/natlabb/svc/td-dns/s0/named");
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/td-dns/s0/service.pid"].map(String::from)[..])
+        );
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.len() > 2 && c.argv[2] == crate::dns::setup_script())
+            .unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/td-dns/s0"].map(String::from)[..])
+        );
+        // dnsmasq startas med tjänstens konfiguration.
+        let (t, _) = dns_topo(crate::model::ServiceEngine::Dnsmasq);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(
+            v.iter().any(|x| x.contains(
+                "dnsmasq --conf-file=/run/natlabb/svc/td-dns/s0/service.conf --pid-file=/run/natlabb/svc/td-dns/s0/service.pid --log-facility=/run/natlabb/svc/td-dns/s0/access.log"
+            )),
+            "{v:?}"
+        );
+        // En ändrad zon startar bara om tjänsten, inte noden.
+        let (old, dns) = dns_topo(crate::model::ServiceEngine::Bind9);
+        let mut new = old.clone();
+        new.node_mut(dns).unwrap().ns.services[0].zones[0].records[0].value = "10.58.0.11".into();
+        let v = lines(&diff_plan(&old, &new, &PlanOptions::default()));
+        assert!(v.contains(&"pkill -F /run/natlabb/svc/td-dns/s0/service.pid".to_string()));
+        assert!(v.iter().any(|x| x.contains("natlabb-dns")));
+        assert!(v.iter().any(|x| x.contains("/named -c ")));
+        assert!(!v.contains(&"ip netns del td-dns".to_string()));
+    }
+
     #[test]
     fn container_diff_ny_och_borttagen() {
         let old = ct_topo();

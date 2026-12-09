@@ -21,7 +21,7 @@
 //! Namnrymden har egna portar, så en webbserver på port 80 i labbet krockar
 //! aldrig med en webbserver på datorn.
 
-use crate::model::{Node, Service, ServiceEngine, Topology};
+use crate::model::{Node, Service, ServiceEngine, ServiceKind, Topology};
 
 /// Mappen (som root) för tjänsternas filer.
 pub const RUN_DIR: &str = "/run/natlabb/svc";
@@ -34,6 +34,9 @@ pub const SETUP_NAME: &str = "natlabb-service";
 
 /// Tjänstens port, eller tjänstens standardport om den är 0.
 pub fn port(s: &Service) -> u16 {
+    if s.kind == ServiceKind::Dns {
+        return ServiceKind::Dns.default_port();
+    }
     if s.port == 0 { WEB_PORT } else { s.port }
 }
 
@@ -249,9 +252,13 @@ fn apache_conf(p: &Paths, port: u16) -> String {
 pub fn config(n: &Node, index: usize) -> String {
     let p = paths(&n.name, index);
     let s = &n.ns.services[index];
+    if s.kind == ServiceKind::Dns {
+        return crate::dns::config(n, index);
+    }
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
         ServiceEngine::Apache => apache_conf(&p, port(s)),
+        ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => String::new(),
     }
 }
 
@@ -296,6 +303,9 @@ pub fn base64(text: &str) -> String {
 /// argv (utan `ip netns exec`, som planen lägger till) som skriver tjänstens
 /// konfiguration och startsida. `addr` hamnar på startsidan.
 pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
+    if n.ns.services[index].kind == ServiceKind::Dns {
+        return crate::dns::setup_argv(n, index, addr);
+    }
     let p = paths(&n.name, index);
     let page = page_html(&n.name, addr, &n.ns.services[index].page);
     [
@@ -310,9 +320,11 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     .to_vec()
 }
 
-/// Är `p` ett tjänsteprogram (nginx eller apache2)?
+/// Är `p` ett tjänsteprogram (nginx, apache2, named eller dnsmasq)? En kopia
+/// av `named` i tjänstekatalogen räknas också (se `crate::dns`).
 pub fn is_start(p: &str) -> bool {
-    ServiceEngine::from_program(p).is_some()
+    let name = p.rsplit('/').next().unwrap_or(p);
+    ServiceEngine::from_program(name).is_some()
 }
 
 /// argv (utan `ip netns exec`) som startar tjänsten i bakgrunden. Programmet
@@ -336,6 +348,7 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
             "-f".to_string(),
             p.conf,
         ],
+        ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => crate::dns::start_argv(n, index),
     }
 }
 
@@ -395,7 +408,18 @@ pub fn start_line(argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
-    let e = ServiceEngine::from_program(prog)?;
+    let name = prog.rsplit('/').next().unwrap_or(prog);
+    let e = ServiceEngine::from_program(name)?;
+    // dnsmasq kör också DHCP i labben. Bara DNS-formen har en
+    // konfigurationsfil i tjänstekatalogen (`--conf-file=...`).
+    if e == ServiceEngine::Dnsmasq
+        && !a.iter().any(|x| {
+            x.strip_prefix("--conf-file=")
+                .is_some_and(crate::dns::conf_path_ok)
+        })
+    {
+        return None;
+    }
     Some(format!("startar {} ({}) på {ns}", e.kind().label(), e.label()))
 }
 
@@ -603,6 +627,83 @@ mod tests {
         assert_eq!(parse_pid("0\n"), None);
         assert_eq!(parse_pid(""), None);
         assert_eq!(parse_pid("inte ett tal"), None);
+    }
+
+    #[test]
+    fn dns_tjanster() {
+        let mut n = node();
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            ..Service::default()
+        };
+        assert_eq!(port(&n.ns.services[0]), 53);
+        assert!(config(&n, 0).contains("listen-on port 53"));
+        let a = start_argv(&n, 0);
+        assert_eq!(a[0], "/run/natlabb/svc/pc1/s0/named");
+        assert_eq!(a[2], "/run/natlabb/svc/pc1/s0/service.conf");
+        let sv: Vec<&str> = a.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/pc1/s0/service.pid")
+        );
+        assert!(is_start("/run/natlabb/svc/pc1/s0/named"));
+
+        let mut argv = vec![
+            "ip".to_string(),
+            "netns".to_string(),
+            "exec".to_string(),
+            n.name.clone(),
+        ];
+        argv.extend(a);
+        assert_eq!(
+            start_line(&argv).as_deref(),
+            Some("startar DNS-servern (Bind9) på pc1")
+        );
+
+        // dnsmasq utan DHCP: start- och stoppkommandona.
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Dnsmasq,
+            ..Service::default()
+        };
+        let a = start_argv(&n, 0);
+        assert_eq!(a[0], "dnsmasq");
+        assert!(a.contains(&"--conf-file=/run/natlabb/svc/pc1/s0/service.conf".to_string()));
+        let mut argv = vec![
+            "ip".to_string(),
+            "netns".to_string(),
+            "exec".to_string(),
+            n.name.clone(),
+        ];
+        argv.extend(a);
+        assert_eq!(
+            start_line(&argv).as_deref(),
+            Some("startar DNS-servern (dnsmasq) på pc1")
+        );
+        assert_eq!(describe(&n.ns.services[0]), "DNS-servern (dnsmasq) på port 53");
+
+        // En DHCP-server med dnsmasq är ingen DNS-tjänst.
+        let dhcp: Vec<String> = [
+            "ip",
+            "netns",
+            "exec",
+            "pc1",
+            "dnsmasq",
+            "--port=0",
+            "--pid-file=/run/natlabb/dhcp/pc1.pid",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert!(start_line(&dhcp).is_none());
+        // Konfigurationen skrivs av DNS-skriptet, inte tjänsteskriptet.
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            ..Service::default()
+        };
+        let s = setup_argv(&n, 0, "");
+        assert_eq!(&s[..4], ["sh", "-c", crate::dns::setup_script(), "natlabb-dns"]);
     }
 
     #[test]

@@ -854,6 +854,27 @@ mod tests {
         let p = pv(None, &t, None);
         assert_eq!(p.services, ["startar webbservern (Nginx) på pc1"]);
         assert!(p.to_text(false).contains("startar webbservern (Nginx) på pc1"));
+        // DNS-tjänsterna visas också, för båda motorerna.
+        t.node_mut(pc1).unwrap().ns.services = vec![
+            crate::model::Service {
+                kind: crate::model::ServiceKind::Dns,
+                engine: crate::model::ServiceEngine::Bind9,
+                ..crate::model::Service::default()
+            },
+            crate::model::Service {
+                kind: crate::model::ServiceKind::Dns,
+                engine: crate::model::ServiceEngine::Dnsmasq,
+                ..crate::model::Service::default()
+            },
+        ];
+        let p = pv(None, &t, None);
+        assert_eq!(
+            p.services,
+            [
+                "startar DNS-servern (Bind9) på pc1",
+                "startar DNS-servern (dnsmasq) på pc1"
+            ]
+        );
         // En tjänst som redan är byggd och orörd startas inte om.
         let mut old = t.clone();
         old.node_mut(pc1).unwrap().pos = [5.0, 5.0];

@@ -12,6 +12,7 @@ pub mod control;
 pub mod deps;
 pub mod dhcp;
 pub mod discover;
+pub mod dns;
 pub mod exec;
 pub mod export;
 pub mod helper;
