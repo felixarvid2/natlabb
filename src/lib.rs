@@ -6,6 +6,7 @@ pub mod allow;
 pub mod annotate;
 pub mod azure;
 pub mod backend;
+pub mod balance;
 pub mod capture;
 pub mod container;
 pub mod control;

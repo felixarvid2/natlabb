@@ -1123,6 +1123,11 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
+            if s.kind == crate::model::ServiceKind::Balancer {
+                for message in crate::balance::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
         }
         // Bara en webbserver har en startsida som behöver en adress.
         if let Some(w) =
@@ -2773,5 +2778,28 @@ mod tests {
             has(&ps, Severity::Warning, "Namnservern \"inte-en-adress\""),
             "{ps:?}"
         );
+    }
+
+    #[test]
+    fn balancer_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Haproxy,
+            ..crate::model::Service::default()
+        };
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "inga backends"), "{ps:?}");
+
+        let mut t2 = t.clone();
+        t2.node_mut(p).unwrap().ns.services[0].backends = vec![crate::model::Backend {
+            addr: "inte-en-adress".into(),
+            port: 0,
+        }];
+        let ps = validate(&t2);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "inga backends"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "är inte en giltig adress"), "{ps:?}");
     }
 }

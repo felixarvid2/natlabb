@@ -2822,6 +2822,44 @@ mod tests {
     }
 
     #[test]
+    fn lastbalanseraren_startar_och_angras() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "lb-sw");
+        let pc = named(&mut t, NodeKind::Pc, "lb-lb");
+        t.add_link(sw, pc);
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Haproxy,
+            backends: vec![crate::model::Backend {
+                addr: "10.0.0.2".into(),
+                port: 0,
+            }],
+            ..crate::model::Service::default()
+        }];
+        let p = build_plan(&t, &PlanOptions::default());
+        // Konfigurationen skrivs före starten och tas bort när den ångras.
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == "natlabb-service"))
+            .unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/lb-lb/s0"].map(String::from)[..])
+        );
+        // HAProxy startas i nodens namnrymd, och ångras med pid-filen.
+        let start = p.cmds().find(|c| c.argv.iter().any(|a| a == "haproxy")).unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/lb-lb/s0/service.pid"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar tjänsten innan namnrymden tas bort.
+        let down = teardown_plan(&t);
+        assert!(stops(&down, "/run/natlabb/svc/lb-lb/s0/service.pid"));
+    }
+
+    #[test]
     fn nodens_resolv_conf_skrivs_och_tas_bort() {
         let mut t = Topology::default();
         let sw = named(&mut t, NodeKind::Switch, "rv-sw");

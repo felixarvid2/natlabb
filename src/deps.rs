@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 23] = [
+static TOOLS: [Tool; 24] = [
     tool(
         "ip",
         "iproute2",
@@ -122,6 +122,12 @@ static TOOLS: [Tool; 23] = [
         "apache2",
         "apache2",
         "kör webbserver-tjänster med Apache i labben",
+        false,
+    ),
+    tool(
+        "haproxy",
+        "haproxy",
+        "kör lastbalanseraren med HAProxy i labben",
         false,
     ),
     tool(
@@ -248,6 +254,10 @@ mod tests {
                 .any(|x| x.cmd == "nginx" && x.package == "nginx" && !x.manual)
         );
         assert!(t.iter().any(|x| x.cmd == "apache2" && x.package == "apache2"));
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "haproxy" && x.package == "haproxy" && !x.required && !x.manual)
+        );
     }
 
     #[test]
