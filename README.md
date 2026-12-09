@@ -14,7 +14,7 @@ Ladda ner `natlabb_<version>_amd64.deb` från [Releases](https://github.com/feli
 sudo apt install ./natlabb_*_amd64.deb
 ```
 
-Paketet drar in det programmet behöver. Open vSwitch, tcpdump, nftables och QEMU följer med som rekommenderade paket. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
+Paketet drar in det programmet behöver. Open vSwitch, tcpdump, nftables, QEMU, dnsmasq-base och isc-dhcp-client följer med som rekommenderade paket. Wireshark är valfritt och installeras från programmet om du vill ha det. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
 
 Första gången visas ett välkomstfönster. Där kan du gå igenom en guide på fem minuter som bygger ett första nät steg för steg, öppna en färdig labb eller börja med en tom ritning. Fönstret kontrollerar också att det som behövs finns på datorn och kan installera det som saknas. Det går att öppna igen under Hjälp → **Välkommen och guide**.
 
@@ -66,6 +66,58 @@ I läget Bygg direkt tar knappen **Töm** ner nätet och byter till läget Bygg 
 
 **Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
 
+## DHCP
+
+Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett VLAN-subgränssnitt. Markera enheten, välj gränssnittet i högerpanelen och ställ in:
+
+- **Pool:** första och sista adressen som delas ut, till exempel 10.10.10.100–10.10.10.150.
+- **Gateway** och **DNS**, som följer med svaret till klienten.
+- **Lease-tid:** hur länge en klient får behålla adressen.
+
+Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
+
+Ligger servern på ett annat nät sätter du en **DHCP-relä** på routern. Ange vilka gränssnitt som ska vidarebefordra och serverns IP-adress.
+
+DHCP-servern är dnsmasq (paketet `dnsmasq-base`) och klienten är dhclient (paketet `isc-dhcp-client`). Båda körs inuti labbets namnrymder.
+
+Inspektorn för en DHCP-server visar **Aktiva lån** och **DHCP-logg**. Loggen visar de fyra stegen i DORA: Discover, Offer, Request och Ack. Är poolen slut visas den i rött.
+
+Valideringen före bygget varnar bland annat för pooler utanför nätet, pooler som är mindre än antalet klienter, klienter utan server och två servrar i samma nät. Hjälp → **Så fungerar DHCP i Nätlabb** förklarar stegen.
+
+Mallen **dhcp** ("Labb: DHCP och relä") visar router on a stick med VLAN 10 och 20. Routern r1 är DHCP-server för VLAN 10. För VLAN 20 vidarebefordrar r1 till en egen DHCP-server, dhcp1.
+
+## Routingtabell, ARP och MAC-tabell
+
+Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
+
+Inspektorn för en switch visar **MAC-tabellen**: MAC-adress, VLAN, port, typ (dynamisk, statisk eller lokal) och ålder. Du kan filtrera på VLAN, port eller MAC. Tryck **Uppdatera**, eller låt tabellen uppdateras av sig själv. En adress som har bytt port markeras. Fungerar för Linux-bryggor och Open vSwitch.
+
+I terminalen: `sudo natlabb mac FIL SWITCH` och `natlabb routes FIL ENHET`. Som root visar `routes` den riktiga tabellen om nätet är byggt.
+
+## Felsök nätet
+
+Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj **Följ vägen härifrån…**.
+
+1. Välj **Från** och **Till**. Det kan vara en enhet eller en IP-adress.
+2. **Följ vägen** markerar vägen på ritningen med gröna, numrerade hopp. Stannar paketet någonstans markeras det i rött, med orsaken.
+3. **Sök fel i hela nätet** letar efter vanliga fel: saknad adress, saknad route, fel default gateway, gränssnitt som är nere, fel nätmask, VLAN- och trunkproblem, att vidarebefordran av routern är av, saknad returroute, brandväggsregler och att nätet inte är byggt.
+
+Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett förslag på åtgärd. Brandväggsregler läses inte, så de är alltid en hypotes. **Tillämpa…** visar ändringen och frågar först.
+
+**Läs av det byggda nätet** jämför ritningen med det som finns i datorns kärna just nu. **Kopiera rapporten** lägger texten på urklipp, så du kan klistra in den i en AI.
+
+I terminalen: `natlabb trace FIL FRÅN TILL [--live]` och `natlabb troubleshoot FIL [--live]`. Kommandona ändrar ingenting.
+
+## Wireshark
+
+Högerklicka på en kabel och välj **Öppna i Wireshark vid …** eller **Fånga till PCAP-fil vid …**. Det finns också knappar för varje gränssnitt i inspektorn.
+
+Wireshark körs som din användare. Paketen kommer från tcpdump, som hjälpprocessen kör som root, genom en FIFO. Wireshark behöver alltså inte köras som root.
+
+Fångstfilter kontrolleras innan start, och bara BPF-uttryck godkänns. Visningsfilter är filter i Wireshark. Exempel: `icmp`, `arp`, `port 67 or port 68` (DHCP) och `vlan`.
+
+Saknas Wireshark visar programmet en dialog som kan installera det (paketet `wireshark`). Fliken Fångst i Nätlabb fungerar utan Wireshark.
+
 ## Mallar
 
 Under **Arkiv → Mallar** finns färdiga nät:
@@ -77,6 +129,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | 02a | VXLAN mellan två värdar (labb 02A) |
 | vm | Koppling till en riktig virtuell maskin |
 | nordvik | Hela Nordvik-nätet, M-1 till M-3: router on a stick med VLAN-subgränssnitt, nftables-regler, Göteborg som datorn själv och VXLAN till Borås |
+| dhcp | Labb: DHCP och relä. Router on a stick med VLAN 10 och 20, DHCP på r1 och en separat server som r1 reläar för VLAN 20 |
 
 ## Egna skript och nät som redan finns
 
@@ -144,15 +197,25 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
+Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
+
+AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
+
+Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv kopplar in läser uppgifterna.
+
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 sudo natlabb apply FIL               # bygger nätet från filen
 sudo natlabb teardown FIL            # river nätet från filen
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
+sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
+natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
+natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser
+natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
 natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
@@ -165,6 +228,9 @@ natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. Wireshark kräver paketet `wireshark`.
+- Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
+- Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
 - Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
 
@@ -177,11 +243,26 @@ Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+
 ## Utveckling
 
 ```
-cargo test                                             # 86 tester
+cargo test                                             # enhetstester och regressionstester
 NATLABB_REAL=1 cargo test --lib plan -- --ignored --test-threads=1   # riktig inkrementell test, kör som root
 ```
 
 Det riktiga testet ändrar nätet på datorn. Kör det bara i en VM.
+
+### Tester
+
+`cargo test` kör enhetstester och testerna i tests/plan_regressions.rs (planens kommandon och CLI:ts kontroll före bygget). De bygger inget i kärnan.
+
+De riktiga nättesterna (tests/real_l2_l3.rs, tests/real_overlay.rs) bygger riktiga namnrymder, veth-par, bryggor, Open vSwitch, VLAN, VXLAN och TAP, kontrollerar kärnans tillstånd med ping och `ip`, och river allt efteråt. De hoppar över sig själva (med en notis) om de inte körs som root med NATLABB_REAL=1:
+
+    cargo test --no-default-features --test '*' --no-run   # bygg som vanlig användare
+    sudo env NATLABB_REAL=1 target/debug/deps/real_l2_l3-<hash> --test-threads=1 --nocapture
+    # eller, om du redan är root:
+    NATLABB_REAL=1 cargo test --test '*' -- --test-threads=1
+
+Kör dem med --test-threads=1. Varje test har ett eget namnprefix (it1, it2, ...) och rör inte resurser det inte skapat. Tester som behöver Open vSwitch (openvswitch-switch måste köra) eller VLAN-undergränssnitt (kärnmodulen 8021q) hoppar över sig själva när det saknas. CI kör dem i jobbet `integration` (.github/workflows/ci.yml).
+
+CI (GitHub Actions) körs på varje pull request och varje push till main: `cargo fmt --check`, `clippy -D warnings`, tester, `cargo audit`, release-bygge och bygge utan GUI, samt jobbet `integration` med de riktiga nättesterna.
 
 Källkoden ligger i `src/`:
 

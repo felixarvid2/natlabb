@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use eframe::egui::{self, Color32, Key, Modifiers, RichText, TextStyle};
 
 use super::canvas::Selection;
+use crate::capture;
 use crate::helper::JobId;
-use crate::model::{NodeId, NodeKind, Topology};
+use crate::model::{LinkId, NodeId, NodeKind, Topology};
 use crate::validate::{Problem, Severity};
 
 /// Så många rader sparas som mest i en konsol eller fångst.
@@ -66,8 +67,27 @@ impl Console {
     }
 }
 
+/// Vart fångsten visas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CapKind {
+    /// Text i fliken Fångst.
+    #[default]
+    Text,
+    /// Skickas till Wireshark.
+    Wireshark,
+    /// Skrivs till en PCAP-fil (och visas som text).
+    Pcap,
+}
+
 /// En trafikfångst på ett gränssnitt.
 pub struct Capture {
+    pub kind: CapKind,
+    /// "Fångar på pc1 eth0 (mot br1)".
+    pub label: String,
+    /// Kabeln och änden fångsten hör till (för "Öppna i Wireshark").
+    pub point: Option<(LinkId, Option<NodeId>)>,
+    /// FIFO som Wireshark läser från.
+    pub fifo: Option<std::path::PathBuf>,
     pub id: u64,
     pub title: String,
     pub ns: Option<String>,
@@ -203,10 +223,15 @@ pub enum BottomAction {
     },
     CancelConsole(u64),
     /// Text till stdin på VM:en som konsolen är kopplad till.
-    SendInput { console: u64, text: String },
+    SendInput {
+        console: u64,
+        text: String,
+    },
     CloseConsole(u64),
     /// Starta (om) fångsten med nuvarande filter.
     StartCapture(u64),
+    /// Öppna fångstpunkten i Wireshark.
+    OpenWireshark(u64),
     StopCapture(u64),
     CloseCapture(u64),
     CancelScript,
@@ -328,7 +353,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
                 .clicked()
             {
                 if c.attached {
-                    actions.push(BottomAction::SendInput { console: c.id, text: "\x03".into() });
+                    actions.push(BottomAction::SendInput {
+                        console: c.id,
+                        text: "\x03".into(),
+                    });
                 } else {
                     actions.push(BottomAction::CancelConsole(c.id));
                 }
@@ -384,7 +412,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         }
         if c.job.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::C)) {
             if c.attached {
-                actions.push(BottomAction::SendInput { console: c.id, text: "\x03".into() });
+                actions.push(BottomAction::SendInput {
+                    console: c.id,
+                    text: "\x03".into(),
+                });
             } else {
                 actions.push(BottomAction::CancelConsole(c.id));
             }
@@ -415,7 +446,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         c.focus_input = true;
         if c.attached {
             // En körande VM: texten går rakt till dess serieport (ekot kommer därifrån).
-            actions.push(BottomAction::SendInput { console: c.id, text: format!("{line}\n") });
+            actions.push(BottomAction::SendInput {
+                console: c.id,
+                text: format!("{line}\n"),
+            });
         } else if !line.is_empty() {
             if c.history.last() != Some(&line) {
                 c.history.push(line.clone());
@@ -576,6 +610,11 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
     let Some(c) = st.captures.iter_mut().find(|c| c.id == active) else {
         return;
     };
+    if !c.label.is_empty() {
+        ui.label(RichText::new(format!("Fångar på {}", c.label)).strong());
+    }
+    let filter_err = capture::check_capture_filter(&c.filter).err();
+    let text_kind = c.kind == CapKind::Text;
     ui.horizontal(|ui| {
         ui.label("Filter:");
         let resp = ui.add(
@@ -583,25 +622,57 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
                 .desired_width(260.0)
                 .hint_text("t.ex. icmp, arp eller udp port 4789"),
         );
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.checkbox(&mut c.show_mac, "-e (visa MAC)");
-        if c.job.is_some() {
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && filter_err.is_none();
+        if text_kind {
+            ui.checkbox(&mut c.show_mac, "-e (visa MAC)");
+        }
+        if !text_kind {
+            if c.job.is_some() && ui.button("Stoppa").clicked() {
+                actions.push(BottomAction::StopCapture(c.id));
+            }
+        } else if c.job.is_some() {
             if ui.button("Stopp").clicked() {
                 actions.push(BottomAction::StopCapture(c.id));
             }
             if ui
-                .button("Starta om")
+                .add_enabled(filter_err.is_none(), egui::Button::new("Starta om"))
                 .on_hover_text("Startar om med filtret och inställningarna")
                 .clicked()
                 || enter
             {
                 actions.push(BottomAction::StartCapture(c.id));
             }
-        } else if ui.button("Start").clicked() || enter {
+        } else if ui
+            .add_enabled(filter_err.is_none(), egui::Button::new("Start"))
+            .clicked()
+            || enter
+        {
             actions.push(BottomAction::StartCapture(c.id));
+        }
+        if c.point.is_some()
+            && ui
+                .button("Öppna i Wireshark")
+                .on_hover_text("Öppnar den här fångstpunkten i Wireshark")
+                .clicked()
+        {
+            actions.push(BottomAction::OpenWireshark(c.id));
         }
         if ui.button("Rensa").clicked() {
             c.lines.clear();
+        }
+    });
+    if let Some(e) = &filter_err {
+        ui.colored_label(
+            Color32::from_rgb(240, 100, 100),
+            format!("Filtret är ogiltigt: {e}"),
+        );
+    }
+    ui.horizontal(|ui| {
+        ui.weak("Exempel:");
+        for ex in ["icmp", "arp", "port 67 or port 68", "vlan"] {
+            if ui.small_button(ex).on_hover_text("Fyller i filtret").clicked() {
+                c.filter = ex.to_string();
+            }
         }
     });
     let dark = ui.visuals().dark_mode;
@@ -652,8 +723,13 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon).color(color));
                     let resp = ui.selectable_label(false, &p.message);
-                    let show = clickable && ui.small_button("Visa").on_hover_text("Markera i ritytan").clicked();
-                    if show || (clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked()) {
+                    let show = clickable
+                        && ui
+                            .small_button("Visa")
+                            .on_hover_text("Markera i ritytan")
+                            .clicked();
+                    if show || (clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked())
+                    {
                         if let Some(l) = p.link {
                             actions.push(BottomAction::Select(Selection::Link(l)));
                         } else if let Some(n) = p.node {

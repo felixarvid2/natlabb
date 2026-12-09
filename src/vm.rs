@@ -85,7 +85,9 @@ pub fn find_image(id: &str) -> Option<&'static ImageInfo> {
 }
 
 fn data_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("natlabb")
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("natlabb")
 }
 
 /// `~/.local/share/natlabb/images`.
@@ -95,7 +97,10 @@ pub fn images_dir() -> PathBuf {
 
 /// `~/.local/share/natlabb/vms/<namn>`: VM:ens egen disk och cloud-init-data.
 pub fn vm_dir(vm_name: &str) -> PathBuf {
-    let safe: String = vm_name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
+    let safe: String = vm_name
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .collect();
     data_dir().join("vms").join(safe)
 }
 
@@ -114,7 +119,9 @@ fn parse_content_length(headers: &str) -> u64 {
         .lines()
         .filter_map(|l| {
             let (k, v) = l.split_once(':')?;
-            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<u64>().ok())?
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<u64>().ok())?
         })
         .rfind(|n| *n > 0)
         .unwrap_or(0)
@@ -127,9 +134,16 @@ pub fn download_image(img: &ImageInfo, progress: &dyn Fn(u64, u64)) -> anyhow::R
     let curl = deps::find_in_path("curl").context("Programmet curl saknas. Installera paketet curl.")?;
     std::fs::create_dir_all(images_dir()).context("Kunde inte skapa katalogen för avbilder")?;
     let dest = image_path(img);
-    let part = dest.with_extension(format!("{}.part", dest.extension().and_then(|e| e.to_str()).unwrap_or("img")));
-    let head = Command::new(&curl).args(["-sIL", "--max-time", "30", img.url]).output();
-    let total = head.map(|o| parse_content_length(&String::from_utf8_lossy(&o.stdout))).unwrap_or(0);
+    let part = dest.with_extension(format!(
+        "{}.part",
+        dest.extension().and_then(|e| e.to_str()).unwrap_or("img")
+    ));
+    let head = Command::new(&curl)
+        .args(["-sIL", "--max-time", "30", img.url])
+        .output();
+    let total = head
+        .map(|o| parse_content_length(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(0);
     let _ = std::fs::remove_file(&part);
     let mut child = Command::new(&curl)
         .args(["-fsSL", "--retry", "3", "-o"])
@@ -177,8 +191,14 @@ pub struct Prepared {
 fn disk_format(path: &Path) -> &'static str {
     use std::io::Read;
     let mut magic = [0u8; 4];
-    let ok = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok();
-    if ok && magic == *b"QFI\xfb" { "qcow2" } else { "raw" }
+    let ok = std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok();
+    if ok && magic == *b"QFI\xfb" {
+        "qcow2"
+    } else {
+        "raw"
+    }
 }
 
 /// Citerar en text för YAML med enkla citationstecken.
@@ -213,7 +233,12 @@ fn config_hash(node: &Node, mac: &str) -> String {
 fn write_seed_files(dir: &Path, node: &Node, mac: &str) -> anyhow::Result<()> {
     let v = &node.vm;
     std::fs::create_dir_all(dir)?;
-    let meta = format!("instance-id: {}-{}\nlocal-hostname: {}\n", node.name, config_hash(node, mac), node.name);
+    let meta = format!(
+        "instance-id: {}-{}\nlocal-hostname: {}\n",
+        node.name,
+        config_hash(node, mac),
+        node.name
+    );
     let user = format!(
         "#cloud-config\n\
          hostname: {host}\n\
@@ -237,7 +262,12 @@ fn write_seed_files(dir: &Path, node: &Node, mac: &str) -> anyhow::Result<()> {
         user = yq(v.user_or_default()),
         pw = yq(v.password_or_default()),
     );
-    let addrs: Vec<&str> = v.addrs.iter().map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
+    let addrs: Vec<&str> = v
+        .addrs
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .collect();
     let mut net = format!(
         "version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: {}\n    set-name: eth0\n",
         yq(mac)
@@ -252,7 +282,10 @@ fn write_seed_files(dir: &Path, node: &Node, mac: &str) -> anyhow::Result<()> {
         let gw = v.gateway.trim();
         if !gw.is_empty() {
             let dest = if gw.contains(':') { "::/0" } else { "0.0.0.0/0" };
-            net.push_str(&format!("    routes:\n      - to: {dest}\n        via: {}\n", yq(gw)));
+            net.push_str(&format!(
+                "    routes:\n      - to: {dest}\n        via: {}\n",
+                yq(gw)
+            ));
         }
     }
     std::fs::write(dir.join("meta-data"), meta)?;
@@ -266,7 +299,11 @@ fn make_seed_iso(dir: &Path) -> anyhow::Result<()> {
     let iso = dir.join("seed.iso");
     let _ = std::fs::remove_file(&iso);
     let run = |prog: PathBuf, args: Vec<std::ffi::OsString>| -> anyhow::Result<()> {
-        let out = Command::new(&prog).args(&args).current_dir(dir).output().context("Kunde inte starta programmet")?;
+        let out = Command::new(&prog)
+            .args(&args)
+            .current_dir(dir)
+            .output()
+            .context("Kunde inte starta programmet")?;
         if !out.status.success() {
             bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -280,7 +317,14 @@ fn make_seed_iso(dir: &Path) -> anyhow::Result<()> {
     }
     let iso_args = |first: Vec<&str>| -> Vec<std::ffi::OsString> {
         let mut a: Vec<std::ffi::OsString> = first.into_iter().map(Into::into).collect();
-        a.extend(["-output".into(), iso.clone().into(), "-volid".into(), "cidata".into(), "-joliet".into(), "-rock".into()]);
+        a.extend([
+            "-output".into(),
+            iso.clone().into(),
+            "-volid".into(),
+            "cidata".into(),
+            "-joliet".into(),
+            "-rock".into(),
+        ]);
         a.extend(files.iter().map(|f| (*f).into()));
         a
     };
@@ -290,7 +334,9 @@ fn make_seed_iso(dir: &Path) -> anyhow::Result<()> {
     if let Some(p) = deps::find_in_path("xorriso") {
         return run(p, iso_args(vec!["-as", "mkisofs"])).context("xorriso misslyckades");
     }
-    bail!("Programmet cloud-localds saknas. Installera paketet cloud-image-utils (eller genisoimage) så kan VM:en få inloggning och adresser.")
+    bail!(
+        "Programmet cloud-localds saknas. Installera paketet cloud-image-utils (eller genisoimage) så kan VM:en få inloggning och adresser."
+    )
 }
 
 /// QEMU-kommandot. `ns` är namnrymden TAP:en ligger i.
@@ -315,12 +361,27 @@ fn build_argv(a: &ArgvIn) -> Vec<String> {
     argv.extend(["-m".to_string(), v.memory_mb.max(a.min_memory_mb).to_string()]);
     argv.extend(["-smp".to_string(), v.cpus.max(1).to_string()]);
     argv.extend(["-accel", "kvm", "-accel", "tcg"].map(String::from));
-    argv.extend(["-drive".to_string(), format!("file={},if=virtio,format=qcow2", a.dir.join("disk.qcow2").display())]);
+    argv.extend([
+        "-drive".to_string(),
+        format!(
+            "file={},if=virtio,format=qcow2",
+            a.dir.join("disk.qcow2").display()
+        ),
+    ]);
     if a.seed {
-        argv.extend(["-drive".to_string(), format!("file={},media=cdrom,format=raw", a.dir.join("seed.iso").display())]);
+        argv.extend([
+            "-drive".to_string(),
+            format!("file={},media=cdrom,format=raw", a.dir.join("seed.iso").display()),
+        ]);
     }
-    argv.extend(["-netdev".to_string(), format!("tap,id=n0,ifname={},script=no,downscript=no", a.tap)]);
-    argv.extend(["-device".to_string(), format!("virtio-net-pci,netdev=n0,mac={}", v.mac_for(a.id))]);
+    argv.extend([
+        "-netdev".to_string(),
+        format!("tap,id=n0,ifname={},script=no,downscript=no", a.tap),
+    ]);
+    argv.extend([
+        "-device".to_string(),
+        format!("virtio-net-pci,netdev=n0,mac={}", v.mac_for(a.id)),
+    ]);
     if v.graphical {
         argv.extend(["-display", "gtk"].map(String::from));
     } else {
@@ -359,7 +420,10 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
         std::fs::canonicalize(&p)?
     } else if let Some(img) = img {
         if !is_downloaded(img) {
-            bail!("Avbilden är inte nedladdad ännu ({}). Ladda ner den först.", img.title);
+            bail!(
+                "Avbilden är inte nedladdad ännu ({}). Ladda ner den först.",
+                img.title
+            );
         }
         std::fs::canonicalize(image_path(img))?
     } else if node.vm.image.trim().is_empty() {
@@ -372,8 +436,9 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     std::fs::create_dir_all(&dir).with_context(|| format!("Kunde inte skapa {}", dir.display()))?;
     let disk = dir.join("disk.qcow2");
     if !disk.exists() {
-        let qemu_img = deps::find_in_path("qemu-img")
-            .context("Programmet qemu-img saknas. Installera paketet qemu-utils (knappen under Inställningar).")?;
+        let qemu_img = deps::find_in_path("qemu-img").context(
+            "Programmet qemu-img saknas. Installera paketet qemu-utils (knappen under Inställningar).",
+        )?;
         let out = Command::new(qemu_img)
             .args(["create", "-f", "qcow2", "-b"])
             .arg(&base)
@@ -382,7 +447,10 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
             .output()
             .context("Kunde inte starta qemu-img")?;
         if !out.status.success() {
-            bail!("qemu-img kunde inte skapa VM:ens disk: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "qemu-img kunde inte skapa VM:ens disk: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
     }
 
@@ -403,10 +471,18 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     });
     let login_hint = match img {
         Some(i) if !i.cloud_init => i.login_hint.to_string(),
-        _ if seed => format!("{} / {}", node.vm.user_or_default(), node.vm.password_or_default()),
+        _ if seed => format!(
+            "{} / {}",
+            node.vm.user_or_default(),
+            node.vm.password_or_default()
+        ),
         _ => String::new(),
     };
-    Ok(Prepared { argv, console: !node.vm.graphical, login_hint })
+    Ok(Prepared {
+        argv,
+        console: !node.vm.graphical,
+        login_hint,
+    })
 }
 
 /// Tar bort VM:ens egen disk, så att den startar som ny nästa gång.
@@ -451,7 +527,10 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), c.len());
-        assert!(c.iter().all(|i| i.url.starts_with("https://") && i.size_mb > 0 && i.min_memory_mb > 0));
+        assert!(
+            c.iter()
+                .all(|i| i.url.starts_with("https://") && i.size_mb > 0 && i.min_memory_mb > 0)
+        );
         assert!(!find_image("cirros").unwrap().cloud_init && c[0].cloud_init);
         assert_eq!(find_image(" debian ").unwrap().id, "debian");
         assert!(find_image("nix").is_none());
@@ -490,7 +569,11 @@ mod tests {
         let user = std::fs::read_to_string(d.join("user-data")).unwrap();
         assert!(user.starts_with("#cloud-config\n"));
         assert!(user.contains("name: 'natlabb'") && user.contains("plain_text_passwd: 'it''s'"));
-        assert!(user.contains("NOPASSWD:ALL") && user.contains("ssh_pwauth: true") && user.contains("expire: false"));
+        assert!(
+            user.contains("NOPASSWD:ALL")
+                && user.contains("ssh_pwauth: true")
+                && user.contains("expire: false")
+        );
         let net = std::fs::read_to_string(d.join("network-config")).unwrap();
         assert!(net.contains(&format!("macaddress: '{mac}'")) && net.contains("set-name: eth0"));
         assert!(net.contains("- '10.30.0.2/24'") && !net.contains("dhcp4: true"));
@@ -499,12 +582,20 @@ mod tests {
         let mut deb = node.clone();
         deb.vm.image = "debian".into();
         write_seed_files(&d, &deb, &mac).unwrap();
-        assert!(std::fs::read_to_string(d.join("user-data")).unwrap().contains("    shell: /bin/bash\n    lock_passwd"));
+        assert!(
+            std::fs::read_to_string(d.join("user-data"))
+                .unwrap()
+                .contains("    shell: /bin/bash\n    lock_passwd")
+        );
         // Ändrade inställningar ger nytt instance-id; ingen adress ger DHCP.
         let mut n2 = node.clone();
         n2.vm.addrs.clear();
         write_seed_files(&d, &n2, &mac).unwrap();
-        assert!(std::fs::read_to_string(d.join("network-config")).unwrap().contains("dhcp4: true"));
+        assert!(
+            std::fs::read_to_string(d.join("network-config"))
+                .unwrap()
+                .contains("dhcp4: true")
+        );
         assert_ne!(meta, std::fs::read_to_string(d.join("meta-data")).unwrap());
     }
 
@@ -515,7 +606,15 @@ mod tests {
         let node = t.node(vm).unwrap();
         let dir = PathBuf::from("/d");
         let mk = |ns, seed| {
-            build_argv(&ArgvIn { node, id: vm, tap: "tap-dt-vm", ns, dir: &dir, min_memory_mb: 2048, seed })
+            build_argv(&ArgvIn {
+                node,
+                id: vm,
+                tap: "tap-dt-vm",
+                ns,
+                dir: &dir,
+                min_memory_mb: 2048,
+                seed,
+            })
         };
         let a = mk(Some("dt-pc"), true);
         assert_eq!(&a[..5], ["ip", "netns", "exec", "dt-pc", "qemu-system-x86_64"]);
@@ -531,7 +630,15 @@ mod tests {
         let mut g = node.clone();
         g.vm.graphical = true;
         g.vm.cpus = 2;
-        let c = build_argv(&ArgvIn { node: &g, id: vm, tap: "t", ns: None, dir: &dir, min_memory_mb: 0, seed: true });
+        let c = build_argv(&ArgvIn {
+            node: &g,
+            id: vm,
+            tap: "t",
+            ns: None,
+            dir: &dir,
+            min_memory_mb: 0,
+            seed: true,
+        });
         let l = c.join(" ");
         assert!(l.contains("-display gtk") && !l.contains("-nographic") && l.contains("-smp 2"));
     }
@@ -554,7 +661,9 @@ mod tests {
     #[test]
     #[ignore]
     fn skriv_provtopologi() {
-        let Ok(out) = std::env::var("NATLABB_OUT") else { return };
+        let Ok(out) = std::env::var("NATLABB_OUT") else {
+            return;
+        };
         let image = std::env::var("NATLABB_IMAGE").unwrap_or_else(|_| "alpine".into());
         let mut t = Topology::default();
         let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);

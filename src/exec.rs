@@ -319,7 +319,12 @@ impl Executor {
         let id = self.next_id();
         let (tx, rx) = mpsc::channel();
         lock(&self.inner.shared.blocking).insert(id, tx);
-        if !self.send(&Request::Run { id, argv }) {
+        let timeout_secs = timeout.as_secs().max(1);
+        if !self.send(&Request::RunTimeout {
+            id,
+            argv,
+            timeout_secs,
+        }) {
             lock(&self.inner.shared.blocking).remove(&id);
             out.stderr = "hjälpprocessen svarar inte".into();
             return out;

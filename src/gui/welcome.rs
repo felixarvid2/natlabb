@@ -1,6 +1,8 @@
 //! Välkomstfönstret som visas första gången (och från Hjälp-menyn).
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, vec2,
+};
 
 use crate::model::NodeKind;
 use crate::templates;
@@ -26,14 +28,33 @@ pub enum WelcomeAction {
 fn card(ui: &mut egui::Ui, width: f32, kind: NodeKind, color: Color32, title: &str, text: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 150.0), Sense::click());
     let v = ui.visuals();
-    let fill = if resp.hovered() { v.widgets.hovered.bg_fill } else { v.widgets.inactive.bg_fill };
-    let stroke = if resp.hovered() { Stroke::new(1.5, color) } else { v.widgets.inactive.bg_stroke };
+    let fill = if resp.hovered() {
+        v.widgets.hovered.bg_fill
+    } else {
+        v.widgets.inactive.bg_fill
+    };
+    let stroke = if resp.hovered() {
+        Stroke::new(1.5, color)
+    } else {
+        v.widgets.inactive.bg_stroke
+    };
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
     let icon = Rect::from_center_size(rect.center_top() + vec2(0.0, 34.0), Vec2::splat(44.0));
     super::canvas::paint_icon(p, icon, kind, color);
-    p.text(rect.center_top() + vec2(0.0, 70.0), Align2::CENTER_TOP, title, FontId::proportional(15.0), v.strong_text_color());
-    let g = p.layout(text.to_string(), FontId::proportional(12.0), v.weak_text_color(), width - 20.0);
+    p.text(
+        rect.center_top() + vec2(0.0, 70.0),
+        Align2::CENTER_TOP,
+        title,
+        FontId::proportional(15.0),
+        v.strong_text_color(),
+    );
+    let g = p.layout(
+        text.to_string(),
+        FontId::proportional(12.0),
+        v.weak_text_color(),
+        width - 20.0,
+    );
     p.galley(pos_below(rect, &g), g, v.weak_text_color());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

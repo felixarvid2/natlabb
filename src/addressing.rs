@@ -24,6 +24,8 @@ enum V {
     Bridge(NodeId),
     /// En direkt kabel mellan två L3-noder.
     Direct(LinkId),
+    /// VLAN `vid` på en direkt kabel (subgränssnitt i båda ändar).
+    DirectVlan(LinkId, u16),
 }
 
 #[derive(Default)]
@@ -61,7 +63,11 @@ impl Dsu {
 /// Hur en kabeländes sitter ihop med nätet.
 enum Attach {
     /// Port i en switch eller brygga: otaggad sida och VLAN som bärs taggade.
-    Carrier { untagged: V, tagged: Vec<u16>, sw: Option<NodeId> },
+    Carrier {
+        untagged: V,
+        tagged: Vec<u16>,
+        sw: Option<NodeId>,
+    },
     /// En dator, router eller värdens egen sida: har egna adresser.
     L3,
     /// En VM:s gäst.
@@ -70,19 +76,37 @@ enum Attach {
 }
 
 fn attach(t: &Topology, node: NodeId, vlan: &VlanMode, bridged: bool, all_vids: &[u16]) -> Attach {
-    let Some(n) = t.node(node) else { return Attach::Other };
+    let Some(n) = t.node(node) else {
+        return Attach::Other;
+    };
     match n.kind {
-        NodeKind::Switch => Attach::Carrier { untagged: V::Sw(node, None), tagged: vec![], sw: Some(node) },
-        NodeKind::OvsSwitch => match vlan {
-            VlanMode::Access(v) => Attach::Carrier { untagged: V::Sw(node, Some(*v)), tagged: vec![], sw: Some(node) },
-            VlanMode::None => {
-                Attach::Carrier { untagged: V::Sw(node, None), tagged: all_vids.to_vec(), sw: Some(node) }
-            }
-            VlanMode::Trunk(ids) => {
-                Attach::Carrier { untagged: V::Sw(node, None), tagged: ids.clone(), sw: Some(node) }
-            }
+        NodeKind::Switch => Attach::Carrier {
+            untagged: V::Sw(node, None),
+            tagged: vec![],
+            sw: Some(node),
         },
-        NodeKind::Host if bridged => Attach::Carrier { untagged: V::Bridge(node), tagged: vec![], sw: None },
+        NodeKind::OvsSwitch => match vlan {
+            VlanMode::Access(v) => Attach::Carrier {
+                untagged: V::Sw(node, Some(*v)),
+                tagged: vec![],
+                sw: Some(node),
+            },
+            VlanMode::None => Attach::Carrier {
+                untagged: V::Sw(node, None),
+                tagged: all_vids.to_vec(),
+                sw: Some(node),
+            },
+            VlanMode::Trunk(ids) => Attach::Carrier {
+                untagged: V::Sw(node, None),
+                tagged: ids.clone(),
+                sw: Some(node),
+            },
+        },
+        NodeKind::Host if bridged => Attach::Carrier {
+            untagged: V::Bridge(node),
+            tagged: vec![],
+            sw: None,
+        },
         NodeKind::Pc | NodeKind::Router | NodeKind::Host => Attach::L3,
         NodeKind::Vm | NodeKind::Azure => Attach::Guest,
         NodeKind::External => Attach::Other,
@@ -111,11 +135,15 @@ fn all_vlan_ids(t: &Topology) -> Vec<u16> {
     set.into_iter().collect()
 }
 
-/// Segmenten och, för varje, punkten de hör till.
-fn build(t: &Topology) -> Vec<(Vec<(LinkId, NodeId)>, V)> {
+/// En kabeländes plats i ett segment: (länk, nod, VLAN-subgränssnitt om det gäller ett).
+type End3 = (LinkId, NodeId, Option<u16>);
+
+/// Segmenten och, för varje, punkten de hör till. Med `subifs` ingår också
+/// VLAN-subgränssnitt (router på en pinne), var och ett i sitt VLAN.
+fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
     let vids = all_vlan_ids(t);
     let mut dsu = Dsu::default();
-    let mut ends: Vec<(LinkId, NodeId, V)> = Vec::new();
+    let mut ends: Vec<(End3, V)> = Vec::new();
 
     for l in &t.links {
         if l.a.node == l.b.node || t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
@@ -123,9 +151,48 @@ fn build(t: &Topology) -> Vec<(Vec<(LinkId, NodeId)>, V)> {
         }
         let aa = attach(t, l.a.node, &l.a.iface.vlan, l.a.iface.bridged, &vids);
         let ab = attach(t, l.b.node, &l.b.iface.vlan, l.b.iface.bridged, &vids);
-        let has_subifs = |n: NodeId| l.ends_for(n).is_some_and(|(ep, _)| !ep.iface.vlans.is_empty());
+        let sub_vids = |n: NodeId| -> Vec<u16> {
+            l.ends_for(n)
+                .map(|(ep, _)| ep.iface.vlans.iter().map(|s| s.vid).collect())
+                .unwrap_or_default()
+        };
+        // L3-sidan `n` på en port: själva gränssnittet (om det inte bara är en trunk) och subgränssnitten.
+        let on_port = |dsu: &mut Dsu, ends: &mut Vec<(End3, V)>, n: NodeId, carrier: &Attach| {
+            let Attach::Carrier { untagged, tagged, sw } = carrier else {
+                return;
+            };
+            dsu.id(*untagged);
+            let subs = sub_vids(n);
+            if subs.is_empty() || subifs {
+                ends.push(((l.id, n, None), *untagged));
+            }
+            if subifs {
+                for vid in subs {
+                    let is_ovs = sw
+                        .and_then(|s| t.node(s))
+                        .is_some_and(|s| s.kind == NodeKind::OvsSwitch);
+                    let v = match sw {
+                        Some(s) if !is_ovs || tagged.contains(&vid) => V::Sw(*s, Some(vid)),
+                        _ => continue,
+                    };
+                    dsu.id(v);
+                    ends.push(((l.id, n, Some(vid)), v));
+                }
+            }
+        };
         match (&aa, &ab) {
-            (Attach::Carrier { untagged: ua, tagged: ta, sw: sa }, Attach::Carrier { untagged: ub, tagged: tb, sw: sb }) => {
+            (
+                Attach::Carrier {
+                    untagged: ua,
+                    tagged: ta,
+                    sw: sa,
+                },
+                Attach::Carrier {
+                    untagged: ub,
+                    tagged: tb,
+                    sw: sb,
+                },
+            ) => {
                 dsu.union(*ua, *ub);
                 if let (Some(sa), Some(sb)) = (sa, sb) {
                     for v in ta.iter().filter(|v| tb.contains(v)) {
@@ -133,17 +200,11 @@ fn build(t: &Topology) -> Vec<(Vec<(LinkId, NodeId)>, V)> {
                     }
                 }
             }
-            (Attach::Carrier { untagged, .. }, Attach::L3 | Attach::Guest) => {
-                dsu.id(*untagged);
-                if !has_subifs(l.b.node) {
-                    ends.push((l.id, l.b.node, *untagged));
-                }
+            (carrier @ Attach::Carrier { .. }, Attach::L3 | Attach::Guest) => {
+                on_port(&mut dsu, &mut ends, l.b.node, carrier)
             }
-            (Attach::L3 | Attach::Guest, Attach::Carrier { untagged, .. }) => {
-                dsu.id(*untagged);
-                if !has_subifs(l.a.node) {
-                    ends.push((l.id, l.a.node, *untagged));
-                }
+            (Attach::L3 | Attach::Guest, carrier @ Attach::Carrier { .. }) => {
+                on_port(&mut dsu, &mut ends, l.a.node, carrier)
             }
             (Attach::L3 | Attach::Guest, Attach::L3 | Attach::Guest) => {
                 if matches!((&aa, &ab), (Attach::Guest, Attach::Guest)) {
@@ -152,8 +213,16 @@ fn build(t: &Topology) -> Vec<(Vec<(LinkId, NodeId)>, V)> {
                 let d = V::Direct(l.id);
                 dsu.id(d);
                 for n in [l.a.node, l.b.node] {
-                    if !has_subifs(n) {
-                        ends.push((l.id, n, d));
+                    let subs = sub_vids(n);
+                    if subs.is_empty() || subifs {
+                        ends.push(((l.id, n, None), d));
+                    }
+                    if subifs {
+                        for vid in subs {
+                            let v = V::DirectVlan(l.id, vid);
+                            dsu.id(v);
+                            ends.push(((l.id, n, Some(vid)), v));
+                        }
                     }
                 }
             }
@@ -188,16 +257,16 @@ fn build(t: &Topology) -> Vec<(Vec<(LinkId, NodeId)>, V)> {
         }
     }
 
-    let mut groups: Vec<(Vec<(LinkId, NodeId)>, V)> = Vec::new();
+    let mut groups: Vec<(Vec<End3>, V)> = Vec::new();
     let mut by_root: HashMap<usize, usize> = HashMap::new();
-    for (l, n, v) in ends {
+    for (e, v) in ends {
         let r = dsu.id(v);
         let r = dsu.find(r);
         let gi = *by_root.entry(r).or_insert_with(|| {
             groups.push((Vec::new(), v));
             groups.len() - 1
         });
-        groups[gi].0.push((l, n));
+        groups[gi].0.push(e);
     }
     groups
 }
@@ -212,7 +281,11 @@ fn parse_v4(s: &str) -> Option<(Ipv4Addr, u8)> {
 }
 
 fn mask(len: u8) -> u32 {
-    if len == 0 { 0 } else { u32::MAX << (32 - u32::from(len)) }
+    if len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(len))
+    }
 }
 
 /// Adresserna på en kabeländes gränssnitt (för en VM: gästens adresser).
@@ -251,17 +324,77 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
 }
 
 pub fn segments(t: &Topology) -> Vec<Segment> {
-    build(t)
+    build(t, false)
         .into_iter()
         .map(|(ends, _)| {
-            let subnet = ends
-                .iter()
-                .flat_map(|(l, n)| end_addrs(t, *l, *n))
-                .find_map(|a| parse_v4(&a))
-                .map(|(ip, len)| format!("{}/{len}", Ipv4Addr::from(u32::from(ip) & mask(len))));
+            let ends: Vec<(LinkId, NodeId)> = ends.into_iter().map(|(l, n, _)| (l, n)).collect();
+            let subnet = subnet_of(t, ends.iter().map(|(l, n)| (*l, *n, None)));
             Segment { ends, subnet }
         })
         .collect()
+}
+
+/// Ett L2-segment där även VLAN-subgränssnitt (router på en pinne) ingår.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2Segment {
+    /// (länk, nod, subgränssnittets VLAN-id; `None` = själva gränssnittet).
+    pub ends: Vec<(LinkId, NodeId, Option<u16>)>,
+    pub subnet: Option<String>,
+}
+
+pub fn l2_segments(t: &Topology) -> Vec<L2Segment> {
+    build(t, true)
+        .into_iter()
+        .map(|(ends, _)| {
+            let subnet = subnet_of(t, ends.iter().copied());
+            L2Segment { ends, subnet }
+        })
+        .collect()
+}
+
+fn subnet_of(t: &Topology, ends: impl Iterator<Item = End3>) -> Option<String> {
+    ends.flat_map(|(l, n, v)| end_addrs_vid(t, l, n, v))
+        .find_map(|a| parse_v4(&a))
+        .map(|(ip, len)| format!("{}/{len}", Ipv4Addr::from(u32::from(ip) & mask(len))))
+}
+
+/// Adresserna på en kabelände eller (med `vid`) på dess VLAN-subgränssnitt.
+pub fn end_addrs_vid(t: &Topology, link: LinkId, node: NodeId, vid: Option<u16>) -> Vec<String> {
+    match vid {
+        None => end_addrs(t, link, node),
+        Some(v) => t
+            .link(link)
+            .and_then(|l| l.ends_for(node))
+            .and_then(|(ep, _)| ep.iface.vlans.iter().find(|s| s.vid == v))
+            .map(|s| s.addrs.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// Första lediga adressen i `subnet` (`10.0.0.0/24`); routrar föredrar `.1`.
+pub fn suggest_in_subnet(t: &Topology, subnet: &str, router: bool) -> Option<String> {
+    next_in_subnet(subnet, &used_v4(t), router, &dhcp_pools(t))
+}
+
+/// DHCP-poolerna i topologin som (första, sista) adress.
+fn dhcp_pools(t: &Topology) -> Vec<(u32, u32)> {
+    t.nodes
+        .iter()
+        .flat_map(|n| &n.ns.dhcp_servers)
+        .filter_map(|s| {
+            let a: Ipv4Addr = s.pool_start.trim().parse().ok()?;
+            let b: Ipv4Addr = s.pool_end.trim().parse().ok()?;
+            Some((u32::from(a), u32::from(b)))
+        })
+        .collect()
+}
+
+/// Har gränssnittet i änden `node` av `link` DHCP påslaget?
+fn end_dhcp(t: &Topology, link: LinkId, node: NodeId) -> bool {
+    t.node(node).is_some_and(|n| !n.kind.is_single_iface())
+        && t.link(link)
+            .and_then(|l| l.ends_for(node))
+            .is_some_and(|(ep, _)| ep.iface.dhcp)
 }
 
 /// Föreslår en adress (med prefix) för `node`s ände av `link`.
@@ -271,7 +404,7 @@ pub fn suggest(t: &Topology, link: LinkId, node: NodeId) -> Option<String> {
     let router = t.node(node)?.kind == NodeKind::Router;
     let used = used_v4(t);
     match &seg.subnet {
-        Some(s) => next_in_subnet(s, &used, router),
+        Some(s) => next_in_subnet(s, &used, router, &dhcp_pools(t)),
         None => {
             let n = (1..=254u32).find(|n| {
                 !used.iter().any(|ip| {
@@ -284,7 +417,12 @@ pub fn suggest(t: &Topology, link: LinkId, node: NodeId) -> Option<String> {
     }
 }
 
-fn next_in_subnet(subnet: &str, used: &BTreeSet<Ipv4Addr>, router: bool) -> Option<String> {
+fn next_in_subnet(
+    subnet: &str,
+    used: &BTreeSet<Ipv4Addr>,
+    router: bool,
+    pools: &[(u32, u32)],
+) -> Option<String> {
     let (ip, len) = parse_v4(subnet)?;
     if len > 30 {
         return None;
@@ -293,11 +431,17 @@ fn next_in_subnet(subnet: &str, used: &BTreeSet<Ipv4Addr>, router: bool) -> Opti
     let first = net + 1;
     let last = (net | !mask(len)) - 1;
     let from = (net + 10).clamp(first, last + 1);
-    let candidates: Box<dyn Iterator<Item = u32>> =
-        if router { Box::new(first..=last) } else { Box::new((from..=last).chain(first..from)) };
+    let candidates: Box<dyn Iterator<Item = u32>> = if router {
+        Box::new(first..=last)
+    } else {
+        Box::new((from..=last).chain(first..from))
+    };
     candidates
         .map(Ipv4Addr::from)
-        .find(|c| !used.contains(c))
+        .find(|c| {
+            let v = u32::from(*c);
+            !used.contains(c) && !pools.iter().any(|(a, b)| (*a..=*b).contains(&v))
+        })
         .map(|c| format!("{c}/{len}"))
 }
 
@@ -324,7 +468,9 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
         .flat_map(|s| s.ends)
         .filter(|(l, n)| {
             let Some(node) = t.node(*n) else { return false };
-            !(node.kind == NodeKind::Host && node.ns.in_root) && end_addrs(t, *l, *n).is_empty()
+            !(node.kind == NodeKind::Host && node.ns.in_root)
+                && end_addrs(t, *l, *n).is_empty()
+                && !end_dhcp(t, *l, *n)
         })
         .collect();
     todo.sort_by_key(|(_, n)| t.node(*n).map(|x| x.kind != NodeKind::Router));
@@ -348,12 +494,18 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
 
     // Gateway: routerns adress, om det finns exakt en router i segmentet.
     for seg in segments(t) {
-        let Some((snet, slen)) = seg.subnet.as_deref().and_then(parse_v4) else { continue };
+        let Some((snet, slen)) = seg.subnet.as_deref().and_then(parse_v4) else {
+            continue;
+        };
         let in_net = |ip: Ipv4Addr| u32::from(ip) & mask(slen) == u32::from(snet);
         let mut routers: Vec<(NodeId, Ipv4Addr)> = Vec::new();
         for (l, n) in &seg.ends {
             if t.node(*n).is_some_and(|x| x.kind == NodeKind::Router)
-                && let Some(ip) = end_addrs(t, *l, *n).iter().filter_map(|a| parse_v4(a)).map(|(ip, _)| ip).find(|ip| in_net(*ip))
+                && let Some(ip) = end_addrs(t, *l, *n)
+                    .iter()
+                    .filter_map(|a| parse_v4(a))
+                    .map(|(ip, _)| ip)
+                    .find(|ip| in_net(*ip))
                 && !routers.iter().any(|(r, _)| r == n)
             {
                 routers.push((*n, ip));
@@ -367,7 +519,10 @@ pub fn auto_address(t: &mut Topology) -> Vec<String> {
                 NodeKind::Vm => !node.vm.gateway.trim().is_empty(),
                 _ => continue,
             };
-            let has_addr = end_addrs(t, *l, *n).iter().filter_map(|a| parse_v4(a)).any(|(ip, _)| in_net(ip));
+            let has_addr = end_addrs(t, *l, *n)
+                .iter()
+                .filter_map(|a| parse_v4(a))
+                .any(|(ip, _)| in_net(ip));
             if has_gw || !has_addr {
                 continue;
             }
@@ -393,7 +548,9 @@ mod tests {
         if n.kind == Vm {
             return n.vm.addrs.clone();
         }
-        t.links_of(n.id).flat_map(|l| l.ends_for(n.id).unwrap().0.iface.addrs.clone()).collect()
+        t.links_of(n.id)
+            .flat_map(|l| l.ends_for(n.id).unwrap().0.iface.addrs.clone())
+            .collect()
     }
 
     fn named(t: &mut Topology, kind: NodeKind, name: &str) -> NodeId {
@@ -515,6 +672,52 @@ mod tests {
     }
 
     #[test]
+    fn dhcp_clients_are_skipped_and_pools_avoided() {
+        use crate::model::DhcpServer;
+        let mut t = Topology::default();
+        let s = named(&mut t, Switch, "br0");
+        let r = named(&mut t, Router, "r");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        let lr = t.add_link(s, r);
+        let la = t.add_link(s, a);
+        t.add_link(s, b);
+        t.link_mut(lr).unwrap().b.iface.addrs = vec!["192.168.5.1/24".into()];
+        t.link_mut(la).unwrap().b.iface.dhcp = true;
+        t.node_mut(r).unwrap().ns.dhcp_servers = vec![DhcpServer {
+            iface: "eth0".into(),
+            pool_start: "192.168.5.10".into(),
+            pool_end: "192.168.5.20".into(),
+            ..Default::default()
+        }];
+        let ch = auto_address(&mut t);
+        // pc1 hämtar sin adress; pc2 får första adressen utanför poolen.
+        assert!(!ch.iter().any(|c| c.starts_with("pc1")), "{ch:?}");
+        assert!(ch.contains(&"pc2 eth0: 192.168.5.21/24".to_string()), "{ch:?}");
+        assert!(t.link(la).unwrap().b.iface.addrs.is_empty());
+        assert!(auto_address(&mut t).is_empty());
+    }
+
+    #[test]
+    fn l2_segments_include_subinterfaces() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "nordvik")
+            .unwrap()
+            .build)();
+        let r = t.nodes.iter().find(|n| n.name == "r").unwrap().id;
+        let segs = l2_segments(&t);
+        let with_r: Vec<_> = segs.iter().filter(|s| s.ends.iter().any(|e| e.1 == r)).collect();
+        assert_eq!(with_r.len(), 5, "fyra VLAN och själva trunken");
+        let vlan10 = segs
+            .iter()
+            .find(|s| s.ends.iter().any(|e| e.1 == r && e.2 == Some(10)))
+            .unwrap();
+        assert_eq!(vlan10.subnet.as_deref(), Some("192.168.1.0/26"));
+        assert_eq!(vlan10.ends.len(), 2, "k10 och routerns trunk.10");
+    }
+
+    #[test]
     fn second_run_changes_nothing() {
         let mut t = Topology::default();
         let s = named(&mut t, Switch, "br0");
@@ -559,16 +762,32 @@ mod tests {
 
     #[test]
     fn vxlan_joins_bridged_segments() {
-        let t = (crate::templates::all().into_iter().find(|t| t.id == "02a").unwrap().build)();
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "02a")
+            .unwrap()
+            .build)();
         let segs = segments(&t);
         let name = |n: NodeId| t.node(n).unwrap().name.clone();
-        let both: Vec<_> = segs.iter().filter(|s| s.ends.len() == 2).map(|s| s.ends.iter().map(|e| name(e.1)).collect::<Vec<_>>()).collect();
-        assert!(both.iter().any(|v| v.contains(&"vm-a".to_string()) && v.contains(&"vm-b".to_string())), "{both:?}");
+        let both: Vec<_> = segs
+            .iter()
+            .filter(|s| s.ends.len() == 2)
+            .map(|s| s.ends.iter().map(|e| name(e.1)).collect::<Vec<_>>())
+            .collect();
+        assert!(
+            both.iter()
+                .any(|v| v.contains(&"vm-a".to_string()) && v.contains(&"vm-b".to_string())),
+            "{both:?}"
+        );
     }
 
     #[test]
     fn trunk_parent_with_subinterfaces_is_skipped() {
-        let t = (crate::templates::all().into_iter().find(|t| t.id == "nordvik").unwrap().build)();
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "nordvik")
+            .unwrap()
+            .build)();
         let r = t.nodes.iter().find(|n| n.name == "r").unwrap().id;
         assert!(segments(&t).iter().all(|s| s.ends.iter().all(|e| e.1 != r)));
     }

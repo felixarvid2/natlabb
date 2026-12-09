@@ -5,16 +5,20 @@ use std::collections::{HashMap, HashSet};
 use eframe::egui::{self, Color32, RichText};
 
 use super::canvas::Selection;
+use crate::addressing;
+use crate::azure::{self, Account, AzVm};
+
+#[path = "inspector_live.rs"]
+mod live;
 use crate::model::{
     Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface, Topology,
     VlanMode, Vxlan,
 };
 use crate::plan;
-use crate::vm;
-use crate::addressing;
-use crate::azure::{self, Account, AzVm};
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
+use crate::vm;
+pub use live::ReadOut;
 
 /// Det panelen behöver veta om läget utanför topologin.
 pub struct InspectorInfo<'a> {
@@ -24,6 +28,8 @@ pub struct InspectorInfo<'a> {
     pub problems: &'a [Problem],
     pub vm: VmUi<'a>,
     pub az: AzureUi<'a>,
+    /// Avläsningar som appen gjort (nyckel från `InspectorAction::Read`).
+    pub reads: &'a HashMap<String, ReadOut>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -94,6 +100,22 @@ pub enum InspectorAction {
     AzureStopVm(NodeId),
     AzureInstallWg,
     OpenUrl(String),
+    /// Läs av något som root (körs om i bakgrunden så länge sektionen visas).
+    Read {
+        key: String,
+        argv: Vec<String>,
+        every_ms: u64,
+    },
+    /// Öppna kabeln eller gränssnittet i Wireshark.
+    OpenWireshark {
+        link: LinkId,
+        node: Option<NodeId>,
+    },
+    /// Fånga till en PCAP-fil.
+    CapturePcap {
+        link: LinkId,
+        node: Option<NodeId>,
+    },
 }
 
 pub fn show(
@@ -667,7 +689,16 @@ fn node_view(
         }
 
         if kind == NodeKind::Vm {
-            vm_section(ui, n, info, actions, &mut start_vm, &mut copy_qemu, &mut copy_xml, &mut suggest_vm);
+            vm_section(
+                ui,
+                n,
+                info,
+                actions,
+                &mut start_vm,
+                &mut copy_qemu,
+                &mut copy_xml,
+                &mut suggest_vm,
+            );
         }
         if kind == NodeKind::Azure {
             azure_section(ui, n, info, actions, &mut suggest_vm);
@@ -696,6 +727,10 @@ fn node_view(
         }
     }
 
+    live::dhcp_section(ui, topo, id, info, actions);
+    live::tables_section(ui, topo, id, info, actions);
+    live::mac_section(ui, topo, id, info, actions);
+
     // Gränssnitt.
     heading(ui, "Gränssnitt");
     let link_ids: Vec<LinkId> = topo.links_of(id).map(|l| l.id).collect();
@@ -704,7 +739,7 @@ fn node_view(
     }
     for lid in link_ids {
         let title = end_title(topo, lid, id, true);
-        end_editor(ui, topo, lid, id, info, &title, true);
+        end_editor(ui, topo, lid, id, info, &title, true, actions);
     }
 
     ui.add_space(10.0);
@@ -762,7 +797,7 @@ fn link_view(
     heading(ui, "Kabel");
     for node in [a, b] {
         let title = end_title(topo, id, node, false);
-        end_editor(ui, topo, id, node, info, &title, false);
+        end_editor(ui, topo, id, node, info, &title, false, actions);
     }
     ui.add_space(10.0);
     if ui.button("Ta bort kabeln").clicked() {
@@ -792,6 +827,7 @@ fn end_title(topo: &Topology, lid: LinkId, node: NodeId, show_peer: bool) -> Str
 
 /// Redigerar ena änden av en kabel. `delegate`: för en VM/ett kort, visa den
 /// andra ändens inställningar (som är de som gäller).
+#[allow(clippy::too_many_arguments)]
 fn end_editor(
     ui: &mut egui::Ui,
     topo: &mut Topology,
@@ -800,6 +836,7 @@ fn end_editor(
     info: &InspectorInfo<'_>,
     title: &str,
     delegate: bool,
+    actions: &mut Vec<InspectorAction>,
 ) {
     let Some(l) = topo.link(lid) else { return };
     let Some((own, peer)) = l.ends_for(node) else {
@@ -816,6 +853,31 @@ fn end_editor(
         .id_salt(("end", lid, node))
         .default_open(true)
         .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let tip = "Öppnar kabeln i Wireshark på den här enhetens ände. Kräver ett byggt nät.";
+                if ui
+                    .add_enabled(info.applied, egui::Button::new("Öppna i Wireshark"))
+                    .on_hover_text(tip)
+                    .on_disabled_hover_text("Bygg nätet först.")
+                    .clicked()
+                {
+                    actions.push(InspectorAction::OpenWireshark {
+                        link: lid,
+                        node: Some(node),
+                    });
+                }
+                if ui
+                    .add_enabled(info.applied, egui::Button::new("Fånga till PCAP-fil…"))
+                    .on_hover_text("Sparar trafiken på den här änden i en .pcap-fil.")
+                    .on_disabled_hover_text("Bygg nätet först.")
+                    .clicked()
+                {
+                    actions.push(InspectorAction::CapturePcap {
+                        link: lid,
+                        node: Some(node),
+                    });
+                }
+            });
             let Some(l) = topo.link_mut(lid) else { return };
             let (own, peer) = ends_mut(l, node);
             if own_kind.is_single_iface() {
@@ -885,19 +947,28 @@ fn iface_fields(
             }
             ui.end_row();
 
+            if matches!(owner, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+                ui.label("");
+                ui.checkbox(&mut iface.dhcp, "Hämta adress med DHCP")
+                    .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
+                ui.end_row();
+            }
+
             ui.label("Adresser");
             let id = egui::Id::unique(("addrs", key));
-            if let Some(v) = buf_edit(
-                ui,
-                id,
-                &iface.addrs,
-                |a| a.join(", "),
-                |s| Some(parse_addrs(s)),
-                "10.10.110.10/24, ...",
-                190.0,
-            ) {
-                iface.addrs = v;
-            }
+            ui.add_enabled_ui(!iface.dhcp, |ui| {
+                if let Some(v) = buf_edit(
+                    ui,
+                    id,
+                    &iface.addrs,
+                    |a| a.join(", "),
+                    |s| Some(parse_addrs(s)),
+                    if iface.dhcp { "ges av DHCP" } else { "10.10.110.10/24, ..." },
+                    190.0,
+                ) {
+                    iface.addrs = v;
+                }
+            });
             ui.end_row();
 
             ui.label("MTU");
@@ -1005,17 +1076,29 @@ fn vm_section(
         .show_ui(ui, |ui| {
             for img in vm::catalog() {
                 let label = format!("{}  (~{} MB)", img.title, img.size_mb);
-                if ui.selectable_label(n.vm.image == img.id, label).on_hover_text(img.description).clicked() {
+                if ui
+                    .selectable_label(n.vm.image == img.id, label)
+                    .on_hover_text(img.description)
+                    .clicked()
+                {
                     n.vm.image = img.id.to_string();
                     n.vm.disk.clear();
                     ui.data_mut(|d| d.insert_temp(custom_id, false));
                 }
             }
-            if ui.selectable_label(custom, "Egen diskavbild…").on_hover_text("Peka ut en egen qcow2- eller img-fil").clicked() {
+            if ui
+                .selectable_label(custom, "Egen diskavbild…")
+                .on_hover_text("Peka ut en egen qcow2- eller img-fil")
+                .clicked()
+            {
                 n.vm.image.clear();
                 ui.data_mut(|d| d.insert_temp(custom_id, true));
             }
-            if ui.selectable_label(!custom && n.vm.image.is_empty(), "Ingen (bara nätverkskort)").on_hover_text("Skapar bara TAP-gränssnittet, så att du kan starta en egen VM").clicked() {
+            if ui
+                .selectable_label(!custom && n.vm.image.is_empty(), "Ingen (bara nätverkskort)")
+                .on_hover_text("Skapar bara TAP-gränssnittet, så att du kan starta en egen VM")
+                .clicked()
+            {
                 n.vm.image.clear();
                 n.vm.disk.clear();
                 ui.data_mut(|d| d.insert_temp(custom_id, false));
@@ -1057,21 +1140,40 @@ fn vm_section(
     ui.label(RichText::new("3. Adress i VM:en").strong());
     ui.weak("Det här är adressen INUTI VM:en. Den sätts av cloud-init när VM:en startar. Tom = DHCP.");
     if img.is_some_and(|i| !i.cloud_init) {
-        ui.colored_label(yellow(ui), "Den här avbilden läser inte cloud-init: ställ in adressen i VM:en själv.");
+        ui.colored_label(
+            yellow(ui),
+            "Den här avbilden läser inte cloud-init: ställ in adressen i VM:en själv.",
+        );
     }
     ui.horizontal(|ui| {
         let key = egui::Id::unique(("vm_addrs", id));
-        if let Some(v) = buf_edit(ui, key, &n.vm.addrs, |a| a.join(", "), |s| Some(parse_addrs(s)), "10.10.110.20/24", 150.0) {
+        if let Some(v) = buf_edit(
+            ui,
+            key,
+            &n.vm.addrs,
+            |a| a.join(", "),
+            |s| Some(parse_addrs(s)),
+            "10.10.110.20/24",
+            150.0,
+        ) {
             n.vm.addrs = v;
         }
-        if ui.button("Föreslå").on_hover_text("Föreslår en ledig adress i samma nät som kabeln").clicked() {
+        if ui
+            .button("Föreslå")
+            .on_hover_text("Föreslår en ledig adress i samma nät som kabeln")
+            .clicked()
+        {
             *suggest = true;
         }
     });
     ui.horizontal(|ui| {
         ui.label("Gateway");
-        ui.add(egui::TextEdit::singleline(&mut n.vm.gateway).desired_width(150.0).hint_text("t.ex. 10.10.110.1"))
-            .on_hover_text("Routern VM:en skickar trafik till andra nät via");
+        ui.add(
+            egui::TextEdit::singleline(&mut n.vm.gateway)
+                .desired_width(150.0)
+                .hint_text("t.ex. 10.10.110.1"),
+        )
+        .on_hover_text("Routern VM:en skickar trafik till andra nät via");
     });
 
     // 4. Starta.
@@ -1079,14 +1181,22 @@ fn vm_section(
     ui.label(RichText::new("4. Starta").strong());
     if info.vm.missing_qemu {
         ui.colored_label(yellow(ui), "QEMU saknas på datorn, så VM:ar kan inte startas.");
-        if ui.button("Installera QEMU").on_hover_text("Installerar qemu-system, qemu-utils och cloud-image-utils").clicked() {
+        if ui
+            .button("Installera QEMU")
+            .on_hover_text("Installerar qemu-system, qemu-utils och cloud-image-utils")
+            .clicked()
+        {
             actions.push(InspectorAction::InstallQemu);
         }
     }
     ui.horizontal_wrapped(|ui| {
         if running {
             ui.colored_label(Color32::from_rgb(70, 190, 100), "Kör");
-            if ui.button("Stoppa").on_hover_text("Stänger av VM:en direkt").clicked() {
+            if ui
+                .button("Stoppa")
+                .on_hover_text("Stänger av VM:en direkt")
+                .clicked()
+            {
                 actions.push(InspectorAction::StopVm(id));
             }
         } else if starting {
@@ -1112,45 +1222,81 @@ fn vm_section(
     }
 
     ui.add_space(6.0);
-    egui::CollapsingHeader::new("Fler inställningar").id_salt(("vm_more", id)).show(ui, |ui| {
-        egui::Grid::new(("vm_grid", id)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            ui.label("Användare");
-            ui.add(egui::TextEdit::singleline(&mut n.vm.user).desired_width(150.0).hint_text("natlabb"))
-                .on_hover_text("Inloggningsnamnet som cloud-init skapar");
-            ui.end_row();
-            ui.label("Lösenord");
-            ui.add(egui::TextEdit::singleline(&mut n.vm.password).desired_width(150.0).hint_text("natlabb"))
-                .on_hover_text("Lösenordet som cloud-init sätter");
-            ui.end_row();
-            ui.label("Minne");
-            let min = img.map(|i| i.min_memory_mb).unwrap_or(64).max(64);
-            ui.add(egui::DragValue::new(&mut n.vm.memory_mb).range(min..=1_048_576).suffix(" MB"))
-                .on_hover_text("Så mycket minne får VM:en");
-            ui.end_row();
-            ui.label("Processorer");
-            ui.add(egui::DragValue::new(&mut n.vm.cpus).range(0..=64)).on_hover_text("0 betyder en processor");
-            ui.end_row();
-            ui.label("MAC-adress");
-            let ph = n.vm.mac_for(n.id);
-            ui.add(egui::TextEdit::singleline(&mut n.vm.mac).desired_width(150.0).hint_text(ph))
-                .on_hover_text("Tom = räknas fram från enhetens id");
-            ui.end_row();
-            ui.label("Extra QEMU-argument");
-            ui.add(egui::TextEdit::singleline(&mut n.vm.extra_args).desired_width(150.0).hint_text("-vga virtio"))
-                .on_hover_text("Läggs till sist på QEMU-kommandot");
-            ui.end_row();
+    egui::CollapsingHeader::new("Fler inställningar")
+        .id_salt(("vm_more", id))
+        .show(ui, |ui| {
+            egui::Grid::new(("vm_grid", id))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Användare");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.user)
+                            .desired_width(150.0)
+                            .hint_text("natlabb"),
+                    )
+                    .on_hover_text("Inloggningsnamnet som cloud-init skapar");
+                    ui.end_row();
+                    ui.label("Lösenord");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.password)
+                            .desired_width(150.0)
+                            .hint_text("natlabb"),
+                    )
+                    .on_hover_text("Lösenordet som cloud-init sätter");
+                    ui.end_row();
+                    ui.label("Minne");
+                    let min = img.map(|i| i.min_memory_mb).unwrap_or(64).max(64);
+                    ui.add(
+                        egui::DragValue::new(&mut n.vm.memory_mb)
+                            .range(min..=1_048_576)
+                            .suffix(" MB"),
+                    )
+                    .on_hover_text("Så mycket minne får VM:en");
+                    ui.end_row();
+                    ui.label("Processorer");
+                    ui.add(egui::DragValue::new(&mut n.vm.cpus).range(0..=64))
+                        .on_hover_text("0 betyder en processor");
+                    ui.end_row();
+                    ui.label("MAC-adress");
+                    let ph = n.vm.mac_for(n.id);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.mac)
+                            .desired_width(150.0)
+                            .hint_text(ph),
+                    )
+                    .on_hover_text("Tom = räknas fram från enhetens id");
+                    ui.end_row();
+                    ui.label("Extra QEMU-argument");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.vm.extra_args)
+                            .desired_width(150.0)
+                            .hint_text("-vga virtio"),
+                    )
+                    .on_hover_text("Läggs till sist på QEMU-kommandot");
+                    ui.end_row();
+                });
+            ui.checkbox(&mut n.vm.graphical, "Visa skärm i eget fönster")
+                .on_hover_text(
+                    "Av: VM:ens textkonsol visas i fliken Konsol. På: QEMU öppnar ett eget fönster.",
+                );
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Kopiera QEMU-kommando")
+                    .on_hover_text("För att starta VM:en själv i en terminal")
+                    .clicked()
+                {
+                    *copy_qemu = true;
+                }
+                if ui
+                    .button("Kopiera libvirt-XML")
+                    .on_hover_text("För libvirt/virt-manager")
+                    .clicked()
+                {
+                    *copy_xml = true;
+                }
+            });
         });
-        ui.checkbox(&mut n.vm.graphical, "Visa skärm i eget fönster")
-            .on_hover_text("Av: VM:ens textkonsol visas i fliken Konsol. På: QEMU öppnar ett eget fönster.");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Kopiera QEMU-kommando").on_hover_text("För att starta VM:en själv i en terminal").clicked() {
-                *copy_qemu = true;
-            }
-            if ui.button("Kopiera libvirt-XML").on_hover_text("För libvirt/virt-manager").clicked() {
-                *copy_xml = true;
-            }
-        });
-    });
 }
 
 /// Är en rutt en standardrutt? Den tillåts aldrig i Azure-VM:en.
@@ -1160,7 +1306,10 @@ fn is_default_route(r: &str) -> bool {
 }
 
 fn parse_routes(s: &str) -> Vec<String> {
-    s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+    s.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
 }
 
 fn azure_section(
@@ -1181,7 +1330,11 @@ fn azure_section(
     ui.label(RichText::new("1. Logga in").strong());
     if !az.installed {
         ui.colored_label(yellow(ui), "Kommandot az (Azure CLI) saknas på datorn.");
-        if ui.button("Installera az…").on_hover_text("Öppnar Azure-fönstret, där az kan installeras").clicked() {
+        if ui
+            .button("Installera az…")
+            .on_hover_text("Öppnar Azure-fönstret, där az kan installeras")
+            .clicked()
+        {
             actions.push(InspectorAction::AzureOpenWindow);
         }
     } else {
@@ -1200,7 +1353,11 @@ fn azure_section(
             }
             _ => {
                 ui.label("Inte inloggad i Azure.");
-                if ui.button("Logga in…").on_hover_text("Öppnar Azure-fönstret med inloggning via en kod i webbläsaren").clicked() {
+                if ui
+                    .button("Logga in…")
+                    .on_hover_text("Öppnar Azure-fönstret med inloggning via en kod i webbläsaren")
+                    .clicked()
+                {
                     actions.push(InspectorAction::AzureOpenWindow);
                 }
             }
@@ -1210,45 +1367,69 @@ fn azure_section(
     // 2. Välj VM.
     ui.add_space(6.0);
     ui.label(RichText::new("2. Välj VM").strong());
-    let cur = if n.azure.chosen() { format!("{} ({})", n.azure.vm_name, n.azure.resource_group) } else { "Välj en VM…".to_string() };
+    let cur = if n.azure.chosen() {
+        format!("{} ({})", n.azure.vm_name, n.azure.resource_group)
+    } else {
+        "Välj en VM…".to_string()
+    };
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(("az_vm", id)).width(220.0).selected_text(cur).show_ui(ui, |ui| {
-            if az.vms.is_empty() {
-                ui.weak(if az.vms_loading { "Hämtar listan…" } else { "Inga VM:ar hittades. Tryck på uppdatera." });
-            }
-            for v in az.vms {
-                let problem = v.problem();
-                let sel = n.azure.vm_name == v.name && n.azure.resource_group == v.resource_group;
-                let label = match &problem {
-                    Some(p) => format!("{}  ({})", v.name, p),
-                    None => format!("{}  ({}, {})", v.name, v.location, v.power_state),
-                };
-                let r = ui.add_enabled(problem.is_none() || sel, egui::Button::selectable(sel, label));
-                if r.clicked() {
-                    n.azure.vm_name = v.name.clone();
-                    n.azure.resource_group = v.resource_group.clone();
-                    n.azure.public_ip = v.public_ip.clone();
-                    if let Some(a) = az.account {
-                        n.azure.subscription = a.subscription_id.clone();
-                    }
-                    n.azure.remote_pubkey.clear();
+        egui::ComboBox::from_id_salt(("az_vm", id))
+            .width(220.0)
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                if az.vms.is_empty() {
+                    ui.weak(if az.vms_loading {
+                        "Hämtar listan…"
+                    } else {
+                        "Inga VM:ar hittades. Tryck på uppdatera."
+                    });
                 }
-            }
-        });
+                for v in az.vms {
+                    let problem = v.problem();
+                    let sel = n.azure.vm_name == v.name && n.azure.resource_group == v.resource_group;
+                    let label = match &problem {
+                        Some(p) => format!("{}  ({})", v.name, p),
+                        None => format!("{}  ({}, {})", v.name, v.location, v.power_state),
+                    };
+                    let r = ui.add_enabled(problem.is_none() || sel, egui::Button::selectable(sel, label));
+                    if r.clicked() {
+                        n.azure.vm_name = v.name.clone();
+                        n.azure.resource_group = v.resource_group.clone();
+                        n.azure.public_ip = v.public_ip.clone();
+                        if let Some(a) = az.account {
+                            n.azure.subscription = a.subscription_id.clone();
+                        }
+                        n.azure.remote_pubkey.clear();
+                    }
+                }
+            });
         if az.vms_loading {
             ui.spinner();
-        } else if ui.small_button("Uppdatera").on_hover_text("Hämtar listan över VM:ar från Azure igen").clicked() {
+        } else if ui
+            .small_button("Uppdatera")
+            .on_hover_text("Hämtar listan över VM:ar från Azure igen")
+            .clicked()
+        {
             actions.push(InspectorAction::AzureRefreshVms);
         }
     });
-    if let Some(v) = az.vms.iter().find(|v| v.name == n.azure.vm_name && v.resource_group == n.azure.resource_group) {
+    if let Some(v) = az
+        .vms
+        .iter()
+        .find(|v| v.name == n.azure.vm_name && v.resource_group == n.azure.resource_group)
+    {
         if let Some(p) = v.problem() {
             ui.colored_label(yellow(ui), p);
         } else {
-            ui.weak(format!("{} i {}, {}. Publik adress {}.", v.size, v.location, v.power_state, v.public_ip));
+            ui.weak(format!(
+                "{} i {}, {}. Publik adress {}.",
+                v.size, v.location, v.power_state, v.public_ip
+            ));
         }
     } else if !n.azure.chosen() {
-        ui.weak("Listan visar VM:arna i din prenumeration. Bara Linux-VM:ar med publik adress går att koppla in.");
+        ui.weak(
+            "Listan visar VM:arna i din prenumeration. Bara Linux-VM:ar med publik adress går att koppla in.",
+        );
     }
 
     // 3. Adress.
@@ -1257,19 +1438,41 @@ fn azure_section(
     ui.weak("Adressen på VM:ens nya nätkort (vx-natlabb), alltså labbnätet. VM:ens vanliga Azure-adress rörs inte.");
     ui.horizontal(|ui| {
         let key = egui::Id::unique(("az_addrs", id));
-        if let Some(v) = buf_edit(ui, key, &n.azure.addrs, |a| a.join(", "), |s| Some(parse_addrs(s)), "192.168.1.50/24", 150.0) {
+        if let Some(v) = buf_edit(
+            ui,
+            key,
+            &n.azure.addrs,
+            |a| a.join(", "),
+            |s| Some(parse_addrs(s)),
+            "192.168.1.50/24",
+            150.0,
+        ) {
             n.azure.addrs = v;
         }
-        if ui.button("Föreslå").on_hover_text("Föreslår en ledig adress i samma nät som kabeln").clicked() {
+        if ui
+            .button("Föreslå")
+            .on_hover_text("Föreslår en ledig adress i samma nät som kabeln")
+            .clicked()
+        {
             *suggest = true;
         }
     });
     ui.label("Extra rutter i VM:en");
     let key = egui::Id::unique(("az_routes", id));
-    if let Some(v) = buf_edit(ui, key, &n.azure.routes, |a| a.join(", "), |s| Some(parse_routes(s)), "192.168.2.0/24 via 192.168.1.1", 230.0) {
+    if let Some(v) = buf_edit(
+        ui,
+        key,
+        &n.azure.routes,
+        |a| a.join(", "),
+        |s| Some(parse_routes(s)),
+        "192.168.2.0/24 via 192.168.1.1",
+        230.0,
+    ) {
         n.azure.routes = v;
     }
-    ui.weak("Exempel: 192.168.2.0/24 via 192.168.1.1, så att VM:en når ett annat labbnät. Skilj flera med komma.");
+    ui.weak(
+        "Exempel: 192.168.2.0/24 via 192.168.1.1, så att VM:en når ett annat labbnät. Skilj flera med komma.",
+    );
     if n.azure.routes.iter().any(|r| is_default_route(r)) {
         ui.colored_label(
             red(ui),
@@ -1284,7 +1487,11 @@ fn azure_section(
     let ready = n.azure.chosen() && az.logged_in == Some(true);
     if az.missing_wg {
         ui.colored_label(yellow(ui), "WireGuard saknas på datorn, och tunneln behöver det.");
-        if ui.button("Installera WireGuard").on_hover_text("Installerar wireguard-tools (och wireguard-go om kärnan saknar WireGuard)").clicked() {
+        if ui
+            .button("Installera WireGuard")
+            .on_hover_text("Installerar wireguard-tools (och wireguard-go om kärnan saknar WireGuard)")
+            .clicked()
+        {
             actions.push(InspectorAction::AzureInstallWg);
         }
     }
@@ -1327,7 +1534,11 @@ fn azure_section(
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Koppla från").on_hover_text("Tar bort tunneln i Azure-VM:en och här").clicked() {
+            if ui
+                .button("Koppla från")
+                .on_hover_text("Tar bort tunneln i Azure-VM:en och här")
+                .clicked()
+            {
                 actions.push(InspectorAction::AzureDisconnect(id));
             }
         });

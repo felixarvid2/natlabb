@@ -1,6 +1,8 @@
 //! Färdiga topologier som motsvarar labbarna.
 
-use crate::model::{Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan};
+use crate::model::{
+    DhcpRelay, DhcpServer, Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan,
+};
 
 pub struct Template {
     pub id: &'static str,
@@ -34,6 +36,12 @@ pub fn all() -> Vec<Template> {
             title: "Koppla in en riktig VM",
             description: "En switch med en dator och ett TAP-gränssnitt för en riktig VM.",
             build: lab_vm,
+        },
+        Template {
+            id: "dhcp",
+            title: "Labb: DHCP och relä",
+            description: "Routern delar ut adresser i VLAN 10, och en separat DHCP-server når VLAN 20 genom ett relä.",
+            build: lab_dhcp,
         },
         Template {
             id: "nordvik",
@@ -298,15 +306,90 @@ fn nordvik() -> Topology {
     t
 }
 
+fn lab_dhcp() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::OvsSwitch, "sw0", [300.0, 250.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [300.0, 70.0]);
+    let srv = node(&mut t, NodeKind::Pc, "dhcp1", [620.0, 70.0]);
+    let a = node(&mut t, NodeKind::Pc, "pc10a", [80.0, 440.0]);
+    let b = node(&mut t, NodeKind::Pc, "pc10b", [300.0, 440.0]);
+    let c = node(&mut t, NodeKind::Pc, "pc20a", [540.0, 440.0]);
+
+    // Routern på en pinne: en trunk mot switchen, ett undergränssnitt per VLAN.
+    let lr = t.add_link(sw, r);
+    set(&mut t, lr, sw, "v-r1", None);
+    end(&mut t, lr, sw).vlan = VlanMode::Trunk(vec![10, 20]);
+    set(&mut t, lr, r, "eth0", None);
+    let sub = |vid: u16, addr: &str| SubIface {
+        vid,
+        addrs: vec![addr.into()],
+        mtu: None,
+    };
+    end(&mut t, lr, r).vlans = vec![sub(10, "192.168.10.1/24"), sub(20, "192.168.20.1/24")];
+
+    // En egen DHCP-server på ett eget nät bakom routern.
+    let ls = t.add_link(r, srv);
+    set(&mut t, ls, r, "eth1", Some("10.0.0.1/24"));
+    set(&mut t, ls, srv, "eth0", Some("10.0.0.2/24"));
+
+    // Datorerna hämtar sin adress med DHCP, i varsitt VLAN.
+    for (pc, port, vlan) in [(a, "v-pc10a", 10), (b, "v-pc10b", 10), (c, "v-pc20a", 20)] {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", None);
+        end(&mut t, l, pc).dhcp = true;
+    }
+
+    let rn = t.node_mut(r).unwrap();
+    rn.ns.forwarding = true;
+    // VLAN 10: routern är själv DHCP-server. Poolen är liten (51 adresser) så att den går att fylla.
+    rn.ns.dhcp_servers = vec![DhcpServer {
+        iface: "eth0.10".into(),
+        pool_start: "192.168.10.100".into(),
+        pool_end: "192.168.10.150".into(),
+        gateway: "192.168.10.1".into(),
+        dns: vec!["9.9.9.9".into()],
+        lease_secs: 3600,
+    }];
+    // VLAN 20: routern vidarebefordrar (ip helper-address) till dhcp1.
+    rn.ns.dhcp_relay = Some(DhcpRelay {
+        ifaces: vec!["eth0.20".into()],
+        server: "10.0.0.2".into(),
+    });
+    let sn = t.node_mut(srv).unwrap();
+    sn.ns.gateway = "10.0.0.1".into();
+    sn.ns.dhcp_servers = vec![DhcpServer {
+        iface: "eth0".into(),
+        pool_start: "192.168.20.100".into(),
+        pool_end: "192.168.20.150".into(),
+        gateway: "192.168.20.1".into(),
+        dns: vec!["9.9.9.9".into()],
+        lease_secs: 3600,
+    }];
+
+    t.name = "Labb: DHCP och relä".into();
+    t.notes = "pc10a och pc10b hämtar adress från DHCP-servern i routern r1 (pool 192.168.10.100–150 i VLAN 10). \
+               pc20a sitter i VLAN 20, där det inte finns någon server: r1 vidarebefordrar förfrågan som ett relä \
+               till dhcp1 (10.0.0.2), som har poolen 192.168.20.100–150. \
+               Att prova: starta nätet och se vilka adresser datorerna fick (ip addr). \
+               Följ DORA-stegen Discover, Offer, Request och Ack i DHCP-loggen. \
+               Fånga trafik på UDP-port 67 och 68 på v-pc10a och se paketen. \
+               Fyll poolen: krymp den till två adresser och starta en tredje klient, så ser du \"no address available\". \
+               Ta bort reläet och se att pc20a blir utan adress."
+        .into();
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::validate::{Severity, validate};
 
     #[test]
-    fn five_templates_with_ids() {
+    fn six_templates_with_ids() {
         let ids: Vec<_> = all().iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["01a", "01b", "02a", "vm", "nordvik"]);
+        assert_eq!(ids, ["01a", "01b", "02a", "vm", "dhcp", "nordvik"]);
     }
 
     #[test]

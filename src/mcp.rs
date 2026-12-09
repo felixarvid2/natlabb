@@ -26,6 +26,11 @@ Workflow / Arbetsgång:
 3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).
 4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.
 5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.
+Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to change):
+1. natlabb_troubleshoot (whole network or one device) and/or natlabb_trace_path from a device to another device or IP. Then read the evidence: natlabb_routes, natlabb_neighbors, natlabb_mac_table, natlabb_diagnose.
+2. Separate what is VERIFIED (seen in the drawing or in the built network) from HYPOTHESES (plausible but unproven; say what would confirm them). Findings carry a `certainty` field; keep it.
+3. Never change the network to fix a problem without proposing it first: use natlabb_propose_edits with a clear `reason` in plain language (Swedish if the user writes Swedish). The user sees the changes and approves or rejects; if they reject, do not retry the same change. Explain to the user why each change is needed.
+Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
@@ -69,7 +74,12 @@ fn request_timeout(req: &Request) -> Duration {
         | Request::AzureDisconnect { .. }
         | Request::AzureStartVm { .. }
         | Request::AzureStopVm { .. } => 600,
-        Request::Diagnose { .. } | Request::AzureListVms { .. } => 120,
+        Request::Diagnose { .. }
+        | Request::AzureListVms { .. }
+        | Request::Trace { .. }
+        | Request::Troubleshoot { .. } => 120,
+        // Användaren ska hinna läsa och godkänna.
+        Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
         _ => 60,
     })
 }
@@ -195,9 +205,51 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "natlabb_edit",
-            "Apply a list of edits to the drawing, in order, as one undo step; they appear live on the user's canvas (and are built at once in build-directly mode). Stops at the first failing edit and reports it; earlier edits stay applied. Messages are in Swedish.",
+            "Apply a list of edits to the drawing, in order, as one undo step; they appear live on the user's canvas (and are built at once in build-directly mode). The changes are shown to the user and may need their approval (the call waits up to 300 s; if they decline you get an error and must not retry the same change). Stops at the first failing edit and reports it; earlier edits stay applied. When fixing a problem in an existing network, use natlabb_propose_edits instead. Messages are in Swedish.",
             json!({"edits": {"type": "array", "items": edit_schema(), "minItems": 1}}),
             &["edits"],
+        ),
+        tool(
+            "natlabb_propose_edits",
+            "Propose changes to the drawing and explain why. PREFERRED when diagnosing or fixing: never change the network to fix a problem without proposing first. The user sees the proposal with your reason and approves or rejects it; the call waits (up to 300 s) and returns once the changes are approved and applied, or with an error if the user said no. Same edit format as natlabb_edit.",
+            json!({
+                "edits": {"type": "array", "items": edit_schema(), "minItems": 1},
+                "reason": {"type": "string", "description": "Why these changes fix the problem, in plain language for the user (evidence first, then the change)"}
+            }),
+            &["edits", "reason"],
+        ),
+        tool(
+            "natlabb_routes",
+            "Read the routing table of a device (destination, next hop, interface, source: ansluten/statisk/dynamisk). From the built network if it is built, otherwise nothing is available.",
+            json!({"device": {"type": "string", "description": "Device name (Pc, Router, Host)"}}),
+            &["device"],
+        ),
+        tool(
+            "natlabb_mac_table",
+            "Read the MAC address table of a switch (MAC, VLAN, port, dynamic/static/local, age in seconds). Needs the network to be built. Generate some traffic first (ping) or the table is empty.",
+            json!({"device": {"type": "string", "description": "Switch name (Switch or OvsSwitch)"}}),
+            &["device"],
+        ),
+        tool(
+            "natlabb_neighbors",
+            "Read the ARP (neighbour) table of a device: IP, MAC, interface, state (REACHABLE, STALE, FAILED ...). FAILED means nobody answered ARP.",
+            json!({"device": {"type": "string", "description": "Device name"}}),
+            &["device"],
+        ),
+        tool(
+            "natlabb_trace_path",
+            "Follow a packet hop by hop from a device to another device or an IPv4 address, using the drawing and (if built) the real state. Returns the path, where it stops and why, with findings marked verified or hypothesis and suggested fixes. Read-only.",
+            json!({
+                "from": {"type": "string", "description": "Source device name"},
+                "to": {"type": "string", "description": "Destination device name or IPv4 address"}
+            }),
+            &["from", "to"],
+        ),
+        tool(
+            "natlabb_troubleshoot",
+            "Look for problems in the whole network (or only those touching one device): gateway outside its subnet, interfaces down, mask mismatches, routers not forwarding, VLANs that do not meet, drawing vs. built network. Returns findings marked verified or hypothesis with evidence and suggested fixes. Read-only; propose fixes with natlabb_propose_edits.",
+            json!({"device": {"type": "string", "description": "Optional: only findings about this device"}}),
+            &[],
         ),
         tool(
             "natlabb_check",
@@ -344,6 +396,23 @@ fn local_text(name: &str) -> Option<String> {
     }
 }
 
+fn parse_edits(args: &Value) -> Result<Vec<Edit>, String> {
+    let edits = args
+        .get("edits")
+        .cloned()
+        .ok_or("Parametern \"edits\" saknas (lista).")?;
+    let Value::Array(items) = edits else {
+        return Err("\"edits\" måste vara en lista.".into());
+    };
+    let mut out = Vec::new();
+    for (i, it) in items.into_iter().enumerate() {
+        let e: Edit =
+            serde_json::from_value(it).map_err(|e| format!("Ändring nr {} är ogiltig: {e}", i + 1))?;
+        out.push(e);
+    }
+    Ok(out)
+}
+
 /// Gör om ett verktygsanrop till en förfrågan. `Err` är ett felmeddelande till AI:n.
 fn to_request(name: &str, args: &Value) -> Result<Request, String> {
     let s = |k: &str| -> Result<String, String> {
@@ -357,22 +426,35 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         "natlabb_check" => Request::Check,
         "natlabb_build" => Request::Build,
         "natlabb_teardown" => Request::Teardown,
-        "natlabb_edit" => {
-            let edits = args
-                .get("edits")
-                .cloned()
-                .ok_or("Parametern \"edits\" saknas (lista).")?;
-            let Value::Array(items) = edits else {
-                return Err("\"edits\" måste vara en lista.".into());
-            };
-            let mut out = Vec::new();
-            for (i, it) in items.into_iter().enumerate() {
-                let e: Edit = serde_json::from_value(it)
-                    .map_err(|e| format!("Ändring nr {} är ogiltig: {e}", i + 1))?;
-                out.push(e);
+        "natlabb_edit" => Request::Edit {
+            edits: parse_edits(args)?,
+        },
+        "natlabb_propose_edits" => {
+            let reason = s("reason")?;
+            if reason.trim().is_empty() {
+                return Err(
+                    "\"reason\" får inte vara tom: förklara för användaren varför ändringarna behövs.".into(),
+                );
             }
-            Request::Edit { edits: out }
+            Request::ProposeEdits {
+                edits: parse_edits(args)?,
+                reason,
+            }
         }
+        "natlabb_routes" => Request::Routes { device: s("device")? },
+        "natlabb_mac_table" => Request::MacTable { device: s("device")? },
+        "natlabb_neighbors" => Request::Neighbors { device: s("device")? },
+        "natlabb_trace_path" => Request::Trace {
+            from: s("from")?,
+            to: s("to")?,
+        },
+        "natlabb_troubleshoot" => Request::Troubleshoot {
+            device: args
+                .get("device")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|v| !v.is_empty()),
+        },
         "natlabb_diagnose" => {
             let command = s("command")?;
             control::diag_allowed(&command)?;
@@ -591,6 +673,12 @@ mod tests {
                 "natlabb_list_device_kinds",
                 "natlabb_list_templates",
                 "natlabb_edit",
+                "natlabb_propose_edits",
+                "natlabb_routes",
+                "natlabb_mac_table",
+                "natlabb_neighbors",
+                "natlabb_trace_path",
+                "natlabb_troubleshoot",
                 "natlabb_check",
                 "natlabb_build",
                 "natlabb_teardown",
@@ -718,6 +806,94 @@ mod tests {
                 command: "ping -c 3 10.0.0.1".into()
             }]
         );
+        assert_eq!(
+            call("natlabb_routes", json!({"device": "r"}), ok("")).1,
+            [Request::Routes { device: "r".into() }]
+        );
+        assert_eq!(
+            call("natlabb_mac_table", json!({"device": "sw"}), ok("")).1,
+            [Request::MacTable { device: "sw".into() }]
+        );
+        assert_eq!(
+            call("natlabb_neighbors", json!({"device": "a"}), ok("")).1,
+            [Request::Neighbors { device: "a".into() }]
+        );
+        assert_eq!(
+            call(
+                "natlabb_trace_path",
+                json!({"from": "a", "to": "10.0.0.2"}),
+                ok("")
+            )
+            .1,
+            [Request::Trace {
+                from: "a".into(),
+                to: "10.0.0.2".into()
+            }]
+        );
+        assert_eq!(
+            call("natlabb_troubleshoot", json!({}), ok("")).1,
+            [Request::Troubleshoot { device: None }]
+        );
+        assert_eq!(
+            call("natlabb_troubleshoot", json!({"device": "r"}), ok("")).1,
+            [Request::Troubleshoot {
+                device: Some("r".into())
+            }]
+        );
+        assert_eq!(
+            call(
+                "natlabb_propose_edits",
+                json!({"edits": [{"op": "clear"}], "reason": "för att"}),
+                ok("")
+            )
+            .1,
+            [Request::ProposeEdits {
+                edits: vec![Edit::Clear],
+                reason: "för att".into()
+            }]
+        );
+        // Ett förslag utan förklaring nekas innan användaren störs.
+        let (r, seen) = call(
+            "natlabb_propose_edits",
+            json!({"edits": [{"op": "clear"}], "reason": " "}),
+            ok(""),
+        );
+        assert!(seen.is_empty() && r["result"]["isError"] == true);
+        let (r, seen) = call(
+            "natlabb_propose_edits",
+            json!({"edits": [{"op": "clear"}]}),
+            ok(""),
+        );
+        assert!(seen.is_empty() && r["result"]["isError"] == true);
+        assert_eq!(
+            request_timeout(&Request::ProposeEdits {
+                edits: vec![],
+                reason: String::new()
+            }),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            request_timeout(&Request::Edit { edits: vec![] }),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            request_timeout(&Request::Trace {
+                from: String::new(),
+                to: String::new()
+            }),
+            Duration::from_secs(120)
+        );
+    }
+
+    #[test]
+    fn instructions_cover_troubleshooting_and_privacy() {
+        assert!(INSTRUCTIONS.contains("natlabb_propose_edits"));
+        assert!(INSTRUCTIONS.contains("VERIFIED") && INSTRUCTIONS.contains("HYPOTHES"));
+        assert!(INSTRUCTIONS.contains("Privacy"));
+        let (r, _) = exchange(&[rpc(1, "tools/list", json!({}))], ok(""));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let edit = tools.iter().find(|t| t["name"] == "natlabb_edit").unwrap();
+        assert!(edit["description"].as_str().unwrap().contains("approval"));
     }
 
     #[test]

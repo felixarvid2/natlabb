@@ -1,0 +1,341 @@
+//! AI-styrning, del två: ändringar som användaren godkänner, och läsande
+//! förfrågningar (tabeller, vägspårning, felsökning).
+
+use super::*;
+use crate::control::{self, Edit, Pending, Request, Response};
+use crate::inspect::{self, LiveState};
+use crate::pathtrace;
+
+pub(super) struct Approval {
+    /// `None` när förslaget kommer från Felsök-fönstret (ingen AI väntar på svar).
+    pending: Option<Pending>,
+    edits: Vec<Edit>,
+    reason: String,
+    lines: Vec<String>,
+}
+
+fn reply(p: Option<Pending>, r: Response) {
+    if let Some(p) = p {
+        p.reply(r);
+    }
+}
+
+fn resp(ok: bool, message: impl Into<String>) -> Response {
+    Response {
+        ok,
+        message: message.into(),
+        data: serde_json::Value::Null,
+    }
+}
+
+impl App {
+    /// Loggar att AI:n läste något (visas i fliken Logg).
+    pub(super) fn ai_log_read(&mut self, what: &str) {
+        self.bottom.push_log(format!("AI läste: {what}"), LogStatus::Info);
+    }
+
+    /// Ändringar från AI:n: visa dem och vänta på ett svar, om inte användaren
+    /// har bett om att slippa fråga.
+    pub(super) fn ai_propose(&mut self, p: Pending, edits: Vec<Edit>, reason: String) {
+        // Prova på en kopia: ger beskrivningarna och fångar fel innan användaren frågas.
+        let mut t = self.topo.clone();
+        let mut lines = Vec::new();
+        for (i, e) in edits.iter().enumerate() {
+            match control::apply_edit(&mut t, e) {
+                Ok(d) => lines.push(d),
+                Err(er) => {
+                    p.reply(resp(
+                        false,
+                        format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1),
+                    ));
+                    return;
+                }
+            }
+        }
+        if self.prefs.ai_auto_apply {
+            self.ai_apply(Some(p), edits, lines, &reason, true);
+            return;
+        }
+        self.feat_event_ai_waiting();
+        self.ai.approvals.push_back(Approval {
+            pending: Some(p),
+            edits,
+            reason,
+            lines,
+        });
+    }
+
+    /// Ett förslag från Felsök-fönstret: samma godkännandedialog, ingen AI som väntar.
+    pub(super) fn propose_fix(&mut self, edits: Vec<Edit>, reason: String) {
+        let mut t = self.topo.clone();
+        let mut lines = Vec::new();
+        for e in &edits {
+            match control::apply_edit(&mut t, e) {
+                Ok(d) => lines.push(d),
+                Err(er) => {
+                    self.toast(format!("Åtgärden går inte att göra: {er:#}"));
+                    return;
+                }
+            }
+        }
+        self.ai.approvals.push_back(Approval {
+            pending: None,
+            edits,
+            reason,
+            lines,
+        });
+    }
+
+    fn feat_event_ai_waiting(&mut self) {
+        self.toast("AI vill ändra nätet. Godkänn eller neka i rutan.");
+    }
+
+    /// Gör ändringarna som ett ångra-steg och svarar.
+    fn ai_apply(
+        &mut self,
+        p: Option<Pending>,
+        edits: Vec<Edit>,
+        lines: Vec<String>,
+        reason: &str,
+        auto: bool,
+    ) {
+        let mut t = self.topo.clone();
+        for e in &edits {
+            if let Err(er) = control::apply_edit(&mut t, e) {
+                reply(
+                    p,
+                    resp(false, format!("Ändringen gick inte längre att göra: {er:#}")),
+                );
+                return;
+            }
+        }
+        self.topo = t;
+        self.feat.from_ai = true;
+        self.last_edit = None;
+        self.want_fit = true;
+        if !reason.is_empty() {
+            self.bottom.push_log(format!("AI: {reason}"), LogStatus::Info);
+        }
+        for d in &lines {
+            self.bottom.push_log(format!("AI: {d}"), LogStatus::Info);
+        }
+        if let Some(d) = lines.first() {
+            self.toast(format!("AI: {d}"));
+            self.event(format!("AI: {d}"));
+        }
+        let note = if self.mode == Mode::Direct {
+            "Ritningen byggs automatiskt."
+        } else {
+            "Tryck på Bygg för att bygga."
+        };
+        let who = if auto { "" } else { "Användaren godkände. " };
+        reply(p, resp(true, format!("{who}{} {note}", lines.join("; "))));
+    }
+
+    /// Dialogen "AI vill ändra nätet".
+    pub(super) fn ai_windows(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.ai.approvals.front() else {
+            return;
+        };
+        let mut decision = None;
+        let title = if a.pending.is_some() {
+            "AI vill ändra nätet"
+        } else {
+            "Godkänn åtgärden"
+        };
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                if !a.reason.is_empty() {
+                    ui.label(RichText::new("Därför:").strong());
+                    ui.label(&a.reason);
+                    ui.add_space(6.0);
+                }
+                ui.label(RichText::new(format!("{} ändring(ar):", a.lines.len())).strong());
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for l in &a.lines {
+                        ui.label(format!("• {l}"));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.weak("Inget ändras förrän du godkänner. Du kan ångra med Ctrl+Z efteråt.");
+                if self.ai.approvals.len() > 1 {
+                    ui.weak(format!("{} fler väntar.", self.ai.approvals.len() - 1));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Godkänn").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Neka").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if let Some(ok) = decision
+            && let Some(a) = self.ai.approvals.pop_front()
+        {
+            if ok {
+                self.ai_apply(a.pending, a.edits, a.lines, &a.reason, false);
+            } else {
+                self.bottom
+                    .push_log("AI föreslog ändringar. Du sa nej.".into(), LogStatus::Info);
+                reply(a.pending, resp(false, "Användaren sa nej"));
+            }
+        }
+    }
+
+    /// Avläsningar (routing, MAC, ARP) och vägspårning på en tråd.
+    pub(super) fn ai_read(&mut self, p: Pending) {
+        let applied = self.applied.clone();
+        let exec = self.live_exec();
+        let topo = self.topo.clone();
+        let built = applied.as_ref().is_some_and(|a| direct::same_net(a, &topo));
+        let req = p.request.clone();
+        let log = match &req {
+            Request::Routes { device } => format!("routingtabellen i {device}"),
+            Request::MacTable { device } => format!("MAC-tabellen i {device}"),
+            Request::Neighbors { device } => format!("ARP-tabellen i {device}"),
+            Request::Trace { from, to } => format!("vägen från {from} till {to}"),
+            Request::Troubleshoot { device } => {
+                format!("felsökning ({})", device.as_deref().unwrap_or("hela nätet"))
+            }
+            _ => String::new(),
+        };
+        self.ai_log_read(&log);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let r = ai_read_blocking(&req, &topo, applied.as_ref(), exec.as_ref(), built);
+            let _ = tx.send(r);
+        });
+        self.feat.diag.push((rx, p));
+    }
+}
+
+fn runner(exec: &crate::exec::Executor) -> impl Fn(&[String]) -> anyhow::Result<String> + '_ {
+    move |argv: &[String]| {
+        let o = exec.run_blocking(argv.to_vec(), Duration::from_secs(10));
+        if o.ok() {
+            Ok(o.stdout)
+        } else {
+            Err(anyhow::anyhow!("{}", o.stderr.trim()))
+        }
+    }
+}
+
+/// Läser av det byggda nätet (om det finns och stämmer med ritningen).
+pub(super) fn live_state(
+    topo: &Topology,
+    applied: Option<&Topology>,
+    exec: Option<&crate::exec::Executor>,
+) -> Option<LiveState> {
+    let (a, e) = (applied?, exec?);
+    if !direct::same_net(a, topo) {
+        return None;
+    }
+    Some(inspect::collect(topo, &runner(e)))
+}
+
+fn node_by_name<'a>(t: &'a Topology, name: &str) -> Option<&'a crate::model::Node> {
+    t.nodes.iter().find(|n| n.name == name)
+}
+
+fn ai_read_blocking(
+    req: &Request,
+    topo: &Topology,
+    applied: Option<&Topology>,
+    exec: Option<&crate::exec::Executor>,
+    built: bool,
+) -> Response {
+    let table = |device: &str, what: u8| -> Response {
+        let (Some(a), Some(e)) = (applied, exec) else {
+            return resp(
+                false,
+                "Nätet är inte byggt (eller inte anslutet). Bygg det först.",
+            );
+        };
+        let Some(n) = node_by_name(a, device) else {
+            return resp(false, format!("Enheten {device} finns inte i det byggda nätet."));
+        };
+        let ns = a.node_ns(n.id);
+        let run = runner(e);
+        match what {
+            0 => run(&inspect::routes_argv(ns.as_deref()))
+                .and_then(|o| inspect::parse_routes(&o))
+                .map(|r| Response {
+                    ok: true,
+                    message: format!("{} rutter i {device}.", r.len()),
+                    data: control::routes_json(&r),
+                }),
+            1 => {
+                if !n.kind.is_switch() {
+                    return resp(false, format!("{device} är ingen switch."));
+                }
+                run(&inspect::fdb_argv(n))
+                    .and_then(|o| inspect::parse_fdb(n, &o))
+                    .map(|r| Response {
+                        ok: true,
+                        message: format!("{} adresser i {device}.", r.len()),
+                        data: control::fdb_json(&r),
+                    })
+            }
+            _ => run(&inspect::neigh_argv(ns.as_deref()))
+                .and_then(|o| inspect::parse_neigh(&o))
+                .map(|r| Response {
+                    ok: true,
+                    message: format!("{} grannar i {device}.", r.len()),
+                    data: control::neigh_json(&r),
+                }),
+        }
+        .unwrap_or_else(|e| resp(false, format!("{e:#}")))
+    };
+    match req {
+        Request::Routes { device } => table(device, 0),
+        Request::MacTable { device } => table(device, 1),
+        Request::Neighbors { device } => table(device, 2),
+        Request::Trace { from, to } => {
+            let Some(f) = node_by_name(topo, from) else {
+                return resp(false, format!("Enheten {from} finns inte."));
+            };
+            let live = live_state(topo, applied, exec);
+            match pathtrace::trace(topo, f.id, to, live.as_ref()) {
+                Ok(t) => {
+                    let mut r = Response {
+                        ok: true,
+                        message: pathtrace::report(topo, &t),
+                        data: control::trace_json(topo, &t),
+                    };
+                    if live.is_none() {
+                        r.message.push_str("\n(Nätet är inte byggt eller skiljer sig från ritningen, så vägen följdes bara i ritningen.)");
+                    }
+                    r
+                }
+                Err(e) => resp(false, format!("{e:#}")),
+            }
+        }
+        Request::Troubleshoot { device } => {
+            let live = live_state(topo, applied, exec);
+            let mut f = pathtrace::troubleshoot(topo, live.as_ref());
+            if let Some(d) = device {
+                match node_by_name(topo, d) {
+                    Some(n) => f.retain(|x| x.node == Some(n.id)),
+                    None => return resp(false, format!("Enheten {d} finns inte.")),
+                }
+            }
+            let _ = built;
+            Response {
+                ok: true,
+                message: pathtrace::report_findings(topo, &f),
+                data: serde_json::Value::Array(f.iter().map(|x| control::finding_json(topo, x)).collect()),
+            }
+        }
+        _ => resp(false, "Okänd förfrågan."),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AiState {
+    pub approvals: std::collections::VecDeque<Approval>,
+}

@@ -39,6 +39,26 @@ enum Command {
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
     },
+    /// Visa routingtabellen för enheten DEVICE: den verkliga om nätet är byggt (kräver root), annars den som ritningen ger.
+    Routes { file: PathBuf, device: String },
+    /// Visa MAC-adresstabellen för switchen SWITCH i det byggda nätet (kräver root).
+    Mac { file: PathBuf, switch: String },
+    /// Följ ett paket från enheten FROM till enheten eller adressen TO och visa var det stannar och varför.
+    Trace {
+        file: PathBuf,
+        from: String,
+        to: String,
+        /// Jämför också med det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
+    },
+    /// Leta fel i hela nätet och föreslå åtgärder (ändrar ingenting).
+    Troubleshoot {
+        file: PathBuf,
+        /// Jämför också med det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
+    },
     /// Koppla Azure-VM:ar till nätet (kräver az; kör som vanlig användare).
     Azure {
         #[command(subcommand)]
@@ -160,6 +180,190 @@ mod natlabb_cli {
                 "Kör detta som root för att installera:\n  sudo apt install {}",
                 deb.display()
             );
+        }
+        Ok(())
+    }
+
+    /// Kör ett kommando som den här processen (som måste vara root) och ger stdout.
+    fn local_run(argv: &[String]) -> anyhow::Result<String> {
+        let Some((prog, args)) = argv.split_first() else {
+            bail!("tomt kommando");
+        };
+        if let Err(e) = natlabb::allow::check(argv) {
+            bail!("Nekad av säkerhetsregel: {e}");
+        }
+        let o = std::process::Command::new(prog).args(args).output()?;
+        if !o.status.success() {
+            bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    fn is_root() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    fn live_state(t: &Topology) -> anyhow::Result<natlabb::inspect::LiveState> {
+        if !is_root() {
+            bail!("Kör med sudo för att läsa det byggda nätet: sudo natlabb ... --live");
+        }
+        let live = natlabb::inspect::collect(t, &local_run);
+        if !live.missing_ns.is_empty() {
+            eprintln!(
+                "Obs: nätet är inte (helt) byggt; namnrymder som saknas: {}",
+                live.missing_ns.join(", ")
+            );
+        }
+        Ok(live)
+    }
+
+    /// En tabell med kolumnrubriker, kolumnerna lika breda.
+    pub fn text_table(head: &[&str], rows: &[Vec<String>]) -> String {
+        let mut width: Vec<usize> = head.iter().map(|h| h.chars().count()).collect();
+        for r in rows {
+            for (w, c) in width.iter_mut().zip(r) {
+                *w = (*w).max(c.chars().count());
+            }
+        }
+        let line = |cells: Vec<&str>| {
+            let l: Vec<String> = cells
+                .iter()
+                .zip(&width)
+                .map(|(c, w)| format!("{c}{}", " ".repeat(w - c.chars().count())))
+                .collect();
+            format!("{}\n", l.join("  ").trim_end())
+        };
+        let mut out = line(head.to_vec());
+        for r in rows {
+            out.push_str(&line(r.iter().map(String::as_str).collect()));
+        }
+        out
+    }
+
+    pub fn routes_table(routes: &[natlabb::inspect::RouteEntry]) -> String {
+        let rows: Vec<Vec<String>> = routes
+            .iter()
+            .map(|r| {
+                vec![
+                    r.dst.clone(),
+                    if r.via.is_empty() {
+                        "-".into()
+                    } else {
+                        r.via.clone()
+                    },
+                    r.dev.clone(),
+                    r.kind.label().to_string(),
+                    r.metric.map(|m| m.to_string()).unwrap_or_else(|| "-".into()),
+                ]
+            })
+            .collect();
+        text_table(&["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"], &rows)
+    }
+
+    pub fn fdb_table(fdb: &[natlabb::inspect::FdbEntry]) -> String {
+        use natlabb::inspect::FdbKind;
+        let rows: Vec<Vec<String>> = fdb
+            .iter()
+            .map(|e| {
+                vec![
+                    e.mac.clone(),
+                    e.vlan.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                    e.port.clone(),
+                    match e.kind {
+                        FdbKind::Dynamic => "dynamisk",
+                        FdbKind::Static => "statisk",
+                        FdbKind::Local => "egen",
+                    }
+                    .to_string(),
+                    e.age_secs.map(|a| format!("{a} s")).unwrap_or_else(|| "-".into()),
+                ]
+            })
+            .collect();
+        text_table(&["MAC", "VLAN", "PORT", "TYP", "ÅLDER"], &rows)
+    }
+
+    fn find_device(t: &Topology, name: &str) -> anyhow::Result<natlabb::model::NodeId> {
+        match t.nodes.iter().find(|n| n.name == name) {
+            Some(n) => Ok(n.id),
+            None => {
+                let names: Vec<&str> = t.nodes.iter().map(|n| n.name.as_str()).collect();
+                bail!(
+                    "det finns ingen enhet som heter \"{name}\" (finns: {})",
+                    names.join(", ")
+                )
+            }
+        }
+    }
+
+    fn routes(file: &std::path::Path, device: &str) -> anyhow::Result<()> {
+        let t = Topology::load(file)?;
+        let id = find_device(&t, device)?;
+        let node = t.node(id).unwrap();
+        if !node.kind.has_netns() {
+            bail!(
+                "\"{device}\" är en {} och har ingen egen routingtabell",
+                node.kind.label()
+            );
+        }
+        if is_root() {
+            let live = natlabb::inspect::collect(&t, &local_run);
+            let key = node.netns().unwrap_or("");
+            if let Some(ns) = live.ns.get(key)
+                && !ns.routes.is_empty()
+            {
+                println!("Routingtabell för {device} (från det byggda nätet):");
+                print!("{}", routes_table(&ns.routes));
+                return Ok(());
+            }
+            eprintln!("Obs: nätet är inte byggt; visar tabellen som ritningen ger.");
+        }
+        println!("Routingtabell för {device} (enligt ritningen):");
+        print!("{}", routes_table(&natlabb::pathtrace::model_routes(&t, id)));
+        Ok(())
+    }
+
+    fn mac(file: &std::path::Path, switch: &str) -> anyhow::Result<()> {
+        let t = Topology::load(file)?;
+        let id = find_device(&t, switch)?;
+        let node = t.node(id).unwrap();
+        if !node.kind.is_switch() {
+            bail!("\"{switch}\" är en {}, inte en switch", node.kind.label());
+        }
+        if !is_root() {
+            bail!(
+                "Kör med sudo för att läsa MAC-tabellen: sudo natlabb mac {} {switch}",
+                file.display()
+            );
+        }
+        let out = local_run(&natlabb::inspect::fdb_argv(node))
+            .context("kunde inte läsa MAC-tabellen (är nätet byggt?)")?;
+        let fdb = natlabb::inspect::parse_fdb(node, &out)?;
+        if fdb.is_empty() {
+            println!("MAC-tabellen i {switch} är tom. Skicka lite trafik (ping) och försök igen.");
+        } else {
+            println!("MAC-adresstabell för {switch}:");
+            print!("{}", fdb_table(&fdb));
+        }
+        Ok(())
+    }
+
+    fn trace(file: &std::path::Path, from: &str, to: &str, live: bool) -> anyhow::Result<()> {
+        let t = Topology::load(file)?;
+        let id = find_device(&t, from)?;
+        let state = if live { Some(live_state(&t)?) } else { None };
+        let tr = natlabb::pathtrace::trace(&t, id, to, state.as_ref())?;
+        print!("{}", natlabb::pathtrace::report(&t, &tr));
+        Ok(())
+    }
+
+    fn troubleshoot(file: &std::path::Path, live: bool) -> anyhow::Result<()> {
+        let t = Topology::load(file)?;
+        let state = if live { Some(live_state(&t)?) } else { None };
+        let findings = natlabb::pathtrace::troubleshoot(&t, state.as_ref());
+        if findings.is_empty() {
+            println!("Inga fel hittades.");
+        } else {
+            print!("{}", natlabb::pathtrace::report_findings(&t, &findings));
         }
         Ok(())
     }
@@ -335,6 +539,10 @@ mod natlabb_cli {
         match c {
             Command::Update { check } => update(check),
             Command::Azure { cmd } => azure(cmd),
+            Command::Routes { file, device } => routes(&file, &device),
+            Command::Mac { file, switch } => mac(&file, &switch),
+            Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
+            Command::Troubleshoot { file, live } => troubleshoot(&file, live),
             Command::Script { file, teardown, sudo } => {
                 let t = Topology::load(&file)?;
                 let p = if teardown {
@@ -466,6 +674,13 @@ mod natlabb_cli {
             let Some((prog, args)) = cmd.argv.split_first() else {
                 continue;
             };
+            if let Err(e) = natlabb::allow::check(&cmd.argv) {
+                println!("Nekad av säkerhetsregel: {e}");
+                if !cmd.ignore_error && stop_on_error {
+                    bail!("kommandot nekades: {}", plan::cmd_line(&cmd.argv));
+                }
+                continue;
+            }
             let res = std::process::Command::new(prog).args(args).output();
             let ok = match res {
                 Ok(o) => {
@@ -554,5 +769,89 @@ mod tests {
         let col = lines[0].find("RESURSGRUPP").unwrap();
         assert_eq!(lines[1].find("rg1"), Some(col));
         assert_eq!(lines[2].find("rg1"), Some(col));
+    }
+
+    #[test]
+    fn inspect_args() {
+        assert!(matches!(
+            parse(&["routes", "lab.json", "r1"]).unwrap().cmd,
+            Some(Command::Routes { .. })
+        ));
+        assert!(matches!(
+            parse(&["mac", "lab.json", "sw"]).unwrap().cmd,
+            Some(Command::Mac { .. })
+        ));
+        match parse(&["trace", "lab.json", "pc1", "10.0.0.2", "--live"])
+            .unwrap()
+            .cmd
+        {
+            Some(Command::Trace { from, to, live, .. }) => {
+                assert_eq!((from.as_str(), to.as_str(), live), ("pc1", "10.0.0.2", true))
+            }
+            _ => panic!(),
+        }
+        match parse(&["troubleshoot", "lab.json"]).unwrap().cmd {
+            Some(Command::Troubleshoot { live, .. }) => assert!(!live),
+            _ => panic!(),
+        }
+        assert!(parse(&["trace", "lab.json", "pc1"]).is_err());
+    }
+
+    #[test]
+    fn tables_and_model_routes() {
+        use natlabb::inspect::{FdbEntry, FdbKind, RouteEntry, RouteKind};
+        let mut t = natlabb::model::Topology::default();
+        let a = t.add_node(natlabb::model::NodeKind::Pc, [0.0, 0.0]);
+        let r = t.add_node(natlabb::model::NodeKind::Router, [0.0, 0.0]);
+        let l = t.add_link(a, r);
+        {
+            let l = t.link_mut(l).unwrap();
+            l.a.iface.addrs = vec!["10.0.1.10/24".into()];
+            l.b.iface.addrs = vec!["10.0.1.1/24".into()];
+        }
+        t.node_mut(a).unwrap().ns.gateway = "10.0.1.1".into();
+        t.node_mut(a).unwrap().ns.routes = vec![natlabb::model::Route {
+            dest: "10.9.0.0/16".into(),
+            via: "10.0.1.1".into(),
+            dev: String::new(),
+        }];
+        let routes = natlabb::pathtrace::model_routes(&t, a);
+        assert_eq!(routes.len(), 3);
+        assert_eq!(
+            (routes[0].dst.as_str(), routes[0].kind),
+            ("10.0.1.0/24", RouteKind::Connected)
+        );
+        assert_eq!(
+            (
+                routes[1].dst.as_str(),
+                routes[1].via.as_str(),
+                routes[1].dev.as_str()
+            ),
+            ("default", "10.0.1.1", "eth0")
+        );
+        assert_eq!(routes[2].dev, "eth0");
+        let text = natlabb_cli::routes_table(&routes);
+        assert!(text.starts_with("MÅL") && text.contains("statisk") && text.contains("ansluten"));
+        let one = RouteEntry {
+            dst: "d".into(),
+            via: String::new(),
+            dev: "e".into(),
+            proto: "kernel".into(),
+            kind: RouteKind::Connected,
+            src: String::new(),
+            metric: None,
+            table: "main".into(),
+        };
+        assert!(natlabb_cli::routes_table(&[one]).contains("-"));
+        let f = natlabb_cli::fdb_table(&[FdbEntry {
+            mac: "aa:bb".into(),
+            vlan: Some(10),
+            port: "v-a".into(),
+            kind: FdbKind::Dynamic,
+            age_secs: Some(4),
+        }]);
+        let lines: Vec<&str> = f.lines().collect();
+        assert_eq!(lines[0].find("VLAN"), lines[1].find("10"));
+        assert!(lines[1].contains("dynamisk") && lines[1].contains("4 s"));
     }
 }

@@ -67,7 +67,11 @@ fn network(addr: &str) -> Option<(u32, u32)> {
 }
 
 fn pcs(topo: &Topology) -> Vec<NodeId> {
-    topo.nodes.iter().filter(|n| n.kind == NodeKind::Pc).map(|n| n.id).collect()
+    topo.nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Pc)
+        .map(|n| n.id)
+        .collect()
 }
 
 fn first_switch(topo: &Topology) -> Option<NodeId> {
@@ -78,7 +82,11 @@ fn first_switch(topo: &Topology) -> Option<NodeId> {
 fn pcs_on(topo: &Topology, sw: NodeId) -> Vec<NodeId> {
     pcs(topo)
         .into_iter()
-        .filter(|&p| topo.links.iter().any(|l| (l.a.node == p && l.b.node == sw) || (l.b.node == p && l.a.node == sw)))
+        .filter(|&p| {
+            topo.links
+                .iter()
+                .any(|l| (l.a.node == p && l.b.node == sw) || (l.b.node == p && l.a.node == sw))
+        })
         .collect()
 }
 
@@ -138,7 +146,10 @@ struct StepText {
 
 impl Tutorial {
     pub fn new() -> Self {
-        Tutorial { step: 0, ping_target: "192.168.1.11".into() }
+        Tutorial {
+            step: 0,
+            ping_target: "192.168.1.11".into(),
+        }
     }
 
     /// Uppdaterar vilket steg som är aktuellt utifrån ritningen och `input`.
@@ -154,7 +165,12 @@ impl Tutorial {
     }
 
     fn text(&self) -> StepText {
-        let t = |title, body: &str, why, highlight| StepText { title, body: body.to_string(), why, highlight };
+        let t = |title, body: &str, why, highlight| StepText {
+            title,
+            body: body.to_string(),
+            why,
+            highlight,
+        };
         match self.step {
             0 => t(
                 "Lägg ut en dator",
@@ -199,7 +215,10 @@ impl Tutorial {
                 Highlight::Canvas,
             ),
             7 => {
-                let body = format!("Skriv i konsolen och tryck Enter: ping -c 3 {}. Får du svar med bytes from fungerar nätet.", self.ping_target);
+                let body = format!(
+                    "Skriv i konsolen och tryck Enter: ping -c 3 {}. Får du svar med bytes from fungerar nätet.",
+                    self.ping_target
+                );
                 t(
                     "Pinga",
                     &body,
@@ -278,7 +297,12 @@ impl Tutorial {
     pub fn do_step(&mut self, topo: &mut Topology) -> Option<String> {
         match self.step {
             0 | 1 => {
-                let pos = match topo.nodes.iter().map(|n| n.pos).reduce(|a, b| [a[0].max(b[0]), (a[1] + b[1]) / 2.0]) {
+                let pos = match topo
+                    .nodes
+                    .iter()
+                    .map(|n| n.pos)
+                    .reduce(|a, b| [a[0].max(b[0]), (a[1] + b[1]) / 2.0])
+                {
                     Some(p) => [p[0] + 200.0, p[1]],
                     None => [220.0, 320.0],
                 };
@@ -320,7 +344,10 @@ impl Tutorial {
             4 => {
                 let (sw, a, b) = wired_pair(topo)?;
                 for (pc, addr) in [(a, ADDR_A), (b, ADDR_B)] {
-                    let l = topo.links.iter_mut().find(|l| (l.a.node == pc && l.b.node == sw) || (l.b.node == pc && l.a.node == sw))?;
+                    let l = topo
+                        .links
+                        .iter_mut()
+                        .find(|l| (l.a.node == pc && l.b.node == sw) || (l.b.node == pc && l.a.node == sw))?;
                     let ep = if l.a.node == pc { &mut l.a } else { &mut l.b };
                     ep.iface.addrs = vec![addr.to_string()];
                 }
@@ -369,10 +396,17 @@ mod tests {
         assert!(run_step(&mut t, &mut topo, &input).is_none());
         assert!(!t.finished());
 
-        let input = TutorialInput { built: true, console_opened: true, ping_ok: false };
+        let input = TutorialInput {
+            built: true,
+            console_opened: true,
+            ping_ok: false,
+        };
         t.update(&topo, &input);
         assert_eq!(t.step, 7);
-        let input = TutorialInput { ping_ok: true, ..input };
+        let input = TutorialInput {
+            ping_ok: true,
+            ..input
+        };
         t.update(&topo, &input);
         assert!(t.finished());
         // Slutsidan ligger kvar även om ritningen ändras.
@@ -421,7 +455,12 @@ mod tests {
             }
         });
         topo.links.iter_mut().for_each(|l| {
-            if l.a.node != a && topo.nodes.iter().any(|n| n.id == l.a.node && n.kind == NodeKind::Pc) {
+            if l.a.node != a
+                && topo
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == l.a.node && n.kind == NodeKind::Pc)
+            {
                 l.a.iface.addrs = vec!["10.0.1.1/24".into()];
             }
         });

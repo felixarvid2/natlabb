@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -155,7 +155,32 @@ pub enum Request {
     /// Ritningen som JSON, plus läget (byggt eller inte, direkt eller manuellt).
     GetNetwork,
     /// Gör ändringarna i ordning, som ett ångra-steg. I läget Bygg direkt byggs de sedan.
+    ///
+    /// Programmet får hålla kvar förfrågan tills användaren har godkänt
+    /// ändringarna (de visas först), så svaret kan dröja, och användaren kan
+    /// säga nej (`ok = false`, "Användaren sa nej"). Klienten bör vänta länge.
     Edit { edits: Vec<Edit> },
+    /// Läs en enhets routingtabell (`data` = lista, se `routes_json`).
+    Routes { device: String },
+    /// Läs en switchs MAC-adresstabell (`data` = lista, se `fdb_json`).
+    MacTable { device: String },
+    /// Läs en enhets ARP-tabell (`data` = lista, se `neigh_json`).
+    Neighbors { device: String },
+    /// Följ ett paket från enheten `from` till enheten eller adressen `to`
+    /// med det byggda nätets verkliga tillstånd om nätet är byggt
+    /// (`data` = `trace_json`, `message` = textrapporten).
+    Trace { from: String, to: String },
+    /// Leta fel i hela nätet, eller bara det som rör `device`
+    /// (`data` = lista av `finding_json`, `message` = textrapporten).
+    Troubleshoot {
+        #[serde(default)]
+        device: Option<String>,
+    },
+    /// AI:n föreslår ändringar och förklarar varför. Programmet visar dem för
+    /// användaren, och svarar först när de är godkända och gjorda (`ok`), eller
+    /// avvisade (`ok = false`, "Användaren sa nej"). Ritningen ändras aldrig
+    /// utan ett godkännande. Att föredra framför `Edit` när ett fel åtgärdas.
+    ProposeEdits { edits: Vec<Edit>, reason: String },
     /// Kontrollera ritningen (validate).
     Check,
     /// Bygg nu (i läget Bygg med knappen; i Bygg direkt väntar den tills bygget är klart).
@@ -567,6 +592,83 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             Ok("Tömde ritningen.".into())
         }
     }
+}
+
+// ---------------------------------------------------------------- JSON för svaren
+
+fn node_name(t: &Topology, id: NodeId) -> String {
+    t.node(id)
+        .map(|n| n.name.clone())
+        .unwrap_or_else(|| format!("#{id}"))
+}
+
+/// En routingtabell som JSON (för `Request::Routes`).
+pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
+    serde_json::json!(
+        routes
+            .iter()
+            .map(|r| serde_json::json!({
+                "dst": r.dst, "via": r.via, "dev": r.dev, "src": r.src,
+                "proto": r.proto, "source": r.kind.label(), "metric": r.metric,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// En MAC-adresstabell som JSON (för `Request::MacTable`).
+pub fn fdb_json(fdb: &[crate::inspect::FdbEntry]) -> serde_json::Value {
+    use crate::inspect::FdbKind;
+    serde_json::json!(
+        fdb.iter()
+            .map(|e| serde_json::json!({
+                "mac": e.mac, "vlan": e.vlan, "port": e.port, "age_secs": e.age_secs,
+                "type": match e.kind { FdbKind::Dynamic => "dynamic", FdbKind::Static => "static", FdbKind::Local => "local" },
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// En ARP-tabell som JSON (för `Request::Neighbors`).
+pub fn neigh_json(neigh: &[crate::inspect::NeighEntry]) -> serde_json::Value {
+    serde_json::json!(
+        neigh
+            .iter()
+            .map(|n| serde_json::json!({"ip": n.ip, "mac": n.mac, "dev": n.dev, "state": n.state}))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Ett fynd som JSON. `certainty` är `verified` (syns i modellen eller i det
+/// avlästa nätet) eller `hypothesis` (en rimlig förklaring som inte går att bevisa).
+pub fn finding_json(t: &Topology, f: &crate::pathtrace::Finding) -> serde_json::Value {
+    use crate::pathtrace::Certainty;
+    serde_json::json!({
+        "certainty": match f.certainty { Certainty::Verified => "verified", Certainty::Hypothesis => "hypothesis" },
+        "problem": format!("{:?}", f.problem),
+        "device": f.node.map(|n| node_name(t, n)),
+        "link": f.link.and_then(|l| t.link(l)).map(|l| format!("{} - {}", node_name(t, l.a.node), node_name(t, l.b.node))),
+        "message": f.message,
+        "evidence": f.evidence,
+        "fix_text": f.fix_text,
+        "fix": f.fix,
+    })
+}
+
+/// En väg som JSON (för `Request::Trace`).
+pub fn trace_json(t: &Topology, tr: &crate::pathtrace::Trace) -> serde_json::Value {
+    use crate::pathtrace::Outcome;
+    serde_json::json!({
+        "from": node_name(t, tr.from),
+        "to_ip": tr.to_ip,
+        "to_device": tr.to_node.map(|n| node_name(t, n)),
+        "reached": tr.outcome == Outcome::Reached,
+        "stopped_at": match tr.outcome { Outcome::Stopped { at } => Some(node_name(t, at)), Outcome::Reached => None },
+        "live": tr.live,
+        "hops": tr.hops.iter().map(|h| serde_json::json!({
+            "device": node_name(t, h.node), "in_iface": h.in_iface, "out_iface": h.out_iface, "note": h.note,
+        })).collect::<Vec<_>>(),
+        "findings": tr.findings.iter().map(|f| finding_json(t, f)).collect::<Vec<_>>(),
+    })
 }
 
 fn find_node(t: &Topology, name: &str) -> anyhow::Result<NodeId> {
@@ -1140,6 +1242,11 @@ impl ControlServer {
     /// Skapar socketen (rättigheter 0600, katalogen 0700) och börjar lyssna.
     /// Fel om ett annat Nätlabb redan lyssnar.
     pub fn start() -> anyhow::Result<ControlServer> {
+        Self::start_with(Limits::default())
+    }
+
+    /// Som `start` men med egna gränser (för tester).
+    pub fn start_with(limits: Limits) -> anyhow::Result<ControlServer> {
         use anyhow::Context;
         let path = socket_path();
         if let Some(dir) = path.parent() {
@@ -1150,6 +1257,15 @@ impl ControlServer {
                     .mode(0o700)
                     .create(dir)?;
                 std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                // Katalogen får inte vara någon annans (t.ex. i /tmp) eller en länk.
+                let md = std::fs::symlink_metadata(dir)?;
+                // SAFETY: geteuid har inga förutsättningar.
+                if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+                    anyhow::bail!(
+                        "{} ägs inte av dig eller är inte en vanlig katalog.",
+                        dir.display()
+                    );
+                }
             } else {
                 std::fs::create_dir_all(dir)?;
             }
@@ -1160,8 +1276,13 @@ impl ControlServer {
             }
             let _ = std::fs::remove_file(&path);
         }
-        let listener =
-            UnixListener::bind(&path).with_context(|| format!("kunde inte lyssna på {}", path.display()))?;
+        // umask 0177 under bind: socketen blir 0600 direkt, utan ett ögonblick med öppnare rättigheter.
+        // SAFETY: umask har inga förutsättningar.
+        let old_mask = unsafe { libc::umask(0o177) };
+        let bound = UnixListener::bind(&path);
+        // SAFETY: som ovan.
+        unsafe { libc::umask(old_mask) };
+        let listener = bound.with_context(|| format!("kunde inte lyssna på {}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         let (tx, rx) = mpsc::channel::<Pending>();
         let clients = Arc::new(AtomicUsize::new(0));
@@ -1173,11 +1294,25 @@ impl ControlServer {
                     break;
                 }
                 let Ok(stream) = conn else { continue };
-                let (tx, c) = (tx.clone(), c2.clone());
+                // Platsen reserveras här, inte i klienttråden, så att en flod av
+                // anslutningar inte hinner förbi gränsen.
+                if c2.fetch_add(1, Ordering::SeqCst) >= limits.max_clients {
+                    c2.fetch_sub(1, Ordering::SeqCst);
+                    refuse_client(
+                        stream,
+                        format!(
+                            "För många anslutna klienter (högst {}). Försök igen om en stund.",
+                            limits.max_clients
+                        ),
+                    );
+                    continue;
+                }
+                let (tx, guard) = (tx.clone(), ClientSlot(c2.clone()));
                 std::thread::spawn(move || {
-                    c.fetch_add(1, Ordering::SeqCst);
-                    serve_client(stream, tx);
-                    c.fetch_sub(1, Ordering::SeqCst);
+                    let _slot = guard;
+                    let _ = stream.set_read_timeout(Some(limits.read_timeout));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                    serve_client(stream, tx, limits.max_request_bytes);
                 });
             }
         });
@@ -1201,47 +1336,131 @@ impl ControlServer {
     }
 }
 
-fn serve_client(stream: UnixStream, tx: Sender<Pending>) {
+/// Gränserna för socketservern: ingen enskild klient ska kunna fylla minnet,
+/// ockupera alla trådar eller hålla en anslutning öppen för alltid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Längsta förfrågan (en JSON-rad, utan radbrytningen).
+    pub max_request_bytes: usize,
+    /// Flest samtidiga klienter; fler nekas med ett felsvar.
+    pub max_clients: usize,
+    /// Längsta tiden en klient får vara tyst innan en förfrågan (eller mitt i en).
+    pub read_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_request_bytes: 1024 * 1024,
+            max_clients: 4,
+            read_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Räknar ner antalet klienter när klienttråden slutar, även vid panik.
+struct ClientSlot(Arc<AtomicUsize>);
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn error_reply(message: impl Into<String>) -> Response {
+    Response {
+        ok: false,
+        message: message.into(),
+        data: serde_json::Value::Null,
+    }
+}
+
+fn write_reply(out: &mut UnixStream, r: &Response) -> bool {
+    let Ok(mut s) = serde_json::to_string(r) else {
+        return false;
+    };
+    s.push('\n');
+    out.write_all(s.as_bytes()).and_then(|_| out.flush()).is_ok()
+}
+
+/// Svarar en avvisad klient med ett felsvar och stänger.
+fn refuse_client(mut stream: UnixStream, message: String) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    write_reply(&mut stream, &error_reply(message));
+}
+
+enum Req {
+    Eof,
+    Line(Vec<u8>),
+    TooBig,
+}
+
+/// Läser en rad men aldrig mer än `max` byte (plus radbrytningen).
+fn read_request(reader: &mut BufReader<UnixStream>, max: usize) -> std::io::Result<Req> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let n = reader.by_ref().take(max as u64 + 1).read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(Req::Eof);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > max {
+        return Ok(Req::TooBig);
+    }
+    Ok(Req::Line(buf))
+}
+
+fn serve_client(stream: UnixStream, tx: Sender<Pending>, max_request: usize) {
     let Ok(mut out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
+        let line = match read_request(&mut reader, max_request) {
+            Ok(Req::Eof) => return,
+            Ok(Req::Line(l)) => l,
+            Ok(Req::TooBig) => {
+                // Resten av raden går inte att hoppa över på ett säkert sätt: svara och stäng.
+                write_reply(
+                    &mut out,
+                    &error_reply(format!("Förfrågan är för stor (högst {max_request} byte).")),
+                );
+                return;
+            }
+            Err(e) => {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    write_reply(
+                        &mut out,
+                        &error_reply("Ingen förfrågan kom i tid; anslutningen stängs."),
+                    );
+                }
+                return;
+            }
+        };
+        let Ok(line) = String::from_utf8(line) else {
+            if !write_reply(&mut out, &error_reply("Ogiltig förfrågan: inte UTF-8.")) {
+                return;
+            }
+            continue;
+        };
         if line.trim().is_empty() {
             continue;
         }
         let resp = match serde_json::from_str::<Request>(&line) {
-            Err(e) => Response {
-                ok: false,
-                message: format!("Ogiltig förfrågan: {e}"),
-                data: serde_json::Value::Null,
-            },
+            Err(e) => error_reply(format!("Ogiltig förfrågan: {e}")),
             Ok(request) => {
                 let (rtx, rrx) = mpsc::channel();
                 if tx.send(Pending { request, tx: rtx }).is_err() {
-                    Response {
-                        ok: false,
-                        message: "Nätlabb håller på att stängas.".into(),
-                        ..Default::default()
-                    }
+                    error_reply("Nätlabb håller på att stängas.")
                 } else {
-                    rrx.recv().unwrap_or_else(|_| Response {
-                        ok: false,
-                        message: "Programmet svarade inte på förfrågan.".into(),
-                        ..Default::default()
-                    })
+                    rrx.recv()
+                        .unwrap_or_else(|_| error_reply("Programmet svarade inte på förfrågan."))
                 }
             }
         };
-        let Ok(mut s) = serde_json::to_string(&resp) else {
-            return;
-        };
-        s.push('\n');
-        if out.write_all(s.as_bytes()).and_then(|_| out.flush()).is_err() {
+        if !write_reply(&mut out, &resp) {
             return;
         }
     }
@@ -1759,6 +1978,150 @@ mod tests {
         );
     }
 
+    #[test]
+    fn inspect_requests_wire_format() {
+        for (req, want) in [
+            (
+                Request::Routes { device: "r".into() },
+                json!({"req": "routes", "device": "r"}),
+            ),
+            (
+                Request::MacTable { device: "sw".into() },
+                json!({"req": "mac_table", "device": "sw"}),
+            ),
+            (
+                Request::Neighbors { device: "a".into() },
+                json!({"req": "neighbors", "device": "a"}),
+            ),
+            (
+                Request::Trace {
+                    from: "a".into(),
+                    to: "10.0.0.2".into(),
+                },
+                json!({"req": "trace", "from": "a", "to": "10.0.0.2"}),
+            ),
+            (
+                Request::Troubleshoot { device: None },
+                json!({"req": "troubleshoot", "device": null}),
+            ),
+            (
+                Request::ProposeEdits {
+                    edits: vec![Edit::Clear],
+                    reason: "därför".into(),
+                },
+                json!({"req": "propose_edits", "edits": [{"op": "clear"}], "reason": "därför"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&req).unwrap(), want);
+            assert_eq!(serde_json::from_value::<Request>(want).unwrap(), req);
+        }
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"req": "troubleshoot"})).unwrap(),
+            Request::Troubleshoot { device: None }
+        );
+    }
+
+    #[test]
+    fn answers_as_json() {
+        use crate::inspect::{FdbEntry, FdbKind, NeighEntry, RouteEntry, RouteKind};
+        use crate::pathtrace::{Certainty, Finding, Hop, Outcome, Problem, Trace};
+        let r = routes_json(&[RouteEntry {
+            dst: "default".into(),
+            via: "10.0.0.1".into(),
+            dev: "eth0".into(),
+            proto: "static".into(),
+            kind: RouteKind::Static,
+            src: String::new(),
+            metric: Some(10),
+            table: "main".into(),
+        }]);
+        assert_eq!(
+            (
+                r[0]["dst"].as_str(),
+                r[0]["source"].as_str(),
+                r[0]["metric"].as_u64()
+            ),
+            (Some("default"), Some("statisk"), Some(10))
+        );
+        let f = fdb_json(&[FdbEntry {
+            mac: "aa".into(),
+            vlan: Some(10),
+            port: "v-a".into(),
+            kind: FdbKind::Dynamic,
+            age_secs: Some(3),
+        }]);
+        assert_eq!(
+            (
+                f[0]["type"].as_str(),
+                f[0]["vlan"].as_u64(),
+                f[0]["port"].as_str()
+            ),
+            (Some("dynamic"), Some(10), Some("v-a"))
+        );
+        assert_eq!(
+            neigh_json(&[NeighEntry {
+                ip: "1.2.3.4".into(),
+                mac: "aa".into(),
+                dev: "eth0".into(),
+                state: "STALE".into()
+            }])[0]["state"],
+            "STALE"
+        );
+
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "pc1"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "r1"}),
+        )
+        .unwrap();
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "r1"})).unwrap();
+        let (a, b) = (t.nodes[0].id, t.nodes[1].id);
+        let finding = Finding {
+            certainty: Certainty::Hypothesis,
+            problem: Problem::Firewall,
+            node: Some(b),
+            link: Some(t.links[0].id),
+            message: "Brandväggen kan stoppa".into(),
+            evidence: vec!["nft: drop".into()],
+            fix_text: "Släpp igenom".into(),
+            fix: vec![Edit::Clear],
+        };
+        let fj = finding_json(&t, &finding);
+        assert_eq!(fj["certainty"], "hypothesis");
+        assert_eq!(
+            (fj["device"].as_str(), fj["link"].as_str(), fj["problem"].as_str()),
+            (Some("r1"), Some("pc1 - r1"), Some("Firewall"))
+        );
+        assert_eq!(fj["fix"][0]["op"], "clear");
+        let tr = Trace {
+            from: a,
+            to_ip: "10.0.0.2".into(),
+            to_node: None,
+            hops: vec![Hop {
+                node: a,
+                in_iface: String::new(),
+                out_iface: "eth0".into(),
+                links: vec![],
+                note: "start".into(),
+            }],
+            outcome: Outcome::Stopped { at: b },
+            findings: vec![finding],
+            live: true,
+        };
+        let tj = trace_json(&t, &tr);
+        assert_eq!(
+            (
+                tj["reached"].as_bool(),
+                tj["stopped_at"].as_str(),
+                tj["live"].as_bool()
+            ),
+            (Some(false), Some("r1"), Some(true))
+        );
+        assert_eq!(tj["hops"][0]["device"], "pc1");
+        assert_eq!(tj["findings"][0]["certainty"], "hypothesis");
+    }
+
     fn temp_socket(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("natlabb-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1870,5 +2233,181 @@ mod tests {
         assert!(!path.exists(), "socketen ska tas bort");
         unsafe { std::env::remove_var(SOCKET_ENV) };
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod server_limit_tests {
+    use super::*;
+
+    fn temp_sock(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("natlabb-lim-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("sub").join("c.sock")
+    }
+
+    fn cleanup(path: &std::path::Path) {
+        unsafe { std::env::remove_var(SOCKET_ENV) };
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// Svarar på allt med "ok" tills `stop` sätts.
+    fn answer(server: ControlServer) -> (Arc<AtomicBool>, std::thread::JoinHandle<ControlServer>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = stop.clone();
+        let h = std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                for p in server.poll() {
+                    p.reply(Response {
+                        ok: true,
+                        message: "ok".into(),
+                        ..Default::default()
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            server
+        });
+        (stop, h)
+    }
+
+    fn read_reply(s: &UnixStream) -> Option<Response> {
+        let mut line = String::new();
+        match BufReader::new(s.try_clone().unwrap()).read_line(&mut line) {
+            Ok(n) if n > 0 => serde_json::from_str(&line).ok(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn default_limits() {
+        let l = Limits::default();
+        assert_eq!(l.max_request_bytes, 1024 * 1024);
+        assert_eq!(l.max_clients, 4);
+        assert!(l.read_timeout >= Duration::from_secs(10));
+    }
+
+    #[test]
+    fn socket_and_dir_permissions() {
+        let _g = test_env_lock();
+        // Egen katalog (ingen SOCKET_ENV): 0700 på katalogen, 0600 på socketen.
+        let base = std::env::temp_dir().join(format!("natlabb-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        unsafe {
+            std::env::remove_var(SOCKET_ENV);
+            std::env::set_var("XDG_RUNTIME_DIR", &base);
+        }
+        let server = ControlServer::start().unwrap();
+        let sock = base.join("natlabb").join("control.sock");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sock), 0o600);
+        assert_eq!(mode(sock.parent().unwrap()), 0o700);
+        drop(server);
+        unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn oversized_request_is_refused_and_connection_closed() {
+        let _g = test_env_lock();
+        let path = temp_sock("big");
+        unsafe { std::env::set_var(SOCKET_ENV, &path) };
+        let server = ControlServer::start_with(Limits {
+            max_request_bytes: 2048,
+            ..Limits::default()
+        })
+        .unwrap();
+        let (stop, h) = answer(server);
+
+        // En rad precis under gränsen går bra.
+        let mut s = UnixStream::connect(&path).unwrap();
+        let pad = " ".repeat(1900);
+        s.write_all(format!("{{\"req\":\"check\"{pad}}}\n").as_bytes())
+            .unwrap();
+        assert!(read_reply(&s).unwrap().ok);
+
+        // En för stor rad (utan radbrytning, så att servern inte kan fastna på den) nekas.
+        let mut s = UnixStream::connect(&path).unwrap();
+        s.write_all(&vec![b'a'; 100_000]).ok();
+        let r = read_reply(&s).expect("felsvar");
+        assert!(!r.ok && r.message.contains("för stor"), "{r:?}");
+        // Anslutningen är stängd efteråt.
+        let mut rest = String::new();
+        assert_eq!(BufReader::new(s).read_line(&mut rest).unwrap_or(0), 0);
+
+        // En ny klient fungerar fortfarande.
+        let r = call(&Request::Check, Duration::from_secs(5)).unwrap();
+        assert!(r.ok);
+
+        stop.store(true, Ordering::SeqCst);
+        drop(h.join().unwrap());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn too_many_clients_are_refused_and_slots_are_freed() {
+        let _g = test_env_lock();
+        let path = temp_sock("clients");
+        unsafe { std::env::set_var(SOCKET_ENV, &path) };
+        let server = ControlServer::start_with(Limits {
+            max_clients: 2,
+            ..Limits::default()
+        })
+        .unwrap();
+        let (stop, h) = answer(server);
+
+        let a = UnixStream::connect(&path).unwrap();
+        let b = UnixStream::connect(&path).unwrap();
+        // Låt servern hinna räkna dem.
+        std::thread::sleep(Duration::from_millis(100));
+        let c = UnixStream::connect(&path).unwrap();
+        let r = read_reply(&c).expect("felsvar");
+        assert!(!r.ok && r.message.contains("För många"), "{r:?}");
+
+        // Fortfarande fungerande: a och b kan använda sina platser.
+        let mut a2 = a.try_clone().unwrap();
+        a2.write_all(b"{\"req\":\"check\"}\n").unwrap();
+        assert!(read_reply(&a).unwrap().ok);
+
+        // När en klient går är platsen ledig igen.
+        drop(a);
+        drop(a2);
+        drop(b);
+        std::thread::sleep(Duration::from_millis(200));
+        let r = call(&Request::Check, Duration::from_secs(5)).unwrap();
+        assert!(r.ok);
+
+        stop.store(true, Ordering::SeqCst);
+        let server = h.join().unwrap();
+        assert_eq!(server.clients(), 0);
+        drop(server);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn idle_client_times_out() {
+        let _g = test_env_lock();
+        let path = temp_sock("idle");
+        unsafe { std::env::set_var(SOCKET_ENV, &path) };
+        let server = ControlServer::start_with(Limits {
+            read_timeout: Duration::from_millis(200),
+            ..Limits::default()
+        })
+        .unwrap();
+        let (stop, h) = answer(server);
+
+        let mut s = UnixStream::connect(&path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Skickar bara halva raden och tystnar.
+        s.write_all(b"{\"req\":").unwrap();
+        let t = std::time::Instant::now();
+        let r = read_reply(&s).expect("felsvar");
+        assert!(!r.ok && r.message.contains("i tid"), "{r:?}");
+        assert!(t.elapsed() < Duration::from_secs(3));
+
+        stop.store(true, Ordering::SeqCst);
+        drop(h.join().unwrap());
+        cleanup(&path);
     }
 }

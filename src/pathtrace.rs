@@ -1,0 +1,3039 @@
+//! Följer vägen ett paket tar genom nätet och letar efter felet när det inte kommer fram.
+//!
+//! `trace` simulerar IPv4-vidarebefordran från en källnod mot en adress (eller
+//! en nod) med modellen: källans adresser och rutter, lager 2-segmenten
+//! (`addressing::segments`, med VLAN), gatewayer, routrars rutter och
+//! vidarebefordran. Med ett `LiveState` (nätet är byggt) jämförs varje steg
+//! också med verkligheten: gränssnitt som är nere, rutter som saknas i
+//! kärnan, vidarebefordran avstängd, brandväggsregler. Svaret är vägen (för
+//! att markera den i ritningen) och, om paketet stannar, var och varför.
+//!
+//! Varje fynd säger om det är **verifierat** (syns i modellen eller i det
+//! avlästa tillståndet) eller en **hypotes** (rimlig förklaring som inte går
+//! att bevisa härifrån, t.ex. att en brandväggsregel kan blockera). Fynd kan
+//! ha ett förslag på åtgärd som ändringar (`control::Edit`), som användaren
+//! godkänner innan de görs.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::net::Ipv4Addr;
+
+use anyhow::{Result, bail};
+
+use crate::addressing::{self, L2Segment};
+use crate::control::Edit;
+use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
+use crate::model::{LinkId, Node, NodeId, NodeKind, Topology, VlanMode};
+
+/// Hur säkert ett fynd är.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Certainty {
+    /// Syns i modellen eller i det avlästa tillståndet.
+    Verified,
+    /// En rimlig förklaring som inte går att bevisa härifrån.
+    Hypothesis,
+}
+
+/// Sorts fel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Ingen adress på källan eller ett gränssnitt på vägen.
+    NoAddress,
+    /// Ingen rutt till målet (och ingen standardrutt).
+    MissingRoute,
+    /// Gatewayen finns inte i något anslutet nät, eller ingen svarar på den adressen.
+    WrongGateway,
+    /// Ett gränssnitt på vägen är nere (i modellen eller på riktigt).
+    IfaceDown,
+    /// Två ändar i samma segment har olika nätmask, eller adressen ligger i fel nät.
+    WrongMask,
+    /// VLAN stämmer inte (access-VLAN, trunk som saknar VLAN:et, subgränssnitt).
+    VlanMismatch,
+    /// En router på vägen vidarebefordrar inte (ip_forward = 0).
+    ForwardingOff,
+    /// Brandväggsregler i en namnrymd på vägen kan stoppa trafiken.
+    Firewall,
+    /// Ingen kabel/inget segment når målet.
+    NoPath,
+    /// Svarsvägen saknas (målet har ingen rutt tillbaka).
+    NoReturnRoute,
+    /// Nätet är inte byggt, eller skiljer sig från ritningen.
+    NotBuilt,
+    /// Annat.
+    Other,
+}
+
+/// Ett fynd.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub certainty: Certainty,
+    pub problem: Problem,
+    pub node: Option<NodeId>,
+    pub link: Option<LinkId>,
+    /// Vad som är fel, på svenska, en eller två meningar.
+    pub message: String,
+    /// Underlaget: konkreta rader ur modellen eller tillståndet
+    /// ("pc1: standardgateway 10.0.1.1, men eth0 har 10.0.2.10/24").
+    pub evidence: Vec<String>,
+    /// Förslag på åtgärd i klartext. Tom = inget förslag.
+    pub fix_text: String,
+    /// Förslaget som ändringar, om det går att uttrycka så.
+    pub fix: Vec<Edit>,
+}
+
+/// Ett steg på vägen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hop {
+    pub node: NodeId,
+    /// Gränssnittet paketet kom in på (tomt för källan).
+    pub in_iface: String,
+    /// Gränssnittet det går ut på (tomt för målet).
+    pub out_iface: String,
+    /// Kablar det passerar till nästa L3-nod (även via switchar).
+    pub links: Vec<LinkId>,
+    /// Kort beskrivning, t.ex. "rutt 10.0.2.0/24 via 10.0.1.2 (statisk)".
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// Paketet kommer fram (och svaret hittar tillbaka).
+    Reached,
+    /// Paketet stannar vid `at`.
+    Stopped { at: NodeId },
+}
+
+/// Resultatet av `trace`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trace {
+    pub from: NodeId,
+    pub to_ip: String,
+    pub to_node: Option<NodeId>,
+    pub hops: Vec<Hop>,
+    pub outcome: Outcome,
+    /// Fynd längs vägen, viktigast först.
+    pub findings: Vec<Finding>,
+    /// Om ett avläst tillstånd användes.
+    pub live: bool,
+}
+
+// ---------------------------------------------------------------- hjälpare
+
+type Key = (LinkId, NodeId, Option<u16>);
+
+fn parse_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
+    let (ip, len) = s.trim().split_once('/')?;
+    let len: u8 = len.trim().parse().ok()?;
+    (len <= 32).then_some((ip.trim().parse().ok()?, len))
+}
+
+fn mask(len: u8) -> u32 {
+    if len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(len))
+    }
+}
+
+fn net_of(ip: Ipv4Addr, len: u8) -> u32 {
+    u32::from(ip) & mask(len)
+}
+
+fn contains(net: u32, len: u8, ip: Ipv4Addr) -> bool {
+    net_of(ip, len) == net & mask(len)
+}
+
+fn cidr(ip: Ipv4Addr, len: u8) -> String {
+    format!("{ip}/{len}")
+}
+
+fn net_str(net: u32, len: u8) -> String {
+    format!("{}/{len}", Ipv4Addr::from(net & mask(len)))
+}
+
+/// Ett L3-gränssnitt (eller en gästs enda gränssnitt) i modellen.
+#[derive(Clone, Debug)]
+struct If3 {
+    node: NodeId,
+    link: LinkId,
+    vid: Option<u16>,
+    /// Namnet i kärnan: `eth0` eller `eth0.10`.
+    name: String,
+    /// Gränssnittet i modellen (föräldern för ett subgränssnitt).
+    parent: String,
+    addrs: Vec<(Ipv4Addr, u8)>,
+    up: bool,
+    /// Avläst: gränssnittet är nere i kärnan trots att det är på i ritningen.
+    live_down: Option<String>,
+    dhcp: bool,
+    /// Adressen är antagen från DHCP-poolen.
+    assumed: bool,
+}
+
+impl If3 {
+    fn key(&self) -> Key {
+        (self.link, self.node, self.vid)
+    }
+}
+
+fn parse_addrs(v: &[String]) -> Vec<(Ipv4Addr, u8)> {
+    v.iter().filter_map(|a| parse_cidr(a)).collect()
+}
+
+fn model_ifs(t: &Topology) -> Vec<If3> {
+    let mut out = Vec::new();
+    for l in &t.links {
+        if l.a.node == l.b.node {
+            continue;
+        }
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let (Some(n), Some(_)) = (t.node(ep.node), t.node(peer.node)) else {
+                continue;
+            };
+            match n.kind {
+                NodeKind::Vm | NodeKind::Azure => out.push(If3 {
+                    node: n.id,
+                    link: l.id,
+                    vid: None,
+                    name: "eth0".into(),
+                    parent: "eth0".into(),
+                    addrs: parse_addrs(if n.kind == NodeKind::Vm {
+                        &n.vm.addrs
+                    } else {
+                        &n.azure.addrs
+                    }),
+                    up: true,
+                    live_down: None,
+                    dhcp: false,
+                    assumed: false,
+                }),
+                NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+                    if n.kind == NodeKind::Host && ep.iface.bridged {
+                        continue;
+                    }
+                    let pname = t
+                        .placement(ep, peer)
+                        .map(|p| p.ifname)
+                        .unwrap_or_else(|| ep.iface.name.clone());
+                    out.push(If3 {
+                        node: n.id,
+                        link: l.id,
+                        vid: None,
+                        name: pname.clone(),
+                        parent: pname.clone(),
+                        addrs: parse_addrs(&ep.iface.addrs),
+                        up: ep.iface.up,
+                        live_down: None,
+                        dhcp: ep.iface.dhcp,
+                        assumed: false,
+                    });
+                    for sub in &ep.iface.vlans {
+                        out.push(If3 {
+                            node: n.id,
+                            link: l.id,
+                            vid: Some(sub.vid),
+                            name: sub.name(&pname),
+                            parent: pname.clone(),
+                            addrs: parse_addrs(&sub.addrs),
+                            up: ep.iface.up,
+                            live_down: None,
+                            dhcp: false,
+                            assumed: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn finding(certainty: Certainty, problem: Problem, node: Option<NodeId>, message: String) -> Finding {
+    Finding {
+        certainty,
+        problem,
+        node,
+        link: None,
+        message,
+        evidence: Vec::new(),
+        fix_text: String::new(),
+        fix: Vec::new(),
+    }
+}
+
+fn verified(problem: Problem, node: Option<NodeId>, message: String) -> Finding {
+    finding(Certainty::Verified, problem, node, message)
+}
+
+impl Finding {
+    fn with(mut self, evidence: Vec<String>, fix_text: &str, fix: Vec<Edit>) -> Finding {
+        self.evidence = evidence;
+        self.fix_text = fix_text.to_string();
+        self.fix = fix;
+        self
+    }
+}
+
+fn set_device(
+    name: &str,
+    gateway: Option<String>,
+    forwarding: Option<bool>,
+    vm_gateway: Option<String>,
+) -> Edit {
+    Edit::SetDevice {
+        name: name.into(),
+        gateway,
+        forwarding,
+        nft: None,
+        vm_image: None,
+        vm_addrs: None,
+        vm_gateway,
+        azure_vm: None,
+        azure_addrs: None,
+        azure_routes: None,
+        azure_port: None,
+    }
+}
+
+fn edit_gateway(n: &Node, gw: &str) -> Option<Edit> {
+    match n.kind {
+        NodeKind::Pc | NodeKind::Router | NodeKind::Host => {
+            Some(set_device(&n.name, Some(gw.to_string()), None, None))
+        }
+        NodeKind::Vm => Some(set_device(&n.name, None, None, Some(gw.to_string()))),
+        _ => None,
+    }
+}
+
+fn edit_forwarding(name: &str) -> Edit {
+    set_device(name, None, Some(true), None)
+}
+
+fn edit_iface(
+    device: &str,
+    iface: &str,
+    addrs: Option<Vec<String>>,
+    up: Option<bool>,
+    vlan: Option<VlanMode>,
+) -> Edit {
+    Edit::SetInterface {
+        device: device.into(),
+        iface: iface.into(),
+        addrs,
+        mtu: None,
+        up,
+        vlan,
+        bridged: None,
+    }
+}
+
+fn edit_up(device: &str, iface: &str) -> Edit {
+    edit_iface(device, iface, None, Some(true), None)
+}
+
+/// Några rader ur en nft-regeluppsättning som säger något om vad som stoppas.
+fn nft_lines(nft: &str) -> Vec<String> {
+    nft.lines()
+        .map(str::trim)
+        .filter(|l| l.contains("drop") || l.contains("reject") || l.contains("policy"))
+        .take(4)
+        .map(String::from)
+        .collect()
+}
+
+struct Rt {
+    net: u32,
+    len: u8,
+    via: Option<Ipv4Addr>,
+    /// Index i `Ctx::ifs`.
+    egress: usize,
+    label: String,
+    connected: bool,
+}
+
+struct Ctx<'a> {
+    t: &'a Topology,
+    live: Option<&'a LiveState>,
+    ifs: Vec<If3>,
+    segs: Vec<L2Segment>,
+    seg_of: HashMap<Key, usize>,
+    /// Skillnader mellan modell och verklighet och antagna DHCP-adresser.
+    extra: Vec<Finding>,
+    /// Standardgateway från DHCP-servern, per gränssnitt (index i `ifs`).
+    dhcp_gw: HashMap<usize, Ipv4Addr>,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(t: &'a Topology, live: Option<&'a LiveState>) -> Ctx<'a> {
+        let segs = addressing::l2_segments(t);
+        let mut seg_of = HashMap::new();
+        for (i, s) in segs.iter().enumerate() {
+            for e in &s.ends {
+                seg_of.insert(*e, i);
+            }
+        }
+        let mut c = Ctx {
+            t,
+            live,
+            ifs: model_ifs(t),
+            segs,
+            seg_of,
+            extra: Vec::new(),
+            dhcp_gw: HashMap::new(),
+        };
+        c.apply_live();
+        c.assume_dhcp();
+        c
+    }
+
+    fn name(&self, n: NodeId) -> String {
+        self.t.node(n).map(|n| n.name.clone()).unwrap_or_default()
+    }
+
+    fn ns_state(&self, n: NodeId) -> Option<&'a NsState> {
+        let node = self.t.node(n)?;
+        if !matches!(node.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+            return None;
+        }
+        self.live?.ns.get(node.netns().unwrap_or(""))
+    }
+
+    fn ns_missing(&self, n: NodeId) -> bool {
+        let Some(node) = self.t.node(n) else { return false };
+        node.creates_netns()
+            && self
+                .live
+                .is_some_and(|l| l.missing_ns.iter().any(|m| m == &node.name))
+    }
+
+    /// Avläst nsdata som faktiskt innehåller något (annars gick avläsningen inte).
+    fn live_ns(&self, n: NodeId) -> Option<&'a NsState> {
+        self.ns_state(n).filter(|s| !s.links.is_empty())
+    }
+
+    fn apply_live(&mut self) {
+        let mut extra = Vec::new();
+        for i in 0..self.ifs.len() {
+            let f = self.ifs[i].clone();
+            let Some(ns) = self.live_ns(f.node) else { continue };
+            let nodename = self.name(f.node);
+            let Some(li) = ns.links.iter().find(|l| l.name == f.name) else {
+                extra.push(
+                    verified(
+                        Problem::NotBuilt,
+                        Some(f.node),
+                        format!(
+                            "{nodename}: gränssnittet {} finns i ritningen men inte i kärnan.",
+                            f.name
+                        ),
+                    )
+                    .with(vec![], "Bygg nätet igen (Bygg), så skapas det.", vec![]),
+                );
+                continue;
+            };
+            let live_addrs = parse_addrs(&li.addrs);
+            let me = &mut self.ifs[i];
+            if !(li.admin_up && li.oper_up) {
+                me.live_down = Some(if li.admin_up {
+                    format!("{}: state DOWN (ingen bärare)", f.name)
+                } else {
+                    format!("{}: state DOWN", f.name)
+                });
+            } else {
+                me.live_down = None;
+                me.up = true;
+            }
+            if f.dhcp {
+                if !live_addrs.is_empty() {
+                    me.addrs = live_addrs;
+                }
+            } else {
+                let mut a: Vec<_> = f.addrs.clone();
+                let mut b = live_addrs.clone();
+                a.sort();
+                b.sort();
+                if a != b {
+                    extra.push(
+                        verified(
+                            Problem::NotBuilt,
+                            Some(f.node),
+                            format!(
+                                "{nodename} {}: adressen i kärnan skiljer sig från ritningen.",
+                                f.name
+                            ),
+                        )
+                        .with(
+                            vec![
+                                format!("ritningen: {}", join_cidrs_t(&f.addrs)),
+                                format!("kärnan: {}", join_cidrs_t(&live_addrs)),
+                            ],
+                            "Bygg nätet igen (Bygg) så att kärnan får samma adresser som ritningen.",
+                            vec![],
+                        ),
+                    );
+                    me.addrs = live_addrs;
+                }
+            }
+        }
+        self.extra.extend(extra);
+    }
+
+    /// DHCP-server som svarar en klient: (servernod, server, prefix, via relä).
+    fn dhcp_server_for(&self, i: usize) -> Option<(NodeId, crate::model::DhcpServer, u8)> {
+        let f = &self.ifs[i];
+        let seg = *self.seg_of.get(&f.key())?;
+        for e in &self.segs[seg].ends {
+            let Some(sif) = self.ifs.iter().find(|x| x.key() == *e) else {
+                continue;
+            };
+            if sif.node == f.node {
+                continue;
+            }
+            let Some(sn) = self.t.node(sif.node) else { continue };
+            for srv in &sn.ns.dhcp_servers {
+                if srv.iface == sif.name {
+                    let len = sif.addrs.first().map(|a| a.1).unwrap_or(24);
+                    return Some((sif.node, srv.clone(), len));
+                }
+            }
+            if let Some(relay) = &sn.ns.dhcp_relay
+                && relay.ifaces.iter().any(|x| x == &sif.name)
+                && let Ok(srv_ip) = relay.server.trim().parse::<Ipv4Addr>()
+                && let Some(giaddr) = sif.addrs.first()
+            {
+                for owner in self.ifs.iter().filter(|x| x.addrs.iter().any(|a| a.0 == srv_ip)) {
+                    let Some(on) = self.t.node(owner.node) else {
+                        continue;
+                    };
+                    for srv in &on.ns.dhcp_servers {
+                        let Ok(start) = srv.pool_start.trim().parse::<Ipv4Addr>() else {
+                            continue;
+                        };
+                        // Reläet väljer pool efter sin egen adress: poolen ska ligga i reläets nät.
+                        if contains(net_of(giaddr.0, giaddr.1), giaddr.1, start) {
+                            return Some((owner.node, srv.clone(), giaddr.1));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn assume_dhcp(&mut self) {
+        let mut used: HashMap<(NodeId, String), u32> = HashMap::new();
+        let mut extra = Vec::new();
+        for i in 0..self.ifs.len() {
+            if !self.ifs[i].dhcp || !self.ifs[i].addrs.is_empty() {
+                continue;
+            }
+            let f = self.ifs[i].clone();
+            let Some((sn, srv, len)) = self.dhcp_server_for(i) else {
+                continue;
+            };
+            let Ok(start) = srv.pool_start.trim().parse::<Ipv4Addr>() else {
+                continue;
+            };
+            let k = used.entry((sn, srv.iface.clone())).or_insert(0);
+            let ip = Ipv4Addr::from(u32::from(start) + *k);
+            *k += 1;
+            self.ifs[i].addrs = vec![(ip, len)];
+            self.ifs[i].assumed = true;
+            if let Ok(g) = srv.gateway.trim().parse::<Ipv4Addr>() {
+                self.dhcp_gw.insert(i, g);
+            }
+            extra.push(
+                finding(
+                    Certainty::Hypothesis,
+                    Problem::Other,
+                    Some(f.node),
+                    format!(
+                        "{} {} får sin adress med DHCP. Jag antar {} (första lediga i poolen på {}).",
+                        self.name(f.node),
+                        f.name,
+                        cidr(ip, len),
+                        self.name(sn)
+                    ),
+                )
+                .with(
+                    vec![],
+                    "Bygg nätet och läs av lånen för att se den riktiga adressen.",
+                    vec![],
+                ),
+            );
+        }
+        self.extra.extend(extra);
+    }
+
+    fn if_of(&self, key: Key) -> Option<usize> {
+        self.ifs.iter().position(|x| x.key() == key)
+    }
+
+    fn node_ifs(&self, n: NodeId) -> Vec<usize> {
+        (0..self.ifs.len()).filter(|i| self.ifs[*i].node == n).collect()
+    }
+
+    fn owns(&self, n: NodeId, ip: Ipv4Addr) -> bool {
+        self.ifs
+            .iter()
+            .any(|f| f.node == n && f.addrs.iter().any(|a| a.0 == ip))
+    }
+
+    fn forwards(&self, n: NodeId) -> bool {
+        let Some(node) = self.t.node(n) else { return false };
+        if !matches!(node.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+            return false;
+        }
+        self.live_ns(n)
+            .and_then(|s| s.forwarding)
+            .unwrap_or(node.ns.forwarding)
+    }
+
+    /// Rutter i noden: de avlästa om nätet är byggt, annars från ritningen.
+    /// Andra värdet: rutter i ritningen vars gateway inte går att nå.
+    fn routes(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, Ipv4Addr)>) {
+        let mine = self.node_ifs(n);
+        let on_link = |via: Ipv4Addr, dev: Option<&str>| -> Option<usize> {
+            mine.iter()
+                .copied()
+                .filter(|i| dev.is_none_or(|d| self.ifs[*i].name == d))
+                .find(|i| {
+                    self.ifs[*i]
+                        .addrs
+                        .iter()
+                        .any(|a| contains(net_of(a.0, a.1), a.1, via))
+                })
+        };
+        let mut rts = Vec::new();
+        let mut bad = Vec::new();
+        if let Some(ns) = self.live_ns(n) {
+            for r in ns
+                .routes
+                .iter()
+                .filter(|r| r.table.is_empty() || r.table == "main")
+            {
+                let (net, len) = if r.dst == "default" {
+                    (0, 0)
+                } else if let Some((ip, len)) = parse_cidr(&r.dst) {
+                    (net_of(ip, len), len)
+                } else if let Ok(ip) = r.dst.parse::<Ipv4Addr>() {
+                    (u32::from(ip), 32)
+                } else {
+                    continue;
+                };
+                let via = r.via.parse::<Ipv4Addr>().ok();
+                let dev = (!r.dev.is_empty()).then_some(r.dev.as_str());
+                let egress = match via {
+                    Some(v) => on_link(v, dev),
+                    None => mine
+                        .iter()
+                        .copied()
+                        .find(|i| Some(self.ifs[*i].name.as_str()) == dev),
+                };
+                let Some(egress) = egress else { continue };
+                let connected = r.kind == RouteKind::Connected || via.is_none();
+                let label = match (r.dst.as_str(), via) {
+                    ("default", Some(v)) => format!("standardrutt via {v} (kärnan)"),
+                    (_, Some(v)) => format!("rutt {} via {v} ({})", r.dst, r.kind.label()),
+                    (_, None) => format!("ansluten {} ({})", r.dst, r.dev),
+                };
+                rts.push(Rt {
+                    net,
+                    len,
+                    via,
+                    egress,
+                    label,
+                    connected,
+                });
+            }
+            return (rts, bad);
+        }
+        let Some(node) = self.t.node(n) else {
+            return (rts, bad);
+        };
+        for &i in &mine {
+            for a in &self.ifs[i].addrs {
+                rts.push(Rt {
+                    net: net_of(a.0, a.1),
+                    len: a.1,
+                    via: None,
+                    egress: i,
+                    label: format!(
+                        "ansluten {} ({})",
+                        net_str(net_of(a.0, a.1), a.1),
+                        self.ifs[i].name
+                    ),
+                    connected: true,
+                });
+            }
+        }
+        let mut add = |dst: &str, via: Option<Ipv4Addr>, dev: Option<&str>, what: &str| {
+            let (net, len) = if dst == "default" || dst == "0.0.0.0/0" {
+                (0, 0)
+            } else if let Some((ip, len)) = parse_cidr(dst) {
+                (net_of(ip, len), len)
+            } else {
+                return;
+            };
+            let egress = match via {
+                Some(v) => on_link(v, dev),
+                None => mine
+                    .iter()
+                    .copied()
+                    .find(|i| Some(self.ifs[*i].name.as_str()) == dev),
+            };
+            match (egress, via) {
+                (Some(egress), _) => {
+                    let label = match via {
+                        Some(v) if len == 0 => format!("standardrutt via {v} ({what})"),
+                        Some(v) => format!("rutt {dst} via {v} ({what})"),
+                        None => format!("rutt {dst} dev {} ({what})", self.ifs[egress].name),
+                    };
+                    rts.push(Rt {
+                        net,
+                        len,
+                        via,
+                        egress,
+                        label,
+                        connected: via.is_none(),
+                    });
+                }
+                (None, Some(v)) => bad.push((dst.to_string(), v)),
+                _ => {}
+            }
+        };
+        match node.kind {
+            NodeKind::Vm => {
+                if let Ok(g) = node.vm.gateway.trim().parse() {
+                    add("default", Some(g), None, "gateway");
+                }
+            }
+            NodeKind::Azure => {
+                for r in &node.azure.routes {
+                    let mut it = r.split_whitespace();
+                    let (Some(d), Some("via"), Some(g)) = (it.next(), it.next(), it.next()) else {
+                        continue;
+                    };
+                    if let Ok(g) = g.parse() {
+                        add(d, Some(g), None, "statisk");
+                    }
+                }
+            }
+            _ => {
+                if let Ok(g) = node.ns.gateway.trim().parse() {
+                    add("default", Some(g), None, "gateway");
+                }
+                for r in &node.ns.routes {
+                    let via = r.via.trim().parse().ok();
+                    let dev = (!r.dev.trim().is_empty()).then_some(r.dev.trim());
+                    add(r.dest.trim(), via, dev, "statisk");
+                }
+                for &i in &mine {
+                    if let Some(g) = self.dhcp_gw.get(&i)
+                        && node.ns.gateway.trim().is_empty()
+                    {
+                        add(
+                            "default",
+                            Some(*g),
+                            Some(&self.ifs[i].name.clone()),
+                            "DHCP, antagen",
+                        );
+                    }
+                }
+            }
+        }
+        (rts, bad)
+    }
+
+    /// Rutter i ritningen som saknas i kärnan.
+    fn missing_in_kernel(&self, n: NodeId) -> Vec<String> {
+        let Some(ns) = self.live_ns(n) else {
+            return Vec::new();
+        };
+        let Some(node) = self.t.node(n) else {
+            return Vec::new();
+        };
+        let has = |dst: &str, via: &str| {
+            ns.routes
+                .iter()
+                .any(|r: &RouteEntry| r.dst == dst && r.via == via)
+        };
+        let mut out = Vec::new();
+        if !node.ns.gateway.trim().is_empty() && !has("default", node.ns.gateway.trim()) {
+            out.push(format!("default via {}", node.ns.gateway.trim()));
+        }
+        for r in &node.ns.routes {
+            let dst = r.dest.trim();
+            if dst.is_empty() {
+                continue;
+            }
+            let ok = ns.routes.iter().any(|k: &RouteEntry| {
+                (k.dst == dst || (dst == "default" && k.dst == "default"))
+                    && (r.via.trim().is_empty() || k.via == r.via.trim())
+            });
+            if !ok {
+                out.push(format!("{dst} via {}", r.via.trim()));
+            }
+        }
+        out
+    }
+
+    fn describe_if(&self, i: usize) -> String {
+        let f = &self.ifs[i];
+        format!("{} {} {}", self.name(f.node), f.name, join_cidrs_t(&f.addrs))
+    }
+
+    /// Switchar som en kabel i segmentet går direkt till.
+    fn seg_switches(&self, seg: usize) -> BTreeSet<NodeId> {
+        let mut out = BTreeSet::new();
+        for (l, n, _) in &self.segs[seg].ends {
+            if let Some(link) = self.t.link(*l) {
+                let o = link.other(*n);
+                if self.t.node(o).is_some_and(|x| x.kind.is_switch()) {
+                    out.insert(o);
+                }
+            }
+        }
+        out
+    }
+
+    /// VLAN-läget på switchporten som en kabeländes kabel går till.
+    fn port_vlan(&self, link: LinkId, node: NodeId) -> Option<(NodeId, String, VlanMode)> {
+        let l = self.t.link(link)?;
+        let (_, peer) = l.ends_for(node)?;
+        let sw = self.t.node(peer.node)?;
+        sw.kind
+            .is_switch()
+            .then(|| (sw.id, peer.iface.name.clone(), peer.iface.vlan.clone()))
+    }
+
+    fn vlan_text(&self, link: LinkId, node: NodeId) -> String {
+        match self.port_vlan(link, node) {
+            Some((sw, port, vlan)) => {
+                let swn = self.t.node(sw).unwrap();
+                let v = if swn.kind == NodeKind::OvsSwitch {
+                    match vlan {
+                        VlanMode::Access(v) => format!("VLAN {v} (access)"),
+                        VlanMode::None => "trunk för alla VLAN".to_string(),
+                        VlanMode::Trunk(ids) => format!("trunk för VLAN {}", join_ids(&ids)),
+                    }
+                } else {
+                    "ingen VLAN-hantering".to_string()
+                };
+                format!("port {port} på {}: {v}", swn.name)
+            }
+            None => "ingen switch".to_string(),
+        }
+    }
+
+    /// Kablar från `from`s ände `e_link` genom switchar till `to`s länk `to_link`.
+    fn l2_path(&self, from: NodeId, e_link: LinkId, to: NodeId, to_link: LinkId) -> Vec<LinkId> {
+        let Some(first) = self.t.link(e_link) else {
+            return vec![e_link];
+        };
+        let start = first.other(from);
+        if start == to {
+            return vec![e_link];
+        }
+        let mut prev: HashMap<NodeId, (NodeId, LinkId)> = HashMap::new();
+        let mut q = VecDeque::from([start]);
+        let mut seen = BTreeSet::from([from, start]);
+        while let Some(n) = q.pop_front() {
+            if !self
+                .t
+                .node(n)
+                .is_some_and(|x| x.kind.is_switch() || x.kind == NodeKind::Host)
+            {
+                continue;
+            }
+            for l in self.t.links_of(n) {
+                let o = l.other(n);
+                if o == to && l.id == to_link {
+                    let mut path = vec![l.id];
+                    let mut cur = n;
+                    while cur != start {
+                        let (p, lk) = prev[&cur];
+                        path.push(lk);
+                        cur = p;
+                    }
+                    path.push(e_link);
+                    path.reverse();
+                    return path;
+                }
+                if seen.insert(o) {
+                    prev.insert(o, (n, l.id));
+                    q.push_back(o);
+                }
+            }
+        }
+        vec![e_link, to_link]
+    }
+}
+
+fn join_cidrs_t(v: &[(Ipv4Addr, u8)]) -> String {
+    if v.is_empty() {
+        "(ingen adress)".into()
+    } else {
+        v.iter().map(|a| cidr(a.0, a.1)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn join_ids(v: &[u16]) -> String {
+    v.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+}
+
+// ---------------------------------------------------------------- vandring
+
+struct Walk {
+    hops: Vec<Hop>,
+    findings: Vec<Finding>,
+    stopped: Option<NodeId>,
+    reached: Option<NodeId>,
+    /// Källadressen på första gränssnittet (för svarsvägen).
+    src_ip: Option<Ipv4Addr>,
+}
+
+impl<'a> Ctx<'a> {
+    fn down_finding(&self, i: usize) -> Option<Finding> {
+        let f = &self.ifs[i];
+        let nm = self.name(f.node);
+        if let Some(d) = &f.live_down {
+            return Some(
+                verified(
+                    Problem::IfaceDown,
+                    Some(f.node),
+                    format!("Gränssnittet {} i {nm} är nere i kärnan.", f.name),
+                )
+                .with(
+                    vec![d.clone()],
+                    &format!("Slå på {} i {nm}.", f.name),
+                    vec![edit_up(&nm, &f.parent)],
+                ),
+            );
+        }
+        if !f.up {
+            return Some(
+                verified(
+                    Problem::IfaceDown,
+                    Some(f.node),
+                    format!("Gränssnittet {} i {nm} är avstängt.", f.name),
+                )
+                .with(
+                    vec![format!("{nm} {}: av i ritningen (up = false)", f.name)],
+                    &format!("Slå på {} i {nm} (Gränssnitt i panelen till höger).", f.name),
+                    vec![edit_up(&nm, &f.parent)],
+                ),
+            );
+        }
+        None
+    }
+
+    /// Routern i segmentet (om det finns en) vars adress kan vara gateway för `i`.
+    fn router_gateway_for(&self, i: usize) -> Option<(NodeId, Ipv4Addr)> {
+        let f = &self.ifs[i];
+        let seg = *self.seg_of.get(&f.key())?;
+        let (a, len) = *f.addrs.first()?;
+        for e in &self.segs[seg].ends {
+            let Some(o) = self.ifs.iter().find(|x| x.key() == *e) else {
+                continue;
+            };
+            if o.node == f.node || !self.t.node(o.node).is_some_and(|n| n.kind == NodeKind::Router) {
+                continue;
+            }
+            if let Some(ra) = o.addrs.iter().find(|ra| contains(net_of(a, len), len, ra.0)) {
+                return Some((o.node, ra.0));
+            }
+        }
+        None
+    }
+
+    fn walk(&self, start: NodeId, dst: Ipv4Addr, dst_node: Option<NodeId>, ret: bool) -> Walk {
+        let mut w = Walk {
+            hops: Vec::new(),
+            findings: Vec::new(),
+            stopped: None,
+            reached: None,
+            src_ip: None,
+        };
+        let mut cur = start;
+        let mut in_name = String::new();
+        let mut ttl = 32;
+        loop {
+            ttl -= 1;
+            let nm = self.name(cur);
+            if ttl == 0 {
+                w.findings.push(verified(
+                    Problem::Other,
+                    Some(cur),
+                    format!(
+                        "Paketet gick i en slinga (TTL tog slut vid {nm}). Två routrar pekar på varandra."
+                    ),
+                ));
+                w.stopped = Some(cur);
+                return w;
+            }
+            if self.ns_missing(cur) {
+                w.findings.push(
+                    verified(
+                        Problem::NotBuilt,
+                        Some(cur),
+                        format!("Namnrymden {nm} finns inte i kärnan, så nätet är inte byggt."),
+                    )
+                    .with(
+                        vec![format!("{nm}: saknas i `ip netns list`")],
+                        "Bygg nätet (Bygg).",
+                        vec![],
+                    ),
+                );
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "namnrymden saknas".into(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            if self.owns(cur, dst) {
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: format!("målet: {dst}"),
+                });
+                w.reached = Some(cur);
+                return w;
+            }
+            // Mellanled måste vidarebefordra.
+            if cur != start && !self.forwards(cur) {
+                let is_guest = self.t.node(cur).is_some_and(|n| n.kind.is_single_iface());
+                let mut f = if is_guest {
+                    verified(
+                        Problem::Other,
+                        Some(cur),
+                        format!(
+                            "{nm} är en maskin med bara ett gränssnitt och kan inte vidarebefordra till {dst}."
+                        ),
+                    )
+                } else {
+                    verified(
+                        Problem::ForwardingOff,
+                        Some(cur),
+                        format!(
+                            "{nm} vidarebefordrar inte paket (ip_forward är 0), så trafiken till {dst} stannar där."
+                        ),
+                    )
+                };
+                if !is_guest {
+                    let live = self.live_ns(cur).and_then(|s| s.forwarding).is_some();
+                    f = f.with(
+                        vec![if live {
+                            "net.ipv4.ip_forward = 0 (avläst)".into()
+                        } else {
+                            format!("{nm}: vidarebefordran är av i ritningen")
+                        }],
+                        &format!("Slå på vidarebefordran i {nm}."),
+                        vec![edit_forwarding(&nm)],
+                    );
+                }
+                w.findings.push(f);
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "vidarebefordrar inte".into(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            let (rts, bad) = self.routes(cur);
+            let best = rts
+                .iter()
+                .filter(|r| contains(r.net, r.len, dst))
+                .max_by_key(|r| (r.len, r.connected));
+            let Some(rt) = best else {
+                self.no_route(&mut w, cur, dst, dst_node, &bad, ret);
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "ingen rutt".into(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            };
+            let e = rt.egress;
+            if w.src_ip.is_none() && cur == start {
+                w.src_ip = self.ifs[e].addrs.first().map(|a| a.0);
+            }
+            let ename = self.ifs[e].name.clone();
+            if let Some(f) = self.down_finding(e) {
+                w.findings.push(f);
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: ename,
+                    links: vec![],
+                    note: "gränssnittet är nere".into(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            let nh = rt.via.unwrap_or(dst);
+            let Some(&seg) = self.seg_of.get(&self.ifs[e].key()) else {
+                self.no_segment(&mut w, e);
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: ename,
+                    links: vec![],
+                    note: "ingen kabel når fram".into(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            };
+            let my_key = self.ifs[e].key();
+            let owner = self.segs[seg]
+                .ends
+                .iter()
+                .filter(|k| **k != my_key)
+                .find_map(|k| {
+                    self.if_of(*k)
+                        .filter(|&oi| self.ifs[oi].addrs.iter().any(|a| a.0 == nh))
+                });
+            let Some(oi) = owner else {
+                self.no_neighbor(&mut w, cur, e, nh, dst, dst_node, rt);
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: ename,
+                    links: vec![],
+                    note: format!("{} - ingen svarar på {nh}", rt.label),
+                });
+                w.stopped = Some(cur);
+                return w;
+            };
+            let o = self.ifs[oi].clone();
+            // Nätmask: båda ändarna måste hålla med om att de är i samma nät.
+            if let (Some(a), Some(b)) = (
+                self.ifs[e]
+                    .addrs
+                    .iter()
+                    .find(|a| contains(net_of(a.0, a.1), a.1, nh)),
+                o.addrs.iter().find(|b| b.0 == nh),
+            ) && a.1 != b.1
+                && (!contains(net_of(b.0, b.1), b.1, a.0) || !contains(net_of(a.0, a.1), a.1, b.0))
+            {
+                w.findings.push(
+                    verified(
+                        Problem::WrongMask,
+                        Some(o.node),
+                        format!("{} och {} ligger i samma segment men har olika nätmask, så de är oense om vilka som är grannar.", self.describe_if(e), self.describe_if(oi)),
+                    )
+                    .with(
+                        vec![self.describe_if(e), self.describe_if(oi)],
+                        &format!("Använd samma prefixlängd (/{}) på båda.", a.1),
+                        {
+                            let on = self.name(o.node);
+                            let fixed = format!("{}/{}", b.0, a.1);
+                            if self.t.node(o.node).is_some_and(|n| matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)) && o.vid.is_none() {
+                                vec![edit_iface(&on, &o.parent, Some(vec![fixed]), None, None)]
+                            } else {
+                                vec![]
+                            }
+                        },
+                    ),
+                );
+            }
+            let links = self.l2_path(cur, self.ifs[e].link, o.node, o.link);
+            let mut blocked = None;
+            for l in &links {
+                if let Some(link) = self.t.link(*l) {
+                    for ep in [&link.a, &link.b] {
+                        if self.t.node(ep.node).is_some_and(|n| n.kind.is_switch()) && !ep.iface.up {
+                            blocked = Some(
+                                verified(
+                                    Problem::IfaceDown,
+                                    Some(ep.node),
+                                    format!(
+                                        "Porten {} på {} är avstängd, så kabeln släpper inte igenom något.",
+                                        ep.iface.name,
+                                        self.name(ep.node)
+                                    ),
+                                )
+                                .with(
+                                    vec![format!("{}: av i ritningen (up = false)", ep.iface.name)],
+                                    &format!("Slå på porten {} på {}.", ep.iface.name, self.name(ep.node)),
+                                    vec![edit_up(&self.name(ep.node), &ep.iface.name)],
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            w.hops.push(Hop {
+                node: cur,
+                in_iface: in_name.clone(),
+                out_iface: ename,
+                links,
+                note: rt.label.clone(),
+            });
+            if let Some(b) = blocked {
+                w.findings.push(b);
+                w.stopped = Some(cur);
+                return w;
+            }
+            if let Some(f) = self.down_finding(oi) {
+                w.findings.push(f);
+                w.stopped = Some(o.node);
+                return w;
+            }
+            cur = o.node;
+            in_name = o.name.clone();
+        }
+    }
+
+    fn no_segment(&self, w: &mut Walk, e: usize) {
+        let f = &self.ifs[e];
+        let nm = self.name(f.node);
+        if let Some(vid) = f.vid {
+            let mut fix = vec![];
+            let mut text = format!("Släpp igenom VLAN {vid} på porten mot {nm}.");
+            let ev = vec![self.vlan_text(f.link, f.node)];
+            if let Some((sw, port, VlanMode::Trunk(ids))) = self.port_vlan(f.link, f.node) {
+                let mut ids = ids;
+                ids.push(vid);
+                fix = vec![edit_iface(
+                    &self.name(sw),
+                    &port,
+                    None,
+                    None,
+                    Some(VlanMode::Trunk(ids)),
+                )];
+                text = format!("Lägg till VLAN {vid} i trunken på {port}.");
+            }
+            w.findings.push(
+                verified(
+                    Problem::VlanMismatch,
+                    Some(f.node),
+                    format!(
+                        "{nm} {} ligger i VLAN {vid}, men switchporten släpper inte igenom det VLAN:et.",
+                        f.name
+                    ),
+                )
+                .with(ev, &text, fix),
+            );
+        } else {
+            w.findings.push(
+                verified(
+                    Problem::NoPath,
+                    Some(f.node),
+                    format!("{nm} {} är inte kopplat till något som leder vidare.", f.name),
+                )
+                .with(
+                    vec![],
+                    "Dra en kabel från gränssnittet till en switch eller en annan enhet.",
+                    vec![],
+                ),
+            );
+        }
+    }
+
+    fn no_route(
+        &self,
+        w: &mut Walk,
+        cur: NodeId,
+        dst: Ipv4Addr,
+        dst_node: Option<NodeId>,
+        bad: &[(String, Ipv4Addr)],
+        ret: bool,
+    ) {
+        let nm = self.name(cur);
+        let mine = self.node_ifs(cur);
+        let has_addr = mine.iter().any(|i| !self.ifs[*i].addrs.is_empty());
+        if !has_addr {
+            let dhcp = mine.iter().any(|i| self.ifs[*i].dhcp);
+            let mut f = verified(
+                Problem::NoAddress,
+                Some(cur),
+                format!(
+                    "{nm} har ingen adress{}.",
+                    if dhcp {
+                        " ännu (DHCP har inte gett någon)"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+            f = f.with(
+                vec![],
+                &format!(
+                    "Ge {nm} en adress, t.ex. 192.168.1.10/24, eller använd Nät → Ge adresser automatiskt."
+                ),
+                vec![Edit::AutoAddress],
+            );
+            w.findings.push(f);
+            return;
+        }
+        let missing = self.missing_in_kernel(cur);
+        if !missing.is_empty() {
+            w.findings.push(
+                verified(
+                    Problem::NotBuilt,
+                    Some(cur),
+                    format!("{nm}: ritningen har rutter som inte finns i kärnan, så {dst} kan inte nås."),
+                )
+                .with(
+                    missing
+                        .iter()
+                        .map(|m| format!("{nm}: `ip route` saknar {m}"))
+                        .collect(),
+                    "Bygg om nätet (Bygg) så att rutterna läggs in.",
+                    vec![],
+                ),
+            );
+            return;
+        }
+        // Samma segment men olika nät: adressen ligger i fel nät.
+        if let Some(d) = dst_node {
+            for &i in &mine {
+                for &j in self.node_ifs(d).iter() {
+                    let (a, b) = (&self.ifs[i], &self.ifs[j]);
+                    if a.addrs.is_empty() || !b.addrs.iter().any(|x| x.0 == dst) {
+                        continue;
+                    }
+                    if self.seg_of.contains_key(&a.key())
+                        && self.seg_of.get(&a.key()) == self.seg_of.get(&b.key())
+                    {
+                        let bn = *b.addrs.iter().find(|x| x.0 == dst).unwrap();
+                        let net = net_str(net_of(bn.0, bn.1), bn.1);
+                        let mut fix = vec![];
+                        let mut text = format!("Byt adress på {nm} {} så att den ligger i {net}.", a.name);
+                        if let Some(sug) = addressing::suggest_in_subnet(self.t, &net, false)
+                            && a.vid.is_none()
+                            && self.t.node(cur).is_some_and(|n| {
+                                matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+                            })
+                        {
+                            text = format!("Ge {nm} {} adressen {sug}.", a.name);
+                            fix = vec![edit_iface(&nm, &a.parent, Some(vec![sug]), None, None)];
+                        }
+                        w.findings.push(
+                            verified(
+                                Problem::WrongMask,
+                                Some(cur),
+                                format!("{nm} och {} sitter i samma segment men i olika nät, så de når inte varandra.", self.name(d)),
+                            )
+                            .with(vec![self.describe_if(i), self.describe_if(j)], &text, fix),
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+        if !bad.is_empty() {
+            let (dest, via) = &bad[0];
+            let i = mine[0];
+            let mut f = verified(
+                Problem::WrongGateway,
+                Some(cur),
+                format!(
+                    "{nm} har {} {dest} via {via}, men {via} ligger inte i något nät som {nm} är ansluten till.",
+                    if dest == "default" {
+                        "standardrutten"
+                    } else {
+                        "rutten"
+                    }
+                ),
+            );
+            let mut ev: Vec<String> = mine.iter().map(|i| self.describe_if(*i)).collect();
+            ev.insert(0, format!("{nm}: {dest} via {via}"));
+            let mut text = "Använd en gateway i samma nät som gränssnittet.".to_string();
+            let mut fix = vec![];
+            for &i2 in &mine {
+                if let Some((rn, ra)) = self.router_gateway_for(i2) {
+                    text = format!("Använd routern {} ({ra}) som gateway.", self.name(rn));
+                    if dest == "default" {
+                        fix = self
+                            .t
+                            .node(cur)
+                            .and_then(|n| edit_gateway(n, &ra.to_string()))
+                            .into_iter()
+                            .collect();
+                    }
+                    break;
+                }
+            }
+            let _ = i;
+            f = f.with(ev, &text, fix);
+            w.findings.push(f);
+            return;
+        }
+        let tgt = dst_node
+            .map(|d| format!("{} ({dst})", self.name(d)))
+            .unwrap_or_else(|| dst.to_string());
+        let (rts, _) = self.routes(cur);
+        let mut ev: Vec<String> = rts.iter().map(|r| r.label.clone()).collect();
+        if ev.is_empty() {
+            ev.push(format!("{nm}: inga rutter"));
+        }
+        let mut f = verified(
+            if ret {
+                Problem::NoReturnRoute
+            } else {
+                Problem::MissingRoute
+            },
+            Some(cur),
+            if ret {
+                format!("{nm} har ingen rutt tillbaka till {dst}, så svaret kommer aldrig fram.")
+            } else {
+                format!(
+                    "{nm} har ingen rutt till {tgt}: nätet är inte anslutet och ingen standardrutt finns."
+                )
+            },
+        );
+        let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
+        let mut fix = vec![];
+        for &i in &mine {
+            if let Some((rn, ra)) = self.router_gateway_for(i) {
+                text = format!("Sätt {} ({ra}) som standardgateway i {nm}.", self.name(rn));
+                if let Some(n) = self.t.node(cur) {
+                    fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
+                }
+                break;
+            }
+        }
+        f = f.with(ev, &text, fix);
+        w.findings.push(f);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn no_neighbor(
+        &self,
+        w: &mut Walk,
+        cur: NodeId,
+        e: usize,
+        nh: Ipv4Addr,
+        dst: Ipv4Addr,
+        dst_node: Option<NodeId>,
+        rt: &Rt,
+    ) {
+        let nm = self.name(cur);
+        let ef = &self.ifs[e];
+        let my_seg = self.seg_of.get(&ef.key()).copied();
+        // Vem har adressen, och var?
+        let owner_if = self.ifs.iter().position(|x| x.addrs.iter().any(|a| a.0 == nh));
+        let on_link = rt.via.is_none();
+        if let Some(oi) = owner_if {
+            let o = &self.ifs[oi];
+            let oseg = self.seg_of.get(&o.key()).copied();
+            let shares_switch = match (my_seg, oseg) {
+                (Some(a), Some(b)) => !self.seg_switches(a).is_disjoint(&self.seg_switches(b)),
+                _ => false,
+            };
+            if shares_switch {
+                let mut fix = vec![];
+                let mut text = "Lägg båda i samma VLAN.".to_string();
+                if let (Some((sw1, p1, VlanMode::Access(_))), Some((_, _, v2 @ VlanMode::Access(_)))) =
+                    (self.port_vlan(ef.link, ef.node), self.port_vlan(o.link, o.node))
+                {
+                    if let VlanMode::Access(v) = &v2 {
+                        text = format!(
+                            "Flytta porten {p1} till VLAN {v}, så hamnar {nm} i samma VLAN som {}.",
+                            self.name(o.node)
+                        );
+                    }
+                    fix = vec![edit_iface(&self.name(sw1), &p1, None, None, Some(v2))];
+                }
+                w.findings.push(
+                    verified(
+                        Problem::VlanMismatch,
+                        Some(cur),
+                        format!(
+                            "{nm} och {} hör till samma nät men ligger i olika VLAN, så ramarna möts aldrig.",
+                            self.name(o.node)
+                        ),
+                    )
+                    .with(
+                        vec![
+                            format!("{} -> {}", self.describe_if(e), self.vlan_text(ef.link, ef.node)),
+                            format!("{} -> {}", self.describe_if(oi), self.vlan_text(o.link, o.node)),
+                        ],
+                        &text,
+                        fix,
+                    ),
+                );
+                return;
+            }
+            if !on_link {
+                w.findings.push(
+                    verified(
+                        Problem::WrongGateway,
+                        Some(cur),
+                        format!(
+                            "Gatewayen {nh} finns, men hos {} i ett annat segment än {nm} {}.",
+                            self.name(o.node),
+                            ef.name
+                        ),
+                    )
+                    .with(
+                        vec![self.describe_if(e), self.describe_if(oi)],
+                        "Peka ut en gateway som sitter i samma segment.",
+                        vec![],
+                    ),
+                );
+                return;
+            }
+        }
+        if on_link {
+            let msg = match dst_node {
+                Some(d) => format!(
+                    "Ingen kabelväg leder från {nm} till {}: de ligger i olika lager 2-segment.",
+                    self.name(d)
+                ),
+                None => format!("Ingen enhet i {nm}s segment har adressen {dst}."),
+            };
+            w.findings.push(verified(Problem::NoPath, Some(cur), msg).with(
+                vec![self.describe_if(e)],
+                "Koppla ihop dem med kablar via en switch, eller kontrollera adressen.",
+                vec![],
+            ));
+        } else {
+            let mut text = "Använd adressen till en router i samma nät som gateway.".to_string();
+            let mut fix = vec![];
+            if let Some((rn, ra)) = self.router_gateway_for(e) {
+                text = format!("Sätt {} ({ra}) som gateway i {nm}.", self.name(rn));
+                if rt.len == 0
+                    && let Some(n) = self.t.node(cur)
+                {
+                    fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
+                }
+            }
+            w.findings.push(
+                verified(Problem::WrongGateway, Some(cur), format!("Ingen enhet i {nm}s nät har gateway-adressen {nh}, så {nm} kan inte skicka vidare till {dst}."))
+                    .with(vec![format!("{nm}: {}", rt.label), self.describe_if(e)], &text, fix),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------- publikt
+
+fn node_by_name(t: &Topology, name: &str) -> Option<NodeId> {
+    t.nodes.iter().find(|n| n.name == name).map(|n| n.id)
+}
+
+/// Tolkar ett mål: ett nodnamn (första adressen på noden, eller VM-/Azure-gästens)
+/// eller en IPv4-adress. Returnerar (adress, nod om den är känd).
+/// Routingtabellen som ritningen ger för noden `id`: anslutna nät (även
+/// VLAN-subgränssnitt), standardgateway, egna rutter och en antagen
+/// standardrutt från DHCP. Samma regler som [`trace`] använder.
+pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
+    let c = Ctx::new(t, None);
+    let (rts, bad) = c.routes(id);
+    let mut out: Vec<RouteEntry> = rts
+        .iter()
+        .map(|r| {
+            let dst = if r.len == 0 {
+                "default".to_string()
+            } else {
+                net_str(r.net, r.len)
+            };
+            let kind = if r.connected && r.via.is_none() {
+                RouteKind::Connected
+            } else if r.label.contains("DHCP") {
+                RouteKind::Dynamic
+            } else {
+                RouteKind::Static
+            };
+            RouteEntry {
+                dst,
+                via: r.via.map(|v| v.to_string()).unwrap_or_default(),
+                dev: c.ifs[r.egress].name.clone(),
+                proto: match kind {
+                    RouteKind::Connected => "kernel",
+                    RouteKind::Dynamic => "dhcp",
+                    _ => "static",
+                }
+                .into(),
+                kind,
+                src: String::new(),
+                metric: None,
+                table: "main".into(),
+            }
+        })
+        .collect();
+    for (dst, via) in bad {
+        out.push(RouteEntry {
+            dst: if dst == "0.0.0.0/0" { "default".into() } else { dst },
+            via: via.to_string(),
+            dev: String::new(),
+            proto: "static".into(),
+            kind: RouteKind::Static,
+            src: String::new(),
+            metric: None,
+            table: "main".into(),
+        });
+    }
+    out
+}
+
+pub fn resolve_target(t: &Topology, target: &str) -> Result<(String, Option<NodeId>)> {
+    resolve_target_live(t, target, None)
+}
+
+/// Som [`resolve_target`], men med adresserna i det avlästa nätet (t.ex. en
+/// DHCP-klients riktiga lån) när `live` finns.
+pub fn resolve_target_live(
+    t: &Topology,
+    target: &str,
+    live: Option<&LiveState>,
+) -> Result<(String, Option<NodeId>)> {
+    let target = target.trim();
+    // Med DHCP-klienternas adresser (avlästa eller antagna), så att de också går att peka ut.
+    let ifs = Ctx::new(t, live).ifs;
+    let bare = target.split('/').next().unwrap_or(target);
+    if let Ok(ip) = bare.parse::<Ipv4Addr>() {
+        let owner = ifs
+            .iter()
+            .find(|f| f.addrs.iter().any(|a| a.0 == ip))
+            .map(|f| f.node);
+        return Ok((ip.to_string(), owner));
+    }
+    let Some(id) = node_by_name(t, target) else {
+        bail!("Hittar ingen enhet som heter `{target}`, och det är ingen IPv4-adress.");
+    };
+    match ifs
+        .iter()
+        .find_map(|f| (f.node == id).then(|| f.addrs.first().copied()).flatten())
+    {
+        Some((ip, _)) => Ok((ip.to_string(), Some(id))),
+        None => bail!("`{target}` har ingen adress att pinga. Ge den en adress först."),
+    }
+}
+
+/// Följer vägen från `from` till `to` (nodnamn eller adress).
+pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
+    if t.node(from).is_none() {
+        bail!("Startnoden finns inte.");
+    }
+    let (to_ip, to_node) = resolve_target_live(t, to, live)?;
+    let dst: Ipv4Addr = to_ip.parse()?;
+    let ctx = Ctx::new(t, live);
+    let mut walk = ctx.walk(from, dst, to_node, false);
+    let mut findings = std::mem::take(&mut walk.findings);
+    let mut hops = std::mem::take(&mut walk.hops);
+    let mut outcome = match walk.stopped {
+        Some(at) => Outcome::Stopped { at },
+        None => Outcome::Reached,
+    };
+    // Svarsvägen.
+    if let (Some(d), Some(src)) = (walk.reached, walk.src_ip)
+        && d != from
+    {
+        let back = ctx.walk(d, src, Some(from), true);
+        for mut f in back.findings {
+            if f.problem == Problem::MissingRoute {
+                f.problem = Problem::NoReturnRoute;
+            }
+            f.message = format!("Svarsvägen: {}", f.message);
+            findings.push(f);
+        }
+        if let Some(at) = back.stopped {
+            outcome = Outcome::Stopped { at };
+        }
+    }
+    // Brandvägg: en hypotes för varje nod på vägen med regler som kan stoppa något.
+    {
+        let mut seen = BTreeSet::new();
+        for h in &hops {
+            if !seen.insert(h.node) {
+                continue;
+            }
+            let Some(n) = ctx.t.node(h.node) else { continue };
+            let nft = ctx
+                .ns_state(h.node)
+                .map(|s| s.nft.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| n.ns.nft.clone());
+            let lines = nft_lines(&nft);
+            if lines.is_empty() {
+                continue;
+            }
+            findings.push(
+                finding(Certainty::Hypothesis, Problem::Firewall, Some(h.node), if matches!(outcome, Outcome::Reached) {
+                    format!("Enligt ritningen går paketet fram, men {} har brandväggsregler som kan stoppa det. Titta på dem om pingen ändå inte går.", n.name)
+                } else {
+                    format!("{} har brandväggsregler som kan stoppa trafiken.", n.name)
+                }).with(
+                    lines,
+                    &format!("Titta på reglerna i {} och lägg till en regel som släpper igenom trafiken (accept) om den ska tillåtas.", n.name),
+                    vec![],
+                ),
+            );
+        }
+    }
+    // Skillnader mot verkligheten för noder på vägen.
+    let on_path: BTreeSet<NodeId> = hops.iter().map(|h| h.node).chain([from]).collect();
+    for f in &ctx.extra {
+        if f.node.is_some_and(|n| on_path.contains(&n)) {
+            findings.push(f.clone());
+        }
+    }
+    findings.sort_by_key(|f| f.certainty == Certainty::Hypothesis);
+    if hops.is_empty() {
+        hops.push(Hop {
+            node: from,
+            in_iface: String::new(),
+            out_iface: String::new(),
+            links: vec![],
+            note: String::new(),
+        });
+    }
+    Ok(Trace {
+        from,
+        to_ip,
+        to_node,
+        hops,
+        outcome,
+        findings,
+        live: live.is_some(),
+    })
+}
+
+/// Letar efter fel i hela nätet (utan en särskild väg): gatewayer utanför
+/// sitt nät, gränssnitt nere, olika nätmasker i ett segment, routrar utan
+/// vidarebefordran, VLAN som inte möts, modell och verklighet som skiljer sig.
+pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
+    let ctx = Ctx::new(t, live);
+    let mut out: Vec<Finding> = Vec::new();
+
+    // Nätet är inte byggt.
+    if let Some(l) = live {
+        let ns_nodes = t.nodes.iter().filter(|n| n.creates_netns()).count();
+        if !l.missing_ns.is_empty() && l.missing_ns.len() >= ns_nodes && ns_nodes > 0 {
+            out.push(
+                verified(
+                    Problem::NotBuilt,
+                    None,
+                    "Nätet är inte byggt: ingen av namnrymderna finns i kärnan.".into(),
+                )
+                .with(vec![], "Bygg nätet (Bygg).", vec![]),
+            );
+        } else {
+            for m in &l.missing_ns {
+                out.push(
+                    verified(
+                        Problem::NotBuilt,
+                        node_by_name(t, m),
+                        format!("Namnrymden {m} finns i ritningen men inte i kärnan."),
+                    )
+                    .with(vec![], "Bygg nätet igen (Bygg).", vec![]),
+                );
+            }
+        }
+    }
+
+    // Gränssnitt utan adress och nere.
+    for i in 0..ctx.ifs.len() {
+        let f = &ctx.ifs[i];
+        let Some(n) = t.node(f.node) else { continue };
+        if ctx.ns_missing(f.node) {
+            continue;
+        }
+        if let Some(d) = ctx.down_finding(i) {
+            out.push(d);
+        }
+        let _ = n;
+    }
+    for n in &t.nodes {
+        if !matches!(n.kind, NodeKind::Pc | NodeKind::Router) {
+            continue;
+        }
+        let mine = ctx.node_ifs(n.id);
+        if !mine.is_empty()
+            && mine.iter().all(|i| ctx.ifs[*i].addrs.is_empty())
+            && !mine.iter().any(|i| ctx.ifs[*i].dhcp)
+        {
+            out.push(
+                verified(
+                    Problem::NoAddress,
+                    Some(n.id),
+                    format!("{} har ingen adress.", n.name),
+                )
+                .with(
+                    vec![],
+                    &format!(
+                        "Ge {} en adress, t.ex. 192.168.1.10/24, eller använd Nät → Ge adresser automatiskt.",
+                        n.name
+                    ),
+                    vec![Edit::AutoAddress],
+                ),
+            );
+        }
+    }
+
+    // Gateway utanför sitt nät / ingen svarar.
+    for n in &t.nodes {
+        let gw = match n.kind {
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host => n.ns.gateway.trim(),
+            NodeKind::Vm => n.vm.gateway.trim(),
+            _ => "",
+        };
+        let Ok(g) = gw.parse::<Ipv4Addr>() else { continue };
+        let mine = ctx.node_ifs(n.id);
+        if mine.iter().all(|i| ctx.ifs[*i].addrs.is_empty()) {
+            continue;
+        }
+        let local = mine.iter().copied().find(|i| {
+            ctx.ifs[*i]
+                .addrs
+                .iter()
+                .any(|a| contains(net_of(a.0, a.1), a.1, g))
+        });
+        match local {
+            None => {
+                let mut text = "Använd en gateway i samma nät som gränssnittet.".to_string();
+                let mut fix = vec![];
+                for &i in &mine {
+                    if let Some((rn, ra)) = ctx.router_gateway_for(i) {
+                        text = format!("Använd routern {} ({ra}) som gateway.", ctx.name(rn));
+                        fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
+                        break;
+                    }
+                }
+                out.push(
+                    verified(
+                        Problem::WrongGateway,
+                        Some(n.id),
+                        format!(
+                            "Gatewayen {g} i {} ligger inte i något nät som {} är ansluten till.",
+                            n.name, n.name
+                        ),
+                    )
+                    .with(mine.iter().map(|i| ctx.describe_if(*i)).collect(), &text, fix),
+                );
+            }
+            Some(i) => {
+                let seg = ctx.seg_of.get(&ctx.ifs[i].key()).copied();
+                let owner = seg.and_then(|s| {
+                    ctx.segs[s]
+                        .ends
+                        .iter()
+                        .filter(|k| **k != ctx.ifs[i].key())
+                        .find_map(|k| {
+                            ctx.if_of(*k)
+                                .filter(|&o| ctx.ifs[o].addrs.iter().any(|a| a.0 == g))
+                        })
+                });
+                if owner.is_none() && !ctx.ifs[i].dhcp {
+                    let mut text = "Sätt gatewayen till adressen på routern i nätet.".to_string();
+                    let mut fix = vec![];
+                    if let Some((rn, ra)) = ctx.router_gateway_for(i) {
+                        text = format!("Använd routern {} ({ra}) som gateway.", ctx.name(rn));
+                        fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
+                    }
+                    out.push(
+                        verified(
+                            Problem::WrongGateway,
+                            Some(n.id),
+                            format!("Ingen enhet i {}s nät har gateway-adressen {g}.", n.name),
+                        )
+                        .with(
+                            vec![ctx.describe_if(i), format!("{}: standardgateway {g}", n.name)],
+                            &text,
+                            fix,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    // Nätmask och nät per segment.
+    for (si, seg) in ctx.segs.iter().enumerate() {
+        let ends: Vec<usize> = seg
+            .ends
+            .iter()
+            .filter_map(|k| ctx.if_of(*k))
+            .filter(|i| !ctx.ifs[*i].addrs.is_empty())
+            .collect();
+        if ends.len() < 2 {
+            continue;
+        }
+        let mut count: HashMap<(u32, u8), usize> = HashMap::new();
+        for &i in &ends {
+            let a = ctx.ifs[i].addrs[0];
+            *count.entry((net_of(a.0, a.1), a.1)).or_default() += 1;
+        }
+        if count.len() > 1 {
+            let nets: Vec<String> = count.keys().map(|(n, l)| net_str(*n, *l)).collect();
+            let same_ip_net = count
+                .keys()
+                .map(|(n, l)| net_of(Ipv4Addr::from(*n), (*l).min(24)))
+                .collect::<BTreeSet<_>>()
+                .len()
+                == 1;
+            let _ = (si, same_ip_net);
+            out.push(
+                verified(
+                    Problem::WrongMask,
+                    Some(ctx.ifs[ends[0]].node),
+                    format!(
+                        "Ändarna i ett segment ligger i olika nät ({}), så de når inte varandra direkt.",
+                        nets.join(" och ")
+                    ),
+                )
+                .with(
+                    ends.iter().map(|i| ctx.describe_if(*i)).collect(),
+                    "Ge alla i segmentet adresser i samma nät och med samma prefixlängd.",
+                    vec![],
+                ),
+            );
+        }
+    }
+
+    // Routrar utan vidarebefordran.
+    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Router) {
+        let nets: BTreeSet<(u32, u8)> = ctx
+            .node_ifs(n.id)
+            .iter()
+            .flat_map(|i| ctx.ifs[*i].addrs.iter().map(|a| (net_of(a.0, a.1), a.1)))
+            .collect();
+        if nets.len() >= 2 && !ctx.forwards(n.id) {
+            let live_no = ctx.live_ns(n.id).and_then(|s| s.forwarding) == Some(false);
+            out.push(
+                verified(
+                    Problem::ForwardingOff,
+                    Some(n.id),
+                    format!(
+                        "{} är en router med {} nät men vidarebefordrar inte paket.",
+                        n.name,
+                        nets.len()
+                    ),
+                )
+                .with(
+                    vec![if live_no {
+                        "net.ipv4.ip_forward = 0 (avläst)".into()
+                    } else {
+                        format!("{}: vidarebefordran är av i ritningen", n.name)
+                    }],
+                    &format!("Slå på vidarebefordran i {}.", n.name),
+                    vec![edit_forwarding(&n.name)],
+                ),
+            );
+        }
+    }
+
+    // VLAN-öar: samma nät i olika segment som delar en switch.
+    let mut seen_pairs = BTreeSet::new();
+    for a in 0..ctx.ifs.len() {
+        for b in a + 1..ctx.ifs.len() {
+            let (fa, fb) = (&ctx.ifs[a], &ctx.ifs[b]);
+            let (Some(&sa), Some(&sb)) = (ctx.seg_of.get(&fa.key()), ctx.seg_of.get(&fb.key())) else {
+                continue;
+            };
+            if sa == sb || fa.addrs.is_empty() || fb.addrs.is_empty() || fa.node == fb.node {
+                continue;
+            }
+            let (x, y) = (fa.addrs[0], fb.addrs[0]);
+            if net_of(x.0, x.1) != net_of(y.0, y.1)
+                || x.1 != y.1
+                || ctx.seg_switches(sa).is_disjoint(&ctx.seg_switches(sb))
+            {
+                continue;
+            }
+            if !seen_pairs.insert((sa.min(sb), sa.max(sb))) {
+                continue;
+            }
+            out.push(
+                verified(
+                    Problem::VlanMismatch,
+                    Some(fa.node),
+                    format!(
+                        "{} och {} har adresser i samma nät men ligger i olika VLAN.",
+                        ctx.name(fa.node),
+                        ctx.name(fb.node)
+                    ),
+                )
+                .with(
+                    vec![
+                        format!("{} -> {}", ctx.describe_if(a), ctx.vlan_text(fa.link, fa.node)),
+                        format!("{} -> {}", ctx.describe_if(b), ctx.vlan_text(fb.link, fb.node)),
+                    ],
+                    "Lägg båda på samma VLAN, eller ge dem olika nät och en router emellan.",
+                    vec![],
+                ),
+            );
+        }
+    }
+    // Subgränssnitt vars VLAN inte släpps igenom.
+    for i in 0..ctx.ifs.len() {
+        let f = &ctx.ifs[i];
+        if f.vid.is_some() && !ctx.seg_of.contains_key(&f.key()) {
+            let mut w = Walk {
+                hops: vec![],
+                findings: vec![],
+                stopped: None,
+                reached: None,
+                src_ip: None,
+            };
+            ctx.no_segment(&mut w, i);
+            out.extend(w.findings);
+        }
+    }
+
+    // DHCP.
+    for i in 0..ctx.ifs.len() {
+        let f = &ctx.ifs[i];
+        if !f.dhcp {
+            continue;
+        }
+        if ctx.dhcp_server_for(i).is_none() {
+            let nm = ctx.name(f.node);
+            out.push(
+                verified(Problem::NoAddress, Some(f.node), format!("{nm} {} hämtar adress med DHCP, men ingen DHCP-server finns i dess nät.", f.name))
+                    .with(vec![], "Lägg till en DHCP-server (eller ett relä) på en router i samma nät, eller ge gränssnittet en fast adress.", vec![]),
+            );
+        }
+    }
+    for n in t.nodes.iter().filter(|n| !n.ns.dhcp_servers.is_empty()) {
+        for srv in &n.ns.dhcp_servers {
+            let sif = ctx
+                .node_ifs(n.id)
+                .into_iter()
+                .find(|i| ctx.ifs[*i].name == srv.iface);
+            let (Some(si), Ok(a), Ok(b)) = (
+                sif,
+                srv.pool_start.trim().parse::<Ipv4Addr>(),
+                srv.pool_end.trim().parse::<Ipv4Addr>(),
+            ) else {
+                continue;
+            };
+            let Some(&(ip, len)) = ctx.ifs[si].addrs.first() else {
+                continue;
+            };
+            // En server bakom ett relä väljer pool efter reläets nät.
+            let relayed = t.nodes.iter().any(|rn| {
+                rn.ns.dhcp_relay.as_ref().is_some_and(|r| {
+                    r.server
+                        .trim()
+                        .parse::<Ipv4Addr>()
+                        .is_ok_and(|sip| ctx.owns(n.id, sip))
+                        && ctx.node_ifs(rn.id).iter().any(|&ri| {
+                            let f = &ctx.ifs[ri];
+                            r.ifaces.contains(&f.name)
+                                && f.addrs.first().is_some_and(|x| {
+                                    contains(net_of(x.0, x.1), x.1, a) && contains(net_of(x.0, x.1), x.1, b)
+                                })
+                        })
+                })
+            });
+            if !relayed && (!contains(net_of(ip, len), len, a) || !contains(net_of(ip, len), len, b)) {
+                out.push(
+                    verified(
+                        Problem::WrongMask,
+                        Some(n.id),
+                        format!(
+                            "DHCP-poolen {a}–{b} i {} ligger utanför {}s nät.",
+                            n.name, srv.iface
+                        ),
+                    )
+                    .with(
+                        vec![ctx.describe_if(si)],
+                        "Välj en pool inom nätet som gränssnittet har adress i.",
+                        vec![],
+                    ),
+                );
+            }
+        }
+    }
+
+    out.extend(
+        ctx.extra
+            .iter()
+            .filter(|f| f.certainty == Certainty::Verified)
+            .cloned(),
+    );
+    out.extend(
+        ctx.extra
+            .iter()
+            .filter(|f| f.certainty == Certainty::Hypothesis)
+            .cloned(),
+    );
+    out.sort_by_key(|f| f.certainty == Certainty::Hypothesis);
+    out
+}
+
+fn label(c: Certainty) -> &'static str {
+    match c {
+        Certainty::Verified => "verifierat",
+        Certainty::Hypothesis => "hypotes",
+    }
+}
+
+fn write_findings(s: &mut String, t: &Topology, findings: &[Finding]) {
+    for (i, f) in findings.iter().enumerate() {
+        let at = f
+            .node
+            .and_then(|n| t.node(n))
+            .map(|n| format!(" ({})", n.name))
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "{}. [{}] {}{at}\n",
+            i + 1,
+            label(f.certainty),
+            f.message
+        ));
+        for e in &f.evidence {
+            s.push_str(&format!("   Underlag: {e}\n"));
+        }
+        if !f.fix_text.is_empty() {
+            s.push_str(&format!("   Förslag: {}\n", f.fix_text));
+        }
+    }
+}
+
+/// Textrapport (svenska) av en väg och dess fynd, för loggen, urklipp och AI.
+pub fn report(t: &Topology, trace: &Trace) -> String {
+    let nm = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let mut parts = Vec::new();
+    for h in &trace.hops {
+        let ifs = match (h.in_iface.is_empty(), h.out_iface.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => format!(" ({})", h.out_iface),
+            (false, true) => format!(" ({})", h.in_iface),
+            (false, false) => format!(" ({} → {})", h.in_iface, h.out_iface),
+        };
+        parts.push(format!("{}{ifs}", nm(h.node)));
+    }
+    let mut s = format!(
+        "Väg från {} till {}: {}\n",
+        nm(trace.from),
+        trace.to_ip,
+        parts.join(" → ")
+    );
+    match &trace.outcome {
+        Outcome::Reached => s.push_str("Resultat: paketet kommer fram och svaret hittar tillbaka.\n"),
+        Outcome::Stopped { at } => s.push_str(&format!("Resultat: det stannar vid {}.\n", nm(*at))),
+    }
+    s.push_str(if trace.live {
+        "Underlag: ritningen jämförd med det byggda nätet.\n"
+    } else {
+        "Underlag: bara ritningen (nätet är inte avläst).\n"
+    });
+    for h in &trace.hops {
+        if !h.note.is_empty() {
+            s.push_str(&format!("  {}: {}\n", nm(h.node), h.note));
+        }
+    }
+    if !trace.findings.iter().any(|f| f.certainty == Certainty::Verified)
+        && matches!(trace.outcome, Outcome::Reached)
+    {
+        s.push_str("Inga verifierade fel hittades.\n");
+    }
+    if !trace.findings.is_empty() {
+        s.push_str("Fynd:\n");
+        write_findings(&mut s, t, &trace.findings);
+    }
+    s
+}
+
+/// Textrapport av fynd från `troubleshoot`.
+pub fn report_findings(t: &Topology, findings: &[Finding]) -> String {
+    if findings.is_empty() {
+        return "Inga fel hittades.\n".to_string();
+    }
+    let verified = findings
+        .iter()
+        .filter(|f| f.certainty == Certainty::Verified)
+        .count();
+    let mut s = format!(
+        "{} fynd ({} verifierade, {} hypoteser):\n",
+        findings.len(),
+        verified,
+        findings.len() - verified
+    );
+    write_findings(&mut s, t, findings);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inspect::{LinkInfo, NsState};
+    use crate::model::DhcpServer;
+    use crate::model::NodeKind::*;
+    use crate::model::SubIface;
+
+    fn named(t: &mut Topology, k: NodeKind, name: &str) -> NodeId {
+        let id = t.add_node(k, [0.0, 0.0]);
+        t.node_mut(id).unwrap().name = name.into();
+        id
+    }
+
+    fn id(t: &Topology, name: &str) -> NodeId {
+        t.nodes.iter().find(|n| n.name == name).unwrap().id
+    }
+
+    /// Kabeln mellan `a` och `b` med adress på b-sidan (om `addr` inte är tom).
+    fn cable(t: &mut Topology, a: NodeId, b: NodeId, addr: &str) -> LinkId {
+        let l = t.add_link(a, b);
+        if !addr.is_empty() {
+            t.link_mut(l).unwrap().b.iface.addrs = vec![addr.into()];
+        }
+        l
+    }
+
+    fn end_mut(t: &mut Topology, l: LinkId, n: NodeId) -> &mut crate::model::Iface {
+        let lk = t.link_mut(l).unwrap();
+        if lk.a.node == n {
+            &mut lk.a.iface
+        } else {
+            &mut lk.b.iface
+        }
+    }
+
+    fn tpl(id: &str) -> Topology {
+        (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .build)()
+    }
+
+    fn has(tr: &Trace, p: Problem) -> bool {
+        tr.findings.iter().any(|f| f.problem == p)
+    }
+
+    fn find(tr: &Trace, p: Problem) -> &Finding {
+        tr.findings
+            .iter()
+            .find(|f| f.problem == p)
+            .unwrap_or_else(|| panic!("saknar {p:?}: {:#?}", tr.findings))
+    }
+
+    fn no_verified(tr: &Trace) -> bool {
+        !tr.findings.iter().any(|f| f.certainty == Certainty::Verified)
+    }
+
+    /// Två datorer på en switch.
+    fn lan() -> (Topology, NodeId, NodeId, NodeId, LinkId, LinkId) {
+        let mut t = Topology::default();
+        let sw = named(&mut t, Switch, "br0");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        let la = cable(&mut t, sw, a, "192.168.1.10/24");
+        let lb = cable(&mut t, sw, b, "192.168.1.11/24");
+        (t, sw, a, b, la, lb)
+    }
+
+    /// Två nät med en router emellan: pc1 – br1 – r – br2 – pc2.
+    fn routed() -> Topology {
+        let mut t = Topology::default();
+        let s1 = named(&mut t, Switch, "br1");
+        let s2 = named(&mut t, Switch, "br2");
+        let r = named(&mut t, Router, "r1");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        cable(&mut t, s1, a, "10.0.1.10/24");
+        cable(&mut t, s1, r, "10.0.1.1/24");
+        cable(&mut t, s2, r, "10.0.2.1/24");
+        cable(&mut t, s2, b, "10.0.2.10/24");
+        t.node_mut(a).unwrap().ns.gateway = "10.0.1.1".into();
+        t.node_mut(b).unwrap().ns.gateway = "10.0.2.1".into();
+        t
+    }
+
+    /// Ett avläst tillstånd som stämmer med ritningen.
+    fn live_of(t: &Topology) -> LiveState {
+        let mut l = LiveState::default();
+        for n in t.nodes.iter().filter(|n| n.kind.has_netns()) {
+            let mut ns = NsState {
+                forwarding: Some(n.ns.forwarding),
+                nft: n.ns.nft.clone(),
+                ..Default::default()
+            };
+            for f in model_ifs(t).into_iter().filter(|f| f.node == n.id) {
+                ns.links.push(LinkInfo {
+                    name: f.name.clone(),
+                    admin_up: f.up,
+                    oper_up: f.up,
+                    addrs: f.addrs.iter().map(|a| cidr(a.0, a.1)).collect(),
+                    ..Default::default()
+                });
+                for a in &f.addrs {
+                    ns.routes.push(RouteEntry {
+                        dst: net_str(net_of(a.0, a.1), a.1),
+                        via: String::new(),
+                        dev: f.name.clone(),
+                        proto: "kernel".into(),
+                        kind: RouteKind::Connected,
+                        src: a.0.to_string(),
+                        metric: None,
+                        table: "main".into(),
+                    });
+                }
+            }
+            if !n.ns.gateway.is_empty() {
+                let dev = ns.links.first().map(|l| l.name.clone()).unwrap_or_default();
+                ns.routes.push(RouteEntry {
+                    dst: "default".into(),
+                    via: n.ns.gateway.clone(),
+                    dev,
+                    proto: "static".into(),
+                    kind: RouteKind::Static,
+                    src: String::new(),
+                    metric: None,
+                    table: "main".into(),
+                });
+            }
+            l.ns.insert(n.netns().unwrap_or("").to_string(), ns);
+        }
+        l
+    }
+
+    // ---- mallarna ----
+
+    #[test]
+    fn templates_route_end_to_end() {
+        let cases = [
+            ("01a", "a", "b"),
+            ("01b", "fil", "eko"),
+            ("01b", "eko", "fil"),
+            ("02a", "vm-a", "vm-b"),
+            ("nordvik", "k10", "fil"),
+            ("nordvik", "k20", "eko"),
+            ("nordvik", "fil", "srv2"),
+            ("nordvik", "bos", "fil"),
+            ("nordvik", "fil", "bos"),
+            ("nordvik", "k10", "k20"),
+        ];
+        for (tp, a, b) in cases {
+            let t = tpl(tp);
+            let tr = trace(&t, id(&t, a), b, None).unwrap();
+            assert_eq!(tr.outcome, Outcome::Reached, "{tp} {a}->{b}: {}", report(&t, &tr));
+            assert!(no_verified(&tr), "{tp} {a}->{b}: {:#?}", tr.findings);
+            assert_eq!(tr.hops.first().unwrap().node, id(&t, a));
+            assert_eq!(tr.hops.last().unwrap().node, id(&t, b));
+        }
+    }
+
+    #[test]
+    fn nordvik_goes_through_router_subinterfaces() {
+        let t = tpl("nordvik");
+        let tr = trace(&t, id(&t, "k10"), "fil", None).unwrap();
+        let names: Vec<String> = tr
+            .hops
+            .iter()
+            .map(|h| t.node(h.node).unwrap().name.clone())
+            .collect();
+        assert_eq!(names, ["k10", "r", "fil"]);
+        let r = &tr.hops[1];
+        assert_eq!(
+            (r.in_iface.as_str(), r.out_iface.as_str()),
+            ("trunk.10", "trunk.110")
+        );
+        assert!(!tr.hops[0].links.is_empty());
+        let text = report(&t, &tr);
+        assert!(
+            text.contains("k10 (eth0) → r (trunk.10 → trunk.110) → fil (eth0)"),
+            "{text}"
+        );
+        // Brandväggen på r är en hypotes, inget bevisat fel.
+        assert!(
+            tr.findings
+                .iter()
+                .any(|f| f.problem == Problem::Firewall && f.certainty == Certainty::Hypothesis)
+        );
+    }
+
+    #[test]
+    fn template_traces_with_consistent_live_state() {
+        for (tp, a, b) in [("01b", "fil", "eko"), ("nordvik", "k10", "fil")] {
+            let t = tpl(tp);
+            let live = live_of(&t);
+            let tr = trace(&t, id(&t, a), b, Some(&live)).unwrap();
+            assert!(tr.live);
+            assert_eq!(tr.outcome, Outcome::Reached, "{tp}: {}", report(&t, &tr));
+            assert!(no_verified(&tr), "{tp}: {:#?}", tr.findings);
+        }
+    }
+
+    // ---- varje feltyp ----
+
+    #[test]
+    fn same_segment_reaches_and_return_works() {
+        let (t, _, a, ..) = lan();
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached);
+        assert_eq!(tr.to_ip, "192.168.1.11");
+        assert_eq!(tr.hops.len(), 2);
+        assert_eq!(
+            tr.hops[0].links.len(),
+            2,
+            "kabel till switchen och vidare till pc2"
+        );
+        assert!(tr.findings.is_empty());
+    }
+
+    #[test]
+    fn no_address() {
+        let (mut t, _, a, _, la, _) = lan();
+        t.link_mut(la).unwrap().b.iface.addrs.clear();
+        let tr = trace(&t, a, "192.168.1.11", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: a });
+        let f = find(&tr, Problem::NoAddress);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert_eq!(f.fix, vec![Edit::AutoAddress]);
+    }
+
+    #[test]
+    fn missing_route_suggests_gateway() {
+        let mut t = routed();
+        let a = id(&t, "pc1");
+        t.node_mut(a).unwrap().ns.gateway.clear();
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: a });
+        let f = find(&tr, Problem::MissingRoute);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert_eq!(f.node, Some(a));
+        assert!(f.fix_text.contains("10.0.1.1"), "{}", f.fix_text);
+        let Edit::SetDevice { name, gateway, .. } = &f.fix[0] else {
+            panic!()
+        };
+        assert_eq!((name.as_str(), gateway.as_deref()), ("pc1", Some("10.0.1.1")));
+        // Förslaget går att tillämpa och löser felet.
+        let mut fixed = t.clone();
+        for e in &f.fix {
+            crate::control::apply_edit(&mut fixed, e).unwrap();
+        }
+        assert_eq!(trace(&fixed, a, "pc2", None).unwrap().outcome, Outcome::Reached);
+    }
+
+    #[test]
+    fn wrong_gateway_outside_subnet() {
+        let mut t = routed();
+        let a = id(&t, "pc1");
+        t.node_mut(a).unwrap().ns.gateway = "10.0.9.1".into();
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::WrongGateway);
+        assert!(f.message.contains("10.0.9.1"));
+        assert!(f.evidence.iter().any(|e| e.contains("10.0.1.10/24")));
+        let Edit::SetDevice { gateway, .. } = &f.fix[0] else {
+            panic!("{:?}", f.fix)
+        };
+        assert_eq!(gateway.as_deref(), Some("10.0.1.1"));
+    }
+
+    #[test]
+    fn wrong_gateway_nobody_home() {
+        let mut t = routed();
+        let a = id(&t, "pc1");
+        t.node_mut(a).unwrap().ns.gateway = "10.0.1.99".into();
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::WrongGateway);
+        assert!(f.message.contains("10.0.1.99"), "{}", f.message);
+        assert_eq!(tr.outcome, Outcome::Stopped { at: a });
+        assert!(f.fix_text.contains("10.0.1.1"));
+    }
+
+    #[test]
+    fn iface_down_in_model_and_switch_port() {
+        let (mut t, _, a, _, la, _) = lan();
+        end_mut(&mut t, la, a).up = false;
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::IfaceDown);
+        assert_eq!(f.node, Some(a));
+        let Edit::SetInterface {
+            device, iface, up, ..
+        } = &f.fix[0]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (device.as_str(), iface.as_str(), *up),
+            ("pc1", "eth0", Some(true))
+        );
+        // Porten på switchen.
+        let (mut t, sw, a, _, la, _) = lan();
+        end_mut(&mut t, la, sw).up = false;
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::IfaceDown);
+        assert_eq!(f.node, Some(sw));
+        // Målets gränssnitt.
+        let (mut t, _, a, b, _, lb) = lan();
+        end_mut(&mut t, lb, b).up = false;
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        assert_eq!(find(&tr, Problem::IfaceDown).node, Some(b));
+    }
+
+    #[test]
+    fn wrong_mask_one_sided() {
+        let (mut t, _, a, _, _, lb) = lan();
+        t.link_mut(lb).unwrap().b.iface.addrs = vec!["192.168.1.200/25".into()];
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::WrongMask);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert!(
+            f.evidence.iter().any(|e| e.contains("192.168.1.200/25")),
+            "{:?}",
+            f.evidence
+        );
+        // Svaret tar en annan väg än ritningen väntar sig: pc2 når inte pc1.
+        assert_eq!(
+            tr.outcome,
+            Outcome::Stopped { at: id(&t, "pc2") },
+            "{}",
+            report(&t, &tr)
+        );
+        assert!(tr.findings.iter().any(|f| f.message.starts_with("Svarsvägen")));
+    }
+
+    #[test]
+    fn different_nets_in_one_segment() {
+        let (mut t, _, a, _, _, lb) = lan();
+        t.link_mut(lb).unwrap().b.iface.addrs = vec!["192.168.2.5/24".into()];
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::WrongMask);
+        assert!(f.message.contains("olika nät"));
+        assert_eq!(tr.outcome, Outcome::Stopped { at: a });
+        assert!(
+            matches!(&f.fix[0], Edit::SetInterface { addrs: Some(a), .. } if a[0].starts_with("192.168.2."))
+        );
+    }
+
+    #[test]
+    fn vlan_mismatch_between_access_ports() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, OvsSwitch, "sw0");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        let la = cable(&mut t, sw, a, "10.0.0.1/24");
+        let lb = cable(&mut t, sw, b, "10.0.0.2/24");
+        end_mut(&mut t, la, sw).vlan = VlanMode::Access(10);
+        end_mut(&mut t, lb, sw).vlan = VlanMode::Access(20);
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let f = find(&tr, Problem::VlanMismatch);
+        assert!(
+            f.evidence.iter().any(|e| e.contains("VLAN 10"))
+                && f.evidence.iter().any(|e| e.contains("VLAN 20"))
+        );
+        let mut fixed = t.clone();
+        for e in &f.fix {
+            crate::control::apply_edit(&mut fixed, e).unwrap();
+        }
+        assert_eq!(trace(&fixed, a, "pc2", None).unwrap().outcome, Outcome::Reached);
+    }
+
+    #[test]
+    fn trunk_lacking_vlan() {
+        let mut t = tpl("nordvik");
+        let sw = id(&t, "nv-gbg");
+        let r = id(&t, "r");
+        let l = t.links_of(r).next().unwrap().id;
+        end_mut(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20, 120]);
+        let tr = trace(&t, id(&t, "k10"), "fil", None).unwrap();
+        let f = find(&tr, Problem::VlanMismatch);
+        assert!(f.message.contains("110"), "{}", f.message);
+        let mut fixed = t.clone();
+        for e in &f.fix {
+            crate::control::apply_edit(&mut fixed, e).unwrap();
+        }
+        assert_eq!(
+            trace(&fixed, id(&fixed, "k10"), "fil", None).unwrap().outcome,
+            Outcome::Reached
+        );
+    }
+
+    #[test]
+    fn forwarding_off() {
+        let mut t = routed();
+        let r = id(&t, "r1");
+        t.node_mut(r).unwrap().ns.forwarding = false;
+        let tr = trace(&t, id(&t, "pc1"), "pc2", None).unwrap();
+        let f = find(&tr, Problem::ForwardingOff);
+        assert_eq!(f.node, Some(r));
+        assert_eq!(tr.outcome, Outcome::Stopped { at: r });
+        let Edit::SetDevice { forwarding, .. } = &f.fix[0] else {
+            panic!()
+        };
+        assert_eq!(*forwarding, Some(true));
+    }
+
+    #[test]
+    fn firewall_is_only_a_hypothesis() {
+        let mut t = routed();
+        let r = id(&t, "r1");
+        t.node_mut(r).unwrap().ns.nft = "table inet f {\n chain forward {\n  type filter hook forward priority 0; policy drop;\n  ct state established accept\n }\n}".into();
+        let tr = trace(&t, id(&t, "pc1"), "pc2", None).unwrap();
+        let f = find(&tr, Problem::Firewall);
+        assert_eq!(f.certainty, Certainty::Hypothesis);
+        assert!(f.evidence.iter().any(|e| e.contains("policy drop")));
+        assert_eq!(f.node, Some(r));
+    }
+
+    #[test]
+    fn no_path_without_connection() {
+        let mut t = Topology::default();
+        let s1 = named(&mut t, Switch, "br1");
+        let s2 = named(&mut t, Switch, "br2");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        cable(&mut t, s1, a, "10.0.0.1/24");
+        cable(&mut t, s2, b, "10.0.0.2/24");
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        assert!(has(&tr, Problem::NoPath));
+        assert_eq!(tr.outcome, Outcome::Stopped { at: a });
+        // Ingen enhet har adressen alls.
+        let tr = trace(&t, a, "10.0.0.77", None).unwrap();
+        assert!(has(&tr, Problem::NoPath));
+    }
+
+    #[test]
+    fn no_return_route() {
+        let mut t = routed();
+        let b = id(&t, "pc2");
+        t.node_mut(b).unwrap().ns.gateway.clear();
+        let tr = trace(&t, id(&t, "pc1"), "pc2", None).unwrap();
+        let f = find(&tr, Problem::NoReturnRoute);
+        assert_eq!(f.node, Some(b));
+        assert!(f.message.starts_with("Svarsvägen"));
+        assert_eq!(tr.outcome, Outcome::Stopped { at: b });
+        assert!(f.fix_text.contains("10.0.2.1"));
+    }
+
+    #[test]
+    fn static_route_via_router_chain() {
+        let mut t = Topology::default();
+        let a = named(&mut t, Pc, "pc1");
+        let r1 = named(&mut t, Router, "r1");
+        let r2 = named(&mut t, Router, "r2");
+        let b = named(&mut t, Pc, "pc2");
+        let l1 = cable(&mut t, a, r1, "10.1.0.1/24");
+        let _ = l1;
+        // pc1(b-sida är r1): ge pc1-sidan adress.
+        t.link_mut(l1).unwrap().a.iface.addrs = vec!["10.1.0.10/24".into()];
+        cable(&mut t, r1, r2, "10.9.0.2/30");
+        let m = t.links.last().unwrap().id;
+        t.link_mut(m).unwrap().a.iface.addrs = vec!["10.9.0.1/30".into()];
+        cable(&mut t, r2, b, "10.2.0.10/24");
+        let m = t.links.last().unwrap().id;
+        t.link_mut(m).unwrap().a.iface.addrs = vec!["10.2.0.1/24".into()];
+        t.node_mut(a).unwrap().ns.gateway = "10.1.0.1".into();
+        t.node_mut(b).unwrap().ns.gateway = "10.2.0.1".into();
+        t.node_mut(r2).unwrap().ns.gateway = "10.9.0.1".into();
+        // r1 saknar rutten till 10.2.0.0/24.
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        assert_eq!(find(&tr, Problem::MissingRoute).node, Some(r1));
+        t.node_mut(r1).unwrap().ns.routes = vec![crate::model::Route {
+            dest: "10.2.0.0/24".into(),
+            via: "10.9.0.2".into(),
+            dev: String::new(),
+        }];
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        assert_eq!(tr.hops.len(), 4);
+        assert!(
+            tr.hops[1].note.contains("10.2.0.0/24 via 10.9.0.2"),
+            "{}",
+            tr.hops[1].note
+        );
+    }
+
+    #[test]
+    fn loop_is_detected() {
+        let mut t = Topology::default();
+        let r1 = named(&mut t, Router, "r1");
+        let r2 = named(&mut t, Router, "r2");
+        let a = named(&mut t, Pc, "pc1");
+        let l = cable(&mut t, r1, r2, "10.9.0.2/30");
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.9.0.1/30".into()];
+        let l2 = cable(&mut t, a, r1, "10.1.0.1/24");
+        t.link_mut(l2).unwrap().a.iface.addrs = vec!["10.1.0.10/24".into()];
+        t.node_mut(a).unwrap().ns.gateway = "10.1.0.1".into();
+        t.node_mut(r1).unwrap().ns.gateway = "10.9.0.2".into();
+        t.node_mut(r2).unwrap().ns.gateway = "10.9.0.1".into();
+        let tr = trace(&t, a, "8.8.8.8", None).unwrap();
+        assert!(tr.hops.len() > 4);
+        assert!(tr.findings.iter().any(|f| f.message.contains("slinga")));
+    }
+
+    // ---- avläst tillstånd ----
+
+    #[test]
+    fn live_iface_down_trumps_model() {
+        let (t, _, a, ..) = lan();
+        let mut live = live_of(&t);
+        live.ns.get_mut("pc1").unwrap().links[0].admin_up = false;
+        live.ns.get_mut("pc1").unwrap().links[0].oper_up = false;
+        let tr = trace(&t, a, "pc2", Some(&live)).unwrap();
+        let f = find(&tr, Problem::IfaceDown);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert!(
+            f.evidence.iter().any(|e| e == "eth0: state DOWN"),
+            "{:?}",
+            f.evidence
+        );
+        assert_eq!(tr.outcome, Outcome::Stopped { at: a });
+    }
+
+    #[test]
+    fn live_missing_namespace() {
+        let t = routed();
+        let mut live = live_of(&t);
+        live.ns.remove("r1");
+        live.missing_ns.push("r1".into());
+        let tr = trace(&t, id(&t, "pc1"), "pc2", Some(&live)).unwrap();
+        let f = find(&tr, Problem::NotBuilt);
+        assert_eq!(f.node, Some(id(&t, "r1")));
+        assert_eq!(tr.outcome, Outcome::Stopped { at: id(&t, "r1") });
+    }
+
+    #[test]
+    fn live_route_missing_in_kernel() {
+        let t = routed();
+        let mut live = live_of(&t);
+        live.ns
+            .get_mut("pc1")
+            .unwrap()
+            .routes
+            .retain(|r| r.dst != "default");
+        let tr = trace(&t, id(&t, "pc1"), "pc2", Some(&live)).unwrap();
+        let f = find(&tr, Problem::NotBuilt);
+        assert!(
+            f.evidence.iter().any(|e| e.contains("default via 10.0.1.1")),
+            "{:?}",
+            f.evidence
+        );
+        assert!(!has(&tr, Problem::MissingRoute));
+    }
+
+    #[test]
+    fn live_forwarding_off() {
+        let t = routed();
+        let mut live = live_of(&t);
+        live.ns.get_mut("r1").unwrap().forwarding = Some(false);
+        let tr = trace(&t, id(&t, "pc1"), "pc2", Some(&live)).unwrap();
+        let f = find(&tr, Problem::ForwardingOff);
+        assert!(f.evidence.iter().any(|e| e.contains("ip_forward = 0")));
+    }
+
+    #[test]
+    fn live_address_differs_from_model() {
+        let (t, _, a, ..) = lan();
+        let mut live = live_of(&t);
+        live.ns.get_mut("pc2").unwrap().links[0].addrs = vec!["192.168.1.99/24".into()];
+        let tr = trace(&t, a, "192.168.1.99", Some(&live)).unwrap();
+        // Verkligheten vinner: pc2 hittas på sin riktiga adress, och skillnaden är ett fynd.
+        assert!(
+            has(&tr, Problem::NotBuilt) || tr.outcome == Outcome::Reached,
+            "{:#?}",
+            tr.findings
+        );
+        let all = troubleshoot(&t, Some(&live));
+        assert!(
+            all.iter()
+                .any(|f| f.problem == Problem::NotBuilt
+                    && f.evidence.iter().any(|e| e.contains("192.168.1.99")))
+        );
+    }
+
+    // ---- DHCP ----
+
+    fn dhcp_net() -> Topology {
+        let mut t = Topology::default();
+        let sw = named(&mut t, Switch, "br0");
+        let r = named(&mut t, Router, "r1");
+        let a = named(&mut t, Pc, "pc1");
+        let lr = cable(&mut t, sw, r, "192.168.10.1/24");
+        let la = cable(&mut t, sw, a, "");
+        end_mut(&mut t, la, a).dhcp = true;
+        let _ = lr;
+        t.node_mut(r).unwrap().ns.dhcp_servers = vec![DhcpServer {
+            iface: "eth0".into(),
+            pool_start: "192.168.10.100".into(),
+            pool_end: "192.168.10.150".into(),
+            gateway: "192.168.10.1".into(),
+            ..Default::default()
+        }];
+        t
+    }
+
+    #[test]
+    fn dhcp_client_assumes_pool_address() {
+        let t = dhcp_net();
+        let tr = trace(&t, id(&t, "pc1"), "r1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let f = tr
+            .findings
+            .iter()
+            .find(|f| f.certainty == Certainty::Hypothesis && f.message.contains("DHCP"))
+            .unwrap();
+        assert!(f.message.contains("192.168.10.100/24"));
+        // Den antagna gatewayen från servern används.
+        let (ip, _) = resolve_target(&t, "r1").unwrap();
+        assert_eq!(ip, "192.168.10.1");
+    }
+
+    #[test]
+    fn dhcp_client_uses_live_address() {
+        let t = dhcp_net();
+        let mut live = live_of(&t);
+        live.ns.get_mut("pc1").unwrap().links[0].addrs = vec!["192.168.10.123/24".into()];
+        live.ns.get_mut("pc1").unwrap().routes.push(RouteEntry {
+            dst: "192.168.10.0/24".into(),
+            via: String::new(),
+            dev: "eth0".into(),
+            proto: "kernel".into(),
+            kind: RouteKind::Connected,
+            src: String::new(),
+            metric: None,
+            table: "main".into(),
+        });
+        let tr = trace(&t, id(&t, "r1"), "192.168.10.123", Some(&live)).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        assert!(!tr.findings.iter().any(|f| f.message.contains("antar")));
+    }
+
+    #[test]
+    fn dhcp_client_by_name_uses_live_lease() {
+        let t = dhcp_net();
+        let mut live = live_of(&t);
+        live.ns.get_mut("pc1").unwrap().links[0].addrs = vec!["192.168.10.123/24".into()];
+        let (ip, node) = resolve_target_live(&t, "pc1", Some(&live)).unwrap();
+        assert_eq!(ip, "192.168.10.123");
+        assert_eq!(node, Some(id(&t, "pc1")));
+        assert_ne!(resolve_target(&t, "pc1").unwrap().0, "192.168.10.123");
+    }
+
+    #[test]
+    fn dhcp_without_server_is_reported() {
+        let mut t = dhcp_net();
+        let r = id(&t, "r1");
+        t.node_mut(r).unwrap().ns.dhcp_servers.clear();
+        let f = troubleshoot(&t, None);
+        assert!(
+            f.iter()
+                .any(|f| f.problem == Problem::NoAddress && f.message.contains("DHCP")),
+            "{f:#?}"
+        );
+    }
+
+    // ---- troubleshoot ----
+
+    #[test]
+    fn clean_templates_have_no_verified_findings() {
+        for id in ["01a", "01b", "02a", "nordvik"] {
+            let t = tpl(id);
+            let f = troubleshoot(&t, None);
+            assert!(
+                !f.iter().any(|f| f.certainty == Certainty::Verified),
+                "{id}: {f:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn troubleshoot_finds_several_problems() {
+        let mut t = routed();
+        let (a, r) = (id(&t, "pc1"), id(&t, "r1"));
+        t.node_mut(a).unwrap().ns.gateway = "10.0.9.1".into();
+        t.node_mut(r).unwrap().ns.forwarding = false;
+        let l = t.links_of(id(&t, "pc2")).next().unwrap().id;
+        let pc2 = id(&t, "pc2");
+        end_mut(&mut t, l, pc2).up = false;
+        let f = troubleshoot(&t, None);
+        let kinds: Vec<Problem> = f.iter().map(|f| f.problem).collect();
+        for p in [Problem::WrongGateway, Problem::ForwardingOff, Problem::IfaceDown] {
+            assert!(kinds.contains(&p), "{p:?} saknas: {kinds:?}");
+        }
+        // Verifierade först.
+        let first_hyp = f
+            .iter()
+            .position(|f| f.certainty == Certainty::Hypothesis)
+            .unwrap_or(f.len());
+        assert!(
+            f[first_hyp..]
+                .iter()
+                .all(|f| f.certainty == Certainty::Hypothesis)
+        );
+    }
+
+    #[test]
+    fn troubleshoot_mask_and_vlan_island() {
+        let (mut t, _, _, _, _, lb) = lan();
+        t.link_mut(lb).unwrap().b.iface.addrs = vec!["192.168.2.5/24".into()];
+        assert!(
+            troubleshoot(&t, None)
+                .iter()
+                .any(|f| f.problem == Problem::WrongMask)
+        );
+
+        let mut t = Topology::default();
+        let sw = named(&mut t, OvsSwitch, "sw0");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        let la = cable(&mut t, sw, a, "10.0.0.1/24");
+        let lb = cable(&mut t, sw, b, "10.0.0.2/24");
+        end_mut(&mut t, la, sw).vlan = VlanMode::Access(10);
+        end_mut(&mut t, lb, sw).vlan = VlanMode::Access(20);
+        assert!(
+            troubleshoot(&t, None)
+                .iter()
+                .any(|f| f.problem == Problem::VlanMismatch)
+        );
+    }
+
+    #[test]
+    fn troubleshoot_live_not_built() {
+        let t = routed();
+        let live = LiveState {
+            missing_ns: t
+                .nodes
+                .iter()
+                .filter(|n| n.creates_netns())
+                .map(|n| n.name.clone())
+                .collect(),
+            ..Default::default()
+        };
+        let f = troubleshoot(&t, Some(&live));
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].problem, Problem::NotBuilt);
+        assert!(f[0].message.contains("inte byggt"));
+    }
+
+    #[test]
+    fn troubleshoot_no_address() {
+        let (mut t, _, _, _, la, _) = lan();
+        t.link_mut(la).unwrap().b.iface.addrs.clear();
+        let f = troubleshoot(&t, None);
+        assert!(
+            f.iter()
+                .any(|f| f.problem == Problem::NoAddress && f.fix == vec![Edit::AutoAddress])
+        );
+    }
+
+    // ---- mål och rapporter ----
+
+    #[test]
+    fn resolve_targets() {
+        let t = tpl("nordvik");
+        assert_eq!(
+            resolve_target(&t, "fil").unwrap(),
+            ("10.10.110.10".into(), Some(id(&t, "fil")))
+        );
+        assert_eq!(
+            resolve_target(&t, " 10.10.120.10 ").unwrap(),
+            ("10.10.120.10".into(), Some(id(&t, "eko")))
+        );
+        assert_eq!(resolve_target(&t, "8.8.8.8").unwrap(), ("8.8.8.8".into(), None));
+        assert!(resolve_target(&t, "finns-inte").is_err());
+        let (t2, ..) = {
+            let mut t = Topology::default();
+            let a = named(&mut t, Pc, "tom");
+            (t, a)
+        };
+        assert!(
+            resolve_target(&t2, "tom")
+                .unwrap_err()
+                .to_string()
+                .contains("ingen adress")
+        );
+    }
+
+    #[test]
+    fn vm_and_azure_guests_are_targets() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, Switch, "br0");
+        let a = named(&mut t, Pc, "pc1");
+        let v = named(&mut t, Vm, "vm1");
+        cable(&mut t, sw, a, "10.0.0.1/24");
+        t.add_link(sw, v);
+        t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.2/24".into()];
+        assert_eq!(resolve_target(&t, "vm1").unwrap().0, "10.0.0.2");
+        let tr = trace(&t, a, "vm1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let back = trace(&t, v, "pc1", None).unwrap();
+        assert_eq!(back.outcome, Outcome::Reached);
+    }
+
+    #[test]
+    fn reports_are_readable() {
+        let mut t = routed();
+        let a = id(&t, "pc1");
+        t.node_mut(a).unwrap().ns.gateway.clear();
+        let tr = trace(&t, a, "pc2", None).unwrap();
+        let text = report(&t, &tr);
+        assert!(text.contains("Väg från pc1 till 10.0.2.10: pc1\n"), "{text}");
+        assert!(text.contains("stannar vid pc1"));
+        assert!(text.contains("[verifierat]"));
+        assert!(text.contains("Underlag:") && text.contains("Förslag:"));
+        let ok = routed();
+        let tr = trace(&ok, id(&ok, "pc1"), "pc2", None).unwrap();
+        let text = report(&ok, &tr);
+        assert!(
+            text.contains("pc1 (eth0) → r1 (eth0 → eth1) → pc2 (eth0)"),
+            "{text}"
+        );
+        assert!(text.contains("kommer fram"));
+        t.node_mut(a).unwrap().ns.gateway = "10.0.9.1".into();
+        let f = troubleshoot(&t, None);
+        let text = report_findings(&t, &f);
+        assert!(
+            text.contains("verifierade") && text.contains("[verifierat]"),
+            "{text}"
+        );
+        assert_eq!(report_findings(&ok, &[]), "Inga fel hittades.\n");
+    }
+
+    #[test]
+    fn dhcp_template_with_relay_traces() {
+        let t = tpl("dhcp");
+        for (a, b) in [("pc20a", "dhcp1"), ("pc10a", "pc20a"), ("pc10a", "r1")] {
+            let tr = trace(&t, id(&t, a), b, None).unwrap();
+            assert_eq!(tr.outcome, Outcome::Reached, "{a}->{b}: {}", report(&t, &tr));
+            assert!(no_verified(&tr), "{a}->{b}: {:#?}", tr.findings);
+        }
+        let f = troubleshoot(&t, None);
+        assert!(!f.iter().any(|f| f.certainty == Certainty::Verified), "{f:#?}");
+    }
+
+    #[test]
+    fn router_on_a_stick_subinterface_addresses_are_used() {
+        // Egen router på en pinne: två VLAN, en datorer i varje.
+        let mut t = Topology::default();
+        let sw = named(&mut t, OvsSwitch, "sw0");
+        let r = named(&mut t, Router, "r1");
+        let a = named(&mut t, Pc, "pc10");
+        let b = named(&mut t, Pc, "pc20");
+        let lr = t.add_link(sw, r);
+        end_mut(&mut t, lr, sw).vlan = VlanMode::Trunk(vec![10, 20]);
+        end_mut(&mut t, lr, r).name = "eth0".into();
+        end_mut(&mut t, lr, r).vlans = vec![
+            SubIface {
+                vid: 10,
+                addrs: vec!["10.0.10.1/24".into()],
+                mtu: None,
+            },
+            SubIface {
+                vid: 20,
+                addrs: vec!["10.0.20.1/24".into()],
+                mtu: None,
+            },
+        ];
+        let la = cable(&mut t, sw, a, "10.0.10.10/24");
+        let lb = cable(&mut t, sw, b, "10.0.20.10/24");
+        end_mut(&mut t, la, sw).vlan = VlanMode::Access(10);
+        end_mut(&mut t, lb, sw).vlan = VlanMode::Access(20);
+        t.node_mut(a).unwrap().ns.gateway = "10.0.10.1".into();
+        t.node_mut(b).unwrap().ns.gateway = "10.0.20.1".into();
+        let tr = trace(&t, a, "pc20", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        assert!(report(&t, &tr).contains("r1 (eth0.10 → eth0.20)"));
+    }
+}

@@ -5,6 +5,8 @@ mod azure_win;
 mod bottom;
 mod canvas;
 mod inspector;
+mod tables;
+mod troubleshoot_win;
 mod tutorial;
 mod welcome;
 
