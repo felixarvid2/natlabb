@@ -159,12 +159,22 @@ Gemensamt för uppgifterna nedan:
   `Service` har `backends`, `algorithm` och `health_check` (standard på) med serde-standardvärden,
   och `ServiceEngine::suits`/`for_kind` låter Nginx passa både webbservern och lastbalanseraren.
   Enhetstester i `src/model.rs` täcker motorerna, backends, standardvärdena och en JSON-runda.
-- [ ] Lastbalanserarens konfiguration (HAProxy och Nginx).
+- [x] Lastbalanserarens konfiguration (HAProxy och Nginx).
   `src/balance.rs` skriver HAProxy:s konfiguration (`defaults`, `frontend` med `bind *:PORT`,
   `backend` med `balance roundrobin|leastconn|source` och `server ... check`) och Nginx
   `upstream` (samma algoritmer via `least_conn`/`ip_hash`, och `max_fails=0` när hälsokontrollen
   är av). Adresser som inte är välformade lämnas bort, och IPv6 skrivs med hakparenteser.
   Enhetstester för båda motorernas filer och filtreringen.
+  Klart: `src/balance.rs` med `config(n, index)`, som väljer HAProxy- eller Nginx-filen efter
+  tjänstens motor. HAProxy får `defaults` med `mode http` och tre tidsgränser, `frontend
+  natlabb` med `bind *:PORT` och `default_backend`, och `backend natlabb` med `balance` och
+  `server s<N> ADRESS:PORT` med `check` bara när hälsokontrollen är på. Nginx får `pid`,
+  `error_log` och `access_log` från `services::paths`, `upstream natlabb` med `least_conn`
+  respektive `ip_hash` (varvtur är standard och skrivs inte), `max_fails=0` när hälsokontrollen
+  är av, och en `server` som proxar till uppströms. Backend-adresserna kontrolleras med
+  `IpAddr`/`SocketAddr`, så felformade adresser lämnas bort och IPv6 får hakparenteser; port 0
+  blir 80. Modulen är registrerad i `src/lib.rs`, och sex enhetstester täcker båda filerna,
+  algoritmerna, hälsokontrollen, standardporten, egen port och filtreringen.
 - [ ] Lastbalanseraren i planen och säkerheten.
   `services.rs` skickar lastbalanseraren till `balance.rs` och startar HAProxy med
   `-f service.conf -p service.pid -D`; stoppet hittar pid-filen och `annotate` ger starten ett
