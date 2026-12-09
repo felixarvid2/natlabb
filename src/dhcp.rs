@@ -157,13 +157,19 @@ fn lease_of(s: &DhcpServer) -> u32 {
 /// startar nodens DHCP-servrar i bakgrunden. `None` om noden inte har några.
 /// Nätmasken lämnas åt dnsmasq, som läser den från gränssnittets adress.
 pub fn server_argv(node: &Node) -> Option<Vec<String>> {
-    server_argv_with(node, &|_| None)
+    server_argv_with(node, &|_| None, None)
 }
 
-/// Som `server_argv`, men `mask_of(server)` ger nätmasken för poolen. Den
-/// behövs för en pool som ligger i ett annat nät än gränssnittet (DHCP via
-/// relä), där dnsmasq inte kan läsa den från gränssnittet.
-pub fn server_argv_with(node: &Node, mask_of: &dyn Fn(&DhcpServer) -> Option<String>) -> Option<Vec<String>> {
+/// Som `server_argv`, men `mask_of(server)` ger nätmasken för poolen och
+/// `fallback_dns` är labbets DNS-server. Den behövs för en pool som ligger i
+/// ett annat nät än gränssnittet (DHCP via relä), där dnsmasq inte kan läsa
+/// nätmasken från gränssnittet. `fallback_dns` används när serverns egen
+/// DNS-lista är tom, så att klienterna ändå får labbets DNS-server (option 6).
+pub fn server_argv_with(
+    node: &Node,
+    mask_of: &dyn Fn(&DhcpServer) -> Option<String>,
+    fallback_dns: Option<&str>,
+) -> Option<Vec<String>> {
     let servers = &node.ns.dhcp_servers;
     if servers.is_empty() {
         return None;
@@ -214,7 +220,12 @@ pub fn server_argv_with(node: &Node, mask_of: &dyn Fn(&DhcpServer) -> Option<Str
         } else {
             format!("--dhcp-option=tag:{tag},3,{gw}")
         });
-        let dns: Vec<&str> = s.dns.iter().map(|d| d.trim()).filter(|d| !d.is_empty()).collect();
+        let mut dns: Vec<&str> = s.dns.iter().map(|d| d.trim()).filter(|d| !d.is_empty()).collect();
+        if dns.is_empty()
+            && let Some(d) = fallback_dns.map(str::trim).filter(|d| !d.is_empty())
+        {
+            dns.push(d);
+        }
         a.push(if dns.is_empty() {
             format!("--dhcp-option=tag:{tag},6")
         } else {
@@ -529,10 +540,24 @@ mod tests {
         ] {
             assert!(a.contains(&f.to_string()), "saknar {f}: {a:?}");
         }
-        let m = server_argv_with(&n, &|s| (s.iface == "eth0.10").then(|| "255.255.255.0".into())).unwrap();
+        let m = server_argv_with(
+            &n,
+            &|s| (s.iface == "eth0.10").then(|| "255.255.255.0".into()),
+            None,
+        )
+        .unwrap();
         assert!(
             m.contains(&"--dhcp-range=set:n0,192.168.10.100,192.168.10.150,255.255.255.0,600s".to_string())
         );
+        // Labbets DNS-server föreslås när serverns egen lista är tom; en egen
+        // lista används före den.
+        let f = server_argv_with(&n, &|_| None, Some("10.0.0.53")).unwrap();
+        assert!(f.contains(&"--dhcp-option=tag:n1,6,10.0.0.53".to_string()));
+        assert!(f.contains(&"--dhcp-option=tag:n0,6,9.9.9.9,1.1.1.1".to_string()));
+        let mut own = n.clone();
+        own.ns.dhcp_servers[1].dns = vec!["8.8.8.8".into()];
+        let f = server_argv_with(&own, &|_| None, Some("10.0.0.53")).unwrap();
+        assert!(f.contains(&"--dhcp-option=tag:n1,6,8.8.8.8".to_string()));
         let mut none = n.clone();
         none.ns.dhcp_servers.clear();
         assert!(server_argv(&none).is_none());

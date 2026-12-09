@@ -176,3 +176,50 @@ fn dns_server_answers_for_both_engines() {
         eprintln!("SKIPPAR DNS-servern: varken named eller dnsmasq finns");
     }
 }
+
+#[test]
+fn node_nameserver_only_in_the_namespace() {
+    if !real("node_nameserver_only_in_the_namespace") {
+        return;
+    }
+    let host_before = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    let p = "rsv0";
+    let mut lab = Lab::new();
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, &format!("{p}sw"));
+    let pc = node(&mut t, NodeKind::Pc, &format!("{p}c"));
+    cable(
+        &mut t,
+        (sw, &format!("{p}-c"), None),
+        (pc, "eth0", Some("10.73.0.2/24")),
+    );
+    // En giltig och en ogiltig namnserver: bara den giltiga skrivs.
+    t.node_mut(pc).unwrap().ns.nameservers = vec!["10.73.0.1".into(), "inte-en-adress".into()];
+    lab.apply(&t);
+
+    let path = format!("/etc/netns/{p}c/resolv.conf");
+    let text = std::fs::read_to_string(&path).expect("nodens resolv.conf saknas");
+    assert!(text.contains("nameserver 10.73.0.1"), "fel innehåll: {text}");
+    assert!(!text.contains("inte-en-adress"), "ogiltig adress skrevs: {text}");
+    // Inuti namnrymden är det nodens egen fil som gäller.
+    let o = ns(&format!("{p}c"), &["cat", "/etc/resolv.conf"]);
+    assert!(
+        o.ok && o.stdout.contains("nameserver 10.73.0.1"),
+        "namnrymden ser inte sin egen resolv.conf: {}",
+        o.text()
+    );
+    // Datorns egen fil rörs aldrig.
+    let host_after = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    assert_eq!(host_before, host_after, "datorns /etc/resolv.conf ändrades");
+
+    // Nedrivningen tar bort filen och den tomma mappen.
+    lab.teardown();
+    assert!(
+        !std::path::Path::new(&path).exists(),
+        "nodens resolv.conf finns kvar efter nedrivningen"
+    );
+    assert!(
+        !std::path::Path::new(&format!("/etc/netns/{p}c")).exists(),
+        "den tomma mappen finns kvar efter nedrivningen"
+    );
+}

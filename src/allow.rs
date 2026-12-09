@@ -46,11 +46,11 @@
 //!   nätverk och andra rättigheter nekas, och `rm` finns inte: en container tas
 //!   bort av ett registrerat skript som först kontrollerar etiketten.
 //! - **Filer.** `rm` bara på `/run/natlabb/dhcp` och `/run/natlabb/svc` med
-//!   filerna där, `rmdir` bara `/run/natlabb` och de två mapparna; `cat` och
-//!   `tail -n N` läser bara filer där; `pkill -F` och `pkill -0 -F` bara mot
-//!   pid-filer där; skrivning (`tcpdump -w`, fångstfil) bara under
-//!   hemkatalog, `/tmp`, `/var/tmp`, `/run/user`, `/run/natlabb`, `/mnt`
-//!   och `/media`.
+//!   filerna där, samt nodernas egen `/etc/netns/<nod>/resolv.conf`; `rmdir`
+//!   bara `/run/natlabb` och de två mapparna; `cat` och `tail -n N` läser bara
+//!   filer där; `pkill -F` och `pkill -0 -F` bara mot pid-filer där; skrivning
+//!   (`tcpdump -w`, fångstfil) bara under hemkatalog, `/tmp`, `/var/tmp`,
+//!   `/run/user`, `/run/natlabb`, `/mnt` och `/media`.
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
 //!   -e KATALOG/error.log` och `apache2` bara som `-d KATALOG -f
 //!   KATALOG/service.conf`, alltid i en tjänstekatalog under
@@ -63,7 +63,9 @@
 //!   med `-C KATALOG/service.conf -x KATALOG/service.pid`. Deras skript,
 //!   som skriver konfigurationen och zonfilerna, är fast och får bara en
 //!   sådan katalog, motorn `bind9` eller `dnsmasq` och base64-kodat
-//!   innehåll till `service.conf` eller `zones/NAMN.zone`.
+//!   innehåll till `service.conf` eller `zones/NAMN.zone`. Skriptet som
+//!   skriver nodens `resolv.conf` är fast och får bara ett giltigt
+//!   namnrymdsnamn och giltiga adresser; det skriver bara under `/etc/netns`.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -437,12 +439,13 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 if d == crate::dhcp::RUN_PARENT
                     || d == crate::dhcp::RUN_DIR
                     || d == crate::services::RUN_DIR
-                    || d == crate::services::RUN_PARENT =>
+                    || d == crate::services::RUN_PARENT
+                    || resolv_dir_ok(d) =>
             {
                 Ok(())
             }
             _ => Err(format!(
-                "rmdir får bara ta bort {} och {}",
+                "rmdir får bara ta bort {} och {}, samt nodens tomma /etc/netns-mapp",
                 crate::dhcp::RUN_PARENT,
                 crate::services::RUN_DIR
             )),
@@ -1380,6 +1383,24 @@ fn apache2(ctx: Ctx, args: &[String]) -> R {
     Ok(())
 }
 
+/// Ett namnrymdsnamn i `/etc/netns`, utan `.` och `..`.
+fn resolv_name_ok(n: &str) -> bool {
+    name_ok(n) && n != "." && n != ".."
+}
+
+/// En nods egen `resolv.conf` (`/etc/netns/<nod>/resolv.conf`), som planen
+/// skriver och tar bort.
+fn resolv_path_ok(p: &str) -> bool {
+    p.strip_prefix("/etc/netns/")
+        .and_then(|r| r.strip_suffix("/resolv.conf"))
+        .is_some_and(resolv_name_ok)
+}
+
+/// En nods mapp under `/etc/netns`, som bara får tas bort när den är tom.
+fn resolv_dir_ok(d: &str) -> bool {
+    d.strip_prefix("/etc/netns/").is_some_and(resolv_name_ok)
+}
+
 fn rm(args: &[String]) -> R {
     let dir = crate::dhcp::RUN_DIR;
     let svc = crate::services::RUN_DIR;
@@ -1390,15 +1411,18 @@ fn rm(args: &[String]) -> R {
         [f, files @ ..] if f == "-f" && !files.is_empty() => {
             if files
                 .iter()
-                .all(|p| run_path_ok(p) || crate::services::path_ok(p))
+                .all(|p| run_path_ok(p) || crate::services::path_ok(p) || resolv_path_ok(p))
             {
                 Ok(())
             } else {
-                Err(format!("rm får bara ta bort filer under {dir} och {svc}"))
+                Err(format!(
+                    "rm får bara ta bort filer under {dir} och {svc} samt nodernas resolv.conf"
+                ))
             }
         }
         _ => Err(format!(
-            "rm får bara köras som `rm -rf KATALOG` eller `rm -f FIL...` under {dir} och {svc}"
+            "rm får bara köras som `rm -rf KATALOG` eller `rm -f FIL...` under {dir} och {svc} \
+             samt nodernas resolv.conf"
         )),
     }
 }
@@ -1613,6 +1637,7 @@ enum Script {
     ServiceSetup,
     ServiceStop,
     DnsSetup,
+    DnsResolv,
     Pcap,
     Fdb,
     AzInstall,
@@ -1650,6 +1675,12 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::DnsSetup,
+        );
+        add(
+            ["sh", "-c", crate::dns::resolv_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::DnsResolv,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         let p = crate::capture::Point {
@@ -1798,6 +1829,29 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                     return Err(format!("DNS-skriptet får inte skriva {}", short(&pair[0])));
                 }
                 base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::DnsResolv => {
+            let [n, rest @ ..] = rest else {
+                return Err("resolv-skriptet tar ett skriptnamn och en nod".into());
+            };
+            if n != crate::dns::RESOLV_NAME {
+                return Err("resolv-skriptet har fel skriptnamn".into());
+            }
+            let Some(node) = rest.first() else {
+                return Err("resolv-skriptet tar en nod".into());
+            };
+            need_name("Namnrymden", node)?;
+            // Skriptet bygger sökvägen /etc/netns/$n, så . och .. får inte
+            // peka ut en annan fil.
+            if node == "." || node == ".." {
+                return Err(format!("Namnrymden \"{node}\" är inte tillåten"));
+            }
+            for a in &rest[1..] {
+                if a.parse::<std::net::IpAddr>().is_err() {
+                    return Err(format!("\"{}\" är ingen namnserveradress", short(a)));
+                }
             }
             Ok(())
         }
@@ -2762,6 +2816,27 @@ mod tests {
         let mut d3 = d;
         d3[2] = d3[2].replace("eth0", "eth0;reboot");
         assert!(check(&d3).is_err());
+        // resolv-skriptet: bara ett namnrymdsnamn och giltiga adresser.
+        let a = crate::dns::resolv_argv("pc1", &["10.0.0.53".into(), "fd00::53".into()]).unwrap();
+        all_ok("resolv", std::slice::from_ref(&a));
+        let mut bad = a.clone();
+        bad[2].push_str("\nrm -rf /");
+        assert!(check(&bad).is_err());
+        let mut bad = a.clone();
+        bad[4] = "../etc".into();
+        assert!(check(&bad).is_err());
+        let mut bad = a;
+        bad.push("inte-en-adress".into());
+        assert!(check(&bad).is_err());
+        all_ok("resolv bort", &[crate::dns::resolv_rm_argv("pc1")]);
+        all_ok(
+            "resolv mapp",
+            &[["rmdir", "/etc/netns/pc1"].map(String::from).to_vec()],
+        );
+        deny("rmdir /etc/netns/../x");
+        deny("rm -f /etc/resolv.conf");
+        deny("rm -f /etc/netns/../resolv.conf");
+        deny("rm -f /etc/netns/-x/resolv.conf");
     }
 
     fn service_lab() -> Topology {

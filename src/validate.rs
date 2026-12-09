@@ -1149,6 +1149,20 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
 /// inte är välformat lämnas bort när konfigurationen skrivs, så det varnas här.
 fn check_dns(t: &Topology, out: &mut Vec<Problem>) {
     for n in &t.nodes {
+        for a in &n.ns.nameservers {
+            let a = a.trim();
+            if !a.is_empty() && a.parse::<std::net::IpAddr>().is_err() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "Namnservern \"{a}\" i {} är ingen giltig IP-adress, så den används inte i resolv.conf.",
+                        n.name
+                    ),
+                );
+            }
+        }
         for s in
             n.ns.services
                 .iter()
@@ -2749,5 +2763,15 @@ mod tests {
         assert!(has(&ps, Severity::Warning, "ogiltigt värde"), "{ps:?}");
         assert!(has(&ps, Severity::Warning, "vidarebefordran"), "{ps:?}");
         assert!(has(&ps, Severity::Warning, "att lyssna på"), "{ps:?}");
+
+        // En namnserver som inte är en adress används inte i resolv.conf.
+        let mut t3 = t.clone();
+        t3.node_mut(p).unwrap().ns.nameservers = vec!["10.0.0.53".into(), "inte-en-adress".into()];
+        let ps = validate(&t3);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(
+            has(&ps, Severity::Warning, "Namnservern \"inte-en-adress\""),
+            "{ps:?}"
+        );
     }
 }

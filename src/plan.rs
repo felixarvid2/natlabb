@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
+use crate::dns;
 use crate::model::{Endpoint, Iface, LinkId, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 use crate::services;
 
@@ -552,6 +553,16 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Namnrymder", c));
 
+    // Nodernas egen resolv.conf under /etc/netns. `ip netns exec` monterar den
+    // över /etc/resolv.conf i namnrymden; datorns egen fil rörs aldrig.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        if let Some(a) = dns::resolv_argv(&n.name, &n.ns.nameservers) {
+            c.push(cmd_v(a));
+        }
+    }
+    steps.extend(step("DNS", c));
+
     // Switchar och bryggor
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
@@ -895,6 +906,8 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // namnrymd och startas i bakgrunden när adresserna och rutterna finns.
     let mut c = Vec::new();
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
+    // Labbets DNS-server föreslås till klienterna när en server saknar egen DNS-lista.
+    let lab_dns = dns::lab_server_addr(t);
     for n in t
         .nodes
         .iter()
@@ -911,7 +924,7 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             Some((a, p)) if dhcp::ip_in_subnet(&s.pool_start, &a) => Some(dhcp::netmask(p)),
             _ => Some("255.255.255.0".to_string()),
         };
-        if let Some(a) = dhcp::server_argv_with(n, &mask_of) {
+        if let Some(a) = dhcp::server_argv_with(n, &mask_of, lab_dns.as_deref()) {
             c.push(in_ns_v(ns, a));
         }
         let addr_of =
@@ -1227,6 +1240,20 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Containrarnas kablar", c));
+
+    // Nodens egen resolv.conf ligger i datorns filsystem (inte i namnrymden),
+    // så den tas bort innan namnrymden försvinner.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.creates_netns() && dirty(n.id) && !n.ns.nameservers.is_empty())
+    {
+        c.push(ign(cmd_v(dns::resolv_rm_argv(&n.name))));
+        // Katalogen skapades av skriptet; ta bort den om den är tom.
+        c.push(ign(cmd(&["rmdir", &dns::resolv_dir(&n.name)])));
+    }
+    steps.extend(step("DNS", c));
 
     // Att ta bort namnrymden tar också bort veth-ändar och TAP:ar i den.
     let c = t
@@ -2792,6 +2819,61 @@ mod tests {
                 .any(|x| x.contains("/named -c ") && x.contains("/service.conf"))
         );
         assert!(!v.contains(&"ip netns del dn-dns".to_string()));
+    }
+
+    #[test]
+    fn nodens_resolv_conf_skrivs_och_tas_bort() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "rv-sw");
+        let pc = named(&mut t, NodeKind::Pc, "rv-pc");
+        t.add_link(sw, pc);
+        t.node_mut(pc).unwrap().ns.nameservers = vec!["10.0.0.53".into(), "inte-en-adress".into()];
+        let p = build_plan(&t, &PlanOptions::default());
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::dns::RESOLV_NAME))
+            .unwrap();
+        assert_eq!(
+            &setup.argv[..5],
+            [
+                "sh",
+                "-c",
+                crate::dns::resolv_script(),
+                crate::dns::RESOLV_NAME,
+                "rv-pc"
+            ]
+        );
+        // Bara den välformade adressen skrivs.
+        assert_eq!(&setup.argv[5..], ["10.0.0.53"]);
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(setup.res.as_ref().unwrap().name, "/etc/netns/rv-pc/resolv.conf");
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-f", "/etc/netns/rv-pc/resolv.conf"].map(String::from)[..])
+        );
+        // Nedrivningen tar bort filen innan namnrymden försvinner.
+        let down = teardown_plan(&t);
+        let dv = lines(&down);
+        assert!(dv.contains(&"rm -f /etc/netns/rv-pc/resolv.conf".to_string()));
+        assert!(dv.contains(&"rmdir /etc/netns/rv-pc".to_string()));
+        let rm = dv
+            .iter()
+            .position(|x| x == "rm -f /etc/netns/rv-pc/resolv.conf")
+            .unwrap();
+        let del = dv.iter().position(|x| x == "ip netns del rv-pc").unwrap();
+        assert!(rm < del);
+        // En ändrad adress bygger om noden och skriver den nya filen.
+        let mut t2 = t.clone();
+        t2.node_mut(pc).unwrap().ns.nameservers = vec!["10.0.0.54".into()];
+        let v = lines(&diff_plan(&t, &t2, &PlanOptions::default()));
+        assert!(v.contains(&"rm -f /etc/netns/rv-pc/resolv.conf".to_string()));
+        assert!(v.iter().any(|x| x.contains(crate::dns::RESOLV_NAME)));
+        // Utan namnservrar blir det ingen fil.
+        let mut t3 = t.clone();
+        t3.node_mut(pc).unwrap().ns.nameservers.clear();
+        let v = lines(&diff_plan(&t, &t3, &PlanOptions::default()));
+        assert!(v.contains(&"rm -f /etc/netns/rv-pc/resolv.conf".to_string()));
+        assert!(!v.iter().any(|x| x.contains(crate::dns::RESOLV_NAME)));
     }
 
     #[test]
