@@ -1111,6 +1111,21 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 );
             }
             ports.push(port);
+            // Nginx passar både webbservern och lastbalanseraren; de andra
+            // motorerna passar bara sitt eget tjänsteslag.
+            if !s.engine.suits(s.kind) {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "Motorn {} passar inte till tjänsteslaget {} i {}, så tjänsten startar inte. Byt motor.",
+                        s.engine.label(),
+                        s.kind.label(),
+                        n.name
+                    ),
+                );
+            }
             if crate::deps::find_in_path(s.engine.program()).is_none() {
                 warning(
                     out,
@@ -1122,6 +1137,13 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                         s.engine.package()
                     ),
                 );
+            }
+            // En lastbalanserare utan backends eller med felformade adresser
+            // kan inte skicka vidare trafiken.
+            if s.kind == crate::model::ServiceKind::Balancer {
+                for message in crate::balance::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
             }
         }
         // Bara en webbserver har en startsida som behöver en adress.
@@ -2771,6 +2793,59 @@ mod tests {
         assert!(!has_errors(&ps), "{ps:?}");
         assert!(
             has(&ps, Severity::Warning, "Namnservern \"inte-en-adress\""),
+            "{ps:?}"
+        );
+    }
+
+    #[test]
+    fn balancer_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Nginx,
+            ..crate::model::Service::default()
+        };
+        // Utan backends kan lastbalanseraren inte skicka vidare något.
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "inga backends"), "{ps:?}");
+        // En backend med felformad adress lämnas bort.
+        t.node_mut(p).unwrap().ns.services[0].backends = vec![crate::model::Backend {
+            address: "inte-en-adress".into(),
+            port: 0,
+        }];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "inga backends"), "{ps:?}");
+        assert!(
+            has(&ps, Severity::Warning, "är inte en giltig adress för en backend"),
+            "{ps:?}"
+        );
+        // En välformad adress ger ingen varning om backendarna.
+        t.node_mut(p).unwrap().ns.services[0].backends = vec![crate::model::Backend {
+            address: "10.55.0.2".into(),
+            port: 0,
+        }];
+        let ps = validate(&t);
+        assert!(!has(&ps, Severity::Warning, "backend"), "{ps:?}");
+    }
+
+    #[test]
+    fn an_engine_that_does_not_suit_the_kind_warns() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0].kind = crate::model::ServiceKind::Balancer;
+        t.node_mut(p).unwrap().ns.services[0].engine = crate::model::ServiceEngine::Apache;
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(
+            has(&ps, Severity::Warning, "passar inte till tjänsteslaget"),
+            "{ps:?}"
+        );
+        // Nginx passar både webbservern och lastbalanseraren.
+        t.node_mut(p).unwrap().ns.services[0].engine = crate::model::ServiceEngine::Nginx;
+        let ps = validate(&t);
+        assert!(
+            !has(&ps, Severity::Warning, "passar inte till tjänsteslaget"),
             "{ps:?}"
         );
     }

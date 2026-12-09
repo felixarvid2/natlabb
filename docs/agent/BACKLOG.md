@@ -193,7 +193,7 @@ Gemensamt för uppgifterna nedan:
   är av) och `proxy_pass`. Backend-adresser som inte är välformade lämnas bort, och IPv6 skrivs
   inom hakparenteser. Enhetstester täcker båda motorernas filer, portar, algoritmer och
   filtreringen; båda konfigurationerna kontrollerades dessutom med `haproxy -c` och `nginx -t`.
-- [ ] Lastbalanseraren i planen och säkerheten.
+- [x] Lastbalanseraren i planen och säkerheten.
   `services.rs` skickar lastbalanseraren till `balance.rs` och startar HAProxy med
   `-f service.conf -p service.pid -D`; stoppet hittar pid-filen och `annotate` ger starten ett
   `pkill -F`. `start_line` hämtar tjänsteslaget från topologin, så att Nginx som lastbalanserare
@@ -202,6 +202,18 @@ Gemensamt för uppgifterna nedan:
   `/run/natlabb/svc`, och `deps.rs` och paketets `Suggests` har `haproxy`. `validate` varnar för
   en lastbalanserare utan backends eller med felformade adresser, och för en motor som inte passar
   tjänsteslaget.
+  Klart: `services::config` skickar `ServiceKind::Balancer` till `balance::config`, och
+  `services::start_argv` startar HAProxy med `haproxy -f KATALOG/service.conf -p
+  KATALOG/service.pid -D`. Stoppet hittar pid-filen med `pkill -F` (även den nya formen av
+  `pid_in_argv`, så att `annotate` ger starten ett ångra-kommando), och `start_line` tar
+  topologin och hämtar tjänsteslaget ur nodens tjänst, så att Nginx som lastbalanserare visas som
+  lastbalanseraren i förhandsgranskningen. `allow.rs` tillåter bara den fasta HAProxy-formen i en
+  tjänstekatalog under `/run/natlabb/svc`, och `deps.rs` och paketets `Suggests` har `haproxy`.
+  `validate` varnar för en lastbalanserare utan backends, för en backend med felformad adress och
+  för en motor som inte passar tjänsteslaget. Enhetstester i `src/balance.rs`, `src/services.rs`,
+  `src/plan.rs`, `src/preview.rs`, `src/allow.rs`, `src/deps.rs` och `src/validate.rs`, samt ett
+  riktigt test i `tests/real_services.rs` där `curl` når båda webbservrarna genom HAProxy och
+  Nginx och lastbalanseraren startas om med en ny port. README har ett avsnitt om lastbalanserare.
 - [ ] Lastbalanseraren i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "Lastbalanserare" skapar en dator med `Appliance::Lastbalanserare` och en egen
   ikon. Inspektorn får en sektion med motor, frontend-port, backends (adress och port), algoritm

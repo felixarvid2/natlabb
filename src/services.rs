@@ -324,6 +324,9 @@ fn apache_conf(p: &Paths, port: u16) -> String {
 /// Konfigurationen för tjänst `index` på `n`.
 pub fn config(n: &Node, index: usize) -> String {
     let s = &n.ns.services[index];
+    if s.kind == ServiceKind::Balancer {
+        return crate::balance::config(n, index);
+    }
     if s.kind == ServiceKind::Dns {
         return crate::dns::config(n, index);
     }
@@ -433,6 +436,15 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
             "-f".to_string(),
             p.conf,
         ],
+        // HAProxy startar i bakgrunden (`-D`) och skriver sin pid-fil själv.
+        ServiceEngine::Haproxy => vec![
+            "haproxy".to_string(),
+            "-f".to_string(),
+            p.conf,
+            "-p".to_string(),
+            p.pid,
+            "-D".to_string(),
+        ],
         _ => Vec::new(),
     }
 }
@@ -517,6 +529,10 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
         if w[0] == "-x" && w[1].ends_with(".pid") && (path_ok(w[1]) || bind_path_ok(w[1])) {
             return Some(w[1].to_string());
         }
+        // HAProxy får pid-filen direkt med `-p` (`-f` är konfigurationen).
+        if w[0] == "-p" && w[1].ends_with("/service.pid") && (path_ok(w[1]) || bind_path_ok(w[1])) {
+            return Some(w[1].to_string());
+        }
         // Nginx, Apache, dnsmasq och Bind9 får katalogen med `-c`/`-p`/`-d`.
         if matches!(w[0], "-c" | "-p" | "-d") && (path_ok(w[1]) || bind_path_ok(w[1])) {
             let d = w[1].trim_end_matches('/');
@@ -528,15 +544,28 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
 }
 
 /// Raden förhandsgranskningen visar för en tjänst som startas, t.ex.
-/// "startar webbservern (Nginx) på pc1".
-pub fn start_line(argv: &[String]) -> Option<String> {
+/// "startar webbservern (Nginx) på pc1". Slaget hämtas från nodens tjänst i
+/// `t`, så att Nginx som lastbalanserare visas som lastbalanseraren.
+pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     let a: Vec<&str> = argv.iter().map(String::as_str).collect();
     let (ns, prog) = match a.as_slice() {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
     let e = engine_of(prog)?;
-    Some(format!("startar {} ({}) på {ns}", e.kind().label(), e.label()))
+    let kind = service_kind(t, ns, e, &a).unwrap_or_else(|| e.kind());
+    Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()))
+}
+
+/// Tjänsteslaget för kommandot `a` (som startar `e` i `ns`), om noden och
+/// tjänsten finns i `t`. Pid-filen skiljer två tjänster med samma motor åt.
+fn service_kind(t: &Topology, ns: &str, e: ServiceEngine, a: &[&str]) -> Option<ServiceKind> {
+    let n = t.nodes.iter().find(|n| n.netns() == Some(ns))?;
+    let pid = pid_in_argv(a);
+    n.ns.services.iter().enumerate().find_map(|(i, s)| {
+        let same_pid = pid.as_deref().is_none_or(|p| paths_of(&n.name, s, i).pid == p);
+        (s.engine == e && same_pid).then_some(s.kind)
+    })
 }
 
 /// Pid:en i en pid-fils första rad, om den går att läsa.
@@ -740,7 +769,7 @@ mod tests {
         let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
         argv.extend(s);
         assert_eq!(
-            start_line(&argv).as_deref(),
+            start_line(&Topology::default(), &argv).as_deref(),
             Some("startar DNS-servern (Bind9) på pc1")
         );
         // dnsmasq får pid-filen med `-x`, som stoppet hittar.
@@ -767,7 +796,7 @@ mod tests {
         let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
         argv.extend(s);
         assert_eq!(
-            start_line(&argv).as_deref(),
+            start_line(&Topology::default(), &argv).as_deref(),
             Some("startar DNS-servern (Dnsmasq) på pc1")
         );
     }
@@ -829,6 +858,62 @@ mod tests {
     }
 
     #[test]
+    fn lastbalanserarens_kommandon() {
+        let mut n = node();
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Balancer,
+            engine: ServiceEngine::Nginx,
+            ..Service::default()
+        };
+        // Nginx som lastbalanserare får lastbalanserns konfiguration.
+        assert!(config(&n, 0).contains("upstream backend"));
+        n.ns.services[0].engine = ServiceEngine::Haproxy;
+        let c = config(&n, 0);
+        assert!(c.contains("frontend http") && c.contains("backend servers"));
+        let a = start_argv(&n, 0);
+        assert_eq!(
+            a,
+            [
+                "haproxy",
+                "-f",
+                "/run/natlabb/svc/pc1/s0/service.conf",
+                "-p",
+                "/run/natlabb/svc/pc1/s0/service.pid",
+                "-D"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+        assert!(is_start(&a[0]));
+        let sv: Vec<&str> = a.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/pc1/s0/service.pid")
+        );
+        // Stoppet hittar pid-filen som HAProxy skrev.
+        let stop = stop_argv(&n, 0);
+        assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
+        // Förhandsgranskningen visar lastbalanseraren även för Nginx, eftersom
+        // tjänsteslaget hämtas från nodens tjänst.
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let mut lb = t.node(id).unwrap().clone();
+        lb.name = "pc1".into();
+        lb.ns.services = vec![Service {
+            kind: ServiceKind::Balancer,
+            engine: ServiceEngine::Nginx,
+            ..Service::default()
+        }];
+        *t.node_mut(id).unwrap() = lb.clone();
+        let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+        argv.extend(start_argv(&lb, 0));
+        assert_eq!(
+            start_line(&t, &argv).as_deref(),
+            Some("startar lastbalanseraren (Nginx) på pc1")
+        );
+    }
+
+    #[test]
     fn skriptet_skriver_bada_filerna() {
         let s = setup_script();
         assert!(s.starts_with("#!/bin/sh"));
@@ -859,10 +944,10 @@ mod tests {
         ];
         argv.extend(start_argv(&n, 0));
         assert_eq!(
-            start_line(&argv).as_deref(),
+            start_line(&Topology::default(), &argv).as_deref(),
             Some("startar webbservern (Nginx) på pc1")
         );
-        assert!(start_line(&["ip".to_string(), "addr".to_string()]).is_none());
+        assert!(start_line(&Topology::default(), &["ip".to_string(), "addr".to_string()]).is_none());
     }
 
     #[test]
