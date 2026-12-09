@@ -7,6 +7,7 @@ use eframe::egui::{self, Color32, RichText};
 use super::canvas::Selection;
 use crate::addressing;
 use crate::azure::{self, Account, AzVm};
+use crate::balance;
 
 #[path = "inspector_live.rs"]
 mod live;
@@ -540,6 +541,8 @@ fn node_view(
         return;
     };
     let ifnames = node_ifnames(topo, id);
+    // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
+    let candidates = balance::candidates(topo);
     let mut copy_qemu = false;
     let mut copy_xml = false;
     let mut start_vm = false;
@@ -573,7 +576,7 @@ fn node_view(
         }
 
         if !n.ns.services.is_empty() || !n.appliance.is_none() {
-            live::services_section(ui, n, id, info, actions);
+            live::services_section(ui, n, id, &candidates, info, actions);
         }
 
         if kind.has_netns() {

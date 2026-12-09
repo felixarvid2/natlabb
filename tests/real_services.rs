@@ -5,6 +5,7 @@
 mod common;
 
 use common::*;
+use natlabb::balance;
 use natlabb::deps;
 use natlabb::model::{
     Backend, BalanceAlgorithm, NodeId, NodeKind, Service, ServiceEngine, ServiceKind, Topology,
@@ -217,6 +218,31 @@ fn load_balancer_answers_for_both_engines() {
             "{} på port 8080: {}",
             engine.label(),
             r.text()
+        );
+
+        // Liveinfon frågar varje backend om den svarar i lastbalanserarens
+        // namnrymd. En adress utan server svarar inte.
+        let check = |address: &str| {
+            let b = Backend {
+                address: address.into(),
+                port: 0,
+            };
+            let argv = balance::check_argv(Some(&format!("{p}lb")), &b).unwrap();
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            run(&argv)
+        };
+        let r = check("10.72.1.1");
+        assert!(
+            r.ok,
+            "{}: kontrollen av en backend misslyckades: {}",
+            engine.label(),
+            r.text()
+        );
+        assert_eq!(r.stdout.trim(), "200", "{}: {}", engine.label(), r.text());
+        assert!(
+            !check("10.72.1.9").ok,
+            "{}: en adress utan server svarade",
+            engine.label()
         );
 
         // Nedrivningen stoppar processen och tar bort filerna.

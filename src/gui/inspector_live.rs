@@ -7,12 +7,14 @@
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::balance;
 use crate::dhcp;
 use crate::dns;
 use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
 use crate::model::{
-    DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Node, Service, ServiceEngine, ServiceKind, Zone,
+    Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Node, Service, ServiceEngine,
+    ServiceKind, Zone,
 };
 use crate::services;
 
@@ -240,17 +242,19 @@ pub(super) fn services_section(
     ui: &mut egui::Ui,
     n: &mut Node,
     id: NodeId,
+    candidates: &[balance::Candidate],
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
     heading(ui, "Tjänster");
     ui.weak(
-        "En tjänst körs inuti enhetens namnrymd, som en webbserver eller DNS-server på en egen \
-         port. Konfiguration, zoner och loggar ligger under /run/natlabb/svc, utom Bind9:s som \
-         ligger under /var/cache/bind/natlabb.",
+        "En tjänst körs inuti enhetens namnrymd, som en webbserver, DNS-server eller \
+         lastbalanserare på en egen port. Konfiguration, zoner och loggar ligger under \
+         /run/natlabb/svc, utom Bind9:s som ligger under /var/cache/bind/natlabb.",
     );
     let mut del = None;
     let node = n.name.clone();
+    let netns = n.netns().map(String::from);
     for (i, s) in n.ns.services.iter_mut().enumerate() {
         ui.group(|ui| {
             egui::Grid::new(("svc_grid", id, i))
@@ -267,7 +271,11 @@ pub(super) fn services_section(
                         });
                     ui.end_row();
 
-                    ui.label("Port");
+                    ui.label(if s.kind == ServiceKind::Balancer {
+                        "Frontend-port"
+                    } else {
+                        "Port"
+                    });
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut s.port).range(0..=65535))
                             .on_hover_text("0 = standardporten");
@@ -277,17 +285,21 @@ pub(super) fn services_section(
                     });
                     ui.end_row();
                 });
-            if s.kind == ServiceKind::Dns {
-                dns_fields(ui, s, id, i);
-            } else {
-                ui.label("Egen HTML");
-                ui.add(
-                    egui::TextEdit::multiline(&mut s.page)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(4)
-                        .hint_text("tomt = en enkel sida med nodens namn och adress"),
-                );
+            match s.kind {
+                ServiceKind::Dns => dns_fields(ui, s, id, i),
+                ServiceKind::Balancer => {
+                    balancer_fields(ui, s, id, i, netns.as_deref(), candidates, info, actions)
+                }
+                ServiceKind::Web => {
+                    ui.label("Egen HTML");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut s.page)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(4)
+                            .hint_text("tomt = en enkel sida med nodens namn och adress"),
+                    );
+                }
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -382,6 +394,116 @@ pub(super) fn services_section(
             }
         });
     }
+}
+
+/// Backends, algoritm och hälsokontroll för en lastbalanserare. Webbservrarna
+/// i labbet kan läggas till som backends med ett klick, och liveinfon frågar
+/// varje backend om den svarar genom hjälpprocessen.
+#[allow(clippy::too_many_arguments)]
+fn balancer_fields(
+    ui: &mut egui::Ui,
+    s: &mut Service,
+    id: NodeId,
+    i: usize,
+    netns: Option<&str>,
+    candidates: &[balance::Candidate],
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.add_space(4.0);
+    egui::Grid::new(("bal_grid", id, i))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Algoritm");
+            egui::ComboBox::from_id_salt(("bal_algo", id, i))
+                .selected_text(s.algorithm.label())
+                .show_ui(ui, |ui| {
+                    for a in BalanceAlgorithm::ALL {
+                        ui.selectable_value(&mut s.algorithm, a, a.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Hälsokontroll");
+            ui.checkbox(&mut s.health_check, "Kontrollera att backendarna svarar")
+                .on_hover_text(
+                    "HAProxy skickar check till backendarna. Med kontrollen av slutar Nginx inte \
+                     att skicka trafik dit efter ett fel.",
+                );
+            ui.end_row();
+        });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Backends").strong());
+    ui.weak("Adressen och porten som lastbalanseraren skickar trafiken till. Port 0 betyder port 80.");
+    let mut del = None;
+    for (bi, b) in s.backends.iter_mut().enumerate() {
+        let argv = balance::check_argv(netns, b);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut b.address)
+                    .desired_width(140.0)
+                    .hint_text("10.0.0.2"),
+            );
+            ui.add(egui::DragValue::new(&mut b.port).range(0..=65535))
+                .on_hover_text("0 = port 80");
+            if b.port == 0 {
+                ui.weak("(port 80)");
+            }
+            if ui.small_button("×").on_hover_text("Ta bort backend").clicked() {
+                del = Some(bi);
+            }
+            if info.applied {
+                match argv {
+                    Some(argv) => {
+                        let key = format!("svc-be:{id:?}:{i}:{bi}");
+                        want(actions, key.clone(), argv, 2_000);
+                        match info.reads.get(&key) {
+                            Some(o) if o.error.is_none() => {
+                                ui.colored_label(Color32::from_rgb(80, 200, 110), "svarar");
+                            }
+                            Some(_) => {
+                                ui.colored_label(red(ui), "svarar inte");
+                            }
+                            None => {
+                                ui.weak("Läser av...");
+                            }
+                        }
+                    }
+                    None => {
+                        ui.weak("ingen giltig adress");
+                    }
+                }
+            }
+        });
+    }
+    if let Some(bi) = del {
+        s.backends.remove(bi);
+    }
+    if !info.applied && !s.backends.is_empty() {
+        ui.weak("Bygg nätet för att se om backendarna svarar.");
+    }
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if !candidates.is_empty() {
+            egui::ComboBox::from_id_salt(("bal_add", id, i))
+                .selected_text("Välj webbserver i labbet")
+                .width(210.0)
+                .show_ui(ui, |ui| {
+                    for c in candidates {
+                        let label = format!("{} ({}:{})", c.name, c.address, c.port);
+                        if ui.selectable_label(false, label).clicked() {
+                            balance::add_backend(s, &c.address, c.port);
+                        }
+                    }
+                });
+        }
+        if ui.button("+ Egen backend").clicked() {
+            s.backends.push(Backend::default());
+        }
+    });
 }
 
 /// Zoner med poster, vidarebefordran och lyssnande adress för en DNS-tjänst.

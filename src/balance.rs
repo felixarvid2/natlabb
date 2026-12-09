@@ -18,7 +18,7 @@
 
 use std::net::IpAddr;
 
-use crate::model::{Backend, BalanceAlgorithm, Node, Service, ServiceEngine};
+use crate::model::{Backend, BalanceAlgorithm, Node, Service, ServiceEngine, ServiceKind, Topology};
 
 /// Konfigurationen för lastbalanseraren i tjänst `index` på `n`.
 pub fn config(n: &Node, index: usize) -> String {
@@ -168,10 +168,84 @@ fn nginx_conf(n: &Node, index: usize) -> String {
     out
 }
 
+/// En webbserver i labbet som en lastbalanserare kan skicka trafik till.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// Nodens namn, för listan i inspektorn.
+    pub name: String,
+    /// Nodens första adress (utan prefix).
+    pub address: String,
+    /// Porten servern svarar på.
+    pub port: u16,
+}
+
+/// Webbservrarna i labbet med sin första adress, i nodernas ordning.
+/// Inspektorn låter dem bli backends med ett klick.
+pub fn candidates(t: &Topology) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    for n in &t.nodes {
+        for s in &n.ns.services {
+            if s.kind != ServiceKind::Web {
+                continue;
+            }
+            let Some(address) = crate::services::node_addr(t, n) else {
+                continue;
+            };
+            let c = Candidate {
+                name: n.name.clone(),
+                address,
+                port: crate::services::port(s),
+            };
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Lägger `address`:`port` som backend om den inte redan finns. `true` när
+/// den lades till, `false` när den redan stod där.
+pub fn add_backend(s: &mut Service, address: &str, port: u16) -> bool {
+    let b = Backend {
+        address: address.to_string(),
+        port,
+    };
+    if s.backends.contains(&b) {
+        return false;
+    }
+    s.backends.push(b);
+    true
+}
+
+/// argv som frågar en backend om den svarar. Kommandot körs i
+/// lastbalanserarens namnrymd (`ns`) genom hjälpprocessen, så att det når
+/// samma nät som lastbalanseraren. `None` om adressen inte är välformad.
+pub fn check_argv(ns: Option<&str>, b: &Backend) -> Option<Vec<String>> {
+    let (host, port) = backend_addr(b)?;
+    let argv = vec![
+        "curl".to_string(),
+        "-s".to_string(),
+        "-o".to_string(),
+        "/dev/null".to_string(),
+        "--max-time".to_string(),
+        "2".to_string(),
+        "-w".to_string(),
+        "%{http_code}".to_string(),
+        format!("http://{host}:{port}/"),
+    ];
+    let Some(ns) = ns else {
+        return Some(argv);
+    };
+    let mut v: Vec<String> = ["ip", "netns", "exec", ns].map(String::from).to_vec();
+    v.extend(argv);
+    Some(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{NodeKind, ServiceKind, Topology};
+    use crate::model::{Appliance, NodeKind, ServiceKind, Topology};
 
     fn node(engine: ServiceEngine) -> Node {
         let mut t = Topology::default();
@@ -297,5 +371,75 @@ mod tests {
         let p = problems(&n.ns.services[0]);
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p.iter().all(|m| m.contains("lämnas bort")));
+    }
+
+    #[test]
+    fn webbservrarna_i_labbet_kan_bli_backends() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let web = t.add_appliance(Appliance::Webbserver, [10.0, 0.0]);
+        t.node_mut(web).unwrap().name = "web1".into();
+        let pc = t.add_node(NodeKind::Pc, [20.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        let lb = t.add_appliance(Appliance::Lastbalanserare, [30.0, 0.0]);
+        t.node_mut(lb).unwrap().name = "lb1".into();
+        for n in [web, pc, lb] {
+            t.add_link(sw, n);
+        }
+        // Bara webbservern har en adress, så bara den blir ett förslag.
+        let link = t.links_of(web).next().unwrap().id;
+        let l = t.link_mut(link).unwrap();
+        let ep = if l.a.node == web { &mut l.a } else { &mut l.b };
+        ep.iface.addrs = vec!["10.0.0.2/24".into()];
+        let c = candidates(&t);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].name, "web1");
+        assert_eq!(c[0].address, "10.0.0.2");
+        assert_eq!(c[0].port, 80);
+        // En webbserver på en egen port följer med porten.
+        t.node_mut(web).unwrap().ns.services[0].port = 8080;
+        assert_eq!(candidates(&t)[0].port, 8080);
+        // Backenden läggs bara till en gång.
+        let mut s = t.node(lb).unwrap().ns.services[0].clone();
+        assert!(add_backend(&mut s, "10.0.0.2", 8080));
+        assert!(!add_backend(&mut s, "10.0.0.2", 8080));
+        assert!(add_backend(&mut s, "10.0.0.2", 0));
+        assert_eq!(
+            s.backends,
+            vec![backend("10.0.0.2", 8080), backend("10.0.0.2", 0)]
+        );
+    }
+
+    #[test]
+    fn kontrollen_av_en_backend() {
+        let a = check_argv(Some("lb1"), &backend("10.0.0.2", 0)).unwrap();
+        assert_eq!(
+            a,
+            [
+                "ip",
+                "netns",
+                "exec",
+                "lb1",
+                "curl",
+                "-s",
+                "-o",
+                "/dev/null",
+                "--max-time",
+                "2",
+                "-w",
+                "%{http_code}",
+                "http://10.0.0.2:80/",
+            ]
+            .map(String::from)
+        );
+        // IPv6 skrivs med hakparenteser, och porten följer med.
+        let a = check_argv(Some("lb1"), &backend("fd00::2", 8081)).unwrap();
+        assert_eq!(a.last().unwrap(), "http://[fd00::2]:8081/");
+        // Utan namnrymd (värden själv) körs curl direkt.
+        let a = check_argv(None, &backend("10.0.0.2", 80)).unwrap();
+        assert_eq!(a.first().unwrap(), "curl");
+        // En adress som inte är välformad ger ingen kontroll.
+        assert!(check_argv(Some("lb1"), &backend("inte-en-adress", 80)).is_none());
+        assert!(check_argv(Some("lb1"), &backend("", 0)).is_none());
     }
 }
