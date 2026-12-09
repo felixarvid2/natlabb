@@ -156,6 +156,64 @@ fn port(s: &Service) -> u16 {
     if s.port == 0 { s.kind.port() } else { s.port }
 }
 
+/// Problem i tjänstens zoner, poster, vidarebefordran och lyssnande adress.
+/// `validate` visar dem som varningar: det som inte är välformat lämnas bort.
+pub fn problems(s: &Service) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for z in &s.zones {
+        let Some(name) = zone_name(z) else {
+            out.push(format!(
+                "Zonen \"{}\" är inte ett giltigt domännamn, så den lämnas bort.",
+                z.name
+            ));
+            continue;
+        };
+        if seen.contains(&name) {
+            out.push(format!(
+                "Zonen \"{name}\" finns flera gånger, så bara den första används."
+            ));
+            continue;
+        }
+        seen.push(name.clone());
+        for r in &z.records {
+            if !name_ok(&r.name) {
+                out.push(format!(
+                    "Posten \"{}\" i zonen {name} har ett ogiltigt namn, så den lämnas bort.",
+                    r.name
+                ));
+                continue;
+            }
+            let ok = match r.kind {
+                DnsRecordKind::A => ip_ok(&r.value, false),
+                DnsRecordKind::Aaaa => ip_ok(&r.value, true),
+                _ => fqdn(&r.value, &name).is_some(),
+            };
+            if !ok {
+                out.push(format!(
+                    "Posten \"{}\" i zonen {name} har ett ogiltigt värde för {}, så den lämnas bort.",
+                    r.name,
+                    r.kind.label()
+                ));
+            }
+        }
+    }
+    for f in &s.forwarders {
+        if f.parse::<IpAddr>().is_err() {
+            out.push(format!(
+                "\"{f}\" är inte en giltig adress, så den används inte som vidarebefordran."
+            ));
+        }
+    }
+    if !s.listen.is_empty() && listen(s).is_none() {
+        out.push(format!(
+            "\"{}\" är inte en giltig adress att lyssna på, så servern lyssnar på alla adresser.",
+            s.listen
+        ));
+    }
+    out
+}
+
 /// Har zonen redan en giltig A- eller AAAA-post för `owner`?
 fn has_address(z: &Zone, zone: &str, owner_name: &str) -> bool {
     z.records.iter().any(|r| {
@@ -485,6 +543,69 @@ mod tests {
             fqdn("www.exempel.se", "exempel.se").as_deref(),
             Some("www.exempel.se.")
         );
+    }
+
+    #[test]
+    fn problem_i_zoner_poster_och_adresser() {
+        let n = node(ServiceEngine::Bind9);
+        let mut clean = n.ns.services[0].clone();
+        clean.forwarders.clear();
+        assert!(problems(&clean).is_empty());
+        let mut s = n.ns.services[0].clone();
+        s.zones = vec![
+            Zone {
+                name: "exempel.se".into(),
+                records: vec![
+                    record(DnsRecordKind::A, "ont namn", "10.0.0.2"),
+                    record(DnsRecordKind::A, "www", "10.0.0.999"),
+                    record(DnsRecordKind::Aaaa, "www", "10.0.0.2"),
+                    record(DnsRecordKind::Cname, "alias", "ont;namn"),
+                ],
+                ..Zone::default()
+            },
+            Zone {
+                name: "Exempel.se".into(),
+                ..Zone::default()
+            },
+            Zone {
+                name: "ont namn".into(),
+                ..Zone::default()
+            },
+        ];
+        s.forwarders = vec!["10.0.0.1".into(), "inte-en-adress".into()];
+        s.listen = "inte-en-adress".into();
+        let p = problems(&s);
+        assert!(
+            p.iter()
+                .any(|x| x.contains("Posten \"ont namn\"") && x.contains("ogiltigt namn")),
+            "{p:?}"
+        );
+        assert!(
+            p.iter()
+                .any(|x| x.contains("\"www\"") && x.contains("ogiltigt värde för A"))
+        );
+        assert!(
+            p.iter()
+                .any(|x| x.contains("\"www\"") && x.contains("ogiltigt värde för AAAA")),
+            "{p:?}"
+        );
+        assert!(
+            p.iter()
+                .any(|x| x.contains("\"alias\"") && x.contains("ogiltigt värde"))
+        );
+        assert!(p.iter().any(|x| x.contains("finns flera gånger")));
+        assert!(p.iter().any(|x| x.contains("inte ett giltigt domännamn")));
+        assert!(
+            p.iter()
+                .any(|x| x.contains("inte en giltig adress, så den används inte som vidarebefordran"))
+        );
+        assert!(
+            p.iter()
+                .any(|x| x.contains("inte en giltig adress att lyssna på"))
+        );
+        // En tom lyssnaradress betyder alla adresser och varnar inte.
+        s.listen.clear();
+        assert!(!problems(&s).iter().any(|x| x.contains("lyssna på")));
     }
 
     #[test]

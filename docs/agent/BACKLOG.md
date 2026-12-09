@@ -97,13 +97,22 @@ Gemensamt för uppgifterna nedan:
   Bind9 (med en adress till namnservern så att zonen laddas), och dnsmasq.conf med samma poster.
   `services.rs` skickar DNS-tjänsterna dit, känner igen Bind9-kopian i förhandsgranskningen och
   hittar pid-filen för båda motorerna. Enhetstester täcker poster, filtrering, filer och kommandon.
-- [ ] DNS i planen och säkerheten (Bind9 och dnsmasq).
+- [x] DNS i planen och säkerheten (Bind9 och dnsmasq).
   Planen startar och stoppar DNS-tjänsterna som andra tjänster (de gemensamma kommandona finns
   redan), och `annotate` ger `undo` för både filerna och processen. `src/allow.rs` får regler för
   Bind9-kopian i tjänstekatalogen, DNS-formen av `dnsmasq` och det fasta DNS-skriptet.
   `src/deps.rs` och paketets `Suggests` får `bind9`. `validate` varnar för fel i zoner, poster,
   vidarebefordran och lyssnande adress. Riktigt test i `tests/real_dns.rs`: `dig` från en dator i
   labbet frågar A, AAAA, CNAME, MX och PTR för båda motorerna.
+  Klart: `annotate` känner igen DNS-skriptet och ger `undo` för filerna, och starten av
+  Bind9-kopian får `pkill` mot pid-filen. Stoppet är ett fast skript som väntar tills
+  processen har gått, så att en omstart behåller den nya pid-filen. `allow.rs` tillåter bara kopian
+  `KATALOG/named -c KATALOG/service.conf -u root`, `dnsmasq -C KATALOG/service.conf -x
+  KATALOG/service.pid` och det fasta DNS-skriptet med `service.conf` eller
+  `zones/NAMN.zone` som base64. `deps.rs` har `named`/`bind9` och paketets `Suggests` har
+  `bind9`. `validate` varnar för ogiltiga zoner, poster, vidarebefordrare och lyssnaradress
+  via `dns::problems`. `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig`
+  för båda motorerna, startar om efter en ändrad post och kontrollerar nedrivningen.
 - [ ] DNS i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "DNS-server" skapar en dator med en DNS-tjänst (Bind9) och en egen ikon;
   inspektorn får en tabell med zonerna och posterna, fält för vidarebefordran och lyssnande
