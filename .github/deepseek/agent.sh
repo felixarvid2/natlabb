@@ -50,6 +50,8 @@ prompt="$(cat "$AGENT_TOOLS/PROMPT.md")
 
 - AGENT_OUT=$AGENT_OUT (write PR_TITLE.txt and PR_BODY.md here)
 - AGENT_CONTEXT=$AGENT_CONTEXT (recent-failures.md lists recently failed agent PRs)
+- AGENT_TOOLS=$AGENT_TOOLS (checks.sh and real-tests.sh: \`bash $AGENT_TOOLS/real-tests.sh real_services\`
+  runs one real test file as root)
 - Started $(date -u +%Y-%m-%dT%H:%MZ).
 
 ## Chosen task
