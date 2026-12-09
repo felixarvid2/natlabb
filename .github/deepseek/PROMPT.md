@@ -58,6 +58,9 @@ tinyproxy, openvpn, strongSwan, suricata, snort ...). Use them:
   package name in `deps.rs`) instead of accepting the skip.
 - To try things by hand, `sudo ip netns add x`, `sudo ip netns exec x ...` and so on work. Clean up
   everything you create (`sudo ip netns del x`, `sudo ip link del ...`).
+- Give every real test its own name prefix for namespaces, bridges and veths (check with
+  `grep -rn '"it[0-9]' tests/` and pick one nobody uses, e.g. `dns0`). The kernel removes veth pairs
+  asynchronously after `ip netns del`, so a name another test file just used can still exist.
 - Look up where a program really is (`command -v named || ls /usr/sbin/named`) instead of guessing.
 
 The checks after your session run all of the above, and the full CI runs them again before the
