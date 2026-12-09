@@ -1,0 +1,668 @@
+//! DNS-server i labben: Bind9 och dnsmasq.
+//!
+//! En DNS-tjänst är en vanlig L3-nod med `ns.services`, som webbservern i
+//! `crate::services`. Nätlabb skriver konfigurationen i tjänstens katalog
+//! (`/run/natlabb/svc/<nod>/s<nummer>/`) och startar värdens eget program
+//! inuti nodens namnrymd.
+//!
+//! ```text
+//! /run/natlabb/svc/<nod>/<tjänst>/
+//!     service.conf      named.conf eller dnsmasq.conf
+//!     zones/<zon>.zone  en zonfil per zon (bara Bind9)
+//!     named             en kopia av /usr/sbin/named (bara Bind9)
+//!     service.pid       pid-filen som stoppet och liveinfon läser
+//! ```
+//!
+//! Bind9 körs som en kopia i tjänstekatalogen. Ubuntus AppArmor-profil för
+//! `/usr/sbin/named` tillåter bara läsning under `/etc/bind`, `/var/lib/bind`
+//! och `/var/cache/bind`; kopian har ingen profil och läser labbets egen
+//! konfiguration. Session-nyckeln och de hanterade nycklarna hamnar också i
+//! tjänstekatalogen, så inget på datorn ändras.
+//!
+//! Zonnamn, postnamn och adresser kontrolleras innan de skrivs. En labbfil
+//! kan därför inte smyga in egna rader i konfigurationen: en post som inte är
+//! välformad lämnas bort.
+
+use crate::model::{DnsRecordKind, Node, Service, ServiceEngine, Zone};
+use std::net::IpAddr;
+
+/// `$0` i det fasta skalskriptet, så att `allow` känner igen det.
+pub const SETUP_NAME: &str = "natlabb-dns";
+
+/// Zonens namn utan avslutande punkt, om det är välformat.
+fn zone_name(z: &Zone) -> Option<String> {
+    let n = z.name.trim_end_matches('.');
+    domain_ok(n).then(|| n.to_ascii_lowercase())
+}
+
+/// Ett etikett i ett DNS-namn. `*` tillåts som egen etikett (jokertecken).
+fn label_ok(l: &str, wildcard: bool) -> bool {
+    if l.is_empty() || l.len() > 63 {
+        return false;
+    }
+    if wildcard && l == "*" {
+        return true;
+    }
+    !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Ett postnamn: ett domännamn, `@` för zonen själv eller ett jokertecken.
+pub fn name_ok(s: &str) -> bool {
+    if s == "@" {
+        return true;
+    }
+    let s = s.strip_suffix('.').unwrap_or(s);
+    !s.is_empty() && s.len() <= 253 && s.split('.').all(|l| label_ok(l, true))
+}
+
+/// Ett zonnamn eller värdnamn: ett domännamn utan `@` och jokertecken.
+pub fn domain_ok(s: &str) -> bool {
+    let s = s.strip_suffix('.').unwrap_or(s);
+    !s.is_empty() && s.len() <= 253 && s.split('.').all(|l| label_ok(l, false))
+}
+
+/// Det fullständiga namnet (med avslutande punkt) för `name` i `zone`.
+/// `@` betyder zonen själv, och ett namn som redan ligger i zonen lämnas.
+fn fqdn(name: &str, zone: &str) -> Option<String> {
+    if !name_ok(name) {
+        return None;
+    }
+    if name == "@" {
+        return Some(format!("{zone}."));
+    }
+    let n = name.strip_suffix('.').unwrap_or(name);
+    if name.ends_with('.') || n == zone || n.ends_with(&format!(".{zone}")) {
+        Some(format!("{n}."))
+    } else {
+        Some(format!("{n}.{zone}."))
+    }
+}
+
+/// Adressen om den är välformad och har rätt familj.
+fn ip_ok(s: &str, v6: bool) -> bool {
+    match s.parse::<IpAddr>() {
+        Ok(IpAddr::V4(_)) => !v6,
+        Ok(IpAddr::V6(_)) => v6,
+        Err(_) => false,
+    }
+}
+
+/// Zonens postnamn i en zonfil (`@` för zonen själv).
+fn owner(name: &str, zone: &str) -> Option<String> {
+    let f = fqdn(name, zone)?;
+    if f == format!("{zone}.") {
+        Some("@".to_string())
+    } else {
+        Some(f)
+    }
+}
+
+/// Zonens primära namnserver som ett fullständigt namn.
+fn primary(z: &Zone, zone: &str) -> String {
+    if z.primary.is_empty() {
+        return format!("ns1.{zone}.");
+    }
+    fqdn(&z.primary, zone).unwrap_or_else(|| format!("ns1.{zone}."))
+}
+
+/// SOA-postens e-postadress som ett domännamn.
+fn email(z: &Zone, zone: &str) -> String {
+    let e = if z.email.is_empty() {
+        format!("hostmaster.{zone}")
+    } else {
+        z.email.replace('@', ".")
+    };
+    let e = e.trim_end_matches('.');
+    if domain_ok(e) {
+        format!("{e}.")
+    } else {
+        format!("hostmaster.{zone}.")
+    }
+}
+
+/// Zonerna som är välformade, utan dubbletter (första vinner).
+fn zones(s: &Service) -> Vec<(&Zone, String)> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for z in &s.zones {
+        let Some(name) = zone_name(z) else {
+            continue;
+        };
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        out.push((z, name));
+    }
+    out
+}
+
+/// De välformade vidarebefordrarna.
+fn forwarders(s: &Service) -> Vec<String> {
+    s.forwarders
+        .iter()
+        .filter(|a| a.parse::<IpAddr>().is_ok())
+        .cloned()
+        .collect()
+}
+
+/// Den lyssnande adressen, om den är välformad. Tom = alla adresser.
+fn listen(s: &Service) -> Option<IpAddr> {
+    s.listen.parse::<IpAddr>().ok()
+}
+
+/// Porten tjänsten lyssnar på (0 = 53).
+fn port(s: &Service) -> u16 {
+    if s.port == 0 { s.kind.port() } else { s.port }
+}
+
+/// Har zonen redan en giltig A- eller AAAA-post för `owner`?
+fn has_address(z: &Zone, zone: &str, owner_name: &str) -> bool {
+    z.records.iter().any(|r| {
+        let same = fqdn(&r.name, zone).as_deref() == Some(owner_name);
+        same && match r.kind {
+            DnsRecordKind::A => ip_ok(&r.value, false),
+            DnsRecordKind::Aaaa => ip_ok(&r.value, true),
+            _ => false,
+        }
+    })
+}
+
+/// Zonfilens SOA, NS och posterna. Bind9 laddar inte zonen utan en adress
+/// till den primära namnservern, så en sådan läggs till när posterna saknar
+/// den. Den lyssnande adressen används; utan den blir det `127.0.0.1`.
+pub fn zone_file(z: &Zone, zone: &str, listen: Option<IpAddr>) -> String {
+    let ns = primary(z, zone);
+    let mut out = format!(
+        "$TTL 3600\n\
+         @   IN SOA {ns} {mail} (\n\
+         \x20       1       ; serial\n\
+         \x20       3600    ; refresh\n\
+         \x20       900     ; retry\n\
+         \x20       1209600 ; expire\n\
+         \x20       300 )   ; minimum\n\
+         \x20   IN NS {ns}\n",
+        ns = ns,
+        mail = email(z, zone)
+    );
+    if !has_address(z, zone, &ns) {
+        let (kind, addr) = match listen {
+            Some(IpAddr::V4(a)) => ("A", a.to_string()),
+            Some(IpAddr::V6(a)) => ("AAAA", a.to_string()),
+            None => ("A", "127.0.0.1".to_string()),
+        };
+        out.push_str(&format!("{ns} IN {kind} {addr}\n"));
+    }
+    for r in &z.records {
+        let Some(owner) = owner(&r.name, zone) else {
+            continue;
+        };
+        let line = match r.kind {
+            DnsRecordKind::A if ip_ok(&r.value, false) => {
+                format!("{owner} IN A {}\n", r.value)
+            }
+            DnsRecordKind::Aaaa if ip_ok(&r.value, true) => {
+                format!("{owner} IN AAAA {}\n", r.value)
+            }
+            DnsRecordKind::Cname => match fqdn(&r.value, zone) {
+                Some(t) => format!("{owner} IN CNAME {t}\n"),
+                None => continue,
+            },
+            DnsRecordKind::Mx => match fqdn(&r.value, zone) {
+                Some(t) => {
+                    let p = if r.priority == 0 { 10 } else { r.priority };
+                    format!("{owner} IN MX {p} {t}\n")
+                }
+                None => continue,
+            },
+            DnsRecordKind::Ptr => match fqdn(&r.value, zone) {
+                Some(t) => format!("{owner} IN PTR {t}\n"),
+                None => continue,
+            },
+            _ => continue,
+        };
+        out.push_str(&line);
+    }
+    out
+}
+
+/// named.conf för Bind9.
+fn named_conf(n: &Node, index: usize) -> String {
+    let p = crate::services::paths(&n.name, index);
+    let s = &n.ns.services[index];
+    let port = port(s);
+    // Bind9 lyssnar på alla adresser om ingen är angiven. En IPv4-adress
+    // stänger av IPv6 och tvärtom, så bara den valda familjen svarar.
+    let (v4, v6) = match listen(s) {
+        Some(IpAddr::V4(a)) => (a.to_string(), "none".to_string()),
+        Some(IpAddr::V6(a)) => ("none".to_string(), a.to_string()),
+        None => ("any".to_string(), "any".to_string()),
+    };
+    let mut out = format!(
+        "// Nätlabb: named.conf för {node}\n\
+         options {{\n\
+         \x20   directory \"{dir}\";\n\
+         \x20   pid-file \"{pid}\";\n\
+         \x20   session-keyfile \"{dir}/session.key\";\n\
+         \x20   managed-keys-directory \"{dir}\";\n\
+         \x20   dump-file \"{dir}/cache_dump.db\";\n\
+         \x20   statistics-file \"{dir}/named.stats\";\n\
+         \x20   memstatistics-file \"{dir}/named.memstats\";\n\
+         \x20   recursing-file \"{dir}/named.recursing\";\n\
+         \x20   secroots-file \"{dir}/named.secroots\";\n\
+         \x20   listen-on port {port} {{ {v4}; }};\n\
+         \x20   listen-on-v6 port {port} {{ {v6}; }};\n\
+         \x20   allow-query {{ any; }};\n\
+         \x20   recursion yes;\n\
+         \x20   dnssec-validation no;\n",
+        node = n.name,
+        dir = p.dir,
+        pid = p.pid,
+        port = port,
+        v4 = v4,
+        v6 = v6
+    );
+    let fwd = forwarders(s);
+    if !fwd.is_empty() {
+        out.push_str(&format!("    forwarders {{ {}; }};\n", fwd.join("; ")));
+    }
+    out.push_str("};\n");
+    out.push_str(&format!(
+        "logging {{\n\
+         \x20   channel default_log {{\n\
+         \x20       file \"{error}\";\n\
+         \x20       severity info;\n\
+         \x20       print-time yes;\n\
+         \x20   }};\n\
+         \x20   category default {{ default_log; }};\n\
+         }};\n",
+        error = p.error
+    ));
+    for (_, name) in zones(s) {
+        out.push_str(&format!(
+            "zone \"{name}\" {{\n\
+             \x20   type master;\n\
+             \x20   file \"{dir}/zones/{name}.zone\";\n\
+             }};\n",
+            name = name,
+            dir = p.dir
+        ));
+    }
+    out
+}
+
+/// dnsmasq.conf för dnsmasq. dnsmasq tar hand om SOA och NS själv när
+/// zonen är en `auth-zone`, och posterna skrivs som egna rader.
+fn dnsmasq_conf(n: &Node, index: usize) -> String {
+    let p = crate::services::paths(&n.name, index);
+    let s = &n.ns.services[index];
+    let mut out = format!(
+        "# Nätlabb: dnsmasq.conf för {node}\n\
+         port={port}\n\
+         no-resolv\n\
+         no-hosts\n\
+         user=root\n\
+         pid-file={pid}\n\
+         log-facility={dir}/dnsmasq.log\n",
+        node = n.name,
+        port = port(s),
+        pid = p.pid,
+        dir = p.dir
+    );
+    let lis = listen(s);
+    if let Some(a) = lis {
+        out.push_str(&format!("listen-address={a}\nbind-interfaces\n"));
+    }
+    for f in forwarders(s) {
+        out.push_str(&format!("server={f}\n"));
+    }
+    // dnsmasq svarar ur sin egen konfiguration och frågar aldrig vidare
+    // inom zonen. Den kan bara vara auktoritativ för en zon per process, så
+    // SOA och NS skrivs bara av Bind9; posterna nedan svarar den ändå på.
+    for (z, zone) in zones(s) {
+        out.push_str(&format!("local=/{zone}/\n"));
+        for r in &z.records {
+            let Some(name) = fqdn(&r.name, &zone) else {
+                continue;
+            };
+            let name = name.trim_end_matches('.');
+            let line = match r.kind {
+                DnsRecordKind::A if ip_ok(&r.value, false) => {
+                    format!("host-record={name},{}", r.value)
+                }
+                DnsRecordKind::Aaaa if ip_ok(&r.value, true) => {
+                    format!("host-record={name},{}", r.value)
+                }
+                DnsRecordKind::Cname => match fqdn(&r.value, &zone) {
+                    Some(t) => format!("cname={name},{}", t.trim_end_matches('.')),
+                    None => continue,
+                },
+                DnsRecordKind::Mx => match fqdn(&r.value, &zone) {
+                    Some(t) => {
+                        let p = if r.priority == 0 { 10 } else { r.priority };
+                        format!("mx-host={name},{},{}", t.trim_end_matches('.'), p)
+                    }
+                    None => continue,
+                },
+                DnsRecordKind::Ptr => match fqdn(&r.value, &zone) {
+                    Some(t) => format!("ptr-record={name},{}", t.trim_end_matches('.')),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Konfigurationen för DNS-tjänst `index` på `n`.
+pub fn config(n: &Node, index: usize) -> String {
+    match n.ns.services[index].engine {
+        ServiceEngine::Bind9 => named_conf(n, index),
+        ServiceEngine::Dnsmasq => dnsmasq_conf(n, index),
+        _ => String::new(),
+    }
+}
+
+/// Filerna skriptet skriver: konfigurationen och, för Bind9, en zonfil per zon.
+pub fn files(n: &Node, index: usize) -> Vec<(String, String)> {
+    let s = &n.ns.services[index];
+    let mut v = vec![("service.conf".to_string(), config(n, index))];
+    if s.engine == ServiceEngine::Bind9 {
+        for (z, name) in zones(s) {
+            v.push((format!("zones/{name}.zone"), zone_file(z, &name, listen(s))));
+        }
+    }
+    v
+}
+
+/// Det fasta skalskriptet. Det tar tjänstekatalogen, motorn och sedan par av
+/// filnamn och base64-kodat innehåll, och kopierar `named` för Bind9.
+pub fn setup_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: skriver en DNS-servers konfiguration och zonfiler.
+set -e
+d="$1"
+e="$2"
+mkdir -p "$d/zones"
+shift 2
+while [ "$#" -ge 2 ]; do
+    printf '%s' "$2" | base64 -d > "$d/$1"
+    shift 2
+done
+if [ "$e" = bind9 ]; then
+    cp /usr/sbin/named "$d/named"
+fi
+"#
+}
+
+fn engine_arg(e: ServiceEngine) -> &'static str {
+    match e {
+        ServiceEngine::Bind9 => "bind9",
+        _ => "dnsmasq",
+    }
+}
+
+/// argv (utan `ip netns exec`, som planen lägger till) som skriver
+/// konfigurationen och zonfilerna.
+pub fn setup_argv(n: &Node, index: usize) -> Vec<String> {
+    let p = crate::services::paths(&n.name, index);
+    let s = &n.ns.services[index];
+    let mut v: Vec<String> = vec![
+        "sh".into(),
+        "-c".into(),
+        setup_script().into(),
+        SETUP_NAME.into(),
+        p.dir,
+        engine_arg(s.engine).into(),
+    ];
+    for (name, content) in files(n, index) {
+        v.push(name);
+        v.push(crate::services::base64(&content));
+    }
+    v
+}
+
+/// argv (utan `ip netns exec`) som startar DNS-servern. Bind9 kör kopian i
+/// tjänstekatalogen; dnsmasq får pid-filen med `-x`, så att stoppet hittar den.
+pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
+    let p = crate::services::paths(&n.name, index);
+    match n.ns.services[index].engine {
+        ServiceEngine::Bind9 => vec![
+            format!("{}/named", p.dir),
+            "-c".into(),
+            p.conf,
+            "-u".into(),
+            "root".into(),
+        ],
+        ServiceEngine::Dnsmasq => vec!["dnsmasq".into(), "-C".into(), p.conf, "-x".into(), p.pid],
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DnsRecord, NodeKind, ServiceKind, Topology};
+
+    fn node(engine: ServiceEngine) -> Node {
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let mut n = t.node(id).unwrap().clone();
+        n.name = "dns1".into();
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Dns,
+            engine,
+            listen: "10.0.0.53".into(),
+            forwarders: vec!["10.0.0.1".into(), "inte-en-adress".into()],
+            ..Service::default()
+        }];
+        n
+    }
+
+    fn record(kind: DnsRecordKind, name: &str, value: &str) -> DnsRecord {
+        DnsRecord {
+            kind,
+            name: name.into(),
+            value: value.into(),
+            priority: 0,
+        }
+    }
+
+    #[test]
+    fn namn_och_adresser_kontrolleras() {
+        assert!(name_ok("www.exempel.se") && name_ok("@") && name_ok("*.exempel.se"));
+        assert!(!name_ok("www exempel") && !name_ok("a..b") && !name_ok("-a.b"));
+        assert!(!name_ok("www;zone") && !name_ok("x\ny"));
+        assert!(domain_ok("exempel.se") && !domain_ok("@") && !domain_ok("*.se"));
+        assert!(ip_ok("10.0.0.1", false) && !ip_ok("fd00::1", false));
+        assert!(ip_ok("fd00::1", true) && !ip_ok("10.0.0.1", true));
+        assert_eq!(fqdn("www", "exempel.se").as_deref(), Some("www.exempel.se."));
+        assert_eq!(fqdn("@", "exempel.se").as_deref(), Some("exempel.se."));
+        assert_eq!(
+            fqdn("www.exempel.se", "exempel.se").as_deref(),
+            Some("www.exempel.se.")
+        );
+    }
+
+    #[test]
+    fn zonfilen_har_soa_ns_och_posterna() {
+        let z = Zone {
+            name: "exempel.se".into(),
+            records: vec![
+                record(DnsRecordKind::A, "www", "10.0.0.2"),
+                record(DnsRecordKind::Aaaa, "www", "fd00::2"),
+                record(DnsRecordKind::Cname, "alias", "www"),
+                record(DnsRecordKind::Mx, "@", "mail"),
+                record(DnsRecordKind::Ptr, "1.0.0.10", "www"),
+                record(DnsRecordKind::A, "fel", "10.0.0.999"),
+                record(DnsRecordKind::A, "ont\nnamn", "10.0.0.3"),
+            ],
+            ..Zone::default()
+        };
+        let f = zone_file(&z, "exempel.se", None);
+        assert!(f.contains("$TTL 3600"));
+        assert!(f.contains("@   IN SOA ns1.exempel.se. hostmaster.exempel.se."));
+        assert!(f.contains("IN NS ns1.exempel.se."));
+        // Bind9 kräver en adress till den primära namnservern.
+        assert!(f.contains("ns1.exempel.se. IN A 127.0.0.1"));
+        assert!(f.contains("www.exempel.se. IN A 10.0.0.2"));
+        assert!(f.contains("www.exempel.se. IN AAAA fd00::2"));
+        assert!(f.contains("alias.exempel.se. IN CNAME www.exempel.se."));
+        assert!(f.contains("@ IN MX 10 mail.exempel.se."));
+        assert!(f.contains("1.0.0.10.exempel.se. IN PTR www.exempel.se."));
+        // Felformade poster och namn lämnas bort.
+        assert!(!f.contains("10.0.0.999"));
+        assert!(!f.contains("ont"));
+    }
+
+    #[test]
+    fn zoner_utan_dubbletter() {
+        let mut n = node(ServiceEngine::Bind9);
+        n.ns.services[0].zones = vec![
+            Zone {
+                name: "Exempel.se".into(),
+                ..Zone::default()
+            },
+            Zone {
+                name: "exempel.se".into(),
+                ..Zone::default()
+            },
+            Zone {
+                name: "ont namn".into(),
+                ..Zone::default()
+            },
+        ];
+        let c = config(&n, 0);
+        assert_eq!(c.matches("zone \"").count(), 1);
+        assert!(c.contains("zone \"exempel.se\""));
+    }
+
+    #[test]
+    fn namnserverns_adress_laggs_bara_till_en_gang() {
+        let z = Zone {
+            name: "exempel.se".into(),
+            records: vec![record(DnsRecordKind::A, "ns1", "10.0.0.53")],
+            ..Zone::default()
+        };
+        let f = zone_file(&z, "exempel.se", Some("10.0.0.53".parse().unwrap()));
+        assert_eq!(f.matches("ns1.exempel.se. IN A").count(), 1);
+        // En IPv6-adress till namnservern blir AAAA.
+        let z = Zone {
+            name: "exempel.se".into(),
+            ..Zone::default()
+        };
+        let f = zone_file(&z, "exempel.se", Some("fd00::1".parse().unwrap()));
+        assert!(f.contains("ns1.exempel.se. IN AAAA fd00::1"));
+    }
+
+    #[test]
+    fn named_conf_och_zonfilerna() {
+        let mut n = node(ServiceEngine::Bind9);
+        n.ns.services[0].zones = vec![
+            Zone {
+                name: "exempel.se".into(),
+                primary: "ns.exempel.se".into(),
+                email: "admin@exempel.se".into(),
+                records: vec![record(DnsRecordKind::A, "www", "10.0.0.2")],
+            },
+            Zone {
+                name: "ont namn".into(),
+                ..Zone::default()
+            },
+        ];
+        let c = config(&n, 0);
+        let p = crate::services::paths("dns1", 0);
+        assert!(c.contains(&format!("directory \"{}\";", p.dir)));
+        assert!(c.contains(&format!("pid-file \"{}\";", p.pid)));
+        assert!(c.contains("listen-on port 53 { 10.0.0.53; };"));
+        assert!(c.contains("listen-on-v6 port 53 { none; };"));
+        assert!(c.contains("forwarders { 10.0.0.1; };"));
+        assert!(c.contains("zone \"exempel.se\""));
+        assert!(c.contains(&format!("file \"{}/zones/exempel.se.zone\";", p.dir)));
+        assert!(!c.contains("ont namn"));
+        let fs = files(&n, 0);
+        assert_eq!(fs[0].0, "service.conf");
+        assert_eq!(fs[1].0, "zones/exempel.se.zone");
+        assert!(fs[1].1.contains("ns.exempel.se. admin.exempel.se."));
+        // Den lyssnande adressen blir adressen till namnservern.
+        assert!(fs[1].1.contains("ns.exempel.se. IN A 10.0.0.53"));
+        assert_eq!(fs.len(), 2);
+    }
+
+    #[test]
+    fn dnsmasq_conf_med_poster() {
+        let mut n = node(ServiceEngine::Dnsmasq);
+        n.ns.services[0].zones = vec![Zone {
+            name: "exempel.se".into(),
+            email: "admin@exempel.se".into(),
+            records: vec![
+                record(DnsRecordKind::A, "www", "10.0.0.2"),
+                record(DnsRecordKind::Aaaa, "www", "fd00::2"),
+                record(DnsRecordKind::Cname, "alias", "www"),
+                record(DnsRecordKind::Mx, "@", "mail"),
+                record(DnsRecordKind::Ptr, "1.0.0.10", "www"),
+            ],
+            ..Zone::default()
+        }];
+        let c = config(&n, 0);
+        let p = crate::services::paths("dns1", 0);
+        assert!(c.contains("port=53"));
+        assert!(c.contains("no-resolv") && c.contains("no-hosts"));
+        assert!(c.contains(&format!("pid-file={}", p.pid)));
+        assert!(c.contains("listen-address=10.0.0.53"));
+        assert!(c.contains("server=10.0.0.1") && !c.contains("inte-en-adress"));
+        // dnsmasq svarar ur den egna konfigurationen i stället för att fråga vidare.
+        assert!(c.contains("local=/exempel.se/"));
+        assert!(c.contains("host-record=www.exempel.se,10.0.0.2"));
+        assert!(c.contains("cname=alias.exempel.se,www.exempel.se"));
+        assert!(c.contains("mx-host=exempel.se,mail.exempel.se,10"));
+        assert!(c.contains("ptr-record=1.0.0.10.exempel.se,www.exempel.se"));
+        // dnsmasq behöver inga zonfiler.
+        assert_eq!(files(&n, 0).len(), 1);
+    }
+
+    #[test]
+    fn skriptet_och_starten() {
+        let n = node(ServiceEngine::Bind9);
+        let a = setup_argv(&n, 0);
+        assert_eq!(&a[..4], ["sh", "-c", setup_script(), "natlabb-dns"]);
+        assert_eq!(a[4], "/run/natlabb/svc/dns1/s0");
+        assert_eq!(a[5], "bind9");
+        assert_eq!(a[6], "service.conf");
+        // Bara base64-kodat innehåll efter filnamnen.
+        for x in a[7..].iter().step_by(2) {
+            assert!(
+                x.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+            );
+        }
+        assert!(a[6].ends_with("service.conf"));
+        let s = start_argv(&n, 0);
+        assert_eq!(s[0], "/run/natlabb/svc/dns1/s0/named");
+        assert_eq!(&s[1..3], ["-c", "/run/natlabb/svc/dns1/s0/service.conf"]);
+        assert!(s.contains(&"root".to_string()));
+        let mut d = node(ServiceEngine::Dnsmasq);
+        d.ns.services[0].listen.clear();
+        let s = start_argv(&d, 0);
+        assert_eq!(
+            s,
+            [
+                "dnsmasq",
+                "-C",
+                "/run/natlabb/svc/dns1/s0/service.conf",
+                "-x",
+                "/run/natlabb/svc/dns1/s0/service.pid"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+        let c = config(&d, 0);
+        assert!(!c.contains("listen-address"));
+        // Felformad lyssnaradress lämnas bort (alla adresser).
+        d.ns.services[0].listen = "inte-en-adress".into();
+        assert!(!config(&d, 0).contains("listen-address"));
+    }
+}

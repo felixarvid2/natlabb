@@ -199,8 +199,7 @@ impl Appliance {
             n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
-                port: 0,
-                page: String::new(),
+                ..Service::default()
             });
         }
     }
@@ -213,12 +212,25 @@ pub enum ServiceKind {
     /// En webbserver med Nginx eller Apache.
     #[default]
     Web,
+    /// En DNS-server med Bind9 eller dnsmasq.
+    Dns,
 }
 
 impl ServiceKind {
+    pub const ALL: [ServiceKind; 2] = [ServiceKind::Web, ServiceKind::Dns];
+
     pub fn label(self) -> &'static str {
         match self {
             ServiceKind::Web => "webbservern",
+            ServiceKind::Dns => "DNS-servern",
+        }
+    }
+
+    /// Tjänstens standardport när `Service::port` är 0.
+    pub fn port(self) -> u16 {
+        match self {
+            ServiceKind::Web => 80,
+            ServiceKind::Dns => 53,
         }
     }
 }
@@ -230,16 +242,25 @@ pub enum ServiceEngine {
     #[default]
     Nginx,
     Apache,
+    Bind9,
+    Dnsmasq,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 2] = [ServiceEngine::Nginx, ServiceEngine::Apache];
+    pub const ALL: [ServiceEngine; 4] = [
+        ServiceEngine::Nginx,
+        ServiceEngine::Apache,
+        ServiceEngine::Bind9,
+        ServiceEngine::Dnsmasq,
+    ];
 
-    /// Programmet som startas (`nginx`, `apache2`).
+    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`).
     pub fn program(self) -> &'static str {
         match self {
             ServiceEngine::Nginx => "nginx",
             ServiceEngine::Apache => "apache2",
+            ServiceEngine::Bind9 => "named",
+            ServiceEngine::Dnsmasq => "dnsmasq",
         }
     }
 
@@ -248,6 +269,8 @@ impl ServiceEngine {
         match self {
             ServiceEngine::Nginx => "nginx",
             ServiceEngine::Apache => "apache2",
+            ServiceEngine::Bind9 => "bind9",
+            ServiceEngine::Dnsmasq => "dnsmasq",
         }
     }
 
@@ -255,12 +278,25 @@ impl ServiceEngine {
         match self {
             ServiceEngine::Nginx => "Nginx",
             ServiceEngine::Apache => "Apache",
+            ServiceEngine::Bind9 => "Bind9",
+            ServiceEngine::Dnsmasq => "Dnsmasq",
         }
     }
 
     /// Slaget av tjänst motorn passar till.
     pub fn kind(self) -> ServiceKind {
-        ServiceKind::Web
+        match self {
+            ServiceEngine::Nginx | ServiceEngine::Apache => ServiceKind::Web,
+            ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => ServiceKind::Dns,
+        }
+    }
+
+    /// Motorerna som passar till ett tjänsteslag.
+    pub fn for_kind(kind: ServiceKind) -> Vec<ServiceEngine> {
+        ServiceEngine::ALL
+            .into_iter()
+            .filter(|e| e.kind() == kind)
+            .collect()
     }
 
     pub fn from_program(s: &str) -> Option<ServiceEngine> {
@@ -268,7 +304,74 @@ impl ServiceEngine {
     }
 }
 
-/// En tjänst i en L3-nods namnrymd (t.ex. en webbserver på port 80).
+/// Slag av DNS-post.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsRecordKind {
+    #[default]
+    A,
+    Aaaa,
+    Cname,
+    Mx,
+    Ptr,
+}
+
+impl DnsRecordKind {
+    pub const ALL: [DnsRecordKind; 5] = [
+        DnsRecordKind::A,
+        DnsRecordKind::Aaaa,
+        DnsRecordKind::Cname,
+        DnsRecordKind::Mx,
+        DnsRecordKind::Ptr,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DnsRecordKind::A => "A",
+            DnsRecordKind::Aaaa => "AAAA",
+            DnsRecordKind::Cname => "CNAME",
+            DnsRecordKind::Mx => "MX",
+            DnsRecordKind::Ptr => "PTR",
+        }
+    }
+}
+
+/// En post i en DNS-zon, t.ex. `www` A `10.0.0.1`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DnsRecord {
+    #[serde(default)]
+    pub kind: DnsRecordKind,
+    /// Namnet posten gäller, t.ex. `www` eller `@` för zonen själv.
+    #[serde(default)]
+    pub name: String,
+    /// Adressen eller målet: en IPv4-adress för A, en IPv6-adress för AAAA
+    /// och ett värdnamn för CNAME, MX och PTR.
+    #[serde(default)]
+    pub value: String,
+    /// Prioriteten för MX. 0 betyder 10.
+    #[serde(default)]
+    pub priority: u16,
+}
+
+/// En zon som DNS-servern svarar för. Bind9:s zonfil får också zonen SOA och NS.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Zone {
+    /// Zonnamnet, t.ex. `exempel.se`.
+    #[serde(default)]
+    pub name: String,
+    /// Primär namnserver. Tom = `ns1.<zonnamn>`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub primary: String,
+    /// E-post till den ansvariga. Tom = `hostmaster.<zonnamn>`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    /// Posterna i zonen, utöver SOA och NS.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<DnsRecord>,
+}
+
+/// En tjänst i en L3-nods namnrymd (t.ex. en webbserver på port 80 eller en
+/// DNS-server på port 53).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Service {
     #[serde(default)]
@@ -276,12 +379,21 @@ pub struct Service {
     /// Motorn som kör tjänsten.
     #[serde(default)]
     pub engine: ServiceEngine,
-    /// Porten tjänsten lyssnar på. 0 = tjänstens standardport (80).
+    /// Porten tjänsten lyssnar på. 0 = tjänstens standardport (80 eller 53).
     #[serde(default)]
     pub port: u16,
     /// Egen HTML till startsidan. Tom = en enkel sida med nodens namn och IP.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub page: String,
+    /// Zonerna en DNS-server svarar för. Tomt = bara vidarebefordran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<Zone>,
+    /// DNS-servrar som frågor skickas vidare till när zonerna inte räcker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwarders: Vec<String>,
+    /// Adressen DNS-servern lyssnar på. Tom = alla nodens adresser.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub listen: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1158,8 +1270,7 @@ mod tests {
             vec![Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
-                port: 0,
-                page: String::new(),
+                ..Service::default()
             }]
         );
         // Förinställningen ändrar ingen typ och inga gränssnitt.
@@ -1171,6 +1282,61 @@ mod tests {
         let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
         assert_eq!(t.node(pc).unwrap().appliance, Appliance::None);
         assert!(t.node(pc).unwrap().ns.services.is_empty());
+    }
+
+    #[test]
+    fn dns_tjansten_och_posterna() {
+        // Motorerna passar bara till sitt eget tjänsteslag.
+        assert_eq!(
+            ServiceEngine::for_kind(ServiceKind::Web),
+            vec![ServiceEngine::Nginx, ServiceEngine::Apache]
+        );
+        assert_eq!(
+            ServiceEngine::for_kind(ServiceKind::Dns),
+            vec![ServiceEngine::Bind9, ServiceEngine::Dnsmasq]
+        );
+        assert_eq!(ServiceEngine::from_program("named"), Some(ServiceEngine::Bind9));
+        assert_eq!(
+            ServiceEngine::from_program("dnsmasq"),
+            Some(ServiceEngine::Dnsmasq)
+        );
+        assert_eq!(ServiceEngine::Bind9.package(), "bind9");
+        assert_eq!(ServiceEngine::Dnsmasq.package(), "dnsmasq");
+        assert_eq!(ServiceKind::Web.port(), 80);
+        assert_eq!(ServiceKind::Dns.port(), 53);
+        assert_eq!(ServiceKind::Dns.label(), "DNS-servern");
+        assert_eq!(DnsRecordKind::Aaaa.label(), "AAAA");
+        assert_eq!(DnsRecordKind::Ptr.label(), "PTR");
+        // En DNS-tjänst med zoner överlever en JSON-runda.
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(id).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Bind9,
+            listen: "10.0.0.53".into(),
+            forwarders: vec!["10.0.0.1".into()],
+            zones: vec![Zone {
+                name: "exempel.se".into(),
+                records: vec![DnsRecord {
+                    kind: DnsRecordKind::A,
+                    name: "www".into(),
+                    value: "10.0.0.2".into(),
+                    priority: 0,
+                }],
+                ..Zone::default()
+            }],
+            ..Service::default()
+        }];
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"kind\": \"dns\"") && s.contains("\"engine\": \"bind9\""));
+        assert!(s.contains("\"zones\"") && s.contains("\"forwarders\""));
+        assert!(s.contains("\"listen\": \"10.0.0.53\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+        // En gammal fil utan de nya fälten får tomma standardvärden.
+        let old = r#"{"kind":"dns","engine":"dnsmasq","port":0,"page":""}"#;
+        let s: Service = serde_json::from_str(old).unwrap();
+        assert!(s.zones.is_empty() && s.forwarders.is_empty());
+        assert!(s.listen.is_empty());
     }
 
     #[test]
