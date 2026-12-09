@@ -42,16 +42,33 @@ Gemensamt för uppgifterna nedan:
   programmet saknas. CI installerar alla paketen nedan i jobbet `integration`.
 - Uppdatera README.md (avsnittet om enheter) för varje ny enhetstyp.
 
-- [ ] Tjänsteramverk och webbserver (Nginx och Apache).
-  Lägg till en modell för tjänster på L3-noder (t.ex. `NsConfig.services: Vec<Service>` med
-  `ServiceKind` och tjänstens inställningar, serde-standardvärden så att gamla labb laddas) och
-  ett fält för enhetstyp/förinställning på noden (t.ex. `Node.appliance: Appliance`, standard
-  `None`) som styr palettens namn, ikon och standardvärden men inte beteendet. Bygg ramverket
-  (konfigurationskatalog, start/stopp med pid-fil, status, logg) i en ny modul `src/services.rs`
-  och den första tjänsten: webbserver med motor Nginx **och** Apache (välj i inspektorn), port,
-  en enkel startsida med nodens namn och IP, valfri egen HTML. Palettpost "Webbserver".
-  Riktigt test: två datorer på en switch, en webbserver, `curl`/`wget` från den andra datorn
-  får sidan, för båda motorerna.
+- [x] Tjänsteramverk och webbserver (Nginx och Apache).
+  Delad i tre mindre uppgifter nedan: först modellen, ramverket `src/services.rs` och
+  webbservern i planen, sedan gränssnittet och sist CLI/MCP och dokumentationen.
+- [x] Tjänster i planen: modell, ramverk och webbserver (Nginx och Apache).
+  Modell: `NsConfig.services: Vec<Service>` med `ServiceKind`, motor (`ServiceEngine`), port
+  och egen HTML, samt `Node.appliance: Appliance` (standard `None`) med serde-standardvärden
+  så att gamla labb laddas. Ramverk i `src/services.rs`: katalog, konfiguration, startsida,
+  pid-fil, loggar och start/stopp inuti nodens namnrymd, med tillstånd i `allow.rs`, program i
+  `deps.rs` och `Suggests` i paketet. Planen skriver filerna och startar tjänsten efter
+  adresserna och rutterna, stoppar den vid nedrivning och ändring (med `undo`), och
+  förhandsgranskningen visar "startar webbservern (Nginx) på NOD". Riktigt test i
+  `tests/real_services.rs` för båda motorerna. Inspektorn, paletten och liveinfon kommer i
+  nästa uppgift.
+  Klart: `Service`, `ServiceEngine`, `Appliance` och `NsConfig.services` i `src/model.rs`,
+  `src/services.rs` med Nginx- och Apache-konfiguration, startsida, base64-skript och
+  pid-fil, planens "Tjänster"-steg, kontroll av att motorn finns (varning), förhandsgranskning
+  och `tests/real_services.rs` där `curl` hämtar sidan för båda motorerna.
+- [ ] Tjänster i gränssnittet: palettpost, inspektor och liveinfo.
+  Palettposten "Webbserver" skapar en dator med `Appliance::Webbserver` och en egen ikon;
+  inspektorn får en sektion för nodens tjänster (motor Nginx/Apache, port, egen HTML) och
+  liveinfon visar om tjänsten kör (pid-filen), de senaste loggraderna (`access.log`/`error.log`
+  via hjälpprocessen) och en knapp som startar om den. Läs loggarna genom `allow.rs` (bara
+  under `/run/natlabb/svc`). README får ett avsnitt om tjänster.
+- [ ] Tjänster i CLI och MCP samt mall och dokumentation.
+  `Edit::SetDevice` får tjänstefälten (motor, port, egen HTML) så att CLI:t och MCP:n kan
+  sätta dem som inspektorn, med tester. En mall "Webbserver" med två datorer på en switch.
+  README:s avsnitt om enheter och kommandon uppdateras.
 - [ ] DNS-server (Bind9 och dnsmasq).
   Tjänst DNS med motor Bind9 **och** dnsmasq: zoner med A-, AAAA-, CNAME-, MX- och PTR-poster
   (tabell i inspektorn), valfri vidarebefordran till en annan DNS i labbet, och lyssnande adress.

@@ -30,6 +30,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_interface_names(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
+    check_services(t, &mut out);
     out.sort_by_key(|p| p.severity);
     out
 }
@@ -1071,6 +1072,70 @@ struct DIf {
     addr: Option<(std::net::Ipv4Addr, u8)>,
     dhcp: bool,
     static_addrs: Vec<std::net::Ipv4Addr>,
+}
+
+/// Tjänster (t.ex. en webbserver) på en nod.
+fn check_services(t: &Topology, out: &mut Vec<Problem>) {
+    for n in &t.nodes {
+        if n.ns.services.is_empty() {
+            continue;
+        }
+        if !n.creates_netns() {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Tjänster kan bara köras på en dator, router eller värd med egen namnrymd, \
+                     inte på `{}` ({}). Ta bort tjänsten eller byt enhetstyp.",
+                    n.name,
+                    n.kind.label()
+                ),
+            );
+            continue;
+        }
+        let mut ports: Vec<u16> = Vec::new();
+        for s in &n.ns.services {
+            let port = crate::services::port(s);
+            let who = format!("{} ({}) i {}", s.kind.label(), s.engine.label(), n.name);
+            if ports.contains(&port) {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "Porten {port} används av två tjänster i {}. Ge dem olika portar.",
+                        n.name
+                    ),
+                );
+            }
+            ports.push(port);
+            if crate::deps::find_in_path(s.engine.program()).is_none() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{} är inte installerat, så {who} kan inte startas. Installera paketet {}.",
+                        s.engine.label(),
+                        s.engine.package()
+                    ),
+                );
+            }
+        }
+        if crate::services::node_addr(t, n).is_none() {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "{} i {} har ingen IPv4-adress att visa på startsidan. Ge enheten en adress.",
+                    n.ns.services[0].kind.label(),
+                    n.name
+                ),
+            );
+        }
+    }
 }
 
 fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
@@ -2547,5 +2612,72 @@ mod tests {
         ));
         assert!(!subnet_contains(ip, len, "fd00::2".parse().unwrap()));
         assert!(parse_cidr("::1/129").is_none());
+    }
+
+    // ---- Tjänster ----
+
+    fn service_net() -> (Topology, NodeId) {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let p = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, p);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.55.0.1/24".into()];
+        t.node_mut(p).unwrap().ns.services = vec![crate::model::Service::default()];
+        (t, p)
+    }
+
+    #[test]
+    fn services_on_an_l3_node_are_clean() {
+        let (t, _) = service_net();
+        assert!(!has_errors(&validate(&t)), "{:?}", validate(&t));
+        // Utan adress varnar startsidan om att den inte kan visa någon.
+        let mut t2 = t.clone();
+        for l in &mut t2.links {
+            l.a.iface.addrs.clear();
+            l.b.iface.addrs.clear();
+        }
+        assert!(has(&validate(&t2), Severity::Warning, "startsidan"));
+    }
+
+    #[test]
+    fn services_need_an_l3_node() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().kind = Switch;
+        assert!(has(&validate(&t), Severity::Error, "kan bara köras på en dator"));
+    }
+
+    #[test]
+    fn two_services_on_the_same_port() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services.push(crate::model::Service {
+            port: 80,
+            ..crate::model::Service::default()
+        });
+        assert!(has(&validate(&t), Severity::Error, "används av två tjänster"));
+        // Olika portar går bra.
+        t.node_mut(p).unwrap().ns.services[1].port = 8080;
+        assert!(!has_errors(&validate(&t)), "{:?}", validate(&t));
+    }
+
+    #[test]
+    fn a_missing_engine_warns() {
+        let (t, _) = service_net();
+        if crate::deps::find_in_path("nginx").is_none() {
+            assert!(has(&validate(&t), Severity::Warning, "inte installerat"));
+        }
+        // Apache på samma nod jämförs med sitt eget program.
+        let mut t2 = t.clone();
+        t2.nodes
+            .iter_mut()
+            .find(|n| !n.ns.services.is_empty())
+            .unwrap()
+            .ns
+            .services[0]
+            .engine = crate::model::ServiceEngine::Apache;
+        let ps = validate(&t2);
+        assert!(!has_errors(&ps), "{ps:?}");
+        if crate::deps::find_in_path("apache2").is_none() {
+            assert!(has(&ps, Severity::Warning, "Apache är inte installerat"));
+        }
     }
 }

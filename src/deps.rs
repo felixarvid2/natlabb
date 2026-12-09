@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 20] = [
+static TOOLS: [Tool; 22] = [
     tool(
         "ip",
         "iproute2",
@@ -104,6 +104,18 @@ static TOOLS: [Tool; 20] = [
         "wg",
         "wireguard-tools",
         "behövs för Azure-tunnlar (WireGuard-nycklar och tunnel)",
+        false,
+    ),
+    tool(
+        "nginx",
+        "nginx",
+        "kör webbserver-tjänster med Nginx i labben",
+        false,
+    ),
+    tool(
+        "apache2",
+        "apache2",
+        "kör webbserver-tjänster med Apache i labben",
         false,
     ),
     tool(
@@ -225,6 +237,11 @@ mod tests {
         );
         let az = t.iter().find(|x| x.cmd == "az").unwrap();
         assert!(az.manual && az.package.is_empty() && !az.required);
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "nginx" && x.package == "nginx" && !x.manual)
+        );
+        assert!(t.iter().any(|x| x.cmd == "apache2" && x.package == "apache2"));
     }
 
     #[test]
