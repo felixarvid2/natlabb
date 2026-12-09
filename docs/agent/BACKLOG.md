@@ -78,7 +78,7 @@ Gemensamt för uppgifterna nedan:
   validering och tester; MCP-schemat och AI-anvisningarna beskriver dem. Mallen "webbserver"
   har en webbserver (Nginx) och en klient på en switch i nätet 10.30.0.0/24, med test.
   README beskriver tjänstefälten, mallen och den uppdaterade mallistan.
-- [ ] DNS-server (Bind9 och dnsmasq).
+- [x] DNS-server (Bind9 och dnsmasq).
   Tjänst DNS med motor Bind9 **och** dnsmasq: zoner med A-, AAAA-, CNAME-, MX- och PTR-poster
   (tabell i inspektorn), valfri vidarebefordran till en annan DNS i labbet, och lyssnande adress.
   Datorer i labbet ska kunna få DNS-servern som namnserver (fält på noden; skriv en egen
@@ -86,6 +86,40 @@ Gemensamt för uppgifterna nedan:
   DHCP-servern i `src/dhcp.rs` kan redan dela ut DNS; koppla ihop så att den föreslår labbets
   DNS-server. Palettpost "DNS-server". Riktigt test: `dig`/`nslookup` eller `getent hosts` från
   en dator får rätt svar, för båda motorerna.
+  Delad i tre mindre uppgifter nedan: först modellen, motorerna och planen, sedan valideringen
+  och gränssnittet, sist nodens namnserver, DHCP och CLI/MCP.
+- [x] DNS-tjänster: modell, motorer, konfiguration och plan (Bind9 och dnsmasq).
+  `ServiceKind::Dns`, `ServiceEngine::{Bind9, Dnsmasq}`, `DnsRecord`, `DnsRecordKind` och
+  `Zone` i `src/model.rs`; `Service` har fått `zones`, `forwarders` och `listen` med
+  serde-standardvärden, så gamla labbfiler laddas som förut. `ServiceEngine::for_kind`
+  filtrerar motorerna per tjänsteslag, och `Service::port` ger 80 eller 53.
+  `src/dns.rs` skriver `named.conf` och en zonfil per zon för Bind9, samt `dnsmasq.conf` för
+  dnsmasq; posterna blir SOA/NS och A, AAAA, CNAME, MX och PTR, med vidarebefordran och
+  lyssnande adress. Fula namn och adresser lämnas bort, så en labbfil inte kan smyga in egna
+  rader. Servern startas i nodens namnrymd på port 53 och stoppas med pid-filen. Bind9 körs
+  som en kopia i tjänstekatalogen, eftersom Ubuntus AppArmor-profil bara gäller
+  `/usr/sbin/named`. `allow.rs` har regler för kopian, dnsmasq-formen och det fasta skriptet;
+  `deps.rs` och paketets `Suggests` har `bind9`. Planen startar tjänsten efter adresserna och
+  rutterna, med `undo` för både filerna och processen; förhandsgranskningen visar "startar
+  DNS-servern (Bind9) på NOD". `Edit::SetDevice` skapar rätt slags tjänst för motorn. Riktigt
+  test i `tests/real_dns.rs` frågar `dig` om alla posttyper för båda motorerna.
+  Klart: Modellen, motorerna och konfigurationen för Bind9 och dnsmasq, reglerna i
+  `allow`/`deps`, planens start och stopp med ångra, raden i förhandsgranskningen,
+  tjänsteslaget från `service_engine`, `Suggests: bind9`, README:s krav och modultabell,
+  samt `tests/real_dns.rs` som frågar A, AAAA, CNAME, MX och PTR med `dig` för båda motorerna.
+- [ ] DNS-tjänster: validering, inspektorns zontabell och palettposten.
+  `validate` varnar för fel i zonnamn, postnamn och postvärden (A ska vara IPv4, AAAA IPv6,
+  CNAME/MX/PTR ett värdnamn), vidarebefordran och lyssnande adress som inte är adresser, och
+  för en server utan både zoner och vidarebefordran. Inspektorn får en DNS-sektion med motor,
+  lyssnande adress, vidarebefordran och en tabell för zoner och poster (lägg till och ta bort,
+  välj posttyp). Palettposten "DNS-server" skapar en dator med `Appliance::DnsServer` och en
+  DNS-tjänst; README får ett avsnitt om DNS-tjänster.
+- [ ] DNS: nodens namnserver, DHCP-koppling, CLI/MCP och dokumentation.
+  Ett fält på noden för namnservern skriver `/etc/netns/<nod>/resolv.conf` så att datorn i
+  labbet frågar labbets DNS-server, utan att röra värdens. DHCP-servern i `src/dhcp.rs`
+  föreslår labbets DNS-server. `Edit::SetDevice` och MCP-schemat får zoner, poster,
+  vidarebefordran, lyssnande adress och namnserver. README:s avsnitt om tjänster, enheter,
+  kommandon och mallistan uppdateras.
 - [ ] Lastbalanserare (HAProxy och Nginx).
   Tjänst lastbalanserare med motor HAProxy **och** Nginx (stream/http upstream): frontend-port,
   lista med backend-adresser och portar, algoritm (round robin, least connections, källa/IP-hash),

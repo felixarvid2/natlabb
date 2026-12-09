@@ -328,6 +328,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
 - DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. Wireshark kräver paketet `wireshark`.
+- DNS-tjänster kräver `bind9` (Bind9) eller `dnsmasq-base` (dnsmasq). Bind9 körs som en kopia i tjänstekatalogen, eftersom Ubuntus AppArmor-profil bara gäller `/usr/sbin/named`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
@@ -369,6 +370,7 @@ Källkoden ligger i `src/`:
 |---|---|
 | `model.rs` | Topologin: enheter, kablar och gränssnitt |
 | `plan.rs` | Kommandona som bygger, river och ändrar nätet |
+| `dns.rs` | DNS-tjänsterna: konfiguration och zoner för Bind9 och dnsmasq |
 | `validate.rs` | Kontrollerna före bygget |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |

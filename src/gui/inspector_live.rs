@@ -10,7 +10,7 @@ use super::*;
 use crate::dhcp;
 use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
-use crate::model::{DhcpRelay, DhcpServer, Node, Service, ServiceEngine};
+use crate::model::{DhcpRelay, DhcpServer, Node, Service, ServiceEngine, ServiceKind};
 use crate::services;
 
 /// Utdata från en avläsning.
@@ -257,7 +257,7 @@ pub(super) fn services_section(
                     egui::ComboBox::from_id_salt(("svc_engine", id, i))
                         .selected_text(s.engine.label())
                         .show_ui(ui, |ui| {
-                            for e in ServiceEngine::ALL {
+                            for e in ServiceEngine::for_kind(s.kind) {
                                 ui.selectable_value(&mut s.engine, e, e.label());
                             }
                         });
@@ -273,14 +273,16 @@ pub(super) fn services_section(
                     });
                     ui.end_row();
                 });
-            ui.label("Egen HTML");
-            ui.add(
-                egui::TextEdit::multiline(&mut s.page)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(4)
-                    .hint_text("tomt = en enkel sida med nodens namn och adress"),
-            );
+            if s.kind == ServiceKind::Web {
+                ui.label("Egen HTML");
+                ui.add(
+                    egui::TextEdit::multiline(&mut s.page)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(4)
+                        .hint_text("tomt = en enkel sida med nodens namn och adress"),
+                );
+            }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
             ui.add_space(4.0);

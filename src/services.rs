@@ -20,8 +20,13 @@
 //!
 //! Namnrymden har egna portar, så en webbserver på port 80 i labbet krockar
 //! aldrig med en webbserver på datorn.
+//!
+//! DNS-tjänsterna (Bind9 och dnsmasq) har egna filer, zoner och ett eget
+//! skript; `config`, `setup_argv` och `start_argv` skickar dem till
+//! `crate::dns`. Pid-filen heter `service.pid` för alla tjänster, så stoppet
+//! och liveinfon är desamma.
 
-use crate::model::{Node, Service, ServiceEngine, Topology};
+use crate::model::{Node, Service, ServiceEngine, ServiceKind, Topology};
 
 /// Mappen (som root) för tjänsternas filer.
 pub const RUN_DIR: &str = "/run/natlabb/svc";
@@ -32,9 +37,10 @@ pub const WEB_PORT: u16 = 80;
 /// `$0` i skalskriptet, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-service";
 
-/// Tjänstens port, eller tjänstens standardport om den är 0.
+/// Tjänstens port, eller tjänstens standardport om den är 0 (80 för
+/// webbservern och 53 för DNS-servern).
 pub fn port(s: &Service) -> u16 {
-    if s.port == 0 { WEB_PORT } else { s.port }
+    s.port()
 }
 
 /// Filerna för tjänst `index` på noden `node`.
@@ -245,13 +251,15 @@ fn apache_conf(p: &Paths, port: u16) -> String {
     )
 }
 
-/// Konfigurationen för tjänst `index` på `n`.
+/// Konfigurationen för tjänst `index` på `n`. DNS-tjänsterna sköts av
+/// `crate::dns`; `addr` behövs bara för zonen där, så den blir tom här.
 pub fn config(n: &Node, index: usize) -> String {
     let p = paths(&n.name, index);
     let s = &n.ns.services[index];
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
         ServiceEngine::Apache => apache_conf(&p, port(s)),
+        ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => crate::dns::config(n, index),
     }
 }
 
@@ -296,6 +304,12 @@ pub fn base64(text: &str) -> String {
 /// argv (utan `ip netns exec`, som planen lägger till) som skriver tjänstens
 /// konfiguration och startsida. `addr` hamnar på startsidan.
 pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
+    if matches!(
+        n.ns.services[index].engine,
+        ServiceEngine::Bind9 | ServiceEngine::Dnsmasq
+    ) {
+        return crate::dns::setup_argv(n, index, addr);
+    }
     let p = paths(&n.name, index);
     let page = page_html(&n.name, addr, &n.ns.services[index].page);
     [
@@ -310,9 +324,10 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     .to_vec()
 }
 
-/// Är `p` ett tjänsteprogram (nginx eller apache2)?
+/// Är `p` ett webbserverprogram (nginx eller apache2)? DNS-serverns egna
+/// start- och stoppkommandon finns i `crate::dns`.
 pub fn is_start(p: &str) -> bool {
-    ServiceEngine::from_program(p).is_some()
+    ServiceEngine::from_program(p).is_some_and(|e| e.kind() == ServiceKind::Web)
 }
 
 /// argv (utan `ip netns exec`) som startar tjänsten i bakgrunden. Programmet
@@ -336,6 +351,7 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
             "-f".to_string(),
             p.conf,
         ],
+        ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => crate::dns::start_argv(n, index),
     }
 }
 
@@ -396,6 +412,9 @@ pub fn start_line(argv: &[String]) -> Option<String> {
         _ => return None,
     };
     let e = ServiceEngine::from_program(prog)?;
+    if e.kind() != ServiceKind::Web {
+        return None;
+    }
     Some(format!("startar {} ({}) på {ns}", e.kind().label(), e.label()))
 }
 

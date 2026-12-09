@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 22] = [
+static TOOLS: [Tool; 23] = [
     tool(
         "ip",
         "iproute2",
@@ -89,7 +89,7 @@ static TOOLS: [Tool; 22] = [
     tool(
         "dnsmasq",
         "dnsmasq-base",
-        "behövs för DHCP-servrar och DHCP-relä i labben",
+        "behövs för DHCP-servrar, DHCP-relä och DNS-servrar (dnsmasq) i labben",
         false,
     ),
     tool("dhclient", "isc-dhcp-client", "DHCP-klient i datorerna", false),
@@ -116,6 +116,12 @@ static TOOLS: [Tool; 22] = [
         "apache2",
         "apache2",
         "kör webbserver-tjänster med Apache i labben",
+        false,
+    ),
+    tool(
+        "named",
+        "bind9",
+        "kör DNS-server-tjänster med Bind9 i labben",
         false,
     ),
     tool(
@@ -242,6 +248,10 @@ mod tests {
                 .any(|x| x.cmd == "nginx" && x.package == "nginx" && !x.manual)
         );
         assert!(t.iter().any(|x| x.cmd == "apache2" && x.package == "apache2"));
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "named" && x.package == "bind9" && !x.required)
+        );
     }
 
     #[test]

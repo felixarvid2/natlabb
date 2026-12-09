@@ -172,7 +172,7 @@ pub fn preview_with(
     let commands: Vec<Cmd> = plan.cmds().cloned().collect();
     let services: Vec<String> = commands
         .iter()
-        .filter_map(|c| crate::services::start_line(&c.argv))
+        .filter_map(|c| crate::services::start_line(&c.argv).or_else(|| crate::dns::start_line(&c.argv)))
         .collect();
 
     // Resurser som planen skapar, för att inte räkna deras egna justeringar som ändringar.
@@ -859,5 +859,14 @@ mod tests {
         old.node_mut(pc1).unwrap().pos = [5.0, 5.0];
         let p = pv(Some(&old), &t, None);
         assert!(p.services.is_empty());
+        // En DNS-server listas med sin egen motor.
+        let dns = crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine: crate::model::ServiceEngine::Dnsmasq,
+            ..crate::model::Service::default()
+        };
+        t.node_mut(pc1).unwrap().ns.services = vec![dns];
+        let p = pv(None, &t, None);
+        assert_eq!(p.services, ["startar DNS-servern (Dnsmasq) på pc1"]);
     }
 }

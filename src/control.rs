@@ -659,6 +659,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 let s = &mut n.ns.services[0];
                 if let Some(e) = service_engine {
                     s.engine = *e;
+                    // Motorn bestämmer slag av tjänst, så att en Bind9-motor
+                    // ger en DNS-server och inte en webbserver med fel motor.
+                    s.kind = e.kind();
                     parts.push(format!("tjänstemotor {}", e.label()));
                 }
                 if let Some(p) = service_port {
@@ -1915,6 +1918,15 @@ mod tests {
         assert_eq!(s[0].port, 0);
         assert_eq!(s[0].engine, ServiceEngine::Apache);
         assert_eq!(s[0].page, "<h1>Hej</h1>");
+        // En DNS-motor ger en DNS-tjänst, inte en webbserver.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "web1", "service_engine": "bind9"}),
+        )
+        .unwrap();
+        let s = &node(&t, "web1").ns.services;
+        assert_eq!(s[0].kind, crate::model::ServiceKind::Dns);
+        assert_eq!(s[0].engine, ServiceEngine::Bind9);
         // Andra fält lämnar tjänsterna i fred.
         apply(
             &mut t,

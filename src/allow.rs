@@ -57,6 +57,12 @@
 //!   `/run/natlabb/svc`. Deras skript, som skriver konfigurationen och
 //!   startsidan, är fast och får bara base64-kodat innehåll och en sådan
 //!   katalog.
+//! - **DNS-tjänster.** Bind9 körs bara som kopian `KATALOG/named -c
+//!   KATALOG/named.conf` i en tjänstekatalog (Ubuntus AppArmor-profil gäller
+//!   bara `/usr/sbin/named`), och dnsmasq bara som `--conf-file=KATALOG/
+//!   dnsmasq.conf --pid-file=KATALOG/service.pid` i en sådan katalog.
+//!   DNS-skriptet är fast och får en katalog, motorn `named` eller `dnsmasq`
+//!   och base64-kodat innehåll.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -369,6 +375,10 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
+    // Bind9 körs som en kopia i tjänstekatalogen, utan AppArmor-profilen.
+    if let Some(dir) = crate::dns::named_copy_dir(first) {
+        return named(ctx, dir, &argv[1..]);
+    }
     let prog = prog_name(first)?;
     let args = &argv[1..];
     match prog {
@@ -395,7 +405,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             Ok(())
         }
         "tcpdump" => tcpdump(args),
-        "dnsmasq" => dnsmasq(args),
+        "dnsmasq" => dnsmasq(ctx, args),
         "dhclient" => dhclient(args),
         "udhcpc" => udhcpc(args),
         "nginx" => nginx(ctx, args),
@@ -1203,7 +1213,18 @@ const DNSMASQ_FLAGS: &[&str] = &[
     "no-daemon",
 ];
 
-fn dnsmasq(args: &[String]) -> R {
+fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
+    // DNS-tjänsten: bara dnsmasq-konfigurationen och pid-filen i samma
+    // tjänstekatalog.
+    if let [c, p] = args
+        && let Some(conf) = c.strip_prefix("--conf-file=")
+        && let Some(dir) = conf.strip_suffix("/dnsmasq.conf")
+        && crate::dns::conf_ok(dir, conf)
+        && p == &format!("--pid-file={dir}/service.pid")
+    {
+        need_ns(ctx, "dnsmasq")?;
+        return Ok(());
+    }
     for a in args {
         let Some(body) = a.strip_prefix("--") else {
             return Err(format!("dnsmasq-argumentet {} är inte en --flagga", short(a)));
@@ -1320,6 +1341,20 @@ fn apache2(ctx: Ctx, args: &[String]) -> R {
         return Err(bad());
     }
     Ok(())
+}
+
+/// Bind9-kopian startas bara med tjänstens egen konfiguration i samma
+/// katalog, och bara inuti en namnrymd.
+fn named(ctx: Ctx, dir: &str, args: &[String]) -> R {
+    need_ns(ctx, "named")?;
+    let conf = format!("{dir}/named.conf");
+    match args {
+        [c, f] if c == "-c" && f == &conf => Ok(()),
+        _ => Err(format!(
+            "named får bara köras som `{dir}/named -c {conf}` i en tjänstekatalog under {}",
+            crate::services::RUN_DIR
+        )),
+    }
 }
 
 fn rm(args: &[String]) -> R {
@@ -1553,6 +1588,7 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 enum Script {
     DhcpSetup,
     ServiceSetup,
+    DnsSetup,
     Pcap,
     Fdb,
     AzInstall,
@@ -1578,6 +1614,12 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::ServiceSetup,
+        );
+        add(
+            ["sh", "-c", crate::dns::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::DnsSetup,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         let p = crate::capture::Point {
@@ -1682,6 +1724,28 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             base64_ok(conf)?;
             base64_ok(page)
+        }
+        Script::DnsSetup => {
+            let [n, dir, engine, files @ ..] = rest else {
+                return Err("DNS-skriptet tar katalog, motor och innehåll".into());
+            };
+            if n != crate::dns::SETUP_NAME {
+                return Err("DNS-skriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "DNS-serverns katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if !matches!(engine.as_str(), "named" | "dnsmasq") {
+                return Err(format!(
+                    "DNS-motorn {} är inte named eller dnsmasq",
+                    short(engine)
+                ));
+            }
+            files.iter().try_for_each(|a| base64_ok(a))
         }
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
@@ -2190,6 +2254,114 @@ mod tests {
             }
         }
         assert!(n > 200, "borde ha kontrollerat många kommandon, fick {n}");
+    }
+
+    #[test]
+    fn dns_commands_pass() {
+        for engine in [
+            crate::model::ServiceEngine::Bind9,
+            crate::model::ServiceEngine::Dnsmasq,
+        ] {
+            let mut t = Topology::default();
+            let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+            let n = t.node_mut(id).unwrap();
+            n.name = "pc1".into();
+            n.ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Dns,
+                engine,
+                zones: vec![crate::model::Zone {
+                    name: "example.se".into(),
+                    records: vec![crate::model::DnsRecord {
+                        name: "www".into(),
+                        kind: crate::model::DnsRecordKind::A,
+                        value: "10.50.0.2".into(),
+                        priority: 0,
+                    }],
+                }],
+                ..crate::model::Service::default()
+            }];
+            let opts = PlanOptions {
+                tap_owner_uid: None,
+                ovs_userspace: false,
+                wg_userspace: false,
+                mark: None,
+            };
+            let p = plan::build_plan(&t, &opts);
+            let mut cmds: Vec<Vec<String>> = p.cmds().map(|c| c.argv.clone()).collect();
+            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+            all_ok(&format!("DNS med {}", engine.label()), &cmds);
+            // Både filerna och processen har ångra-kommandon.
+            let undos = cmds.iter().map(|c| plan::cmd_line(c)).collect::<Vec<_>>();
+            assert!(
+                undos.iter().any(|u| u.contains("rm -rf /run/natlabb/svc/pc1/s0")),
+                "{undos:?}"
+            );
+            assert!(
+                undos
+                    .iter()
+                    .any(|u| u.contains("pkill -F /run/natlabb/svc/pc1/s0/service.pid")),
+                "{undos:?}"
+            );
+            // Kommandona finns med i planen.
+            assert!(
+                cmds.iter()
+                    .any(|c| c.iter().any(|a| a == crate::dns::setup_script()))
+            );
+            assert!(
+                cmds.iter()
+                    .any(|c| crate::dns::start_line(c).is_some_and(|l| l.contains(engine.label())))
+            );
+            // Nedrivningen stoppar servern och tar bort katalogen.
+            let down = plan::teardown_plan(&t);
+            let mut cmds: Vec<Vec<String>> = down.cmds().map(|c| c.argv.clone()).collect();
+            cmds.extend(down.cmds().filter_map(|c| c.undo.clone()));
+            all_ok(&format!("riv DNS med {}", engine.label()), &cmds);
+        }
+        // DNS-kopian får bara köras med sin egen konfiguration i katalogen.
+        ok("ip netns exec pc1 /run/natlabb/svc/pc1/s0/named -c /run/natlabb/svc/pc1/s0/named.conf");
+        deny("ip netns exec pc1 /run/natlabb/svc/pc1/s0/named -c /etc/bind/named.conf");
+        deny("ip netns exec pc1 /run/natlabb/svc/pc1/s0/named");
+        deny("/usr/sbin/named -c /etc/bind/named.conf");
+        deny("named -c /etc/bind/named.conf");
+        // dnsmasq DNS-formen kräver båda filerna i samma tjänstekatalog.
+        ok(
+            "ip netns exec pc1 dnsmasq --conf-file=/run/natlabb/svc/pc1/s0/dnsmasq.conf --pid-file=/run/natlabb/svc/pc1/s0/service.pid",
+        );
+        deny(
+            "ip netns exec pc1 dnsmasq --conf-file=/run/natlabb/svc/pc1/s0/dnsmasq.conf --pid-file=/run/natlabb/dhcp/pc1.pid",
+        );
+        deny(
+            "ip netns exec pc1 dnsmasq --conf-file=/etc/dnsmasq.conf --pid-file=/run/natlabb/svc/pc1/s0/service.pid",
+        );
+        deny(
+            "dnsmasq --conf-file=/run/natlabb/svc/pc1/s0/dnsmasq.conf --pid-file=/run/natlabb/svc/pc1/s0/service.pid",
+        );
+        // Skriptet tar bara en katalog, en motor och base64-innehåll.
+        let script = crate::dns::setup_script();
+        let dns = |dir: &str, engine: &str, content: &str| {
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                script.to_string(),
+                "natlabb-dns".to_string(),
+                dir.to_string(),
+                engine.to_string(),
+                content.to_string(),
+            ]
+        };
+        for a in [
+            dns("/run/natlabb/svc/pc1/s0", "named", "YQ=="),
+            dns("/run/natlabb/svc/pc1/s0", "dnsmasq", "YQ=="),
+        ] {
+            assert!(check_with(&a, &fake()).is_ok(), "{:?}", a);
+        }
+        for a in [
+            dns("/etc", "named", "YQ=="),
+            dns("/run/natlabb/svc/pc1/s0", "nginx", "YQ=="),
+            dns("/run/natlabb/svc/pc1/s0", "named", "inte base64"),
+        ] {
+            assert!(check_with(&a, &fake()).is_err(), "{:?}", a);
+        }
     }
 
     #[test]

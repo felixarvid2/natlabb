@@ -165,6 +165,10 @@ fn pidfile(a: &[&str]) -> Option<String> {
     if let Some(p) = crate::services::pid_in_argv(a) {
         return Some(p);
     }
+    // Bind9-kopian startas från tjänstekatalogen och skriver service.pid.
+    if let Some(dir) = a.first().and_then(|p| crate::dns::named_copy_dir(p)) {
+        return Some(format!("{dir}/service.pid"));
+    }
     let tokens: Vec<&str> = a
         .iter()
         .flat_map(|x| x.split_whitespace().collect::<Vec<_>>())
@@ -337,9 +341,19 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
-        [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
+        [prog, ..] if crate::services::is_start(prog) || crate::dns::named_copy_dir(prog).is_some() => {
+            process(&mut i, ns, &a)
+        }
         ["sh", "-c", script, ..] if *script == crate::services::setup_script() => {
             // Skriptet skriver tjänstens konfiguration och startsida.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::dns::setup_script() => {
+            // Skriptet skriver DNS-serverns konfiguration, zoner och
+            // kopia av Bind9.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
             i.res = Some(Resource::new(ResKind::File, dir, None));
             i.effect = Effect::Create;

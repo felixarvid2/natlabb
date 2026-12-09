@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use natlabb::deps;
-use natlabb::model::{NodeKind, Service, ServiceEngine, Topology};
+use natlabb::model::{NodeKind, Service, ServiceEngine, ServiceKind, Topology};
 
 /// Två datorer på en switch, där `p`w kör webbservern och `p`c hämtar sidan.
 fn web_lab(p: &str, engine: ServiceEngine) -> (Topology, natlabb::model::NodeId) {
@@ -54,7 +54,7 @@ fn web_server_answers_for_both_engines() {
         return;
     }
     let mut tried = 0;
-    for (i, engine) in ServiceEngine::ALL.into_iter().enumerate() {
+    for (i, engine) in ServiceEngine::for_kind(ServiceKind::Web).into_iter().enumerate() {
         if deps::find_in_path(engine.program()).is_none() {
             eprintln!(
                 "SKIPPAR webbservern med {}: {} saknas",
