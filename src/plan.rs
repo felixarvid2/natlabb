@@ -2041,7 +2041,7 @@ mod tests {
         assert!(l[1].starts_with("ip netns exec dt-r dnsmasq --port=0 "));
         assert!(l[1].contains("--dhcp-range=set:n0,192.168.10.100,192.168.10.110,255.255.255.0,3600s"));
         assert!(l[1].contains("--dhcp-option=tag:n0,3,192.168.10.1"));
-        let c = dhcp::client_argv(client(), "dt-pc", "eth0").join(" ");
+        let c = cmd_line(&dhcp::client_argv(client(), "dt-pc", "eth0"));
         assert_eq!(l[2], format!("ip netns exec dt-pc {c}"));
         assert_eq!(l.len(), 3);
         // Skriptet visas som en heredoc, inte som en lång citerad sträng.
@@ -2160,7 +2160,7 @@ mod tests {
         let v = dp(&old, &new2);
         assert!(v.contains(&"pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid".to_string()));
         assert!(!v.iter().any(|x| x.contains("dt-r.pid")));
-        let c = dhcp::client_argv(client(), "dt-pc", "eth0").join(" ");
+        let c = cmd_line(&dhcp::client_argv(client(), "dt-pc", "eth0"));
         assert!(v.contains(&format!("ip netns exec dt-pc {c}")));
         // Tomt till nät och nät till tomt ger samma som bygg och rivning.
         let e = Topology::default();
