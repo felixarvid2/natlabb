@@ -6,7 +6,9 @@ mod common;
 
 use common::*;
 use natlabb::deps;
-use natlabb::model::{NodeKind, Service, ServiceEngine, ServiceKind, Topology};
+use natlabb::model::{
+    Backend, BalanceAlgorithm, NodeId, NodeKind, Service, ServiceEngine, ServiceKind, Topology,
+};
 
 /// Två datorer på en switch, där `p`w kör webbservern och `p`c hämtar sidan.
 fn web_lab(p: &str, engine: ServiceEngine) -> (Topology, natlabb::model::NodeId) {
@@ -113,5 +115,126 @@ fn web_server_answers_for_both_engines() {
     }
     if tried == 0 {
         eprintln!("SKIPPAR webbservern: varken nginx eller apache2 finns");
+    }
+}
+
+/// Två webbservrar, en lastbalanserare och en klient på en switch. Klienten
+/// hämtar sidan genom lastbalanseraren, som delar trafiken mellan servrarna.
+fn balance_lab(p: &str, engine: ServiceEngine) -> (Topology, NodeId) {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, &format!("{p}sw"));
+    let w1 = node(&mut t, NodeKind::Pc, &format!("{p}a"));
+    let w2 = node(&mut t, NodeKind::Pc, &format!("{p}b"));
+    let lb = node(&mut t, NodeKind::Pc, &format!("{p}lb"));
+    let cli = node(&mut t, NodeKind::Pc, &format!("{p}c"));
+    for (i, (n, addr)) in [
+        (w1, "10.72.1.1/24"),
+        (w2, "10.72.1.2/24"),
+        (lb, "10.72.1.3/24"),
+        (cli, "10.72.1.4/24"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cable(&mut t, (sw, &format!("{p}-{i}"), None), (n, "eth0", Some(addr)));
+    }
+    // Webbservrarna svarar på port 80 med varsin startsida.
+    t.node_mut(w1).unwrap().ns.services = vec![Service::default()];
+    t.node_mut(w2).unwrap().ns.services = vec![Service::default()];
+    t.node_mut(lb).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Balancer,
+        engine,
+        backends: vec![
+            Backend {
+                address: "10.72.1.1".into(),
+                port: 0,
+            },
+            Backend {
+                address: "10.72.1.2".into(),
+                port: 0,
+            },
+        ],
+        algorithm: BalanceAlgorithm::Roundrobin,
+        ..Service::default()
+    }];
+    (t, lb)
+}
+
+#[test]
+fn load_balancer_answers_for_both_engines() {
+    if !real("load_balancer_answers_for_both_engines") {
+        return;
+    }
+    for prog in ["curl", "nginx"] {
+        if deps::find_in_path(prog).is_none() {
+            eprintln!("SKIPPAR load_balancer_answers_for_both_engines: `{prog}` saknas");
+            return;
+        }
+    }
+    let mut tried = 0;
+    for (i, engine) in ServiceEngine::for_kind(ServiceKind::Balancer)
+        .into_iter()
+        .enumerate()
+    {
+        if deps::find_in_path(engine.program()).is_none() {
+            eprintln!(
+                "SKIPPAR lastbalanseraren med {}: {} saknas",
+                engine.label(),
+                engine.program()
+            );
+            continue;
+        }
+        tried += 1;
+        // Eget prefix per motor ("lb0", "lb1"), se den andra testfilen.
+        let p = format!("lb{i}");
+        let mut lab = Lab::new();
+        let (t, lb) = balance_lab(&p, engine);
+        lab.apply(&t);
+
+        // Lastbalanseraren svarar, och varvturen skickar trafiken till båda
+        // webbservrarna.
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..6 {
+            let r = fetch(&format!("{p}c"), "http://10.72.1.3/");
+            assert!(r.ok, "{} svarade inte: {}", engine.label(), r.text());
+            seen.push(r.stdout);
+        }
+        let a = seen.iter().filter(|s| s.contains(&format!("{p}a"))).count();
+        let b = seen.iter().filter(|s| s.contains(&format!("{p}b"))).count();
+        assert!(
+            a > 0 && b > 0,
+            "{}: bara {a} sidor från a och {b} från b: {seen:?}",
+            engine.label()
+        );
+
+        // En ändrad port startar om lastbalanseraren med den nya porten.
+        let mut t2 = t.clone();
+        t2.node_mut(lb).unwrap().ns.services[0].port = 8080;
+        lab.apply_diff(&t, &t2);
+        let r = fetch(&format!("{p}c"), "http://10.72.1.3:8080/");
+        assert!(
+            r.ok && (r.stdout.contains(&format!("{p}a")) || r.stdout.contains(&format!("{p}b"))),
+            "{} på port 8080: {}",
+            engine.label(),
+            r.text()
+        );
+
+        // Nedrivningen stoppar processen och tar bort filerna.
+        lab.teardown();
+        assert!(
+            !std::path::Path::new(&natlabb::services::node_dir(&format!("{p}lb"))).exists(),
+            "{}: lastbalanserarens katalog finns kvar",
+            engine.label()
+        );
+        assert!(
+            !netns_exists(&format!("{p}lb")),
+            "{}: namnrymden finns kvar",
+            engine.label()
+        );
+        let ps = run(&["pgrep", "-f", &format!("/run/natlabb/svc/{p}lb/")]);
+        assert!(!ps.ok, "{}: processen körs kvar: {}", engine.label(), ps.text());
+    }
+    if tried == 0 {
+        eprintln!("SKIPPAR lastbalanseraren: varken haproxy eller nginx finns");
     }
 }

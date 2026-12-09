@@ -2749,6 +2749,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lastbalanseraren_startas_och_rivs() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "lb-sw");
+        let lb = named(&mut t, NodeKind::Pc, "lb-node");
+        let l = t.add_link(sw, lb);
+        t.link_mut(l).unwrap().b.iface.name = "eth0".into();
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.59.0.1/24".into()];
+        t.node_mut(lb).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Haproxy,
+            backends: vec![crate::model::Backend {
+                address: "10.59.0.2".into(),
+                port: 0,
+            }],
+            ..crate::model::Service::default()
+        }];
+        let p = build_plan(&t, &PlanOptions::default());
+        let start = p.cmds().find(|c| c.argv.iter().any(|a| a == "haproxy")).unwrap();
+        // HAProxy får konfigurationen med `-f` och pid-filen med `-p`, i bakgrunden.
+        let i = start.argv.iter().position(|a| a == "haproxy").unwrap();
+        assert_eq!(
+            &start.argv[i + 1..],
+            [
+                "-f",
+                "/run/natlabb/svc/lb-node/s0/service.conf",
+                "-p",
+                "/run/natlabb/svc/lb-node/s0/service.pid",
+                "-D"
+            ]
+        );
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        // Ångra-kommandot stoppar processen med pid-filen.
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/lb-node/s0/service.pid"].map(String::from)[..])
+        );
+        // Konfigurationen skrivs före starten och tas bort av ångra-kommandot.
+        let setup = p.cmds().find(|c| c.argv[0] == "sh").unwrap();
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/lb-node/s0"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar lastbalanseraren före namnrymden.
+        let down = teardown_plan(&t);
+        let v = lines(&down);
+        let kill = down
+            .cmds()
+            .position(|c| c.argv.iter().any(|a| a == crate::services::STOP_NAME))
+            .unwrap();
+        assert!(kill < v.iter().position(|x| x == "ip netns del lb-node").unwrap());
+        assert!(stops(&down, "/run/natlabb/svc/lb-node/s0/service.pid"));
+        // En ändrad port startar bara om lastbalanseraren, inte noden.
+        let mut new = t.clone();
+        new.node_mut(lb).unwrap().ns.services[0].port = 8080;
+        let d = diff_plan(&t, &new, &PlanOptions::default());
+        assert!(stops(&d, "/run/natlabb/svc/lb-node/s0/service.pid"));
+        assert!(
+            lines(&d)
+                .iter()
+                .any(|x| x.contains("ip netns exec lb-node haproxy "))
+        );
+        assert!(!lines(&d).contains(&"ip netns del lb-node".to_string()));
+    }
+
     fn dns_topo() -> (Topology, NodeId) {
         let mut t = Topology::default();
         let sw = named(&mut t, NodeKind::Switch, "dn-sw");

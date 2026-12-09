@@ -172,7 +172,7 @@ pub fn preview_with(
     let commands: Vec<Cmd> = plan.cmds().cloned().collect();
     let services: Vec<String> = commands
         .iter()
-        .filter_map(|c| crate::services::start_line(&c.argv))
+        .filter_map(|c| crate::services::start_line(desired, &c.argv))
         .collect();
 
     // Resurser som planen skapar, för att inte räkna deras egna justeringar som ändringar.
@@ -859,5 +859,20 @@ mod tests {
         old.node_mut(pc1).unwrap().pos = [5.0, 5.0];
         let p = pv(Some(&old), &t, None);
         assert!(p.services.is_empty());
+    }
+
+    #[test]
+    fn balancer_is_listed_as_starting() {
+        let mut t = lab();
+        let pc1 = t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+        // Nginx passar både webbservern och lastbalanseraren; raden följer
+        // tjänsteslaget i noden.
+        t.node_mut(pc1).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Balancer,
+            engine: crate::model::ServiceEngine::Nginx,
+            ..crate::model::Service::default()
+        }];
+        let p = pv(None, &t, None);
+        assert_eq!(p.services, ["startar lastbalanseraren (Nginx) på pc1"]);
     }
 }

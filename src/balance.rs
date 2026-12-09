@@ -29,6 +29,28 @@ pub fn config(n: &Node, index: usize) -> String {
     }
 }
 
+/// Problem med lastbalanserarens backends. En adress som inte är välformad
+/// lämnas bort när konfigurationen skrivs, så den varnas om här.
+pub fn problems(s: &Service) -> Vec<String> {
+    let mut out = Vec::new();
+    if s.backends.is_empty() {
+        out.push(
+            "Lastbalanseraren har inga backends, så den kan inte skicka vidare någon trafik. \
+             Lägg till servrarna den ska dela trafiken mellan."
+                .into(),
+        );
+    }
+    for b in &s.backends {
+        if b.address.trim().parse::<IpAddr>().is_err() {
+            out.push(format!(
+                "\"{}\" är inte en giltig adress för en backend, så den lämnas bort.",
+                b.address
+            ));
+        }
+    }
+    out
+}
+
 /// Backendarnas adress och port som de skrivs i konfigurationen, med
 /// hakparenteser runt IPv6. En adress som inte är välformad lämnas bort.
 fn backend_addr(b: &Backend) -> Option<(String, u16)> {
@@ -257,5 +279,23 @@ mod tests {
         // En motor som inte passar lastbalanseraren ger ingen konfiguration.
         let a = node(ServiceEngine::Apache);
         assert!(config(&a, 0).is_empty());
+    }
+
+    #[test]
+    fn problem_med_backends() {
+        let mut n = node(ServiceEngine::Haproxy);
+        // En lastbalanserare utan backends kan inte skicka vidare något.
+        let p = problems(&n.ns.services[0]);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].contains("inga backends"));
+        // Bara de felformade adresserna varnas om.
+        n.ns.services[0].backends = vec![
+            backend("10.0.0.2", 0),
+            backend("inte-en-adress", 80),
+            backend("", 0),
+        ];
+        let p = problems(&n.ns.services[0]);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p.iter().all(|m| m.contains("lämnas bort")));
     }
 }

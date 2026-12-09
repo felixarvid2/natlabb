@@ -168,7 +168,33 @@ Bara välformade IP-adresser skrivs; det som inte är en adress visas som en var
 
 En DHCP-server som saknar egen DNS-lista (`dns`) föreslår labbets DNS-server till klienterna (DHCP-option 6). Labbets DNS-server är den första noden med en DNS-tjänst: tjänstens lyssnande adress, annars nodens första adress. Finns ingen DNS-server i labbet får klienterna ingen DNS-server alls, precis som förut.
 
-## Routingtabell, ARP och MAC-tabell
+## Lastbalanserare
+
+En nod med egen namnrymd kan köra en lastbalanserare med **HAProxy** eller **Nginx**. Tjänsten har samma katalog och samma start och stopp som webbservern, och den delar trafiken mellan **backends** (adress och port). En labbfil kan till exempel innehålla:
+
+```json
+"services": [{
+  "kind": "balancer",
+  "engine": "haproxy",
+  "port": 80,
+  "backends": [
+    {"address": "10.0.0.2", "port": 0},
+    {"address": "10.0.0.3", "port": 80}
+  ],
+  "algorithm": "roundrobin",
+  "health_check": true
+}]
+```
+
+- **Algoritm** är `roundrobin` (varvtur), `leastconn` (minst antal anslutningar) eller `source` (samma klientadress hamnar på samma backend).
+- **Hälsokontroll** slår på HAProxy:s `check` för backends. Med den av skriver Nginx `max_fails=0`, så att en backend inte tas ur rullningen efter ett fel.
+- **Port** 0 betyder standardporten 80, både för lastbalanseraren och för en backend.
+
+Nginx passar både webbservern och lastbalanseraren, och de andra motorerna passar bara sitt eget tjänsteslag. En backend-adress som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. IPv6 skrivs inom hakparenteser. Valideringen före bygget varnar för en lastbalanserare utan backends, för en backend med felformad adress och för en motor som inte passar tjänsteslaget.
+
+HAProxy startas med `-f service.conf -p service.pid -D` i tjänstens namnrymd och skriver sin pid-fil i tjänstens katalog under `/run/natlabb/svc`. Lastbalanseraren kräver paketet `haproxy`. Riktigt test i `tests/real_services.rs` hämtar en sida genom lastbalanseraren för båda motorerna, kontrollerar att varvturen når båda webbservrarna och att en ändrad port startar om den.
+
+## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
 
@@ -388,7 +414,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.

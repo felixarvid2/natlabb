@@ -52,8 +52,9 @@
 //!   (`tcpdump -w`, fångstfil) bara under hemkatalog, `/tmp`, `/var/tmp`,
 //!   `/run/user`, `/run/natlabb`, `/mnt` och `/media`.
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
-//!   -e KATALOG/error.log` och `apache2` bara som `-d KATALOG -f
-//!   KATALOG/service.conf`, alltid i en tjänstekatalog under
+//!   -e KATALOG/error.log`, `apache2` bara som `-d KATALOG -f
+//!   KATALOG/service.conf` och `haproxy` bara som `-f KATALOG/service.conf
+//!   -p KATALOG/service.pid -D`, alltid i en tjänstekatalog under
 //!   `/run/natlabb/svc`. Deras skript, som skriver konfigurationen och
 //!   startsidan, är fast och får bara base64-kodat innehåll och en sådan
 //!   katalog. Stoppskriptet är fast och får bara en pid-fil där; det väntar
@@ -420,6 +421,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "udhcpc" => udhcpc(args),
         "nginx" => nginx(ctx, args),
         "apache2" => apache2(ctx, args),
+        "haproxy" => haproxy(ctx, args),
         "pkill" => match args {
             // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
             [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
@@ -1392,6 +1394,29 @@ fn apache2(ctx: Ctx, args: &[String]) -> R {
         return Err(bad());
     };
     if d != "-d" || f != "-f" || !crate::services::dir_ok(dir) || conf != &format!("{dir}/service.conf") {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// HAProxy startas bara med tjänstens egen konfiguration och pid-fil, i
+/// bakgrunden (`-D`). `-f` och `-p` är de enda flaggorna.
+fn haproxy(ctx: Ctx, args: &[String]) -> R {
+    need_ns(ctx, "haproxy")?;
+    let bad = || {
+        "haproxy får bara köras som `haproxy -f KATALOG/service.conf -p KATALOG/service.pid -D` i en tjänstekatalog under /run/natlabb/svc"
+            .to_string()
+    };
+    let [f, conf, p, pid, d] = args else {
+        return Err(bad());
+    };
+    if f != "-f" || p != "-p" || d != "-D" {
+        return Err(bad());
+    }
+    let Some(dir) = conf.strip_suffix("/service.conf") else {
+        return Err(bad());
+    };
+    if !crate::services::dir_ok(dir) || pid != &format!("{dir}/service.pid") {
         return Err(bad());
     }
     Ok(())
@@ -2878,6 +2903,16 @@ mod tests {
                 page: "<h1>hej</h1>".into(),
                 ..crate::model::Service::default()
             },
+            crate::model::Service {
+                kind: crate::model::ServiceKind::Balancer,
+                engine: crate::model::ServiceEngine::Haproxy,
+                port: 8081,
+                backends: vec![crate::model::Backend {
+                    address: "10.55.0.2".into(),
+                    port: 0,
+                }],
+                ..crate::model::Service::default()
+            },
         ];
         t
     }
@@ -2902,9 +2937,10 @@ mod tests {
             );
         }
         all_ok("tjänster", &cmds);
-        // Båda motorerna och båda portarna finns med.
+        // Motorerna och portarna finns med, även lastbalanserarens HAProxy.
         assert!(cmds.iter().any(|c| c.contains(&"nginx".to_string())));
         assert!(cmds.iter().any(|c| c.contains(&"apache2".to_string())));
+        assert!(cmds.iter().any(|c| c.contains(&"haproxy".to_string())));
     }
 
     #[test]
@@ -2938,6 +2974,21 @@ mod tests {
         deny("apache2 -f /run/natlabb/svc/srv1/s0/service.conf");
         deny("apache2 -d /tmp -f /tmp/service.conf");
         deny("apache2 -d /run/natlabb/svc/srv1/s0 -f /run/natlabb/svc/srv1/s0/service.conf -D FOREGROUND");
+        ok(
+            "ip netns exec srv1 haproxy -f /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/service.pid -D",
+        );
+        // HAProxy bara i en namnrymd och med tjänstens egen katalog.
+        deny("haproxy -f /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/service.pid -D");
+        deny("ip netns exec srv1 haproxy -f /tmp/haproxy.cfg -p /run/natlabb/svc/srv1/s0/service.pid -D");
+        deny(
+            "ip netns exec srv1 haproxy -f /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/annan.pid -D",
+        );
+        deny(
+            "ip netns exec srv1 haproxy -f /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/service.pid",
+        );
+        deny(
+            "ip netns exec srv1 haproxy -f /run/natlabb/svc/srv1/s0/service.conf -p /run/natlabb/svc/srv1/s0/service.pid -D -d",
+        );
         // Bara pid-filer får stoppas, och bara under Nätlabbs mappar.
         deny("pkill -F /etc/x.pid");
         deny("pkill -F /run/natlabb/svc/srv1/s0/service.conf");
