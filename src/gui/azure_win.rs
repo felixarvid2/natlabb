@@ -38,7 +38,11 @@ enum Msg {
     Checked(Result<Option<Account>, String>),
     Subs(Result<Vec<Subscription>, String>),
     Vms(Result<Vec<AzVm>, String>),
-    VmAction { key: String, what: &'static str, res: Result<(), String> },
+    VmAction {
+        key: String,
+        what: &'static str,
+        res: Result<(), String>,
+    },
     LoggedOut(Result<(), String>),
 }
 
@@ -159,7 +163,11 @@ impl AzureWindow {
     }
 
     fn load_all(&mut self) {
-        let sub = self.account.as_ref().map(|a| a.subscription_id.clone()).unwrap_or_default();
+        let sub = self
+            .account
+            .as_ref()
+            .map(|a| a.subscription_id.clone())
+            .unwrap_or_default();
         self.spawn(|| Msg::Subs(azure::subscriptions().map_err(|e| format!("{e:#}"))));
         self.spawn(move || Msg::Vms(azure::list_vms(&sub).map_err(|e| format!("{e:#}"))));
     }
@@ -193,7 +201,9 @@ impl AzureWindow {
                 false
             }
             Msg::Subs(Err(e)) => {
-                self.error = Some(format!("Kunde inte hämta prenumerationerna: {e}. Tryck på Uppdatera."));
+                self.error = Some(format!(
+                    "Kunde inte hämta prenumerationerna: {e}. Tryck på Uppdatera."
+                ));
                 false
             }
             Msg::Vms(Ok(v)) => {
@@ -204,7 +214,9 @@ impl AzureWindow {
             }
             Msg::Vms(Err(e)) => {
                 self.vms_loaded = true;
-                self.error = Some(format!("Kunde inte hämta VM:arna: {e}. Kontrollera att du är inloggad och tryck på Uppdatera."));
+                self.error = Some(format!(
+                    "Kunde inte hämta VM:arna: {e}. Kontrollera att du är inloggad och tryck på Uppdatera."
+                ));
                 false
             }
             Msg::VmAction { key, what, res } => {
@@ -250,7 +262,9 @@ impl AzureWindow {
                 }
                 LoginState::Failed(e) => {
                     self.login = None;
-                    self.error = Some(format!("Inloggningen misslyckades: {e}. Tryck på Logga in för att försöka igen."));
+                    self.error = Some(format!(
+                        "Inloggningen misslyckades: {e}. Tryck på Logga in för att försöka igen."
+                    ));
                 }
                 s => self.login_state = s,
             }
@@ -263,7 +277,11 @@ impl AzureWindow {
 
     fn run_vm_action(&mut self, vm: &AzVm, start: bool) {
         let cfg = AzureConfig {
-            subscription: self.account.as_ref().map(|a| a.subscription_id.clone()).unwrap_or_default(),
+            subscription: self
+                .account
+                .as_ref()
+                .map(|a| a.subscription_id.clone())
+                .unwrap_or_default(),
             resource_group: vm.resource_group.clone(),
             vm_name: vm.name.clone(),
             ..Default::default()
@@ -272,8 +290,16 @@ impl AzureWindow {
         self.pending.insert(k.clone());
         let what = if start { "starta" } else { "stoppa" };
         self.spawn(move || {
-            let res = if start { azure::start_vm(&cfg) } else { azure::stop_vm(&cfg) };
-            Msg::VmAction { key: k, what, res: res.map_err(|e| format!("{e:#}")) }
+            let res = if start {
+                azure::start_vm(&cfg)
+            } else {
+                azure::stop_vm(&cfg)
+            };
+            Msg::VmAction {
+                key: k,
+                what,
+                res: res.map_err(|e| format!("{e:#}")),
+            }
         });
     }
 
@@ -302,9 +328,12 @@ impl AzureWindow {
             .default_width(760.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.content_rect().height() - 120.0).show(ui, |ui| {
-                    self.ui(ui, ctx, &mut intents);
-                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(ctx.content_rect().height() - 120.0)
+                    .show(ui, |ui| {
+                        self.ui(ui, ctx, &mut intents);
+                    });
             });
         self.open = open;
 
@@ -325,7 +354,9 @@ impl AzureWindow {
                     }
                     self.login = None;
                 }
-                Intent::Logout => self.spawn(|| Msg::LoggedOut(azure::logout().map_err(|e| format!("{e:#}")))),
+                Intent::Logout => {
+                    self.spawn(|| Msg::LoggedOut(azure::logout().map_err(|e| format!("{e:#}"))))
+                }
                 Intent::Refresh => {
                     self.error = None;
                     self.load_all();
@@ -350,7 +381,11 @@ impl AzureWindow {
                 }
                 Intent::CancelStop => self.confirm_stop = None,
                 Intent::Add(vm) => {
-                    let subscription = self.account.as_ref().map(|a| a.subscription_id.clone()).unwrap_or_default();
+                    let subscription = self
+                        .account
+                        .as_ref()
+                        .map(|a| a.subscription_id.clone())
+                        .unwrap_or_default();
                     action = Some(AzureAction::AddToDrawing { vm, subscription });
                 }
                 Intent::Install => action = Some(AzureAction::InstallAz),
@@ -375,7 +410,11 @@ impl AzureWindow {
                 ui.add_space(4.0);
                 ui.label("Eller installera själv. Kopiera och kör:");
                 let mut text = self.help.clone();
-                ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
                 if ui.button("Jag har installerat det, kolla igen").clicked() {
                     intents.push(Intent::Recheck);
                 }
@@ -442,13 +481,17 @@ impl AzureWindow {
         if let Some(a) = &acc {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("Inloggad som {} \u{2013} prenumeration", a.user));
-                egui::ComboBox::from_id_salt("azure_sub").selected_text(&a.subscription_name).show_ui(ui, |ui| {
-                    for s in &self.subs {
-                        if ui.selectable_label(s.id == a.subscription_id, &s.name).clicked() && s.id != a.subscription_id {
-                            intents.push(Intent::SetSub(s.id.clone()));
+                egui::ComboBox::from_id_salt("azure_sub")
+                    .selected_text(&a.subscription_name)
+                    .show_ui(ui, |ui| {
+                        for s in &self.subs {
+                            if ui.selectable_label(s.id == a.subscription_id, &s.name).clicked()
+                                && s.id != a.subscription_id
+                            {
+                                intents.push(Intent::SetSub(s.id.clone()));
+                            }
                         }
-                    }
-                });
+                    });
                 if ui.button("Uppdatera").clicked() {
                     intents.push(Intent::Refresh);
                 }
@@ -476,50 +519,64 @@ impl AzureWindow {
             return;
         }
         let vms = self.vms.clone();
-        egui::Grid::new("azure_vms").striped(true).num_columns(6).spacing([12.0, 6.0]).show(ui, |ui| {
-            for h in ["Namn", "Resursgrupp", "Läge", "Publik IP", "OS", ""] {
-                ui.label(RichText::new(h).strong());
-            }
-            ui.end_row();
-            for vm in &vms {
-                let k = key(vm);
-                let busy = self.pending.contains(&k);
-                // Plats och storlek visas när man håller över namnet, så att
-                // tabellen och knapparna får plats i fönstret.
-                ui.label(RichText::new(&vm.name).strong())
-                    .on_hover_text(format!("{} i {}", vm.size, vm.location));
-                ui.label(&vm.resource_group);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                    let c = if vm.running() { Color32::from_rgb(80, 200, 110) } else { Color32::from_gray(130) };
-                    ui.painter().circle_filled(r.center(), 4.5, c);
-                    ui.label(vm.power_state.trim_start_matches("VM "));
-                });
-                ui.label(if vm.public_ip.is_empty() { "\u{2013}" } else { &vm.public_ip });
-                ui.label(&vm.os_type);
-                ui.horizontal(|ui| {
-                    let problem = vm.problem();
-                    let add = ui.add_enabled(vm.is_linux(), egui::Button::new("Lägg till"));
-                    let add = match &problem {
-                        Some(p) => add.on_hover_text(p).on_disabled_hover_text(p),
-                        None => add.on_hover_text("Lägger VM:en i ritningen, så att du kan dra en kabel till den"),
-                    };
-                    if add.clicked() {
-                        intents.push(Intent::Add(vm.clone()));
-                    }
-                    if busy {
-                        ui.spinner();
-                    } else if vm.running() {
-                        if ui.button("Stoppa").clicked() {
-                            intents.push(Intent::AskStop(k.clone()));
-                        }
-                    } else if ui.button("Starta").clicked() {
-                        intents.push(Intent::Start(vm.clone()));
-                    }
-                });
+        egui::Grid::new("azure_vms")
+            .striped(true)
+            .num_columns(6)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                for h in ["Namn", "Resursgrupp", "Läge", "Publik IP", "OS", ""] {
+                    ui.label(RichText::new(h).strong());
+                }
                 ui.end_row();
-            }
-        });
+                for vm in &vms {
+                    let k = key(vm);
+                    let busy = self.pending.contains(&k);
+                    // Plats och storlek visas när man håller över namnet, så att
+                    // tabellen och knapparna får plats i fönstret.
+                    ui.label(RichText::new(&vm.name).strong())
+                        .on_hover_text(format!("{} i {}", vm.size, vm.location));
+                    ui.label(&vm.resource_group);
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                        let c = if vm.running() {
+                            Color32::from_rgb(80, 200, 110)
+                        } else {
+                            Color32::from_gray(130)
+                        };
+                        ui.painter().circle_filled(r.center(), 4.5, c);
+                        ui.label(vm.power_state.trim_start_matches("VM "));
+                    });
+                    ui.label(if vm.public_ip.is_empty() {
+                        "\u{2013}"
+                    } else {
+                        &vm.public_ip
+                    });
+                    ui.label(&vm.os_type);
+                    ui.horizontal(|ui| {
+                        let problem = vm.problem();
+                        let add = ui.add_enabled(vm.is_linux(), egui::Button::new("Lägg till"));
+                        let add = match &problem {
+                            Some(p) => add.on_hover_text(p).on_disabled_hover_text(p),
+                            None => add.on_hover_text(
+                                "Lägger VM:en i ritningen, så att du kan dra en kabel till den",
+                            ),
+                        };
+                        if add.clicked() {
+                            intents.push(Intent::Add(vm.clone()));
+                        }
+                        if busy {
+                            ui.spinner();
+                        } else if vm.running() {
+                            if ui.button("Stoppa").clicked() {
+                                intents.push(Intent::AskStop(k.clone()));
+                            }
+                        } else if ui.button("Starta").clicked() {
+                            intents.push(Intent::Start(vm.clone()));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
         for vm in &vms {
             if let Some(p) = vm.problem() {
                 ui.colored_label(Color32::from_rgb(235, 190, 80), format!("{}: {p}", vm.name));
@@ -530,7 +587,10 @@ impl AzureWindow {
         {
             ui.add_space(6.0);
             ui.group(|ui| {
-                ui.label(format!("Stoppa {}? Det stänger av och avallokerar VM:en, så att den inte kostar något.", vm.name));
+                ui.label(format!(
+                    "Stoppa {}? Det stänger av och avallokerar VM:en, så att den inte kostar något.",
+                    vm.name
+                ));
                 ui.horizontal(|ui| {
                     if ui.button("Stoppa").clicked() {
                         intents.push(Intent::ConfirmStop(vm.clone()));
@@ -549,7 +609,12 @@ mod tests {
     use super::*;
 
     fn acc() -> Account {
-        Account { user: "a@b.se".into(), subscription_id: "s1".into(), subscription_name: "Test".into(), tenant_id: "t".into() }
+        Account {
+            user: "a@b.se".into(),
+            subscription_id: "s1".into(),
+            subscription_name: "Test".into(),
+            tenant_id: "t".into(),
+        }
     }
 
     fn vm(name: &str) -> AzVm {
@@ -588,7 +653,11 @@ mod tests {
         assert_eq!(w.vms().len(), 1);
         assert!(w.vms_loaded);
         w.apply(Msg::Vms(Err("boom".into())));
-        assert!(w.error.as_deref().is_some_and(|e| e.contains("boom") && e.contains("Uppdatera")));
+        assert!(
+            w.error
+                .as_deref()
+                .is_some_and(|e| e.contains("boom") && e.contains("Uppdatera"))
+        );
         // Ett lyckat svar rensar felet.
         w.apply(Msg::Vms(Ok(vec![])));
         assert!(w.error.is_none());
@@ -598,10 +667,18 @@ mod tests {
     fn vm_action_clears_pending_and_reloads() {
         let mut w = AzureWindow::new();
         w.pending.insert("rg/a".into());
-        assert!(w.apply(Msg::VmAction { key: "rg/a".into(), what: "starta", res: Ok(()) }));
+        assert!(w.apply(Msg::VmAction {
+            key: "rg/a".into(),
+            what: "starta",
+            res: Ok(())
+        }));
         assert!(w.pending.is_empty());
         w.pending.insert("rg/a".into());
-        assert!(w.apply(Msg::VmAction { key: "rg/a".into(), what: "stoppa", res: Err("nej".into()) }));
+        assert!(w.apply(Msg::VmAction {
+            key: "rg/a".into(),
+            what: "stoppa",
+            res: Err("nej".into())
+        }));
         assert!(w.error.as_deref().is_some_and(|e| e.contains("stoppa rg/a")));
     }
 

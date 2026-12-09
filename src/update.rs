@@ -42,7 +42,9 @@ pub fn deb_arch() -> String {
 /// Hämtar senaste releasen från GitHub. Miljövariabeln `NATLABB_FAKE_LATEST`
 /// (för test) byter bara versionsnumret.
 pub fn fetch_latest() -> anyhow::Result<Release> {
-    let fake = std::env::var("NATLABB_FAKE_LATEST").ok().filter(|v| !v.trim().is_empty());
+    let fake = std::env::var("NATLABB_FAKE_LATEST")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
     let real = fetch_real();
     match (fake, real) {
         (Some(v), r) => {
@@ -66,7 +68,16 @@ pub fn fetch_latest() -> anyhow::Result<Release> {
 fn fetch_real() -> anyhow::Result<Release> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let out = std::process::Command::new("curl")
-        .args(["-sSL", "--max-time", "10", "-w", "\n%{http_code}", "-H", "Accept: application/vnd.github+json", "-A"])
+        .args([
+            "-sSL",
+            "--max-time",
+            "10",
+            "-w",
+            "\n%{http_code}",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-A",
+        ])
         .arg(format!("natlabb/{CURRENT}"))
         .arg(&url)
         .output()
@@ -87,13 +98,19 @@ fn fetch_real() -> anyhow::Result<Release> {
 /// Tolkar svaret från GitHubs API och väljer `.deb` för `arch`.
 pub fn parse_release(json: &str, arch: &str) -> anyhow::Result<Release> {
     let v: serde_json::Value = serde_json::from_str(json)?;
-    let tag = v["tag_name"].as_str().ok_or_else(|| anyhow::anyhow!("svaret saknar tag_name"))?.to_string();
+    let tag = v["tag_name"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("svaret saknar tag_name"))?
+        .to_string();
     let assets: Vec<Asset> = v["assets"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|x| {
-                    Some(Asset { name: x["name"].as_str()?.to_string(), url: x["browser_download_url"].as_str()?.to_string() })
+                    Some(Asset {
+                        name: x["name"].as_str()?.to_string(),
+                        url: x["browser_download_url"].as_str()?.to_string(),
+                    })
                 })
                 .collect()
         })
@@ -141,7 +158,10 @@ fn curl_to(url: &str, file: &std::path::Path) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("kunde inte köra curl: {e}"))?;
     if !out.status.success() {
         let _ = std::fs::remove_file(file);
-        anyhow::bail!("nedladdningen misslyckades: {}", String::from_utf8_lossy(&out.stderr).trim());
+        anyhow::bail!(
+            "nedladdningen misslyckades: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -182,16 +202,24 @@ pub fn install_argv(deb: &std::path::Path) -> Vec<String> {
     if !p.starts_with('/') && !p.starts_with("./") {
         p = format!("./{p}");
     }
-    ["apt-get", "install", "-y", "--allow-downgrades"].iter().map(|s| s.to_string()).chain([p]).collect()
+    ["apt-get", "install", "-y", "--allow-downgrades"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([p])
+        .collect()
 }
 
 /// Kör programmet från ett installerat paket (`/usr/bin/natlabb`)? Bara då
 /// erbjuds installation; annars en länk till releasen.
 pub fn installed_from_package() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
     let s = exe.display().to_string();
     let s = s.strip_suffix(" (deleted)").unwrap_or(&s);
-    std::fs::canonicalize(s).map(|p| p == std::path::Path::new("/usr/bin/natlabb")).unwrap_or(s == "/usr/bin/natlabb")
+    std::fs::canonicalize(s)
+        .map(|p| p == std::path::Path::new("/usr/bin/natlabb"))
+        .unwrap_or(s == "/usr/bin/natlabb")
 }
 
 #[cfg(test)]
@@ -243,7 +271,19 @@ mod tests {
     #[test]
     fn install_command() {
         let a = install_argv(std::path::Path::new("/home/u/.cache/natlabb/n.deb"));
-        assert_eq!(a, ["apt-get", "install", "-y", "--allow-downgrades", "/home/u/.cache/natlabb/n.deb"]);
-        assert_eq!(install_argv(std::path::Path::new("n.deb")).last().unwrap(), "./n.deb");
+        assert_eq!(
+            a,
+            [
+                "apt-get",
+                "install",
+                "-y",
+                "--allow-downgrades",
+                "/home/u/.cache/natlabb/n.deb"
+            ]
+        );
+        assert_eq!(
+            install_argv(std::path::Path::new("n.deb")).last().unwrap(),
+            "./n.deb"
+        );
     }
 }

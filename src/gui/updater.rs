@@ -141,7 +141,9 @@ impl App {
                     self.upd.dl_rx = None;
                     self.upd.phase = Phase::Failed(format!("Nedladdningen misslyckades: {e:#}"));
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(200))
+                }
                 Err(_) => {
                     self.upd.dl_rx = None;
                     self.upd.phase = Phase::Failed("Nedladdningen avbröts oväntat.".into());
@@ -151,9 +153,13 @@ impl App {
     }
 
     fn start_download(&mut self) {
-        let Some(rel) = self.upd.available.clone() else { return };
+        let Some(rel) = self.upd.available.clone() else {
+            return;
+        };
         self.upd.phase = Phase::Downloading;
-        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("natlabb");
+        let dir = dirs::cache_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("natlabb");
         let (tx, rx) = channel();
         self.upd.dl_rx = Some(rx);
         std::thread::spawn(move || {
@@ -193,7 +199,13 @@ impl App {
             })
             .unwrap_or_default();
         self.upd.phase = if ok {
-            Phase::Done(self.upd.available.as_ref().map(|r| r.version.clone()).unwrap_or_default())
+            Phase::Done(
+                self.upd
+                    .available
+                    .as_ref()
+                    .map(|r| r.version.clone())
+                    .unwrap_or_default(),
+            )
         } else {
             let why = error.unwrap_or_else(|| format!("apt-get avslutades med kod {code:?}"));
             Phase::Failed(format!("Uppdateringen misslyckades: {why}\n{tail}"))
@@ -216,7 +228,12 @@ impl App {
                 self.upd.win = None;
             }
             Act::OpenRelease => {
-                let url = self.upd.available.as_ref().map(|r| r.html_url.clone()).unwrap_or_default();
+                let url = self
+                    .upd
+                    .available
+                    .as_ref()
+                    .map(|r| r.html_url.clone())
+                    .unwrap_or_default();
                 if std::process::Command::new("xdg-open").arg(&url).spawn().is_err() {
                     self.toast(format!("Kunde inte öppna webbläsaren. Adressen är {url}"));
                 }
@@ -231,14 +248,22 @@ impl App {
 
     fn restart_now(&mut self, ctx: &egui::Context) {
         if self.dirty {
-            self.message("Osparade ändringar", "Spara ändringarna först och starta sedan om Nätlabb.");
+            self.message(
+                "Osparade ändringar",
+                "Spara ändringarna först och starta sedan om Nätlabb.",
+            );
             return;
         }
         let mut cmd = std::process::Command::new("/usr/bin/natlabb");
         if let Some(p) = &self.path {
             cmd.arg(p);
         }
-        match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        match cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
             Ok(_) => {
                 self.quit_ok = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -275,7 +300,9 @@ impl App {
                     ui.label("Installerar uppdateringen…");
                 }
                 Phase::Done(v) => {
-                    ui.label(format!("Uppdaterad till {v}. Starta om Nätlabb för att använda den nya versionen."));
+                    ui.label(format!(
+                        "Uppdaterad till {v}. Starta om Nätlabb för att använda den nya versionen."
+                    ));
                     if ui.button("Starta om nu").clicked() {
                         restart = true;
                     }
@@ -291,7 +318,11 @@ impl App {
                 }
                 Phase::Idle => {
                     if let Some(r) = &offer {
-                        ui.label(format!("Nätlabb {} finns (du har {}).", r.version, update::CURRENT));
+                        ui.label(format!(
+                            "Nätlabb {} finns (du har {}).",
+                            r.version,
+                            update::CURRENT
+                        ));
                         act = buttons(ui, update::installed_from_package() && r.deb.is_some(), true);
                     }
                 }
@@ -335,8 +366,14 @@ impl App {
                     }
                     CheckWin::Newer => {
                         if let Some(r) = &rel {
-                            ui.label(format!("Nätlabb {} finns (du har {}).", r.version, update::CURRENT));
-                            ui.horizontal(|ui| act = buttons(ui, update::installed_from_package() && r.deb.is_some(), false));
+                            ui.label(format!(
+                                "Nätlabb {} finns (du har {}).",
+                                r.version,
+                                update::CURRENT
+                            ));
+                            ui.horizontal(|ui| {
+                                act = buttons(ui, update::installed_from_package() && r.deb.is_some(), false)
+                            });
                         }
                     }
                 });
@@ -350,12 +387,22 @@ impl App {
         // Nyheter.
         if self.upd.notes_open {
             let mut open = true;
-            let text = self.upd.available.as_ref().map(|r| format!("{}\n\n{}", r.tag, r.notes)).unwrap_or_default();
-            egui::Window::new("Nyheter").open(&mut open).default_size([520.0, 360.0]).show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.label(text);
+            let text = self
+                .upd
+                .available
+                .as_ref()
+                .map(|r| format!("{}\n\n{}", r.tag, r.notes))
+                .unwrap_or_default();
+            egui::Window::new("Nyheter")
+                .open(&mut open)
+                .default_size([520.0, 360.0])
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.label(text);
+                        });
                 });
-            });
             self.upd.notes_open = open;
         }
     }

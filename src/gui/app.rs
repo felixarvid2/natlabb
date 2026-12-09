@@ -22,10 +22,10 @@ use crate::status::{self, StatusMap};
 use crate::templates;
 use crate::validate::{self, Problem};
 
-#[path = "direct.rs"]
-mod direct;
 #[path = "azure_feat.rs"]
 mod azure_feat;
+#[path = "direct.rs"]
+mod direct;
 #[path = "features.rs"]
 mod features;
 #[path = "updater.rs"]
@@ -929,11 +929,12 @@ impl App {
                 e.kill(j);
             }
         }
-        self.routes
-            .retain(|j, r| {
-                matches!(r, Route::Log(_) | Route::Script | Route::Update(_) | Route::Deps(_))
-                    || self.feat.vm_jobs.values().any(|v| v == j)
-            });
+        self.routes.retain(|j, r| {
+            matches!(
+                r,
+                Route::Log(_) | Route::Script | Route::Update(_) | Route::Deps(_)
+            ) || self.feat.vm_jobs.values().any(|v| v == j)
+        });
     }
 
     fn plan_done(&mut self, ok: bool) {
@@ -1747,8 +1748,11 @@ impl App {
                     self.az.win.open = true;
                     ui.close();
                 }
-                ui.checkbox(&mut self.prefs.auto_address, "Ge nya datorer adresser automatiskt")
-                    .on_hover_text("När du drar en kabel till en switch får datorn en adress direkt");
+                ui.checkbox(
+                    &mut self.prefs.auto_address,
+                    "Ge nya datorer adresser automatiskt",
+                )
+                .on_hover_text("När du drar en kabel till en switch får datorn en adress direkt");
                 ui.separator();
                 if ui.button("Kontrollera").clicked() {
                     self.problems = validate::validate(&self.topo);
@@ -1805,7 +1809,10 @@ impl App {
                     self.start_update_check(true);
                     ui.close();
                 }
-                ui.checkbox(&mut self.prefs.check_updates, "Sök efter uppdateringar automatiskt");
+                ui.checkbox(
+                    &mut self.prefs.check_updates,
+                    "Sök efter uppdateringar automatiskt",
+                );
             });
         });
     }
@@ -2032,7 +2039,11 @@ impl App {
                 v_weak,
             );
         }
-        if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+        if tip.is_empty() {
+            resp
+        } else {
+            resp.on_hover_text(tip)
+        }
     }
 
     fn tools_panel(&mut self, ui: &mut egui::Ui) {

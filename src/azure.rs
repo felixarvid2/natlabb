@@ -154,7 +154,11 @@ pub fn overlay(t: &Topology, node: NodeId) -> Option<Overlay> {
         remote: format!("10.254.{k}.2"),
         prefix: 30,
         vni: 4200 + node,
-        port: if n.azure.port == 0 { DEFAULT_PORT } else { n.azure.port },
+        port: if n.azure.port == 0 {
+            DEFAULT_PORT
+        } else {
+            n.azure.port
+        },
         local_wg: wg,
     })
 }
@@ -179,7 +183,9 @@ pub fn installed() -> bool {
 
 /// Kommando (körs som root) som installerar az från Microsofts paketförråd.
 pub fn install_argv() -> Vec<String> {
-    ["sh", "-c", "curl -sL https://aka.ms/InstallAzureCLIDeb | bash"].map(String::from).to_vec()
+    ["sh", "-c", "curl -sL https://aka.ms/InstallAzureCLIDeb | bash"]
+        .map(String::from)
+        .to_vec()
 }
 
 /// Kort förklaring, på svenska, av hur man installerar az för hand.
@@ -191,7 +197,11 @@ pub fn install_help() -> &'static str {
 
 /// De sista raderna av en utskrift, för felmeddelanden.
 fn tail_text(s: &str) -> String {
-    let lines: Vec<&str> = s.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = s
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     let from = lines.len().saturating_sub(8);
     let mut t = lines[from..].join("\n");
     if t.len() > 1200 {
@@ -220,8 +230,17 @@ fn run_az(args: &[&str]) -> Result<String> {
         })?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let what = args.iter().take_while(|a| !a.starts_with('-')).copied().collect::<Vec<_>>().join(" ");
-        let detail = if err.trim().is_empty() { String::from_utf8_lossy(&out.stdout).to_string() } else { err.to_string() };
+        let what = args
+            .iter()
+            .take_while(|a| !a.starts_with('-'))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let detail = if err.trim().is_empty() {
+            String::from_utf8_lossy(&out.stdout).to_string()
+        } else {
+            err.to_string()
+        };
         bail!("`az {what}` misslyckades: {}", tail_text(&detail));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
@@ -265,7 +284,11 @@ fn parse_subscriptions(json: &str) -> Result<Vec<Subscription>> {
 
 /// Första adressen i en kommaseparerad lista (`az vm list -d` ger t.ex. `"1.2.3.4,5.6.7.8"`).
 fn first_ip(s: &str) -> String {
-    s.split(',').map(str::trim).find(|x| !x.is_empty()).unwrap_or("").to_string()
+    s.split(',')
+        .map(str::trim)
+        .find(|x| !x.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn parse_vm(v: &Value) -> AzVm {
@@ -283,7 +306,9 @@ fn parse_vm(v: &Value) -> AzVm {
 
 fn parse_vms(json: &str) -> Result<Vec<AzVm>> {
     let v: Value = serde_json::from_str(json).context("Kunde inte tolka VM-listan från az")?;
-    Ok(v.as_array().map(|a| a.iter().map(parse_vm).collect()).unwrap_or_default())
+    Ok(v.as_array()
+        .map(|a| a.iter().map(parse_vm).collect())
+        .unwrap_or_default())
 }
 
 /// Inloggat konto, eller `None` om ingen är inloggad.
@@ -312,7 +337,10 @@ pub enum LoginState {
     /// az har startat men inte visat koden än.
     Starting,
     /// Användaren ska öppna `url` och skriva `code`.
-    Code { url: String, code: String },
+    Code {
+        url: String,
+        code: String,
+    },
     /// Klart.
     Done(Account),
     Failed(String),
@@ -326,7 +354,10 @@ fn parse_device_code(line: &str) -> Option<(String, String)> {
     let url = toks.iter().find(|t| t.starts_with("https://"))?;
     let url = url.trim_end_matches(['.', ',', ')']).to_string();
     let i = toks.iter().position(|t| t.eq_ignore_ascii_case("code"))?;
-    let code = toks.get(i + 1)?.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_string();
+    let code = toks
+        .get(i + 1)?
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_string();
     if code.is_empty() { None } else { Some((url, code)) }
 }
 
@@ -384,15 +415,24 @@ impl LoginJob {
             } else if status.is_ok_and(|s| s.success()) {
                 match account() {
                     Ok(Some(a)) => LoginState::Done(a),
-                    Ok(None) => LoginState::Failed("Inloggningen gick igenom men inget konto hittades.".into()),
+                    Ok(None) => {
+                        LoginState::Failed("Inloggningen gick igenom men inget konto hittades.".into())
+                    }
                     Err(e) => LoginState::Failed(e.to_string()),
                 }
             } else {
-                LoginState::Failed(format!("Inloggningen misslyckades: {}", tail_text(&err_lines.join("\n"))))
+                LoginState::Failed(format!(
+                    "Inloggningen misslyckades: {}",
+                    tail_text(&err_lines.join("\n"))
+                ))
             };
             *st.lock().unwrap() = fin;
         });
-        Ok(LoginJob { state, pid, cancelled })
+        Ok(LoginJob {
+            state,
+            pid,
+            cancelled,
+        })
     }
 
     /// Läget just nu (blockerar inte).
@@ -427,7 +467,11 @@ pub fn set_subscription(id: &str) -> Result<()> {
 
 /// `--subscription X` om en prenumeration är vald.
 fn sub_args(sub: &str) -> Vec<&str> {
-    if sub.trim().is_empty() { vec![] } else { vec!["--subscription", sub.trim()] }
+    if sub.trim().is_empty() {
+        vec![]
+    } else {
+        vec!["--subscription", sub.trim()]
+    }
 }
 
 /// Alla VM:ar i prenumerationen (tom = den valda).
@@ -438,7 +482,15 @@ pub fn list_vms(subscription: &str) -> Result<Vec<AzVm>> {
 }
 
 fn vm_action(verb: &str, cfg: &AzureConfig) -> Result<()> {
-    let mut a = vec!["vm", verb, "-g", &cfg.resource_group, "-n", &cfg.vm_name, "--only-show-errors"];
+    let mut a = vec![
+        "vm",
+        verb,
+        "-g",
+        &cfg.resource_group,
+        "-n",
+        &cfg.vm_name,
+        "--only-show-errors",
+    ];
     a.extend(sub_args(&cfg.subscription));
     run_az(&a).map(|_| ())
 }
@@ -455,18 +507,38 @@ pub fn stop_vm(cfg: &AzureConfig) -> Result<()> {
 
 /// Mappen med den här datorns WireGuard-nycklar (`~/.local/share/natlabb/azure`, 0700).
 pub fn key_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("natlabb").join("azure")
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("natlabb")
+        .join("azure")
 }
 
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Filen med den privata nyckeln för en Azure-VM (en per prenumeration,
 /// resursgrupp och VM). Läses av root när tunneln byggs.
 pub fn local_key_path(cfg: &AzureConfig) -> PathBuf {
-    let sub = if cfg.subscription.trim().is_empty() { "standard" } else { cfg.subscription.trim() };
-    key_dir().join(format!("{}-{}-{}.key", sanitize(sub), sanitize(&cfg.resource_group), sanitize(&cfg.vm_name)))
+    let sub = if cfg.subscription.trim().is_empty() {
+        "standard"
+    } else {
+        cfg.subscription.trim()
+    };
+    key_dir().join(format!(
+        "{}-{}-{}.key",
+        sanitize(sub),
+        sanitize(&cfg.resource_group),
+        sanitize(&cfg.vm_name)
+    ))
 }
 
 fn wg_tool() -> Result<PathBuf> {
@@ -485,7 +557,10 @@ fn wg_run(arg: &str, input: &str) -> Result<String> {
     child.stdin.take().unwrap().write_all(input.as_bytes())?;
     let out = child.wait_with_output()?;
     if !out.status.success() {
-        bail!("`wg {arg}` misslyckades: {}", tail_text(&String::from_utf8_lossy(&out.stderr)));
+        bail!(
+            "`wg {arg}` misslyckades: {}",
+            tail_text(&String::from_utf8_lossy(&out.stderr))
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -495,7 +570,11 @@ fn wg_run(arg: &str, input: &str) -> Result<String> {
 pub fn ensure_local_key(cfg: &AzureConfig) -> Result<String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = key_dir();
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).context("Kunde inte skapa nyckelmappen")?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .context("Kunde inte skapa nyckelmappen")?;
     let path = local_key_path(cfg);
     if !path.exists() {
         let key = wg_run("genkey", "")?;
@@ -513,16 +592,23 @@ pub fn ensure_local_key(cfg: &AzureConfig) -> Result<String> {
 
 /// Bara tecken som kan vara en adress (`192.168.1.50/24`, `fd00::1/64`).
 fn safe_addr(a: &str) -> bool {
-    !a.is_empty() && a.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':' || c == '/')
+    !a.is_empty()
+        && a.chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':' || c == '/')
 }
 
 /// Bara tecken som kan vara en rutt (`192.168.2.0/24 via 192.168.1.1 dev x`).
 fn safe_route(r: &str) -> bool {
-    !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || " ./:_-".contains(c))
+    !r.is_empty()
+        && r.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ./:_-".contains(c))
 }
 
 fn is_default_route(r: &str) -> bool {
-    matches!(r.split_whitespace().next(), Some("default" | "0.0.0.0/0" | "::/0" | "0/0"))
+    matches!(
+        r.split_whitespace().next(),
+        Some("default" | "0.0.0.0/0" | "::/0" | "0/0")
+    )
 }
 
 /// Skriptet som `az vm run-command` kör som root i Azure-VM:en. Det ska gå
@@ -535,10 +621,18 @@ pub fn remote_script(cfg: &AzureConfig, ov: &Overlay, local_pubkey: &str) -> Str
         lab.push_str(&format!("ip addr add {a} dev {REMOTE_VX}\n"));
     }
     let mut routes = String::new();
-    for r in cfg.routes.iter().map(|r| r.trim()).filter(|r| safe_route(r) && !is_default_route(r)) {
+    for r in cfg
+        .routes
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| safe_route(r) && !is_default_route(r))
+    {
         routes.push_str(&format!("ip route replace {r}\n"));
     }
-    let pubkey: String = local_pubkey.chars().filter(|c| c.is_ascii_alphanumeric() || "+/=".contains(*c)).collect();
+    let pubkey: String = local_pubkey
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "+/=".contains(*c))
+        .collect();
     let tpl = r##"#!/bin/bash
 # Nätlabb: sätter upp tunneln (WireGuard och VXLAN) i den här VM:en. Går att köra om.
 set -e
@@ -676,7 +770,10 @@ echo NATLABB_REMOVED
 /// Plockar ut stdout ur JSON-svaret från `az vm run-command invoke`.
 pub fn parse_run_command(json: &str) -> Result<String> {
     let v: Value = serde_json::from_str(json).context("Kunde inte tolka svaret från az vm run-command")?;
-    let items = v.get("value").and_then(Value::as_array).context("Svaret från az saknar resultat")?;
+    let items = v
+        .get("value")
+        .and_then(Value::as_array)
+        .context("Svaret från az saknar resultat")?;
     if items.is_empty() {
         bail!("Svaret från az vm run-command var tomt");
     }
@@ -699,11 +796,16 @@ pub fn parse_run_command(json: &str) -> Result<String> {
 
 /// Delar ett meddelande från run-command i (stdout, stderr).
 fn split_streams(msg: &str) -> (String, String) {
-    let Some(i) = msg.find("[stdout]") else { return (msg.to_string(), String::new()) };
+    let Some(i) = msg.find("[stdout]") else {
+        return (msg.to_string(), String::new());
+    };
     let rest = &msg[i + "[stdout]".len()..];
     let rest = rest.strip_prefix('\n').unwrap_or(rest);
     match rest.find("[stderr]") {
-        Some(j) => (rest[..j].trim_end_matches('\n').to_string() + "\n", rest[j + "[stderr]".len()..].trim().to_string()),
+        Some(j) => (
+            rest[..j].trim_end_matches('\n').to_string() + "\n",
+            rest[j + "[stderr]".len()..].trim().to_string(),
+        ),
         None => (rest.to_string(), String::new()),
     }
 }
@@ -716,7 +818,18 @@ pub struct Connected {
 }
 
 fn show_vm(cfg: &AzureConfig) -> Result<(AzVm, Value)> {
-    let mut a = vec!["vm", "show", "-d", "-o", "json", "-g", &cfg.resource_group, "-n", &cfg.vm_name, "--only-show-errors"];
+    let mut a = vec![
+        "vm",
+        "show",
+        "-d",
+        "-o",
+        "json",
+        "-g",
+        &cfg.resource_group,
+        "-n",
+        &cfg.vm_name,
+        "--only-show-errors",
+    ];
     a.extend(sub_args(&cfg.subscription));
     let v: Value = serde_json::from_str(&run_az(&a)?).context("Kunde inte tolka VM-uppgifterna från az")?;
     Ok((parse_vm(&v), v))
@@ -724,8 +837,20 @@ fn show_vm(cfg: &AzureConfig) -> Result<(AzVm, Value)> {
 
 fn run_script(cfg: &AzureConfig, script: &str) -> Result<String> {
     let mut a = vec![
-        "vm", "run-command", "invoke", "-o", "json", "-g", &cfg.resource_group, "-n", &cfg.vm_name,
-        "--command-id", "RunShellScript", "--only-show-errors", "--scripts", script,
+        "vm",
+        "run-command",
+        "invoke",
+        "-o",
+        "json",
+        "-g",
+        &cfg.resource_group,
+        "-n",
+        &cfg.vm_name,
+        "--command-id",
+        "RunShellScript",
+        "--only-show-errors",
+        "--scripts",
+        script,
     ];
     a.extend(sub_args(&cfg.subscription));
     parse_run_command(&run_az(&a)?)
@@ -761,8 +886,19 @@ pub fn connect(t: &Topology, node: NodeId, progress: &dyn Fn(&str)) -> Result<Co
     let prio = (900 + overlay_k(node)).to_string();
     let port = ov.port.to_string();
     let mut a = vec![
-        "vm", "open-port", "-g", &cfg.resource_group, "-n", &cfg.vm_name, "--port", &port, "--priority", &prio,
-        "-o", "json", "--only-show-errors",
+        "vm",
+        "open-port",
+        "-g",
+        &cfg.resource_group,
+        "-n",
+        &cfg.vm_name,
+        "--port",
+        &port,
+        "--priority",
+        &prio,
+        "-o",
+        "json",
+        "--only-show-errors",
     ];
     a.extend(sub_args(&cfg.subscription));
     if let Err(e) = run_az(&a) {
@@ -786,13 +922,25 @@ pub fn connect(t: &Topology, node: NodeId, progress: &dyn Fn(&str)) -> Result<Co
         .filter(|k| !k.is_empty())
         .context("VM:en svarade utan någon publik nyckel")?;
     progress("Klart: Azure-sidan är förberedd.");
-    Ok(Connected { remote_pubkey, public_ip: vm.public_ip })
+    Ok(Connected {
+        remote_pubkey,
+        public_ip: vm.public_ip,
+    })
 }
 
 /// NSG-namn och resursgrupp för VM:ens nätverkskort (best effort).
 fn find_nsg(cfg: &AzureConfig, show: &Value) -> Option<(String, String)> {
     let nic = show.pointer("/networkProfile/networkInterfaces/0/id")?.as_str()?;
-    let mut a = vec!["network", "nic", "show", "--ids", nic, "-o", "json", "--only-show-errors"];
+    let mut a = vec![
+        "network",
+        "nic",
+        "show",
+        "--ids",
+        nic,
+        "-o",
+        "json",
+        "--only-show-errors",
+    ];
     a.extend(sub_args(&cfg.subscription));
     let v: Value = serde_json::from_str(&run_az(&a).ok()?).ok()?;
     let id = v.pointer("/networkSecurityGroup/id")?.as_str()?;
@@ -827,7 +975,17 @@ pub fn disconnect(cfg: &AzureConfig, progress: &dyn Fn(&str)) -> Result<()> {
             Some((nsg, rg)) => {
                 let rule = format!("open-port-{port}");
                 let mut a = vec![
-                    "network", "nsg", "rule", "delete", "-g", &rg, "--nsg-name", &nsg, "-n", &rule, "--only-show-errors",
+                    "network",
+                    "nsg",
+                    "rule",
+                    "delete",
+                    "-g",
+                    &rg,
+                    "--nsg-name",
+                    &nsg,
+                    "-n",
+                    &rule,
+                    "--only-show-errors",
                 ];
                 a.extend(sub_args(&cfg.subscription));
                 if let Err(e) = run_az(&a) {
@@ -842,7 +1000,6 @@ pub fn disconnect(cfg: &AzureConfig, progress: &dyn Fn(&str)) -> Result<()> {
         None => Ok(()),
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -873,12 +1030,15 @@ mod tests {
     #[test]
     fn tolkar_konto_och_prenumerationer() {
         let a = parse_account(ACCOUNT).unwrap();
-        assert_eq!(a, Account {
-            user: "anna@skola.se".into(),
-            subscription_id: "sub-1".into(),
-            subscription_name: "Azure for Students".into(),
-            tenant_id: "t-1".into()
-        });
+        assert_eq!(
+            a,
+            Account {
+                user: "anna@skola.se".into(),
+                subscription_id: "sub-1".into(),
+                subscription_name: "Azure for Students".into(),
+                tenant_id: "t-1".into()
+            }
+        );
         let s = parse_subscriptions(&format!("[{ACCOUNT}]")).unwrap();
         assert_eq!(s.len(), 1);
         assert!(s[0].is_default && s[0].id == "sub-1");
@@ -907,16 +1067,25 @@ mod tests {
         let mut noip = v[0].clone();
         noip.public_ip.clear();
         let p = noip.problem().unwrap();
-        assert!(p.starts_with("VM:en saknar publik IP-adress.") && p.contains("az network public-ip create -g NATLABB-RG -n labb-vm-ip"));
+        assert!(
+            p.starts_with("VM:en saknar publik IP-adress.")
+                && p.contains("az network public-ip create -g NATLABB-RG -n labb-vm-ip")
+        );
         assert!(p.contains("az network nic ip-config update"));
     }
 
     #[test]
     fn enhetskod() {
         let l = "To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code ABCD1234 to authenticate.";
-        assert_eq!(parse_device_code(l), Some(("https://microsoft.com/devicelogin".into(), "ABCD1234".into())));
+        assert_eq!(
+            parse_device_code(l),
+            Some(("https://microsoft.com/devicelogin".into(), "ABCD1234".into()))
+        );
         let l2 = "WARNING: To sign in, use a web browser to open the page https://login.microsoft.com/device and enter the code XY-12. to authenticate";
-        assert_eq!(parse_device_code(l2).unwrap().0, "https://login.microsoft.com/device");
+        assert_eq!(
+            parse_device_code(l2).unwrap().0,
+            "https://login.microsoft.com/device"
+        );
         assert_eq!(parse_device_code("Opening browser…"), None);
     }
 
@@ -938,14 +1107,20 @@ mod tests {
         t.node_mut(az).unwrap().name = "azure-med-ganska-langt-namn".into();
         let o = overlay(&t, az).unwrap();
         let k = 1 + az % 250;
-        assert_eq!((o.local.as_str(), o.remote.as_str()), (format!("10.254.{k}.1").as_str(), format!("10.254.{k}.2").as_str()));
+        assert_eq!(
+            (o.local.as_str(), o.remote.as_str()),
+            (format!("10.254.{k}.1").as_str(), format!("10.254.{k}.2").as_str())
+        );
         assert_eq!((o.prefix, o.vni, o.port), (30, 4200 + az, DEFAULT_PORT));
         assert_eq!(o.local_wg, "wg-azure-med-ga");
         assert!(o.local_wg.len() <= 15);
         t.node_mut(az).unwrap().azure.port = 4000;
         assert_eq!(overlay(&t, az).unwrap().port, 4000);
         assert!(overlay(&t, 1).is_none());
-        let mut big = Topology { next_id: 1002, ..Default::default() };
+        let mut big = Topology {
+            next_id: 1002,
+            ..Default::default()
+        };
         let id = big.add_node(NodeKind::Azure, [0.0, 0.0]);
         assert_eq!(overlay(&big, id).unwrap().local, "10.254.3.1");
     }
@@ -956,7 +1131,12 @@ mod tests {
         {
             let c = &mut t.node_mut(az).unwrap().azure;
             c.addrs = vec!["192.168.1.50/24".into(), "x; rm -rf /".into()];
-            c.routes = vec!["192.168.2.0/24 via 192.168.1.1".into(), "default via 192.168.1.1".into(), "0.0.0.0/0 via 1.1.1.1".into(), "1.2.3.0/24 via 1.1.1.1; reboot".into()];
+            c.routes = vec![
+                "192.168.2.0/24 via 192.168.1.1".into(),
+                "default via 192.168.1.1".into(),
+                "0.0.0.0/0 via 1.1.1.1".into(),
+                "1.2.3.0/24 via 1.1.1.1; reboot".into(),
+            ];
         }
         let cfg = t.node(az).unwrap().azure.clone();
         let ov = overlay(&t, az).unwrap();
@@ -964,18 +1144,43 @@ mod tests {
         assert!(s.starts_with("#!/bin/bash\n") && s.contains("set -e"));
         assert!(s.contains("peer PUBKEY+local/abc= allowed-ips "));
         assert!(s.contains(&format!("ip addr add {}/30 dev wg-natlabb", ov.remote)));
-        assert!(s.contains(&format!("ip link add name vx-natlabb type vxlan id {} local {} remote {} dstport 4789 dev wg-natlabb", ov.vni, ov.remote, ov.local)));
+        assert!(s.contains(&format!(
+            "ip link add name vx-natlabb type vxlan id {} local {} remote {} dstport 4789 dev wg-natlabb",
+            ov.vni, ov.remote, ov.local
+        )));
         assert!(s.contains("ip link set vx-natlabb mtu 1370"));
         assert!(s.contains("ip addr add 192.168.1.50/24 dev vx-natlabb"));
         assert!(s.contains("ip route replace 192.168.2.0/24 via 192.168.1.1"));
-        assert!(!s.contains("default via") && !s.contains("0.0.0.0/0") && !s.contains("rm -rf") && !s.contains("reboot"));
-        assert!(s.contains("listen-port 51820") && s.contains("natlabb-tunnel.service") && s.contains("NATLABB_OK"));
-        assert!(s.contains("wireguard-go") && s.contains("tdnf -y install") && s.contains("ufw allow") && s.contains("firewall-cmd"));
-        for ph in ["@PORT@", "@WG@", "@VX@", "@PUBKEY@", "@LOCAL@", "@REMOTE@", "@PREFIX@", "@VNI@", "@MTU@", "@LAB@", "@ROUTES@"] {
+        assert!(
+            !s.contains("default via")
+                && !s.contains("0.0.0.0/0")
+                && !s.contains("rm -rf")
+                && !s.contains("reboot")
+        );
+        assert!(
+            s.contains("listen-port 51820")
+                && s.contains("natlabb-tunnel.service")
+                && s.contains("NATLABB_OK")
+        );
+        assert!(
+            s.contains("wireguard-go")
+                && s.contains("tdnf -y install")
+                && s.contains("ufw allow")
+                && s.contains("firewall-cmd")
+        );
+        for ph in [
+            "@PORT@", "@WG@", "@VX@", "@PUBKEY@", "@LOCAL@", "@REMOTE@", "@PREFIX@", "@VNI@", "@MTU@",
+            "@LAB@", "@ROUTES@",
+        ] {
             assert!(!s.contains(ph), "oersatt plats {ph}");
         }
         for sc in [s, remove_script()] {
-            let mut p = Command::new("bash").arg("-n").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut p = Command::new("bash")
+                .arg("-n")
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
             p.stdin.take().unwrap().write_all(sc.as_bytes()).unwrap();
             let o = p.wait_with_output().unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -984,18 +1189,33 @@ mod tests {
 
     #[test]
     fn nyckelfil() {
-        let cfg = AzureConfig { subscription: "a/b".into(), resource_group: "rg 1".into(), vm_name: "vm".into(), ..Default::default() };
+        let cfg = AzureConfig {
+            subscription: "a/b".into(),
+            resource_group: "rg 1".into(),
+            vm_name: "vm".into(),
+            ..Default::default()
+        };
         let p = local_key_path(&cfg);
         assert!(p.starts_with(key_dir()));
         assert_eq!(p.file_name().unwrap(), "a_b-rg_1-vm.key");
-        let c2 = AzureConfig { resource_group: "rg".into(), vm_name: "vm".into(), ..Default::default() };
+        let c2 = AzureConfig {
+            resource_group: "rg".into(),
+            vm_name: "vm".into(),
+            ..Default::default()
+        };
         assert_eq!(local_key_path(&c2).file_name().unwrap(), "standard-rg-vm.key");
     }
 
     #[test]
     fn az_kommando_och_installation() {
-        assert_eq!(install_argv(), ["sh", "-c", "curl -sL https://aka.ms/InstallAzureCLIDeb | bash"]);
-        assert!(install_help().contains("https://aka.ms/InstallAzureCLIDeb") && install_help().contains("learn.microsoft.com"));
+        assert_eq!(
+            install_argv(),
+            ["sh", "-c", "curl -sL https://aka.ms/InstallAzureCLIDeb | bash"]
+        );
+        assert!(
+            install_help().contains("https://aka.ms/InstallAzureCLIDeb")
+                && install_help().contains("learn.microsoft.com")
+        );
     }
 
     #[test]
@@ -1003,9 +1223,18 @@ mod tests {
         let (mut t, az) = topo();
         let e = connect(&t, az, &|_| {}).unwrap_err().to_string();
         assert!(e.contains("Välj en VM"), "{e}");
-        t.node_mut(az).unwrap().azure = AzureConfig { resource_group: "rg".into(), vm_name: "vm".into(), ..Default::default() };
+        t.node_mut(az).unwrap().azure = AzureConfig {
+            resource_group: "rg".into(),
+            vm_name: "vm".into(),
+            ..Default::default()
+        };
         t.remove_link(t.links[0].id);
-        assert!(connect(&t, az, &|_| {}).unwrap_err().to_string().contains("kabel"));
+        assert!(
+            connect(&t, az, &|_| {})
+                .unwrap_err()
+                .to_string()
+                .contains("kabel")
+        );
         assert!(connect(&t, 1, &|_| {}).is_err());
     }
 
@@ -1032,7 +1261,10 @@ mod tests {
         let fin = loop {
             match job.state() {
                 LoginState::Code { url, code } => {
-                    assert_eq!((url.as_str(), code.as_str()), ("https://microsoft.com/devicelogin", "FAKE1234"));
+                    assert_eq!(
+                        (url.as_str(), code.as_str()),
+                        ("https://microsoft.com/devicelogin", "FAKE1234")
+                    );
                     seen_code = true;
                 }
                 LoginState::Done(a) => break a,
@@ -1069,14 +1301,27 @@ mod tests {
         assert_eq!(c.public_ip, "203.0.113.10");
         assert_eq!(c.remote_pubkey.len(), 44);
         let ns = |args: &[&str]| {
-            let o = Command::new("ip").args(["netns", "exec", "fakeaz-vm1"]).args(args).output().unwrap();
+            let o = Command::new("ip")
+                .args(["netns", "exec", "fakeaz-vm1"])
+                .args(args)
+                .output()
+                .unwrap();
             String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
         };
         let link = ns(&["ip", "-br", "addr"]);
         eprintln!("{link}");
-        assert!(link.contains("wg-natlabb") && link.contains("10.254.") && link.contains("vx-natlabb") && link.contains("192.168.1.50/24"), "{link}");
+        assert!(
+            link.contains("wg-natlabb")
+                && link.contains("10.254.")
+                && link.contains("vx-natlabb")
+                && link.contains("192.168.1.50/24"),
+            "{link}"
+        );
         let wg = ns(&["wg", "show", REMOTE_WG]);
-        assert!(wg.contains("listening port: 51820") && wg.contains("allowed ips: 10.254."), "{wg}");
+        assert!(
+            wg.contains("listening port: 51820") && wg.contains("allowed ips: 10.254."),
+            "{wg}"
+        );
         assert!(ns(&["ip", "route"]).contains("192.168.2.0/24 via 192.168.1.1"));
         // Körs om utan fel (idempotent) och ger samma nyckel.
         let again = connect(&t, az, &|_| {}).unwrap();

@@ -3,9 +3,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::*;
-use super::inspector::{AzureUi, Tunnel};
 use super::super::azure_win::{AzureAction, AzureWindow};
+use super::inspector::{AzureUi, Tunnel};
+use super::*;
 use crate::azure::{self, Account, AzVm, Connected};
 use crate::control::{Pending, Response};
 
@@ -72,7 +72,10 @@ pub(super) fn node_name(vm: &str) -> String {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub(super) fn az_ui(az: &AzState, missing_wg: bool, manual: bool) -> AzureUi<'_> {
@@ -92,12 +95,20 @@ pub(super) fn az_ui(az: &AzState, missing_wg: bool, manual: bool) -> AzureUi<'_>
 
 impl App {
     pub(super) fn wg_missing(&self) -> bool {
-        self.feat.missing.iter().any(|t| t.cmd == "wg" || t.package.contains("wireguard"))
+        self.feat
+            .missing
+            .iter()
+            .any(|t| t.cmd == "wg" || t.package.contains("wireguard"))
     }
 
     fn wg_packages(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
-        for t in self.feat.missing.iter().filter(|t| t.cmd == "wg" || t.cmd.contains("wireguard") || t.package.contains("wireguard")) {
+        for t in self
+            .feat
+            .missing
+            .iter()
+            .filter(|t| t.cmd == "wg" || t.cmd.contains("wireguard") || t.package.contains("wireguard"))
+        {
             if !v.iter().any(|p| p == t.package) {
                 v.push(t.package.to_string());
             }
@@ -182,21 +193,28 @@ impl App {
         self.last_edit = None;
         self.want_fit = true;
         self.event(format!("Dra en kabel från {name} till en switch."));
-        self.toast(format!("La till {name}. Dra en kabel från {name} till en switch."));
+        self.toast(format!(
+            "La till {name}. Dra en kabel från {name} till en switch."
+        ));
     }
 
     // -----------------------------------------------------------------------
     // Anslut, koppla från, starta, stoppa
 
     fn az_node_cfg(&self, id: NodeId) -> Option<crate::model::AzureConfig> {
-        self.topo.node(id).filter(|n| n.kind == NodeKind::Azure).map(|n| n.azure.clone())
+        self.topo
+            .node(id)
+            .filter(|n| n.kind == NodeKind::Azure)
+            .map(|n| n.azure.clone())
     }
 
     fn az_job_start(&mut self, id: NodeId, kind: JobKind, label: &str) -> bool {
         if self.az.busy.contains_key(&id) {
             return false;
         }
-        let Some(cfg) = self.az_node_cfg(id) else { return false };
+        let Some(cfg) = self.az_node_cfg(id) else {
+            return false;
+        };
         let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
         let (tx, rx) = channel();
         let topo = self.topo.clone();
@@ -237,31 +255,56 @@ impl App {
         });
         self.az.busy.insert(id, label.to_string());
         self.az.progress.insert(id, Vec::new());
-        self.az.jobs.push(AzJob { node: id, kind, rx, log_key });
+        self.az.jobs.push(AzJob {
+            node: id,
+            kind,
+            rx,
+            log_key,
+        });
         true
     }
 
     /// En AI-förfrågan om en Azure-enhet. Svaret skickas när jobbet är klart.
     pub(super) fn az_request(&mut self, device: &str, what: &str, p: Pending) {
-        let reply = |p: Pending, ok: bool, m: String| p.reply(Response { ok, message: m, data: serde_json::Value::Null });
+        let reply = |p: Pending, ok: bool, m: String| {
+            p.reply(Response {
+                ok,
+                message: m,
+                data: serde_json::Value::Null,
+            })
+        };
         let id = self.topo.nodes.iter().find(|n| n.name == device).map(|n| n.id);
-        let Some(id) = id else { return reply(p, false, format!("Enheten {device} finns inte.")) };
+        let Some(id) = id else {
+            return reply(p, false, format!("Enheten {device} finns inte."));
+        };
         if self.topo.node(id).is_some_and(|n| n.kind != NodeKind::Azure) {
             return reply(p, false, format!("{device} är ingen Azure-VM."));
         }
         let cfg = self.az_node_cfg(id).unwrap_or_default();
         if !cfg.chosen() {
-            return reply(p, false, format!("{device} har ingen VM vald. Sätt azure_vm med natlabb_edit (set_device) först."));
+            return reply(
+                p,
+                false,
+                format!("{device} har ingen VM vald. Sätt azure_vm med natlabb_edit (set_device) först."),
+            );
         }
         if self.az.busy.contains_key(&id) {
-            return reply(p, false, format!("{device} håller redan på med något. Försök igen om en stund."));
+            return reply(
+                p,
+                false,
+                format!("{device} håller redan på med något. Försök igen om en stund."),
+            );
         }
         if what == "connect" {
             if self.wg_missing() {
                 return reply(p, false, "WireGuard saknas på datorn. Installera det under Azure-fönstret eller i panelen och försök igen.".into());
             }
             if self.topo.links_of(id).next().is_none() {
-                return reply(p, false, format!("Dra en kabel från {device} till en switch först."));
+                return reply(
+                    p,
+                    false,
+                    format!("Dra en kabel från {device} till en switch först."),
+                );
             }
         }
         let (kind, label) = match what {
@@ -364,7 +407,10 @@ impl App {
                         self.toast("Frånkopplad.");
                     }
                     Err(e) => {
-                        outcome = (true, format!("Frånkopplad här, men Azure-sidan städades inte: {e}"));
+                        outcome = (
+                            true,
+                            format!("Frånkopplad här, men Azure-sidan städades inte: {e}"),
+                        );
                         set_status(self, false, Some(e.clone()));
                         self.message(
                             "Frånkopplad här, men Azure-sidan städades inte",
@@ -377,7 +423,11 @@ impl App {
                 match r {
                     Ok(()) => {
                         set_status(self, true, None);
-                        self.toast(if job.kind == JobKind::Start { "VM:en i Azure är startad." } else { "VM:en i Azure är stoppad." });
+                        self.toast(if job.kind == JobKind::Start {
+                            "VM:en i Azure är startad."
+                        } else {
+                            "VM:en i Azure är stoppad."
+                        });
                     }
                     Err(e) => {
                         outcome = (false, e.clone());
@@ -411,7 +461,11 @@ impl App {
             if ok && job.kind == JobKind::Connect {
                 self.ai_wait_build(p, done_msg);
             } else {
-                p.reply(Response { ok, message: if m.is_empty() { done_msg } else { m }, data: serde_json::Value::Null });
+                p.reply(Response {
+                    ok,
+                    message: if m.is_empty() { done_msg } else { m },
+                    data: serde_json::Value::Null,
+                });
             }
         }
     }
@@ -421,7 +475,11 @@ impl App {
 
     pub(super) fn az_tick(&mut self, ctx: &egui::Context) {
         // az installerat?
-        if self.az.installed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(8)) {
+        if self
+            .az
+            .installed_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(8))
+        {
             self.az.installed = std::panic::catch_unwind(azure::installed).unwrap_or(false);
             self.az.installed_at = Some(Instant::now());
         }
@@ -441,8 +499,13 @@ impl App {
         }
         let want_account = self.az.installed
             && self.az.account_rx.is_none()
-            && (self.az.account_at.is_none_or(|t| t.elapsed() > Duration::from_secs(20)))
-            && (self.az.win.open || self.az.account.is_none() || self.topo.nodes.iter().any(|n| n.kind == NodeKind::Azure));
+            && (self
+                .az
+                .account_at
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(20)))
+            && (self.az.win.open
+                || self.az.account.is_none()
+                || self.topo.nodes.iter().any(|n| n.kind == NodeKind::Azure));
         if want_account {
             self.az.account_at = Some(Instant::now());
             let (tx, rx) = channel();
@@ -503,7 +566,11 @@ impl App {
     fn az_poll_tunnels(&mut self, ctx: &egui::Context) {
         let mut live: Vec<(NodeId, String, bool)> = Vec::new();
         if let Some(a) = &self.applied {
-            for n in a.nodes.iter().filter(|n| n.kind == NodeKind::Azure && n.azure.connected()) {
+            for n in a
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Azure && n.azure.connected())
+            {
                 if let Some(ov) = azure::overlay(a, n.id) {
                     live.push((n.id, ov.local_wg, true));
                 }
@@ -519,7 +586,11 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs(1));
         let exec = self.live_exec();
         for (id, wg, _) in live {
-            let hs = self.az.hs.entry(id).or_insert(Hs { since: Instant::now(), last_poll: None, rx: None });
+            let hs = self.az.hs.entry(id).or_insert(Hs {
+                since: Instant::now(),
+                last_poll: None,
+                rx: None,
+            });
             if let Some(rx) = &hs.rx {
                 match rx.try_recv() {
                     Ok(r) => {
@@ -551,14 +622,18 @@ impl App {
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
                     let o = exec.run_blocking(
-                        ["wg", "show", wg.as_str(), "latest-handshakes"].map(String::from).to_vec(),
+                        ["wg", "show", wg.as_str(), "latest-handshakes"]
+                            .map(String::from)
+                            .to_vec(),
                         Duration::from_secs(5),
                     );
                     let epoch = if o.ok() {
                         Some(
                             o.stdout
                                 .lines()
-                                .filter_map(|l| l.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok()))
+                                .filter_map(|l| {
+                                    l.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok())
+                                })
                                 .max()
                                 .unwrap_or(0),
                         )

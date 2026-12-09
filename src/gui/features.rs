@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::*;
 use super::super::tutorial::{Highlight, Tutorial, TutorialAction, TutorialInput};
 use super::super::welcome::{self, WelcomeAction};
+use super::*;
 use crate::addressing;
 use crate::control::{self, ControlServer, Pending, Request, Response};
 use crate::deps::{self, Tool as DepTool};
@@ -66,15 +66,26 @@ pub(super) struct Feat {
 }
 
 fn qemu_related(t: &DepTool) -> bool {
-    t.cmd.contains("qemu") || t.cmd == "cloud-localds" || t.package.contains("qemu") || t.package.contains("cloud-image")
+    t.cmd.contains("qemu")
+        || t.cmd == "cloud-localds"
+        || t.package.contains("qemu")
+        || t.package.contains("cloud-image")
 }
 
 fn count_bytes_from(b: &BottomState) -> usize {
-    b.consoles.iter().flat_map(|c| c.lines.iter()).filter(|l| l.contains("bytes from")).count()
+    b.consoles
+        .iter()
+        .flat_map(|c| c.lines.iter())
+        .filter(|l| l.contains("bytes from"))
+        .count()
 }
 
 fn resp(ok: bool, message: impl Into<String>) -> Response {
-    Response { ok, message: message.into(), data: serde_json::Value::Null }
+    Response {
+        ok,
+        message: message.into(),
+        data: serde_json::Value::Null,
+    }
 }
 
 impl App {
@@ -162,14 +173,21 @@ impl App {
             });
             let _ = tx.send(r);
         });
-        self.feat.downloads.insert(img_id.to_string(), Download { done, total, rx });
+        self.feat
+            .downloads
+            .insert(img_id.to_string(), Download { done, total, rx });
     }
 
     pub(super) fn download_progress(&self) -> HashMap<String, (u64, u64)> {
         self.feat
             .downloads
             .iter()
-            .map(|(k, d)| (k.clone(), (d.done.load(Ordering::Relaxed), d.total.load(Ordering::Relaxed))))
+            .map(|(k, d)| {
+                (
+                    k.clone(),
+                    (d.done.load(Ordering::Relaxed), d.total.load(Ordering::Relaxed)),
+                )
+            })
             .collect()
     }
 
@@ -194,7 +212,10 @@ impl App {
                     "Nedladdningen misslyckades",
                     format!("{e:#}\n\nKontrollera internetanslutningen och tryck på Ladda ner igen."),
                 ),
-                None => self.message("Nedladdningen avbröts", "Tryck på Ladda ner för att försöka igen."),
+                None => self.message(
+                    "Nedladdningen avbröts",
+                    "Tryck på Ladda ner för att försöka igen.",
+                ),
             }
         }
     }
@@ -242,7 +263,11 @@ impl App {
             );
         }
         if self.qemu_missing() {
-            return self.vm_finish(id, false, "QEMU saknas. Tryck på Installera QEMU i panelen till höger.".into());
+            return self.vm_finish(
+                id,
+                false,
+                "QEMU saknas. Tryck på Installera QEMU i panelen till höger.".into(),
+            );
         }
         if let Some(img) = vm::find_image(&node.vm.image)
             && !vm::is_downloaded(img)
@@ -256,9 +281,16 @@ impl App {
             );
         }
         if self.topo.links_of(id).next().is_none() {
-            return self.vm_finish(id, false, "Dra en kabel från VM:en till en switch eller dator först.".into());
+            return self.vm_finish(
+                id,
+                false,
+                "Dra en kabel från VM:en till en switch eller dator först.".into(),
+            );
         }
-        let built = self.applied.as_ref().is_some_and(|a| a.node(id).is_some() && a.links_of(id).next().is_some());
+        let built = self
+            .applied
+            .as_ref()
+            .is_some_and(|a| a.node(id).is_some() && a.links_of(id).next().is_some());
         if !built {
             if self.mode == Mode::Direct {
                 self.feat.vm_queue.insert(id);
@@ -294,7 +326,10 @@ impl App {
                 self.feat.vm_reply.remove(&id);
                 continue;
             }
-            if self.applied.as_ref().is_some_and(|a| a.node(id).is_some() && a.links_of(id).next().is_some())
+            if self
+                .applied
+                .as_ref()
+                .is_some_and(|a| a.node(id).is_some() && a.links_of(id).next().is_some())
                 && self.running.is_none()
             {
                 self.feat.vm_queue.remove(&id);
@@ -302,7 +337,11 @@ impl App {
             } else if validate::has_errors(&self.problems) {
                 self.feat.vm_queue.remove(&id);
                 self.bottom.tab = Tab::Problems;
-                self.vm_finish(id, false, "Det finns fel i ritningen. Rätta dem (se fliken Problem) och försök igen.".into());
+                self.vm_finish(
+                    id,
+                    false,
+                    "Det finns fel i ritningen. Rätta dem (se fliken Problem) och försök igen.".into(),
+                );
             }
         }
         if !self.feat.vm_prep.is_empty() || !self.feat.vm_queue.is_empty() {
@@ -310,7 +349,9 @@ impl App {
         }
         let ids: Vec<NodeId> = self.feat.vm_prep.keys().copied().collect();
         for id in ids {
-            let Some(rx) = self.feat.vm_prep.get(&id) else { continue };
+            let Some(rx) = self.feat.vm_prep.get(&id) else {
+                continue;
+            };
             let r = match rx.try_recv() {
                 Ok(r) => r,
                 Err(std::sync::mpsc::TryRecvError::Empty) => continue,
@@ -335,7 +376,11 @@ impl App {
 
     pub(super) fn vm_spawn(&mut self, id: NodeId, p: Prepared) {
         let Some(exec) = self.live_exec() else {
-            return self.vm_finish(id, false, "Inte ansluten. Tryck på Anslut i verktygsfältet.".into());
+            return self.vm_finish(
+                id,
+                false,
+                "Inte ansluten. Tryck på Anslut i verktygsfältet.".into(),
+            );
         };
         let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
         let job = exec.spawn(p.argv.clone());
@@ -355,7 +400,10 @@ impl App {
                 }
             }
         } else {
-            let key = self.bottom.push_log(format!("VM {name}: {}", plan::cmd_line(&p.argv)), LogStatus::Running);
+            let key = self.bottom.push_log(
+                format!("VM {name}: {}", plan::cmd_line(&p.argv)),
+                LogStatus::Running,
+            );
             self.routes.insert(job, Route::Log(key));
         }
         self.event(format!("{name} startar. Det kan ta en stund."));
@@ -369,7 +417,9 @@ impl App {
     }
 
     pub(super) fn send_input(&mut self, console: u64, text: String) {
-        let Some(job) = self.bottom.console_mut(console).and_then(|c| c.job) else { return };
+        let Some(job) = self.bottom.console_mut(console).and_then(|c| c.job) else {
+            return;
+        };
         if let Some(e) = &self.exec {
             e.write_stdin(job, &text);
         }
@@ -390,15 +440,27 @@ impl App {
         if let Some(n) = new_nodes.last() {
             self.event(format!("Lade till {n}. Nästa steg: dra en kabel till den."));
         }
-        let new_links: Vec<_> = self.topo.links.iter().filter(|l| before.link(l.id).is_none()).cloned().collect();
+        let new_links: Vec<_> = self
+            .topo
+            .links
+            .iter()
+            .filter(|l| before.link(l.id).is_none())
+            .cloned()
+            .collect();
         for l in new_links {
             let name = |id| self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
-            self.event(format!("Kabel dragen mellan {} och {}.", name(l.a.node), name(l.b.node)));
+            self.event(format!(
+                "Kabel dragen mellan {} och {}.",
+                name(l.a.node),
+                name(l.b.node)
+            ));
             if !self.prefs.auto_address {
                 continue;
             }
             for (node, other) in [(l.a.node, l.b.node), (l.b.node, l.a.node)] {
-                let (Some(n), Some(o)) = (self.topo.node(node), self.topo.node(other)) else { continue };
+                let (Some(n), Some(o)) = (self.topo.node(node), self.topo.node(other)) else {
+                    continue;
+                };
                 if !o.kind.is_switch() {
                     continue;
                 }
@@ -413,11 +475,17 @@ impl App {
                 if has {
                     continue;
                 }
-                let Some(a) = addressing::suggest(&self.topo, l.id, node) else { continue };
+                let Some(a) = addressing::suggest(&self.topo, l.id, node) else {
+                    continue;
+                };
                 match kind {
                     NodeKind::Pc => {
                         if let Some(link) = self.topo.link_mut(l.id) {
-                            let ep = if link.a.node == node { &mut link.a } else { &mut link.b };
+                            let ep = if link.a.node == node {
+                                &mut link.a
+                            } else {
+                                &mut link.b
+                            };
                             ep.iface.addrs = vec![a.clone()];
                         }
                     }
@@ -455,19 +523,32 @@ impl App {
     // Varje bild
 
     pub(super) fn feat_tick(&mut self, ctx: &egui::Context) {
-        if self.feat.missing_at.is_none_or(|t| t.elapsed() > Duration::from_secs(8)) {
+        if self
+            .feat
+            .missing_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(8))
+        {
             self.refresh_missing();
         }
         self.poll_downloads(ctx);
         self.feat.dl_view = self.download_progress();
         self.feat.run_set = self.feat.vm_jobs.keys().copied().collect();
-        self.feat.start_set = self.feat.vm_prep.keys().chain(self.feat.vm_queue.iter()).copied().collect();
+        self.feat.start_set = self
+            .feat
+            .vm_prep
+            .keys()
+            .chain(self.feat.vm_queue.iter())
+            .copied()
+            .collect();
         self.feat.qemu_missing = self.qemu_missing();
         self.vm_tick(ctx);
         self.control_tick(ctx);
         if self.feat.tutorial.is_some() {
             let input = TutorialInput {
-                built: self.applied.as_ref().is_some_and(|a| direct::same_net(a, &self.topo)),
+                built: self
+                    .applied
+                    .as_ref()
+                    .is_some_and(|a| direct::same_net(a, &self.topo)),
                 console_opened: self.feat.tut_console,
                 ping_ok: count_bytes_from(&self.bottom) > self.feat.tut_ping_base,
             };
@@ -527,7 +608,10 @@ impl App {
             if let Some(r) = target {
                 let time = ctx.input(|i| i.time) as f32;
                 let pulse = (time * 4.0).sin() * 0.5 + 0.5;
-                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("tut_ring")));
+                let p = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("tut_ring"),
+                ));
                 p.rect_stroke(
                     r.expand(3.0 + pulse * 3.0),
                     6.0,
@@ -538,7 +622,11 @@ impl App {
             ctx.request_repaint();
         }
         if do_step {
-            let msg = self.feat.tutorial.as_mut().and_then(|t| t.do_step(&mut self.topo));
+            let msg = self
+                .feat
+                .tutorial
+                .as_mut()
+                .and_then(|t| t.do_step(&mut self.topo));
             match msg {
                 Some(m) => {
                     self.toast(m.clone());
@@ -563,7 +651,9 @@ impl App {
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_max_width(420.0);
-                    ui.label(format!("Allt som ändrats inuti {name} raderas, och VM:en startar som ny nästa gång."));
+                    ui.label(format!(
+                        "Allt som ändrats inuti {name} raderas, och VM:en startar som ny nästa gång."
+                    ));
                     ui.horizontal(|ui| {
                         if ui.button("Återställ").clicked() {
                             c = Some(true);
@@ -702,7 +792,11 @@ impl App {
         }
     }
 
-    fn wait_step(&mut self, w: &mut AiWait, finished: &Option<(bool, Option<(String, String)>)>) -> Option<Response> {
+    fn wait_step(
+        &mut self,
+        w: &mut AiWait,
+        finished: &Option<(bool, Option<(String, String)>)>,
+    ) -> Option<Response> {
         if w.since.elapsed() > Duration::from_secs(180) {
             return Some(resp(false, "Tidsgränsen gick ut innan bygget blev klart."));
         }
@@ -747,15 +841,27 @@ impl App {
                 && self.mode == Mode::Direct
                 && !direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo);
             if !more {
-                return Some(resp(true, if w.kind == WaitKind::Build { "Nätet är byggt." } else { "Nätet är rivet." }));
+                return Some(resp(
+                    true,
+                    if w.kind == WaitKind::Build {
+                        "Nätet är byggt."
+                    } else {
+                        "Nätet är rivet."
+                    },
+                ));
             }
         }
         if self.running.is_none() && self.pending_since.is_none() && self.connect.is_none() {
-            if w.kind == WaitKind::Build && direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo) {
+            if w.kind == WaitKind::Build
+                && direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo)
+            {
                 return Some(resp(true, "Nätet är byggt."));
             }
             if !self.exec_alive() {
-                return Some(resp(false, "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet."));
+                return Some(resp(
+                    false,
+                    "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
+                ));
             }
         }
         None
@@ -763,12 +869,18 @@ impl App {
 
     fn handle_request(&mut self, p: Pending) {
         if !self.prefs.ai_enabled {
-            p.reply(resp(false, "AI-styrning är avstängd. Slå på den under Hjälp → Koppla en AI (MCP)."));
+            p.reply(resp(
+                false,
+                "AI-styrning är avstängd. Slå på den under Hjälp → Koppla en AI (MCP).",
+            ));
             return;
         }
         match p.request.clone() {
             Request::GetNetwork => {
-                let built = self.applied.as_ref().is_some_and(|a| direct::same_net(a, &self.topo));
+                let built = self
+                    .applied
+                    .as_ref()
+                    .is_some_and(|a| direct::same_net(a, &self.topo));
                 let data = serde_json::json!({
                     "topology": &self.topo,
                     "mode": if self.mode == Mode::Direct { "direkt" } else { "manuellt" },
@@ -776,7 +888,15 @@ impl App {
                     "problems": self.problems.iter().map(|p| p.message.clone()).collect::<Vec<_>>(),
                     "running_vms": self.vm_names_running(),
                 });
-                p.reply(Response { ok: true, message: format!("{} enheter, {} kablar.", self.topo.nodes.len(), self.topo.links.len()), data });
+                p.reply(Response {
+                    ok: true,
+                    message: format!(
+                        "{} enheter, {} kablar.",
+                        self.topo.nodes.len(),
+                        self.topo.links.len()
+                    ),
+                    data,
+                });
             }
             Request::Edit { edits } => {
                 let mut t = self.topo.clone();
@@ -785,7 +905,10 @@ impl App {
                     match control::apply_edit(&mut t, e) {
                         Ok(d) => descs.push(d),
                         Err(er) => {
-                            p.reply(resp(false, format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1)));
+                            p.reply(resp(
+                                false,
+                                format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1),
+                            ));
                             return;
                         }
                     }
@@ -814,14 +937,28 @@ impl App {
                 let ok = !validate::has_errors(&self.problems);
                 p.reply(Response {
                     ok,
-                    message: if list.is_empty() { "Inga problem.".into() } else { list.join("; ") },
+                    message: if list.is_empty() {
+                        "Inga problem.".into()
+                    } else {
+                        list.join("; ")
+                    },
                     data: serde_json::json!(list),
                 });
             }
-            Request::Build => self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Build, started: false, since: Instant::now(), done: None }),
-            Request::Teardown => {
-                self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Teardown, started: false, since: Instant::now(), done: None })
-            }
+            Request::Build => self.feat.waits.push(AiWait {
+                pending: p,
+                kind: WaitKind::Build,
+                started: false,
+                since: Instant::now(),
+                done: None,
+            }),
+            Request::Teardown => self.feat.waits.push(AiWait {
+                pending: p,
+                kind: WaitKind::Teardown,
+                started: false,
+                since: Instant::now(),
+                done: None,
+            }),
             Request::Diagnose { device, command } => {
                 let argv = match control::diag_allowed(&command) {
                     Ok(a) => a,
@@ -831,11 +968,17 @@ impl App {
                     return p.reply(resp(false, "Nätet är inte byggt än."));
                 };
                 let Some(node) = applied.nodes.iter().find(|n| n.name == device) else {
-                    return p.reply(resp(false, format!("Enheten {device} finns inte i det byggda nätet.")));
+                    return p.reply(resp(
+                        false,
+                        format!("Enheten {device} finns inte i det byggda nätet."),
+                    ));
                 };
                 let ns = applied.node_ns(node.id);
                 let Some(exec) = self.live_exec() else {
-                    return p.reply(resp(false, "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet."));
+                    return p.reply(resp(
+                        false,
+                        "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
+                    ));
                 };
                 let mut full: Vec<String> = Vec::new();
                 if let Some(ns) = ns {
@@ -847,7 +990,11 @@ impl App {
                 std::thread::spawn(move || {
                     let o = exec.run_blocking(full, Duration::from_secs(30));
                     let text = format!("{}{}", o.stdout, o.stderr);
-                    let _ = tx.send(Response { ok: o.ok(), message: text, data: serde_json::json!({ "code": o.code }) });
+                    let _ = tx.send(Response {
+                        ok: o.ok(),
+                        message: text,
+                        data: serde_json::json!({ "code": o.code }),
+                    });
                 });
                 self.feat.diag.push((rx, p));
             }
@@ -868,7 +1015,9 @@ impl App {
                     });
                     let message = match (&installed, &acc) {
                         (false, _) => "az (Azure CLI) är inte installerat.".to_string(),
-                        (_, None) => "az är installerat men ingen är inloggad. Logga in under Nät, Azure.".to_string(),
+                        (_, None) => {
+                            "az är installerat men ingen är inloggad. Logga in under Nät, Azure.".to_string()
+                        }
                         (_, Some(a)) => format!("Inloggad som {} ({}).", a.user, a.subscription_name),
                     };
                     let _ = tx.send(Response {
@@ -882,8 +1031,10 @@ impl App {
             Request::AzureListVms { subscription } => {
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
-                    let r = std::panic::catch_unwind(|| crate::azure::list_vms(subscription.as_deref().unwrap_or("")))
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("az gick inte att köra")));
+                    let r = std::panic::catch_unwind(|| {
+                        crate::azure::list_vms(subscription.as_deref().unwrap_or(""))
+                    })
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("az gick inte att köra")));
                     let resp = match r {
                         Ok(vms) => {
                             let data: Vec<_> = vms
@@ -896,7 +1047,11 @@ impl App {
                                     })
                                 })
                                 .collect();
-                            Response { ok: true, message: format!("{} VM:ar.", data.len()), data: serde_json::json!(data) }
+                            Response {
+                                ok: true,
+                                message: format!("{} VM:ar.", data.len()),
+                                data: serde_json::json!(data),
+                            }
                         }
                         Err(e) => resp(false, format!("{e:#}")),
                     };
@@ -920,7 +1075,13 @@ impl App {
 
     /// Svarar `done` när bygget efter en Azure-anslutning är klart (eller felet om det misslyckas).
     pub(super) fn ai_wait_build(&mut self, p: Pending, done: String) {
-        self.feat.waits.push(AiWait { pending: p, kind: WaitKind::Build, started: false, since: Instant::now(), done: Some(done) });
+        self.feat.waits.push(AiWait {
+            pending: p,
+            kind: WaitKind::Build,
+            started: false,
+            since: Instant::now(),
+            done: Some(done),
+        });
     }
 
     pub(super) fn ai_connected(&self) -> bool {
@@ -950,7 +1111,9 @@ impl App {
                 if let Selection::Node(n) = self.canvas.selection {
                     let nm = name(n);
                     if self.topo.links_of(n).next().is_none() {
-                        return format!("Dra en kabel: välj verktyget Kabel, klicka på {nm} och sedan på en annan enhet.");
+                        return format!(
+                            "Dra en kabel: välj verktyget Kabel, klicka på {nm} och sedan på en annan enhet."
+                        );
                     }
                     if let Some(a) = self.topo.node(n).filter(|x| x.kind == NodeKind::Azure) {
                         if a.azure.connected() {
@@ -959,14 +1122,18 @@ impl App {
                                     "{nm} är ansluten. Dubbelklicka på en dator och pinga {}.",
                                     ad.split('/').next().unwrap_or(ad)
                                 ),
-                                None => format!("{nm} är ansluten. Ge den en adress under steg 3 så kan du pinga den."),
+                                None => format!(
+                                    "{nm} är ansluten. Ge den en adress under steg 3 så kan du pinga den."
+                                ),
                             };
                         }
                         return "Följ stegen i panelen till höger: logga in, välj VM, ge adress och tryck på Anslut.".into();
                     }
                     if let Some(v) = self.topo.node(n).filter(|x| x.kind == NodeKind::Vm) {
                         if self.feat.run_set.contains(&n) {
-                            return format!("{nm} kör. Skriv i konsolen längst ner, eller tryck på Stoppa i panelen till höger.");
+                            return format!(
+                                "{nm} kör. Skriv i konsolen längst ner, eller tryck på Stoppa i panelen till höger."
+                            );
                         }
                         if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() {
                             return "Välj avbild i panelen till höger och tryck på Starta VM.".into();
@@ -996,7 +1163,8 @@ impl App {
         let g = ui.painter().layout_no_wrap(text, font, Color32::from_gray(225));
         let pos = egui::pos2(rect.min.x + 12.0, rect.max.y - 12.0 - g.size().y);
         let bg = egui::Rect::from_min_size(pos, g.size()).expand2(Vec2::new(8.0, 4.0));
-        ui.painter().rect_filled(bg, 6.0, Color32::from_rgba_unmultiplied(20, 22, 28, 215));
+        ui.painter()
+            .rect_filled(bg, 6.0, Color32::from_rgba_unmultiplied(20, 22, 28, 215));
         ui.painter().galley(pos, g, Color32::from_gray(225));
     }
 }
@@ -1014,7 +1182,13 @@ impl App {
 
     /// Ett VM-jobb tog slut (avslutad, dödad eller hjälpprocessen föll).
     pub(super) fn vm_job_ended(&mut self, job: JobId) {
-        let ids: Vec<NodeId> = self.feat.vm_jobs.iter().filter(|(_, j)| **j == job).map(|(n, _)| *n).collect();
+        let ids: Vec<NodeId> = self
+            .feat
+            .vm_jobs
+            .iter()
+            .filter(|(_, j)| **j == job)
+            .map(|(n, _)| *n)
+            .collect();
         for id in ids {
             self.feat.vm_jobs.remove(&id);
             let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
@@ -1026,13 +1200,37 @@ impl App {
 /// Undertext och förklaring för en enhetstyp i paletten.
 pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
     match k {
-        NodeKind::Pc => ("en vanlig dator", "En dator med eget nätverk. Ge den en adress och testa ping mellan datorer"),
-        NodeKind::Router => ("kopplar ihop nät", "En router skickar trafik mellan olika nät (olika adressområden)"),
-        NodeKind::Switch => ("kopplar ihop datorer", "En switch kopplar ihop flera enheter i samma nät. Börja här"),
-        NodeKind::OvsSwitch => ("switch med VLAN", "En switch med fler funktioner, bland annat VLAN och VXLAN"),
-        NodeKind::Host => ("din egen dator", "Representerar datorn du sitter vid, så att nätet kan nå den"),
-        NodeKind::Vm => ("riktig virtuell dator", "En virtuell maskin med eget operativsystem (kräver QEMU)"),
-        NodeKind::Azure => ("VM i Microsoft Azure", "En VM i Azure som kopplas in genom en tunnel (kräver az)"),
-        NodeKind::External => ("befintligt nätkort", "Kopplar in ett nätkort som redan finns på datorn"),
+        NodeKind::Pc => (
+            "en vanlig dator",
+            "En dator med eget nätverk. Ge den en adress och testa ping mellan datorer",
+        ),
+        NodeKind::Router => (
+            "kopplar ihop nät",
+            "En router skickar trafik mellan olika nät (olika adressområden)",
+        ),
+        NodeKind::Switch => (
+            "kopplar ihop datorer",
+            "En switch kopplar ihop flera enheter i samma nät. Börja här",
+        ),
+        NodeKind::OvsSwitch => (
+            "switch med VLAN",
+            "En switch med fler funktioner, bland annat VLAN och VXLAN",
+        ),
+        NodeKind::Host => (
+            "din egen dator",
+            "Representerar datorn du sitter vid, så att nätet kan nå den",
+        ),
+        NodeKind::Vm => (
+            "riktig virtuell dator",
+            "En virtuell maskin med eget operativsystem (kräver QEMU)",
+        ),
+        NodeKind::Azure => (
+            "VM i Microsoft Azure",
+            "En VM i Azure som kopplas in genom en tunnel (kräver az)",
+        ),
+        NodeKind::External => (
+            "befintligt nätkort",
+            "Kopplar in ett nätkort som redan finns på datorn",
+        ),
     }
 }

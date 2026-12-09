@@ -1385,13 +1385,24 @@ info: Using default fan map value (33)"#;
     fn azure_tunnels_are_ignored() {
         let mut raw = sample();
         let before = build(raw.clone()).topo;
-        raw.root.ifs.push(RawIf { name: "wg-az1".into(), index: 900, kind: Some("wireguard".into()), ..Default::default() });
+        raw.root.ifs.push(RawIf {
+            name: "wg-az1".into(),
+            index: 900,
+            kind: Some("wireguard".into()),
+            ..Default::default()
+        });
         raw.root.ifs.push(RawIf {
             name: "vx-az1".into(),
             index: 901,
             kind: Some("vxlan".into()),
             master: Some("br9".into()),
-            vxlan: Some(RawVxlan { vni: 4203, local: "10.254.3.1".into(), remote: "10.254.3.2".into(), port: 4789, dev: "wg-az1".into() }),
+            vxlan: Some(RawVxlan {
+                vni: 4203,
+                local: "10.254.3.1".into(),
+                remote: "10.254.3.2".into(),
+                port: 4789,
+                dev: "wg-az1".into(),
+            }),
             ..Default::default()
         });
         let d = build(raw);

@@ -203,7 +203,10 @@ pub enum BottomAction {
     },
     CancelConsole(u64),
     /// Text till stdin på VM:en som konsolen är kopplad till.
-    SendInput { console: u64, text: String },
+    SendInput {
+        console: u64,
+        text: String,
+    },
     CloseConsole(u64),
     /// Starta (om) fångsten med nuvarande filter.
     StartCapture(u64),
@@ -328,7 +331,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
                 .clicked()
             {
                 if c.attached {
-                    actions.push(BottomAction::SendInput { console: c.id, text: "\x03".into() });
+                    actions.push(BottomAction::SendInput {
+                        console: c.id,
+                        text: "\x03".into(),
+                    });
                 } else {
                     actions.push(BottomAction::CancelConsole(c.id));
                 }
@@ -384,7 +390,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         }
         if c.job.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::C)) {
             if c.attached {
-                actions.push(BottomAction::SendInput { console: c.id, text: "\x03".into() });
+                actions.push(BottomAction::SendInput {
+                    console: c.id,
+                    text: "\x03".into(),
+                });
             } else {
                 actions.push(BottomAction::CancelConsole(c.id));
             }
@@ -415,7 +424,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         c.focus_input = true;
         if c.attached {
             // En körande VM: texten går rakt till dess serieport (ekot kommer därifrån).
-            actions.push(BottomAction::SendInput { console: c.id, text: format!("{line}\n") });
+            actions.push(BottomAction::SendInput {
+                console: c.id,
+                text: format!("{line}\n"),
+            });
         } else if !line.is_empty() {
             if c.history.last() != Some(&line) {
                 c.history.push(line.clone());
@@ -652,8 +664,13 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon).color(color));
                     let resp = ui.selectable_label(false, &p.message);
-                    let show = clickable && ui.small_button("Visa").on_hover_text("Markera i ritytan").clicked();
-                    if show || (clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked()) {
+                    let show = clickable
+                        && ui
+                            .small_button("Visa")
+                            .on_hover_text("Markera i ritytan")
+                            .clicked();
+                    if show || (clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked())
+                    {
                         if let Some(l) = p.link {
                             actions.push(BottomAction::Select(Selection::Link(l)));
                         } else if let Some(n) = p.node {

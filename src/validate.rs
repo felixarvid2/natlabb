@@ -304,7 +304,10 @@ fn check_vm_guest(out: &mut Vec<Problem>, n: &Node, all: &mut BTreeMap<IpAddr, V
             out,
             Some(n.id),
             None,
-            format!("Gatewayen `{gw}` till `{}` är ingen giltig IP-adress. Skriv den som 10.0.0.1.", n.name),
+            format!(
+                "Gatewayen `{gw}` till `{}` är ingen giltig IP-adress. Skriv den som 10.0.0.1.",
+                n.name
+            ),
         ),
         Ok(ip) => {
             if !nets.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
@@ -791,11 +794,17 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
             ),
         );
     }
-    let azs: Vec<&Node> = t.nodes.iter().filter(|n| n.kind == NodeKind::Azure && n.azure.chosen()).collect();
+    let azs: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Azure && n.azure.chosen())
+        .collect();
     for (i, a) in azs.iter().enumerate() {
         if azs[..i].iter().any(|b| {
             b.azure.subscription == a.azure.subscription
-                && b.azure.resource_group.eq_ignore_ascii_case(&a.azure.resource_group)
+                && b.azure
+                    .resource_group
+                    .eq_ignore_ascii_case(&a.azure.resource_group)
                 && b.azure.vm_name.eq_ignore_ascii_case(&a.azure.vm_name)
         }) {
             error(
@@ -835,7 +844,10 @@ fn check_nodes(t: &Topology, out: &mut Vec<Problem>) {
                         out,
                         Some(n.id),
                         None,
-                        format!("{what} `{}` är inte kopplad till något. Dra en kabel från den till en switch.", n.name),
+                        format!(
+                            "{what} `{}` är inte kopplad till något. Dra en kabel från den till en switch.",
+                            n.name
+                        ),
                     ),
                     1 => {}
                     k => error(
@@ -891,7 +903,9 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
             out,
             Some(n.id),
             None,
-            format!("Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."),
+            format!(
+                "Välj vilken Azure-VM {name} är: klicka på {name} och välj en VM under Azure i panelen till höger."
+            ),
         );
     } else if !cfg.connected() {
         warning(
@@ -923,7 +937,9 @@ fn check_azure(out: &mut Vec<Problem>, n: &Node, cables: usize) {
                     out,
                     Some(n.id),
                     None,
-                    format!("Rutten `{r}` i {name} förstås inte. Skriv den som 192.168.2.0/24 via 192.168.1.1."),
+                    format!(
+                        "Rutten `{r}` i {name} förstås inte. Skriv den som 192.168.2.0/24 via 192.168.1.1."
+                    ),
                 );
                 continue;
             }
@@ -1712,7 +1728,11 @@ mod tests {
         t.node_mut(v).unwrap().vm.disk = "d.qcow2".into();
         assert!(validate(&t).is_empty(), "{:?}", validate(&t));
         t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.2".into()];
-        assert!(has(&validate(&t), Severity::Error, "Adressen `10.0.0.2` till `vm1`"));
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "Adressen `10.0.0.2` till `vm1`"
+        ));
         t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.1/24".into()];
         assert!(has(&validate(&t), Severity::Warning, "används på flera"));
         t.node_mut(v).unwrap().vm.addrs = vec!["10.0.0.2/24".into()];
@@ -1731,7 +1751,11 @@ mod tests {
         let v = t.add_node(Vm, [0.0, 0.0]);
         t.add_link(s, v);
         let ps = validate(&t);
-        assert!(has(&ps, Severity::Warning, "Välj en avbild under VM i panelen till höger"));
+        assert!(has(
+            &ps,
+            Severity::Warning,
+            "Välj en avbild under VM i panelen till höger"
+        ));
         assert!(!has_errors(&ps));
         t.node_mut(v).unwrap().vm.disk = "d.qcow2".into();
         assert!(validate(&t).is_empty());
@@ -1793,7 +1817,11 @@ mod tests {
         t.add_link(s, a);
         assert!(has(&validate(&t), Severity::Error, "har 2 kablar"));
         t.links.clear();
-        assert!(has(&validate(&t), Severity::Warning, "Dra en kabel från az1 till en switch eller dator."));
+        assert!(has(
+            &validate(&t),
+            Severity::Warning,
+            "Dra en kabel från az1 till en switch eller dator."
+        ));
     }
 
     #[test]
@@ -1805,7 +1833,11 @@ mod tests {
         c.routes = vec!["192.168.2.0/24 via 192.168.1.1".into(), "192.168.3.0/24".into()];
         assert!(validate(&t).is_empty(), "{:?}", validate(&t));
         t.node_mut(a).unwrap().azure.addrs = vec!["192.168.1.50".into()];
-        assert!(has(&validate(&t), Severity::Error, "Adressen `192.168.1.50` till `az1`"));
+        assert!(has(
+            &validate(&t),
+            Severity::Error,
+            "Adressen `192.168.1.50` till `az1`"
+        ));
         t.node_mut(a).unwrap().azure.addrs = vec!["10.254.3.9/24".into()];
         assert!(has(&validate(&t), Severity::Warning, "10.254.0.0/16"));
         t.node_mut(a).unwrap().azure.addrs = vec![];
@@ -1813,7 +1845,11 @@ mod tests {
             t.node_mut(a).unwrap().azure.routes = vec![bad.into()];
             assert!(has(&validate(&t), Severity::Error, "standardrutt"), "{bad}");
         }
-        for bad in ["192.168.2.0 via 192.168.1.1", "192.168.2.0/24 via x", "192.168.2.0/24 via"] {
+        for bad in [
+            "192.168.2.0 via 192.168.1.1",
+            "192.168.2.0/24 via x",
+            "192.168.2.0/24 via",
+        ] {
             t.node_mut(a).unwrap().azure.routes = vec![bad.into()];
             assert!(has_errors(&validate(&t)), "{bad}");
         }

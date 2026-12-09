@@ -370,11 +370,19 @@ pub struct VmConfig {
 
 impl VmConfig {
     pub fn user_or_default(&self) -> &str {
-        if self.user.trim().is_empty() { "natlabb" } else { self.user.trim() }
+        if self.user.trim().is_empty() {
+            "natlabb"
+        } else {
+            self.user.trim()
+        }
     }
 
     pub fn password_or_default(&self) -> &str {
-        if self.password.is_empty() { "natlabb" } else { &self.password }
+        if self.password.is_empty() {
+            "natlabb"
+        } else {
+            &self.password
+        }
     }
 }
 

@@ -20,24 +20,85 @@ pub struct Tool {
 }
 
 const fn tool(cmd: &'static str, package: &'static str, why: &'static str, required: bool) -> Tool {
-    Tool { cmd, package, why, required, manual: false }
+    Tool {
+        cmd,
+        package,
+        why,
+        required,
+        manual: false,
+    }
 }
 
 static TOOLS: [Tool; 14] = [
-    tool("ip", "iproute2", "skapar namnrymder, kablar (veth), bryggor och VXLAN", true),
-    tool("sysctl", "procps", "slår på och av vidarebefordran och IPv6 i namnrymderna", true),
-    tool("curl", "curl", "laddar ner färdiga VM-avbilder och kontrollerar uppdateringar", true),
-    tool("ovs-vsctl", "openvswitch-switch", "behövs för switchar av typen Open vSwitch (VLAN-portar och tunnlar)", false),
+    tool(
+        "ip",
+        "iproute2",
+        "skapar namnrymder, kablar (veth), bryggor och VXLAN",
+        true,
+    ),
+    tool(
+        "sysctl",
+        "procps",
+        "slår på och av vidarebefordran och IPv6 i namnrymderna",
+        true,
+    ),
+    tool(
+        "curl",
+        "curl",
+        "laddar ner färdiga VM-avbilder och kontrollerar uppdateringar",
+        true,
+    ),
+    tool(
+        "ovs-vsctl",
+        "openvswitch-switch",
+        "behövs för switchar av typen Open vSwitch (VLAN-portar och tunnlar)",
+        false,
+    ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
     tool("nft", "nftables", "brandväggsregler i routrar och datorer", false),
-    tool("pkexec", "pkexec", "ber om lösenord när programmet behöver root-rättigheter", false),
-    tool("qemu-system-x86_64", "qemu-system-x86", "startar virtuella maskiner", false),
-    tool("qemu-img", "qemu-utils", "skapar varje VM:s egen disk ovanpå den nedladdade avbilden", false),
-    tool("cloud-localds", "cloud-image-utils", "skriver inloggning och adresser till VM:en (cloud-init)", false),
-    tool("traceroute", "traceroute", "visar vägen paket tar genom nätet", false),
-    tool("wg", "wireguard-tools", "behövs för Azure-tunnlar (WireGuard-nycklar och tunnel)", false),
+    tool(
+        "pkexec",
+        "pkexec",
+        "ber om lösenord när programmet behöver root-rättigheter",
+        false,
+    ),
+    tool(
+        "qemu-system-x86_64",
+        "qemu-system-x86",
+        "startar virtuella maskiner",
+        false,
+    ),
+    tool(
+        "qemu-img",
+        "qemu-utils",
+        "skapar varje VM:s egen disk ovanpå den nedladdade avbilden",
+        false,
+    ),
+    tool(
+        "cloud-localds",
+        "cloud-image-utils",
+        "skriver inloggning och adresser till VM:en (cloud-init)",
+        false,
+    ),
+    tool(
+        "traceroute",
+        "traceroute",
+        "visar vägen paket tar genom nätet",
+        false,
+    ),
+    tool(
+        "wg",
+        "wireguard-tools",
+        "behövs för Azure-tunnlar (WireGuard-nycklar och tunnel)",
+        false,
+    ),
     // Listas bara som saknad när kärnan saknar WireGuard; se `missing`.
-    tool("wireguard-go", "wireguard-go", "WireGuard i användarläge för Azure-tunnlar när kärnan saknar WireGuard", false),
+    tool(
+        "wireguard-go",
+        "wireguard-go",
+        "WireGuard i användarläge för Azure-tunnlar när kärnan saknar WireGuard",
+        false,
+    ),
     Tool {
         cmd: "az",
         package: "",
@@ -97,9 +158,15 @@ pub fn missing() -> Vec<&'static Tool> {
 
 /// Kommandot (som root) som installerar paketen: `apt-get install -y ...`.
 pub fn install_argv(packages: &[&str]) -> Vec<String> {
-    let mut v: Vec<String> = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"]
-        .map(String::from)
-        .to_vec();
+    let mut v: Vec<String> = [
+        "env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "apt-get",
+        "install",
+        "-y",
+    ]
+    .map(String::from)
+    .to_vec();
     // Program utan vanligt paket (az) har tomt paketnamn och hoppas över.
     v.extend(packages.iter().filter(|p| !p.is_empty()).map(|p| p.to_string()));
     v
@@ -121,7 +188,10 @@ mod tests {
         assert_eq!(n, 3);
         assert!(t[n..].iter().all(|x| !x.required));
         assert!(t.iter().any(|x| x.cmd == "qemu-img" && x.package == "qemu-utils"));
-        assert!(t.iter().any(|x| x.cmd == "wg" && x.package == "wireguard-tools" && !x.manual));
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "wg" && x.package == "wireguard-tools" && !x.manual)
+        );
         let az = t.iter().find(|x| x.cmd == "az").unwrap();
         assert!(az.manual && az.package.is_empty() && !az.required);
     }
@@ -136,7 +206,10 @@ mod tests {
     #[test]
     fn installationskommando() {
         let v = install_argv(&["curl", "nftables"]);
-        assert_eq!(&v[v.len() - 5..], ["apt-get", "install", "-y", "curl", "nftables"]);
+        assert_eq!(
+            &v[v.len() - 5..],
+            ["apt-get", "install", "-y", "curl", "nftables"]
+        );
         assert_eq!(v[0], "env");
         assert_eq!(install_argv(&["curl", ""]).last().unwrap(), "curl");
     }

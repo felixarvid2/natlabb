@@ -358,7 +358,9 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     let mut keys = Vec::new();
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Azure) {
-        let Some((lid, ov)) = azure_active(t, n) else { continue };
+        let Some((lid, ov)) = azure_active(t, n) else {
+            continue;
+        };
         if !sel.link(lid) {
             continue;
         }
@@ -1462,7 +1464,9 @@ mod tests {
     /// Kommandona vi väntar oss för en ansluten Azure-nod, räknade från `overlay`.
     fn az_expect(t: &Topology, az: NodeId, userspace: bool) -> Vec<String> {
         let ov = azure::overlay(t, az).unwrap();
-        let key = azure::local_key_path(&t.node(az).unwrap().azure).display().to_string();
+        let key = azure::local_key_path(&t.node(az).unwrap().azure)
+            .display()
+            .to_string();
         let mut v = vec![if userspace {
             format!("wireguard-go {}", ov.local_wg)
         } else {
@@ -1486,7 +1490,9 @@ mod tests {
     fn azure_pa_linuxswitch() {
         let (mut t, ..) = az_topo(NodeKind::Switch);
         let az = t.nodes.iter().find(|n| n.name == "az1").unwrap().id;
-        t.node_mut(t.nodes.iter().find(|n| n.name == "peer").unwrap().id).unwrap().name = "br0".into();
+        t.node_mut(t.nodes.iter().find(|n| n.name == "peer").unwrap().id)
+            .unwrap()
+            .name = "br0".into();
         let v = lines(&build_plan(&t, &PlanOptions::default()));
         for l in az_expect(&t, az, false) {
             assert!(v.contains(&l), "saknas: {l}\n{v:#?}");
@@ -1524,7 +1530,10 @@ mod tests {
     #[test]
     fn azure_anvandarlage() {
         let (t, _, az, _) = az_topo(NodeKind::Switch);
-        let opts = PlanOptions { wg_userspace: true, ..Default::default() };
+        let opts = PlanOptions {
+            wg_userspace: true,
+            ..Default::default()
+        };
         let v = lines(&build_plan(&t, &opts));
         for l in az_expect(&t, az, true) {
             assert!(v.contains(&l), "saknas: {l}");
@@ -1537,7 +1546,11 @@ mod tests {
         let (mut t, _, az, _) = az_topo(NodeKind::Switch);
         t.node_mut(az).unwrap().azure.remote_pubkey.clear();
         let v = lines(&build_plan(&t, &PlanOptions::default()));
-        assert!(!v.iter().any(|l| l.contains("vx-az1") || l.contains("wireguard") || l.contains("wg ")), "{v:?}");
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("vx-az1") || l.contains("wireguard") || l.contains("wg ")),
+            "{v:?}"
+        );
         assert!(lines(&teardown_plan(&t)).iter().all(|l| !l.contains("vx-az1")));
     }
 

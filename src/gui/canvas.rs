@@ -872,7 +872,13 @@ pub fn show(
             let c = pos2(r.min.x + 12.0 * z, r.min.y + 2.0 * z);
             let bg = Rect::from_center_size(c, vec2(26.0 * z.max(0.6), 13.0 * z.max(0.6)));
             painter.rect_filled(bg, CornerRadius::same(4), Color32::from_rgb(40, 160, 70));
-            painter.text(bg.center(), Align2::CENTER_CENTER, "kör", FontId::proportional((10.0 * z).clamp(8.0, 13.0)), Color32::WHITE);
+            painter.text(
+                bg.center(),
+                Align2::CENTER_CENTER,
+                "kör",
+                FontId::proportional((10.0 * z).clamp(8.0, 13.0)),
+                Color32::WHITE,
+            );
         }
         if let Some(&up) = live.azure.get(&n.id) {
             let c = pos2(r.min.x + 22.0 * z, r.min.y + 2.0 * z);
@@ -882,9 +888,19 @@ pub fn show(
             } else {
                 (Color32::from_rgb(190, 80, 70), "ingen kontakt")
             };
-            let bg = if up { bg } else { bg.expand2(vec2(14.0 * z.max(0.6), 0.0)) };
+            let bg = if up {
+                bg
+            } else {
+                bg.expand2(vec2(14.0 * z.max(0.6), 0.0))
+            };
             painter.rect_filled(bg, CornerRadius::same(4), col);
-            painter.text(bg.center(), Align2::CENTER_CENTER, text, FontId::proportional((10.0 * z).clamp(8.0, 13.0)), Color32::WHITE);
+            painter.text(
+                bg.center(),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional((10.0 * z).clamp(8.0, 13.0)),
+                Color32::WHITE,
+            );
         }
         let probs = node_problems(topo, live, n.id);
         if let Some(sev) = worst(&probs) {
@@ -1256,8 +1272,14 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
             let (bx0, by0, bx1, by1) = (0.15, 0.55, 0.87, 0.75);
             let c = p(0.52, 0.6);
             let inside = |q: Pos2, skip: usize| {
-                bubbles.iter().enumerate().any(|(i, &(x, y, r))| i != skip && q.distance(p(x, y)) < s * r - 0.5)
-                    || (q.x > p(bx0, 0.0).x + 0.5 && q.x < p(bx1, 0.0).x - 0.5 && q.y > p(0.0, by0).y + 0.5 && q.y < p(0.0, by1).y - 0.5)
+                bubbles
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &(x, y, r))| i != skip && q.distance(p(x, y)) < s * r - 0.5)
+                    || (q.x > p(bx0, 0.0).x + 0.5
+                        && q.x < p(bx1, 0.0).x - 0.5
+                        && q.y > p(0.0, by0).y + 0.5
+                        && q.y < p(0.0, by1).y - 0.5)
             };
             let mut pts: Vec<Pos2> = Vec::new();
             for (i, &(x, y, r)) in bubbles.iter().enumerate() {
