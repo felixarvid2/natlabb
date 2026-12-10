@@ -451,12 +451,23 @@ Gemensamt för uppgifterna nedan:
   verifierat och pekar på regeln eller zonen. `trace_reply` räknar svaret som etablerat,
   så `ct state established` släpps igenom, och `packetflow` får steget `Firewall` före
   stoppet. Enhetstester i `src/firewall.rs`, `src/pathtrace.rs` och `src/packetflow.rs`.
-- [ ] Brandväggen i CLI/MCP, mall och dokumentation.
+- [x] Brandväggen i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får zoner och regler (t.ex. `"inside:eth0:neka"` och
   `"inside:outside:tcp:443:tillåt:logga"`) med tester, och MCP-schemat och
   AI-anvisningarna beskriver dem. En mall "Brandvägg med DMZ" med en brandvägg, en
   webbserver i DMZ och en klient. README:s avsnitt om enheter, kommandon och mallistan
   uppdateras.
+  Klart: `Edit::SetDevice` har fått `firewall_zones` (som `"namn:gränssnitt:policy"`,
+  t.ex. `"inside:eth0:neka"`) och `firewall_rules` (som
+  `"zon in:zon ut:protokoll:port:åtgärd[:logga]"`, t.ex.
+  `"inside:outside:tcp:443:tillåt:logga"`). Tolkningen ligger i `src/firewall.rs` och
+  kontrolleras före något ändras; enheter utan egen namnrymd nekas. Enhetstester finns i
+  `src/firewall.rs`, `src/control.rs` och `src/mcp.rs`, och MCP-schemat och
+  AI-anvisningarna beskriver fälten. Mallen "Brandvägg med DMZ" bygger en brandvägg mellan
+  innernätet 10.70.0.0/24 och DMZ 10.71.0.0/24, med webbservern web1 i DMZ och klienten
+  pc1; bara HTTP in i DMZ släpps igenom. Riktigt test i `tests/real_firewall.rs` hämtar
+  sidan genom brandväggen, visar att en ping in i DMZ stoppas och att DMZ inte når
+  innernätet. README beskriver fälten, mallen och mallistan.
 - [ ] Linux-switch med VLAN och trunking.
   Enhetstypen "Linux-switch": en Linuxbrygga (`Switch`) med `vlan_filtering 1`, access-portar
   (PVID, untagged) och trunk-portar (tillåtna VLAN, valfritt native VLAN) via `bridge vlan`,

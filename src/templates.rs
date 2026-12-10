@@ -1,8 +1,8 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::model::{
-    Appliance, Backend, DhcpRelay, DhcpServer, Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode,
-    Vxlan,
+    Appliance, Backend, DhcpRelay, DhcpServer, FirewallAction, FirewallProto, FirewallRule, FirewallZone,
+    Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan,
 };
 
 pub struct Template {
@@ -73,6 +73,12 @@ pub fn all() -> Vec<Template> {
             title: "Proxyserver på en switch",
             description: "En proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24.",
             build: proxyserver,
+        },
+        Template {
+            id: "brandvagg",
+            title: "Brandvägg med DMZ",
+            description: "En brandvägg med ett innernät och en DMZ, en webbserver i DMZ och en klient.",
+            build: brandvagg,
         },
     ]
 }
@@ -235,6 +241,75 @@ fn proxyserver() -> Topology {
                Byt motor, port, tillåtna nät och blockerade domäner i inspektorn för proxy1, \
                eller med natlabb_edit set_device service_engine, service_port, \
                service_allowed_networks och service_blocked_domains."
+        .into();
+    t
+}
+
+/// En brandvägg mellan ett innernät och en DMZ. Klienterna får hämta
+/// webbsidan i DMZ, men DMZ får inte starta trafik inåt.
+fn brandvagg() -> Topology {
+    let mut t = Topology::default();
+    let inside = node(&mut t, NodeKind::Switch, "br0", [180.0, 120.0]);
+    let dmz = node(&mut t, NodeKind::Switch, "br1", [620.0, 120.0]);
+    let fw = t.add_appliance(Appliance::Brandvagg, [400.0, 260.0]);
+    t.node_mut(fw).unwrap().name = "fw1".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [120.0, 420.0]);
+    let web = t.add_appliance(Appliance::Webbserver, [700.0, 420.0]);
+    t.node_mut(web).unwrap().name = "web1".into();
+    // Innernätet på eth0 och DMZ på eth1.
+    for (sw, n, sw_port, iface, addr) in [
+        (inside, fw, "v-fw1in", "eth0", "10.70.0.1/24"),
+        (dmz, fw, "v-fw1dmz", "eth1", "10.71.0.1/24"),
+        (inside, pc, "v-pc1", "eth0", "10.70.0.20/24"),
+        (dmz, web, "v-web1", "eth0", "10.71.0.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, sw_port, None);
+        set(&mut t, l, n, iface, Some(addr));
+    }
+    t.node_mut(pc).unwrap().ns.gateway = "10.70.0.1".into();
+    t.node_mut(web).unwrap().ns.gateway = "10.71.0.1".into();
+    {
+        let n = t.node_mut(fw).unwrap();
+        n.ns.firewall_zones = vec![
+            FirewallZone {
+                name: "inside".into(),
+                ifaces: vec!["eth0".into()],
+                // Bara det reglerna tillåter går ut ur innernätet.
+                policy: FirewallAction::Deny,
+            },
+            FirewallZone {
+                name: "dmz".into(),
+                ifaces: vec!["eth1".into()],
+                policy: FirewallAction::Deny,
+            },
+        ];
+        n.ns.firewall_rules = vec![
+            // Klienterna får bara hämta webbsidan i DMZ på HTTP.
+            FirewallRule {
+                in_zone: "inside".into(),
+                out_zone: "dmz".into(),
+                proto: FirewallProto::Tcp,
+                port: 80,
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            },
+            // DMZ får inte starta trafik inåt, och försöken loggas.
+            FirewallRule {
+                in_zone: "dmz".into(),
+                out_zone: "inside".into(),
+                action: FirewallAction::Deny,
+                log: true,
+                ..FirewallRule::default()
+            },
+        ];
+    }
+    t.name = "Brandvägg med DMZ".into();
+    t.notes = "fw1 är en brandvägg med zonen inside (eth0, 10.70.0.0/24) och zonen dmz \
+               (eth1, 10.71.0.0/24). web1 är en webbserver i DMZ och pc1 klienten. Starta \
+               nätet och hämta sidan från pc1 med curl http://10.71.0.10/. DMZ får bara svara \
+               på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
+               eller med natlabb_edit set_device firewall_zones och firewall_rules."
         .into();
     t
 }
@@ -548,7 +623,8 @@ mod tests {
                 "containrar",
                 "webbserver",
                 "lastbalanserare",
-                "proxyserver"
+                "proxyserver",
+                "brandvagg"
             ]
         );
     }
@@ -655,6 +731,41 @@ mod tests {
         assert_eq!(pc.appliance, Appliance::None);
         assert!(pc.ns.services.is_empty());
         // Alla har en adress i samma nät, och proxyn får en klient.
+        assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+    }
+
+    #[test]
+    fn brandvagg_template_has_dmz() {
+        let t = brandvagg();
+        assert_eq!(t.nodes.len(), 5);
+        assert_eq!(t.links.len(), 4);
+        let fw = t.nodes.iter().find(|n| n.name == "fw1").unwrap();
+        assert_eq!(fw.appliance, Appliance::Brandvagg);
+        assert_eq!(fw.kind, NodeKind::Router);
+        assert!(fw.ns.forwarding);
+        // Zonerna: innernätet på eth0 och DMZ på eth1.
+        assert_eq!(fw.ns.firewall_zones.len(), 2);
+        assert_eq!(fw.ns.firewall_zones[0].name, "inside");
+        assert_eq!(fw.ns.firewall_zones[0].ifaces, ["eth0"]);
+        assert_eq!(fw.ns.firewall_zones[0].policy, FirewallAction::Deny);
+        assert_eq!(fw.ns.firewall_zones[1].name, "dmz");
+        assert_eq!(fw.ns.firewall_zones[1].ifaces, ["eth1"]);
+        assert_eq!(fw.ns.firewall_zones[1].policy, FirewallAction::Deny);
+        // Reglerna: HTTP in i DMZ, och DMZ får inte starta trafik inåt.
+        assert_eq!(fw.ns.firewall_rules.len(), 2);
+        assert_eq!(fw.ns.firewall_rules[0].in_zone, "inside");
+        assert_eq!(fw.ns.firewall_rules[0].out_zone, "dmz");
+        assert_eq!(fw.ns.firewall_rules[0].port, 80);
+        assert_eq!(fw.ns.firewall_rules[0].action, FirewallAction::Allow);
+        assert!(fw.ns.firewall_rules[1].log);
+        let web = t.nodes.iter().find(|n| n.name == "web1").unwrap();
+        assert_eq!(web.appliance, Appliance::Webbserver);
+        assert_eq!(web.ns.services[0].engine, crate::model::ServiceEngine::Nginx);
+        assert_eq!(web.ns.gateway, "10.71.0.1");
+        let pc = t.nodes.iter().find(|n| n.name == "pc1").unwrap();
+        assert_eq!(pc.appliance, Appliance::None);
+        assert!(pc.ns.services.is_empty());
+        assert_eq!(pc.ns.gateway, "10.70.0.1");
         assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
     }
 

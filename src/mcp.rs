@@ -35,6 +35,7 @@ Azure: existing Linux VMs in the user's Microsoft Azure account can be added as 
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
 Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
+Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
@@ -188,6 +189,8 @@ fn edit_schema() -> Value {
                 "nat_iface": {"type": "string", "description": "Linux router only: WAN interface for NAT, e.g. eth1; empty string clears it"},
                 "firewall": {"type": "boolean", "description": "Linux router only: the standard firewall (established connections and traffic from inside pass; only forwarded ports are allowed in from WAN)"},
                 "forward_ports": {"type": "array", "items": {"type": "string"}, "description": "Linux router only: port forwards as \"WAN-port:protocol:internal address:internal port\", e.g. \"8080:tcp:10.0.0.10:80\"; replaces the list, empty list clears it. Protocol tcp or udp, an IPv4 address and ports 1-65535"},
+                "firewall_zones": {"type": "array", "items": {"type": "string"}, "description": "Firewall only: zones as \"name:interfaces:policy\", e.g. \"inside:eth0:neka\"; interfaces comma-separated, policy tillåt, neka or avvisa; replaces the list, empty list clears it"},
+                "firewall_rules": {"type": "array", "items": {"type": "string"}, "description": "Firewall only: rules as \"in:out:protocol:port:action[:logga]\", e.g. \"inside:outside:tcp:443:tillåt:logga\"; protocol alla/tcp/udp/icmp, port 0 = all; replaces the list, empty list clears it"},
                 "vm_image": {"type": "string", "description": "VM only: image id from natlabb_list_vm_images"},
                 "vm_addrs": {"type": "array", "items": {"type": "string"}, "description": "VM only: guest addresses with prefix"},
                 "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"},
@@ -833,6 +836,8 @@ mod tests {
             "service_blocked_domains",
             "service_sql",
             "nameservers",
+            "firewall_zones",
+            "firewall_rules",
         ] {
             assert!(sd["properties"].get(f).is_some(), "{f}");
         }
@@ -887,6 +892,9 @@ mod tests {
             json!({"op": "set_device", "name": "proxy1", "service_engine": "tinyproxy",
                    "service_port": 8080, "service_allowed_networks": ["10.0.0.0/24"],
                    "service_blocked_domains": ["exempel.se", "ond.example"]}),
+            json!({"op": "set_device", "name": "fw1",
+                   "firewall_zones": ["inside:eth0:neka"],
+                   "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}),
             json!({"op": "auto_address"}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),
@@ -1191,6 +1199,45 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn firewall_fields_in_schema_and_instructions() {
+        let (r, _) = exchange(&[rpc(1, "tools/list", json!({}))], ok(""));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let edit = tools.iter().find(|t| t["name"] == "natlabb_edit").unwrap();
+        let sd = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["properties"]["op"]["const"] == "set_device")
+            .unwrap();
+        for f in ["firewall_zones", "firewall_rules"] {
+            assert!(sd["properties"].get(f).is_some(), "{f}");
+        }
+        for s in [
+            "firewall_zones",
+            "firewall_rules",
+            "inside:eth0:neka",
+            "inside:outside:tcp:443:tillåt:logga",
+        ] {
+            assert!(INSTRUCTIONS.contains(s), "{s}");
+        }
+        // Fälten går att skicka in som ändringen anger dem.
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "fw1",
+            "firewall_zones": ["inside:eth0:neka"],
+            "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}))
+        .unwrap();
+        let Edit::SetDevice {
+            firewall_zones,
+            firewall_rules,
+            ..
+        } = e
+        else {
+            panic!("fel ändring");
+        };
+        assert_eq!(firewall_zones.unwrap(), ["inside:eth0:neka"]);
+        assert_eq!(firewall_rules.unwrap(), ["inside:outside:tcp:443:tillåt:logga"]);
     }
 
     #[test]
