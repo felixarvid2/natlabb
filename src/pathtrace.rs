@@ -37,9 +37,10 @@ use crate::firewall;
 use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
 use crate::model::{
     FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, PortSecurity, PortSecurityAction,
-    Topology, VlanMode, mac_normalized,
+    ServiceEngine, Topology, VlanMode, mac_normalized,
 };
 use crate::portsecurity;
+use crate::vpn;
 
 /// Hur säkert ett fynd är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +80,10 @@ pub enum Problem {
     NotBuilt,
     /// Port security har stängt av en switchport efter en överträdelse.
     PortSecurity,
+    /// VPN-tunneln är inte uppe (gränssnittet saknas, eller adresserna räcker inte).
+    VpnDown,
+    /// Två VPN-gateways har olika motorer, så nycklarna matchar inte.
+    VpnKey,
     /// Annat.
     Other,
 }
@@ -112,6 +117,31 @@ pub struct Nat {
     pub port: u16,
 }
 
+/// Vad ett hopp gör med en VPN-tunnel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TunnelAction {
+    /// Gatewayn kapslar in paketet i tunneln (UDP till den andra sidan).
+    Encap,
+    /// Gatewayn packar upp paketet ur tunneln.
+    Decap,
+}
+
+/// VPN-tunneln som ett hopp använder, så att paketflödet kan visa
+/// inkapslingen och avkapslingen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tunnel {
+    pub engine: ServiceEngine,
+    /// Gränssnittet i noden: `wg0` eller `tun0`.
+    pub iface: String,
+    /// Den egna adressen på kabeln (tunnelns ändpunkt).
+    pub local: Ipv4Addr,
+    /// Den andra sidans adress på kabeln.
+    pub remote: Ipv4Addr,
+    /// Porten motorn lyssnar på.
+    pub port: u16,
+    pub action: TunnelAction,
+}
+
 /// Ett steg på vägen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hop {
@@ -129,6 +159,8 @@ pub struct Hop {
     /// Brandväggens avgörande i hoppet: regeln eller zonen som släppte
     /// igenom eller stoppade paketet (i `forward`-kedjan).
     pub firewall: Option<firewall::Verdict>,
+    /// VPN-tunneln som hoppet kapslar in i eller packar upp ur.
+    pub tunnel: Option<Tunnel>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -279,6 +311,73 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// VPN-tunnlar i modellen: för varje gateway med plats-till-plats och en
+/// kabel till en annan gateway med samma motor. Kabelns adresser är tunnelns
+/// ändpunkter, och den andra sidans `vpn_networks` blir rutter här.
+fn vpn_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
+    let mut out: Vec<VpnLink> = Vec::new();
+    for n in &t.nodes {
+        for s in &n.ns.services {
+            if !vpn::is_vpn(s) || !s.vpn_mode.is_site_to_site() {
+                continue;
+            }
+            if vpn::local_address(s).is_none() {
+                continue;
+            }
+            let iface = vpn::iface(s).to_string();
+            if out.iter().any(|v| v.node == n.id && v.iface == iface) {
+                continue;
+            }
+            for l in t.links_of(n.id) {
+                let Some((_, other)) = l.ends_for(n.id) else {
+                    continue;
+                };
+                let Some(pn) = t.node(other.node) else { continue };
+                let Some(ps) = pn.ns.services.iter().find(|x| {
+                    vpn::is_vpn(x)
+                        && x.vpn_mode.is_site_to_site()
+                        && x.engine == s.engine
+                        && vpn::local_address(x).is_some()
+                }) else {
+                    continue;
+                };
+                let own_if = ifs
+                    .iter()
+                    .position(|f| f.node == n.id && f.link == l.id && f.vid.is_none());
+                let other_if = ifs
+                    .iter()
+                    .position(|f| f.node == pn.id && f.link == l.id && f.vid.is_none());
+                let (Some(egress), Some(oi)) = (own_if, other_if) else {
+                    continue;
+                };
+                let (Some(local), Some(remote)) = (
+                    ifs[egress].addrs.first().map(|a| a.0),
+                    ifs[oi].addrs.first().map(|a| a.0),
+                ) else {
+                    continue;
+                };
+                let networks = vpn::networks(&ps.vpn_networks)
+                    .iter()
+                    .filter_map(|x| parse_cidr(x))
+                    .map(|(ip, len)| (net_of(ip, len), len))
+                    .collect();
+                out.push(VpnLink {
+                    node: n.id,
+                    peer: pn.id,
+                    engine: s.engine,
+                    iface: iface.clone(),
+                    egress,
+                    local,
+                    remote,
+                    port: vpn::port(s),
+                    networks,
+                });
             }
         }
     }
@@ -442,6 +541,28 @@ struct Rt {
     egress: usize,
     label: String,
     connected: bool,
+    /// Tunneln rutten går genom, om det är en VPN-tunnel.
+    tunnel: Option<VpnLink>,
+}
+
+/// En VPN-tunnel mellan två gateways, med kabeln som bär den.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VpnLink {
+    node: NodeId,
+    peer: NodeId,
+    engine: ServiceEngine,
+    /// Gränssnittet i noden (`wg0`/`tun0`).
+    iface: String,
+    /// Kabelns gränssnitt på den här noden (index i `Ctx::ifs`).
+    egress: usize,
+    /// Den egna adressen på kabeln.
+    local: Ipv4Addr,
+    /// Den andra sidans adress på kabeln (nästa hopp).
+    remote: Ipv4Addr,
+    /// Porten motorn lyssnar på.
+    port: u16,
+    /// Nät (nätverk och prefix) som den andra sidan routar genom tunneln.
+    networks: Vec<(u32, u8)>,
 }
 
 struct Ctx<'a> {
@@ -454,6 +575,8 @@ struct Ctx<'a> {
     extra: Vec<Finding>,
     /// Standardgateway från DHCP-servern, per gränssnitt (index i `ifs`).
     dhcp_gw: HashMap<usize, Ipv4Addr>,
+    /// VPN-tunnlar mellan gateways, en per riktning och kabel.
+    vpns: Vec<VpnLink>,
 }
 
 impl<'a> Ctx<'a> {
@@ -465,14 +588,17 @@ impl<'a> Ctx<'a> {
                 seg_of.insert(*e, i);
             }
         }
+        let ifs = model_ifs(t);
+        let vpns = vpn_links(t, &ifs);
         let mut c = Ctx {
             t,
             live,
-            ifs: model_ifs(t),
+            ifs,
             segs,
             seg_of,
             extra: Vec::new(),
             dhcp_gw: HashMap::new(),
+            vpns,
         };
         c.apply_live();
         c.assume_dhcp();
@@ -665,6 +791,48 @@ impl<'a> Ctx<'a> {
         self.ifs.iter().position(|x| x.key() == key)
     }
 
+    /// Tunneln med gränssnittet `iface` i `node`.
+    fn vpn_of(&self, node: NodeId, iface: &str) -> Option<&VpnLink> {
+        self.vpns.iter().find(|v| v.node == node && v.iface == iface)
+    }
+
+    /// Tunneln som tar emot i `node` från `peer`, på gränssnittet `in_name`.
+    fn vpn_from(&self, node: NodeId, peer: NodeId, in_name: &str) -> Option<&VpnLink> {
+        self.vpns.iter().find(|v| {
+            v.node == node && v.peer == peer && self.ifs.get(v.egress).is_some_and(|f| f.name == in_name)
+        })
+    }
+
+    /// Texten som beskriver en tunnel, t.ex. "tunneln till vpn-gw2 (WireGuard)".
+    fn vpn_text(&self, v: &VpnLink) -> String {
+        format!("tunneln till {} ({})", self.name(v.peer), v.engine.label())
+    }
+
+    /// Ligger `dst` i ett nät som `n` är direkt ansluten till?
+    fn net_of_node(&self, n: NodeId, dst: Ipv4Addr) -> bool {
+        self.node_ifs(n).iter().any(|i| {
+            self.ifs[*i]
+                .addrs
+                .iter()
+                .any(|a| contains(net_of(a.0, a.1), a.1, dst))
+        })
+    }
+
+    /// Finns det en maskin (inte en router eller switch) i nätet förutom `n`?
+    /// Bara sådana nät är värda en rutt genom tunneln.
+    fn net_has_guest(&self, n: NodeId, net: u32, len: u8) -> bool {
+        self.ifs.iter().any(|f| {
+            f.node != n
+                && self.t.node(f.node).is_some_and(|x| {
+                    matches!(
+                        x.kind,
+                        NodeKind::Pc | NodeKind::Host | NodeKind::Container | NodeKind::Vm | NodeKind::Azure
+                    )
+                })
+                && f.addrs.iter().any(|a| net_of(a.0, a.1) == net && a.1 == len)
+        })
+    }
+
     fn node_ifs(&self, n: NodeId) -> Vec<usize> {
         (0..self.ifs.len()).filter(|i| self.ifs[*i].node == n).collect()
     }
@@ -722,6 +890,29 @@ impl<'a> Ctx<'a> {
                 };
                 let via = r.via.parse::<Ipv4Addr>().ok();
                 let dev = (!r.dev.is_empty()).then_some(r.dev.as_str());
+                // En rutt genom en VPN-tunnel går ut på kabeln till den andra
+                // gatewayn, oavsett vad kärnan kallar gränssnittet (`wg0`/`tun0`).
+                // Välj den tunnel vars nät rutten gäller, när en gateway har
+                // flera tunnlar på samma gränssnitt.
+                let vpn = dev.and_then(|d| {
+                    self.vpns
+                        .iter()
+                        .filter(|v| v.node == n && v.iface == d)
+                        .find(|v| v.networks.iter().any(|&(vn, vl)| vn == net && vl == len))
+                        .or_else(|| self.vpn_of(n, d))
+                });
+                if let Some(v) = vpn {
+                    rts.push(Rt {
+                        net,
+                        len,
+                        via: Some(v.remote),
+                        egress: v.egress,
+                        label: format!("rutt {} via {}", r.dst, self.vpn_text(v)),
+                        connected: false,
+                        tunnel: Some(v.clone()),
+                    });
+                    continue;
+                }
                 let egress = match via {
                     Some(v) => on_link(v, dev),
                     None => mine
@@ -743,6 +934,7 @@ impl<'a> Ctx<'a> {
                     egress,
                     label,
                     connected,
+                    tunnel: None,
                 });
             }
             return (rts, bad);
@@ -763,6 +955,7 @@ impl<'a> Ctx<'a> {
                         self.ifs[i].name
                     ),
                     connected: true,
+                    tunnel: None,
                 });
             }
         }
@@ -795,6 +988,7 @@ impl<'a> Ctx<'a> {
                         egress,
                         label,
                         connected: via.is_none(),
+                        tunnel: None,
                     });
                 }
                 (None, Some(v)) => bad.push((dst.to_string(), v)),
@@ -839,6 +1033,24 @@ impl<'a> Ctx<'a> {
                         );
                     }
                 }
+            }
+        }
+        // Tunnlarna lägger till en rutt för varje nät som den andra sidan
+        // routar genom tunneln, som `wg-quick` och OpenVPN gör när tunneln är uppe.
+        for v in self.vpns.iter().filter(|v| v.node == n) {
+            for &(net, len) in &v.networks {
+                if rts.iter().any(|r| r.net == net && r.len == len) {
+                    continue;
+                }
+                rts.push(Rt {
+                    net,
+                    len,
+                    via: Some(v.remote),
+                    egress: v.egress,
+                    label: format!("rutt {} via {}", net_str(net, len), self.vpn_text(v)),
+                    connected: false,
+                    tunnel: Some(v.clone()),
+                });
             }
         }
         (rts, bad)
@@ -1201,6 +1413,7 @@ impl<'a> Ctx<'a> {
             src_now: None,
         };
         let mut cur = start;
+        let mut prev: Option<NodeId> = None;
         let mut in_name = String::new();
         let mut dst = dst;
         // En portvidarebefordran skriver bara om målet en gång.
@@ -1244,6 +1457,7 @@ impl<'a> Ctx<'a> {
                     note: "namnrymden saknas".into(),
                     nat: None,
                     firewall: fw.clone(),
+                    tunnel: None,
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1276,6 +1490,7 @@ impl<'a> Ctx<'a> {
                         note: format!("målet: {dst}"),
                         nat: None,
                         firewall: fw.clone(),
+                        tunnel: None,
                     });
                     w.reached = Some(cur);
                     return w;
@@ -1327,6 +1542,7 @@ impl<'a> Ctx<'a> {
                     note,
                     nat: nat.clone(),
                     firewall: fw.clone(),
+                    tunnel: None,
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1363,10 +1579,33 @@ impl<'a> Ctx<'a> {
                     note: "brandväggen nekar".into(),
                     nat: None,
                     firewall: fw.clone(),
+                    tunnel: None,
                 });
                 w.stopped = Some(cur);
                 return w;
             }
+            // Kom paketet hit genom en tunnel? Då packas det upp här, innan
+            // routern slår upp målet i routingtabellen. Bara ett hopp som
+            // kapslade in paketet har en tunnel; annars går det vanliga
+            // paketet på kabeln.
+            let encapsulated = w
+                .hops
+                .last()
+                .and_then(|h| h.tunnel.as_ref())
+                .is_some_and(|t| t.action == TunnelAction::Encap);
+            let decap = if encapsulated {
+                prev.and_then(|p| self.vpn_from(cur, p, &in_name))
+                    .map(|v| Tunnel {
+                        engine: v.engine,
+                        iface: v.iface.clone(),
+                        local: v.local,
+                        remote: v.remote,
+                        port: v.port,
+                        action: TunnelAction::Decap,
+                    })
+            } else {
+                None
+            };
             let (rts, bad) = self.routes(cur);
             let best = rts
                 .iter()
@@ -1387,11 +1626,22 @@ impl<'a> Ctx<'a> {
                     note,
                     nat: nat.clone(),
                     firewall: fw.clone(),
+                    tunnel: decap.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
             };
             let e = rt.egress;
+            // Går paketet ut genom en tunnel? Då kapslas det in efter
+            // routingtabellen och innan det lämnar kabeln.
+            let encap = rt.tunnel.as_ref().map(|v| Tunnel {
+                engine: v.engine,
+                iface: v.iface.clone(),
+                local: v.local,
+                remote: v.remote,
+                port: v.port,
+                action: TunnelAction::Encap,
+            });
             if w.src_ip.is_none() && cur == start {
                 w.src_ip = self.ifs[e].addrs.first().map(|a| a.0);
                 w.src_now = w.src_ip;
@@ -1425,6 +1675,7 @@ impl<'a> Ctx<'a> {
                         note,
                         nat: nat.clone(),
                         firewall: Some(v),
+                        tunnel: decap.clone(),
                     });
                     w.stopped = Some(cur);
                     return w;
@@ -1462,6 +1713,7 @@ impl<'a> Ctx<'a> {
                     note,
                     nat: nat.clone(),
                     firewall: fw.clone(),
+                    tunnel: decap.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1481,6 +1733,7 @@ impl<'a> Ctx<'a> {
                     },
                     nat: nat.clone(),
                     firewall: fw.clone(),
+                    tunnel: decap.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1508,6 +1761,7 @@ impl<'a> Ctx<'a> {
                     },
                     nat: nat.clone(),
                     firewall: fw.clone(),
+                    tunnel: decap.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1591,6 +1845,7 @@ impl<'a> Ctx<'a> {
                 },
                 nat: nat.clone(),
                 firewall: fw.clone(),
+                tunnel: decap.clone().or(encap.clone()),
             });
             if let Some(b) = blocked {
                 w.findings.push(b);
@@ -1602,6 +1857,7 @@ impl<'a> Ctx<'a> {
                 w.stopped = Some(o.node);
                 return w;
             }
+            prev = Some(cur);
             cur = o.node;
             in_name = o.name.clone();
         }
@@ -1653,6 +1909,405 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Ett fynd om en VPN-tunnel som förklarar varför `cur` saknar rutt till
+    /// `dst`: tunneln är inte uppe, nycklarna matchar inte, eller den andra
+    /// sidan routar inte nätet genom tunneln.
+    fn vpn_no_route(&self, cur: NodeId, dst: Ipv4Addr) -> Option<Finding> {
+        let node = self.t.node(cur)?;
+        let nm = &node.name;
+        for s in node.ns.services.iter() {
+            if !vpn::is_vpn(s) || !s.vpn_mode.is_site_to_site() {
+                continue;
+            }
+            for l in self.t.links_of(cur) {
+                let Some((_, other)) = l.ends_for(cur) else {
+                    continue;
+                };
+                let Some(pn) = self.t.node(other.node) else {
+                    continue;
+                };
+                let Some(ps) = pn
+                    .ns
+                    .services
+                    .iter()
+                    .find(|x| vpn::is_vpn(x) && x.vpn_mode.is_site_to_site())
+                else {
+                    continue;
+                };
+                // Bara en adress bakom den andra gatewayn förklaras av tunneln.
+                if !self.net_of_node(pn.id, dst) {
+                    continue;
+                }
+                if ps.engine != s.engine {
+                    return Some(
+                        verified(
+                            Problem::VpnKey,
+                            Some(cur),
+                            format!(
+                                "{nm} ({}) och {} ({}) har olika motorer, så nycklarna matchar \
+                                 inte och tunneln blir aldrig uppe.",
+                                s.engine.label(),
+                                pn.name,
+                                ps.engine.label()
+                            ),
+                        )
+                        .with(
+                            vec![
+                                format!("{nm}: {}", s.engine.label()),
+                                format!("{}: {}", pn.name, ps.engine.label()),
+                            ],
+                            "Välj samma motor (WireGuard eller OpenVPN) på båda gatewayerna.",
+                            vec![],
+                        ),
+                    );
+                }
+                for (name, svc) in [(nm.as_str(), s), (pn.name.as_str(), ps)] {
+                    if vpn::local_address(svc).is_none() {
+                        return Some(
+                            verified(
+                                Problem::VpnDown,
+                                Some(cur),
+                                format!(
+                                    "Tunneln mellan {nm} och {} är inte uppe: {name} har ingen \
+                                     giltig tunneladress.",
+                                    pn.name
+                                ),
+                            )
+                            .with(
+                                vec![format!("{name}: tunneladress \"{}\"", svc.vpn_address)],
+                                &format!("Ge {name} en tunneladress med prefix, t.ex. 10.99.0.1/24."),
+                                vec![],
+                            ),
+                        );
+                    }
+                }
+                let iface = vpn::iface(s);
+                if let Some(ns) = self.live_ns(cur)
+                    && !ns.links.iter().any(|l| l.name == iface)
+                {
+                    return Some(
+                        verified(
+                            Problem::VpnDown,
+                            Some(cur),
+                            format!(
+                                "Tunneln mellan {nm} och {} är inte uppe: gränssnittet {iface} \
+                                 finns inte i {nm}.",
+                                pn.name
+                            ),
+                        )
+                        .with(
+                            vec![format!(
+                                "{nm}: `ip link` saknar {iface} (tunneln har inte startat)"
+                            )],
+                            &format!(
+                                "Starta om VPN-gatewayn i {nm} (eller bygg nätet igen) så att \
+                                 tunneln kommer upp."
+                            ),
+                            vec![],
+                        ),
+                    );
+                }
+                // Den andra sidan måste routa sitt eget nät genom tunneln.
+                let behind = self.node_ifs(pn.id).into_iter().find_map(|i| {
+                    let a = self.ifs[i]
+                        .addrs
+                        .iter()
+                        .find(|a| contains(net_of(a.0, a.1), a.1, dst) && net_of(a.0, a.1) != 0)?;
+                    Some((net_of(a.0, a.1), a.1))
+                });
+                if let Some((net, len)) = behind {
+                    let routed = vpn::networks(&ps.vpn_networks)
+                        .iter()
+                        .filter_map(|n| parse_cidr(n))
+                        .any(|(ip, l)| net_of(ip, l) == net && l == len);
+                    if !routed {
+                        return Some(
+                            verified(
+                                Problem::MissingRoute,
+                                Some(pn.id),
+                                format!(
+                                    "{} routar inte {} genom tunneln, så {nm} har ingen rutt dit.",
+                                    pn.name,
+                                    net_str(net, len)
+                                ),
+                            )
+                            .with(
+                                vec![format!(
+                                    "{}: nät genom tunneln = [{}]",
+                                    pn.name,
+                                    ps.vpn_networks.join(", ")
+                                )],
+                                &format!(
+                                    "Lägg till {} bland näten genom tunneln på {}.",
+                                    net_str(net, len),
+                                    pn.name
+                                ),
+                                vec![],
+                            ),
+                        );
+                    }
+                    if self.live.is_some() && self.live_ns(cur).is_some() {
+                        return Some(
+                            verified(
+                                Problem::VpnDown,
+                                Some(cur),
+                                format!(
+                                    "Tunneln mellan {nm} och {} är inte uppe: rutten {} genom \
+                                     tunneln saknas i kärnan.",
+                                    pn.name,
+                                    net_str(net, len)
+                                ),
+                            )
+                            .with(
+                                vec![format!(
+                                    "{nm}: `ip route` saknar {} dev {iface}",
+                                    net_str(net, len)
+                                )],
+                                &format!(
+                                    "Starta om VPN-gatewayn i {nm} (eller bygg nätet igen) så att \
+                                     tunneln kommer upp."
+                                ),
+                                vec![],
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Fynd för alla VPN-tunnlar i nätet: en tunnel som inte är uppe, två
+    /// motorer vars nycklar inte matchar, och nät som den andra sidan inte
+    /// routar genom tunneln.
+    fn vpn_findings(&self) -> Vec<Finding> {
+        let mut out = Vec::new();
+        for n in &self.t.nodes {
+            if self.ns_missing(n.id) {
+                continue;
+            }
+            for s in
+                n.ns.services
+                    .iter()
+                    .filter(|s| vpn::is_vpn(s) && s.vpn_mode.is_site_to_site())
+            {
+                if vpn::local_address(s).is_none() {
+                    out.push(
+                        verified(
+                            Problem::VpnDown,
+                            Some(n.id),
+                            format!(
+                                "{} har ingen giltig tunneladress, så tunneln är inte uppe.",
+                                n.name
+                            ),
+                        )
+                        .with(
+                            vec![format!("{}: tunneladress \"{}\"", n.name, s.vpn_address)],
+                            &format!("Ge {} en tunneladress med prefix, t.ex. 10.99.0.1/24.", n.name),
+                            vec![],
+                        ),
+                    );
+                }
+                if let Some(ns) = self.live_ns(n.id) {
+                    let iface = vpn::iface(s);
+                    if !ns.links.iter().any(|l| l.name == iface) {
+                        out.push(
+                            verified(
+                                Problem::VpnDown,
+                                Some(n.id),
+                                format!(
+                                    "Tunneln i {} är inte uppe: gränssnittet {iface} finns inte.",
+                                    n.name
+                                ),
+                            )
+                            .with(
+                                vec![format!(
+                                    "{}: `ip link` saknar {iface} (tunneln har inte startat)",
+                                    n.name
+                                )],
+                                &format!(
+                                    "Starta om VPN-gatewayn i {} (eller bygg nätet igen) så att \
+                                     tunneln kommer upp.",
+                                    n.name
+                                ),
+                                vec![],
+                            ),
+                        );
+                    }
+                }
+                let mut peer = false;
+                for l in self.t.links_of(n.id) {
+                    let Some((_, other)) = l.ends_for(n.id) else {
+                        continue;
+                    };
+                    let Some(pn) = self.t.node(other.node) else {
+                        continue;
+                    };
+                    let Some(ps) = pn
+                        .ns
+                        .services
+                        .iter()
+                        .find(|x| vpn::is_vpn(x) && x.vpn_mode.is_site_to_site())
+                    else {
+                        continue;
+                    };
+                    peer = true;
+                    if ps.engine != s.engine {
+                        if n.id < pn.id {
+                            out.push(
+                                verified(
+                                    Problem::VpnKey,
+                                    Some(n.id),
+                                    format!(
+                                        "{} ({}) och {} ({}) har olika motorer, så nycklarna \
+                                         matchar inte och tunneln blir aldrig uppe.",
+                                        n.name,
+                                        s.engine.label(),
+                                        pn.name,
+                                        ps.engine.label()
+                                    ),
+                                )
+                                .with(
+                                    vec![
+                                        format!("{}: {}", n.name, s.engine.label()),
+                                        format!("{}: {}", pn.name, ps.engine.label()),
+                                    ],
+                                    "Välj samma motor (WireGuard eller OpenVPN) på båda gatewayerna.",
+                                    vec![],
+                                ),
+                            );
+                        }
+                        continue;
+                    }
+                    if vpn::local_address(s).is_none() || vpn::local_address(ps).is_none() {
+                        continue;
+                    }
+                    // WireGuard: den ena sidans konfiguration måste peka på den
+                    // andra sidans publika nyckel, annars handskakar de aldrig.
+                    if n.id < pn.id
+                        && let Some(live) = self.live
+                        && let (Some(a), Some(b)) = (live.vpn.get(&n.name), live.vpn.get(&pn.name))
+                        && !a.public_key.is_empty()
+                        && !b.public_key.is_empty()
+                    {
+                        let a_ok = a.peers.iter().any(|k| k == &b.public_key);
+                        let b_ok = b.peers.iter().any(|k| k == &a.public_key);
+                        if !a_ok || !b_ok {
+                            let mut ev = Vec::new();
+                            if !a_ok {
+                                ev.push(format!(
+                                    "{}: peer-nycklarna saknar {}s publika nyckel {}",
+                                    n.name, pn.name, b.public_key
+                                ));
+                            }
+                            if !b_ok {
+                                ev.push(format!(
+                                    "{}: peer-nycklarna saknar {}s publika nyckel {}",
+                                    pn.name, n.name, a.public_key
+                                ));
+                            }
+                            out.push(
+                                verified(
+                                    Problem::VpnKey,
+                                    Some(n.id),
+                                    format!(
+                                        "{} och {} har nycklar som inte matchar, så tunneln blir \
+                                         aldrig uppe.",
+                                        n.name, pn.name
+                                    ),
+                                )
+                                .with(
+                                    ev,
+                                    "Bygg om nätet (Bygg) så att båda sidorna skriver varandras \
+                                     nycklar, eller kontrollera nycklarna i tjänstens katalog.",
+                                    vec![],
+                                ),
+                            );
+                        }
+                    }
+                    // Varje nät bakom n som den andra sidan inte routar
+                    // genom tunneln ger ingen rutt tillbaka.
+                    for i in self.node_ifs(n.id) {
+                        // Kabeln till den andra gatewayn är tunneln, inte ett
+                        // nät bakom n.
+                        let tunnel_cable = self.t.link(self.ifs[i].link).is_some_and(|l| {
+                            l.other(n.id) == pn.id
+                                && pn
+                                    .ns
+                                    .services
+                                    .iter()
+                                    .any(|x| vpn::is_vpn(x) && x.vpn_mode.is_site_to_site())
+                        });
+                        if tunnel_cable {
+                            continue;
+                        }
+                        for a in &self.ifs[i].addrs {
+                            let (net, len) = (net_of(a.0, a.1), a.1);
+                            if net == 0 || !self.net_has_guest(n.id, net, len) {
+                                continue;
+                            }
+                            let routed = vpn::networks(&s.vpn_networks)
+                                .iter()
+                                .filter_map(|x| parse_cidr(x))
+                                .any(|(ip, l)| net_of(ip, l) == net && l == len);
+                            if !routed
+                                && !out
+                                    .iter()
+                                    .any(|f| f.node == Some(n.id) && f.message.contains(&net_str(net, len)))
+                            {
+                                out.push(
+                                    verified(
+                                        Problem::MissingRoute,
+                                        Some(n.id),
+                                        format!(
+                                            "{} routar inte {} genom tunneln, så {} har ingen \
+                                             rutt dit.",
+                                            n.name,
+                                            net_str(net, len),
+                                            pn.name
+                                        ),
+                                    )
+                                    .with(
+                                        vec![format!(
+                                            "{}: nät genom tunneln = [{}]",
+                                            n.name,
+                                            s.vpn_networks.join(", ")
+                                        )],
+                                        &format!(
+                                            "Lägg till {} bland näten genom tunneln på {}.",
+                                            net_str(net, len),
+                                            n.name
+                                        ),
+                                        vec![],
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                if !peer {
+                    out.push(
+                        verified(
+                            Problem::VpnDown,
+                            Some(n.id),
+                            format!(
+                                "{} är en VPN-gateway för plats-till-plats men har ingen kabel \
+                                 till en annan VPN-gateway, så tunneln är inte uppe.",
+                                n.name
+                            ),
+                        )
+                        .with(
+                            vec![],
+                            "Koppla en kabel till en annan VPN-gateway med samma motor.",
+                            vec![],
+                        ),
+                    );
+                }
+            }
+        }
+        out
+    }
+
     fn no_route(
         &self,
         w: &mut Walk,
@@ -1686,6 +2341,10 @@ impl<'a> Ctx<'a> {
                 ),
                 vec![Edit::AutoAddress],
             );
+            w.findings.push(f);
+            return;
+        }
+        if let Some(f) = self.vpn_no_route(cur, dst) {
             w.findings.push(f);
             return;
         }
@@ -2126,6 +2785,7 @@ fn trace_with(
             note: String::new(),
             nat: None,
             firewall: None,
+            tunnel: None,
         });
     }
     Ok(Trace {
@@ -2578,6 +3238,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
         }
     }
 
+    out.extend(ctx.vpn_findings());
     out.extend(
         ctx.extra
             .iter()
@@ -3889,5 +4550,295 @@ mod tests {
         let tr = trace(&t, a, "pc20", None).unwrap();
         assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
         assert!(report(&t, &tr).contains("r1 (eth0.10 -> eth0.20)"));
+    }
+
+    /// pc1 - gw1 ==tunnel== gw2 - pc2, med samma motor på båda gatewayerna.
+    fn vpn_net(engine: ServiceEngine) -> (Topology, NodeId, NodeId, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let pc1 = named(&mut t, Pc, "pc1");
+        let gw1 = named(&mut t, Router, "gw1");
+        let gw2 = named(&mut t, Router, "gw2");
+        let pc2 = named(&mut t, Pc, "pc2");
+        t.node_mut(pc1).unwrap().ns.gateway = "10.20.0.1".into();
+        t.node_mut(pc2).unwrap().ns.gateway = "10.30.0.1".into();
+        for (id, addr, net) in [
+            (gw1, "10.99.0.1/24", "10.20.0.0/24"),
+            (gw2, "10.99.0.2/24", "10.30.0.0/24"),
+        ] {
+            let n = t.node_mut(id).unwrap();
+            n.ns.forwarding = true;
+            n.ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine,
+                vpn_address: addr.into(),
+                vpn_networks: vec![net.into()],
+                ..Default::default()
+            }];
+        }
+        let l1 = t.add_link(pc1, gw1);
+        end_mut(&mut t, l1, pc1).addrs = vec!["10.20.0.10/24".into()];
+        end_mut(&mut t, l1, gw1).addrs = vec!["10.20.0.1/24".into()];
+        let l2 = t.add_link(gw1, gw2);
+        end_mut(&mut t, l2, gw1).addrs = vec!["10.0.0.1/24".into()];
+        end_mut(&mut t, l2, gw2).addrs = vec!["10.0.0.2/24".into()];
+        let l3 = t.add_link(gw2, pc2);
+        end_mut(&mut t, l3, gw2).addrs = vec!["10.30.0.1/24".into()];
+        end_mut(&mut t, l3, pc2).addrs = vec!["10.30.0.10/24".into()];
+        (t, pc1, gw1, gw2, pc2)
+    }
+
+    #[test]
+    fn vpn_tunneln_kapslar_in_och_packar_upp() {
+        for engine in [ServiceEngine::Wireguard, ServiceEngine::Openvpn] {
+            let (t, pc1, gw1, gw2, _) = vpn_net(engine);
+            let tr = trace(&t, pc1, "pc2", None).unwrap();
+            assert_eq!(tr.outcome, Outcome::Reached, "{engine:?}: {}", report(&t, &tr));
+            let enc = tr
+                .hops
+                .iter()
+                .find(|h| h.node == gw1)
+                .and_then(|h| h.tunnel.clone())
+                .unwrap_or_else(|| panic!("{engine:?}: ingen inkapsling: {:#?}", tr.hops));
+            assert_eq!(enc.action, TunnelAction::Encap);
+            assert_eq!(
+                (enc.local, enc.remote),
+                ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap())
+            );
+            assert_eq!(enc.port, engine.port());
+            let dec = tr
+                .hops
+                .iter()
+                .find(|h| h.node == gw2)
+                .and_then(|h| h.tunnel.clone())
+                .unwrap_or_else(|| panic!("{engine:?}: ingen avkapsling: {:#?}", tr.hops));
+            assert_eq!(dec.action, TunnelAction::Decap);
+            assert!(tr.hops.iter().any(|h| h.note.contains("tunneln till gw2")));
+        }
+    }
+
+    #[test]
+    fn vpn_utan_rutt_pekar_pa_tunneln() {
+        for engine in [ServiceEngine::Wireguard, ServiceEngine::Openvpn] {
+            let (mut t, pc1, gw1, gw2, _) = vpn_net(engine);
+            t.node_mut(gw2).unwrap().ns.services[0].vpn_networks.clear();
+            let tr = trace(&t, pc1, "pc2", None).unwrap();
+            assert_eq!(
+                tr.outcome,
+                Outcome::Stopped { at: gw1 },
+                "{engine:?}: {}",
+                report(&t, &tr)
+            );
+            let f = find(&tr, Problem::MissingRoute);
+            assert!(
+                f.message.contains("routar inte 10.30.0.0/24 genom tunneln"),
+                "{engine:?}: {f:#?}"
+            );
+            assert_eq!(f.node, Some(gw2));
+            let all = troubleshoot(&t, None);
+            assert!(
+                all.iter()
+                    .any(|f| f.problem == Problem::MissingRoute && f.node == Some(gw2)),
+                "{engine:?}: {all:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vpn_olika_motorer_ger_nycklar_som_inte_matchar() {
+        let (mut t, pc1, gw1, gw2, _) = vpn_net(ServiceEngine::Wireguard);
+        t.node_mut(gw2).unwrap().ns.services[0].engine = ServiceEngine::Openvpn;
+        let tr = trace(&t, pc1, "pc2", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: gw1 });
+        let f = find(&tr, Problem::VpnKey);
+        assert!(f.message.contains("nycklarna matchar inte"), "{f:#?}");
+        let all = troubleshoot(&t, None);
+        assert!(all.iter().any(|f| f.problem == Problem::VpnKey), "{all:#?}");
+    }
+
+    #[test]
+    fn vpn_utan_tunneladress_ar_inte_uppe() {
+        for engine in [ServiceEngine::Wireguard, ServiceEngine::Openvpn] {
+            let (mut t, pc1, gw1, _, _) = vpn_net(engine);
+            t.node_mut(gw1).unwrap().ns.services[0].vpn_address = "fel".into();
+            let tr = trace(&t, pc1, "pc2", None).unwrap();
+            assert_eq!(tr.outcome, Outcome::Stopped { at: gw1 });
+            assert!(has(&tr, Problem::VpnDown), "{engine:?}: {:#?}", tr.findings);
+            let all = troubleshoot(&t, None);
+            assert!(
+                all.iter().any(|f| f.problem == Problem::VpnDown),
+                "{engine:?}: {all:#?}"
+            );
+        }
+    }
+
+    fn live_link(name: &str, addr: &str) -> LinkInfo {
+        LinkInfo {
+            name: name.into(),
+            admin_up: true,
+            oper_up: true,
+            addrs: vec![addr.into()],
+            mtu: 1500,
+            mac: "02:00:00:00:00:01".into(),
+            master: String::new(),
+        }
+    }
+
+    fn live_route(dst: &str, via: &str, dev: &str, kind: RouteKind) -> RouteEntry {
+        RouteEntry {
+            dst: dst.into(),
+            via: via.into(),
+            dev: dev.into(),
+            proto: "kernel".into(),
+            kind,
+            src: String::new(),
+            metric: None,
+            table: "main".into(),
+        }
+    }
+
+    /// Ett avläst nät där båda tunnlarna är uppe (`wg0`/`tun0` finns).
+    fn vpn_live(engine: ServiceEngine) -> LiveState {
+        let iface = if engine == ServiceEngine::Openvpn {
+            "tun0"
+        } else {
+            "wg0"
+        };
+        use RouteKind::{Connected, Static};
+        let mut live = LiveState::default();
+        live.ns.insert(
+            "pc1".into(),
+            NsState {
+                links: vec![live_link("eth0", "10.20.0.10/24")],
+                routes: vec![
+                    live_route("default", "10.20.0.1", "eth0", Static),
+                    live_route("10.20.0.0/24", "", "eth0", Connected),
+                ],
+                ..Default::default()
+            },
+        );
+        for (name, eth0, eth1, wg, lan0, lan1, behind) in [
+            (
+                "gw1",
+                "10.20.0.1/24",
+                "10.0.0.1/24",
+                "10.99.0.1/24",
+                "10.20.0.0/24",
+                "10.0.0.0/24",
+                "10.30.0.0/24",
+            ),
+            (
+                "gw2",
+                "10.0.0.2/24",
+                "10.30.0.1/24",
+                "10.99.0.2/24",
+                "10.0.0.0/24",
+                "10.30.0.0/24",
+                "10.20.0.0/24",
+            ),
+        ] {
+            live.ns.insert(
+                name.into(),
+                NsState {
+                    links: vec![
+                        live_link("eth0", eth0),
+                        live_link("eth1", eth1),
+                        live_link(iface, wg),
+                    ],
+                    routes: vec![
+                        live_route(lan0, "", "eth0", Connected),
+                        live_route(lan1, "", "eth1", Connected),
+                        live_route(behind, "", iface, Static),
+                    ],
+                    forwarding: Some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        live.ns.insert(
+            "pc2".into(),
+            NsState {
+                links: vec![live_link("eth0", "10.30.0.10/24")],
+                routes: vec![
+                    live_route("default", "10.30.0.1", "eth0", Static),
+                    live_route("10.30.0.0/24", "", "eth0", Connected),
+                ],
+                ..Default::default()
+            },
+        );
+        // Bara WireGuard har publika nycklar som går att jämföra.
+        if engine == ServiceEngine::Wireguard {
+            use crate::inspect::VpnLive;
+            for (name, key, peer) in [("gw1", "nyckel-1", "nyckel-2"), ("gw2", "nyckel-2", "nyckel-1")] {
+                live.vpn.insert(
+                    name.into(),
+                    VpnLive {
+                        public_key: key.into(),
+                        peers: vec![peer.into()],
+                    },
+                );
+            }
+        }
+        live
+    }
+
+    #[test]
+    fn vpn_live_rutt_genom_wg0_kapslas_in() {
+        for engine in [ServiceEngine::Wireguard, ServiceEngine::Openvpn] {
+            let (t, pc1, gw1, gw2, _) = vpn_net(engine);
+            let live = vpn_live(engine);
+            let tr = trace(&t, pc1, "pc2", Some(&live)).unwrap();
+            assert_eq!(tr.outcome, Outcome::Reached, "{engine:?}: {}", report(&t, &tr));
+            let enc = tr
+                .hops
+                .iter()
+                .find(|h| h.node == gw1)
+                .and_then(|h| h.tunnel.clone())
+                .expect("ingen inkapsling i det avlästa nätet");
+            assert_eq!(enc.action, TunnelAction::Encap);
+            let dec = tr
+                .hops
+                .iter()
+                .find(|h| h.node == gw2)
+                .and_then(|h| h.tunnel.clone())
+                .expect("ingen avkapsling i det avlästa nätet");
+            assert_eq!(dec.action, TunnelAction::Decap);
+        }
+    }
+
+    #[test]
+    fn vpn_live_nycklar_som_inte_matchar() {
+        let (t, _, gw1, _, _) = vpn_net(ServiceEngine::Wireguard);
+        let mut live = vpn_live(ServiceEngine::Wireguard);
+        if let Some(v) = live.vpn.get_mut("gw2") {
+            v.peers = vec!["en-annan-nyckel".into()];
+        }
+        let all = troubleshoot(&t, Some(&live));
+        let f = all
+            .iter()
+            .find(|f| f.problem == Problem::VpnKey)
+            .unwrap_or_else(|| panic!("{all:#?}"));
+        assert_eq!(f.node, Some(gw1));
+        assert!(f.message.contains("nycklar som inte matchar"), "{f:#?}");
+    }
+
+    #[test]
+    fn vpn_live_utan_tunnelgranssnitt_ar_inte_uppe() {
+        for engine in [ServiceEngine::Wireguard, ServiceEngine::Openvpn] {
+            let (t, _, _, _, _) = vpn_net(engine);
+            let mut live = vpn_live(engine);
+            if let Some(ns) = live.ns.get_mut("gw2") {
+                let iface = if engine == ServiceEngine::Openvpn {
+                    "tun0"
+                } else {
+                    "wg0"
+                };
+                ns.links.retain(|l| l.name != iface);
+            }
+            let all = troubleshoot(&t, Some(&live));
+            assert!(
+                all.iter().any(|f| f.problem == Problem::VpnDown),
+                "{engine:?}: {all:#?}"
+            );
+        }
     }
 }

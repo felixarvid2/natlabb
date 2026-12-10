@@ -24,8 +24,8 @@ use anyhow::{Result, bail};
 
 use crate::addressing;
 use crate::inspect::LiveState;
-use crate::model::{FirewallAction, LinkId, NodeId, NodeKind, Topology, VlanMode, Vxlan};
-use crate::pathtrace::{self, Finding, Hop, Outcome, Problem, Trace};
+use crate::model::{FirewallAction, LinkId, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan};
+use crate::pathtrace::{self, Finding, Hop, Outcome, Problem, Trace, TunnelAction};
 
 pub const BROADCAST_MAC: &str = "ff:ff:ff:ff:ff:ff";
 pub const ETH_IPV4: u16 = 0x0800;
@@ -81,6 +81,10 @@ pub enum StepKind {
     VxlanEncap,
     /// Ramen packas upp ur VXLAN.
     VxlanDecap,
+    /// Paketet kapslas in i en VPN-tunnel (WireGuard eller OpenVPN, UDP).
+    VpnEncap,
+    /// Paketet packas upp ur en VPN-tunnel.
+    VpnDecap,
     /// Echo Request skapas (eller syns i en fångst).
     IcmpEchoRequest,
     /// Echo Reply skapas (eller syns i en fångst).
@@ -149,6 +153,45 @@ pub struct VxlanHdr {
     pub udp_dst: u16,
 }
 
+/// UDP-rubriken som en VPN-tunnel lägger runt paketet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VpnHdr {
+    pub engine: ServiceEngine,
+    pub udp_src: u16,
+    pub udp_dst: u16,
+}
+
+/// Motorns namn med bindestreck, som i "WireGuard-paketet".
+fn tunnel_name(e: ServiceEngine) -> String {
+    format!("{}-", e.label())
+}
+
+/// De yttre rubrikerna för ett paket i en VPN-tunnel, med den inre ramen i
+/// `inner`.
+fn vpn_headers(t: &pathtrace::Tunnel, macs: (String, String), inner: Headers) -> Headers {
+    Headers {
+        eth: Some(EthHdr {
+            src_mac: macs.0,
+            dst_mac: macs.1,
+            vlan: None,
+            ethertype: ETH_IPV4,
+        }),
+        ip: Some(IpHdr {
+            src: t.local,
+            dst: t.remote,
+            ttl: START_TTL,
+            proto: PROTO_UDP,
+        }),
+        vpn: Some(VpnHdr {
+            engine: t.engine,
+            udp_src: 49152,
+            udp_dst: t.port,
+        }),
+        inner: Some(Box::new(inner)),
+        ..Headers::default()
+    }
+}
+
 /// Rubrikerna som sitter på ramen i ett steg. Vid VXLAN är `eth`/`ip` de yttre
 /// och den inkapslade ramen ligger i `inner`.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -158,6 +201,7 @@ pub struct Headers {
     pub ip: Option<IpHdr>,
     pub icmp: Option<IcmpHdr>,
     pub vxlan: Option<VxlanHdr>,
+    pub vpn: Option<VpnHdr>,
     pub inner: Option<Box<Headers>>,
 }
 
@@ -198,6 +242,8 @@ impl Step {
             StepKind::Nat => "NAT",
             StepKind::Firewall => "FW",
             StepKind::VxlanEncap | StepKind::VxlanDecap => "VXLAN",
+            StepKind::VpnEncap | StepKind::VpnDecap => "VPN",
+            _ if self.headers.vpn.is_some() => "VPN",
             _ if self.headers.vxlan.is_some() => "VXLAN",
             _ if self.headers.arp.is_some() => "ARP",
             _ => "ICMP",
@@ -320,6 +366,20 @@ struct Encap {
     port: u16,
 }
 
+/// VPN-tunneln som ramen kapslas in i (WireGuard eller OpenVPN).
+#[derive(Clone, Debug)]
+struct VpnTunnel {
+    engine: ServiceEngine,
+    /// Den egna adressen på kabeln (yttre IP).
+    local: Ipv4Addr,
+    /// Den andra sidans adress på kabeln (yttre IP).
+    remote: Ipv4Addr,
+    /// Motorns port (UDP-målport).
+    port: u16,
+    /// Den här sidans UDP-källport.
+    src_port: u16,
+}
+
 /// Ramen som just nu skickas.
 #[derive(Clone, Debug)]
 struct Frame {
@@ -330,6 +390,7 @@ struct Frame {
     tag: Option<u16>,
     payload: Payload,
     encap: Option<Encap>,
+    vpn: Option<VpnTunnel>,
 }
 
 impl Frame {
@@ -356,10 +417,46 @@ impl Frame {
         h
     }
 
-    /// Rubrikerna på kabeln. Med VXLAN: yttre rubriker med den inre ramen i `inner`.
+    /// Rubrikerna inuti en VPN-tunnel: bara IP-paketet, utan en inre
+    /// Ethernet-ram (en tunnel bär IP, inte Ethernet).
+    fn payload_headers(&self) -> Headers {
+        let mut h = Headers::default();
+        match &self.payload {
+            Payload::Arp(a) => h.arp = Some(a.clone()),
+            Payload::Icmp { ip, icmp } => {
+                h.ip = Some(ip.clone());
+                h.icmp = Some(icmp.clone());
+            }
+        }
+        h
+    }
+
+    /// Rubrikerna på kabeln. Med VXLAN eller VPN: yttre rubriker med den
+    /// inre ramen i `inner`.
     fn wire_headers(&self, outer_macs: Option<(String, String)>) -> Headers {
-        match (&self.encap, outer_macs) {
-            (Some(e), Some((src, dst))) => Headers {
+        match (&self.vpn, &self.encap, outer_macs) {
+            (Some(v), _, Some((src, dst))) => Headers {
+                eth: Some(EthHdr {
+                    src_mac: src,
+                    dst_mac: dst,
+                    vlan: None,
+                    ethertype: ETH_IPV4,
+                }),
+                ip: Some(IpHdr {
+                    src: v.local,
+                    dst: v.remote,
+                    ttl: START_TTL,
+                    proto: PROTO_UDP,
+                }),
+                vpn: Some(VpnHdr {
+                    engine: v.engine,
+                    udp_src: v.src_port,
+                    udp_dst: v.port,
+                }),
+                inner: Some(Box::new(self.payload_headers())),
+                ..Headers::default()
+            },
+            (None, Some(e), Some((src, dst))) => Headers {
                 eth: Some(EthHdr {
                     src_mac: src,
                     dst_mac: dst,
@@ -382,6 +479,11 @@ impl Frame {
             },
             _ => self.inner_headers(self.tag),
         }
+    }
+
+    /// Är ramen inkapslad (VXLAN eller VPN) just nu?
+    fn is_encapsulated(&self) -> bool {
+        self.encap.is_some() || self.vpn.is_some()
     }
 }
 
@@ -955,7 +1057,7 @@ impl<'a> Sim<'a> {
         for (idx, seg) in segs.iter().enumerate() {
             match *seg {
                 Seg::Link { link, from, to } => {
-                    let outer = if f.encap.is_some() {
+                    let outer = if f.is_encapsulated() {
                         Some(self.outer_macs(link, from, to))
                     } else {
                         None
@@ -1089,6 +1191,36 @@ impl<'a> Sim<'a> {
         for (i, hop) in hops.iter().enumerate() {
             let cur = hop.node;
             let cname = self.name(cur);
+            // Kom paketet hit genom en VPN-tunnel? Då packas det upp innan
+            // routern slår upp målet.
+            if let Some(t) = &hop.tunnel
+                && t.action == TunnelAction::Decap
+            {
+                let prev = i
+                    .checked_sub(1)
+                    .and_then(|j| hops.get(j))
+                    .map(|h| (h.node, h.out_iface.clone()));
+                let src = prev
+                    .map(|(p, i)| self.mac_of(p, &i))
+                    .unwrap_or_else(|| fake_mac(cur, &hop.in_iface));
+                let dst = self.mac_of(cur, &hop.in_iface);
+                let h = vpn_headers(t, (src, dst), self.icmp_headers(pkt, None));
+                self.push(Step::new(
+                    StepKind::VpnDecap,
+                    Location::Node(cur),
+                    Layer::L3,
+                    h,
+                    format!(
+                        "{cname} packar upp {}paketet (UDP från {}:{} till {}:{}) och släpper in \
+                         det vanliga IP-paketet. Kabeln ser bara ett UDP-paket.",
+                        tunnel_name(t.engine),
+                        t.local,
+                        49152,
+                        t.remote,
+                        t.port
+                    ),
+                ));
+            }
             // NAT skriver om adressen innan ramen går vidare.
             if let Some(nat) = &hop.nat {
                 let (old_src, old_dst) = (pkt.src, pkt.dst);
@@ -1191,6 +1323,7 @@ impl<'a> Sim<'a> {
                             tag: end.vid,
                             payload: Payload::Arp(arp),
                             encap: None,
+                            vpn: None,
                         };
                         self.push(Step::new(
                             StepKind::ArpRequest,
@@ -1285,6 +1418,7 @@ impl<'a> Sim<'a> {
                         target_mac: "00:00:00:00:00:00".into(),
                     }),
                     encap: None,
+                    vpn: None,
                 };
                 let stop = self.stop_for(tr, hop, &segs, end_node);
                 let stop_ref = stop.as_ref().map(|(n, s)| (*n, s.as_str()));
@@ -1306,6 +1440,7 @@ impl<'a> Sim<'a> {
                         target_mac: me.mac.clone(),
                     }),
                     encap: None,
+                    vpn: None,
                 };
                 if self.deliver(&mut rep, &rev, None).is_err() {
                     return PathEnd::Dropped;
@@ -1340,7 +1475,37 @@ impl<'a> Sim<'a> {
                 tag: me.vid,
                 payload: Payload::Icmp { ip, icmp },
                 encap: None,
+                vpn: None,
             };
+            // Går ramen ut genom en VPN-tunnel? Då kapslas den in i ett
+            // UDP-paket till den andra gatewayn innan den lämnar kabeln.
+            if let Some(t) = &hop.tunnel
+                && t.action == TunnelAction::Encap
+            {
+                fr.vpn = Some(VpnTunnel {
+                    engine: t.engine,
+                    local: t.local,
+                    remote: t.remote,
+                    port: t.port,
+                    src_port: 49152,
+                });
+                let h = fr.wire_headers(Some((me.mac.clone(), nx.mac.clone())));
+                self.push(Step::new(
+                    StepKind::VpnEncap,
+                    Location::Node(cur),
+                    Layer::L3,
+                    h,
+                    format!(
+                        "{cname} kapslar in ramen i {} (UDP från {}:{} till {}:{}). Kabeln ser \
+                         bara ett vanligt UDP-paket.",
+                        t.engine.label(),
+                        t.local,
+                        49152,
+                        t.remote,
+                        t.port
+                    ),
+                ));
+            }
             let stop = self.stop_for(tr, hop, &segs, end_node);
             let stop_ref = stop.as_ref().map(|(n, s)| (*n, s.as_str()));
             if self.deliver(&mut fr, &segs, stop_ref).is_err() {
@@ -2828,5 +2993,88 @@ mod tests {
         );
         assert!(!f.delivered);
         assert!(f.summary.contains("inget Echo Reply"));
+    }
+
+    /// pc1 - gw1 ==tunnel== gw2 - pc2, med samma motor på båda gatewayerna.
+    fn vpn_net(engine: ServiceEngine) -> (Topology, NodeId, NodeId, NodeId, NodeId, LinkId) {
+        let mut t = Topology::default();
+        let mut node = |name: &str, kind: NodeKind| {
+            let id = t.add_node(kind, [0.0, 0.0]);
+            t.node_mut(id).unwrap().name = name.into();
+            id
+        };
+        let pc1 = node("pc1", NodeKind::Pc);
+        let gw1 = node("gw1", NodeKind::Router);
+        let gw2 = node("gw2", NodeKind::Router);
+        let pc2 = node("pc2", NodeKind::Pc);
+        t.node_mut(pc1).unwrap().ns.gateway = "10.20.0.1".into();
+        t.node_mut(pc2).unwrap().ns.gateway = "10.30.0.1".into();
+        for (id, addr, net) in [
+            (gw1, "10.99.0.1/24", "10.20.0.0/24"),
+            (gw2, "10.99.0.2/24", "10.30.0.0/24"),
+        ] {
+            let n = t.node_mut(id).unwrap();
+            n.ns.forwarding = true;
+            n.ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine,
+                vpn_address: addr.into(),
+                vpn_networks: vec![net.into()],
+                ..Default::default()
+            }];
+        }
+        let l1 = t.add_link(pc1, gw1);
+        t.link_mut(l1).unwrap().a.iface.addrs = vec!["10.20.0.10/24".into()];
+        t.link_mut(l1).unwrap().b.iface.addrs = vec!["10.20.0.1/24".into()];
+        let l2 = t.add_link(gw1, gw2);
+        t.link_mut(l2).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.link_mut(l2).unwrap().b.iface.addrs = vec!["10.0.0.2/24".into()];
+        let l3 = t.add_link(gw2, pc2);
+        t.link_mut(l3).unwrap().a.iface.addrs = vec!["10.30.0.1/24".into()];
+        t.link_mut(l3).unwrap().b.iface.addrs = vec!["10.30.0.10/24".into()];
+        (t, pc1, gw1, gw2, pc2, l2)
+    }
+
+    #[test]
+    fn vpn_tunneln_visar_inkapslingen_och_avkapslingen() {
+        for engine in [ServiceEngine::Wireguard, ServiceEngine::Openvpn] {
+            let (t, pc1, gw1, gw2, _, l2) = vpn_net(engine);
+            let f = simulate_ping(&t, pc1, "pc2", None).unwrap();
+            assert!(f.delivered, "{engine:?}: {}", f.summary);
+            let enc = f
+                .steps
+                .iter()
+                .find(|s| s.kind == StepKind::VpnEncap)
+                .unwrap_or_else(|| panic!("{engine:?}: ingen inkapsling: {:#?}", f.steps));
+            assert_eq!(enc.at, Location::Node(gw1));
+            let v = enc.headers.vpn.as_ref().unwrap();
+            assert_eq!(v.engine, engine);
+            assert_eq!(v.udp_dst, engine.port());
+            let ip = enc.headers.ip.as_ref().unwrap();
+            assert_eq!(
+                (ip.src, ip.dst),
+                ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap())
+            );
+            assert_eq!(ip.proto, PROTO_UDP);
+            let inner = enc.headers.inner.as_ref().unwrap();
+            assert!(inner.ip.as_ref().is_some_and(|i| i.proto == PROTO_ICMP));
+            let dec = f
+                .steps
+                .iter()
+                .find(|s| s.kind == StepKind::VpnDecap)
+                .unwrap_or_else(|| panic!("{engine:?}: ingen avkapsling: {:#?}", f.steps));
+            assert_eq!(dec.at, Location::Node(gw2));
+            assert_eq!(dec.headers.vpn.as_ref().map(|v| v.engine), Some(engine));
+            // På kabeln mellan gatewayerna syns bara det yttre UDP-paketet.
+            let wire = f
+                .steps
+                .iter()
+                .find(|s| {
+                    matches!(s.at, Location::Link { link, .. } if link == l2) && s.kind == StepKind::Frame
+                })
+                .unwrap();
+            assert!(wire.headers.vpn.is_some(), "{:#?}", wire.headers);
+            assert!(wire.headers.vxlan.is_none());
+        }
     }
 }
