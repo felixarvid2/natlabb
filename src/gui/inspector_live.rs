@@ -301,6 +301,7 @@ pub(super) fn services_section(
                     );
                 }
                 ServiceKind::Database => database_fields(ui, s, id, i),
+                ServiceKind::Proxy => {}
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.

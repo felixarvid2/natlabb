@@ -260,11 +260,47 @@ Gemensamt för uppgifterna nedan:
   `service_sql` (även i MCP-schemat). `tests/real_services.rs` kör `SELECT 1` och tabellen från
   SQL:en med `psql` från en annan dator, nekar ett fel lösenord och kontrollerar nedrivningen.
   README har ett avsnitt om databasserver.
-- [ ] Proxyserver (Squid och Tinyproxy).
-  Tjänst proxy med motor Squid **och** Tinyproxy: port, vilka nät som får använda den, valfri
-  lista med blockerade domäner, åtkomstlogg i liveinfon. Palettpost "Proxyserver". Riktigt test:
-  en dator hämtar en sida från en webbserver i labbet genom proxyn (`curl -x`), och en blockerad
-  domän nekas, för båda motorerna.
+- [x] Proxyserver (Squid och Tinyproxy).
+  Delad i fyra mindre uppgifter nedan: modellen och konfigurationen, planen och säkerheten,
+  gränssnittet, och CLI/MCP med mallen och dokumentationen. Den första görs först.
+- [x] Proxyservern i modellen och konfigurationen (Squid och Tinyproxy).
+  `ServiceKind::Proxy` ("proxyservern", standardport 3128) och `ServiceEngine::Squid` och
+  `ServiceEngine::Tinyproxy` i `src/model.rs`, med `ServiceEngine::suits` och `for_kind`.
+  `Service` får `blocked_domains` med serde-standardvärde, och den befintliga
+  `allowed_networks`-listan gäller proxyns klienter (tomt = alla nät).
+  `src/proxy.rs` skriver Squid:s `squid.conf` (`http_port`, `visible_hostname`,
+  `pid_filename`, `access_log`, `cache deny all`, `acl allowed src`, `acl blocked dstdomain`
+  och `http_access deny blocked` före `http_access allow allowed` och `deny all`) och
+  Tinyproxy:s `tinyproxy.conf` (`Port`, `Timeout`, `PidFile`, `LogFile`, `LogLevel Connect`,
+  `Allow` och `Filter` med `FilterType ere`), samt `blocked.txt` med ett reguljärt uttryck per
+  domän för Tinyproxy. Nät och domäner kontrolleras, och det som inte är välformat lämnas bort.
+  Enhetstester för båda motorernas filer, filtreringen och standardvärdena. Modulen är
+  registrerad i `src/lib.rs`. Inkopplingen i `services.rs`, planen, `allow.rs`, `deps.rs` och
+  `validate.rs` kommer i nästa uppgift, så inget beteende ändras än.
+  Klart: Modellen har `ServiceKind::Proxy`, motorerna Squid och Tinyproxy med `suits`/`for_kind`
+  och `Service::blocked_domains` (serde-standard). `src/proxy.rs` skriver båda motorernas
+  konfiguration och Tinyproxy:s filterfil, kontrollerar nät och domäner och ger varningar via
+  `problems`. Enhetstester i `src/model.rs` och `src/proxy.rs` täcker motorerna, standardvärdena,
+  båda filerna, filtreringen, porten och en JSON-runda.
+- [ ] Proxyservern i planen och säkerheten (Squid och Tinyproxy).
+  `services.rs` skickar proxyservern till `proxy.rs`, skriver filerna med ett fast skript och
+  startar Squid eller Tinyproxy i nodens namnrymd; stoppet hittar pid-filen och `annotate` ger
+  starten ett `undo`. `allow.rs` tillåter bara de fasta kommandona och filerna under
+  `/run/natlabb/svc`, `deps.rs` och paketets `Suggests` har `squid` och `tinyproxy`, och
+  `validate` varnar för en motor som inte passar och felformade nät och domäner. Loggfilerna
+  visas i liveinfon. Riktigt test i `tests/real_proxy.rs`: en dator hämtar en sida från en
+  webbserver i labbet genom proxyn (`curl -x`), och en blockerad domän nekas, för båda
+  motorerna.
+- [ ] Proxyservern i gränssnittet: palett, inspektor och liveinfo.
+  Palettposten "Proxyserver" skapar en dator med en proxytjänst (Squid) och en egen ikon;
+  inspektorn får motor, port, näten som får använda proxyn och de blockerade domänerna, och
+  liveinfon visar om proxyn kör, de senaste raderna ur åtkomstloggen och en knapp som startar
+  om den. README får ett avsnitt om proxyservern.
+- [ ] Proxyservern i CLI/MCP, mall och dokumentation.
+  `Edit::SetDevice` får fälten för proxyn (motor, port, nät och blockerade domäner) med
+  tester, och MCP-schemat och AI-anvisningarna beskriver dem. En mall "Proxyserver" (en
+  proxyserver, en webbserver och en klient) med ett enhetstest. README:s avsnitt om enheter,
+  kommandon och mallistan uppdateras.
 - [ ] Linux-router: förkonfigurerad router med routing, NAT och brandvägg.
   Enhetstypen "Linux-router" i paletten: en `Router` med förinställningar. Lägg till NAT i
   modellen: källNAT/masquerade ut genom ett valt gränssnitt och portvidarebefordran (DNAT:
