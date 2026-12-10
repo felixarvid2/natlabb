@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver och Linux-router.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver, Linux-router och Brandvägg.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -332,6 +332,31 @@ Liveinfon för en Linux-router har **NAT-tabell** med reglerna per kedja, lästa
 namnrymd. Förbindelserna visar den privata adressen bakom routern och den maskerade adressen som
 andra sidan ser. Förbindelserna kräver paketet `conntrack`; utan det visar liveinfon att
 avläsningen inte gick.
+
+## Brandvägg
+
+Palettposten **Brandvägg** skapar en router med vidarebefordran och en brandvägg med zoner och
+regler. Förinställningen föreslår två zoner: `inside` på `eth0` med standardpolicyn tillåt och
+`outside` på `eth1` med standardpolicyn neka, och två regler: allt inifrån får gå ut, och allt
+utifrån loggas och nekas. Dra kablarna till var sitt gränssnitt och ändra zonerna och reglerna i
+panelen.
+
+**Zoner** har ett namn, gränssnitten som hör dit och en standardpolicy (tillåt, neka eller avvisa).
+Trafik inifrån en zon som ingen regel matchar får zonens policy. Ett gränssnitt som inte hör till
+någon zon nekas av tabellens policy.
+
+**Reglerna** gäller i den ordning de står, och den första som matchar avgör. En regel matchar zonen
+eller gränssnittet trafiken kommer in ifrån och går ut genom, käll- och måladress, protokoll (alla,
+TCP, UDP eller ICMP), målport och väljer åtgärden tillåt, neka eller avvisa. Med **Logga** skriver
+nftables paketet till kärnloggen. Zoner, gränssnitt, adresser och portar kontrolleras innan de
+skrivs, och valideringen varnar för det som inte är välformat.
+
+Reglerna skrivs i tabellen `natlabb_fw` i routerns namnrymd, i samma steg som NAT:en, med en
+räknare per regel. Liveinfon har **Brandväggens regler** med räknarna per regel, lästa ur
+`nft list table ip natlabb_fw`, och de senaste loggade paketen ur kärnloggen (`dmesg`). Kärnan
+skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` är 1 på datorn; annars
+visar liveinfon att inga paket har loggats, och du slår på det med
+`sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
 ## Routingstabell, ARP och MAC-tabell
 

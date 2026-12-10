@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 28] = [
+static TOOLS: [Tool; 29] = [
     tool(
         "ip",
         "iproute2",
@@ -60,6 +60,12 @@ static TOOLS: [Tool; 28] = [
         "conntrack",
         "conntrack",
         "läser de aktiva förbindelserna i Linux-routerns liveinfo",
+        false,
+    ),
+    tool(
+        "dmesg",
+        "util-linux",
+        "läser de loggade brandväggspaketen i liveinfon",
         false,
     ),
     tool(
@@ -301,6 +307,10 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "nft" && x.package == "nftables" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "dmesg" && x.package == "util-linux" && !x.manual)
         );
     }
 

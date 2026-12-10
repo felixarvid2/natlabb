@@ -56,7 +56,8 @@
 //! - **Brandvägg.** `nft` får läsa (`nft [-a -n -s -j] list ...`) var som
 //!   helst, och i en namnrymd bara läsa in ett helt regelverk som en enda
 //!   text (`nft REGELVERK`) eller på stdin (`nft -f -`). Inga lösa kommandon
-//!   eller filer, och reglerna får inte använda `include`.
+//!   eller filer, och reglerna får inte använda `include`. `dmesg` får bara
+//!   läsa kärnloggen utan argument (liveinfon visar de loggade paketen).
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
 //!   -e KATALOG/error.log`, `apache2` bara som `-d KATALOG -f
 //!   KATALOG/service.conf` och `haproxy` bara som `-f KATALOG/service.conf
@@ -424,6 +425,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "sysctl" => sysctl(ctx, args),
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
+        // `dmesg` läser kärnloggen (brandväggens loggade paket). Inga argument,
+        // så den kan inte tömma bufferten (`-c`, `-C`) eller ändra nivån (`-n`).
+        "dmesg" => match args {
+            [] => Ok(()),
+            _ => Err(
+                "dmesg får bara läsa kärnloggen utan argument (den ändrar inget)".into(),
+            ),
+        },
         "iptables" | "ip6tables" | "iptables-save" | "ip6tables-save" => {
             need_ns(ctx, prog)?;
             plain_all(args)?;
@@ -2736,6 +2745,18 @@ mod tests {
             ok(c);
             ok(&format!("ip netns exec pc1 {c}"));
         }
+    }
+
+    #[test]
+    fn dmesg_laser_bara_karnloggen() {
+        // Liveinfon läser de loggade brandväggspaketen ur kärnloggen.
+        ok("dmesg");
+        ok("ip netns exec r1 dmesg");
+        // Tömning och ändrad nivå nekas: de ändrar datorns kärnlogg.
+        deny("dmesg -c");
+        deny("dmesg -C");
+        deny("dmesg -n 1");
+        deny("dmesg --clear");
     }
 
     #[test]
