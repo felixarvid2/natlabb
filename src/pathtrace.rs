@@ -35,6 +35,7 @@ use crate::addressing::{self, L2Segment};
 use crate::control::Edit;
 use crate::firewall;
 use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
+use crate::ipsec;
 use crate::model::{
     FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, PortSecurity, PortSecurityAction,
     ServiceEngine, Topology, VlanMode, mac_normalized,
@@ -384,6 +385,63 @@ fn vpn_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
     out
 }
 
+/// IPsec-tunnlar i modellen: för varje gateway med plats-till-plats och en
+/// kabel till en annan IPsec-gateway. Tunneln är policy-baserad, så det finns
+/// inget tunnelgränssnitt (`iface` är tomt) och inget UDP-paket: kabeln bär ESP.
+/// Den andra sidans `vpn_networks` blir rutter här.
+fn ipsec_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
+    let mut out: Vec<VpnLink> = Vec::new();
+    for n in &t.nodes {
+        if ipsec::service_index(n).is_none() {
+            continue;
+        }
+        for l in t.links_of(n.id) {
+            let Some((_, other)) = l.ends_for(n.id) else {
+                continue;
+            };
+            let Some(pn) = t.node(other.node) else { continue };
+            let Some(pi) = ipsec::service_index(pn) else {
+                continue;
+            };
+            if out.iter().any(|v| v.node == n.id && v.peer == pn.id) {
+                continue;
+            }
+            let own_if = ifs
+                .iter()
+                .position(|f| f.node == n.id && f.link == l.id && f.vid.is_none());
+            let other_if = ifs
+                .iter()
+                .position(|f| f.node == pn.id && f.link == l.id && f.vid.is_none());
+            let (Some(egress), Some(oi)) = (own_if, other_if) else {
+                continue;
+            };
+            let (Some(local), Some(remote)) = (
+                ifs[egress].addrs.first().map(|a| a.0),
+                ifs[oi].addrs.first().map(|a| a.0),
+            ) else {
+                continue;
+            };
+            let networks = vpn::networks(&pn.ns.services[pi].vpn_networks)
+                .iter()
+                .filter_map(|x| parse_cidr(x))
+                .map(|(ip, len)| (net_of(ip, len), len))
+                .collect();
+            out.push(VpnLink {
+                node: n.id,
+                peer: pn.id,
+                engine: ServiceEngine::Strongswan,
+                iface: String::new(),
+                egress,
+                local,
+                remote,
+                port: 0,
+                networks,
+            });
+        }
+    }
+    out
+}
+
 fn finding(certainty: Certainty, problem: Problem, node: Option<NodeId>, message: String) -> Finding {
     Finding {
         certainty,
@@ -454,6 +512,9 @@ fn set_device(
         service_allowed_networks: None,
         service_blocked_domains: None,
         service_sql: None,
+        ipsec_networks: None,
+        ipsec_psk: None,
+        ipsec_proposal: None,
         nameservers: None,
     }
 }
@@ -589,7 +650,8 @@ impl<'a> Ctx<'a> {
             }
         }
         let ifs = model_ifs(t);
-        let vpns = vpn_links(t, &ifs);
+        let mut vpns = vpn_links(t, &ifs);
+        vpns.extend(ipsec_links(t, &ifs));
         let mut c = Ctx {
             t,
             live,
@@ -1930,7 +1992,7 @@ impl<'a> Ctx<'a> {
                     .ns
                     .services
                     .iter()
-                    .find(|x| vpn::is_vpn(x) && x.vpn_mode.is_site_to_site())
+                    .find(|x| vpn::is_gateway(x) && x.vpn_mode.is_site_to_site())
                 else {
                     continue;
                 };
@@ -1956,7 +2018,7 @@ impl<'a> Ctx<'a> {
                                 format!("{nm}: {}", s.engine.label()),
                                 format!("{}: {}", pn.name, ps.engine.label()),
                             ],
-                            "Välj samma motor (WireGuard eller OpenVPN) på båda gatewayerna.",
+                            "Välj samma motor (WireGuard, OpenVPN eller IPsec) på båda gatewayerna.",
                             vec![],
                         ),
                     );
@@ -2147,7 +2209,7 @@ impl<'a> Ctx<'a> {
                         .ns
                         .services
                         .iter()
-                        .find(|x| vpn::is_vpn(x) && x.vpn_mode.is_site_to_site())
+                        .find(|x| vpn::is_gateway(x) && x.vpn_mode.is_site_to_site())
                     else {
                         continue;
                     };
@@ -2172,7 +2234,7 @@ impl<'a> Ctx<'a> {
                                         format!("{}: {}", n.name, s.engine.label()),
                                         format!("{}: {}", pn.name, ps.engine.label()),
                                     ],
-                                    "Välj samma motor (WireGuard eller OpenVPN) på båda gatewayerna.",
+                                    "Välj samma motor (WireGuard, OpenVPN eller IPsec) på båda gatewayerna.",
                                     vec![],
                                 ),
                             );
@@ -2236,7 +2298,7 @@ impl<'a> Ctx<'a> {
                                     .ns
                                     .services
                                     .iter()
-                                    .any(|x| vpn::is_vpn(x) && x.vpn_mode.is_site_to_site())
+                                    .any(|x| vpn::is_gateway(x) && x.vpn_mode.is_site_to_site())
                         });
                         if tunnel_cable {
                             continue;
@@ -2308,6 +2370,311 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// Är IPsec-gatewayn `cur` uppe enligt kärnan? `Some(fynd)` när charon inte
+    /// svarar, ingen IKE-SA är uppe eller ingen CHILD-SA (ESP) är installerad.
+    /// Utan avläst tillstånd (nätet är inte byggt) är svaret `None`.
+    fn ipsec_down(&self, cur: NodeId, peer: &str) -> Option<Finding> {
+        let node = self.t.node(cur)?;
+        let nm = &node.name;
+        let live = self.live?.ipsec.get(nm)?;
+        let (why, evidence, fix) = if !live.running {
+            (
+                format!("charon i {nm} svarar inte"),
+                format!("{nm}: `swanctl --list-sas` fick inget svar från vici-socketen"),
+                format!("Starta om IPsec-tjänsten i {nm} (eller bygg nätet igen) och läs error.log."),
+            )
+        } else if live.ike == 0 {
+            (
+                format!("ingen IKE-SA är uppe i {nm}"),
+                format!("{nm}: `swanctl --list-sas` visar ingen IKE-SA"),
+                "Kontrollera att den förhandsdelade nyckeln och krypteringsförslaget är desamma på båda \
+                 sidorna och att gatewayernas adresser på kabeln når varandra (UDP 500 och 4500)."
+                    .to_string(),
+            )
+        } else if live.child == 0 {
+            (
+                format!("IKE-SA:n är uppe i {nm} men ingen CHILD-SA (ESP) är installerad"),
+                format!("{nm}: `swanctl --list-sas` visar en IKE-SA utan CHILD-SA"),
+                "Kontrollera att näten bakom gatewayerna (trafikväljarna) och ESP-förslaget stämmer \
+                 överens, och att kärnan har ESP (esp4)."
+                    .to_string(),
+            )
+        } else {
+            return None;
+        };
+        Some(
+            verified(
+                Problem::VpnDown,
+                Some(cur),
+                format!("Tunneln mellan {nm} och {peer} är inte uppe: {why}."),
+            )
+            .with(vec![evidence], &fix, vec![]),
+        )
+    }
+
+    /// Ett fynd om en IPsec-tunnel som förklarar varför `cur` saknar rutt till
+    /// `dst`: tunneln är inte uppe, den andra sidan har en annan motor, eller
+    /// nätet finns inte bland näten bakom den andra gatewayn (trafikväljarna).
+    fn ipsec_no_route(&self, cur: NodeId, dst: Ipv4Addr) -> Option<Finding> {
+        let node = self.t.node(cur)?;
+        let nm = &node.name;
+        let si = ipsec::service_index(node)?;
+        let s = &node.ns.services[si];
+        for l in self.t.links_of(cur) {
+            let Some((_, other)) = l.ends_for(cur) else {
+                continue;
+            };
+            let Some(pn) = self.t.node(other.node) else {
+                continue;
+            };
+            let Some(ps) = pn
+                .ns
+                .services
+                .iter()
+                .find(|x| vpn::is_gateway(x) && x.vpn_mode.is_site_to_site())
+            else {
+                continue;
+            };
+            if !self.net_of_node(pn.id, dst) {
+                continue;
+            }
+            if !ipsec::is_ipsec(ps) {
+                return Some(
+                    verified(
+                        Problem::VpnKey,
+                        Some(cur),
+                        format!(
+                            "{nm} ({}) och {} ({}) har olika motorer, så nycklarna matchar inte \
+                             och tunneln blir aldrig uppe.",
+                            s.engine.label(),
+                            pn.name,
+                            ps.engine.label()
+                        ),
+                    )
+                    .with(
+                        vec![
+                            format!("{nm}: {}", s.engine.label()),
+                            format!("{}: {}", pn.name, ps.engine.label()),
+                        ],
+                        "Välj samma motor (WireGuard, OpenVPN eller IPsec) på båda gatewayerna.",
+                        vec![],
+                    ),
+                );
+            }
+            // Den andra sidan måste ha nätet bland näten bakom sig, annars
+            // matchar inte trafikväljarna och paketet skyddas inte.
+            let behind = self.node_ifs(pn.id).into_iter().find_map(|i| {
+                let a = self.ifs[i]
+                    .addrs
+                    .iter()
+                    .find(|a| contains(net_of(a.0, a.1), a.1, dst) && net_of(a.0, a.1) != 0)?;
+                Some((net_of(a.0, a.1), a.1))
+            });
+            if let Some((net, len)) = behind {
+                let listed = vpn::networks(&ps.vpn_networks)
+                    .iter()
+                    .filter_map(|n| parse_cidr(n))
+                    .any(|(ip, l)| net_of(ip, l) == net && l == len);
+                if !listed {
+                    return Some(
+                        verified(
+                            Problem::MissingRoute,
+                            Some(pn.id),
+                            format!(
+                                "{} har inte {} bland näten bakom gatewayn, så IPsec-tunnelns \
+                                 trafikväljare matchar inte och {nm} har ingen rutt dit.",
+                                pn.name,
+                                net_str(net, len)
+                            ),
+                        )
+                        .with(
+                            vec![format!(
+                                "{}: nät bakom gatewayn = [{}]",
+                                pn.name,
+                                ps.vpn_networks.join(", ")
+                            )],
+                            &format!(
+                                "Lägg till {} bland näten bakom gatewayn på {}.",
+                                net_str(net, len),
+                                pn.name
+                            ),
+                            vec![],
+                        ),
+                    );
+                }
+            }
+            if let Some(f) = self.ipsec_down(cur, &pn.name) {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// Fynd för alla IPsec-tunnlar i nätet: en tunnel som inte är uppe, en
+    /// annan motor på andra sidan, olika nycklar eller förslag och nät bakom
+    /// gatewayn som inte skyddas av tunneln.
+    fn ipsec_findings(&self) -> Vec<Finding> {
+        let mut out = Vec::new();
+        for n in &self.t.nodes {
+            let Some(si) = ipsec::service_index(n) else {
+                continue;
+            };
+            if self.ns_missing(n.id) {
+                continue;
+            }
+            let s = &n.ns.services[si];
+            let mut peer = false;
+            for l in self.t.links_of(n.id) {
+                let Some((_, other)) = l.ends_for(n.id) else {
+                    continue;
+                };
+                let Some(pn) = self.t.node(other.node) else {
+                    continue;
+                };
+                let Some(ps) = pn
+                    .ns
+                    .services
+                    .iter()
+                    .find(|x| vpn::is_gateway(x) && x.vpn_mode.is_site_to_site())
+                else {
+                    continue;
+                };
+                peer = true;
+                if !ipsec::is_ipsec(ps) {
+                    if n.id < pn.id {
+                        out.push(
+                            verified(
+                                Problem::VpnKey,
+                                Some(n.id),
+                                format!(
+                                    "{} ({}) och {} ({}) har olika motorer, så nycklarna matchar \
+                                     inte och tunneln blir aldrig uppe.",
+                                    n.name,
+                                    s.engine.label(),
+                                    pn.name,
+                                    ps.engine.label()
+                                ),
+                            )
+                            .with(
+                                vec![
+                                    format!("{}: {}", n.name, s.engine.label()),
+                                    format!("{}: {}", pn.name, ps.engine.label()),
+                                ],
+                                "Välj samma motor (WireGuard, OpenVPN eller IPsec) på båda gatewayerna.",
+                                vec![],
+                            ),
+                        );
+                    }
+                    continue;
+                }
+                if n.id < pn.id {
+                    let (a, b) = (s.ipsec_psk.trim(), ps.ipsec_psk.trim());
+                    let mut ev = Vec::new();
+                    if ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
+                        ev.push("de förhandsdelade nycklarna är olika".to_string());
+                    }
+                    if ipsec::proposal(s) != ipsec::proposal(ps) {
+                        ev.push(format!(
+                            "krypteringsförslagen är olika ({} och {})",
+                            ipsec::proposal(s),
+                            ipsec::proposal(ps)
+                        ));
+                    }
+                    if !ev.is_empty() {
+                        out.push(
+                            verified(
+                                Problem::VpnKey,
+                                Some(n.id),
+                                format!(
+                                    "{} och {} har olika IPsec-inställningar, så IKE-förhandlingen \
+                                     misslyckas och tunneln blir aldrig uppe.",
+                                    n.name, pn.name
+                                ),
+                            )
+                            .with(
+                                ev,
+                                "Använd samma förhandsdelade nyckel och samma krypteringsförslag på \
+                                 båda gatewayerna.",
+                                vec![],
+                            ),
+                        );
+                    }
+                }
+                if let Some(f) = self.ipsec_down(n.id, &pn.name) {
+                    out.push(f);
+                }
+                // Varje nät bakom n med datorer som inte är bland näten bakom
+                // gatewayn skyddas inte av tunneln.
+                for i in self.node_ifs(n.id) {
+                    if self
+                        .t
+                        .link(self.ifs[i].link)
+                        .is_some_and(|l| l.other(n.id) == pn.id)
+                    {
+                        continue;
+                    }
+                    for a in &self.ifs[i].addrs {
+                        let (net, len) = (net_of(a.0, a.1), a.1);
+                        if net == 0 || !self.net_has_guest(n.id, net, len) {
+                            continue;
+                        }
+                        let listed = vpn::networks(&s.vpn_networks)
+                            .iter()
+                            .filter_map(|x| parse_cidr(x))
+                            .any(|(ip, l)| net_of(ip, l) == net && l == len);
+                        if !listed
+                            && !out
+                                .iter()
+                                .any(|f| f.node == Some(n.id) && f.message.contains(&net_str(net, len)))
+                        {
+                            out.push(
+                                verified(
+                                    Problem::MissingRoute,
+                                    Some(n.id),
+                                    format!(
+                                        "{} har inte {} bland näten bakom gatewayn, så trafiken \
+                                         därifrån skyddas inte av IPsec-tunneln till {}.",
+                                        n.name,
+                                        net_str(net, len),
+                                        pn.name
+                                    ),
+                                )
+                                .with(
+                                    vec![format!(
+                                        "{}: nät bakom gatewayn = [{}]",
+                                        n.name,
+                                        s.vpn_networks.join(", ")
+                                    )],
+                                    &format!(
+                                        "Lägg till {} bland näten bakom gatewayn på {}.",
+                                        net_str(net, len),
+                                        n.name
+                                    ),
+                                    vec![],
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            if !peer {
+                out.push(
+                    verified(
+                        Problem::VpnDown,
+                        Some(n.id),
+                        format!(
+                            "{} är en IPsec-gateway för plats-till-plats men har ingen kabel till \
+                             en annan VPN-gateway, så tunneln är inte uppe.",
+                            n.name
+                        ),
+                    )
+                    .with(vec![], "Koppla en kabel till en annan IPsec-gateway.", vec![]),
+                );
+            }
+        }
+        out
+    }
+
     fn no_route(
         &self,
         w: &mut Walk,
@@ -2344,7 +2711,10 @@ impl<'a> Ctx<'a> {
             w.findings.push(f);
             return;
         }
-        if let Some(f) = self.vpn_no_route(cur, dst) {
+        if let Some(f) = self
+            .vpn_no_route(cur, dst)
+            .or_else(|| self.ipsec_no_route(cur, dst))
+        {
             w.findings.push(f);
             return;
         }
@@ -3239,6 +3609,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
     }
 
     out.extend(ctx.vpn_findings());
+    out.extend(ctx.ipsec_findings());
     out.extend(
         ctx.extra
             .iter()
@@ -4614,6 +4985,138 @@ mod tests {
             assert_eq!(dec.action, TunnelAction::Decap);
             assert!(tr.hops.iter().any(|h| h.note.contains("tunneln till gw2")));
         }
+    }
+
+    #[test]
+    fn ipsec_tunneln_kapslar_in_i_esp_och_packar_upp() {
+        let (t, pc1, gw1, gw2, _) = vpn_net(ServiceEngine::Strongswan);
+        let tr = trace(&t, pc1, "pc2", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let enc = tr
+            .hops
+            .iter()
+            .find(|h| h.node == gw1)
+            .and_then(|h| h.tunnel.clone())
+            .unwrap_or_else(|| panic!("ingen inkapsling: {:#?}", tr.hops));
+        assert_eq!(enc.action, TunnelAction::Encap);
+        assert_eq!(enc.engine, ServiceEngine::Strongswan);
+        // ESP har ingen port och inget tunnelgränssnitt.
+        assert_eq!((enc.port, enc.iface.as_str()), (0, ""));
+        assert_eq!(
+            (enc.local, enc.remote),
+            ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap())
+        );
+        let dec = tr
+            .hops
+            .iter()
+            .find(|h| h.node == gw2)
+            .and_then(|h| h.tunnel.clone())
+            .unwrap_or_else(|| panic!("ingen avkapsling: {:#?}", tr.hops));
+        assert_eq!(dec.action, TunnelAction::Decap);
+        assert!(tr.hops.iter().any(|h| h.note.contains("tunneln till gw2")));
+    }
+
+    #[test]
+    fn ipsec_nat_som_inte_ar_bakom_gatewayn_pekar_pa_tunneln() {
+        let (mut t, pc1, gw1, gw2, _) = vpn_net(ServiceEngine::Strongswan);
+        t.node_mut(gw2).unwrap().ns.services[0].vpn_networks.clear();
+        let tr = trace(&t, pc1, "pc2", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: gw1 }, "{}", report(&t, &tr));
+        let f = find(&tr, Problem::MissingRoute);
+        assert!(
+            f.message
+                .contains("har inte 10.30.0.0/24 bland näten bakom gatewayn"),
+            "{f:#?}"
+        );
+        assert_eq!(f.node, Some(gw2));
+        // Den egna sidan utan nätet skyddar inte trafiken därifrån.
+        let (mut t, _, gw1, _, _) = vpn_net(ServiceEngine::Strongswan);
+        t.node_mut(gw1).unwrap().ns.services[0].vpn_networks.clear();
+        let all = troubleshoot(&t, None);
+        let f = all
+            .iter()
+            .find(|f| f.problem == Problem::MissingRoute && f.node == Some(gw1))
+            .unwrap_or_else(|| panic!("{all:#?}"));
+        assert!(f.message.contains("skyddas inte av IPsec-tunneln"), "{f:#?}");
+    }
+
+    #[test]
+    fn ipsec_och_wireguard_ger_olika_motorer() {
+        for flip in [false, true] {
+            let (mut t, pc1, gw1, gw2, _) = vpn_net(ServiceEngine::Strongswan);
+            let other = if flip { gw1 } else { gw2 };
+            t.node_mut(other).unwrap().ns.services[0].engine = ServiceEngine::Wireguard;
+            let tr = trace(&t, pc1, "pc2", None).unwrap();
+            assert_eq!(tr.outcome, Outcome::Stopped { at: gw1 }, "flip={flip}");
+            assert!(has(&tr, Problem::VpnKey), "flip={flip}: {:#?}", tr.findings);
+            // Felsökningen rapporterar paret en gång.
+            let all = troubleshoot(&t, None);
+            let n = all.iter().filter(|f| f.problem == Problem::VpnKey).count();
+            assert_eq!(n, 1, "flip={flip}: {all:#?}");
+        }
+    }
+
+    #[test]
+    fn ipsec_olika_nycklar_och_forslag_rapporteras() {
+        let (mut t, _, gw1, gw2, _) = vpn_net(ServiceEngine::Strongswan);
+        assert!(
+            !troubleshoot(&t, None)
+                .iter()
+                .any(|f| f.problem == Problem::VpnKey)
+        );
+        t.node_mut(gw1).unwrap().ns.services[0].ipsec_psk = "aaaaaaaa1".into();
+        t.node_mut(gw2).unwrap().ns.services[0].ipsec_psk = "bbbbbbbb1".into();
+        t.node_mut(gw2).unwrap().ns.services[0].ipsec_proposal = "aes128-sha1-modp1024".into();
+        let all = troubleshoot(&t, None);
+        let f = all
+            .iter()
+            .find(|f| f.problem == Problem::VpnKey)
+            .unwrap_or_else(|| panic!("{all:#?}"));
+        assert_eq!(f.node, Some(gw1));
+        assert!(f.message.contains("olika IPsec-inställningar"), "{f:#?}");
+        assert_eq!(f.evidence.len(), 2, "{f:#?}");
+    }
+
+    #[test]
+    fn ipsec_live_sa_visar_om_tunneln_ar_uppe() {
+        use crate::inspect::IpsecLive;
+        let (t, _, gw1, _, _) = vpn_net(ServiceEngine::Strongswan);
+        let down = |state: IpsecLive| {
+            let mut live = LiveState::default();
+            live.ipsec.insert("gw1".into(), state.clone());
+            live.ipsec.insert("gw2".into(), state);
+            troubleshoot(&t, Some(&live))
+                .into_iter()
+                .filter(|f| f.problem == Problem::VpnDown)
+                .collect::<Vec<_>>()
+        };
+        let f = down(IpsecLive::default());
+        assert!(
+            f.iter().any(|f| f.message.contains("charon i gw1 svarar inte")),
+            "{f:#?}"
+        );
+        let f = down(IpsecLive {
+            running: true,
+            ike: 0,
+            child: 0,
+        });
+        assert!(
+            f.iter().any(|f| f.message.contains("ingen IKE-SA är uppe")),
+            "{f:#?}"
+        );
+        assert_eq!(f[0].node, Some(gw1));
+        let f = down(IpsecLive {
+            running: true,
+            ike: 1,
+            child: 0,
+        });
+        assert!(f.iter().any(|f| f.message.contains("ingen CHILD-SA")), "{f:#?}");
+        let f = down(IpsecLive {
+            running: true,
+            ike: 1,
+            child: 1,
+        });
+        assert!(f.is_empty(), "{f:#?}");
     }
 
     #[test]

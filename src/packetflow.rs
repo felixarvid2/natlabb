@@ -33,6 +33,8 @@ pub const ETH_ARP: u16 = 0x0806;
 pub const ETH_VLAN: u16 = 0x8100;
 pub const PROTO_ICMP: u8 = 1;
 pub const PROTO_UDP: u8 = 17;
+/// IP-protokollet för ESP (IPsec).
+pub const PROTO_ESP: u8 = 50;
 /// Ping-id och start-TTL i simuleringen.
 const PING_ID: u16 = 1234;
 const START_TTL: u8 = 64;
@@ -81,7 +83,7 @@ pub enum StepKind {
     VxlanEncap,
     /// Ramen packas upp ur VXLAN.
     VxlanDecap,
-    /// Paketet kapslas in i en VPN-tunnel (WireGuard eller OpenVPN, UDP).
+    /// Paketet kapslas in i en VPN-tunnel (WireGuard eller OpenVPN i UDP, IPsec i ESP).
     VpnEncap,
     /// Paketet packas upp ur en VPN-tunnel.
     VpnDecap,
@@ -161,9 +163,41 @@ pub struct VpnHdr {
     pub udp_dst: u16,
 }
 
+impl VpnHdr {
+    /// Kapslar tunneln in i ESP (IPsec) i stället för UDP? Då är portarna 0.
+    pub fn is_esp(&self) -> bool {
+        self.engine == ServiceEngine::Strongswan
+    }
+}
+
+/// IP-protokollet för det yttre paketet: ESP för IPsec, annars UDP.
+fn outer_proto(e: ServiceEngine) -> u8 {
+    if e == ServiceEngine::Strongswan {
+        PROTO_ESP
+    } else {
+        PROTO_UDP
+    }
+}
+
 /// Motorns namn med bindestreck, som i "WireGuard-paketet".
 fn tunnel_name(e: ServiceEngine) -> String {
+    if e == ServiceEngine::Strongswan {
+        return "IPsec (ESP)-".to_string();
+    }
     format!("{}-", e.label())
+}
+
+/// Hur det yttre paketet beskrivs på kabeln: "UDP från A:p till B:q" eller
+/// "ESP (IP-protokoll 50) från A till B".
+fn outer_text(t: &pathtrace::Tunnel, src_port: u16) -> String {
+    if t.engine == ServiceEngine::Strongswan {
+        format!(
+            "ESP, IP-protokoll {PROTO_ESP}, från {} till {}",
+            t.local, t.remote
+        )
+    } else {
+        format!("UDP från {}:{src_port} till {}:{}", t.local, t.remote, t.port)
+    }
 }
 
 /// De yttre rubrikerna för ett paket i en VPN-tunnel, med den inre ramen i
@@ -180,11 +214,15 @@ fn vpn_headers(t: &pathtrace::Tunnel, macs: (String, String), inner: Headers) ->
             src: t.local,
             dst: t.remote,
             ttl: START_TTL,
-            proto: PROTO_UDP,
+            proto: outer_proto(t.engine),
         }),
         vpn: Some(VpnHdr {
             engine: t.engine,
-            udp_src: 49152,
+            udp_src: if t.engine == ServiceEngine::Strongswan {
+                0
+            } else {
+                49152
+            },
             udp_dst: t.port,
         }),
         inner: Some(Box::new(inner)),
@@ -446,7 +484,7 @@ impl Frame {
                     src: v.local,
                     dst: v.remote,
                     ttl: START_TTL,
-                    proto: PROTO_UDP,
+                    proto: outer_proto(v.engine),
                 }),
                 vpn: Some(VpnHdr {
                     engine: v.engine,
@@ -1211,13 +1249,15 @@ impl<'a> Sim<'a> {
                     Layer::L3,
                     h,
                     format!(
-                        "{cname} packar upp {}paketet (UDP från {}:{} till {}:{}) och släpper in \
-                         det vanliga IP-paketet. Kabeln ser bara ett UDP-paket.",
+                        "{cname} packar upp {}paketet ({}) och släpper in det vanliga \
+                         IP-paketet. Kabeln ser bara ett {}-paket.",
                         tunnel_name(t.engine),
-                        t.local,
-                        49152,
-                        t.remote,
-                        t.port
+                        outer_text(t, 49152),
+                        if t.engine == ServiceEngine::Strongswan {
+                            "ESP"
+                        } else {
+                            "UDP"
+                        },
                     ),
                 ));
             }
@@ -1487,7 +1527,11 @@ impl<'a> Sim<'a> {
                     local: t.local,
                     remote: t.remote,
                     port: t.port,
-                    src_port: 49152,
+                    src_port: if t.engine == ServiceEngine::Strongswan {
+                        0
+                    } else {
+                        49152
+                    },
                 });
                 let h = fr.wire_headers(Some((me.mac.clone(), nx.mac.clone())));
                 self.push(Step::new(
@@ -1495,15 +1539,20 @@ impl<'a> Sim<'a> {
                     Location::Node(cur),
                     Layer::L3,
                     h,
-                    format!(
-                        "{cname} kapslar in ramen i {} (UDP från {}:{} till {}:{}). Kabeln ser \
-                         bara ett vanligt UDP-paket.",
-                        t.engine.label(),
-                        t.local,
-                        49152,
-                        t.remote,
-                        t.port
-                    ),
+                    if t.engine == ServiceEngine::Strongswan {
+                        format!(
+                            "{cname} krypterar och kapslar in ramen i IPsec ({}). Kabeln ser bara \
+                             ett ESP-paket, inte det vanliga IP-paketet.",
+                            outer_text(t, 0),
+                        )
+                    } else {
+                        format!(
+                            "{cname} kapslar in ramen i {} ({}). Kabeln ser bara ett vanligt \
+                             UDP-paket.",
+                            t.engine.label(),
+                            outer_text(t, 49152),
+                        )
+                    },
                 ));
             }
             let stop = self.stop_for(tr, hop, &segs, end_node);
@@ -3076,5 +3125,48 @@ mod tests {
             assert!(wire.headers.vpn.is_some(), "{:#?}", wire.headers);
             assert!(wire.headers.vxlan.is_none());
         }
+    }
+
+    #[test]
+    fn ipsec_tunneln_visar_esp_pa_kabeln() {
+        let (t, pc1, gw1, gw2, _, l2) = vpn_net(ServiceEngine::Strongswan);
+        let f = simulate_ping(&t, pc1, "pc2", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        let enc = f
+            .steps
+            .iter()
+            .find(|s| s.kind == StepKind::VpnEncap)
+            .unwrap_or_else(|| panic!("ingen inkapsling: {:#?}", f.steps));
+        assert_eq!(enc.at, Location::Node(gw1));
+        // Det yttre paketet är ESP (IP-protokoll 50), inte UDP.
+        let ip = enc.headers.ip.as_ref().unwrap();
+        assert_eq!(ip.proto, PROTO_ESP);
+        assert_eq!(
+            (ip.src, ip.dst),
+            ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap())
+        );
+        let v = enc.headers.vpn.as_ref().unwrap();
+        assert!(v.is_esp());
+        assert_eq!((v.udp_src, v.udp_dst), (0, 0));
+        assert!(enc.text.contains("ESP"), "{}", enc.text);
+        assert!(!enc.text.contains("UDP"), "{}", enc.text);
+        // Det vanliga ICMP-paketet ligger krypterat inuti.
+        let inner = enc.headers.inner.as_ref().unwrap();
+        assert!(inner.ip.as_ref().is_some_and(|i| i.proto == PROTO_ICMP));
+        let dec = f
+            .steps
+            .iter()
+            .find(|s| s.kind == StepKind::VpnDecap)
+            .unwrap_or_else(|| panic!("ingen avkapsling: {:#?}", f.steps));
+        assert_eq!(dec.at, Location::Node(gw2));
+        assert!(dec.text.contains("ESP"), "{}", dec.text);
+        // På kabeln mellan gatewayerna syns bara ESP.
+        let wire = f
+            .steps
+            .iter()
+            .find(|s| matches!(s.at, Location::Link { link, .. } if link == l2) && s.kind == StepKind::Frame)
+            .unwrap();
+        assert_eq!(wire.headers.ip.as_ref().map(|i| i.proto), Some(PROTO_ESP));
+        assert!(wire.headers.vpn.as_ref().is_some_and(|v| v.is_esp()));
     }
 }

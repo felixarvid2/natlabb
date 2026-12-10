@@ -123,6 +123,11 @@ pub fn is_vpn(s: &Service) -> bool {
     s.kind == ServiceKind::Vpn && matches!(s.engine, ServiceEngine::Wireguard | ServiceEngine::Openvpn)
 }
 
+/// Är `s` en VPN-gateway som bygger en tunnel: WireGuard, OpenVPN eller IPsec?
+pub fn is_gateway(s: &Service) -> bool {
+    is_vpn(s) || crate::ipsec::is_ipsec(s)
+}
+
 /// Är `s` en VPN-gateway som planen bygger en WireGuard-tunnel för?
 pub fn is_wireguard(s: &Service) -> bool {
     s.kind == ServiceKind::Vpn && s.engine == ServiceEngine::Wireguard

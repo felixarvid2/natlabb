@@ -33,7 +33,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains) or an IPsec site-to-site gateway (service_engine strongswan, ipsec_networks, ipsec_psk, ipsec_proposal: IKEv2 with strongSwan between two routers, firewalls or VPN gateways joined by a cable; the cable addresses are the tunnel endpoints, ipsec_networks are the networks behind each gateway, and a capture on the cable shows ESP instead of ICMP), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
@@ -219,7 +219,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database or proxy)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "strongswan"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy or IPsec VPN gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
                 "service_zones": {
@@ -247,6 +247,9 @@ fn edit_schema() -> Value {
                 "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database or proxy only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list. For a database, empty = only the device itself; for a proxy, empty = every network"},
                 "service_blocked_domains": {"type": "array", "items": {"type": "string"}, "description": "Proxy only: domains the proxy denies, e.g. exempel.se (also their subdomains); replaces the list"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
+                "ipsec_networks": {"type": "array", "items": {"type": "string"}, "description": "IPsec only: networks (CIDR, e.g. 10.20.0.0/24) behind this gateway; they are the traffic selectors the tunnel protects and the other side routes them here; replaces the list (empty = only the gateway's own cable address). Makes the first service an IPsec gateway (strongswan) with forwarding on if it is not one"},
+                "ipsec_psk": {"type": "string", "description": "IPsec only: pre-shared key (8-64 characters: letters, digits, . _ -); empty = a random key for every build. The key on the gateway with the lowest id is used on both sides"},
+                "ipsec_proposal": {"type": "string", "description": "IPsec only: encryption proposal for IKE and ESP, e.g. aes256-sha256-modp2048 (lowercase letters, digits, - and ,); empty = that default"},
                 "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
@@ -855,6 +858,9 @@ mod tests {
             "service_allowed_networks",
             "service_blocked_domains",
             "service_sql",
+            "ipsec_networks",
+            "ipsec_psk",
+            "ipsec_proposal",
             "nameservers",
             "firewall_zones",
             "firewall_rules",
@@ -871,6 +877,7 @@ mod tests {
             "postgres",
             "squid",
             "tinyproxy",
+            "strongswan",
         ] {
             assert!(se.iter().any(|x| x == e), "{e}");
         }
@@ -996,6 +1003,29 @@ mod tests {
         assert_eq!(service_db_password.as_deref(), Some("hemlig"));
         assert_eq!(service_allowed_networks.unwrap(), ["10.0.0.0/24", "fd00::/64"]);
         assert_eq!(service_sql.as_deref(), Some("CREATE TABLE t (id int);"));
+    }
+
+    #[test]
+    fn ipsec_fields_deserialize() {
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "gw1",
+            "service_engine": "strongswan",
+            "ipsec_networks": ["10.20.0.0/24"], "ipsec_psk": "hemligt-losen",
+            "ipsec_proposal": "aes256-sha256-modp2048"}))
+        .unwrap();
+        let Edit::SetDevice {
+            service_engine,
+            ipsec_networks,
+            ipsec_psk,
+            ipsec_proposal,
+            ..
+        } = e
+        else {
+            panic!("fel ändring");
+        };
+        assert_eq!(service_engine, Some(crate::model::ServiceEngine::Strongswan));
+        assert_eq!(ipsec_networks.unwrap(), ["10.20.0.0/24"]);
+        assert_eq!(ipsec_psk.as_deref(), Some("hemligt-losen"));
+        assert_eq!(ipsec_proposal.as_deref(), Some("aes256-sha256-modp2048"));
     }
 
     #[test]

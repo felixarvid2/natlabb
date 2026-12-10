@@ -211,6 +211,16 @@ pub enum Edit {
         service_blocked_domains: Option<Vec<String>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
+        /// Bara för en IPsec-gateway: näten bakom gatewayn (CIDR), som skyddas av
+        /// tunneln och som den andra sidan routar hit. Ersätter listan. Gör
+        /// nodens första tjänst till en IPsec-gateway (strongSwan) om den inte är det.
+        ipsec_networks: Option<Vec<String>>,
+        /// Bara för en IPsec-gateway: den förhandsdelade nyckeln (8-64 tecken).
+        /// Tom = en slumpmässig nyckel för varje bygge.
+        ipsec_psk: Option<String>,
+        /// Bara för en IPsec-gateway: krypteringsförslaget för IKE och ESP, t.ex.
+        /// `aes256-sha256-modp2048`. Tom = standardförslaget.
+        ipsec_proposal: Option<String>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -636,9 +646,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_allowed_networks,
             service_blocked_domains,
             service_sql,
+            ipsec_networks,
+            ipsec_psk,
+            ipsec_proposal,
             nameservers,
         } => {
             let id = find_node(t, name)?;
+            let ipsec_fields = ipsec_networks.is_some() || ipsec_psk.is_some() || ipsec_proposal.is_some();
             let kind = t.node(id).unwrap().kind;
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
@@ -708,15 +722,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || dns_fields
                 || balancer_fields
                 || db_fields
-                || proxy_fields)
+                || proxy_fields
+                || ipsec_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten och proxyns fält gäller en dator, router \
-                     eller värd med egen namnrymd, inte {}.",
+                     lastbalanserarfälten, databasfälten, proxyns fält och IPsec-fälten gäller en \
+                     dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(e) = service_engine
+                && ipsec_fields
+                && *e != ServiceEngine::Strongswan
+            {
+                bail!(
+                    "ipsec_networks, ipsec_psk och ipsec_proposal gäller en IPsec-gateway, men \
+                     service_engine är {}.",
+                    e.label()
+                );
+            }
+            if ipsec_fields && (dns_fields || balancer_fields || db_fields || proxy_fields) {
+                bail!(
+                    "IPsec-fälten kan inte sättas i samma ändring som DNS-, lastbalanserar-, \
+                     databas- eller proxyfälten, eftersom en tjänst bara är ett slags tjänst."
+                );
+            }
+            if let Some(k) = ipsec_psk
+                && !k.trim().is_empty()
+                && !crate::ipsec::psk_ok(k.trim())
+            {
+                bail!(
+                    "Den förhandsdelade nyckeln måste vara 8-64 tecken: bokstäver, siffror, punkt, \
+                     understreck och bindestreck (tom = en slumpmässig nyckel)."
+                );
+            }
+            if let Some(p) = ipsec_proposal
+                && !p.trim().is_empty()
+                && !crate::ipsec::proposal_ok(p)
+            {
+                bail!(
+                    "Krypteringsförslaget \"{}\" är inte välformat (gemener, siffror, - och , t.ex. \
+                     {}).",
+                    p.trim(),
+                    crate::ipsec::DEFAULT_PROPOSAL
+                );
+            }
+            if let Some(nets) = ipsec_networks {
+                for n in nets {
+                    if !n.trim().is_empty() && crate::vpn::parse_cidr(n).is_none() {
+                        bail!("\"{}\" är inget giltigt nät (t.ex. 10.20.0.0/24).", n.trim());
+                    }
+                }
             }
             if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
                 bail!(
@@ -1124,6 +1182,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || balancer_fields
                 || db_fields
                 || proxy_fields
+                || ipsec_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -1137,6 +1196,35 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     s.engine = *e;
                     s.kind = e.kind();
                     parts.push(format!("tjänstemotor {}", e.label()));
+                }
+                if ipsec_fields && !crate::ipsec::is_ipsec(s) {
+                    // IPsec-fälten gör tjänsten till en IPsec-gateway, som routar
+                    // mellan labbet och tunneln.
+                    s.kind = ServiceKind::Vpn;
+                    s.engine = ServiceEngine::Strongswan;
+                    n.ns.forwarding = true;
+                    parts.push("tjänsten blir en IPsec-gateway".into());
+                }
+                let s = &mut n.ns.services[0];
+                if let Some(nets) = ipsec_networks {
+                    s.vpn_networks = nets
+                        .iter()
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect();
+                    parts.push("näten bakom IPsec-gatewayn".into());
+                }
+                if let Some(k) = ipsec_psk {
+                    s.ipsec_psk = k.trim().to_string();
+                    parts.push(if s.ipsec_psk.is_empty() {
+                        "förhandsdelad nyckel skapas vid bygget".into()
+                    } else {
+                        "förhandsdelad nyckel".into()
+                    });
+                }
+                if let Some(p) = ipsec_proposal {
+                    s.ipsec_proposal = p.trim().to_string();
+                    parts.push("krypteringsförslag".into());
                 }
                 if dns_fields && (s.kind != ServiceKind::Dns || s.engine.kind() != ServiceKind::Dns) {
                     // DNS-fälten gör tjänsten till en DNS-server (Bind9) när
@@ -3253,6 +3341,96 @@ mod tests {
             &mut t,
             json!({"op": "set_device", "name": "sw",
                    "service_blocked_domains": ["exempel.se"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_ipsec() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "gw1"}),
+        )
+        .unwrap();
+        // Fälten skapar en IPsec-gateway som routar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1",
+                   "ipsec_networks": ["10.20.0.0/24", " 10.21.0.0/24 "],
+                   "ipsec_psk": "hemligt-losen",
+                   "ipsec_proposal": "aes256-sha256-modp2048"}),
+        )
+        .unwrap();
+        let n = node(&t, "gw1");
+        assert!(n.ns.forwarding);
+        let s = &n.ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].kind, s[0].engine),
+            (ServiceKind::Vpn, ServiceEngine::Strongswan)
+        );
+        assert_eq!(s[0].vpn_networks, ["10.20.0.0/24", "10.21.0.0/24"]);
+        assert_eq!(s[0].ipsec_psk, "hemligt-losen");
+        assert_eq!(s[0].ipsec_proposal, "aes256-sha256-modp2048");
+        // Tomma värden tar tillbaka standardvärdena, och motorn kan väljas
+        // utan fält.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_psk": "", "ipsec_proposal": "",
+                   "ipsec_networks": []}),
+        )
+        .unwrap();
+        let s = &node(&t, "gw1").ns.services[0];
+        assert!(s.ipsec_psk.is_empty() && s.ipsec_proposal.is_empty() && s.vpn_networks.is_empty());
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "gw2"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw2", "service_engine": "strongswan"}),
+        )
+        .unwrap();
+        assert_eq!(node(&t, "gw2").ns.services[0].engine, ServiceEngine::Strongswan);
+        assert_eq!(node(&t, "gw2").ns.services[0].kind, ServiceKind::Vpn);
+        // Felformade värden, fel motor och blandade tjänsteslag nekas.
+        for (extra, want) in [
+            (json!({"ipsec_psk": "kort"}), "förhandsdelade nyckeln"),
+            (
+                json!({"ipsec_psk": "med mellanslag nu"}),
+                "förhandsdelade nyckeln",
+            ),
+            (json!({"ipsec_proposal": "Fel Förslag"}), "inte välformat"),
+            (json!({"ipsec_networks": ["10.0.0.0/33"]}), "inget giltigt nät"),
+            (
+                json!({"ipsec_networks": ["10.0.0.0/24"], "service_engine": "nginx"}),
+                "IPsec-gateway",
+            ),
+            (
+                json!({"ipsec_psk": "hemligt-losen", "service_database": "x"}),
+                "IPsec-fälten",
+            ),
+        ] {
+            let mut v = json!({"op": "set_device", "name": "gw1"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            let e = apply(&mut t, v).unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        // En switch har ingen namnrymd att köra IPsec i.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw", "ipsec_networks": ["10.0.0.0/24"]}),
         )
         .unwrap_err()
         .to_string();

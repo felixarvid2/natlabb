@@ -663,7 +663,7 @@ fn layer_explanation(s: &Step) -> &'static str {
             "Ramen (lager 2) bärs som UDP-data över ett IP-nät (lager 3). Underlay ser bara de yttre rubrikerna."
         }
         StepKind::VpnEncap | StepKind::VpnDecap => {
-            "Lager 3: VPN-gatewayn lägger IP-paketet som UDP-data i en tunnel till den andra gatewayn. Kabeln mellan dem ser bara det yttre UDP-paketet."
+            "Lager 3: VPN-gatewayn lägger IP-paketet som UDP-data (IPsec: krypterat som ESP, IP-protokoll 50) i en tunnel till den andra gatewayn. Kabeln mellan dem ser bara det yttre paketet."
         }
         StepKind::Frame => "Samma ram följer kabeln. MAC-adresserna ändras bara när en router gör en ny ram.",
         _ => "",
@@ -741,14 +741,18 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
             });
     }
     if let Some(v) = &h.vpn {
-        egui::CollapsingHeader::new(title("UDP + VPN"))
+        egui::CollapsingHeader::new(title(if v.is_esp() { "ESP (IPsec)" } else { "UDP + VPN" }))
             .id_salt((id, "vpn"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "vpng")).num_columns(2).show(ui, |ui| {
                     row(ui, "Motor", v.engine.label());
-                    row(ui, "UDP källport", &v.udp_src.to_string());
-                    row(ui, "UDP målport", &v.udp_dst.to_string());
+                    if v.is_esp() {
+                        row(ui, "Innehåll", "krypterat (ESP i tunnelläge)");
+                    } else {
+                        row(ui, "UDP källport", &v.udp_src.to_string());
+                        row(ui, "UDP målport", &v.udp_dst.to_string());
+                    }
                 });
             });
     }
@@ -808,6 +812,7 @@ fn proto_name(p: u8) -> &'static str {
         1 => "ICMP",
         6 => "TCP",
         17 => "UDP",
+        50 => "ESP",
         _ => "annat",
     }
 }
