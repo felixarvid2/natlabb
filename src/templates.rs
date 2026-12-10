@@ -1,8 +1,9 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::model::{
-    Appliance, Backend, DhcpRelay, DhcpServer, FirewallAction, FirewallProto, FirewallRule, FirewallZone,
-    Iface, LinkId, NodeId, NodeKind, PortSecurity, PortSecurityAction, SubIface, Topology, VlanMode, Vxlan,
+    Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction, FirewallProto,
+    FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
+    PortSecurityAction, Route, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
 
 pub struct Template {
@@ -91,6 +92,12 @@ pub fn all() -> Vec<Template> {
             title: "Port security på en switch",
             description: "Två datorer på en switch där varje port bara får använda en MAC-adress.",
             build: portsecurity,
+        },
+        Template {
+            id: "foretagsnat",
+            title: "Företagsnät",
+            description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
+            build: foretagsnat,
         },
     ]
 }
@@ -371,6 +378,200 @@ fn vpn() -> Topology {
                tunneln. Byt motor, tunneladress och nät i inspektorn för gatewayerna, eller \
                med natlabb_edit set_device service_engine, service_vpn_address och \
                service_vpn_networks."
+        .into();
+    t
+}
+
+/// Ett helt företagsnät med de nya enhetstyperna tillsammans. Trafiken från
+/// innernätet och DMZ går ut genom brandväggen fw1, IDS:en ids1 och
+/// Linux-routern rt1 (NAT) till internet. Filialkontoret nås genom en
+/// WireGuard-tunnel.
+fn foretagsnat() -> Topology {
+    let mut t = Topology::default();
+    let appliance = |t: &mut Topology, a: Appliance, name: &str, pos: [f32; 2]| {
+        let id = t.add_appliance(a, pos);
+        t.node_mut(id).unwrap().name = name.into();
+        id
+    };
+    let inet = node(&mut t, NodeKind::Switch, "br2", [60.0, 150.0]);
+    let lan = node(&mut t, NodeKind::Switch, "br0", [330.0, 300.0]);
+    let dmz = node(&mut t, NodeKind::Switch, "br1", [660.0, 300.0]);
+    let fil = node(&mut t, NodeKind::Switch, "br3", [60.0, 400.0]);
+    let inet1 = node(&mut t, NodeKind::Pc, "inet1", [60.0, 40.0]);
+    let rt1 = appliance(&mut t, Appliance::Linuxrouter, "rt1", [200.0, 150.0]);
+    let ids1 = appliance(&mut t, Appliance::Ids, "ids1", [340.0, 150.0]);
+    let fw1 = appliance(&mut t, Appliance::Brandvagg, "fw1", [480.0, 150.0]);
+    let vpn1 = appliance(&mut t, Appliance::Vpn, "vpn1", [200.0, 300.0]);
+    let gw2 = appliance(&mut t, Appliance::Vpn, "gw2", [60.0, 300.0]);
+    let dns1 = appliance(&mut t, Appliance::Dns, "dns1", [200.0, 440.0]);
+    let db1 = appliance(&mut t, Appliance::Databasserver, "db1", [300.0, 440.0]);
+    let proxy1 = appliance(&mut t, Appliance::Proxyserver, "proxy1", [400.0, 440.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [500.0, 440.0]);
+    let lb1 = appliance(&mut t, Appliance::Lastbalanserare, "lb1", [600.0, 440.0]);
+    let web1 = appliance(&mut t, Appliance::Webbserver, "web1", [690.0, 440.0]);
+    let web2 = appliance(&mut t, Appliance::Webbserver, "web2", [780.0, 440.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [60.0, 470.0]);
+    // Internet 192.0.2.0/24 (rt1 med NAT på eth1), innernätet 10.80.1.0/24 på
+    // fw1 eth0, DMZ 10.80.2.0/24 på fw1 eth1 och filialen 10.90.0.0/24.
+    for (sw, n, sw_port, iface, addr) in [
+        (inet, rt1, "v-rt1", "eth1", "192.0.2.10/24"),
+        (inet, inet1, "v-inet1", "eth0", "192.0.2.100/24"),
+        (lan, fw1, "v-fw1in", "eth0", "10.80.1.1/24"),
+        (lan, vpn1, "v-vpn1", "eth0", "10.80.1.5/24"),
+        (lan, dns1, "v-dns1", "eth0", "10.80.1.53/24"),
+        (lan, db1, "v-db1", "eth0", "10.80.1.60/24"),
+        (lan, proxy1, "v-proxy1", "eth0", "10.80.1.70/24"),
+        (lan, pc1, "v-pc1", "eth0", "10.80.1.100/24"),
+        (dmz, fw1, "v-fw1dmz", "eth1", "10.80.2.1/24"),
+        (dmz, lb1, "v-lb1", "eth0", "10.80.2.10/24"),
+        (dmz, web1, "v-web1", "eth0", "10.80.2.11/24"),
+        (dmz, web2, "v-web2", "eth0", "10.80.2.12/24"),
+        (fil, gw2, "v-gw2", "eth0", "10.90.0.1/24"),
+        (fil, pc2, "v-pc2", "eth0", "10.90.0.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, sw_port, None);
+        set(&mut t, l, n, iface, Some(addr));
+    }
+    // Kedjan ut: fw1 (outside, eth2) - ids1 - rt1.
+    let a = t.add_link(rt1, ids1);
+    set(&mut t, a, rt1, "eth0", Some("10.80.0.1/24"));
+    set(&mut t, a, ids1, "eth0", Some("10.80.0.2/24"));
+    let b = t.add_link(ids1, fw1);
+    set(&mut t, b, ids1, "eth1", Some("10.80.10.1/24"));
+    set(&mut t, b, fw1, "eth2", Some("10.80.10.2/24"));
+    // Det publika nätet mellan VPN-gatewayerna.
+    let wan = t.add_link(vpn1, gw2);
+    set(&mut t, wan, vpn1, "eth1", Some("198.51.100.1/24"));
+    set(&mut t, wan, gw2, "eth1", Some("198.51.100.2/24"));
+    let route = |dest: &str, via: &str| Route {
+        dest: dest.into(),
+        via: via.into(),
+        dev: String::new(),
+    };
+    // Rutter: rt1 och ids1 når innernätet och DMZ genom brandväggen.
+    for (n, via) in [(rt1, "10.80.0.2"), (ids1, "10.80.10.2")] {
+        t.node_mut(n).unwrap().ns.routes = vec![route("10.80.1.0/24", via), route("10.80.2.0/24", via)];
+    }
+    t.node_mut(ids1).unwrap().ns.gateway = "10.80.0.1".into();
+    t.node_mut(fw1).unwrap().ns.gateway = "10.80.10.1".into();
+    for n in [dns1, db1, proxy1, pc1] {
+        let ns = &mut t.node_mut(n).unwrap().ns;
+        ns.gateway = "10.80.1.1".into();
+        // Filialen nås genom VPN-gatewayn.
+        ns.routes = vec![route("10.90.0.0/24", "10.80.1.5")];
+        ns.nameservers = vec!["10.80.1.53".into()];
+    }
+    for n in [lb1, web1, web2] {
+        let ns = &mut t.node_mut(n).unwrap().ns;
+        ns.gateway = "10.80.2.1".into();
+        ns.nameservers = vec!["10.80.1.53".into()];
+    }
+    t.node_mut(pc2).unwrap().ns.gateway = "10.90.0.1".into();
+    t.node_mut(vpn1).unwrap().ns.gateway = String::new();
+    // NAT mot internet: rt1 maskerar ut genom eth1 och släpper in port 80 till lb1.
+    t.node_mut(rt1).unwrap().ns.forwards = vec![ForwardPort {
+        external: 80,
+        to: "10.80.2.10".into(),
+        ..ForwardPort::default()
+    }];
+    // Brandväggen: innernät, DMZ och utsidan.
+    {
+        let n = t.node_mut(fw1).unwrap();
+        n.ns.firewall_zones = vec![
+            FirewallZone {
+                name: "inside".into(),
+                ifaces: vec!["eth0".into()],
+                policy: FirewallAction::Deny,
+            },
+            FirewallZone {
+                name: "dmz".into(),
+                ifaces: vec!["eth1".into()],
+                policy: FirewallAction::Deny,
+            },
+            FirewallZone {
+                name: "outside".into(),
+                ifaces: vec!["eth2".into()],
+                policy: FirewallAction::Deny,
+            },
+        ];
+        let rule = |i: &str, o: &str, proto: FirewallProto, port: u16, action: FirewallAction| FirewallRule {
+            in_zone: i.into(),
+            out_zone: o.into(),
+            proto,
+            port,
+            action,
+            ..FirewallRule::default()
+        };
+        n.ns.firewall_rules = vec![
+            // Innernätet får gå ut och hämta webbsidan i DMZ.
+            rule("inside", "outside", FirewallProto::Any, 0, FirewallAction::Allow),
+            rule("inside", "dmz", FirewallProto::Tcp, 80, FirewallAction::Allow),
+            // Internet får bara nå lastbalanseraren i DMZ på HTTP.
+            rule("outside", "dmz", FirewallProto::Tcp, 80, FirewallAction::Allow),
+            // Webbservrarna får fråga databasen, men inget annat inåt.
+            FirewallRule {
+                destination: "10.80.1.60".into(),
+                ..rule("dmz", "inside", FirewallProto::Tcp, 5432, FirewallAction::Allow)
+            },
+            FirewallRule {
+                log: true,
+                ..rule("dmz", "inside", FirewallProto::Any, 0, FirewallAction::Deny)
+            },
+        ];
+    }
+    // Webbservrar bakom lastbalanseraren.
+    t.node_mut(lb1).unwrap().ns.services[0].backends = vec![
+        Backend {
+            address: "10.80.2.11".into(),
+            port: 0,
+        },
+        Backend {
+            address: "10.80.2.12".into(),
+            port: 0,
+        },
+    ];
+    // DNS: zonen foretag.se.
+    let a_rec = |name: &str, value: &str| DnsRecord {
+        kind: DnsRecordKind::A,
+        name: name.into(),
+        value: value.into(),
+        priority: 0,
+    };
+    t.node_mut(dns1).unwrap().ns.services[0].zones = vec![Zone {
+        name: "foretag.se".into(),
+        records: vec![
+            a_rec("ns1", "10.80.1.53"),
+            a_rec("www", "10.80.2.10"),
+            a_rec("db", "10.80.1.60"),
+            a_rec("proxy", "10.80.1.70"),
+            a_rec("filial", "10.90.0.10"),
+        ],
+        ..Zone::default()
+    }];
+    // Proxyn är till för innernätet.
+    t.node_mut(proxy1).unwrap().ns.services[0].allowed_networks = vec!["10.80.1.0/24".into()];
+    // VPN: WireGuard mellan huvudkontoret och filialen.
+    for (gw, addr, net) in [
+        (vpn1, "10.99.0.1/24", "10.80.1.0/24"),
+        (gw2, "10.99.0.2/24", "10.90.0.0/24"),
+    ] {
+        let s = &mut t.node_mut(gw).unwrap().ns.services[0];
+        s.vpn_address = addr.into();
+        s.vpn_networks = vec![net.into()];
+    }
+    t.name = "Företagsnät".into();
+    t.notes = "Ett helt företagsnät. rt1 är en Linux-router som maskerar (NAT) mot internet 192.0.2.0/24 \
+               (inet1) och släpper in port 80 till lastbalanseraren. Bakom den ligger IDS:en ids1 \
+               (IDS-läge, den skriver larm) och brandväggen fw1 med zonerna inside (10.80.1.0/24), \
+               dmz (10.80.2.0/24) och outside. I DMZ delar lb1 trafiken mellan web1 och web2. I \
+               innernätet finns dns1 (zonen foretag.se), db1 (PostgreSQL), proxy1 (Squid) och pc1. \
+               vpn1 och gw2 är VPN-gateways (WireGuard) mellan huvudkontoret och filialen \
+               (10.90.0.0/24, pc2); kabeln mellan dem är det publika nätet. Starta nätet och prova: \
+               från pc1 curl http://www.foretag.se/, ping inet1 (genom NAT och IDS:en) och \
+               ping 10.90.0.10 (genom tunneln). Från inet1 går curl http://192.0.2.10/ till lb1. \
+               DMZ får bara nå databasen på port 5432 och loggas annars. Ändra zoner, regler, NAT, \
+               poster i DNS och IDS-regler i inspektorn."
         .into();
     t
 }
@@ -716,7 +917,8 @@ mod tests {
                 "proxyserver",
                 "brandvagg",
                 "vpn",
-                "portsecurity"
+                "portsecurity",
+                "foretagsnat"
             ]
         );
     }
@@ -893,6 +1095,53 @@ mod tests {
         assert!(pc.ns.services.is_empty());
         assert_eq!(pc.ns.gateway, "10.70.0.1");
         assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+    }
+
+    #[test]
+    fn foretagsnat_template_uses_every_new_device() {
+        let t = foretagsnat();
+        for a in [
+            Appliance::Linuxrouter,
+            Appliance::Brandvagg,
+            Appliance::Lastbalanserare,
+            Appliance::Webbserver,
+            Appliance::Dns,
+            Appliance::Databasserver,
+            Appliance::Proxyserver,
+            Appliance::Vpn,
+            Appliance::Ids,
+        ] {
+            assert!(t.nodes.iter().any(|n| n.appliance == a), "{a:?} saknas");
+        }
+        assert!(t.nodes.iter().any(|n| n.kind == NodeKind::Switch));
+        assert_eq!(
+            t.nodes
+                .iter()
+                .filter(|n| n.appliance == Appliance::Webbserver)
+                .count(),
+            2
+        );
+        assert_eq!(
+            t.nodes.iter().filter(|n| n.appliance == Appliance::Vpn).count(),
+            2
+        );
+        let get = |name: &str| t.nodes.iter().find(|n| n.name == name).unwrap();
+        assert_eq!(get("rt1").ns.nat_iface, "eth1");
+        assert_eq!(get("lb1").ns.services[0].backends.len(), 2);
+        assert_eq!(get("fw1").ns.firewall_zones.len(), 3);
+        assert_eq!(get("ids1").ns.services[0].ids_mode, crate::model::IdsMode::Ids);
+        assert!(!get("dns1").ns.services[0].zones[0].records.is_empty());
+        assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+        // Trafiken går fram: ut genom IDS och NAT, till filialen genom tunneln.
+        let pc1 = get("pc1").id;
+        let inet1 = get("inet1").id;
+        assert!(crate::scenario::reaches(&t, pc1, "192.0.2.100"));
+        // Brandväggen släpper bara in HTTP i DMZ, så en ping dit nekas.
+        assert!(!crate::scenario::reaches(&t, pc1, "10.80.2.10"));
+        assert!(crate::scenario::reaches(&t, pc1, "10.90.0.10"));
+        assert!(crate::scenario::reaches(&t, get("pc2").id, "10.80.1.100"));
+        // Standardbrandväggen i rt1 släpper bara in det som port 80 vidarebefordrar.
+        assert!(!crate::scenario::reaches(&t, inet1, "192.0.2.10"));
     }
 
     #[test]

@@ -728,8 +728,17 @@ Gemensamt för uppgifterna nedan:
   ger larm i IDS-läget, stoppas i IPS-läget (diff-bygge) och går igen när läget byts tillbaka.
   Begränsning: ingen spegling av en kabel (port mirroring); en IDS lyssnar på ett gränssnitt i sin
   egen nod, så den sätts i en router som trafiken går genom.
-- [ ] Mall och dokumentation för de nya enheterna.
+- [x] Mall och dokumentation för de nya enheterna.
   En mall "Företagsnät" som använder de nya enhetstyperna tillsammans (Linux-router med NAT,
   brandvägg med DMZ, webbserver bakom lastbalanserare, DNS, databas, proxy, VPN till ett
   filialkontor, IDS). README-avsnitt per enhetstyp, och nya felsökningsuppdrag i
   `src/scenario.rs` för NAT-, brandväggs- och DNS-fel.
+  Klart: mallen `foretagsnat` ("Företagsnät") i `src/templates.rs`: Linux-routern rt1 med NAT och
+  port 80 vidare mot internet (inet1), IDS:en ids1 (IDS-läge), brandväggen fw1 med zonerna inside,
+  dmz och outside, lb1 med web1 och web2 i DMZ, dns1 (zonen foretag.se), db1, proxy1, pc1 och en
+  WireGuard-tunnel (vpn1 och gw2) till ett filialkontor med pc2. README har en översikt över
+  enhetstyperna, ett avsnitt om Linux-switchen och mallen i mall- och kommandoradslistorna.
+  `src/scenario.rs`: `NatWrong` genereras nu (fel gränssnitt eller ingen NAT i en router),
+  `FirewallBlock` får zonregler (tillåt-regel borttagen, nekande regel först) och nya `DnsWrong`
+  (A-post pekar fel eller saknas, fel namnserver hos klienten; målet är ett namn som `resolve_name`
+  slår upp). Svarsvägen i `pathtrace` använder nu den NAT-omskrivna källadressen.

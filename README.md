@@ -68,6 +68,31 @@ Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, än
 
 **Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
 
+## Enhetstyper
+
+Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper med förinställda tjänster. Varje typ har ett eget avsnitt nedan:
+
+| Enhetstyp | Vad den är | Avsnitt |
+|---|---|---|
+| Linux-router | Router med vidarebefordran, källNAT och standardbrandvägg | [Linux-router](#linux-router-nat-och-brandvägg) |
+| Brandvägg | Router med zoner och regler i nftables | [Brandvägg](#brandvägg) |
+| Linux-switch | Switch (brygga) med VLAN på portarna | [Linux-switch](#linux-switch-brygga) |
+| Port security | MAC-begränsning per switchport | [Port security](#port-security-på-switchar) |
+| Lastbalanserare | HAProxy eller Nginx framför flera webbservrar | [Lastbalanserare](#lastbalanserare) |
+| DNS-server | Bind9 eller dnsmasq med zoner och poster | [DNS-server](#dns-server) |
+| Webbserver | Nginx eller Apache | [Webbserver](#webbserver-tjänster) |
+| Databasserver | PostgreSQL | [Databasserver](#databasserver) |
+| Proxyserver | Squid eller Tinyproxy | [Proxyserver](#proxyserver) |
+| VPN-gateway | WireGuard eller OpenVPN | [VPN-gateway](#vpn-gateway-wireguard-och-openvpn) |
+| IPsec | IKEv2 med strongSwan mellan två gateways | [IPsec](#ipsec-strongswan-ikev2) |
+| IDS/IPS | Suricata eller Snort, larm eller inline | [IDS/IPS](#idsips-suricata-och-snort) |
+
+Mallen **foretagsnat** använder dem tillsammans, se [Mallar](#mallar).
+
+## Linux-switch (brygga)
+
+Palettposten **Switch (brygga)** är en Linuxbrygga i datorns egen namnrymd. Dra en kabel från varje dator, router eller annan switch till den, så får varje kabel en port (`v-<enhet>`) på bryggan. Bryggan lär sig MAC-adresserna och skickar ramarna bara dit de ska, och den bygger ingen IP-adress själv: adresserna sitter på enheterna bakom portarna. Välj kabeln för att ställa in portens VLAN (access eller trunk, se nedan) och port security. Inspektorn och liveinfon visar portarna och MAC-tabellen, och `natlabb mac FIL SWITCH` skriver ut den i terminalen. Två switchar kopplas ihop med en kabel, ofta som trunk. Mallarna **webbserver**, **lastbalanserare**, **proxyserver** och **brandvagg** bygger på en eller flera Linux-switchar.
+
 ## VLAN och trunkar
 
 Både **Switch (brygga)** och **Switch (Open vSwitch)** har VLAN på portarna. Markera kabeln och välj VLAN i högerpanelen:
@@ -734,7 +759,13 @@ Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** 
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
 
-Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt och att vidarebefordran är av. Fel i NAT ingår inte ännu.
+Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt, att vidarebefordran är av, fel NAT och fel DNS.
+
+- **Fel NAT:** Linux-routern maskerar ut genom fel gränssnitt, eller har ingen NAT alls, så svaren från det yttre nätet hittar inte tillbaka. Målet är en dator i internet-nätet.
+- **Brandvägg blockerar:** förutom en fri nft-regel kan en zonbrandvägg ha en tillåt-regel borttagen eller en nekande regel först i listan.
+- **Fel DNS:** namnet (till exempel `www.foretag.se`) går inte att nå eftersom en A-post pekar fel eller saknas, eller datorn frågar fel namnserver. Adressen i sig fungerar. Uppdraget är löst när namnet ger samma adress som i det fungerande nätet och den nås.
+
+Mallen **foretagsnat** är den enda som har både NAT, en zonbrandvägg och en DNS-server, så alla tre uppdragen finns där.
 
 ## Mallar
 
@@ -754,6 +785,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
+| foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 
 ## Egna skript och nät som redan finns
 
@@ -830,7 +862,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, vpn, portsecurity)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
