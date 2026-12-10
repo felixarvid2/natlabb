@@ -438,6 +438,8 @@ pub fn is_start(p: &str) -> bool {
 pub fn installed(e: ServiceEngine) -> bool {
     if e == ServiceEngine::Postgres {
         crate::postgres::installed()
+    } else if e == ServiceEngine::Strongswan {
+        crate::ipsec::installed()
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -461,6 +463,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::vpn::is_openvpn(s) {
         return crate::vpn::openvpn_start_argv(n, index);
+    }
+    if crate::ipsec::is_ipsec(s) {
+        return crate::ipsec::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -569,6 +574,14 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::vpn::is_wireguard(s) {
         return Vec::new();
     }
+    // charon loggar till `run/charon.log` (se `crate::ipsec::strongswan_conf`);
+    // `error.log` har startskriptets och swanctl:s utskrifter.
+    if crate::ipsec::is_ipsec(s) {
+        return vec![
+            ("charon.log", format!("{}/run/charon.log", p.dir)),
+            ("error.log", p.error),
+        ];
+    }
     // IDS/IPS skriver larm (Suricatas `eve.json`, Snorts `alert`) och motorns
     // egna meddelanden.
     if s.kind == ServiceKind::Ids {
@@ -608,6 +621,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::proxy::start_script()
         && *name == crate::proxy::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // IPsec-gatewayns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::ipsec::start_script()
+        && *name == crate::ipsec::START_NAME
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -694,6 +715,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     if let ["wg-quick", "up", ..] = &a[4..] {
         let kind = ServiceKind::Vpn;
         let e = ServiceEngine::Wireguard;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // IPsec startar charon med ett fast skript i tjänstekatalogen.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::ipsec::start_script()
+        && *name == crate::ipsec::START_NAME
+    {
+        let kind = ServiceKind::Vpn;
+        let e = ServiceEngine::Strongswan;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     // OpenVPN startar med ett fast skript i tjänstekatalogen.

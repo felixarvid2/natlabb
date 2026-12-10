@@ -420,6 +420,17 @@ pub struct VpnLive {
     pub peers: Vec<String>,
 }
 
+/// En IPsec-gateway i en byggd nod (`swanctl --list-sas`).
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct IpsecLive {
+    /// Svarade charon på sin vici-socket?
+    pub running: bool,
+    /// Antal IKE-SA:er som är uppe.
+    pub ike: u32,
+    /// Antal CHILD-SA:er (ESP) som är installerade.
+    pub child: u32,
+}
+
 /// Nätets tillstånd just nu.
 #[derive(Clone, Debug, PartialEq, Default, Serialize)]
 pub struct LiveState {
@@ -433,6 +444,8 @@ pub struct LiveState {
     pub port_security: BTreeMap<String, PortSecurityLive>,
     /// WireGuard-tunnlar som är uppe: nyckel = nodens namn.
     pub vpn: BTreeMap<String, VpnLive>,
+    /// IPsec-gatewayer: nyckel = nodens namn.
+    pub ipsec: BTreeMap<String, IpsecLive>,
 }
 
 /// Kör kommandon som root och returnerar stdout (eller ett fel).
@@ -508,6 +521,30 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         if !v.public_key.is_empty() || !v.peers.is_empty() {
             live.vpn.insert(n.name.clone(), v);
         }
+    }
+    // IPsec-gatewayernas SA:er, så att felsökningen kan se om tunneln är uppe.
+    for n in &t.nodes {
+        let Some(ns) = n.netns() else { continue };
+        let Some(i) = crate::ipsec::service_index(n) else {
+            continue;
+        };
+        if live.missing_ns.iter().any(|m| m == ns) {
+            continue;
+        }
+        let argv = crate::ipsec::list_sas_argv(&n.name, &n.ns.services[i], i);
+        let mut v = IpsecLive::default();
+        if let Ok(o) = run(&argv) {
+            v.running = true;
+            for l in o.lines().map(str::trim) {
+                if l.contains("ESTABLISHED") && l.contains("IKEv") {
+                    v.ike += 1;
+                }
+                if l.contains("INSTALLED") && l.contains("ESP") {
+                    v.child += 1;
+                }
+            }
+        }
+        live.ipsec.insert(n.name.clone(), v);
     }
     for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
         if let Ok(out) = run(&fdb_argv(n))
@@ -860,6 +897,46 @@ mod tests {
         let v = &live.vpn["gw1"];
         assert_eq!(v.public_key, k1);
         assert_eq!(v.peers, [k2]);
+    }
+
+    #[test]
+    fn collect_reads_ipsec_sas() {
+        use crate::model::{Service, ServiceEngine, ServiceKind};
+        let mut t = Topology::default();
+        let gw = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(gw).unwrap().name = "gw1".into();
+        t.node_mut(gw).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Vpn,
+            engine: ServiceEngine::Strongswan,
+            ..Default::default()
+        }];
+        let sas = "natlabb: #1, ESTABLISHED, IKEv2, a_i* b_r\n  till_gw2: #1, reqid 1, INSTALLED, TUNNEL, ESP:AES_CBC-256/HMAC_SHA2_256_128\n";
+        let run = |argv: &[String]| -> Result<String> {
+            let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+            match a.as_slice() {
+                ["ip", "netns", "list"] => Ok("gw1 (id: 0)\n".into()),
+                ["ip", "-n", "gw1", "-j", ..] => Ok("[]".into()),
+                ["ip", "netns", "exec", "gw1", "cat", ..] => Ok("1\n".into()),
+                ["ip", "netns", "exec", "gw1", "nft", ..] => anyhow::bail!("ingen nft"),
+                ["sh", "-c", _, name, dir] if *name == crate::ipsec::SAS_NAME && dir.ends_with("/gw1/s0") => {
+                    Ok(sas.into())
+                }
+                _ => anyhow::bail!("oväntat {a:?}"),
+            }
+        };
+        let live = collect(&t, &run);
+        assert_eq!(
+            live.ipsec["gw1"],
+            IpsecLive {
+                running: true,
+                ike: 1,
+                child: 1
+            }
+        );
+        // Svarar inte charon blir tillståndet "kör inte".
+        let dead = |_: &[String]| -> Result<String> { anyhow::bail!("ingen") };
+        let live = collect(&t, &dead);
+        assert!(live.ipsec.is_empty() || !live.ipsec["gw1"].running);
     }
 
     #[test]

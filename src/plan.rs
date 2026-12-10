@@ -11,6 +11,7 @@ use crate::container;
 use crate::dhcp;
 use crate::dns;
 use crate::ids;
+use crate::ipsec;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
     Vxlan,
@@ -1090,6 +1091,17 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     } else {
         None
     };
+    // IPsec delar en förhandsdelad nyckel mellan två gateways, så nycklarna
+    // skapas en gång per bygge. `validate` varnar när strongSwan saknas.
+    let ipsec_keys = if t.nodes.iter().any(|n| {
+        has_services(n)
+            && (sel.node(n.id) || sel.svc.contains(&n.id))
+            && n.ns.services.iter().any(ipsec::is_ipsec)
+    }) {
+        ipsec::pair_keys(t)
+    } else {
+        Vec::new()
+    };
     let mut c = Vec::new();
     for n in t
         .nodes
@@ -1120,6 +1132,18 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 if !setup.is_empty() {
                     c.push(cmd_v(setup));
                     c.push(in_ns_v(n.netns(), vpn::openvpn_start_argv(n, i)));
+                }
+                continue;
+            }
+            // IPsec skriver strongSwans och swanctl:s konfiguration och startar
+            // charon med ett fast skript i nodens namnrymd. Utan strongSwan,
+            // adresser eller nyckel blir det inget kommando (validate varnar).
+            if ipsec::is_ipsec(&n.ns.services[i]) {
+                let setup = ipsec::setup_argv(t, n, i, &ipsec_keys);
+                let start = ipsec::start_argv(n, i);
+                if !setup.is_empty() && !start.is_empty() {
+                    c.push(cmd_v(setup));
+                    c.push(in_ns_v(n.netns(), start));
                 }
                 continue;
             }
@@ -1303,6 +1327,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     // WireGuard och OpenVPN har var sin nyckel, så bara samma motor skrivs om.
     let has_wireguard = |n: &Node| n.ns.services.iter().any(vpn::is_wireguard);
     let has_openvpn = |n: &Node| n.ns.services.iter().any(vpn::is_openvpn);
+    let has_ipsec = |n: &Node| n.ns.services.iter().any(ipsec::is_ipsec);
     // `touched` säger om en ändrad nod har en VPN-gateway av det slaget.
     let touched = |ids: &HashSet<NodeId>, key: &dyn Fn(&Node) -> bool| {
         ids.iter()
@@ -1310,6 +1335,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     };
     let wireguard_touched = touched(&dn, &has_wireguard) || touched(&svc_changed, &has_wireguard);
     let openvpn_touched = touched(&dn, &has_openvpn) || touched(&svc_changed, &has_openvpn);
+    let ipsec_touched = touched(&dn, &has_ipsec) || touched(&svc_changed, &has_ipsec);
     if wireguard_touched {
         for n in &new.nodes {
             if n.ns.services.iter().any(vpn::is_wireguard) {
@@ -1320,6 +1346,14 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     if openvpn_touched {
         for n in &new.nodes {
             if n.ns.services.iter().any(vpn::is_openvpn) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+    // IPsec delar en förhandsdelad nyckel och trafikväljare mellan sidorna.
+    if ipsec_touched {
+        for n in &new.nodes {
+            if n.ns.services.iter().any(ipsec::is_ipsec) {
                 svc_changed.insert(n.id);
             }
         }
@@ -3632,6 +3666,88 @@ mod tests {
         let del = d.iter().position(|x| x == "ip netns del vpn-gw1").unwrap();
         assert!(stop < del);
         assert!(d.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+    }
+
+    /// Samma topologi som `vpn_topo`, men med IPsec (förhandsdelad nyckel).
+    fn ipsec_topo() -> (Topology, NodeId, NodeId) {
+        let (mut t, gw1, gw2) = vpn_topo();
+        for id in [gw1, gw2] {
+            let s = &mut t.node_mut(id).unwrap().ns.services[0];
+            s.engine = crate::model::ServiceEngine::Strongswan;
+            s.vpn_address.clear();
+        }
+        (t, gw1, gw2)
+    }
+
+    #[test]
+    fn ipsec_tunneln_skrivs_och_startas() {
+        if crate::ipsec::charon_path().is_none() {
+            return;
+        }
+        let (t, _, _) = ipsec_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        // Konfigurationen skrivs före starten, och starten körs i nodens
+        // namnrymd med charon direkt från /usr/lib.
+        assert!(pos("natlabb-ipsec") < pos("natlabb-ipsec-start"));
+        assert!(v[pos("natlabb-ipsec-start")].starts_with("ip netns exec vpn-gw1 sh -c"));
+        assert!(v[pos("natlabb-ipsec-start")].contains(" /usr/lib/ipsec/charon"));
+        // Båda sidorna skriver var sin konfiguration i sin egen katalog.
+        let setups: Vec<_> = p
+            .cmds()
+            .filter(|c| c.argv.iter().any(|a| a == crate::ipsec::SETUP_NAME))
+            .collect();
+        assert_eq!(setups.len(), 2);
+        assert_ne!(setups[0].argv[4], setups[1].argv[4]);
+        assert_ne!(setups[0].argv[6], setups[1].argv[6]);
+        assert_eq!(setups[0].res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setups[0].undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/vpn-gw1/s0"].map(String::from)[..])
+        );
+        // Starten kan ångras med `pkill -F` mot pid-filen.
+        let start = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::ipsec::START_NAME))
+            .unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/vpn-gw1/s0/service.pid"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar charon före namnrymden och tar bort filerna.
+        let down = teardown_plan(&t);
+        let d = lines(&down);
+        let stop = d
+            .iter()
+            .position(|x| x.contains(crate::services::STOP_NAME))
+            .unwrap();
+        let del = d.iter().position(|x| x == "ip netns del vpn-gw1").unwrap();
+        assert!(stop < del);
+        assert!(d.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+    }
+
+    #[test]
+    fn andrad_ipsec_skriver_om_bada_sidorna() {
+        if crate::ipsec::charon_path().is_none() {
+            return;
+        }
+        let (old, gw1, _) = ipsec_topo();
+        let mut new = old.clone();
+        new.node_mut(gw1).unwrap().ns.services[0].ipsec_proposal = "aes128-sha256-modp2048".into();
+        let p = diff_plan(&old, &new, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+        assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw2")));
+        assert_eq!(
+            v.iter().filter(|x| x.contains(crate::ipsec::START_NAME)).count(),
+            2
+        );
     }
 
     #[test]

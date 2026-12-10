@@ -908,6 +908,35 @@ mod tests {
     }
 
     #[test]
+    fn ipsec_is_listed_as_starting() {
+        if crate::ipsec::charon_path().is_none() {
+            return;
+        }
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Router, "vpn-gw1");
+        let b = named(&mut t, NodeKind::Router, "vpn-gw2");
+        for id in [a, b] {
+            t.node_mut(id).unwrap().ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine: crate::model::ServiceEngine::Strongswan,
+                ..crate::model::Service::default()
+            }];
+        }
+        let l = t.add_link(a, b);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.addrs = vec!["10.98.0.1/24".into()];
+        link.b.iface.addrs = vec!["10.98.0.2/24".into()];
+        let p = pv(None, &t, None);
+        assert_eq!(
+            p.services,
+            [
+                "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw1",
+                "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw2"
+            ]
+        );
+    }
+
+    #[test]
     fn ids_is_listed_as_starting() {
         let mut t = Topology::default();
         let a = named(&mut t, NodeKind::Router, "ids1");

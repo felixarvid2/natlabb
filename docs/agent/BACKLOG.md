@@ -696,7 +696,7 @@ Gemensamt för uppgifterna nedan:
   en WireGuard-tunnel över kabeln mellan dem, med ett enhetstest som visar att den validerar och
   att tunneln finns. README:s avsnitt om VPN-gatewayn, mallistan, kommandona och MCP-listan
   är uppdaterade.
-- [ ] IPsec VPN.
+- [x] IPsec VPN.
   IPsec plats-till-plats mellan två routrar, brandväggar eller VPN-gateways: IKEv2 med strongSwan
   (`charon` med en egen `strongswan.conf` och `swanctl`-konfiguration i tjänstkatalogen, egen
   vici-socket per namnrymd), förhandsdelad nyckel eller certifikat, lokala och fjärrnät,

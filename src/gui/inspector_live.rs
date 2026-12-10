@@ -1047,6 +1047,11 @@ pub(super) fn services_section(
                     ui.weak("OpenVPN har ingen handskakningslista; läget syns i error.log.");
                 });
             }
+            // IPsec: säkerhetsassociationerna (IKE-SA och CHILD-SA) och
+            // räknarna, med `swanctl --list-sas` mot nodens vici-socket.
+            if crate::ipsec::is_ipsec(s) {
+                ipsec_live(ui, s, id, i, &node, info, actions);
+            }
 
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
             // /var/cache/bind/natlabb för Bind9).
@@ -1117,6 +1122,18 @@ pub(super) fn services_section(
                     database: "natlabb".into(),
                     db_user: "natlabb".into(),
                     db_password: "natlabb".into(),
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("+ Lägg till IPsec")
+                .on_hover_text("En IPsec-tunnel (strongSwan) mot en annan gateway. Slår på vidarebefordran.")
+                .clicked()
+            {
+                n.ns.forwarding = true;
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Vpn,
+                    engine: ServiceEngine::Strongswan,
                     ..Service::default()
                 });
             }
@@ -1423,6 +1440,7 @@ fn ids_alerts(
 /// Läge, tunneladress, nät och gateway för en VPN-gateway. Ett tomt fält
 /// betyder att tunneln inte byggs, och valideringen varnar före bygget.
 fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    let ipsec = crate::ipsec::is_ipsec(s);
     ui.add_space(4.0);
     egui::Grid::new(("vpn_grid", id, i))
         .num_columns(2)
@@ -1438,14 +1456,18 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 });
             ui.end_row();
 
-            ui.label("Tunneladress");
-            ui.add(
-                egui::TextEdit::singleline(&mut s.vpn_address)
-                    .desired_width(150.0)
-                    .hint_text("10.99.0.1/24"),
-            )
-            .on_hover_text("Gatewayns adress i tunneln med prefix, t.ex. 10.99.0.1/24");
-            ui.end_row();
+            // IPsec har ingen tunnelgränssnittsadress: kabeln mellan
+            // gatewayerna bär tunneln.
+            if !ipsec {
+                ui.label("Tunneladress");
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.vpn_address)
+                        .desired_width(150.0)
+                        .hint_text("10.99.0.1/24"),
+                )
+                .on_hover_text("Gatewayns adress i tunneln med prefix, t.ex. 10.99.0.1/24");
+                ui.end_row();
+            }
 
             // Bara fjärråtkomst kopplar upp sig mot en gateway.
             if !s.vpn_mode.is_site_to_site() {
@@ -1461,11 +1483,21 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Nät genom tunneln").strong());
-    ui.weak(
-        "Nät (CIDR) som gatewayn routar genom tunneln, t.ex. 10.20.0.0/24. Den andra sidan lägger \
-         en rutt hit.",
+    ui.label(
+        RichText::new(if ipsec {
+            "Nät bakom gatewayn"
+        } else {
+            "Nät genom tunneln"
+        })
+        .strong(),
     );
+    ui.weak(if ipsec {
+        "Nät (CIDR) bakom den här gatewayn, t.ex. 10.20.0.0/24. De är trafikväljarna som skyddas \
+         av tunneln, och den andra sidan lägger en rutt hit."
+    } else {
+        "Nät (CIDR) som gatewayn routar genom tunneln, t.ex. 10.20.0.0/24. Den andra sidan lägger \
+         en rutt hit."
+    });
     let mut del = None;
     for (ni, net) in s.vpn_networks.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -1485,6 +1517,106 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if ui.button("+ Lägg till nät").clicked() {
         s.vpn_networks.push(String::new());
     }
+    if ipsec {
+        ipsec_fields(ui, s, id, i);
+    }
+}
+
+/// Liveinfon för en IPsec-gateway: en rad med antal SA:er och räknare, och
+/// `swanctl --list-sas` i sin helhet under en rubrik.
+fn ipsec_live(
+    ui: &mut egui::Ui,
+    s: &Service,
+    id: NodeId,
+    i: usize,
+    node: &str,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("SA:er").strong());
+        if !info.applied {
+            ui.weak("Bygg nätet för att se SA:erna.");
+            return;
+        }
+        let key = format!("svc-sas:{id:?}:{i}");
+        want(
+            actions,
+            key.clone(),
+            crate::ipsec::list_sas_argv(node, s, i),
+            2_000,
+        );
+        match info.reads.get(&key) {
+            Some(o) if o.error.is_none() => {
+                ui.label(crate::ipsec::sa_summary(&o.text));
+            }
+            Some(_) => {
+                ui.weak("Tunneln är inte uppe (charon svarar inte).");
+            }
+            None => {
+                ui.weak("Läser av...");
+            }
+        }
+    });
+    egui::CollapsingHeader::new("swanctl --list-sas")
+        .id_salt(("ipsec_sas", id, i))
+        .show(ui, |ui| {
+            let key = format!("svc-sas:{id:?}:{i}");
+            match info.reads.get(&key) {
+                Some(o) if o.error.is_none() => {
+                    let text = crate::ipsec::clean_output(&o.text);
+                    if text.is_empty() {
+                        ui.weak("Inga SA:er än.");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("ipsec_sas_s", id, i))
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                ui.label(mono(text));
+                            });
+                    }
+                }
+                _ => {
+                    ui.weak("Ingen utskrift än.");
+                }
+            }
+        });
+}
+
+/// IPsec-sektionen: förhandsdelad nyckel och krypteringsförslag. Tomma fält
+/// betyder en nyckel som skapas vid varje bygge och standardförslaget.
+fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("IPsec (IKEv2)").strong());
+    ui.weak(
+        "Tunneln byggs mot den IPsec-gateway som kabeln leder till. Gatewayernas adresser på \
+         kabeln är ändpunkterna, och sidan med lägst id kopplar upp sig.",
+    );
+    egui::Grid::new(("ipsec_grid", id, i))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Förhandsdelad nyckel");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.ipsec_psk)
+                    .desired_width(150.0)
+                    .password(true)
+                    .hint_text("skapas vid bygget"),
+            )
+            .on_hover_text(
+                "8-64 tecken (bokstäver, siffror, punkt, understreck, bindestreck). Tomt = en \
+                 slumpmässig nyckel för varje bygge. Gäller nyckeln på gatewayn med lägst id.",
+            );
+            ui.end_row();
+            ui.label("Krypteringsförslag");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.ipsec_proposal)
+                    .desired_width(150.0)
+                    .hint_text(crate::ipsec::DEFAULT_PROPOSAL),
+            )
+            .on_hover_text("Gäller både IKE och ESP, t.ex. aes256-sha256-modp2048. Tomt = standardförslaget");
+            ui.end_row();
+        });
 }
 
 /// Backends, algoritm och hälsokontroll för en lastbalanserare. Webbservrarna

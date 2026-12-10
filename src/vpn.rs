@@ -123,6 +123,11 @@ pub fn is_vpn(s: &Service) -> bool {
     s.kind == ServiceKind::Vpn && matches!(s.engine, ServiceEngine::Wireguard | ServiceEngine::Openvpn)
 }
 
+/// Är `s` en VPN-gateway som bygger en tunnel: WireGuard, OpenVPN eller IPsec?
+pub fn is_gateway(s: &Service) -> bool {
+    is_vpn(s) || crate::ipsec::is_ipsec(s)
+}
+
 /// Är `s` en VPN-gateway som planen bygger en WireGuard-tunnel för?
 pub fn is_wireguard(s: &Service) -> bool {
     s.kind == ServiceKind::Vpn && s.engine == ServiceEngine::Wireguard
@@ -178,7 +183,7 @@ pub fn link_is_tunnel(t: &Topology, l: &Link) -> bool {
     let engines = |n: &Node| -> Vec<ServiceEngine> {
         n.ns.services
             .iter()
-            .filter(|s| is_vpn(s) && s.vpn_mode.is_site_to_site())
+            .filter(|s| (is_vpn(s) || crate::ipsec::is_ipsec(s)) && s.vpn_mode.is_site_to_site())
             .map(|s| s.engine)
             .collect()
     };
@@ -350,7 +355,7 @@ pub fn peers(t: &Topology, n: &Node, index: usize, gws: &[Gateway]) -> Vec<Peer>
 }
 
 /// Den första IPv4-adressen i `addrs` (utan prefix).
-fn first_ipv4(addrs: &[String]) -> Option<Ipv4Addr> {
+pub(crate) fn first_ipv4(addrs: &[String]) -> Option<Ipv4Addr> {
     addrs.iter().find_map(|a| {
         let (ip, _) = a.trim().split_once('/')?;
         ip.parse::<Ipv4Addr>().ok()
@@ -808,7 +813,7 @@ pub fn cidr_ok(s: &str) -> bool {
 }
 
 /// En adress med prefix, t.ex. `10.99.0.1/24` (prefix 0-32).
-fn split_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
+pub(crate) fn split_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
     let s = s.trim();
     let (ip, prefix) = s.split_once('/')?;
     let ip: Ipv4Addr = ip.trim().parse().ok()?;
@@ -817,7 +822,7 @@ fn split_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
 }
 
 /// Nätverksadressen för ett CIDR, med värdbitarna nollade.
-fn parse_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
+pub(crate) fn parse_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
     let (ip, prefix) = split_cidr(s)?;
     Some((Ipv4Addr::from(u32::from(ip) & u32::from(mask(prefix))), prefix))
 }
@@ -921,7 +926,11 @@ mod tests {
         assert!(!ServiceEngine::Wireguard.suits(ServiceKind::Web));
         assert_eq!(
             ServiceEngine::for_kind(ServiceKind::Vpn),
-            vec![ServiceEngine::Wireguard, ServiceEngine::Openvpn]
+            vec![
+                ServiceEngine::Wireguard,
+                ServiceEngine::Openvpn,
+                ServiceEngine::Strongswan
+            ]
         );
         assert_eq!(ServiceKind::Vpn.port(), WIREGUARD_PORT);
         assert_eq!(ServiceKind::Vpn.label(), "VPN-gatewayn");

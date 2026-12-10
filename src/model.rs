@@ -385,7 +385,7 @@ pub enum ServiceKind {
     Database,
     /// En proxyserver med Squid eller Tinyproxy.
     Proxy,
-    /// En VPN-gateway med WireGuard eller OpenVPN.
+    /// En VPN-gateway med WireGuard, OpenVPN eller IPsec.
     Vpn,
     /// Ett intrångsdetekterings- och skyddssystem med Suricata eller Snort.
     Ids,
@@ -450,6 +450,8 @@ pub enum ServiceEngine {
     Wireguard,
     /// VPN-gatewayn OpenVPN.
     Openvpn,
+    /// IPsec med strongSwan (`charon` och `swanctl`, IKEv2).
+    Strongswan,
     /// IDS/IPS-tjänsten Suricata.
     Suricata,
     /// IDS/IPS-tjänsten Snort.
@@ -457,7 +459,7 @@ pub enum ServiceEngine {
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 12] = [
+    pub const ALL: [ServiceEngine; 13] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -468,6 +470,7 @@ impl ServiceEngine {
         ServiceEngine::Tinyproxy,
         ServiceEngine::Wireguard,
         ServiceEngine::Openvpn,
+        ServiceEngine::Strongswan,
         ServiceEngine::Suricata,
         ServiceEngine::Snort,
     ];
@@ -486,6 +489,7 @@ impl ServiceEngine {
             ServiceEngine::Tinyproxy => "tinyproxy",
             ServiceEngine::Wireguard => "wg",
             ServiceEngine::Openvpn => "openvpn",
+            ServiceEngine::Strongswan => "swanctl",
             ServiceEngine::Suricata => "suricata",
             ServiceEngine::Snort => "snort",
         }
@@ -504,6 +508,7 @@ impl ServiceEngine {
             ServiceEngine::Tinyproxy => "tinyproxy",
             ServiceEngine::Wireguard => "wireguard-tools",
             ServiceEngine::Openvpn => "openvpn",
+            ServiceEngine::Strongswan => "strongswan-swanctl",
             ServiceEngine::Suricata => "suricata",
             ServiceEngine::Snort => "snort",
         }
@@ -521,6 +526,7 @@ impl ServiceEngine {
             ServiceEngine::Tinyproxy => "Tinyproxy",
             ServiceEngine::Wireguard => "WireGuard",
             ServiceEngine::Openvpn => "OpenVPN",
+            ServiceEngine::Strongswan => "IPsec (strongSwan)",
             ServiceEngine::Suricata => "Suricata",
             ServiceEngine::Snort => "Snort",
         }
@@ -532,6 +538,7 @@ impl ServiceEngine {
         match self {
             ServiceEngine::Wireguard => 51820,
             ServiceEngine::Openvpn => 1194,
+            ServiceEngine::Strongswan => 500,
             _ => self.kind().port(),
         }
     }
@@ -544,7 +551,7 @@ impl ServiceEngine {
             ServiceEngine::Haproxy => ServiceKind::Balancer,
             ServiceEngine::Postgres => ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => ServiceKind::Proxy,
-            ServiceEngine::Wireguard | ServiceEngine::Openvpn => ServiceKind::Vpn,
+            ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => ServiceKind::Vpn,
             ServiceEngine::Suricata | ServiceEngine::Snort => ServiceKind::Ids,
         }
     }
@@ -559,7 +566,9 @@ impl ServiceEngine {
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
             ServiceEngine::Postgres => kind == ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => kind == ServiceKind::Proxy,
-            ServiceEngine::Wireguard | ServiceEngine::Openvpn => kind == ServiceKind::Vpn,
+            ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => {
+                kind == ServiceKind::Vpn
+            }
             ServiceEngine::Suricata | ServiceEngine::Snort => kind == ServiceKind::Ids,
         }
     }
@@ -904,6 +913,14 @@ pub struct Service {
     /// upp sig mot, t.ex. `10.10.0.1`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vpn_gateway: String,
+    /// För IPsec: den förhandsdelade nyckeln. Tom = Nätlabb skapar en ny nyckel
+    /// för varje bygge. Se `crate::ipsec`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipsec_psk: String,
+    /// För IPsec: krypteringsförslaget för IKE och ESP, t.ex.
+    /// `aes256-sha256-modp2048`. Tom = standardförslaget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipsec_proposal: String,
     /// Läget för en IDS/IPS-tjänst: IDS (larm) eller IPS (inline, stoppar).
     #[serde(default, skip_serializing_if = "IdsMode::is_ids")]
     pub ids_mode: IdsMode,
@@ -938,6 +955,8 @@ impl Default for Service {
             vpn_address: String::new(),
             vpn_networks: Vec::new(),
             vpn_gateway: String::new(),
+            ipsec_psk: String::new(),
+            ipsec_proposal: String::new(),
             ids_mode: IdsMode::default(),
             ids_iface: String::new(),
             ids_rules: Vec::new(),

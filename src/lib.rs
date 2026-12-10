@@ -23,6 +23,7 @@ pub mod firewall;
 pub mod helper;
 pub mod ids;
 pub mod inspect;
+pub mod ipsec;
 pub mod journal;
 pub mod layout;
 pub mod mcp;
