@@ -1151,6 +1151,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // Proxyns nät och blockerade domäner.
+            if s.kind == crate::model::ServiceKind::Proxy {
+                for message in crate::proxy::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
         }
         // En databasserver kan bara frågas på en adress.
         if let Some(d) =
@@ -2891,6 +2897,35 @@ mod tests {
         let ps = validate(&t2);
         assert!(!has_errors(&ps), "{ps:?}");
         assert!(has(&ps, Severity::Warning, "ingen IPv4-adress"), "{ps:?}");
+    }
+
+    #[test]
+    fn proxy_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Proxy,
+            engine: crate::model::ServiceEngine::Squid,
+            ..crate::model::Service::default()
+        };
+        // Tomma listor är inga problem: alla nät får använda proxyn.
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "giltigt nät"), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "giltigt domännamn"), "{ps:?}");
+        // Felformade nät och domäner ger varningar, inte fel.
+        t.node_mut(p).unwrap().ns.services[0].allowed_networks = vec!["ont-nat".into()];
+        t.node_mut(p).unwrap().ns.services[0].blocked_domains = vec!["fel namn".into()];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "giltigt nät"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "giltigt domännamn"), "{ps:?}");
+        // En motor som inte passar proxyn varnas om.
+        t.node_mut(p).unwrap().ns.services[0].engine = crate::model::ServiceEngine::Apache;
+        let ps = validate(&t);
+        assert!(
+            has(&ps, Severity::Warning, "passar inte till tjänsteslaget"),
+            "{ps:?}"
+        );
     }
 
     #[test]

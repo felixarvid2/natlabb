@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 25] = [
+static TOOLS: [Tool; 27] = [
     tool(
         "ip",
         "iproute2",
@@ -134,6 +134,18 @@ static TOOLS: [Tool; 25] = [
         "psql",
         "postgresql",
         "frågar databasserver-tjänster med PostgreSQL och kontrollerar dem",
+        false,
+    ),
+    tool(
+        "squid",
+        "squid",
+        "kör proxyserver-tjänster med Squid i labben",
+        false,
+    ),
+    tool(
+        "tinyproxy",
+        "tinyproxy",
+        "kör proxyserver-tjänster med Tinyproxy i labben",
         false,
     ),
     tool(
@@ -267,6 +279,14 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "psql" && x.package == "postgresql" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "squid" && x.package == "squid" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "tinyproxy" && x.package == "tinyproxy" && !x.manual)
         );
     }
 

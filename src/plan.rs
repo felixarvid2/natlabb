@@ -2754,6 +2754,53 @@ mod tests {
     }
 
     #[test]
+    fn proxyservern_skrivs_och_startas() {
+        let (mut t, pc) = tjanste_topo();
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Proxy,
+            engine: crate::model::ServiceEngine::Tinyproxy,
+            allowed_networks: vec!["10.55.0.0/24".into()],
+            blocked_domains: vec!["exempel.se".into()],
+            ..crate::model::Service::default()
+        }];
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        // Filerna skrivs före starten, och starten körs i nodens namnrymd.
+        assert!(pos("natlabb-proxy") < pos("natlabb-proxy-start"));
+        assert!(v[pos("natlabb-proxy-start")].starts_with("ip netns exec ts-web sh -c "));
+        assert!(v[pos("natlabb-proxy-start")].ends_with(" tinyproxy"));
+        // Starten har ett ångra-kommando, och skriptet ett som tar bort filerna.
+        let start = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::proxy::START_NAME))
+            .unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/ts-web/s0/service.pid"].map(String::from)[..])
+        );
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::proxy::SETUP_NAME))
+            .unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/ts-web/s0"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar proxyn och tar bort katalogen.
+        let down = teardown_plan(&t);
+        let d = lines(&down);
+        assert!(d.iter().any(|x| x.contains(crate::services::STOP_NAME)));
+        assert!(d.iter().any(|x| x.as_str() == "rm -rf /run/natlabb/svc/ts-web"));
+    }
+
+    #[test]
     fn tjanserna_rivs_fore_namnrymden() {
         let (t, _) = tjanste_topo();
         let down = teardown_plan(&t);

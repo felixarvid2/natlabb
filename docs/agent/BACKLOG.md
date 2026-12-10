@@ -282,7 +282,7 @@ Gemensamt för uppgifterna nedan:
   konfiguration och Tinyproxy:s filterfil, kontrollerar nät och domäner och ger varningar via
   `problems`. Enhetstester i `src/model.rs` och `src/proxy.rs` täcker motorerna, standardvärdena,
   båda filerna, filtreringen, porten och en JSON-runda.
-- [ ] Proxyservern i planen och säkerheten (Squid och Tinyproxy).
+- [x] Proxyservern i planen och säkerheten (Squid och Tinyproxy).
   `services.rs` skickar proxyservern till `proxy.rs`, skriver filerna med ett fast skript och
   startar Squid eller Tinyproxy i nodens namnrymd; stoppet hittar pid-filen och `annotate` ger
   starten ett `undo`. `allow.rs` tillåter bara de fasta kommandona och filerna under
@@ -291,6 +291,17 @@ Gemensamt för uppgifterna nedan:
   visas i liveinfon. Riktigt test i `tests/real_proxy.rs`: en dator hämtar en sida från en
   webbserver i labbet genom proxyn (`curl -x`), och en blockerad domän nekas, för båda
   motorerna.
+  Klart: `services.rs` skickar proxyservern till `proxy.rs`, som skriver `service.conf` och
+  `blocked.txt` med ett fast skript och startar Squid eller Tinyproxy i nodens namnrymd med
+  `natlabb-proxy-start` (Squid utan daemon, Tinyproxy daemoniserar) och väntar på pid-filen.
+  Stoppet är tjänsternas vanliga stoppskript, `annotate` ger starten ett `pkill -F` och
+  skriptet ett `rm -rf`, och `allow.rs` tillåter bara de fasta skripten, filnamnen och
+  användarna `proxy` och `tinyproxy`. `deps.rs` och paketets `Suggests` har `squid` och
+  `tinyproxy`, `validate` varnar för felformade nät, domäner och en motor som inte passar, och
+  liveinfon läser `access.log` och `error.log` som förut. `tests/real_proxy.rs` hämtar en sida
+  genom proxyn från en annan dator och nekar en blockerad domän för båda motorerna, och provar
+  en ändrad port och nedrivningen. Squid stänger snabbt (`shutdown_lifetime 1 seconds`), så att
+  en omstart inte fastnar.
 - [ ] Proxyservern i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "Proxyserver" skapar en dator med en proxytjänst (Squid) och en egen ikon;
   inspektorn får motor, port, näten som får använda proxyn och de blockerade domänerna, och

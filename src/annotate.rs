@@ -383,6 +383,23 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &name, None));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, ..] if *script == crate::proxy::setup_script() => {
+            // Skriptet skriver proxyserverns filer.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::proxy::start_script() => {
+            // Startskriptet skriver pid-filen i tjänstekatalogen.
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
         ["sh", "-c", script, ..] if script.starts_with("mkdir -p ") => {
             i.res = Some(Resource::new(ResKind::File, dhcp::RUN_DIR, None));
             i.effect = Effect::Create;
