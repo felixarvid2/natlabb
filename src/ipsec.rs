@@ -9,23 +9,29 @@
 //!
 //! ```text
 //! /run/natlabb/svc/<nod>/s<nummer>/
-//!     strongswan.conf   charons konfiguration (egen vici-socket och logg)
-//!     swanctl.conf      anslutningar och hemligheter för `swanctl --load-all`
-//!     charon.vici       vici-socketen som `swanctl` pratar med
-//!     charon.pid        det charon skriver som `/var/run/charon.pid`
-//!     service.pid       pid-filen som stoppet och liveinfon läser
-//!     error.log         charons logg och swanctl:s utskrifter
+//!     strongswan.conf   charons konfiguration (visas för charon som /etc/strongswan.conf)
+//!     swanctl/          visas som /etc/swanctl
+//!         swanctl.conf  anslutningar och hemligheter för `swanctl --load-all`
+//!     run/              visas som /run
+//!         charon.vici   vici-socketen som `swanctl` pratar med
+//!         charon.pid    pid-filen charon skriver
+//!         charon.log    charons logg
+//!     service.pid       charons pid, som stoppet och liveinfon läser
+//!     error.log         utskrifter från startskriptet och charon
 //! ```
 //!
 //! # Egen charon per namnrymd
 //!
-//! `charon` skriver alltid `/var/run/charon.pid` och två gateways på samma
-//! dator skulle därför krocka (den andra vägrar starta, "already running").
-//! Startskriptet kör charon i en egen mountnamnrymd (`unshare -m`) där den
-//! filen är en bindning mot tjänstekatalogens `charon.pid`. Hosten rör bara en
-//! tom `/var/run/charon.pid`, om den saknas. `stroke`-insticksmodulen
-//! (`charon.ctl`) laddas inte, och vici-socketen ligger i tjänstekatalogen, så
-//! varje namnrymd får egna filer.
+//! `charon` har fasta sökvägar (`/etc/strongswan.conf`, `/etc/swanctl`,
+//! `/run/charon.pid` och `/run/charon.vici`) och två gateways på samma dator
+//! skulle därför krocka. Startskriptet kör varje charon i en egen mountnamnrymd
+//! (`unshare -m`) där de tre sökvägarna är bindningar mot tjänstekatalogen.
+//! Datorns egna `/etc` och `/run` ändras aldrig. AppArmor bedömer sökvägarna
+//! som de ser ut i namnrymden, så profilerna för `charon` och `swanctl`
+//! (`/etc/strongswan.conf`, `/etc/swanctl/**`, `/run/charon.*`) släpper igenom
+//! dem utan några ändringar i `/etc/apparmor.d`. `swanctl` körs i samma
+//! mountnamnrymd med `nsenter -t <charons pid> -m`. `stroke`-insticksmodulen
+//! (`charon.ctl`) laddas inte.
 //!
 //! # Tunneln
 //!
@@ -49,12 +55,12 @@ use crate::vpn::{first_ipv4, networks, parse_cidr};
 pub const STRONGSWAN_CONF: &str = "strongswan.conf";
 /// Filen med swanctl-konfigurationen.
 pub const SWANCTL_CONF: &str = "swanctl.conf";
-/// vici-socketen i tjänstekatalogen.
-pub const VICI_SOCKET: &str = "charon.vici";
 /// `$0` i skriptet som skriver filerna, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-ipsec";
 /// `$0` i startskriptet, så att `allow` känner igen det.
 pub const START_NAME: &str = "natlabb-ipsec-start";
+/// `$0` i skriptet som listar SA:erna, så att `allow` känner igen det.
+pub const SAS_NAME: &str = "natlabb-ipsec-sas";
 /// De platser `charon` ligger på (Debian och Ubuntu, Fedora, Arch). Programmet
 /// körs direkt därifrån, inte från en kopia (AppArmor-profilen gäller sökvägen).
 pub const CHARON_PATHS: [&str; 3] = [
@@ -283,33 +289,27 @@ pub fn link_is_tunnel(t: &Topology, l: &Link) -> bool {
 
 /// strongSwans konfiguration (`strongswan.conf`) för tjänsten i `dir`. Bara de
 /// insticksmoduler som behövs för förhandsdelade nycklar laddas (inte `stroke`,
-/// som skulle skapa `charon.ctl`), och vici-socketen och loggen ligger i
-/// tjänstekatalogen.
-pub fn strongswan_conf(dir: &str) -> String {
-    format!(
-        "# Nätlabb: strongSwan (charon) för en IPsec-gateway.\n\
-         charon {{\n\
-         \x20   load_modular = no\n\
-         \x20   load = random nonce openssl pem pkcs1 pkcs8 pubkey x509 constraints revocation hmac sha1 sha2 aes gcm kdf kernel-netlink socket-default vici updown\n\
-         \x20   filelog {{\n\
-         \x20       natlabb {{\n\
-         \x20           path = {dir}/error.log\n\
-         \x20           default = 1\n\
-         \x20           ike = 2\n\
-         \x20           append = yes\n\
-         \x20           flush_line = yes\n\
-         \x20       }}\n\
-         \x20   }}\n\
-         \x20   plugins {{\n\
-         \x20       vici {{\n\
-         \x20           socket = unix://{dir}/{VICI_SOCKET}\n\
-         \x20       }}\n\
-         \x20   }}\n\
-         }}\n\
-         swanctl {{\n\
-         \x20   load = pem pkcs1 openssl random nonce\n\
-         }}\n"
-    )
+/// som skulle skapa `charon.ctl`), och loggen skrivs till `/run/charon.log`
+/// (tjänstekatalogens `run/charon.log`).
+pub fn strongswan_conf() -> String {
+    "# Nätlabb: strongSwan (charon) för en IPsec-gateway.\n\
+     charon {\n\
+     \x20   load_modular = no\n\
+     \x20   load = random nonce openssl pem pkcs1 pkcs8 pubkey x509 constraints revocation hmac sha1 sha2 aes gcm kdf kernel-netlink socket-default vici updown\n\
+     \x20   filelog {\n\
+     \x20       natlabb {\n\
+     \x20           path = /run/charon.log\n\
+     \x20           default = 1\n\
+     \x20           ike = 2\n\
+     \x20           append = yes\n\
+     \x20           flush_line = yes\n\
+     \x20       }\n\
+     \x20   }\n\
+     }\n\
+     swanctl {\n\
+     \x20   load = pem pkcs1 openssl random nonce\n\
+     }\n"
+        .to_string()
 }
 
 /// swanctl-konfigurationen (`swanctl.conf`) för tjänst `index` på `n`: en
@@ -397,11 +397,11 @@ pub fn setup_script() -> &'static str {
      # Nätlabb: skriver IPsec-gatewayns konfiguration.\n\
      set -e\n\
      d=\"$1\"\n\
-     mkdir -p \"$d\"\n\
+     mkdir -p \"$d/run\" \"$d/swanctl\"\n\
      printf '%s' \"$2\" | base64 -d > \"$d/strongswan.conf\"\n\
-     printf '%s' \"$3\" | base64 -d > \"$d/swanctl.conf\"\n\
+     printf '%s' \"$3\" | base64 -d > \"$d/swanctl/swanctl.conf\"\n\
      chmod 700 \"$d\"\n\
-     chmod 600 \"$d/strongswan.conf\" \"$d/swanctl.conf\"\n"
+     chmod 600 \"$d/strongswan.conf\" \"$d/swanctl/swanctl.conf\"\n"
 }
 
 /// argv (utan `ip netns exec`) som skriver konfigurationen i tjänstekatalogen.
@@ -418,7 +418,7 @@ pub fn setup_argv(t: &Topology, n: &Node, index: usize, keys: &[PairKey]) -> Vec
         setup_script().to_string(),
         SETUP_NAME.to_string(),
         dir.clone(),
-        crate::services::base64(&strongswan_conf(&dir)),
+        crate::services::base64(&strongswan_conf()),
         crate::services::base64(&conf),
     ]
 }
@@ -431,13 +431,19 @@ pub fn start_script() -> &'static str {
 # Nätlabb: startar IPsec-gatewayn (charon) i tjänstekatalogen.
 set -e
 d="$1"
-sock="$d/charon.vici"
-rm -f "$d/service.pid" "$sock"
-: > "$d/charon.pid"
-# charon skriver alltid /var/run/charon.pid. Varje charon får en egen
-# mountnamnrymd där filen är en bindning mot tjänstekatalogens charon.pid.
-[ -e /var/run/charon.pid ] || : > /var/run/charon.pid
-STRONGSWAN_CONF="$d/strongswan.conf" unshare -m sh -c 'mount --bind "$1/charon.pid" /var/run/charon.pid && echo $$ > "$1/service.pid" && exec "$2"' charon "$d" "$2" </dev/null >>"$d/error.log" 2>&1 &
+sock="$d/run/charon.vici"
+for f in /etc/strongswan.conf /etc/swanctl; do
+    if [ ! -e "$f" ]; then
+        echo "Nätlabb: $f saknas (installera strongswan-charon och strongswan-swanctl)" >>"$d/error.log"
+        exit 1
+    fi
+done
+mkdir -p "$d/run" "$d/swanctl"
+rm -f "$d/service.pid" "$d/run/charon.vici" "$d/run/charon.pid"
+# charon har fasta sökvägar. Varje charon får en egen mountnamnrymd där
+# /etc/strongswan.conf, /etc/swanctl och /run är bindningar mot tjänstekatalogen
+# (datorns egna filer rörs inte). Pid-filen skrivs innan /run byts ut.
+unshare -m --propagation private sh -c 'mount --bind "$1/strongswan.conf" /etc/strongswan.conf && mount --bind "$1/swanctl" /etc/swanctl && echo $$ > "$1/service.pid" && mount --bind "$1/run" /run && exec "$2"' charon "$d" "$2" </dev/null >>"$d/error.log" 2>&1 &
 i=0
 while [ ! -S "$sock" ]; do
     i=$((i + 1))
@@ -447,7 +453,16 @@ while [ ! -S "$sock" ]; do
     fi
     sleep 0.1
 done
-STRONGSWAN_CONF="$d/strongswan.conf" swanctl --load-all --uri "unix://$sock" --file "$d/swanctl.conf" >>"$d/error.log" 2>&1
+nsenter -t "$(cat "$d/service.pid")" -m swanctl --load-all >>"$d/error.log" 2>&1
+"#
+}
+
+/// Skriptet som listar SA:erna: kör `swanctl --list-sas` i charons
+/// mountnamnrymd (`$1` är tjänstekatalogen).
+pub fn sas_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: listar IPsec-gatewayns SA:er.
+exec nsenter -t "$(cat "$1/service.pid")" -m swanctl --list-sas
 "#
 }
 
@@ -475,30 +490,19 @@ pub fn start_argv_with(n: &Node, index: usize, charon: &str) -> Vec<String> {
     ]
 }
 
-/// Vici-socketen för tjänst `index` på noden `node`.
-pub fn socket_path(node: &str, s: &Service, index: usize) -> String {
-    format!("{}/{VICI_SOCKET}", crate::services::paths_of(node, s, index).dir)
-}
-
-/// argv som listar SA:erna med `swanctl --list-sas` mot nodens vici-socket.
+/// argv som listar SA:erna (`swanctl --list-sas` i charons mountnamnrymd).
 /// Tom när tjänsten inte är en IPsec-gateway.
 pub fn list_sas_argv(node: &str, s: &Service, index: usize) -> Vec<String> {
     if !is_ipsec(s) {
         return Vec::new();
     }
     vec![
-        "swanctl".to_string(),
-        "--list-sas".to_string(),
-        "--uri".to_string(),
-        format!("unix://{}", socket_path(node, s, index)),
+        "sh".to_string(),
+        "-c".to_string(),
+        sas_script().to_string(),
+        SAS_NAME.to_string(),
+        crate::services::paths_of(node, s, index).dir,
     ]
-}
-
-/// Är `uri` vici-socketen i en tjänstekatalog (`unix://.../charon.vici`)?
-pub fn uri_ok(uri: &str) -> bool {
-    uri.strip_prefix("unix://")
-        .and_then(|p| p.strip_suffix(&format!("/{VICI_SOCKET}")))
-        .is_some_and(crate::services::dir_ok)
 }
 
 /// Raderna ur `swanctl`:s utskrift som visar SA:erna. Meddelanden om
@@ -523,6 +527,25 @@ pub fn sa_summary(output: &str) -> String {
         }
         if t.contains("INSTALLED") && t.contains("ESP") {
             child += 1;
+        }
+        // strongSwan 5.9: "in  c1234567,  84 bytes,  1 packets,  3s ago" och
+        // "out c7654321,  84 bytes,  1 packets,  3s ago".
+        let dir_in = t.starts_with("in ");
+        if (dir_in || t.starts_with("out ")) && !t.contains("bytes_") {
+            let toks: Vec<&str> = t.split([',', ' ', '(']).filter(|x| !x.is_empty()).collect();
+            for (i, w) in toks.iter().enumerate().skip(1) {
+                let Ok(n) = toks[i - 1].parse::<u64>() else {
+                    continue;
+                };
+                match (*w, dir_in) {
+                    ("bytes", true) => bin += n,
+                    ("bytes", false) => bout += n,
+                    ("packets" | "pkts", true) => pin += n,
+                    ("packets" | "pkts", false) => pout += n,
+                    _ => {}
+                }
+            }
+            continue;
         }
         // "AES_CBC-256/HMAC_SHA2_256_128, 84 bytes_i (1 pkts, 3s ago), 84 bytes_o (1 pkts, 3s ago)"
         for (key, bytes, pkts) in [("bytes_i", &mut bin, &mut pin), ("bytes_o", &mut bout, &mut pout)] {
@@ -812,13 +835,13 @@ mod tests {
 
     #[test]
     fn strongswan_konfigurationen_ar_egen_per_katalog() {
-        let c = strongswan_conf("/run/natlabb/svc/gw1/s0");
-        assert!(c.contains("socket = unix:///run/natlabb/svc/gw1/s0/charon.vici"));
-        assert!(c.contains("path = /run/natlabb/svc/gw1/s0/error.log"));
+        let c = strongswan_conf();
+        // Sökvägarna är de som charon ser i sin egen mountnamnrymd.
+        assert!(c.contains("path = /run/charon.log"));
+        assert!(!c.contains("/run/natlabb"));
         // stroke (charon.ctl) laddas inte.
         assert!(!c.contains("stroke"));
         assert_eq!(c.matches('{').count(), c.matches('}').count());
-        assert_ne!(c, strongswan_conf("/run/natlabb/svc/gw2/s0"));
     }
 
     #[test]
@@ -843,22 +866,15 @@ mod tests {
         let sc = start_script();
         assert!(sc.contains("unshare -m"));
         assert!(sc.contains("mount --bind"));
-        assert!(sc.contains("swanctl --load-all --uri"));
+        assert!(sc.contains("--propagation private"));
+        assert!(sc.contains("mount --bind \"$1/run\" /run"));
+        assert!(sc.contains("nsenter -t"));
+        assert!(sc.contains("swanctl --load-all"));
+        assert!(!sc.contains("/var/run/charon.pid"));
         assert!(!sc.contains("charon.ctl"));
         let list = list_sas_argv("gw1", &n.ns.services[0], 0);
-        assert_eq!(
-            list,
-            [
-                "swanctl",
-                "--list-sas",
-                "--uri",
-                "unix:///run/natlabb/svc/gw1/s0/charon.vici"
-            ]
-        );
-        assert!(uri_ok(&list[3]));
-        assert!(!uri_ok("unix:///run/charon.vici"));
-        assert!(!uri_ok("unix:///run/natlabb/svc/gw1/s0/x.vici"));
-        assert!(!uri_ok("tcp://10.0.0.1:4502"));
+        assert_eq!(list[0..4], ["sh", "-c", sas_script(), SAS_NAME]);
+        assert_eq!(list[4], "/run/natlabb/svc/gw1/s0");
         // Två gateways får olika kataloger, alltså olika socketar och pid-filer.
         let other = start_argv_with(t.node(b).unwrap(), 0, CHARON_PATHS[0]);
         assert_ne!(start[4], other[4]);
@@ -881,6 +897,15 @@ natlabb: #1, ESTABLISHED, IKEv2, e655ae0ad4c59a02_i* 09e904a7835a87a4_r\n\
         assert_eq!(
             s,
             "1 IKE-SA, 1 CHILD-SA, in 336 byte (4 paket), ut 252 byte (3 paket)"
+        );
+        // Formatet i strongSwan 5.9.
+        let out59 = "natlabb: #1, ESTABLISHED, IKEv2, a_i* b_r\n\
+  net: #1, reqid 1, INSTALLED, TUNNEL, ESP:AES_CBC-256/HMAC_SHA2_256_128/MODP_2048\n\
+    in  c1234567,   168 bytes,     2 packets,     1s ago\n\
+    out c7654321,    84 bytes,     1 packets,     1s ago\n";
+        assert_eq!(
+            sa_summary(out59),
+            "1 IKE-SA, 1 CHILD-SA, in 168 byte (2 paket), ut 84 byte (1 paket)"
         );
         assert_eq!(sa_summary(""), "ingen SA är uppe");
         assert!(!clean_output(out).contains("plugin"));

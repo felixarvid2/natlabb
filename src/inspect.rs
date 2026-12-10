@@ -918,7 +918,7 @@ mod tests {
                 ["ip", "-n", "gw1", "-j", ..] => Ok("[]".into()),
                 ["ip", "netns", "exec", "gw1", "cat", ..] => Ok("1\n".into()),
                 ["ip", "netns", "exec", "gw1", "nft", ..] => anyhow::bail!("ingen nft"),
-                ["swanctl", "--list-sas", "--uri", uri] if uri.ends_with("/gw1/s0/charon.vici") => {
+                ["sh", "-c", _, name, dir] if *name == crate::ipsec::SAS_NAME && dir.ends_with("/gw1/s0") => {
                     Ok(sas.into())
                 }
                 _ => anyhow::bail!("oväntat {a:?}"),
