@@ -42,6 +42,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::model::{Node, NodeId, NodeKind, PortSecurity, PortSecurityAction, Topology, mac_normalized};
@@ -109,6 +110,8 @@ pub fn path_ok(p: &str) -> bool {
 pub struct SecuredPort<'a> {
     /// Gränssnittets namn på switchen, t.ex. `v-pc1`.
     pub ifname: String,
+    /// Gränssnittet ska vara uppe enligt ritningen.
+    pub up: bool,
     pub cfg: &'a PortSecurity,
 }
 
@@ -133,6 +136,7 @@ pub fn secured_ports<'a>(t: &'a Topology, n: &Node) -> Vec<SecuredPort<'a>> {
         }
         out.push(SecuredPort {
             ifname: p.ifname,
+            up: ep.iface.up,
             cfg,
         });
     }
@@ -488,14 +492,14 @@ pub fn reset_argv(t: &Topology, id: NodeId, ifname: &str) -> Option<Vec<Vec<Stri
 }
 
 /// En inlärd MAC-adress och om den ligger kvar (sticky).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LearnedMac {
     pub mac: String,
     pub sticky: bool,
 }
 
 /// Läget för en port security-port, läst ur kärnan.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PortState {
     /// Adresser porten har lärt sig (statiska adresser står i modellen).
     pub learned: Vec<LearnedMac>,
@@ -686,10 +690,20 @@ pub fn parse_ovs(text: &str, ports: &BTreeMap<i64, String>) -> BTreeMap<String, 
 }
 
 /// En rad ur kärnloggen som en överträdelse har loggat.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Violation {
     pub time: String,
     pub text: String,
+}
+
+/// MAC-adressen som står i en loggrad, om den finns. Det är den främmande
+/// adressen som utlöste överträdelsen. nft skriver den som `MAC=` i IP-paket
+/// och som `MACSRC=` i ARP-paket.
+pub fn logged_mac(v: &Violation) -> Option<String> {
+    v.text
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("MAC=").or_else(|| w.strip_prefix("MACSRC=")))
+        .and_then(mac_normalized)
 }
 
 /// Tolkar `dmesg` och tar bara med Nätlabbs egna överträdelser på porten.
@@ -745,8 +759,15 @@ mod tests {
             let (mut t, sw, _, l) = lab(kind);
             t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
             let n = t.node(sw).unwrap();
-            assert_eq!(secured_ports(&t, n).len(), 1, "{kind:?}");
+            let ports = secured_ports(&t, n);
+            assert_eq!(ports.len(), 1, "{kind:?}");
+            assert!(ports[0].up);
         }
+        // Ett gränssnitt som ritningen har stängt av är inte uppe.
+        let (mut t, sw, _, l) = lab(NodeKind::Switch);
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
+        t.link_mut(l).unwrap().a.iface.up = false;
+        assert!(!secured_ports(&t, t.node(sw).unwrap())[0].up);
         // Port security utanför en switch hör inte hit (validate varnar).
         let (mut t, sw, pc, l) = lab(NodeKind::OvsSwitch);
         t.link_mut(l).unwrap().b.iface.port_security = Some(PortSecurity::default());
@@ -1115,5 +1136,22 @@ mod tests {
         assert_eq!(v[0].time, "1102.051833");
         assert!(v[0].text.starts_with("natlabb ps v-pc1 "));
         assert!(parse_log("", "v-pc1").is_empty());
+        // Den främmande adressen står i loggraden (nft skriver den med versaler).
+        assert_eq!(logged_mac(&v[0]).as_deref(), Some("02:00:00:00:00:99"));
+        assert_eq!(
+            logged_mac(&Violation {
+                time: "1".into(),
+                text: "natlabb ps v-pc1 IN=a OUT=b ARP MACSRC=02:00:00:00:00:AA".into(),
+            })
+            .as_deref(),
+            Some("02:00:00:00:00:aa")
+        );
+        assert_eq!(
+            logged_mac(&Violation {
+                time: "1".into(),
+                text: "mac=02:00:00:00:00:99".into(),
+            }),
+            None
+        );
     }
 }

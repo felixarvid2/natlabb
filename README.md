@@ -80,6 +80,23 @@ En Linuxbrygga får `vlan_filtering 1` när någon port har VLAN, och standardpo
 
 Mallen **01b** och **nordvik** visar VLAN i Open vSwitch. På samma sätt fungerar VLAN mellan två Linux-switchar: `tests/real_l2_l3.rs` bygger två VLAN över en trunk och kontrollerar att datorer i samma VLAN når varandra och att olika VLAN är isolerade.
 
+## Port security på switchar
+
+Både **Switch (brygga)** och **Switch (Open vSwitch)** har port security på portarna. Markera kabeln till switchen och slå på **Port security på porten** i högerpanelen:
+
+- **Högsta antal MAC-adresser:** statiska och inlärda adresser räknas tillsammans. En ny adress får inte plats när porten redan är full.
+- **Tillåtna MAC-adresser:** adresser som alltid släpps igenom, utöver dem porten lär sig.
+- **Sticky:** inlärda adresser ligger kvar. Annars glöms de efter en stund utan trafik.
+- **Vid överträdelse:** **skydda** släpper paketet utan att räkna det, **begränsa** släpper och räknar/loggar det, och **stäng av porten** stänger porten tills den återställs.
+
+En Linuxbrygga bygger reglerna med nftables i familjen `bridge`, en tabell per switch (`natlabb_ps_<nodens id>`), och en främmande adress loggas i kärnloggen. Open vSwitch bygger reglerna som OpenFlow-flöden med `ovs-ofctl`, och överträdelserna räknas i släppregeln.
+
+Inspektorn visar portens läge, de statiska, sticky och dynamiska adresserna, antalet överträdelser och de senaste överträdelserna, och knappen **Återställ port** tömmer de inlärda adresserna, nollställer räknarna och slår på porten igen. När åtgärden är **stäng av porten** stänger en vakt porten när en överträdelse syns, och **Återställ port** startar också vakten på nytt.
+
+**Felsök nätet** rapporterar en port som port security har stängt av, med den främmande MAC-adressen som orsak och ett förslag att lägga den bland de tillåtna. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_interface`: `port_security`, `port_security_max_macs`, `port_security_allowed`, `port_security_sticky` och `port_security_action`, och återställa en port med `natlabb_reset_port`. I terminalen gör `sudo natlabb port-reset FIL SWITCH PORT` samma sak.
+
+Mallen **Port security på en switch** har två datorer på en switch där varje port bara får använda en MAC-adress. Riktigt test i `tests/real_l2_l3.rs` visar att en inlärd dator når nätet, att en annan MAC stoppas och att avstängning stänger porten.
+
 ## DHCP
 
 Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett VLAN-subgränssnitt. Markera enheten, välj gränssnittet i högerpanelen och ställ in:
@@ -399,7 +416,7 @@ Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj 
 
 1. Välj **Från** och **Till**. Det kan vara en enhet eller en IP-adress.
 2. **Följ vägen** markerar vägen på ritningen med gröna, numrerade hopp. Stannar paketet någonstans markeras det i rött, med orsaken. Vägen följer NAT: källadressen blir WAN-adressen ut genom en Linux-router, och en vidarebefordrad port skrivs om (DNAT) till den interna adressen.
-3. **Sök fel i hela nätet** letar efter vanliga fel: saknad adress, saknad route, fel default gateway, gränssnitt som är nere, fel nätmask, VLAN- och trunkproblem, att vidarebefordran av routern är av, saknad returroute, brandväggsregler och att nätet inte är byggt.
+3. **Sök fel i hela nätet** letar efter vanliga fel: saknad adress, saknad route, fel default gateway, gränssnitt som är nere, fel nätmask, VLAN- och trunkproblem, att vidarebefordran av routern är av, saknad returroute, brandväggsregler, en port som port security har stängt av (med den främmande MAC-adressen) och att nätet inte är byggt.
 
 Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett förslag på åtgärd. Fyndet pekar också på en port som inte vidarebefordras och på standardbrandväggens nej till direkt trafik från WAN. Brandväggens zoner och regler känner Nätlabb till, så vägen visar vilken regel eller zon som släpper igenom eller stoppar paketet och fyndet är verifierat. En fri `nft`-text går inte att tolka, så den är alltid en hypotes. **Tillämpa…** visar ändringen och frågar först.
 
@@ -490,6 +507,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | lastbalanserare | Två webbservrar bakom en lastbalanserare (HAProxy) och en klient på en switch, nät 10.40.0.0/24 |
 | proxyserver | En proxyserver (Squid), en webbserver (Nginx) och en klient på en switch, nät 10.55.0.0/24 |
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
+| portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 
 ## Egna skript och nät som redan finns
 
@@ -555,9 +573,9 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
+Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -566,7 +584,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, portsecurity)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
@@ -575,6 +593,7 @@ sudo natlabb teardown FIL [--force] [--dry-run]
 natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
+sudo natlabb port-reset FIL SWITCH PORT  # återställer en port security-port
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
 natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)

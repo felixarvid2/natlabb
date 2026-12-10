@@ -35,7 +35,11 @@ use crate::addressing::{self, L2Segment};
 use crate::control::Edit;
 use crate::firewall;
 use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
-use crate::model::{FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, Topology, VlanMode};
+use crate::model::{
+    FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, PortSecurity, PortSecurityAction,
+    Topology, VlanMode, mac_normalized,
+};
+use crate::portsecurity;
 
 /// Hur säkert ett fynd är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +77,8 @@ pub enum Problem {
     NoReturnRoute,
     /// Nätet är inte byggt, eller skiljer sig från ritningen.
     NotBuilt,
+    /// Port security har stängt av en switchport efter en överträdelse.
+    PortSecurity,
     /// Annat.
     Other,
 }
@@ -382,11 +388,40 @@ fn edit_iface(
         up,
         vlan,
         bridged: None,
+        port_security: None,
+        port_security_max_macs: None,
+        port_security_allowed: None,
+        port_security_sticky: None,
+        port_security_action: None,
     }
 }
 
 fn edit_up(device: &str, iface: &str) -> Edit {
     edit_iface(device, iface, None, Some(true), None)
+}
+
+/// Lägg `mac` bland portens tillåtna adresser (och höj högsta antalet om det
+/// behövs), så att en avstängd port kan öppnas igen utan att stängas av på nytt.
+fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> Edit {
+    let mut allowed: Vec<String> = cfg.allowed.iter().filter_map(|a| mac_normalized(a)).collect();
+    if !allowed.iter().any(|a| a.as_str() == mac) {
+        allowed.push(mac.to_string());
+    }
+    let max = cfg.max_macs.max(allowed.len() as u16);
+    Edit::SetInterface {
+        device: device.into(),
+        iface: iface.into(),
+        addrs: None,
+        mtu: None,
+        up: None,
+        vlan: None,
+        bridged: None,
+        port_security: None,
+        port_security_max_macs: (max != cfg.max_macs).then_some(max),
+        port_security_allowed: Some(allowed),
+        port_security_sticky: None,
+        port_security_action: None,
+    }
 }
 
 /// Några rader ur en nft-regeluppsättning som säger något om vad som stoppas.
@@ -2104,6 +2139,24 @@ fn trace_with(
     })
 }
 
+/// "1 överträdelse" eller "3 överträdelser".
+fn violations_text(n: u64) -> String {
+    if n == 1 {
+        "1 överträdelse".to_string()
+    } else {
+        format!("{n} överträdelser")
+    }
+}
+
+/// "1 MAC-adress" eller "3 MAC-adresser".
+fn max_macs_text(n: u16) -> String {
+    if n == 1 {
+        "1 MAC-adress".to_string()
+    } else {
+        format!("{n} MAC-adresser")
+    }
+}
+
 /// Letar efter fel i hela nätet (utan en särskild väg): gatewayer utanför
 /// sitt nät, gränssnitt nere, olika nätmasker i ett segment, routrar utan
 /// vidarebefordran, VLAN som inte möts, modell och verklighet som skiljer sig.
@@ -2370,6 +2423,78 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             );
         }
     }
+    // En port som port security har stängt av.
+    if let Some(live) = live {
+        let host = live.ns.get("");
+        for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
+            let Some(ps) = live.port_security.get(&n.name) else {
+                continue;
+            };
+            for p in portsecurity::secured_ports(t, n) {
+                if !p.up || p.cfg.violation != PortSecurityAction::Shutdown {
+                    continue;
+                }
+                let Some(st) = ps.ports.get(&p.ifname) else {
+                    continue;
+                };
+                let log = ps.log.get(&p.ifname).and_then(|v| v.last());
+                let mac = log.and_then(portsecurity::logged_mac);
+                let down = host.is_some_and(|s| s.links.iter().any(|l| l.name == p.ifname && !l.admin_up));
+                // Utan en räknad överträdelse kan porten ha stängts av något
+                // annat, och då är det inget fynd för port security.
+                if !down || (st.violations == 0 && log.is_none()) {
+                    continue;
+                }
+                let mut ev = vec![
+                    format!("{}: nere i kärnan (port security har stängt av den)", p.ifname),
+                    format!(
+                        "{}: port security är på, högst {}, åtgärden är \"stäng av porten\"",
+                        p.ifname,
+                        max_macs_text(p.cfg.max_macs)
+                    ),
+                ];
+                if st.violations > 0 {
+                    ev.push(format!(
+                        "{}: {} har stoppats",
+                        p.ifname,
+                        violations_text(st.violations)
+                    ));
+                }
+                if let Some(l) = log {
+                    ev.push(format!("{}: {}", l.time, l.text));
+                }
+                let message = match &mac {
+                    Some(m) => format!(
+                        "Port security stängde av {} i {}: MAC-adressen {m} är inte tillåten.",
+                        p.ifname, n.name
+                    ),
+                    None => format!(
+                        "Port security stängde av {} i {} efter {}.",
+                        p.ifname,
+                        n.name,
+                        violations_text(st.violations)
+                    ),
+                };
+                let (fix_text, fix) = match &mac {
+                    Some(m) => (
+                        format!(
+                            "Lägg till {m} bland de tillåtna om den hör hemma på porten, och tryck \
+                             Återställ port. Annars tar du bort datorn som använder adressen."
+                        ),
+                        vec![edit_ps_allowed(&n.name, &p.ifname, p.cfg, m)],
+                    ),
+                    None => (
+                        "Kontrollera vilken MAC-adress som försökte använda porten, lägg till den \
+                         bland de tillåtna om den hör hemma där, och tryck Återställ port."
+                            .to_string(),
+                        vec![],
+                    ),
+                };
+                out.push(verified(Problem::PortSecurity, Some(n.id), message).with(ev, &fix_text, fix));
+            }
+        }
+    }
+
     // Subgränssnitt vars VLAN inte släpps igenom.
     for i in 0..ctx.ifs.len() {
         let f = &ctx.ifs[i];
@@ -3512,6 +3637,110 @@ mod tests {
                 .iter()
                 .any(|f| f.problem == Problem::VlanMismatch)
         );
+    }
+
+    fn port_security_live(
+        t: &Topology,
+        sw: NodeId,
+        iface: &str,
+        up: bool,
+        violations: u64,
+        log: Option<crate::portsecurity::Violation>,
+    ) -> LiveState {
+        use crate::inspect::PortSecurityLive;
+        use crate::portsecurity::PortState;
+        let mut live = LiveState::default();
+        let mut ps = PortSecurityLive::default();
+        ps.ports.insert(
+            iface.into(),
+            PortState {
+                learned: vec![],
+                violations,
+            },
+        );
+        if let Some(l) = log {
+            ps.log.insert(iface.into(), vec![l]);
+        }
+        live.port_security.insert(t.node(sw).unwrap().name.clone(), ps);
+        live.ns.insert(
+            "".into(),
+            NsState {
+                links: vec![LinkInfo {
+                    name: iface.into(),
+                    admin_up: up,
+                    oper_up: up,
+                    addrs: vec![],
+                    mtu: 1500,
+                    mac: String::new(),
+                    master: String::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        live
+    }
+
+    #[test]
+    fn troubleshoot_reports_port_security_shutdown() {
+        let (mut t, sw, _, _, la, _) = lan();
+        end_mut(&mut t, la, sw).port_security = Some(PortSecurity {
+            violation: PortSecurityAction::Shutdown,
+            ..PortSecurity::default()
+        });
+        let live = port_security_live(
+            &t,
+            sw,
+            "v-pc1",
+            false,
+            1,
+            Some(crate::portsecurity::Violation {
+                time: "12.5".into(),
+                text: "natlabb ps v-pc1 IN=v-pc1 OUT=v-pc2 MACSRC=02:00:00:00:00:99".into(),
+            }),
+        );
+        let f = troubleshoot(&t, Some(&live));
+        let ps = find_in(&f, Problem::PortSecurity);
+        assert_eq!(ps.certainty, Certainty::Verified);
+        assert_eq!(ps.node, Some(sw));
+        assert!(ps.message.contains("v-pc1") && ps.message.contains("02:00:00:00:00:99"));
+        assert!(ps.evidence.iter().any(|e| e.contains("1 överträdelse")));
+        // Förslaget lägger adressen bland de tillåtna.
+        assert!(
+            matches!(&ps.fix[0], Edit::SetInterface { port_security_allowed: Some(a), .. }
+                if a == &["02:00:00:00:00:99"])
+        );
+
+        // En port som är uppe är inte stängd av port security.
+        let live = port_security_live(&t, sw, "v-pc1", true, 3, None);
+        assert!(
+            troubleshoot(&t, Some(&live))
+                .iter()
+                .all(|f| f.problem != Problem::PortSecurity)
+        );
+        // Utan överträdelser kan porten ha stängts av något annat.
+        let live = port_security_live(&t, sw, "v-pc1", false, 0, None);
+        assert!(
+            troubleshoot(&t, Some(&live))
+                .iter()
+                .all(|f| f.problem != Problem::PortSecurity)
+        );
+        // Åtgärden "begränsa" stänger inte av porten.
+        end_mut(&mut t, la, sw).port_security = Some(PortSecurity {
+            violation: PortSecurityAction::Restrict,
+            ..PortSecurity::default()
+        });
+        let live = port_security_live(&t, sw, "v-pc1", false, 3, None);
+        assert!(
+            troubleshoot(&t, Some(&live))
+                .iter()
+                .all(|f| f.problem != Problem::PortSecurity)
+        );
+    }
+
+    fn find_in(f: &[Finding], p: Problem) -> &Finding {
+        f.iter()
+            .find(|f| f.problem == p)
+            .unwrap_or_else(|| panic!("saknar {p:?}: {f:#?}"))
     }
 
     #[test]

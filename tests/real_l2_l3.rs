@@ -571,6 +571,33 @@ fn port_security_shutdown_och_aterstall() {
         "vakten ska ha stängt av porten"
     );
 
+    // Felsökningen ser att port security stängde av porten och varför.
+    let live = natlabb::inspect::collect(&t, &|argv: &[String]| -> anyhow::Result<String> {
+        let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let o = run(&a);
+        if o.ok {
+            Ok(o.stdout)
+        } else {
+            anyhow::bail!("{}", o.stderr)
+        }
+    });
+    let findings = natlabb::pathtrace::troubleshoot(&t, Some(&live));
+    let f = findings
+        .iter()
+        .find(|f| f.problem == natlabb::pathtrace::Problem::PortSecurity)
+        .unwrap_or_else(|| panic!("felsökningen saknar port security: {findings:#?}"));
+    assert!(f.message.contains("ps2-a"), "{}", f.message);
+    assert!(
+        f.message.contains("02:00:00:00:00:99"),
+        "den främmande adressen ska synas: {}",
+        f.message
+    );
+    assert!(
+        f.evidence.iter().any(|e| e.contains("överträdelse")),
+        "{:?}",
+        f.evidence
+    );
+
     // Återställ porten: de inlärda adresserna töms och porten slås på.
     let reset = natlabb::portsecurity::reset_argv(&t, sw, "ps2-a").expect("ingen port att återställa");
     for argv in reset {

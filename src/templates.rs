@@ -2,7 +2,7 @@
 
 use crate::model::{
     Appliance, Backend, DhcpRelay, DhcpServer, FirewallAction, FirewallProto, FirewallRule, FirewallZone,
-    Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan,
+    Iface, LinkId, NodeId, NodeKind, PortSecurity, PortSecurityAction, SubIface, Topology, VlanMode, Vxlan,
 };
 
 pub struct Template {
@@ -79,6 +79,12 @@ pub fn all() -> Vec<Template> {
             title: "Brandvägg med DMZ",
             description: "En brandvägg med ett innernät och en DMZ, en webbserver i DMZ och en klient.",
             build: brandvagg,
+        },
+        Template {
+            id: "portsecurity",
+            title: "Port security på en switch",
+            description: "Två datorer på en switch där varje port bara får använda en MAC-adress.",
+            build: portsecurity,
         },
     ]
 }
@@ -310,6 +316,35 @@ fn brandvagg() -> Topology {
                nätet och hämta sidan från pc1 med curl http://10.71.0.10/. DMZ får bara svara \
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
+        .into();
+    t
+}
+
+/// Två datorer på en switch där varje port har port security: bara en
+/// MAC-adress per port, sticky, och porten stängs av vid en överträdelse.
+fn portsecurity() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let a = node(&mut t, NodeKind::Pc, "pc1", [200.0, 360.0]);
+    let b = node(&mut t, NodeKind::Pc, "pc2", [600.0, 360.0]);
+    for (n, addr) in [(a, "10.50.0.10/24"), (b, "10.50.0.20/24")] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        end(&mut t, l, sw).port_security = Some(PortSecurity {
+            max_macs: 1,
+            sticky: true,
+            violation: PortSecurityAction::Shutdown,
+            ..PortSecurity::default()
+        });
+    }
+    t.name = "Port security på en switch".into();
+    t.notes = "pc1 och pc2 sitter på var sin port i br0. Port security tillåter en MAC-adress \
+               per port och stänger av porten vid en överträdelse. Starta nätet och pinga mellan \
+               datorerna; båda når varandra. Koppla in en annan dator, eller ändra en port till \
+               en främmande MAC-adress, så stängs porten av och felsökningen visar varför. \
+               Öppna den igen med Återställ port i inspektorn, eller med natlabb_reset_port."
         .into();
     t
 }
@@ -624,7 +659,8 @@ mod tests {
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
-                "brandvagg"
+                "brandvagg",
+                "portsecurity"
             ]
         );
     }
@@ -766,6 +802,27 @@ mod tests {
         assert_eq!(pc.appliance, Appliance::None);
         assert!(pc.ns.services.is_empty());
         assert_eq!(pc.ns.gateway, "10.70.0.1");
+        assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+    }
+
+    #[test]
+    fn portsecurity_template_has_port_security() {
+        let t = portsecurity();
+        assert_eq!(t.nodes.len(), 3);
+        assert_eq!(t.links.len(), 2);
+        let sw = t.nodes.iter().find(|n| n.name == "br0").unwrap();
+        assert_eq!(sw.kind, NodeKind::Switch);
+        for l in &t.links {
+            let ps = l.a.iface.port_security.as_ref().unwrap();
+            assert_eq!(ps.max_macs, 1);
+            assert!(ps.sticky);
+            assert_eq!(ps.violation, PortSecurityAction::Shutdown);
+        }
+        // Båda datorerna har en adress i samma nät.
+        for name in ["pc1", "pc2"] {
+            let pc = t.nodes.iter().find(|n| n.name == name).unwrap();
+            assert_eq!(pc.kind, NodeKind::Pc);
+        }
         assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
     }
 
