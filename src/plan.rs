@@ -897,10 +897,12 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        // Nodens egen nft-text och Linux-routerns NAT och brandvägg.
-        let rules = crate::nat::script(n);
-        if !rules.trim().is_empty() {
-            c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
+        // Nodens egen nft-text, Linux-routerns NAT och brandväggen i `natlabb_fw`.
+        // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
+        for rules in [crate::nat::script(n), crate::firewall::script(n)] {
+            if !rules.trim().is_empty() {
+                c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
+            }
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
@@ -1918,6 +1920,77 @@ mod tests {
         let sh = to_shell_script(&p, false);
         assert!(sh.contains("ip netns exec nat-r nft -f - <<'EOF'"));
         assert!(sh.contains("add table ip natlabb\nflush table ip natlabb\n"));
+    }
+
+    #[test]
+    fn brandvaggen_kors_med_nft_och_anger_undo() {
+        use crate::model::{FirewallAction, FirewallProto, FirewallRule, FirewallZone};
+        let mut t = Topology::default();
+        let r = named(&mut t, NodeKind::Router, "fw-r");
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.forwarding = true;
+            n.ns.firewall_zones = vec![
+                FirewallZone {
+                    name: "inside".into(),
+                    ifaces: vec!["eth0".into()],
+                    policy: FirewallAction::Allow,
+                },
+                FirewallZone {
+                    name: "outside".into(),
+                    ifaces: vec!["eth1".into()],
+                    policy: FirewallAction::Deny,
+                },
+            ];
+            n.ns.firewall_rules = vec![
+                FirewallRule {
+                    in_zone: "inside".into(),
+                    out_zone: "outside".into(),
+                    proto: FirewallProto::Icmp,
+                    action: FirewallAction::Allow,
+                    log: true,
+                    ..FirewallRule::default()
+                },
+                FirewallRule {
+                    in_zone: "outside".into(),
+                    out_zone: "inside".into(),
+                    proto: FirewallProto::Icmp,
+                    action: FirewallAction::Deny,
+                    ..FirewallRule::default()
+                },
+            ];
+        }
+        let p = build_plan(&t, &PlanOptions::default());
+        let st = p.steps.iter().find(|s| s.title == "Brandvägg och NAT").unwrap();
+        let c = st
+            .cmds
+            .iter()
+            .find(|c| {
+                c.argv.len() == 6 && c.argv[4] == "nft" && c.argv[5].starts_with("add table ip natlabb_fw")
+            })
+            .expect("brandväggsreglerna saknas");
+        assert!(c.argv[5].contains(
+            "iifname { \"eth0\" } oifname { \"eth1\" } ip protocol icmp \
+             log prefix \"natlabb regel 1 \" counter accept comment \"regel 1\""
+        ));
+        assert!(c.argv[5].contains(
+            "iifname { \"eth1\" } oifname { \"eth0\" } ip protocol icmp counter drop comment \"regel 2\""
+        ));
+        // Kommandot klarar behörighetskontrollen, och tabellen får ett undo.
+        assert!(crate::allow::check(&c.argv).is_ok());
+        let undo: Vec<String> = ["ip", "netns", "exec", "fw-r", "nft", "delete table ip natlabb_fw"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(c.undo.as_deref(), Some(undo.as_slice()));
+        // Skriptet blir en heredoc även för brandväggen.
+        let sh = to_shell_script(&p, false);
+        assert!(sh.contains(
+            "ip netns exec fw-r nft -f - <<'EOF'\n\
+             add table ip natlabb_fw\n\
+             flush table ip natlabb_fw\n\
+             table ip natlabb_fw {"
+        ));
     }
 
     #[test]

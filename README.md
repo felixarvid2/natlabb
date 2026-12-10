@@ -318,6 +318,15 @@ port utan WAN-port och för ett mål som inte är en giltig IPv4-adress. Riktigt
 `tests/real_nat.rs`: en dator bakom NAT når en server utanför, servern ser routerns WAN-adress,
 portvidarebefordran når webbservern bakom routern och brandväggen nekar annan trafik in från WAN.
 
+Den virtuella brandväggens zoner och regler (nodens `firewall_zones` och `firewall_rules`) skrivs
+i en egen tabell `natlabb_fw` i samma namnrymd. Etablerade och relaterade förbindelser släpps
+igenom först, sedan gäller reglerna i ordning med räknare och valfri loggning, och sist zonen
+standardpolicy. Tabellen töms före den skrivs, så en omstart inte dubblerar reglerna. Valideringen
+varnar för en zon utan namn eller giltigt gränssnitt, för samma gränssnitt i flera zoner, för en
+regel med okänd zon, källa eller mål och för en port utan portprotokoll. Riktigt test i
+`tests/real_firewall.rs`: en ping som en regel tillåter går fram, en ping som en regel nekar
+stoppas, och räknarna för båda reglerna ökar.
+
 Liveinfon för en Linux-router har **NAT-tabell** med reglerna per kedja, lästa ur
 `nft list table ip natlabb`, och **Aktiva förbindelser**, lästa ur `conntrack -L` i routerns
 namnrymd. Förbindelserna visar den privata adressen bakom routern och den maskerade adressen som

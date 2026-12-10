@@ -1669,6 +1669,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     for p in crate::nat::problems(n) {
         warning(out, Some(id), None, p);
     }
+    // Brandväggens zoner och regler.
+    for p in crate::firewall::problems(n) {
+        warning(out, Some(id), None, p);
+    }
     let wan = n.ns.nat_iface.trim();
     if !wan.is_empty()
         && (!ifnames.is_empty() || !subnames.is_empty())
@@ -2364,6 +2368,43 @@ mod tests {
         assert!(has(&validate(&t), Severity::Error, "Brandväggsreglerna"));
         t.node_mut(r).unwrap().ns.nft = "table inet x { }".into();
         assert!(!has_errors(&validate(&t)));
+    }
+
+    #[test]
+    fn brandvaggen_varnar_for_zoner_och_regler() {
+        use crate::model::{FirewallAction, FirewallProto, FirewallRule, FirewallZone};
+        let mut t = Topology::default();
+        let r = t.add_node(Router, [0.0, 0.0]);
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.forwarding = true;
+            n.ns.firewall_zones = vec![
+                FirewallZone {
+                    name: String::new(),
+                    ifaces: vec!["eth0".into()],
+                    policy: FirewallAction::Deny,
+                },
+                FirewallZone {
+                    name: "inside".into(),
+                    ifaces: vec!["eth 9".into()],
+                    policy: FirewallAction::Allow,
+                },
+            ];
+            n.ns.firewall_rules = vec![FirewallRule {
+                in_zone: "dmark 1".into(),
+                source: "10.0.0.300".into(),
+                proto: FirewallProto::Any,
+                port: 80,
+                ..FirewallRule::default()
+            }];
+        }
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "saknar namn"));
+        assert!(has(&ps, Severity::Warning, "inga giltiga gränssnitt"));
+        assert!(has(&ps, Severity::Warning, "varken en zon"));
+        assert!(has(&ps, Severity::Warning, "inte en giltig IPv4-adress"));
+        assert!(has(&ps, Severity::Warning, "använder inga portar"));
     }
 
     #[test]

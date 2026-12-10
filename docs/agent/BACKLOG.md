@@ -411,11 +411,19 @@ Gemensamt för uppgifterna nedan:
   `log prefix`, åtgärden och `comment`, zonernas standardpolicy sist och `policy drop`.
   Enhetstester i `src/firewall.rs` och `src/model.rs` täcker filen, ordningen, gränssnitt
   och adresser, felformade fält, varningarna, gamla labbfiler och en JSON-runda.
-- [ ] Brandväggen i planen och säkerheten.
+- [x] Brandväggen i planen och säkerheten.
   Planen kör `firewall::script` med `nft` i nodens namnrymd och `annotate` ger tabellen ett
   `undo`. `allow.rs` tillåter bara det fasta `nft`-anropet, `deps.rs` och paketets `Suggests`
   har `nftables`, och `validate` varnar via `firewall::problems`. Riktigt test i
   `tests/real_firewall.rs`: tillåten trafik går fram, nekad stoppas och räknarna ökar.
+  Klart: Planen skriver brandväggstabellen `natlabb_fw` med `nft` i nodens namnrymd, i samma
+  steg som NAT:en, och `annotate` ger tabellen `nft delete table ip natlabb_fw` som `undo`.
+  `allow.rs` tillåter för en ändring bara ett helt regelverk i en namnrymd (`nft REGELVERK`
+  eller `nft -f -`) och för läsning `nft [-a -n -s -j] list ...`. `deps.rs` har `nftables`
+  sedan Linux-routern, och paketet har det i `Recommends` (starkare än `Suggests`), så inget
+  mer behövdes där. `validate` varnar genom `firewall::problems`. `tests/real_firewall.rs`
+  visar att en tillåten ping går fram, att en nekad ping stoppas och att räknarna för båda
+  reglerna ökar. README beskriver tabellen och valideringen.
 - [ ] Brandväggen i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "Brandvägg" skapar en router med zoner och regler och en egen ikon.
   Inspektorn får en tabell med zonerna (namn, gränssnitt och standardpolicy) och reglerna
