@@ -440,6 +440,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Delete;
         }
         ["ovs-vsctl", rest @ ..] => ovs(&mut i, st, c, rest, mark),
+        ["ovs-ofctl", rest @ ..] => ovs_ofctl(&mut i, rest),
         _ => {
             let reads = a.first() == Some(&"ip")
                 && a.iter().any(|x| matches!(*x, "show" | "list" | "ls"))
@@ -603,6 +604,18 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
         }
         ("get" | "list" | "find" | "show" | "list-br" | "list-ports" | "br-exists", _) => {
             i.effect = Effect::Read;
+        }
+        _ => {}
+    }
+}
+
+/// `ovs-ofctl` ändrar bara flöden, inte bryggan. Flödena hör till bryggans
+/// resurs, så att förhandsgranskningen visar dem tillsammans med den.
+fn ovs_ofctl(i: &mut Info, r: &[&str]) {
+    match r {
+        ["dump-flows", ..] => i.effect = Effect::Read,
+        ["add-flow", br, ..] | ["del-flows", br, ..] => {
+            i.res = Some(Resource::new(ResKind::OvsBridge, br, None));
         }
         _ => {}
     }

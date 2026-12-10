@@ -670,16 +670,6 @@ fn check_port_security(out: &mut Vec<Problem>, n: &Node, link: LinkId, ifname: &
             ),
         );
     }
-    if n.kind == NodeKind::OvsSwitch {
-        warning(
-            out,
-            Some(n.id),
-            Some(link),
-            format!(
-                "Port security på `{ifname}` i Open vSwitch byggs ännu inte; porten lär sig som vanligt."
-            ),
-        );
-    }
 }
 
 /// Varnar när en trunk saknar ett VLAN som en accessport på samma switch
@@ -2386,15 +2376,16 @@ mod tests {
             Severity::Warning,
             "används bara på en port i en switch"
         ));
-        // Open vSwitch byggs i ett senare steg, men inställningen får inte
-        // försvinna tyst.
+        // Open vSwitch byggs nu med flöden, så inställningen är giltig.
         let mut t = Topology::default();
         let s = t.add_node(OvsSwitch, [0.0, 0.0]);
         let a = t.add_node(Pc, [0.0, 0.0]);
         let l = t.add_link(s, a);
         t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
         t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
-        assert!(has(&validate(&t), Severity::Warning, "byggs ännu inte"));
+        let ps = validate(&t);
+        assert!(!has(&ps, Severity::Warning, "Port security"), "{ps:?}");
+        assert!(!has(&ps, Severity::Error, "Port security"), "{ps:?}");
     }
 
     #[test]

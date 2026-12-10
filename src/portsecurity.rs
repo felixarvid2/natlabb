@@ -1,32 +1,52 @@
-//! Port security på switchportar i en Linuxbrygga.
+//! Port security på switchportar.
 //!
 //! En port med port security får bara använda de MAC-adresser som står i
 //! `PortSecurity::allowed` och de som porten lär sig, högst
-//! `PortSecurity::max_macs` stycken. Reglerna ligger i en egen nftables-tabell
-//! i familjen `bridge`, en per switch (`natlabb_ps_<nodens id>`) i värdens
-//! namnrymd, där switchen ligger:
+//! `PortSecurity::max_macs` stycken. Två switchtyper byggs:
 //!
-//! - Kända adresser släpps igenom av en egen regel per statisk adress.
-//! - En dynamisk mängd (`set lN`) lär sig nya adresser. Mängden har `size`
-//!   lika med det som är kvar av `max_macs` efter de statiska adresserna, så
-//!   att en ny adress inte får plats när porten redan är full. Då går
-//!   `update`-regeln inte igenom och paketet faller vidare till släppregeln.
-//!   Samma regel uppdaterar en känd adress, så att timeouten börjar om.
-//! - `sticky` lärda adresser ligger kvar (ingen timeout). Annars glöms de
-//!   efter `LEARN_SECS` sekunder utan trafik.
-//! - Vid en överträdelse släpps paketet. `restrict` och `shutdown` räknar och
-//!   loggar det också med prefixet `natlabb ps <port> `, så att liveinfon
-//!   kan visa överträdelserna.
-//!
-//! Open vSwitch byggs i ett senare steg; `secured_ports` tar bara portar i en
-//! Linuxbrygga, och `validate` varnar för port security i Open vSwitch.
+//! - I en Linuxbrygga ligger reglerna i en egen nftables-tabell i familjen
+//!   `bridge`, en per switch (`natlabb_ps_<nodens id>`) i värdens namnrymd,
+//!   där switchen ligger:
+//!   - Kända adresser släpps igenom av en egen regel per statisk adress.
+//!   - En dynamisk mängd (`set lN`) lär sig nya adresser. Mängden har `size`
+//!     lika med det som är kvar av `max_macs` efter de statiska adresserna, så
+//!     att en ny adress inte får plats när porten redan är full. Då går
+//!     `update`-regeln inte igenom och paketet faller vidare till släppregeln.
+//!     Samma regel uppdaterar en känd adress, så att timeouten börjar om.
+//!   - `sticky` lärda adresser ligger kvar (ingen timeout). Annars glöms de
+//!     efter `LEARN_SECS` sekunder utan trafik.
+//!   - Vid en överträdelse släpps paketet. `restrict` och `shutdown` räknar och
+//!     loggar det också med prefixet `natlabb ps <port> `, så att liveinfon
+//!     kan visa överträdelserna.
+//! - I en Open vSwitch ligger reglerna som OpenFlow-flöden (`ovs-ofctl`), i
+//!   tabellerna [`OVS_PORT_TABLE`] och [`OVS_VERDICT_TABLE`]:
+//!   - Ett ingressflöde per port skickar paketen till port security-tabellen
+//!     och vidare till avgörandet i tabell 201.
+//!   - Statiska adresser och inlärda adresser sätter en bit i `reg0`.
+//!   - En inlärningsregel med `learn`/`limit` lär sig nya adresser, högst
+//!     lika många som det finns plats för efter de statiska. En adress som
+//!     inte får plats lämnar biten noll och paketet släpps. Icke-sticky
+//!     adresser får `idle_timeout`, sticky får ingen timeout.
+//!   - Släppregeln räknar överträdelserna i sin paketräknare.
+//!   - Alla flöden har Nätlabbs kaka ([`OVS_COOKIE`]), så att bara Nätlabbs
+//!     egna flöden tas bort vid ombygge och nedrivning.
 
-use crate::model::{Node, NodeId, NodeKind, PortSecurity, PortSecurityAction, Topology, mac_normalized};
+use crate::model::{Node, NodeId, PortSecurity, PortSecurityAction, Topology, mac_normalized};
 
-/// Prefixet för Nätlabbs port security-tabeller.
+/// Prefixet för Nätlabbs port security-tabeller i nftables.
 pub const TABLE_PREFIX: &str = "natlabb_ps_";
 /// Hur länge en icke-sticky adress ligger kvar utan trafik.
 pub const LEARN_SECS: u32 = 300;
+
+/// Kakan (cookie) på Nätlabbs OpenFlow-flöden. Alla flöden har de här
+/// bitarna, så att ett ombygge och nedrivningen bara rör Nätlabbs egna flöden.
+pub const OVS_COOKIE: u64 = 0x4e41_544c_0000_0000;
+/// Masken som matchar [`OVS_COOKIE`] i `ovs-ofctl del-flows`.
+pub const OVS_COOKIE_MASK: u64 = 0xffff_ffff_0000_0000;
+/// OpenFlow-tabellen där port security avgör en port.
+pub const OVS_PORT_TABLE: u16 = 200;
+/// OpenFlow-tabellen som släpper igenom eller släpper paketet.
+pub const OVS_VERDICT_TABLE: u16 = 201;
 
 /// nftables-tabellen för switchen med nod-id `id`.
 pub fn table_name(id: NodeId) -> String {
@@ -40,10 +60,10 @@ pub struct SecuredPort<'a> {
     pub cfg: &'a PortSecurity,
 }
 
-/// Portarna i `n` som har port security. Bara Linuxbryggor byggs ännu.
+/// Portarna i `n` som har port security.
 pub fn secured_ports<'a>(t: &'a Topology, n: &Node) -> Vec<SecuredPort<'a>> {
     let mut out = Vec::new();
-    if n.kind != NodeKind::Switch {
+    if !n.kind.is_switch() {
         return out;
     }
     for l in t.links_of(n.id) {
@@ -138,6 +158,120 @@ pub fn script(id: NodeId, ports: &[SecuredPort]) -> String {
     s
 }
 
+/// Kakvärdet med `tag` satt i de lägre bitarna.
+fn cookie(tag: u64) -> String {
+    format!("{:#x}", OVS_COOKIE | tag)
+}
+
+/// Kommandot som tar bort Nätlabbs flöden i bryggan `br` och inga andra.
+///
+/// Alla Nätlabbs flöden har [`OVS_COOKIE`], så en kaka med mask räcker. Det
+/// tar också bort de adresser som `learn` har lagt till.
+pub fn ovs_clear_argv(br: &str) -> Vec<String> {
+    vec![
+        "ovs-ofctl".into(),
+        "del-flows".into(),
+        br.to_string(),
+        format!("cookie={:#x}/{:#x}", OVS_COOKIE, OVS_COOKIE_MASK),
+    ]
+}
+
+fn add_flow(br: &str, flow: &str) -> Vec<String> {
+    vec![
+        "ovs-ofctl".into(),
+        "add-flow".into(),
+        br.to_string(),
+        flow.to_string(),
+    ]
+}
+
+/// `ovs-ofctl`-kommandona för port security i Open vSwitch-switchen `n`.
+///
+/// Det första kommandot tar bort Nätlabbs gamla flöden, så att ett ombygge
+/// inte dubblerar dem. Sedan kommer ett ingressflöde per port, de statiska
+/// adresserna, en inlärningsregel per port med plats kvar och sist
+/// släpp- och normalreglerna i [`OVS_VERDICT_TABLE`].
+pub fn ovs_argv(n: &Node, ports: &[SecuredPort]) -> Vec<Vec<String>> {
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    let br = &n.name;
+    let mut out = vec![ovs_clear_argv(br)];
+    for (i, p) in ports.iter().enumerate() {
+        let statics = static_macs(p.cfg);
+        // Bara plats för de adresser som porten får lära sig utöver de statiska.
+        let room = (p.cfg.max_macs as usize).saturating_sub(statics.len());
+        // Paket från porten går till port security-tabellen och sedan vidare
+        // till avgörandet, där reg0 avgör om paketet släpps igenom.
+        out.push(add_flow(
+            br,
+            &format!(
+                "cookie={},table=0,priority=200,in_port={} actions=resubmit(,{}),goto_table:{}",
+                cookie(0x0100),
+                p.ifname,
+                OVS_PORT_TABLE,
+                OVS_VERDICT_TABLE
+            ),
+        ));
+        for m in &statics {
+            out.push(add_flow(
+                br,
+                &format!(
+                    "cookie={},table={},priority=110,in_port={},dl_src={} actions=load:1->NXM_NX_REG0[0]",
+                    cookie(0x0101),
+                    OVS_PORT_TABLE,
+                    p.ifname,
+                    m
+                ),
+            ));
+        }
+        if room > 0 {
+            // sticky: ingen timeout. Annars glöms adressen efter LEARN_SECS
+            // sekunder utan trafik. `limit` räknar de inlärda adresserna per
+            // port (egen kaka), och `result_dst` sätter reg0[0] till 1 bara
+            // när adressen fick plats.
+            let timeout = if p.cfg.sticky {
+                String::new()
+            } else {
+                format!(",idle_timeout={LEARN_SECS}")
+            };
+            out.push(add_flow(
+                br,
+                &format!(
+                    "cookie={},table={},priority=50,in_port={} actions=learn(table={},priority=100,cookie={}{},limit={},in_port={},dl_src,load:1->NXM_NX_REG0[0],result_dst=NXM_NX_REG0[0])",
+                    cookie(0x0102),
+                    OVS_PORT_TABLE,
+                    p.ifname,
+                    OVS_PORT_TABLE,
+                    cookie(0x1000 + i as u64),
+                    timeout,
+                    room,
+                    p.ifname
+                ),
+            ));
+        }
+        // Överträdelsen: paketet släpps och räknas i den här portens regel.
+        out.push(add_flow(
+            br,
+            &format!(
+                "cookie={},table={},priority=100,in_port={},reg0=0 actions=drop",
+                cookie(0x0103),
+                OVS_VERDICT_TABLE,
+                p.ifname
+            ),
+        ));
+    }
+    out.push(add_flow(
+        br,
+        &format!(
+            "cookie={},table={},priority=0 actions=NORMAL",
+            cookie(0x0103),
+            OVS_VERDICT_TABLE
+        ),
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,11 +297,18 @@ mod tests {
     }
 
     #[test]
-    fn bara_linuxbryggor() {
-        let (mut t, sw, _, l) = lab(NodeKind::OvsSwitch);
-        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
-        let n = t.node(sw).unwrap();
-        assert!(secured_ports(&t, n).is_empty());
+    fn bada_switchtyperna() {
+        for kind in [NodeKind::Switch, NodeKind::OvsSwitch] {
+            let (mut t, sw, _, l) = lab(kind);
+            t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
+            let n = t.node(sw).unwrap();
+            assert_eq!(secured_ports(&t, n).len(), 1, "{kind:?}");
+        }
+        // Port security utanför en switch hör inte hit (validate varnar).
+        let (mut t, sw, pc, l) = lab(NodeKind::OvsSwitch);
+        t.link_mut(l).unwrap().b.iface.port_security = Some(PortSecurity::default());
+        assert!(secured_ports(&t, t.node(pc).unwrap()).is_empty());
+        assert!(secured_ports(&t, t.node(sw).unwrap()).is_empty());
     }
 
     #[test]
@@ -228,5 +369,123 @@ mod tests {
         assert!(!s.contains("update @l0"));
         assert!(s.contains("ether saddr 02:00:00:00:00:aa counter accept"));
         assert!(s.contains("counter drop"));
+    }
+
+    fn ovs_lab() -> (Topology, NodeId, crate::model::LinkId) {
+        let (mut t, sw, _, l) = lab(NodeKind::OvsSwitch);
+        t.node_mut(sw).unwrap().name = "sw0".into();
+        (t, sw, l)
+    }
+
+    #[test]
+    fn ovs_tomt_utan_port_security() {
+        let (t, sw, _) = ovs_lab();
+        let n = t.node(sw).unwrap();
+        assert!(ovs_argv(n, &secured_ports(&t, n)).is_empty());
+    }
+
+    #[test]
+    fn ovs_floden_med_statisk_och_inlard_adress() {
+        let (mut t, sw, l) = ovs_lab();
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 3,
+            allowed: vec!["02:00:00:00:00:AA".into()],
+            sticky: false,
+            violation: PortSecurityAction::Restrict,
+        });
+        let n = t.node(sw).unwrap();
+        let argv = ovs_argv(n, &secured_ports(&t, n));
+        let lines: Vec<String> = argv.iter().map(|a| a.join(" ")).collect();
+        // Först rensas Nätlabbs gamla flöden, bara de med Nätlabbs kaka.
+        assert_eq!(argv[0][0..3], ["ovs-ofctl", "del-flows", "sw0"]);
+        assert!(argv[0][3].starts_with("cookie=0x4e41544c"), "{}", argv[0][3]);
+        assert!(argv[0][3].ends_with("/0xffffffff00000000"), "{}", argv[0][3]);
+        // Ett ingressflöde per port skickar paketen till port security-tabellen.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(",table=0,priority=200,in_port=v-pc1 ")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("actions=resubmit(,200),goto_table:201")),
+            "{lines:?}"
+        );
+        // Den statiska adressen släpps igenom och sätter reg0.
+        assert!(
+            lines.iter().any(|l| l.contains(
+                ",table=200,priority=110,in_port=v-pc1,dl_src=02:00:00:00:00:aa actions=load:1->NXM_NX_REG0[0]"
+            )),
+            "{lines:?}"
+        );
+        // Inlärning med plats för två adresser (tre minus den statiska).
+        let learn = lines
+            .iter()
+            .find(|l| l.contains("learn("))
+            .expect("ingen inlärningsregel");
+        assert!(learn.contains("limit=2"), "{learn}");
+        assert!(learn.contains("idle_timeout=300"), "{learn}");
+        assert!(
+            learn.contains("in_port=v-pc1,dl_src,load:1->NXM_NX_REG0[0],result_dst=NXM_NX_REG0[0]"),
+            "{learn}"
+        );
+        // Överträdelsen släpps och räknas i portens egen regel.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(",table=201,priority=100,in_port=v-pc1,reg0=0 actions=drop")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(",table=201,priority=0 actions=NORMAL")),
+            "{lines:?}"
+        );
+        // Alla kommandon är Nätlabbs och släpps igenom säkerhetsreglerna.
+        for a in &argv {
+            assert!(crate::allow::check(a).is_ok(), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn ovs_sticky_har_ingen_timeout() {
+        let (mut t, sw, l) = ovs_lab();
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            sticky: true,
+            violation: PortSecurityAction::Protect,
+            ..PortSecurity::default()
+        });
+        let n = t.node(sw).unwrap();
+        let argv = ovs_argv(n, &secured_ports(&t, n));
+        let learn = argv
+            .iter()
+            .map(|a| a.join(" "))
+            .find(|l| l.contains("learn("))
+            .expect("ingen inlärningsregel");
+        assert!(!learn.contains("idle_timeout"), "{learn}");
+        // Standardvärdet är en adress, så det finns plats för en inlärd adress.
+        assert!(learn.contains("limit=1"), "{learn}");
+    }
+
+    #[test]
+    fn ovs_full_port_lear_inte() {
+        let (mut t, sw, l) = ovs_lab();
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 1,
+            allowed: vec!["02:00:00:00:00:aa".into()],
+            ..PortSecurity::default()
+        });
+        let n = t.node(sw).unwrap();
+        let argv = ovs_argv(n, &secured_ports(&t, n));
+        let lines: Vec<String> = argv.iter().map(|a| a.join(" ")).collect();
+        assert!(!lines.iter().any(|l| l.contains("learn(")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("dl_src=02:00:00:00:00:aa")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("actions=drop")), "{lines:?}");
     }
 }

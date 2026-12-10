@@ -513,12 +513,24 @@ Gemensamt för uppgifterna nedan:
   routing och nedrivningens borttagning av tabellen, diffen som bara skriver om reglerna när
   port security ändras, kontrollerna i `validate.rs`, den radvisa kontrollen i `allow.rs` samt
   enhetstester och ett riktigt test för Linuxbryggan.
-- [ ] Port Security på switchar: Open vSwitch.
+- [x] Port Security på switchar: Open vSwitch.
   Samma fält på en OVS-port, byggda som flöden (`ovs-ofctl`): statiska adresser släpps
   igenom, en inlärningsregel med `learn` och `limit` för högsta antalet, timeout för
   icke-sticky och släpp (med räkning) vid överträdelse. `allow.rs` får bara lägga till och ta
   bort Nätlabbs flöden i labbets egna bryggor. Enhetstester för flödestexten och ett riktigt
   test i `tests/real_l2_l3.rs` för båda fallen (tillåten och främmande MAC).
+  Klart: `src/portsecurity.rs` skriver OpenFlow-flöden (`ovs_argv`) i tabell 0, 200 och 201:
+  ett ingressflöde per port, statiska adresser, `learn` med `limit` (platsen efter de
+  statiska), `idle_timeout` för icke-sticky och en släppregel per port som räknar
+  överträdelsen. Alla flöden har Nätlabbs kaka (`OVS_COOKIE`), och ombygge och nedrivning tar
+  bort bara dem (`cookie`/mask). `allow.rs` släpper bara igenom `add-flow` och `del-flows` med
+  Nätlabbs kaka i en brygga som inte är skyddad (och `dump-flows` för läsning), med tester för
+  tillåtna och nekade former. Planens "Port Security"-steg bygger flödena efter gränssnitten och
+  före routing; en ändrad port security skriver bara om flödena, inte bryggan. Valideringen
+  varnar inte längre för port security i Open vSwitch. Enhetstester i `portsecurity.rs`,
+  `plan.rs`, `allow.rs`, `validate.rs` och `deps.rs`; riktigt test
+  `port_security_pa_en_open_vswitch` i `tests/real_l2_l3.rs` visar både en tillåten och en
+  främmande MAC.
 - [ ] Port Security på switchar: inspektor, liveinfo och "Återställ port".
   Inspektorn får en sektion per switchport med inlärda adresser (statiska, sticky och
   dynamiska), antalet överträdelser och portens läge, samt knappen "Återställ port" som

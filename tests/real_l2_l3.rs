@@ -429,3 +429,76 @@ fn port_security_stoppar_en_annan_mac() {
     );
     assert!(!netns_exists("psa") && !netns_exists("psb") && link_gone("pssw"));
 }
+
+#[test]
+fn port_security_pa_en_open_vswitch() {
+    if !real("port_security_pa_en_open_vswitch") {
+        return;
+    }
+    if !have_ovs() {
+        eprintln!(
+            "SKIPPAR port_security_pa_en_open_vswitch: Open vSwitch saknas eller tjänsten svarar inte (openvswitch-switch)"
+        );
+        return;
+    }
+    let mut lab = Lab::new();
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::OvsSwitch, "it13sw");
+    let a = node(&mut t, NodeKind::Pc, "it13a");
+    let b = node(&mut t, NodeKind::Pc, "it13b");
+    let l = cable(
+        &mut t,
+        (sw, "it13-a", None),
+        (a, "eth0", Some("192.168.151.1/24")),
+    );
+    cable(
+        &mut t,
+        (sw, "it13-b", None),
+        (b, "eth0", Some("192.168.151.2/24")),
+    );
+    // Porten får bara lära sig en enda adress: den som först hörs på porten.
+    end(&mut t, l, sw).port_security = Some(PortSecurity {
+        max_macs: 1,
+        ..PortSecurity::default()
+    });
+    lab.apply(&t);
+
+    // Flödena finns: inlärning med gräns och en släppregel som räknar.
+    let flows = run(&["ovs-ofctl", "dump-flows", "it13sw"]).stdout;
+    assert!(flows.contains("learn("), "{flows}");
+    assert!(flows.contains("limit=1"), "{flows}");
+    assert!(flows.contains("actions=drop"), "{flows}");
+
+    // Första pinget lär porten it13a:s adress, så trafiken går fram.
+    assert!(
+        ping_ok("it13a", "192.168.151.2").ok,
+        "den första datorn ska nå nätet"
+    );
+
+    // En annan MAC på samma port får inte plats och stoppas därför.
+    ns("it13a", &["ip", "link", "set", "eth0", "down"]);
+    ns(
+        "it13a",
+        &["ip", "link", "set", "eth0", "address", "02:00:00:00:00:99"],
+    );
+    ns("it13a", &["ip", "link", "set", "eth0", "up"]);
+    assert!(
+        ping_fails("it13a", "192.168.151.2"),
+        "en främmande MAC ska stoppas av port security"
+    );
+    // Släppregeln har räknat överträdelsen.
+    let flows = run(&["ovs-ofctl", "dump-flows", "it13sw"]).stdout;
+    assert!(
+        flows
+            .lines()
+            .any(|l| l.contains("table=201") && l.contains("actions=drop") && !l.contains("n_packets=0")),
+        "släppregeln ska ha räknat överträdelsen: {flows}"
+    );
+
+    lab.teardown();
+    assert!(!netns_exists("it13a") && !netns_exists("it13b"));
+    assert!(
+        !run(&["ovs-vsctl", "br-exists", "it13sw"]).ok,
+        "OVS-bryggan ska vara borta"
+    );
+}
