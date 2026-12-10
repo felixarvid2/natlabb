@@ -229,10 +229,17 @@ Gemensamt för uppgifterna nedan:
   hjälpprocessen. Enhetstester i `src/model.rs` och `src/balance.rs` täcker förinställningen,
   förslagen, tillägget av en backend och kontrollkommandot. README beskriver palettposten,
   inspektorns fält och liveinfon.
-- [ ] Lastbalanseraren i CLI/MCP, mall och dokumentation.
+- [x] Lastbalanseraren i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får lastbalanserarfälten (backends, algoritm och hälsokontroll) med tester.
   En mall "Lastbalanserade webbservrar" (två webbservrar, en lastbalanserare och en klient).
   README:s avsnitt om enheter, kommandon och mallistan uppdateras.
+  Klart: `Edit::SetDevice` tar `service_backends`, `service_algorithm` och `service_health_check`.
+  Fälten gör nodens första tjänst till en lastbalanserare (HAProxy om ingen motor anges, Nginx
+  passar också), trimmar adresserna, nekar felformade adresser och en motor som inte passar.
+  MCP-schemat och instruktionerna har fälten, och enhetenstesterna i `src/control.rs` och
+  `src/mcp.rs` täcker dem. Mallen "Lastbalanserade webbservrar" (`lastbalanserare`) har två
+  webbservrar, en lastbalanserare med båda som backends och en klient, nät 10.40.0.0/24, med ett
+  enhetstest. README beskriver fälten, mallen och kommandoraden, och mallistan har en ny rad.
 - [ ] Databasserver (PostgreSQL).
   Tjänst databas med PostgreSQL: `initdb` i tjänstens datakatalog som användaren `postgres`,
   egen `postgresql.conf`/`pg_hba.conf` (lyssna på nodens adresser, tillåt valda nät), databasnamn,

@@ -304,6 +304,9 @@ fn set_device(
         service_records: None,
         service_forwarders: None,
         service_listen: None,
+        service_backends: None,
+        service_algorithm: None,
+        service_health_check: None,
         nameservers: None,
     }
 }

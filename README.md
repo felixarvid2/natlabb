@@ -194,6 +194,8 @@ En nod med egen namnrymd kan köra en lastbalanserare med **HAProxy** eller **Ng
 
 Inspektorn har en sektion för lastbalanseraren med **Motor**, **Frontend-port**, **Algoritm**, **Hälsokontroll** och en lista med **Backends**. Där skriver du backendens adress och port, eller väljer en webbserver som redan finns i labbet ur listan, så läggs den till med sin adress och port. Liveinfon visar om lastbalanseraren kör och om varje backend svarar; kontrollen körs med `curl` i lastbalanserarens namnrymd genom hjälpprocessen.
 
+En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_backends` (lista med adress och port, som ersätter listan), `service_algorithm` (`roundrobin`, `leastconn` eller `source`) och `service_health_check`. Fälten gäller nodens första tjänst och gör den till en lastbalanserare när ingen motor anges; HAProxy är standard, och Nginx passar också. Mallen **Lastbalanserade webbservrar** visar två webbservrar bakom en lastbalanserare och en klient på samma switch, nät 10.40.0.0/24.
+
 Nginx passar både webbservern och lastbalanseraren, och de andra motorerna passar bara sitt eget tjänsteslag. En backend-adress som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. IPv6 skrivs inom hakparenteser. Valideringen före bygget varnar för en lastbalanserare utan backends, för en backend med felformad adress och för en motor som inte passar tjänsteslaget.
 
 HAProxy startas med `-f service.conf -p service.pid -D` i tjänstens namnrymd och skriver sin pid-fil i tjänstens katalog under `/run/natlabb/svc`. Lastbalanseraren kräver paketet `haproxy`. Riktigt test i `tests/real_services.rs` hämtar en sida genom lastbalanseraren för båda motorerna, kontrollerar att varvturen når båda webbservrarna och att en ändrad port startar om den.
@@ -298,6 +300,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | nordvik | Hela Nordvik-nätet, M-1 till M-3: router on a stick med VLAN-subgränssnitt, nftables-regler, Göteborg som datorn själv och VXLAN till Borås |
 | dhcp | Labb: DHCP och relä. Router on a stick med VLAN 10 och 20, DHCP på r1 och en separat server som r1 reläar för VLAN 20 |
 | webbserver | En webbserver (Nginx) och en klient på en switch, nät 10.30.0.0/24 |
+| lastbalanserare | Två webbservrar bakom en lastbalanserare (HAProxy) och en klient på en switch, nät 10.40.0.0/24 |
 
 ## Egna skript och nät som redan finns
 
@@ -363,7 +366,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
 
@@ -374,7 +377,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon

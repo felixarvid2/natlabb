@@ -33,7 +33,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page) or a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen) or a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
@@ -127,6 +127,15 @@ fn edit_schema() -> Value {
         "required": ["kind", "name", "value"],
         "additionalProperties": false
     });
+    let backend = json!({
+        "type": "object",
+        "properties": {
+            "address": {"type": "string", "description": "IPv4 or IPv6 address of the server"},
+            "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Server port; 0 = 80"}
+        },
+        "required": ["address"],
+        "additionalProperties": false
+    });
     let dns_zone = json!({
         "type": "object",
         "properties": {
@@ -197,7 +206,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web or DNS)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS or balancer)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS)"},
                 "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
                 "service_zones": {
@@ -212,6 +221,13 @@ fn edit_schema() -> Value {
                 },
                 "service_forwarders": {"type": "array", "items": {"type": "string"}, "description": "DNS only: forwarders (IP addresses) for questions the zones do not answer; replaces the list"},
                 "service_listen": {"type": "string", "description": "DNS only: address the server listens on; empty = all of the device's addresses"},
+                "service_backends": {
+                    "type": "array",
+                    "description": "Balancer only: servers the traffic is shared between; replaces the list. Makes the first service a load balancer (haproxy) if no engine is given",
+                    "items": backend.clone()
+                },
+                "service_algorithm": {"type": "string", "enum": ["roundrobin", "leastconn", "source"], "description": "Balancer only: how the backend servers are chosen (roundrobin, least connections, or the same client address to the same backend)"},
+                "service_health_check": {"type": "boolean", "description": "Balancer only: check that the backend servers answer"},
                 "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
@@ -797,14 +813,23 @@ mod tests {
             "service_records",
             "service_forwarders",
             "service_listen",
+            "service_backends",
+            "service_algorithm",
+            "service_health_check",
             "nameservers",
         ] {
             assert!(sd["properties"].get(f).is_some(), "{f}");
         }
         let se = sd["properties"]["service_engine"]["enum"].as_array().unwrap();
-        for e in ["nginx", "apache", "bind9", "dnsmasq"] {
+        for e in ["nginx", "apache", "bind9", "dnsmasq", "haproxy"] {
             assert!(se.iter().any(|x| x == e), "{e}");
         }
+        let sa = sd["properties"]["service_algorithm"]["enum"].as_array().unwrap();
+        for a in ["roundrobin", "leastconn", "source"] {
+            assert!(sa.iter().any(|x| x == a), "{a}");
+        }
+        let b = &sd["properties"]["service_backends"]["items"]["properties"];
+        assert!(b.get("address").is_some() && b.get("port").is_some(), "{b}");
         for o in ops {
             assert!(o["properties"]["op"]["const"].is_string());
         }
@@ -827,6 +852,9 @@ mod tests {
             json!({"op": "set_device", "name": "dns1", "service_engine": "bind9",
                    "service_zones": [{"name": "exempel.se", "records": [{"kind": "a", "name": "www", "value": "10.0.0.2"}]}],
                    "service_forwarders": ["10.0.0.1"], "service_listen": "10.0.0.53", "nameservers": ["10.0.0.53"]}),
+            json!({"op": "set_device", "name": "lb1", "service_engine": "haproxy",
+                   "service_backends": [{"address": "10.0.0.2", "port": 0}, {"address": "fd00::2", "port": 8080}],
+                   "service_algorithm": "leastconn", "service_health_check": false}),
             json!({"op": "auto_address"}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),
@@ -834,6 +862,31 @@ mod tests {
         for e in examples {
             serde_json::from_value::<Edit>(e.clone()).unwrap_or_else(|x| panic!("{e}: {x}"));
         }
+    }
+
+    #[test]
+    fn balancer_fields_deserialize() {
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "lb1",
+            "service_engine": "haproxy",
+            "service_backends": [{"address": "10.0.0.2", "port": 0},
+                                 {"address": "fd00::2", "port": 8080}],
+            "service_algorithm": "leastconn", "service_health_check": false}))
+        .unwrap();
+        let Edit::SetDevice {
+            service_backends,
+            service_algorithm,
+            service_health_check,
+            ..
+        } = e
+        else {
+            panic!("fel ändring");
+        };
+        let bs = service_backends.unwrap();
+        assert_eq!(bs.len(), 2);
+        assert_eq!((bs[0].address.as_str(), bs[0].port), ("10.0.0.2", 0));
+        assert_eq!(bs[1].port(), 8080);
+        assert_eq!(service_algorithm, Some(crate::model::BalanceAlgorithm::Leastconn));
+        assert_eq!(service_health_check, Some(false));
     }
 
     #[test]
