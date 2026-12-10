@@ -4,8 +4,9 @@
 //! vidarebefordran och var paketet stannar) och expanderar vägen till en lista
 //! `Step`: ARP-fråga och ARP-svar, Ethernet-ramar med MAC-adresser, switchens
 //! MAC-inlärning och flödning, 802.1Q-taggar på trunkar, routerns TTL och
-//! omskrivna MAC-adresser, VXLAN-inkapsling, ICMP Echo Request och Echo Reply,
-//! och om något stoppas: var och varför.
+//! omskrivna MAC-adresser, källNAT och portvidarebefordran (DNAT), VXLAN-
+//! inkapsling, ICMP Echo Request och Echo Reply, och om något stoppas: var och
+//! varför.
 //!
 //! Det här är en **pedagogisk simulering** av hur paketet bör gå enligt
 //! ritningen (`Source::Simulation`). MAC-adresserna är påhittade men fasta
@@ -72,6 +73,8 @@ pub enum StepKind {
     VlanUntag,
     /// Routern slår upp målet, minskar TTL och skriver om MAC-adresserna.
     Route,
+    /// NAT skriver om käll- eller måladressen i IP-rubriken.
+    Nat,
     /// Ramen kapslas in i VXLAN (UDP) över underlay.
     VxlanEncap,
     /// Ramen packas upp ur VXLAN.
@@ -190,6 +193,7 @@ impl Step {
     pub fn packet_label(&self) -> &'static str {
         match self.kind {
             StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => "ARP",
+            StepKind::Nat => "NAT",
             StepKind::VxlanEncap | StepKind::VxlanDecap => "VXLAN",
             _ if self.headers.vxlan.is_some() => "VXLAN",
             _ if self.headers.arp.is_some() => "ARP",
@@ -1045,6 +1049,44 @@ impl<'a> Sim<'a> {
         for (i, hop) in hops.iter().enumerate() {
             let cur = hop.node;
             let cname = self.name(cur);
+            // NAT skriver om adressen innan ramen går vidare.
+            if let Some(nat) = &hop.nat {
+                let (old_src, old_dst) = (pkt.src, pkt.dst);
+                if let Some(s) = nat.src {
+                    pkt.src = s;
+                }
+                if let Some(d) = nat.dst {
+                    pkt.dst = d;
+                }
+                if pkt.src != old_src {
+                    self.push(Step::new(
+                        StepKind::Nat,
+                        Location::Node(cur),
+                        Layer::L3,
+                        self.icmp_headers(pkt, None),
+                        format!(
+                            "{cname} maskerar källadressen (källNAT) ut genom {}: IP {old_src} -> {}. Utanför ser man bara WAN-adressen.",
+                            hop.out_iface, pkt.src
+                        ),
+                    ));
+                } else if pkt.dst != old_dst {
+                    let what = if nat.port == 0 {
+                        "NAT".to_string()
+                    } else {
+                        format!("DNAT för den vidarebefordrade porten {}", nat.port)
+                    };
+                    self.push(Step::new(
+                        StepKind::Nat,
+                        Location::Node(cur),
+                        Layer::L3,
+                        self.icmp_headers(pkt, None),
+                        format!(
+                            "{cname} skriver om måladressen ({what}): IP {old_dst} -> {}. Paketet går vidare till den interna adressen.",
+                            pkt.dst
+                        ),
+                    ));
+                }
+            }
             // Slutpunkt utan utgång: framme eller stoppat här.
             if hop.out_iface.is_empty() {
                 if hop.note.starts_with("målet") {
@@ -1305,8 +1347,13 @@ impl<'a> Sim<'a> {
                 pkt.dst, pkt.ttl
             )
         } else {
+            let ips = if hop.nat.is_some() {
+                "IP-adresserna är desamma sedan NAT"
+            } else {
+                "IP-adresserna är kvar"
+            };
             format!(
-                "{cname} slår upp {} i routingtabellen{note}: skicka ut på {out}{via_t}{vid_t}, TTL {} -> {}. Routern gör en ny ram: MAC-adresserna byts, IP-adresserna är kvar.",
+                "{cname} slår upp {} i routingtabellen{note}: skicka ut på {out}{via_t}{vid_t}, TTL {} -> {}. Routern gör en ny ram: MAC-adresserna byts, {ips}.",
                 pkt.dst,
                 pkt.ttl.saturating_add(1),
                 pkt.ttl
@@ -1385,9 +1432,13 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
         ),
     ));
 
+    // Källadressen innan källNAT skrev om den (för svaret tillbaka).
+    let orig_src = pkt.src;
     let end = sim.run_path(&fwd, &mut pkt);
     let mut delivered = false;
     let mut findings = fwd.findings.clone();
+    // Routern som maskerade (källNAT): svaret går först till WAN-adressen.
+    let masq = fwd.hops.iter().find_map(|h| h.nat.as_ref()?.src.map(|_| h.node));
     let reached_dst = end == PathEnd::Arrived;
     if reached_dst {
         let dnode = fwd.hops.last().map(|h| h.node).unwrap_or(from);
@@ -1402,9 +1453,10 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                 pkt.ttl
             ),
         ));
+        // En DNAT:ad förfrågan svarar den interna adressen ifrån.
         let mut rep = Pkt {
             req: false,
-            src: dst_ip,
+            src: pkt.dst,
             dst: pkt.src,
             ttl: START_TTL,
             seq: pkt.seq,
@@ -1415,15 +1467,15 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
             Layer::L3,
             sim.icmp_headers(&rep, None),
             format!(
-                "{dname} skapar ICMP Echo Reply: IP {dst_ip} -> {}, nytt TTL {START_TTL}. Svaret är ett eget paket och kan ta en annan väg.",
-                rep.dst
+                "{dname} skapar ICMP Echo Reply: IP {} -> {}, nytt TTL {START_TTL}. Svaret är ett eget paket och kan ta en annan väg.",
+                rep.src, rep.dst
             ),
         ));
         let back_ok = if dnode == from {
             true
         } else {
             match pathtrace::trace(t, dnode, &pkt.src.to_string(), live) {
-                Ok(bt) => {
+                Ok(mut bt) => {
                     if matches!(bt.outcome, Outcome::Stopped { .. })
                         && !findings.iter().any(|f| f.message.starts_with("Svarsvägen"))
                     {
@@ -1431,6 +1483,24 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                             f.message = format!("Svarsvägen: {}", f.message);
                             findings.push(f);
                         }
+                    }
+                    // KällNAT: conntrack skickar svaret vidare till den
+                    // privata adressen när det når WAN-adressen.
+                    if let Some(router) = masq
+                        && bt.hops.last().is_some_and(|h| h.node == router)
+                        && let Ok(more) = pathtrace::trace(t, router, &orig_src.to_string(), live)
+                        && more.hops.len() > 1
+                        && let Some(first) = more.hops.first()
+                        && let Some(last) = bt.hops.last_mut()
+                    {
+                        last.out_iface = first.out_iface.clone();
+                        last.links = first.links.clone();
+                        last.note = format!("{} (conntrack till {orig_src})", first.note);
+                        last.nat = Some(pathtrace::Nat {
+                            dst: Some(orig_src),
+                            ..pathtrace::Nat::default()
+                        });
+                        bt.hops.extend(more.hops.into_iter().skip(1));
                     }
                     sim.run_path(&bt, &mut rep) == PathEnd::Arrived
                 }
@@ -1773,6 +1843,32 @@ mod tests {
         t.nodes.iter().find(|n| n.name == name).unwrap().id
     }
 
+    /// En dator bakom NAT (pc1), en Linux-router (r1) och en server utanför
+    /// (srv1). WAN är `eth1`, alltså den andra kabeln till routern.
+    /// Ger (topologi, pc, r, srv, kabel pc-r, kabel r-srv).
+    fn nat_net() -> (Topology, NodeId, NodeId, NodeId, LinkId, LinkId) {
+        let mut t = Topology::default();
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let srv = t.add_node(NodeKind::Pc, [2.0, 0.0]);
+        let r = t.add_node(NodeKind::Router, [1.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        t.node_mut(srv).unwrap().name = "srv1".into();
+        t.node_mut(r).unwrap().name = "r1".into();
+        let l1 = t.add_link(pc, r);
+        t.link_mut(l1).unwrap().a.iface.addrs = vec!["10.91.1.10/24".into()];
+        t.link_mut(l1).unwrap().b.iface.addrs = vec!["10.91.1.1/24".into()];
+        let l2 = t.add_link(r, srv);
+        t.link_mut(l2).unwrap().a.iface.addrs = vec!["203.0.113.1/24".into()];
+        t.link_mut(l2).unwrap().b.iface.addrs = vec!["203.0.113.10/24".into()];
+        t.node_mut(pc).unwrap().ns.gateway = "10.91.1.1".into();
+        t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.forwarding = true;
+        rn.ns.nat_iface = "eth1".into();
+        rn.ns.firewall = true;
+        (t, pc, r, srv, l1, l2)
+    }
+
     fn kinds(f: &Flow) -> Vec<&StepKind> {
         f.steps.iter().map(|s| &s.kind).collect()
     }
@@ -2109,6 +2205,92 @@ mod tests {
         let g = simulate_ping(&t, p1, "10.0.0.2", None).unwrap();
         assert!(!g.delivered);
         let _ = drop_step(&g);
+    }
+
+    // ---- NAT ----
+
+    #[test]
+    fn nat_kallnat_visar_wan_adressen() {
+        let (t, pc, r, srv, l1, l2) = nat_net();
+        let f = simulate_ping(&t, pc, "srv1", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        let nat = f
+            .steps
+            .iter()
+            .find(|s| s.kind == StepKind::Nat && s.at == Location::Node(r))
+            .expect("NAT-steget saknas");
+        assert_eq!(nat.headers.ip.as_ref().unwrap().src.to_string(), "203.0.113.1");
+        assert!(nat.text.contains("källNAT"), "{}", nat.text);
+        // Före routern syns den privata adressen, efter routern WAN-adressen.
+        let reqs = |link: LinkId| -> Vec<Ipv4Addr> {
+            f.steps
+                .iter()
+                .filter(|s| {
+                    s.kind == StepKind::Frame
+                        && s.headers.icmp.as_ref().is_some_and(|i| i.type_ == 8)
+                        && matches!(s.at, Location::Link { link: l, .. } if l == link)
+                })
+                .map(|s| s.headers.ip.as_ref().unwrap().src)
+                .collect()
+        };
+        assert!(!reqs(l1).is_empty() && reqs(l1).iter().all(|ip| ip.to_string() == "10.91.1.10"));
+        assert!(!reqs(l2).is_empty() && reqs(l2).iter().all(|ip| ip.to_string() == "203.0.113.1"));
+        // Svaret kommer tillbaka till datorn på dess privata adress.
+        assert_eq!(f.steps.last().unwrap().at, Location::Node(pc));
+        assert_eq!(
+            f.steps
+                .last()
+                .unwrap()
+                .headers
+                .ip
+                .as_ref()
+                .unwrap()
+                .dst
+                .to_string(),
+            "10.91.1.10"
+        );
+        let _ = srv;
+    }
+
+    #[test]
+    fn nat_dnat_visar_intern_adress() {
+        let (mut t, pc, r, srv, l1, l2) = nat_net();
+        t.node_mut(r).unwrap().ns.forwards = vec![crate::model::ForwardPort {
+            proto: crate::model::ForwardProto::Tcp,
+            external: 8080,
+            to: "10.91.1.10".into(),
+            internal: 80,
+        }];
+        let f = simulate_ping(&t, srv, "203.0.113.1", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        let nat = f
+            .steps
+            .iter()
+            .find(|s| s.kind == StepKind::Nat && s.at == Location::Node(r))
+            .expect("DNAT-steget saknas");
+        assert_eq!(nat.headers.ip.as_ref().unwrap().dst.to_string(), "10.91.1.10");
+        assert!(nat.text.contains("DNAT"), "{}", nat.text);
+        // Före routern står WAN-adressen, efter routern den interna adressen.
+        let dsts = |link: LinkId| -> Vec<Ipv4Addr> {
+            f.steps
+                .iter()
+                .filter(|s| {
+                    s.kind == StepKind::Frame
+                        && s.headers.icmp.as_ref().is_some_and(|i| i.type_ == 8)
+                        && matches!(s.at, Location::Link { link: l, .. } if l == link)
+                })
+                .map(|s| s.headers.ip.as_ref().unwrap().dst)
+                .collect()
+        };
+        assert!(!dsts(l2).is_empty() && dsts(l2).iter().all(|ip| ip.to_string() == "203.0.113.1"));
+        assert!(!dsts(l1).is_empty() && dsts(l1).iter().all(|ip| ip.to_string() == "10.91.1.10"));
+        // Den interna datorn tar emot förfrågan, och svaret når servern.
+        assert!(
+            f.steps
+                .iter()
+                .any(|s| s.kind == StepKind::Deliver && s.at == Location::Node(pc))
+        );
+        assert_eq!(f.steps.last().unwrap().at, Location::Node(srv));
     }
 
     #[test]

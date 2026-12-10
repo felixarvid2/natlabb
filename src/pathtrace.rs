@@ -8,6 +8,12 @@
 //! kärnan, vidarebefordran avstängd, brandväggsregler. Svaret är vägen (för
 //! att markera den i ritningen) och, om paketet stannar, var och varför.
 //!
+//! NAT förstås också: en Linux-router maskerar källadressen (källNAT) ut
+//! genom WAN, och en vidarebefordrad port skriver om målet (DNAT) innan
+//! paketet går vidare till den interna adressen. Hoppet visar den nya adressen
+//! i [`Nat`], och ett fynd pekar på en port som inte vidarebefordras eller på
+//! standardbrandväggens nej till direkt trafik från WAN.
+//!
 //! Varje fynd säger om det är **verifierat** (syns i modellen eller i det
 //! avlästa tillståndet) eller en **hypotes** (rimlig förklaring som inte går
 //! att bevisa härifrån, t.ex. att en brandväggsregel kan blockera). Fynd kan
@@ -52,6 +58,8 @@ pub enum Problem {
     ForwardingOff,
     /// Brandväggsregler i en namnrymd på vägen kan stoppa trafiken.
     Firewall,
+    /// Ingen port vidarebefordras (DNAT) till en intern adress bakom routern.
+    NotForwarded,
     /// Ingen kabel/inget segment når målet.
     NoPath,
     /// Svarsvägen saknas (målet har ingen rutt tillbaka).
@@ -80,6 +88,17 @@ pub struct Finding {
     pub fix: Vec<Edit>,
 }
 
+/// En adress som NAT skriver om i ett hopp.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nat {
+    /// Den nya källadressen, när routern maskerar (källNAT) ut genom WAN.
+    pub src: Option<Ipv4Addr>,
+    /// Den nya måladressen, när en vidarebefordrad port skriver om målet (DNAT).
+    pub dst: Option<Ipv4Addr>,
+    /// Den vidarebefordrade porten på WAN-sidan. 0 = ingen port.
+    pub port: u16,
+}
+
 /// Ett steg på vägen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hop {
@@ -92,6 +111,8 @@ pub struct Hop {
     pub links: Vec<LinkId>,
     /// Kort beskrivning, t.ex. "rutt 10.0.2.0/24 via 10.0.1.2 (statisk)".
     pub note: String,
+    /// NAT som hoppet gör: den nya käll- eller måladressen.
+    pub nat: Option<Nat>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -919,6 +940,8 @@ struct Walk {
     reached: Option<NodeId>,
     /// Källadressen på första gränssnittet (för svarsvägen).
     src_ip: Option<Ipv4Addr>,
+    /// Källadressen just nu, som källNAT kan skriva om på vägen ut.
+    src_now: Option<Ipv4Addr>,
 }
 
 impl<'a> Ctx<'a> {
@@ -975,6 +998,97 @@ impl<'a> Ctx<'a> {
         None
     }
 
+    /// Adressen som `e` maskerar till (källNAT), om gränssnittet är nodens WAN.
+    fn masquerade(&self, n: NodeId, e: usize) -> Option<Ipv4Addr> {
+        let node = self.t.node(n)?;
+        let wan = crate::nat::wan_iface(node)?;
+        if self.ifs[e].name != wan {
+            return None;
+        }
+        self.ifs[e].addrs.first().map(|a| a.0)
+    }
+
+    /// En vidarebefordrad port (DNAT) som gäller när paketet kommer in på
+    /// `in_name` till adressen `dst`: (intern adress, WAN-port, intern port).
+    fn dnat(&self, n: NodeId, dst: Ipv4Addr, in_name: &str) -> Option<(Ipv4Addr, u16, u16)> {
+        let node = self.t.node(n)?;
+        let wan = crate::nat::wan_iface(node)?;
+        if in_name != wan {
+            return None;
+        }
+        // Bara routerns egen WAN-adress skrivs om, inte en adress på LAN-sidan.
+        let on_wan = self
+            .ifs
+            .iter()
+            .any(|f| f.node == n && f.name == wan && f.addrs.iter().any(|a| a.0 == dst));
+        if !on_wan {
+            return None;
+        }
+        node.ns
+            .forwards
+            .iter()
+            .filter(|f| f.external != 0)
+            .filter_map(|f| f.addr().map(|a| (a, f.external, f.port())))
+            .find(|(a, _, _)| *a != dst)
+    }
+
+    /// Kom paketet in på `n`s WAN-sida?
+    fn comes_from_wan(&self, n: NodeId, in_name: &str) -> bool {
+        !in_name.is_empty()
+            && self
+                .t
+                .node(n)
+                .and_then(crate::nat::wan_iface)
+                .is_some_and(|w| w == in_name)
+    }
+
+    /// Har `n` standardbrandväggen på, och kommer paketet in från WAN?
+    fn wan_firewall(&self, n: NodeId, in_name: &str) -> bool {
+        self.t
+            .node(n)
+            .is_some_and(|x| x.ns.firewall && self.comes_from_wan(n, in_name))
+    }
+
+    /// Ett fynd om en WAN-adress som ingen port vidarebefordrar.
+    fn not_forwarded(&self, n: NodeId, dst: Ipv4Addr) -> Finding {
+        let nm = self.name(n);
+        let mut ev: Vec<String> = self
+            .t
+            .node(n)
+            .map(|node| {
+                node.ns
+                    .forwards
+                    .iter()
+                    .map(|f| {
+                        let to = f.to.trim();
+                        let port = if f.internal == 0 {
+                            String::new()
+                        } else {
+                            format!(":{}", f.internal)
+                        };
+                        format!("{nm}: {} {} -> {to}{port}", f.proto.program(), f.external)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ev.is_empty() {
+            ev.push(format!("{nm}: inga rader i portvidarebefordran"));
+        }
+        finding(
+            Certainty::Hypothesis,
+            Problem::NotForwarded,
+            Some(n),
+            format!(
+                "Paketet gick till {nm}s WAN-adress {dst}, men ingen port vidarebefordras till en intern adress, så bara routern svarar."
+            ),
+        )
+        .with(
+            ev,
+            &format!("Lägg till en portvidarebefordran i {nm} om en tjänst bakom routern ska nås."),
+            vec![],
+        )
+    }
+
     fn walk(&self, start: NodeId, dst: Ipv4Addr, dst_node: Option<NodeId>, ret: bool) -> Walk {
         let mut w = Walk {
             hops: Vec::new(),
@@ -982,9 +1096,13 @@ impl<'a> Ctx<'a> {
             stopped: None,
             reached: None,
             src_ip: None,
+            src_now: None,
         };
         let mut cur = start;
         let mut in_name = String::new();
+        let mut dst = dst;
+        // En portvidarebefordran skriver bara om målet en gång.
+        let mut translated = false;
         let mut ttl = 32;
         loop {
             ttl -= 1;
@@ -1019,20 +1137,42 @@ impl<'a> Ctx<'a> {
                     out_iface: String::new(),
                     links: vec![],
                     note: "namnrymden saknas".into(),
+                    nat: None,
                 });
                 w.stopped = Some(cur);
                 return w;
             }
+            // En vidarebefordrad port (DNAT) skriver om målet innan routern
+            // skickar vidare paketet inåt.
+            let mut nat: Option<Nat> = None;
+            let mut nat_note = String::new();
             if self.owns(cur, dst) {
-                w.hops.push(Hop {
-                    node: cur,
-                    in_iface: in_name.clone(),
-                    out_iface: String::new(),
-                    links: vec![],
-                    note: format!("målet: {dst}"),
-                });
-                w.reached = Some(cur);
-                return w;
+                if !translated && let Some((to, wan_port, int_port)) = self.dnat(cur, dst, &in_name) {
+                    nat_note = format!("DNAT {dst}:{wan_port} -> {to}:{int_port}");
+                    nat = Some(Nat {
+                        src: None,
+                        dst: Some(to),
+                        port: wan_port,
+                    });
+                    dst = to;
+                    translated = true;
+                } else {
+                    // WAN-adressen svarar routern själv när ingen port
+                    // vidarebefordras till en intern adress.
+                    if !ret && self.comes_from_wan(cur, &in_name) {
+                        w.findings.push(self.not_forwarded(cur, dst));
+                    }
+                    w.hops.push(Hop {
+                        node: cur,
+                        in_iface: in_name.clone(),
+                        out_iface: String::new(),
+                        links: vec![],
+                        note: format!("målet: {dst}"),
+                        nat: None,
+                    });
+                    w.reached = Some(cur);
+                    return w;
+                }
             }
             // Mellanled måste vidarebefordra.
             if cur != start && !self.forwards(cur) {
@@ -1067,12 +1207,53 @@ impl<'a> Ctx<'a> {
                     );
                 }
                 w.findings.push(f);
+                let note = if nat_note.is_empty() {
+                    "vidarebefordrar inte".to_string()
+                } else {
+                    format!("{nat_note}, vidarebefordrar inte")
+                };
                 w.hops.push(Hop {
                     node: cur,
                     in_iface: in_name.clone(),
                     out_iface: String::new(),
                     links: vec![],
-                    note: "vidarebefordrar inte".into(),
+                    note,
+                    nat: nat.clone(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            // Standardbrandväggen släpper bara in etablerade förbindelser och
+            // trafik inifrån, eller det som portvidarebefordran skrev om.
+            if !ret && nat.is_none() && self.wan_firewall(cur, &in_name) {
+                let wan = self
+                    .t
+                    .node(cur)
+                    .and_then(crate::nat::wan_iface)
+                    .unwrap_or_default();
+                w.findings.push(
+                    verified(
+                        Problem::Firewall,
+                        Some(cur),
+                        format!(
+                            "{nm} har standardbrandväggen på och släpper bara in portvidarebefordrad trafik från WAN, så {dst} nås inte härifrån."
+                        ),
+                    )
+                    .with(
+                        vec![format!(
+                            "{nm}: iifname \"{wan}\" ct status dnat accept (allt annat från WAN nekas)"
+                        )],
+                        "Lägg till en portvidarebefordran till den interna adressen, eller anslut källan på LAN-sidan.",
+                        vec![],
+                    ),
+                );
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "brandväggen nekar".into(),
+                    nat: None,
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1084,12 +1265,18 @@ impl<'a> Ctx<'a> {
                 .max_by_key(|r| (r.len, r.connected));
             let Some(rt) = best else {
                 self.no_route(&mut w, cur, dst, dst_node, &bad, ret);
+                let note = if nat_note.is_empty() {
+                    "ingen rutt".to_string()
+                } else {
+                    format!("{nat_note}, ingen rutt")
+                };
                 w.hops.push(Hop {
                     node: cur,
                     in_iface: in_name.clone(),
                     out_iface: String::new(),
                     links: vec![],
-                    note: "ingen rutt".into(),
+                    note,
+                    nat: nat.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1097,16 +1284,40 @@ impl<'a> Ctx<'a> {
             let e = rt.egress;
             if w.src_ip.is_none() && cur == start {
                 w.src_ip = self.ifs[e].addrs.first().map(|a| a.0);
+                w.src_now = w.src_ip;
             }
             let ename = self.ifs[e].name.clone();
+            // KällNAT (masquerade) ut genom WAN: källadressen blir WAN-adressen.
+            if let Some(wan_ip) = self.masquerade(cur, e) {
+                let old = w.src_now.unwrap_or(wan_ip);
+                if old != wan_ip {
+                    let text = format!("källNAT {old} -> {wan_ip}");
+                    nat_note = if nat_note.is_empty() {
+                        text
+                    } else {
+                        format!("{nat_note}, {text}")
+                    };
+                    nat = Some(Nat {
+                        src: Some(wan_ip),
+                        ..nat.clone().unwrap_or_default()
+                    });
+                    w.src_now = Some(wan_ip);
+                }
+            }
             if let Some(f) = self.down_finding(e) {
                 w.findings.push(f);
+                let note = if nat_note.is_empty() {
+                    "gränssnittet är nere".to_string()
+                } else {
+                    format!("{nat_note}, gränssnittet är nere")
+                };
                 w.hops.push(Hop {
                     node: cur,
                     in_iface: in_name.clone(),
                     out_iface: ename,
                     links: vec![],
-                    note: "gränssnittet är nere".into(),
+                    note,
+                    nat: nat.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1119,7 +1330,12 @@ impl<'a> Ctx<'a> {
                     in_iface: in_name.clone(),
                     out_iface: ename,
                     links: vec![],
-                    note: "ingen kabel når fram".into(),
+                    note: if nat_note.is_empty() {
+                        "ingen kabel når fram".to_string()
+                    } else {
+                        format!("{nat_note}, ingen kabel når fram")
+                    },
+                    nat: nat.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1140,7 +1356,12 @@ impl<'a> Ctx<'a> {
                     in_iface: in_name.clone(),
                     out_iface: ename,
                     links: vec![],
-                    note: format!("{} - ingen svarar på {nh}", rt.label),
+                    note: if nat_note.is_empty() {
+                        format!("{} - ingen svarar på {nh}", rt.label)
+                    } else {
+                        format!("{nat_note}, {} - ingen svarar på {nh}", rt.label)
+                    },
+                    nat: nat.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1208,7 +1429,12 @@ impl<'a> Ctx<'a> {
                 in_iface: in_name.clone(),
                 out_iface: ename,
                 links,
-                note: rt.label.clone(),
+                note: if nat_note.is_empty() {
+                    rt.label.clone()
+                } else {
+                    format!("{} ({nat_note})", rt.label)
+                },
+                nat: nat.clone(),
             });
             if let Some(b) = blocked {
                 w.findings.push(b);
@@ -1723,6 +1949,7 @@ pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> 
             out_iface: String::new(),
             links: vec![],
             note: String::new(),
+            nat: None,
         });
     }
     Ok(Trace {
@@ -2012,6 +2239,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 stopped: None,
                 reached: None,
                 src_ip: None,
+                src_now: None,
             };
             ctx.no_segment(&mut w, i);
             out.extend(w.findings);
@@ -2199,7 +2427,7 @@ mod tests {
     use crate::inspect::{LinkInfo, NsState};
     use crate::model::DhcpServer;
     use crate::model::NodeKind::*;
-    use crate::model::SubIface;
+    use crate::model::{ForwardPort, ForwardProto, SubIface};
 
     fn named(t: &mut Topology, k: NodeKind, name: &str) -> NodeId {
         let id = t.add_node(k, [0.0, 0.0]);
@@ -2277,6 +2505,28 @@ mod tests {
         cable(&mut t, s2, b, "10.0.2.10/24");
         t.node_mut(a).unwrap().ns.gateway = "10.0.1.1".into();
         t.node_mut(b).unwrap().ns.gateway = "10.0.2.1".into();
+        t
+    }
+
+    /// En dator bakom NAT (pc1), en Linux-router (r1) och en server utanför
+    /// (srv1). WAN är `eth1`, alltså den andra kabeln till routern.
+    fn nat_net() -> Topology {
+        let mut t = Topology::default();
+        let pc = named(&mut t, Pc, "pc1");
+        let srv = named(&mut t, Pc, "srv1");
+        let r = named(&mut t, Router, "r1");
+        let l1 = t.add_link(pc, r);
+        t.link_mut(l1).unwrap().a.iface.addrs = vec!["10.91.1.10/24".into()];
+        t.link_mut(l1).unwrap().b.iface.addrs = vec!["10.91.1.1/24".into()];
+        let l2 = t.add_link(r, srv);
+        t.link_mut(l2).unwrap().a.iface.addrs = vec!["203.0.113.1/24".into()];
+        t.link_mut(l2).unwrap().b.iface.addrs = vec!["203.0.113.10/24".into()];
+        t.node_mut(pc).unwrap().ns.gateway = "10.91.1.1".into();
+        t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.forwarding = true;
+        rn.ns.nat_iface = "eth1".into();
+        rn.ns.firewall = true;
         t
     }
 
@@ -2594,6 +2844,82 @@ mod tests {
             panic!()
         };
         assert_eq!(*forwarding, Some(true));
+    }
+
+    // ---- NAT ----
+
+    #[test]
+    fn nat_maskerar_ut_genom_wan() {
+        let t = nat_net();
+        let pc = id(&t, "pc1");
+        let r = id(&t, "r1");
+        let tr = trace(&t, pc, "srv1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+        let nat = hop.nat.as_ref().expect("källNAT saknas");
+        assert_eq!(nat.src, Some("203.0.113.1".parse().unwrap()));
+        assert_eq!(nat.dst, None);
+        assert!(
+            hop.note.contains("källNAT 10.91.1.10 -> 203.0.113.1"),
+            "{}",
+            hop.note
+        );
+        // Datorn själv har kvar sin privata adress i modellen.
+        assert!(report(&t, &tr).contains("källNAT"), "{}", report(&t, &tr));
+    }
+
+    #[test]
+    fn nat_vidarebefordrar_port_till_intern_adress() {
+        let mut t = nat_net();
+        let r = id(&t, "r1");
+        t.node_mut(r).unwrap().ns.forwards = vec![ForwardPort {
+            proto: ForwardProto::Tcp,
+            external: 8080,
+            to: "10.91.1.10".into(),
+            internal: 80,
+        }];
+        let srv = id(&t, "srv1");
+        let tr = trace(&t, srv, "203.0.113.1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        assert_eq!(tr.hops.last().unwrap().node, id(&t, "pc1"));
+        let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+        let nat = hop.nat.as_ref().expect("DNAT saknas");
+        assert_eq!(nat.dst, Some("10.91.1.10".parse().unwrap()));
+        assert_eq!(nat.port, 8080);
+        assert!(
+            hop.note.contains("DNAT 203.0.113.1:8080 -> 10.91.1.10:80"),
+            "{}",
+            hop.note
+        );
+    }
+
+    #[test]
+    fn nat_utan_port_vidarebefordran_pekar_pa_det() {
+        let t = nat_net();
+        let srv = id(&t, "srv1");
+        let tr = trace(&t, srv, "203.0.113.1", None).unwrap();
+        // Routern svarar själv, men ingen tjänst bakom den nås.
+        assert_eq!(tr.outcome, Outcome::Reached);
+        assert_eq!(tr.hops.last().unwrap().node, id(&t, "r1"));
+        let f = find(&tr, Problem::NotForwarded);
+        assert!(f.message.contains("ingen port vidarebefordras"), "{}", f.message);
+    }
+
+    #[test]
+    fn nat_brandvaggen_nekar_direkt_fran_wan() {
+        let t = nat_net();
+        let srv = id(&t, "srv1");
+        let tr = trace(&t, srv, "10.91.1.10", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: id(&t, "r1") });
+        let f = find(&tr, Problem::Firewall);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert!(f.evidence.iter().any(|e| e.contains("ct status dnat")));
+        // Utan standardbrandvägg går trafiken fram.
+        let mut t2 = nat_net();
+        let r = id(&t2, "r1");
+        t2.node_mut(r).unwrap().ns.firewall = false;
+        let tr = trace(&t2, id(&t2, "srv1"), "10.91.1.10", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t2, &tr));
     }
 
     #[test]

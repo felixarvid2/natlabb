@@ -279,6 +279,13 @@ annat in från WAN. Vill du nå en dator bakom routern utifrån lägger du till 
 Bara trafik som portvidarebefordran har skrivit om släpps in från WAN; en direkt anslutning till
 den interna adressen nekas.
 
+Felsökningen (**Följ vägen**) och **Paketflöde** räknar med NAT. När en dator bakom routern
+pingar utåt visar stegen att källadressen byts mot WAN-adressen (masquerade), och svaret hittar
+tillbaka till datorns privata adress. När någon utifrån pingar en vidarebefordrad port skrivs
+måladressen om (DNAT) innan paketet går vidare till den interna adressen. En ping till
+routerns WAN-adress utan portvidarebefordran får ett fynd om att ingen port vidarebefordras, och en
+direkt anslutning till en intern adress från WAN stannar vid standardbrandväggen.
+
 Panelen har **WAN-gränssnitt**, kryssrutan **Standardbrandvägg** och en tabell
 **Portvidarebefordran** med protokoll (TCP eller UDP), WAN-port, adressen bakom routern och
 intern port. Port 0 som intern port betyder samma port som på WAN-sidan. Nodens `ns` kan till
@@ -322,10 +329,10 @@ I terminalen: `sudo natlabb mac FIL SWITCH` och `natlabb routes FIL ENHET`. Som 
 Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj **Följ vägen härifrån…**.
 
 1. Välj **Från** och **Till**. Det kan vara en enhet eller en IP-adress.
-2. **Följ vägen** markerar vägen på ritningen med gröna, numrerade hopp. Stannar paketet någonstans markeras det i rött, med orsaken.
+2. **Följ vägen** markerar vägen på ritningen med gröna, numrerade hopp. Stannar paketet någonstans markeras det i rött, med orsaken. Vägen följer NAT: källadressen blir WAN-adressen ut genom en Linux-router, och en vidarebefordrad port skrivs om (DNAT) till den interna adressen.
 3. **Sök fel i hela nätet** letar efter vanliga fel: saknad adress, saknad route, fel default gateway, gränssnitt som är nere, fel nätmask, VLAN- och trunkproblem, att vidarebefordran av routern är av, saknad returroute, brandväggsregler och att nätet inte är byggt.
 
-Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett förslag på åtgärd. Brandväggsregler läses inte, så de är alltid en hypotes. **Tillämpa…** visar ändringen och frågar först.
+Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett förslag på åtgärd. Fyndet pekar också på en port som inte vidarebefordras och på standardbrandväggens nej till direkt trafik från WAN. Nodens egna brandväggsregler läses inte, så de är alltid en hypotes; standardbrandväggens regler känner Nätlabb till, så det fyndet är verifierat. **Tillämpa…** visar ändringen och frågar först.
 
 **Läs av det byggda nätet** jämför ritningen med det som finns i datorns kärna just nu. **Kopiera rapporten** lägger texten på urklipp, så du kan klistra in den i en AI.
 
@@ -369,6 +376,7 @@ Välj **Nät → Visa paketets väg (animering)…**, eller högerklicka på en 
 - Switchens MAC-inlärning: när adressen är okänd skickas ramen till alla portar (flooding), annars bara till rätt port.
 - VLAN-taggar på trunkar.
 - Routing: TTL minskar och MAC-adresserna skrivs om.
+- NAT: källadressen byts mot WAN-adressen ut genom en Linux-router, och en vidarebefordrad port (DNAT) skrivs om till den interna adressen.
 - VXLAN-inkapsling.
 - ICMP Echo Request och Echo Reply.
 - Var paketet stannar, om det gör det, och varför.

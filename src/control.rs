@@ -3140,6 +3140,7 @@ mod tests {
                 out_iface: "eth0".into(),
                 links: vec![],
                 note: "start".into(),
+                nat: None,
             }],
             outcome: Outcome::Stopped { at: b },
             findings: vec![finding],
