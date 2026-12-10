@@ -416,6 +416,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ip" => ip(ctx, args),
         "bridge" => bridge(ctx, args),
         "ovs-vsctl" => ovs_vsctl(ctx, args),
+        "ovs-ofctl" => ovs_ofctl(ctx, args),
         "ovs-appctl" => match args {
             [c, br] if c == "fdb/show" => need_name("Bryggan", br),
             _ => Err("ovs-appctl får bara köras som `fdb/show BRYGGA`".into()),
@@ -1086,6 +1087,218 @@ fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
         }
     }
     Ok(())
+}
+
+/// `ovs-ofctl` får lägga till och ta bort Nätlabbs egna flöden i en brygga
+/// som inte är skyddad, och läsa flöden. Flödena känns igen på Nätlabbs kaka
+/// ([`crate::portsecurity::OVS_COOKIE`]), så att ett flöde som någon annan
+/// lagt in inte kan ändras eller tas bort av misstag.
+fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
+    let (verb, rest) = args
+        .split_first()
+        .ok_or("ovs-ofctl saknar kommando (add-flow, del-flows eller dump-flows)")?;
+    match verb.as_str() {
+        "add-flow" => {
+            let [br, flow] = rest else {
+                return Err("ovs-ofctl add-flow tar en brygga och ett flöde".into());
+            };
+            need_name("Bryggan", br)?;
+            protect(ctx, br, "ovs-ofctl add-flow")?;
+            ovs_flow(flow)
+        }
+        "del-flows" => {
+            let (br, flow) = match rest {
+                [b] => (b, None),
+                [b, f] => (b, Some(f)),
+                _ => return Err("ovs-ofctl del-flows tar en brygga och Nätlabbs kaka".into()),
+            };
+            need_name("Bryggan", br)?;
+            protect(ctx, br, "ovs-ofctl del-flows")?;
+            match flow {
+                Some(f) if ovs_clear_flow(f) => Ok(()),
+                Some(_) => Err("ovs-ofctl del-flows får bara ta bort Nätlabbs flöden (kaka \
+                     `cookie=0x4e41544c00000000/0xffffffff00000000`)"
+                    .into()),
+                None => {
+                    Err("ovs-ofctl del-flows måste ange Nätlabbs kaka, annars tas andras flöden bort".into())
+                }
+            }
+        }
+        // Läsa flöden ändrar inget (liveinfon använder det).
+        "dump-flows" => match rest {
+            [br] => need_name("Bryggan", br),
+            _ => Err("ovs-ofctl dump-flows tar en brygga".into()),
+        },
+        other => Err(format!("ovs-ofctl {} är inte tillåtet", short(other))),
+    }
+}
+
+/// Kakan i `cookie=0x.../0x...` är Nätlabbs (de övre bitarna).
+fn ovs_cookie(s: &str) -> bool {
+    let Some(h) = s.strip_prefix("0x") else {
+        return false;
+    };
+    !h.is_empty()
+        && h.len() <= 16
+        && h.chars().all(|c| c.is_ascii_hexdigit())
+        && u64::from_str_radix(h, 16)
+            .is_ok_and(|v| v & crate::portsecurity::OVS_COOKIE_MASK == crate::portsecurity::OVS_COOKIE)
+}
+
+/// Städkommandot tar bort exakt Nätlabbs flöden, alltså kakan med mask.
+fn ovs_clear_flow(flow: &str) -> bool {
+    flow == format!(
+        "cookie={:#x}/{:#x}",
+        crate::portsecurity::OVS_COOKIE,
+        crate::portsecurity::OVS_COOKIE_MASK
+    )
+}
+
+/// Delar en åtgärdslista vid kommatecken utanför parenteser.
+fn ovs_split(s: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            ',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    out.push(&s[start..]);
+    Some(out)
+}
+
+/// Ett helt flöde som Nätlabbs port security skriver.
+fn ovs_flow(flow: &str) -> R {
+    if flow.len() > 4096 {
+        return Err("flödet är för långt".into());
+    }
+    if flow.chars().any(char::is_control) {
+        return Err("flödet får inte innehålla styrtecken".into());
+    }
+    let Some((matches, actions)) = flow.split_once(' ') else {
+        return Err("flödet saknar åtgärder (` actions=...`)".into());
+    };
+    let Some(actions) = actions.strip_prefix("actions=") else {
+        return Err("flödet måste ha `actions=` efter matchningen".into());
+    };
+    let items: Vec<&str> = matches.split(',').collect();
+    let Some(c) = items.first().and_then(|s| s.strip_prefix("cookie=")) else {
+        return Err("flödet måste börja med Nätlabbs kaka".into());
+    };
+    if !ovs_cookie(c) {
+        return Err(format!("flödet \"{}\" har inte Nätlabbs kaka", short(flow)));
+    }
+    for it in &items[1..] {
+        if !ovs_match(it) {
+            return Err(format!(
+                "flödesfältet \"{}\" är inte tillåtet i ett Nätlabbs-flöde",
+                short(it)
+            ));
+        }
+    }
+    let Some(actions) = ovs_split(actions) else {
+        return Err("flödets åtgärder har obalanserade parenteser".into());
+    };
+    if actions.iter().any(|a| a.is_empty()) {
+        return Err("flödets åtgärder får inte vara tomma".into());
+    }
+    for a in actions {
+        if !ovs_action(a) {
+            return Err(format!(
+                "åtgärden \"{}\" är inte tillåten i ett Nätlabbs-flöde",
+                short(a)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Ett matchningsfält som port security använder.
+fn ovs_match(it: &str) -> bool {
+    if let Some(n) = it.strip_prefix("table=") {
+        return n.parse::<u16>().is_ok_and(|t| {
+            t == 0 || t == crate::portsecurity::OVS_PORT_TABLE || t == crate::portsecurity::OVS_VERDICT_TABLE
+        });
+    }
+    if let Some(n) = it.strip_prefix("priority=") {
+        return n.parse::<u16>().is_ok();
+    }
+    if let Some(n) = it.strip_prefix("in_port=") {
+        return name_ok(n);
+    }
+    if let Some(m) = it.strip_prefix("dl_src=") {
+        return crate::model::mac_ok(m);
+    }
+    it == "reg0=0"
+}
+
+/// En åtgärd som port security använder, även `learn(...)`.
+fn ovs_action(a: &str) -> bool {
+    if matches!(a, "drop" | "NORMAL" | "load:1->NXM_NX_REG0[0]") {
+        return true;
+    }
+    if a == format!("goto_table:{}", crate::portsecurity::OVS_VERDICT_TABLE)
+        || a == format!("resubmit(,{})", crate::portsecurity::OVS_PORT_TABLE)
+        || a == format!("resubmit(,{})", crate::portsecurity::OVS_VERDICT_TABLE)
+    {
+        return true;
+    }
+    a.strip_prefix("learn(")
+        .and_then(|r| r.strip_suffix(')'))
+        .is_some_and(ovs_learn)
+}
+
+/// Argumenten i Nätlabbs `learn(...)`.
+fn ovs_learn(s: &str) -> bool {
+    let Some(items) = ovs_split(s) else {
+        return false;
+    };
+    let (mut table, mut cookie, mut port, mut src) = (false, false, false, false);
+    for it in items {
+        if it == format!("table={}", crate::portsecurity::OVS_PORT_TABLE) {
+            table = true;
+        } else if let Some(c) = it.strip_prefix("cookie=") {
+            if !ovs_cookie(c) {
+                return false;
+            }
+            cookie = true;
+        } else if let Some(n) = it.strip_prefix("in_port=") {
+            if !name_ok(n) {
+                return false;
+            }
+            port = true;
+        } else if it == "dl_src" {
+            src = true;
+        } else if it == "priority=100" || it == "load:1->NXM_NX_REG0[0]" || it == "result_dst=NXM_NX_REG0[0]"
+        {
+        } else if let Some(n) = it.strip_prefix("idle_timeout=") {
+            if n.parse::<u32>().ok() != Some(crate::portsecurity::LEARN_SECS) {
+                return false;
+            }
+        } else if let Some(n) = it.strip_prefix("limit=") {
+            if !n.parse::<u32>().is_ok_and(|n| (1..=4096).contains(&n)) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    table && cookie && port && src
 }
 
 fn b64_ok(s: &str) -> bool {
@@ -3702,6 +3915,72 @@ mod tests {
         deny("wg set wg-az1 peer short");
         deny("wg showconf wg-az1");
         deny("wg genkey");
+    }
+
+    #[test]
+    fn ovs_port_security_floden() {
+        // Nätlabbs port security-flöden i en brygga som inte är skyddad.
+        ok(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000100,table=0,priority=200,in_port=v-pc1 actions=resubmit(,200),goto_table:201'",
+        );
+        ok(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000101,table=200,priority=110,in_port=v-pc1,dl_src=02:00:00:00:00:aa actions=load:1->NXM_NX_REG0[0]'",
+        );
+        ok(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000102,table=200,priority=50,in_port=v-pc1 actions=learn(table=200,priority=100,cookie=0x4e41544c00001000,idle_timeout=300,limit=1,in_port=v-pc1,dl_src,load:1->NXM_NX_REG0[0],result_dst=NXM_NX_REG0[0])'",
+        );
+        // Sticky: ingen timeout.
+        ok(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000102,table=200,priority=50,in_port=v-pc1 actions=learn(table=200,priority=100,cookie=0x4e41544c00001000,limit=2,in_port=v-pc1,dl_src,load:1->NXM_NX_REG0[0],result_dst=NXM_NX_REG0[0])'",
+        );
+        ok(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000103,table=201,priority=100,in_port=v-pc1,reg0=0 actions=drop'",
+        );
+        ok("ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000103,table=201,priority=0 actions=NORMAL'");
+        // Städning: bara Nätlabbs kaka med mask.
+        ok("ovs-ofctl del-flows sw0 'cookie=0x4e41544c00000000/0xffffffff00000000'");
+        ok("ovs-ofctl dump-flows sw0");
+        // Andra flöden och andra bryggor nekas.
+        deny("ovs-ofctl del-flows sw0");
+        deny("ovs-ofctl del-flows sw0 'table=0'");
+        deny("ovs-ofctl del-flows sw0 'cookie=0x1/0xffffffffffffffff'");
+        deny("ovs-ofctl del-flows eth0 'cookie=0x4e41544c00000000/0xffffffff00000000'");
+        deny("ovs-ofctl add-flow eth0 'cookie=0x4e41544c00000100,table=0 actions=drop'");
+        deny("ovs-ofctl add-flow sw0 'cookie=0x1234,table=0 actions=drop'");
+        deny("ovs-ofctl add-flow sw0 'table=0 actions=drop'");
+        deny("ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=0 actions=output:1'");
+        deny("ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=0 actions=controller'");
+        deny("ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=0 actions=resubmit(,1)'");
+        deny("ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=9 actions=drop'");
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=0,dl_dst=02:00:00:00:00:aa actions=drop'",
+        );
+        deny("ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=0,in_port=../../etc actions=drop'");
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=0 actions=drop\ncookie=0x4e41544c00000002,table=0 actions=drop'",
+        );
+        // Inlärning med fel tabell, kaka, gräns eller timeout nekas.
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=200 actions=learn(table=1,priority=100,cookie=0x4e41544c00001000,limit=1,in_port=v-pc1,dl_src)'",
+        );
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=200 actions=learn(table=200,priority=100,cookie=0x1234,limit=1,in_port=v-pc1,dl_src)'",
+        );
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=200 actions=learn(table=200,priority=100,cookie=0x4e41544c00001000,limit=0,in_port=v-pc1,dl_src)'",
+        );
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=200 actions=learn(table=200,priority=100,cookie=0x4e41544c00001000,idle_timeout=10,limit=1,in_port=v-pc1,dl_src)'",
+        );
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41544c00000001,table=200 actions=learn(table=200,priority=100,cookie=0x4e41544c00001000,limit=1,in_port=v-pc1,dl_dst)'",
+        );
+        // Bara add-flow, del-flows och dump-flows.
+        deny("ovs-ofctl add-flows sw0 flöden");
+        deny("ovs-ofctl mod-flows sw0 'cookie=0x4e41544c00000001,table=0,actions=drop'");
+        deny("ovs-ofctl --strict del-flows sw0 'cookie=0x4e41544c00000000/0xffffffff00000000'");
+        deny("ovs-ofctl del-flows sw0 'cookie=0x4e41544c00000000/0xffffffff00000000' extra");
+        deny("ovs-ofctl");
     }
 
     /// En router med en brandvägg, för att köra planens kommandon genom listan.

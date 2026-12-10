@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 29] = [
+static TOOLS: [Tool; 30] = [
     tool(
         "ip",
         "iproute2",
@@ -52,6 +52,12 @@ static TOOLS: [Tool; 29] = [
         "ovs-vsctl",
         "openvswitch-switch",
         "behövs för switchar av typen Open vSwitch (VLAN-portar och tunnlar)",
+        false,
+    ),
+    tool(
+        "ovs-ofctl",
+        "openvswitch-switch",
+        "skriver port security-regler som flöden i Open vSwitch",
         false,
     ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
@@ -307,6 +313,10 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "nft" && x.package == "nftables" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "ovs-ofctl" && x.package == "openvswitch-switch" && !x.manual)
         );
         assert!(
             t.iter()

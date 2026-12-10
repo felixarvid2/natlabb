@@ -869,9 +869,11 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     steps.extend(step("Gränssnitt", c));
 
     // Port security på switchportar. Switchen ligger i värdens namnrymd, så
-    // reglerna skrivs dit (inte i en nodnamnrymd). Skriptet skapar tabellen
-    // och tömmer den, så att en omstart inte dubblerar reglerna. När port
-    // security stängs av tar nedrivningen bort tabellen.
+    // reglerna skrivs dit (inte i en nodnamnrymd). Skriptet skapar nftables-
+    // tabellen och tömmer den, och Open vSwitch-flödena börjar med att ta
+    // bort Nätlabbs gamla flöden, så att en omstart inte dubblerar dem. När
+    // port security stängs av tar nedrivningen bort tabellen respektive
+    // flödena.
     let mut c = Vec::new();
     for n in t
         .nodes
@@ -882,6 +884,16 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         let script = portsecurity::script(n.id, &ports);
         if !script.is_empty() {
             c.push(cmd(&["nft", &script]));
+        }
+    }
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::OvsSwitch && (sel.node(n.id) || sel.ps.contains(&n.id)))
+    {
+        let ports = portsecurity::secured_ports(t, n);
+        for argv in portsecurity::ovs_argv(n, &ports) {
+            c.push(cmd_v(argv));
         }
     }
     steps.extend(step("Port Security", c));
@@ -1156,9 +1168,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
     // Orörda switchar vars port security ändras (en port får eller tappar
-    // regler): bara nft-reglerna skrivs om, inte bryggan.
+    // regler): bara nft-reglerna eller OpenFlow-flödena skrivs om, inte
+    // bryggan.
     let ps_of = |t: &Topology, l: &crate::model::Link, id: NodeId| {
-        if t.node(id).is_none_or(|n| n.kind != NodeKind::Switch) {
+        if t.node(id).is_none_or(|n| !n.kind.is_switch()) {
             return None;
         }
         l.ends_for(id).and_then(|(ep, _)| ep.iface.port_security.clone())
@@ -1205,6 +1218,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
+            }
+            // En OVS-port som byggs om kan få ett nytt portnummer, och då
+            // pekar de gamla flödena fel. Skriv därför om port security-
+            // flödena när en kabel till switchen byts.
+            if n.kind == NodeKind::OvsSwitch && !portsecurity::secured_ports(new, n).is_empty() {
+                ps.insert(id);
             }
         }
     }
@@ -1336,12 +1355,17 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Tjänster", c));
 
-    let c = t
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::OvsSwitch && dirty(n.id))
-        .map(|n| ign(cmd(&["ovs-vsctl", "--if-exists", "del-br", &n.name])))
-        .collect();
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
+        // Stängs port security av på en brygga som ligger kvar tas bara
+        // Nätlabbs flöden bort. Tas bryggan bort försvinner flödena med den.
+        if !dirty(n.id) && sel.ps.contains(&n.id) && !portsecurity::secured_ports(t, n).is_empty() {
+            c.push(ign(cmd_v(portsecurity::ovs_clear_argv(&n.name))));
+        }
+        if dirty(n.id) {
+            c.push(ign(cmd(&["ovs-vsctl", "--if-exists", "del-br", &n.name])));
+        }
+    }
     steps.extend(step("Open vSwitch", c));
 
     // Port security-reglerna tas bort innan bryggan och portarna försvinner.
@@ -1849,14 +1873,92 @@ mod tests {
     }
 
     #[test]
-    fn port_security_byggs_inte_i_open_vswitch() {
+    fn port_security_pa_en_open_vswitch() {
+        use crate::model::{PortSecurity, PortSecurityAction};
         let mut t = Topology::default();
         let sw = named(&mut t, NodeKind::OvsSwitch, "sw0");
         let pc = named(&mut t, NodeKind::Pc, "pc1");
         let l = t.add_link(sw, pc);
-        t.link_mut(l).unwrap().a.iface.port_security = Some(crate::model::PortSecurity::default());
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 2,
+            sticky: true,
+            violation: PortSecurityAction::Restrict,
+            ..PortSecurity::default()
+        });
         let p = build_plan(&t, &PlanOptions::default());
-        assert!(!lines(&p).iter().any(|x| x.contains("natlabb_ps_")));
+        let v = lines(&p);
+        // Inget nftables: Open vSwitch byggs med flöden.
+        assert!(!v.iter().any(|x| x.contains("natlabb_ps_")), "{v:?}");
+        let add: Vec<&String> = v
+            .iter()
+            .filter(|x| x.starts_with("ovs-ofctl add-flow sw0 "))
+            .collect();
+        assert!(!add.is_empty(), "{v:?}");
+        // Flödena skrivs efter gränssnittet (portarna finns) och före routing.
+        let title = |s: &str| p.steps.iter().position(|st| st.title == s).unwrap();
+        assert!(title("Gränssnitt") < title("Port Security"));
+        assert!(title("Port Security") < title("Routing"));
+        // Första kommandot tar bort Nätlabbs gamla flöden.
+        let i = v
+            .iter()
+            .position(|x| x.starts_with("ovs-ofctl del-flows sw0 "))
+            .unwrap();
+        let j = v
+            .iter()
+            .position(|x| x.starts_with("ovs-ofctl add-flow sw0 "))
+            .unwrap();
+        assert!(i < j, "{v:?}");
+        assert!(v[i].contains("cookie=0x4e41544c00000000/0xffffffff00000000"));
+        // Varje flöde har Nätlabbs kaka och släpps igenom säkerhetsreglerna.
+        for c in p
+            .cmds()
+            .filter(|c| c.argv.first().is_some_and(|a| a == "ovs-ofctl"))
+        {
+            assert!(crate::allow::check(&c.argv).is_ok(), "{:?}", c.argv);
+        }
+
+        // Stängs port security av tas bara flödena bort, inte bryggan.
+        let mut new = t.clone();
+        new.link_mut(l).unwrap().a.iface.port_security = None;
+        let d = diff_plan(&t, &new, &PlanOptions::default());
+        let dv = lines(&d);
+        assert!(
+            dv.iter().any(|x| x.starts_with("ovs-ofctl del-flows sw0 ")),
+            "{dv:?}"
+        );
+        // Bryggan ligger kvar: bara Nätlabbs flöden tas bort.
+        assert!(
+            !dv.iter()
+                .any(|x| x.contains("del-br sw0") || x.contains("add-br sw0")),
+            "{dv:?}"
+        );
+        assert!(
+            !d.cmds()
+                .any(|c| c.argv.len() == 4 && c.argv[0] == "ovs-ofctl" && c.argv[1] == "add-flow"),
+            "{dv:?}"
+        );
+
+        // En ändrad adress på datorn bygger om kabeln. OVS-porten kan då få
+        // ett nytt portnummer, så flödena skrivs om även om port security
+        // inte ändrades.
+        let mut moved = t.clone();
+        moved.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        let d = diff_plan(&t, &moved, &PlanOptions::default());
+        let dv = lines(&d);
+        assert!(
+            dv.iter().any(|x| x.starts_with("ovs-ofctl del-flows sw0 ")),
+            "{dv:?}"
+        );
+        assert!(
+            d.cmds()
+                .any(|c| c.argv.len() == 4 && c.argv[0] == "ovs-ofctl" && c.argv[1] == "add-flow"),
+            "{dv:?}"
+        );
+        assert!(
+            !dv.iter()
+                .any(|x| x.contains("del-br sw0") || x.contains("add-br sw0")),
+            "{dv:?}"
+        );
     }
 
     #[test]
