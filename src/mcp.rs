@@ -111,7 +111,7 @@ fn edit_schema() -> Value {
     let name = json!({"type": "string", "description": "Device name"});
     let kinds: Vec<String> = NodeKind::ALL.iter().map(|k| format!("{k:?}")).collect();
     let vlan = json!({
-        "description": "Open vSwitch port mode: \"None\" (trunk of all VLANs), {\"Access\": 110}, or {\"Trunk\": [10, 20]}",
+        "description": "Switch port VLAN mode: \"None\" (untagged in a Linux bridge, trunk of all VLANs in Open vSwitch), {\"Access\": 110}, or {\"Trunk\": [10, 20]}",
         "oneOf": [
             {"const": "None"},
             {"type": "object", "properties": {"Access": {"type": "integer", "minimum": 1, "maximum": 4094}}, "required": ["Access"], "additionalProperties": false},
@@ -415,7 +415,7 @@ fn kind_help(k: NodeKind) -> &'static str {
             "Router: a namespace with IP forwarding on. Use one interface per subnet, or VLAN sub-interfaces on one trunk."
         }
         NodeKind::Switch => {
-            "Switch: a Linux bridge in the host namespace (no namespace of its own). Name max 15 chars. No addresses."
+            "Switch: a Linux bridge with VLAN filtering in the host namespace (no namespace of its own). Ports take VLAN access/trunk with set_interface vlan. Name max 15 chars. No addresses."
         }
         NodeKind::OvsSwitch => {
             "Switch (Open vSwitch): like Switch but with VLAN access/trunk ports (set_interface vlan). Host namespace, name max 15 chars."

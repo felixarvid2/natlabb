@@ -1296,7 +1296,7 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
         ),
         NodeKind::Switch => (
             "kopplar ihop datorer",
-            "En switch kopplar ihop flera enheter i samma nät. Börja här",
+            "En switch kopplar ihop flera enheter i samma nät, med VLAN på portarna. Börja här",
         ),
         NodeKind::OvsSwitch => (
             "switch med VLAN",

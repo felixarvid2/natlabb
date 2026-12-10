@@ -504,6 +504,7 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         mtu: (i.mtu != 1500).then_some(i.mtu),
         bridged,
         vlan,
+        native_vlan: None,
         up: i.up,
         vlans: Vec::new(),
         dhcp: false,

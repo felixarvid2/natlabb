@@ -448,16 +448,20 @@ fn end_label(
     } else if let Some(a) = ep.iface.addrs.first() {
         main = format!("{main}  {a}");
     }
-    let vlan = (topo.node(ep.node)?.kind == NodeKind::OvsSwitch).then(|| match &ep.iface.vlan {
-        crate::model::VlanMode::Access(v) => v.to_string(),
-        crate::model::VlanMode::Trunk(vs) => {
-            format!(
-                "T:{}",
+    let kind = topo.node(ep.node)?.kind;
+    let vlan = match (&ep.iface.vlan, kind) {
+        (crate::model::VlanMode::Access(v), k) if k.is_switch() => Some(v.to_string()),
+        (crate::model::VlanMode::Trunk(vs), k) if k.is_switch() && !vs.is_empty() => {
+            let native = ep.iface.native_vlan.map(|n| format!(" n{n}")).unwrap_or_default();
+            Some(format!(
+                "T:{}{native}",
                 vs.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
-            )
+            ))
         }
-        crate::model::VlanMode::None => "trunk".to_string(),
-    });
+        // I Open vSwitch betyder ingen inställning trunk för alla VLAN.
+        (crate::model::VlanMode::None, NodeKind::OvsSwitch) => Some("trunk".to_string()),
+        _ => None,
+    };
     Some((main, vlan))
 }
 

@@ -68,6 +68,18 @@ Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, än
 
 **Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
 
+## VLAN och trunkar
+
+Både **Switch (brygga)** och **Switch (Open vSwitch)** har VLAN på portarna. Markera kabeln och välj VLAN i högerpanelen:
+
+- **Ingen (otaggad):** porten släpper igenom trafik utan tagg. I Open vSwitch betyder det i stället trunk för alla VLAN.
+- **Access:** ett VLAN. Ramar utan tagg hör till det, som `bridge vlan add dev PORT vid 110 pvid untagged`.
+- **Trunk:** en lista med tillåtna VLAN, som bärs taggade över kabeln. I en Linuxbrygga kan ett av dem anges som **otaggat (native)**, och då hör ramar utan tagg till det VLAN:et.
+
+En Linuxbrygga får `vlan_filtering 1` när någon port har VLAN, och standardportens VLAN 1 tas bort när det inte används. Inspektorn visar VLAN per port på båda switchtyperna, och MAC-tabellen visar VLAN:et adressen lärdes i. Valideringen varnar för ett VLAN som en accessport använder men som saknas på trunken.
+
+Mallen **01b** och **nordvik** visar VLAN i Open vSwitch. På samma sätt fungerar VLAN mellan två Linux-switchar: `tests/real_l2_l3.rs` bygger två VLAN över en trunk och kontrollerar att datorer i samma VLAN når varandra och att olika VLAN är isolerade.
+
 ## DHCP
 
 Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett VLAN-subgränssnitt. Markera enheten, välj gränssnittet i högerpanelen och ställ in:

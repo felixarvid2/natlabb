@@ -207,6 +207,14 @@ fn parse_mtu(s: &str) -> Option<Option<u32>> {
         .map(Some)
 }
 
+fn parse_vid(s: &str) -> Option<Option<u16>> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Some(None);
+    }
+    s.parse::<u16>().ok().filter(|v| (1..=4094).contains(v)).map(Some)
+}
+
 fn parse_u16_list(s: &str) -> Option<Vec<u16>> {
     let mut out = Vec::new();
     for w in s
@@ -338,6 +346,68 @@ fn vlan_mode_editor(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Deb
             ) {
                 *vlan = VlanMode::Trunk(v);
             }
+        }
+    });
+}
+
+/// VLAN på en port i en Linuxbrygga: otaggad, access (PVID) eller trunk med
+/// tillåtna VLAN och ett valfritt otaggat (native) VLAN.
+fn bridge_vlan_editor(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    vlan: &mut VlanMode,
+    native: &mut Option<u16>,
+) {
+    ui.vertical(|ui| {
+        let is_none = matches!(vlan, VlanMode::None);
+        if ui.radio(is_none, "Ingen (otaggad)").clicked() && !is_none {
+            *vlan = VlanMode::None;
+            *native = None;
+        }
+        ui.horizontal(|ui| {
+            let is_access = matches!(vlan, VlanMode::Access(_));
+            if ui.radio(is_access, "Access").clicked() && !is_access {
+                *vlan = VlanMode::Access(1);
+                *native = None;
+            }
+            if let VlanMode::Access(mut v) = *vlan
+                && ui.add(egui::DragValue::new(&mut v).range(1..=4094)).changed()
+            {
+                *vlan = VlanMode::Access(v);
+            }
+        });
+        let is_trunk = matches!(vlan, VlanMode::Trunk(_));
+        if ui.radio(is_trunk, "Trunk").clicked() && !is_trunk {
+            *vlan = VlanMode::Trunk(Vec::new());
+        }
+        if let VlanMode::Trunk(list) = vlan.clone() {
+            let id = egui::Id::unique(("bridge_trunk", &key));
+            if let Some(v) = buf_edit(
+                ui,
+                id,
+                &list,
+                |l| l.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "),
+                parse_u16_list,
+                "110, 120",
+                150.0,
+            ) {
+                *vlan = VlanMode::Trunk(v);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Otaggat (native)");
+                let id = egui::Id::unique(("bridge_native", &key));
+                if let Some(v) = buf_edit(
+                    ui,
+                    id,
+                    native,
+                    |v| v.map(|x| x.to_string()).unwrap_or_default(),
+                    parse_vid,
+                    "inget",
+                    90.0,
+                ) {
+                    *native = v;
+                }
+            });
         }
     });
 }
@@ -772,7 +842,7 @@ fn node_view(
             ui.checkbox(&mut n.switch.stp, "Spanning tree (STP)")
                 .on_hover_text("Förhindrar slingor om kablarna bildar en ring.");
             if kind == NodeKind::Switch {
-                ui.weak("En Linuxbrygga i värdens namnrymd.");
+                ui.weak("En Linuxbrygga i värdens namnrymd. VLAN ställs in på varje port nedan.");
             } else {
                 ui.weak("En Open vSwitch-brygga. VLAN ställs in på varje port nedan.");
             }
@@ -1102,9 +1172,13 @@ fn iface_fields(
                 ui.end_row();
             }
 
-            if owner == NodeKind::OvsSwitch {
+            if owner.is_switch() {
                 ui.label("VLAN");
-                vlan_mode_editor(ui, key, &mut iface.vlan);
+                if owner == NodeKind::OvsSwitch {
+                    vlan_mode_editor(ui, key, &mut iface.vlan);
+                } else {
+                    bridge_vlan_editor(ui, key, &mut iface.vlan, &mut iface.native_vlan);
+                }
                 ui.end_row();
             }
         });

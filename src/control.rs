@@ -454,9 +454,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 parts.push(format!("MTU {m}"));
             }
-            if vlan.is_some() && tkind != NodeKind::OvsSwitch {
+            if vlan.is_some() && !tkind.is_switch() {
                 bail!(
-                    "VLAN sätts på en port i en Open vSwitch-switch (typ OvsSwitch), inte på {}.",
+                    "VLAN sätts på en port i en switch (typ Switch eller OvsSwitch), inte på {}.",
                     tkind.label()
                 );
             }
@@ -2329,6 +2329,28 @@ mod tests {
             )
             .is_err()
         );
+        // VLAN fungerar också på en port i en Linuxbrygga.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "br1"}),
+        )
+        .unwrap();
+        apply(&mut t, json!({"op": "connect", "a": "br1", "b": "pc1"})).unwrap();
+        let br = node(&t, "br1").id;
+        let pc = node(&t, "pc1").id;
+        let port = t
+            .links
+            .iter()
+            .find(|l| l.a.node == br && l.b.node == pc)
+            .map(|l| l.a.iface.name.clone())
+            .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "br1", "iface": port, "vlan": {"Trunk": [10, 20]}}),
+        )
+        .unwrap();
+        let l = t.links.iter().find(|l| l.a.node == br && l.b.node == pc).unwrap();
+        assert_eq!(l.a.iface.vlan, VlanMode::Trunk(vec![10, 20]));
     }
 
     #[test]

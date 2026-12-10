@@ -397,6 +397,56 @@ fn vlan_arg(v: &VlanMode) -> Option<String> {
     }
 }
 
+/// Kommandona som ger porten `port` dess VLAN i en Linuxbrygga med
+/// `vlan_filtering 1`: `bridge vlan add ... pvid untagged|(taggat)`.
+///
+/// Accessportens `pvid` gör att ramar utan tagg hör till VLAN:et, och ett
+/// native-VLAN gör samma sak på en trunk. Övriga VLAN på trunken bärs taggade.
+/// Standardportens VLAN 1 (otaggat) tas bort när det inte ska vara kvar, så att
+/// bara de inställda VLAN:en släpps in.
+fn bridge_vlan_cmds(port: &str, vlan: &VlanMode, native: Option<u16>) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    let add = |c: &mut Vec<Cmd>, vid: u16, extra: &[&str]| {
+        let id = vid.to_string();
+        let mut a = vec!["bridge", "vlan", "add", "dev", port, "vid", &id];
+        a.extend(extra);
+        c.push(cmd(&a));
+    };
+    match vlan {
+        VlanMode::None => {}
+        VlanMode::Access(vid) => {
+            if *vid != 1 {
+                c.push(cmd(&["bridge", "vlan", "del", "dev", port, "vid", "1"]));
+            }
+            add(&mut c, *vid, &["pvid", "untagged"]);
+        }
+        VlanMode::Trunk(ids) if !ids.is_empty() => {
+            // Ett native-VLAN bärs otaggat och får därför inte också vara taggat.
+            let tagged: Vec<u16> = ids.iter().copied().filter(|v| Some(*v) != native).collect();
+            if !tagged.contains(&1) && native != Some(1) {
+                c.push(cmd(&["bridge", "vlan", "del", "dev", port, "vid", "1"]));
+            }
+            for vid in tagged {
+                add(&mut c, vid, &[]);
+            }
+            if let Some(n) = native {
+                add(&mut c, n, &["pvid", "untagged"]);
+            }
+        }
+        VlanMode::Trunk(_) => {}
+    }
+    c
+}
+
+/// Har gränssnittet något VLAN som Linuxbryggan måste filtrera på?
+fn vlan_filtering(cfg: &Iface) -> bool {
+    match &cfg.vlan {
+        VlanMode::None => false,
+        VlanMode::Access(_) => true,
+        VlanMode::Trunk(ids) => !ids.is_empty(),
+    }
+}
+
 /// `ip link add name VX type vxlan ...`; `dev` utelämnas om den är tom.
 fn vxlan_add(ns: Option<&str>, v: &Vxlan) -> Cmd {
     let (vni, port) = (v.vni.to_string(), v.dstport.to_string());
@@ -711,6 +761,8 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // Gränssnitt
     let mut c = Vec::new();
+    // Bryggor som redan fått `vlan_filtering 1` (en gång per brygga räcker).
+    let mut filtering: Vec<NodeId> = Vec::new();
     for k in &ifaces {
         let ns = k.ns.as_deref();
         let name = k.name.as_str();
@@ -719,7 +771,28 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
         if let Some(n) = t.node(k.node) {
             match n.kind {
-                NodeKind::Switch => c.push(in_ns(ns, &["ip", "link", "set", name, "master", &n.name])),
+                NodeKind::Switch => {
+                    c.push(in_ns(ns, &["ip", "link", "set", name, "master", &n.name]));
+                    // En port med VLAN slås på med `vlan_filtering 1`, och
+                    // sätts med `bridge vlan` (access: pvid otaggad, trunk:
+                    // tillåtna VLAN och ett valfritt otaggat native-VLAN).
+                    if vlan_filtering(k.cfg) {
+                        if !filtering.contains(&n.id) {
+                            filtering.push(n.id);
+                            c.push(cmd(&[
+                                "ip",
+                                "link",
+                                "set",
+                                &n.name,
+                                "type",
+                                "bridge",
+                                "vlan_filtering",
+                                "1",
+                            ]));
+                        }
+                        c.extend(bridge_vlan_cmds(name, &k.cfg.vlan, k.cfg.native_vlan));
+                    }
+                }
                 NodeKind::OvsSwitch => {
                     let mut a = vec![
                         "ovs-vsctl".to_string(),
@@ -1629,6 +1702,70 @@ mod tests {
         let p = build_plan(&t, &PlanOptions::default());
         assert!(has(&p, "ovs-vsctl --may-exist add-port sw0 v-r1 trunks=110,120"));
         assert!(has(&p, "ip netns exec r1 sysctl -w net.ipv4.ip_forward=1"));
+    }
+
+    #[test]
+    fn linuxswitch_access_vlan() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(110);
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        // VLAN-filtrering slås på före portens VLAN, och bara en gång.
+        let i = v
+            .iter()
+            .position(|x| x == "ip link set br1 type bridge vlan_filtering 1")
+            .unwrap();
+        let j = v
+            .iter()
+            .position(|x| x == "bridge vlan add dev v-pc1 vid 110 pvid untagged")
+            .unwrap();
+        assert!(i < j, "{v:?}");
+        assert_eq!(
+            v.iter()
+                .filter(|x| *x == "ip link set br1 type bridge vlan_filtering 1")
+                .count(),
+            1
+        );
+        assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
+        assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn linuxswitch_trunk_with_native_vlan() {
+        let mut t = Topology::default();
+        let s1 = named(&mut t, NodeKind::Switch, "br1");
+        let s2 = named(&mut t, NodeKind::Switch, "br2");
+        let l = t.add_link(s1, s2);
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 20, 110]);
+        t.link_mut(l).unwrap().a.iface.native_vlan = Some(110);
+        t.link_mut(l).unwrap().b.iface.vlan = VlanMode::Trunk(vec![10, 20, 110]);
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.contains(&"bridge vlan del dev v-br2 vid 1".to_string()));
+        assert!(v.contains(&"bridge vlan add dev v-br2 vid 10".to_string()));
+        assert!(v.contains(&"bridge vlan add dev v-br2 vid 20".to_string()));
+        // Native-VLAN:et bärs otaggat i stället för taggat.
+        assert!(!v.contains(&"bridge vlan add dev v-br2 vid 110".to_string()));
+        assert!(v.contains(&"bridge vlan add dev v-br2 vid 110 pvid untagged".to_string()));
+        // Bara den ena änden har ett native-VLAN.
+        assert!(v.contains(&"bridge vlan add dev v-br1 vid 110".to_string()));
+        assert!(!v.contains(&"bridge vlan add dev v-br1 vid 110 pvid untagged".to_string()));
+    }
+
+    #[test]
+    fn linuxswitch_without_vlan_has_no_filtering() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        t.add_link(sw, pc);
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.contains(&"ip link add name br1 type bridge".to_string()));
+        assert!(!v.iter().any(|x| x.contains("vlan_filtering")), "{v:?}");
+        assert!(!v.iter().any(|x| x.starts_with("bridge vlan")), "{v:?}");
     }
 
     #[test]
