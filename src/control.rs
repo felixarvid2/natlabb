@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Backend, BalanceAlgorithm, DnsRecord, Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Service,
-    ServiceEngine, ServiceKind, Topology, VlanMode, Zone,
+    Backend, BalanceAlgorithm, DnsRecord, Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction,
+    Service, ServiceEngine, ServiceKind, Topology, VlanMode, Zone, mac_normalized,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -112,6 +112,19 @@ pub enum Edit {
         up: Option<bool>,
         vlan: Option<VlanMode>,
         bridged: Option<bool>,
+        /// Bara för en port i en switch: port security på (sant) eller av
+        /// (falskt). De andra port security-fälten slår också på den.
+        port_security: Option<bool>,
+        /// Bara för en port i en switch: högsta antalet MAC-adresser
+        /// (1-4096), statiska inräknade.
+        port_security_max_macs: Option<u16>,
+        /// Bara för en port i en switch: de tillåtna MAC-adresserna.
+        /// Ersätter listan.
+        port_security_allowed: Option<Vec<String>>,
+        /// Bara för en port i en switch: lärda adresser ligger kvar (sticky).
+        port_security_sticky: Option<bool>,
+        /// Bara för en port i en switch: åtgärden vid en överträdelse.
+        port_security_action: Option<PortSecurityAction>,
     },
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
@@ -251,6 +264,10 @@ pub enum Request {
         #[serde(default)]
         device: Option<String>,
     },
+    /// Återställ en port security-port i det byggda nätet: töm de inlärda
+    /// adresserna, nollställ överträdelserna och slå på porten igen (starta
+    /// också vakten på nytt när åtgärden är "stäng av porten").
+    ResetPort { device: String, iface: String },
     /// AI:n föreslår ändringar och förklarar varför. Programmet visar dem för
     /// användaren, och svarar först när de är godkända och gjorda (`ok`), eller
     /// avvisade (`ok = false`, "Användaren sa nej"). Ritningen ändras aldrig
@@ -423,6 +440,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             up,
             vlan,
             bridged,
+            port_security,
+            port_security_max_macs,
+            port_security_allowed,
+            port_security_sticky,
+            port_security_action,
         } => {
             let id = find_node(t, device)?;
             let (lid, is_a) = find_end(t, id, iface)?;
@@ -470,6 +492,47 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("VLAN-id i trunken måste vara 1-4094.");
             }
+            let ps_fields = port_security.is_some()
+                || port_security_max_macs.is_some()
+                || port_security_allowed.is_some()
+                || port_security_sticky.is_some()
+                || port_security_action.is_some();
+            if ps_fields && !tkind.is_switch() {
+                bail!(
+                    "Port security sätts på en port i en switch (typ Switch eller OvsSwitch), inte på {}.",
+                    tkind.label()
+                );
+            }
+            if *port_security == Some(false)
+                && (port_security_max_macs.is_some()
+                    || port_security_allowed.is_some()
+                    || port_security_sticky.is_some()
+                    || port_security_action.is_some())
+            {
+                bail!(
+                    "Port security kan inte slås av och ändra högsta antalet, adresserna, sticky \
+                     eller åtgärden i samma ändring."
+                );
+            }
+            if let Some(m) = port_security_max_macs
+                && !(1..=4096).contains(m)
+            {
+                bail!("Högsta antalet MAC-adresser måste vara mellan 1 och 4096.");
+            }
+            let mut allowed = Vec::new();
+            if let Some(list) = port_security_allowed {
+                for a in list {
+                    let Some(m) = mac_normalized(a) else {
+                        bail!(
+                            "MAC-adressen \"{}\" är ogiltig. Skriv den som aa:bb:cc:dd:ee:ff.",
+                            a.trim()
+                        );
+                    };
+                    if !allowed.contains(&m) {
+                        allowed.push(m);
+                    }
+                }
+            }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
             if let Some(a) = addrs {
@@ -493,6 +556,38 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     "inte kopplat till bryggan".into()
                 });
+            }
+            if *port_security == Some(false) {
+                ep.iface.port_security = None;
+                parts.push("port security av".into());
+            } else if ps_fields {
+                let ps = ep
+                    .iface
+                    .port_security
+                    .get_or_insert_with(crate::model::PortSecurity::default);
+                if *port_security == Some(true) {
+                    parts.push("port security på".into());
+                }
+                if let Some(m) = port_security_max_macs {
+                    ps.max_macs = *m;
+                    parts.push(if *m == 1 {
+                        "högst 1 MAC-adress".to_string()
+                    } else {
+                        format!("högst {m} MAC-adresser")
+                    });
+                }
+                if port_security_allowed.is_some() {
+                    ps.allowed = allowed;
+                    parts.push("nya tillåtna adresser".into());
+                }
+                if let Some(s) = port_security_sticky {
+                    ps.sticky = *s;
+                    parts.push(if *s { "sticky".into() } else { "inte sticky".into() });
+                }
+                if let Some(a) = port_security_action {
+                    ps.violation = *a;
+                    parts.push(format!("vid överträdelse {}", a.label()));
+                }
             }
             Ok(format!(
                 "Ändrade {device} {iface}: {}.",
@@ -2351,6 +2446,83 @@ mod tests {
         .unwrap();
         let l = t.links.iter().find(|l| l.a.node == br && l.b.node == pc).unwrap();
         assert_eq!(l.a.iface.vlan, VlanMode::Trunk(vec![10, 20]));
+    }
+
+    #[test]
+    fn set_interface_port_security() {
+        use crate::model::{PortSecurity, PortSecurityAction};
+        let mut t = Topology::default();
+        for (k, n) in [("OvsSwitch", "sw"), ("Pc", "pc1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "sw", "b": "pc1"})).unwrap();
+        let port = t.links[0].a.iface.name.clone();
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "sw", "iface": port,
+                   "port_security": true, "port_security_max_macs": 3,
+                   "port_security_allowed": ["02:00:00:00:00:AA"],
+                   "port_security_sticky": true,
+                   "port_security_action": "shutdown"}),
+        )
+        .unwrap();
+        let ps = t.links[0].a.iface.port_security.clone().unwrap();
+        assert_eq!(
+            ps,
+            PortSecurity {
+                max_macs: 3,
+                allowed: vec!["02:00:00:00:00:aa".into()],
+                sticky: true,
+                violation: PortSecurityAction::Shutdown,
+            }
+        );
+        // Utan port_security slås den på av de andra fälten.
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "sw", "iface": port,
+                   "port_security_allowed": []}),
+        )
+        .unwrap();
+        assert!(
+            t.links[0]
+                .a
+                .iface
+                .port_security
+                .as_ref()
+                .unwrap()
+                .allowed
+                .is_empty()
+        );
+        // Felformer och fel enhet nekas innan något ändras.
+        let bad = [
+            json!({"op": "set_interface", "device": "pc1", "iface": "eth0",
+                   "port_security": true}),
+            json!({"op": "set_interface", "device": "sw", "iface": port,
+                   "port_security_max_macs": 0}),
+            json!({"op": "set_interface", "device": "sw", "iface": port,
+                   "port_security_allowed": ["inte en adress"]}),
+            json!({"op": "set_interface", "device": "sw", "iface": port,
+                   "port_security": false, "port_security_max_macs": 2}),
+        ];
+        for b in bad {
+            assert!(apply(&mut t, b.clone()).is_err(), "{b}");
+        }
+        // En okänd åtgärd går inte att läsa alls.
+        assert!(
+            serde_json::from_value::<Edit>(json!({
+                "op": "set_interface", "device": "sw", "iface": port,
+                "port_security_action": "stäng"
+            }))
+            .is_err()
+        );
+        assert_eq!(t.links[0].a.iface.port_security.as_ref().unwrap().max_macs, 3);
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "sw", "iface": port,
+                   "port_security": false}),
+        )
+        .unwrap();
+        assert!(t.links[0].a.iface.port_security.is_none());
     }
 
     #[test]

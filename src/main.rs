@@ -92,6 +92,15 @@ enum Command {
     Routes { file: PathBuf, device: String },
     /// Visa MAC-adresstabellen för switchen SWITCH i det byggda nätet (kräver root).
     Mac { file: PathBuf, switch: String },
+    /// Återställ en port security-port i det byggda nätet (kräver root): tömmer de
+    /// inlärda adresserna, nollställer överträdelserna och slår på porten igen.
+    PortReset {
+        file: PathBuf,
+        /// Switchen som porten sitter i.
+        switch: String,
+        /// Porten på switchen, t.ex. v-pc1.
+        iface: String,
+    },
     /// Följ ett paket från enheten FROM till enheten eller adressen TO och visa var det stannar och varför.
     Trace {
         file: PathBuf,
@@ -476,6 +485,25 @@ mod natlabb_cli {
         Ok(())
     }
 
+    fn port_reset(file: &std::path::Path, switch: &str, iface: &str) -> anyhow::Result<()> {
+        let t = Topology::load(file)?;
+        let id = find_device(&t, switch)?;
+        if !is_root() {
+            bail!(
+                "Kör med sudo för att återställa porten: sudo natlabb port-reset {} {switch} {iface}",
+                file.display()
+            );
+        }
+        let Some(cmds) = natlabb::portsecurity::reset_argv(&t, id, iface) else {
+            bail!("\"{iface}\" är ingen port security-port i {switch}");
+        };
+        for argv in cmds {
+            local_run(&argv).with_context(|| format!("kunde inte köra {}", argv.join(" ")))?;
+        }
+        println!("Porten {iface} i {switch} är återställd.");
+        Ok(())
+    }
+
     fn trace(file: &std::path::Path, from: &str, to: &str, live: bool) -> anyhow::Result<()> {
         let t = Topology::load(file)?;
         let id = find_device(&t, from)?;
@@ -671,6 +699,7 @@ mod natlabb_cli {
             Command::Container { cmd } => container(cmd),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
+            Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
             Command::Troubleshoot { file, live } => troubleshoot(&file, live),
             Command::Script { file, teardown, sudo } => {
@@ -1156,6 +1185,13 @@ mod tests {
             _ => panic!(),
         }
         assert!(parse(&["trace", "lab.json", "pc1"]).is_err());
+        match parse(&["port-reset", "lab.json", "sw", "v-pc1"]).unwrap().cmd {
+            Some(Command::PortReset { switch, iface, .. }) => {
+                assert_eq!((switch.as_str(), iface.as_str()), ("sw", "v-pc1"))
+            }
+            _ => panic!(),
+        }
+        assert!(parse(&["port-reset", "lab.json", "sw"]).is_err());
     }
 
     #[test]

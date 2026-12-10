@@ -549,11 +549,22 @@ Gemensamt för uppgifterna nedan:
   och slår på porten. Riktiga tester `port_security_shutdown_och_aterstall` och
   `port_security_shutdown_pa_en_open_vswitch` i `tests/real_l2_l3.rs` visar att vakten
   stänger porten och att "Återställ port" öppnar den igen.
-- [ ] Port Security på switchar: felsök, CLI/MCP och dokumentation.
+- [x] Port Security på switchar: felsök, CLI/MCP och dokumentation.
   Felsök rapporterar en port som stängts av port security och vad som orsakade det; CLI:t och
   MCP:n kan sätta samma fält som inspektorn (högsta antal, adresser, sticky, åtgärd) och
   återställa en port. README får ett avsnitt om port security, och en mall visar en switch med
   port security.
+  Klart: `inspect::collect` läser port security i byggda switchar (nftables-tabellen eller
+  OpenFlow-flödena och kärnloggen) och värdens gränssnitt, så `pathtrace::troubleshoot` kan
+  rapportera en port som stängts av (med den främmande MAC-adressen ur loggen) och föreslå att
+  lägga den bland de tillåtna. `Edit::SetInterface` har `port_security`,
+  `port_security_max_macs`, `port_security_allowed`, `port_security_sticky` och
+  `port_security_action` med validering och tester, och MCP-schemat och AI-anvisningarna
+  beskriver dem. `Request::ResetPort`, MCP-verktyget `natlabb_reset_port` och
+  `sudo natlabb port-reset FIL SWITCH PORT` återställer en port. README har avsnittet
+  "Port security på switchar" och mallen `portsecurity` har två datorer på en switch med port
+  security. Riktiga tester i `tests/real_l2_l3.rs` (felsökningen efter en avstängning) och
+  `tests/real_cli.rs` (kommandoraden återställer porten).
 - [ ] VPN-gateway (WireGuard och OpenVPN).
   Enhetstypen "VPN-gateway" och en tjänst VPN med motor WireGuard **och** OpenVPN: plats-till-plats
   mellan två gateways i labbet (nycklar/certifikat skapas automatiskt och sparas i labbfilen eller

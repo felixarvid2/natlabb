@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::model::{Node, NodeKind, Topology};
+use crate::portsecurity::{self, PortState, Violation};
 
 /// Varifrån en rutt kommer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -399,6 +400,16 @@ pub struct NsState {
     pub nft: String,
 }
 
+/// Port security i en byggd switch.
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct PortSecurityLive {
+    /// Läget per port (gränssnittets namn på switchen).
+    pub ports: BTreeMap<String, PortState>,
+    /// De senaste överträdelserna i kärnloggen, per port. Tomt i Open vSwitch,
+    /// som inte loggar dem.
+    pub log: BTreeMap<String, Vec<Violation>>,
+}
+
 /// Nätets tillstånd just nu.
 #[derive(Clone, Debug, PartialEq, Default, Serialize)]
 pub struct LiveState {
@@ -408,6 +419,8 @@ pub struct LiveState {
     pub fdb: BTreeMap<String, Vec<FdbEntry>>,
     /// Namnrymder som modellen har men som inte finns (nätet är inte byggt).
     pub missing_ns: Vec<String>,
+    /// Port security i switchar som har det: nyckel = switchens namn.
+    pub port_security: BTreeMap<String, PortSecurityLive>,
 }
 
 /// Kör kommandon som root och returnerar stdout (eller ett fel).
@@ -450,6 +463,68 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         {
             live.fdb.insert(n.name.clone(), f);
         }
+    }
+    // Port security läses bara för switchar som har det. Portarna ligger i
+    // värdens namnrymd (switchen har ingen egen), så den läses också när
+    // ingen nod annars ligger där.
+    let mut secured = false;
+    let mut dmesg: Option<String> = None;
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
+        let ports = portsecurity::secured_ports(t, n);
+        if ports.is_empty() {
+            continue;
+        }
+        secured = true;
+        let mut ps = PortSecurityLive::default();
+        if n.kind == NodeKind::OvsSwitch {
+            let names = run(&portsecurity::ovs_ports_argv())
+                .ok()
+                .map(|o| portsecurity::parse_ovs_ports(&o))
+                .unwrap_or_default();
+            let dump: Vec<String> = ["ovs-ofctl", "dump-flows", n.name.as_str()]
+                .map(String::from)
+                .to_vec();
+            if let Ok(out) = run(&dump) {
+                ps.ports = portsecurity::parse_ovs(&out, &names);
+            }
+        } else {
+            let table = portsecurity::table_name(n.id);
+            let list: Vec<String> = ["nft", "-j", "list", "table", "bridge", table.as_str()]
+                .map(String::from)
+                .to_vec();
+            if let Ok(out) = run(&list)
+                && let Ok(states) = portsecurity::parse_table(&out)
+            {
+                for (p, st) in ports.iter().zip(states) {
+                    ps.ports.insert(p.ifname.clone(), st);
+                }
+            }
+            if dmesg.is_none() {
+                dmesg = run(&["dmesg".to_string()]).ok();
+            }
+            if let Some(out) = &dmesg {
+                for p in &ports {
+                    let log = portsecurity::parse_log(out, &p.ifname);
+                    if !log.is_empty() {
+                        ps.log.insert(p.ifname.clone(), log);
+                    }
+                }
+            }
+        }
+        live.port_security.insert(n.name.clone(), ps);
+    }
+    if secured && !live.ns.contains_key("") {
+        let links = run(&links_argv(None))
+            .ok()
+            .and_then(|o| parse_links(&o).ok())
+            .unwrap_or_default();
+        live.ns.insert(
+            String::new(),
+            NsState {
+                links,
+                ..NsState::default()
+            },
+        );
     }
     live
 }
@@ -699,6 +774,60 @@ mod tests {
             "inget läses i en namnrymd som saknas"
         );
         // Allt går att skicka som JSON.
+        assert!(serde_json::to_value(&live).is_ok());
+    }
+
+    #[test]
+    fn collect_reads_port_security() {
+        use crate::model::{PortSecurity, PortSecurityAction};
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.node_mut(sw).unwrap().name = "br0".into();
+        let pc = t.add_node(NodeKind::Pc, [100.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        let l = t.add_link(sw, pc);
+        {
+            let e = &mut t.link_mut(l).unwrap().a.iface;
+            e.name = "v-pc1".into();
+            e.port_security = Some(PortSecurity {
+                violation: PortSecurityAction::Shutdown,
+                ..PortSecurity::default()
+            });
+        }
+        let table = format!("natlabb_ps_{sw}");
+        let nft = format!(
+            r#"{{"nftables": [
+                {{"set": {{"family": "bridge", "name": "l0", "table": "{table}",
+                          "flags": ["timeout", "dynamic"], "timeout": 300, "elem": []}}}},
+                {{"rule": {{"table": "{table}", "chain": "c0", "expr": [
+                    {{"counter": {{"packets": 2, "bytes": 120}}}}, {{"drop": null}}]}}}}
+            ]}}"#
+        );
+        let links = r#"[{"ifname":"v-pc1","flags":["BROADCAST","MULTICAST"],"mtu":1500,"operstate":"DOWN","addr_info":[]}]"#;
+        let run = |argv: &[String]| -> Result<String> {
+            let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+            match a.as_slice() {
+                ["ip", "netns", "list"] => Ok(String::new()),
+                ["bridge", ..] => Ok("[]".into()),
+                ["nft", "-j", "list", "table", "bridge", name] if *name == table.as_str() => Ok(nft.clone()),
+                ["dmesg"] => Ok("[ 12.5] natlabb ps v-pc1 IN=v-pc1 OUT=sw0 MAC=02:00:00:00:00:99\n".into()),
+                ["ip", "-j", "addr", "show"] => Ok(links.into()),
+                _ => anyhow::bail!("oväntat {a:?}"),
+            }
+        };
+        let live = collect(&t, &run);
+        let ps = &live.port_security["br0"];
+        assert_eq!(ps.ports["v-pc1"].violations, 2);
+        assert!(ps.ports["v-pc1"].learned.is_empty());
+        assert_eq!(ps.log["v-pc1"].len(), 1);
+        assert_eq!(
+            crate::portsecurity::logged_mac(&ps.log["v-pc1"][0]).as_deref(),
+            Some("02:00:00:00:00:99")
+        );
+        // Porten ligger i värdens namnrymd, som läses för att se att den är nere.
+        assert_eq!(live.ns[""].links.len(), 1);
+        assert_eq!(live.ns[""].links[0].name, "v-pc1");
+        assert!(!live.ns[""].links[0].admin_up);
         assert!(serde_json::to_value(&live).is_ok());
     }
 

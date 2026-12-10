@@ -36,6 +36,7 @@ Containers: Docker and Podman containers are devices of kind container (add_devi
 Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
+Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
@@ -179,7 +180,12 @@ fn edit_schema() -> Value {
                 "mtu": {"type": "integer"},
                 "up": {"type": "boolean"},
                 "vlan": vlan,
-                "bridged": {"type": "boolean", "description": "On a Host: attach the interface to the host's bridge"}
+                "bridged": {"type": "boolean", "description": "On a Host: attach the interface to the host's bridge"},
+                "port_security": {"type": "boolean", "description": "On a switch port: port security (only allowed and learned MAC addresses, at most the maximum). false turns it off; the other port_security fields turn it on"},
+                "port_security_max_macs": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "On a switch port: maximum number of MAC addresses (static ones included)"},
+                "port_security_allowed": {"type": "array", "items": {"type": "string"}, "description": "On a switch port: allowed MAC addresses, e.g. [\"02:00:00:00:00:aa\"]; replaces the list, an empty list clears it"},
+                "port_security_sticky": {"type": "boolean", "description": "On a switch port: learned addresses stay (sticky); otherwise they are forgotten after a while without traffic"},
+                "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"}
             }), &["device", "iface"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
@@ -328,6 +334,15 @@ pub fn tools() -> Vec<Value> {
             &[],
         ),
         tool(
+            "natlabb_reset_port",
+            "Reset a port security port in the built network: clears the learned addresses, zeroes the violations and brings the port up again (and starts the guard anew when the action is shutdown). Use it after a port was shut down by port security (see natlabb_troubleshoot) or after adding the MAC to the allowed list. The network must be built.",
+            json!({
+                "device": {"type": "string", "description": "Switch name (Switch or OvsSwitch)"},
+                "iface": {"type": "string", "description": "Switch port name, e.g. v-pc1 (see natlabb_get_network)"}
+            }),
+            &["device", "iface"],
+        ),
+        tool(
             "natlabb_check",
             "Validate the drawing. Returns problems (FEL = must fix, VARNING = advice) in Swedish.",
             json!({}),
@@ -415,10 +430,10 @@ fn kind_help(k: NodeKind) -> &'static str {
             "Router: a namespace with IP forwarding on. Use one interface per subnet, or VLAN sub-interfaces on one trunk."
         }
         NodeKind::Switch => {
-            "Switch: a Linux bridge with VLAN filtering in the host namespace (no namespace of its own). Ports take VLAN access/trunk with set_interface vlan. Name max 15 chars. No addresses."
+            "Switch: a Linux bridge with VLAN filtering in the host namespace (no namespace of its own). Ports take VLAN access/trunk with set_interface vlan, and port security with set_interface port_security (max MAC addresses, allowed addresses, sticky and the action on a violation). Name max 15 chars. No addresses."
         }
         NodeKind::OvsSwitch => {
-            "Switch (Open vSwitch): like Switch but with VLAN access/trunk ports (set_interface vlan). Host namespace, name max 15 chars."
+            "Switch (Open vSwitch): like Switch but with VLAN access/trunk ports and port security built as OpenFlow flows (set_interface port_security). Host namespace, name max 15 chars."
         }
         NodeKind::Host => {
             "Host (hypervisor): a namespace with its own bridge (br0) and optional VXLAN tunnels; cables to machines are attached to the bridge."
@@ -539,6 +554,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .and_then(|v| v.as_str())
                 .map(String::from)
                 .filter(|v| !v.is_empty()),
+        },
+        "natlabb_reset_port" => Request::ResetPort {
+            device: s("device")?,
+            iface: s("iface")?,
         },
         "natlabb_diagnose" => {
             let command = s("command")?;
@@ -776,6 +795,7 @@ mod tests {
                 "natlabb_neighbors",
                 "natlabb_trace_path",
                 "natlabb_troubleshoot",
+                "natlabb_reset_port",
                 "natlabb_check",
                 "natlabb_build",
                 "natlabb_teardown",
@@ -858,6 +878,25 @@ mod tests {
         for a in ["roundrobin", "leastconn", "source"] {
             assert!(sa.iter().any(|x| x == a), "{a}");
         }
+        let si = ops
+            .iter()
+            .find(|o| o["properties"]["op"]["const"] == "set_interface")
+            .unwrap();
+        for f in [
+            "port_security",
+            "port_security_max_macs",
+            "port_security_allowed",
+            "port_security_sticky",
+            "port_security_action",
+        ] {
+            assert!(si["properties"].get(f).is_some(), "{f}");
+        }
+        let psa = si["properties"]["port_security_action"]["enum"]
+            .as_array()
+            .unwrap();
+        for a in ["protect", "restrict", "shutdown"] {
+            assert!(psa.iter().any(|x| x == a), "{a}");
+        }
         let b = &sd["properties"]["service_backends"]["items"]["properties"];
         assert!(b.get("address").is_some() && b.get("port").is_some(), "{b}");
         for o in ops {
@@ -877,6 +916,10 @@ mod tests {
             json!({"op": "connect", "a": "a", "b": "b", "a_iface": "x"}),
             json!({"op": "disconnect", "a": "a", "b": "b"}),
             json!({"op": "set_interface", "device": "a", "iface": "eth0", "addrs": ["1.2.3.4/24"], "vlan": {"Access": 10}}),
+            json!({"op": "set_interface", "device": "sw", "iface": "v-pc1",
+                   "port_security": true, "port_security_max_macs": 2,
+                   "port_security_allowed": ["02:00:00:00:00:aa"],
+                   "port_security_sticky": true, "port_security_action": "shutdown"}),
             json!({"op": "set_device", "name": "a", "gateway": "1.2.3.1"}),
             json!({"op": "set_device", "name": "web1", "service_engine": "apache", "service_port": 8080, "service_page": "<h1>Hej</h1>"}),
             json!({"op": "set_device", "name": "dns1", "service_engine": "bind9",
@@ -1072,6 +1115,21 @@ mod tests {
                 device: Some("r".into())
             }]
         );
+        assert_eq!(
+            call(
+                "natlabb_reset_port",
+                json!({"device": "sw", "iface": "v-pc1"}),
+                ok("")
+            )
+            .1,
+            [Request::ResetPort {
+                device: "sw".into(),
+                iface: "v-pc1".into()
+            }]
+        );
+        // Utan portnamn nekas anropet innan det når programmet.
+        let (r, seen) = call("natlabb_reset_port", json!({"device": "sw"}), ok(""));
+        assert!(seen.is_empty() && r["result"]["isError"] == true);
         assert_eq!(
             call(
                 "natlabb_propose_edits",

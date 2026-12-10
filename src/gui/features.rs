@@ -1121,6 +1121,47 @@ impl App {
                 });
                 self.feat.diag.push((rx, p));
             }
+            Request::ResetPort { device, iface } => {
+                let Some(applied) = &self.applied else {
+                    return p.reply(resp(false, "Nätet är inte byggt än."));
+                };
+                let Some(id) = applied.nodes.iter().find(|n| n.name == device).map(|n| n.id) else {
+                    return p.reply(resp(
+                        false,
+                        format!("Switchen {device} finns inte i det byggda nätet."),
+                    ));
+                };
+                let Some(cmds) = portsecurity::reset_argv(applied, id, &iface) else {
+                    return p.reply(resp(
+                        false,
+                        format!("{iface} är ingen port security-port i {device}."),
+                    ));
+                };
+                let Some(exec) = self.live_exec() else {
+                    return p.reply(resp(
+                        false,
+                        "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
+                    ));
+                };
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    for argv in cmds {
+                        let o = exec.run_blocking(argv, Duration::from_secs(8));
+                        if !o.ok() {
+                            let e = o.stderr.trim();
+                            let e = if e.is_empty() {
+                                "kommandot misslyckades".to_string()
+                            } else {
+                                e.to_string()
+                            };
+                            let _ = tx.send(resp(false, e));
+                            return;
+                        }
+                    }
+                    let _ = tx.send(resp(true, format!("Porten {iface} i {device} är återställd.")));
+                });
+                self.feat.diag.push((rx, p));
+            }
             Request::AzureStatus => {
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
