@@ -1488,6 +1488,25 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             painter.add(Shape::closed_line(ring(top), st));
             painter.add(Shape::closed_line(ring(bottom), st));
         }
+        Appliance::Proxyserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En sköld på skärmen: proxyn vaktar trafiken åt de andra.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let half = s * 0.1;
+            let top = c.y - s * 0.11;
+            let mid = c.y + s * 0.02;
+            let bottom = c.y + s * 0.11;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let pts = vec![
+                pos2(c.x - half, top),
+                pos2(c.x + half, top),
+                pos2(c.x + half, mid),
+                pos2(c.x, bottom),
+                pos2(c.x - half, mid),
+            ];
+            painter.add(Shape::closed_line(pts, st));
+        }
     }
 }
 

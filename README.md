@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare och Databasserver.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver och Proxyserver.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -233,6 +233,33 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 Inspektorn har en sektion för databasservern med **Motor**, **Port**, **Databas**, **Användare**, **Lösenord**, **Tillåtna nät** och **SQL vid start**, och liveinfon visar om servern kör, de senaste raderna ur `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`postgres`), `service_database`, `service_db_user`, `service_db_password`, `service_allowed_networks` och `service_sql`. Fälten gäller nodens första tjänst och gör den till en databasserver när ingen motor anges.
 
 PostgreSQL får inte köras som root, så Nätlabb startar servern med `setpriv --reuid=postgres`, och pid-filen pekar på själva serverprocessen. Databasnamn, användare och nät kontrolleras innan de skrivs, och ett lösenord skrivs som en SQL-sträng med `'` fördubblat. Valideringen före bygget varnar för felformade namn, lösenord och nät, för en nod utan adress och för en motor som inte passar. Riktigt test i `tests/real_services.rs` kör `SELECT 1` och en tabell från SQL:en med `psql` från en annan dator, kontrollerar att ett fel lösenord nekas och att nedrivningen stoppar servern och tar bort filerna.
+
+## Proxyserver
+
+Palettposten **Proxyserver** skapar en dator med en proxyserver (Squid). Koppla den till en switch, ge den en adress och bygg nätet. Sedan kan en annan dator i labbet hämta en sida genom den med `curl -x`:
+
+```
+curl -x http://10.0.0.20:3128 http://10.0.0.10/
+```
+
+Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de andra tjänsterna. Proxyn lyssnar på nodens adresser i nodens namnrymd, aldrig på datorns. En labbfil kan till exempel innehålla:
+
+```json
+{
+  "kind": "proxy",
+  "engine": "squid",
+  "port": 3128,
+  "allowed_networks": ["10.60.0.0/24"],
+  "blocked_domains": ["exempel.se"]
+}
+```
+
+- **Motor** är Squid eller Tinyproxy.
+- **Port** 0 betyder standardporten 3128.
+- **Tillåtna nät** är de nät (CIDR) som får använda proxyn. Utan nät får alla nät använda den, eftersom en proxy utan klienter inte gör någon nytta. En klient vars adress inte ligger i näten nekas.
+- **Blockerade domäner** nekas före tillåtelsen, så en klient når aldrig fram till dem genom proxyn. En domän gäller också dess underdomäner.
+
+Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
 
 ## Routingstabell, ARP och MAC-tabell
 

@@ -301,7 +301,7 @@ pub(super) fn services_section(
                     );
                 }
                 ServiceKind::Database => database_fields(ui, s, id, i),
-                ServiceKind::Proxy => {}
+                ServiceKind::Proxy => proxy_fields(ui, s),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -404,6 +404,13 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
+            if ui.button("+ Lägg till proxyserver").clicked() {
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Proxy,
+                    engine: ServiceEngine::Squid,
+                    ..Service::default()
+                });
+            }
         });
     }
 }
@@ -477,6 +484,56 @@ fn database_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
             .hint_text("CREATE TABLE ..."),
     );
     ui.weak("Körs mot databasen varje gång servern startar, som användaren.");
+}
+
+/// Näten som får använda proxyn och domänerna den nekar. Tomma fält betyder
+/// att alla nät får använda proxyn och att inget blockeras.
+fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Tillåtna nät").strong());
+    ui.weak("Nät som får använda proxyn, t.ex. 10.0.0.0/24. Utan nät får alla nät använda den.");
+    let mut del = None;
+    for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(net)
+                    .desired_width(150.0)
+                    .hint_text("10.0.0.0/24"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+                del = Some(ni);
+            }
+        });
+    }
+    if let Some(ni) = del {
+        s.allowed_networks.remove(ni);
+    }
+    if ui.button("+ Lägg till nät").clicked() {
+        s.allowed_networks.push(String::new());
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Blockerade domäner").strong());
+    ui.weak("Domäner proxyn nekar, t.ex. exempel.se. En domän gäller också dess underdomäner.");
+    let mut del = None;
+    for (di, domain) in s.blocked_domains.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(domain)
+                    .desired_width(150.0)
+                    .hint_text("exempel.se"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort domänen").clicked() {
+                del = Some(di);
+            }
+        });
+    }
+    if let Some(di) = del {
+        s.blocked_domains.remove(di);
+    }
+    if ui.button("+ Lägg till domän").clicked() {
+        s.blocked_domains.push(String::new());
+    }
 }
 
 /// Backends, algoritm och hälsokontroll för en lastbalanserare. Webbservrarna
