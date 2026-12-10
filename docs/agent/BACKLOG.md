@@ -565,14 +565,56 @@ Gemensamt för uppgifterna nedan:
   "Port security på switchar" och mallen `portsecurity` har två datorer på en switch med port
   security. Riktiga tester i `tests/real_l2_l3.rs` (felsökningen efter en avstängning) och
   `tests/real_cli.rs` (kommandoraden återställer porten).
-- [ ] VPN-gateway (WireGuard och OpenVPN).
-  Enhetstypen "VPN-gateway" och en tjänst VPN med motor WireGuard **och** OpenVPN: plats-till-plats
-  mellan två gateways i labbet (nycklar/certifikat skapas automatiskt och sparas i labbfilen eller
-  tjänstkatalogen), tunneladresser, vilka nät som routas genom tunneln (rutter läggs till), och
-  fjärråtkomst för en enskild dator. WireGuard finns redan för Azure i `src/azure.rs` (även i
-  användarläge med wireguard-go); återanvänd det. Kabeln mellan gateways ritas som tunnel i
-  ritytan. Felsök och paketflödet visar inkapslingen. Riktigt test: datorer bakom var sin gateway
-  når varandra genom tunneln, för båda motorerna.
+- [x] VPN-gateway (WireGuard och OpenVPN).
+  Delad i fem mindre uppgifter nedan: modellen och konfigurationen, planen och säkerheten,
+  gränssnittet, felsökningen och paketflödet, samt CLI/MCP med mallen och dokumentationen.
+  Den första görs först.
+- [x] VPN-gatewayn i modellen och konfigurationen (WireGuard och OpenVPN).
+  Enhetstypen "VPN-gateway" (`Appliance::Vpn`) och tjänsteslaget `ServiceKind::Vpn` med
+  motorerna `ServiceEngine::Wireguard` och `ServiceEngine::Openvpn`. `Service` får
+  `vpn_mode` (plats-till-plats eller fjärråtkomst), `vpn_address` (tunneladress med prefix),
+  `vpn_networks` (nät som routas genom tunneln) och `vpn_gateway` (för fjärråtkomst), med
+  serde-standardvärden så att gamla labbfiler laddas. `src/vpn.rs` skriver WireGuard:s
+  `[Interface]`/`[Peer]`-konfiguration och OpenVPN:s delade nyckel-konfiguration, formaterar
+  en OpenVPN-nyckel, kontrollerar tunneladresser och nät och tar bort det som inte är
+  välformat. Enhetstester för filerna, filtreringen, standardvärdena och en JSON-runda.
+  Klart: `Appliance::Vpn` ("VPN-gateway") skapar en router med vidarebefordran och en
+  VPN-tjänst (WireGuard som standard); `ServiceKind::Vpn` har motorerna
+  `ServiceEngine::Wireguard` (`wg`, 51820) och `ServiceEngine::Openvpn`
+  (`openvpn`, 1194) med `for_kind`/`suits`/`kind`. `Service` har `vpn_mode`
+  (`VpnMode::SiteToSite`/`RemoteAccess`), `vpn_address`, `vpn_networks` och `vpn_gateway`
+  med serde-standardvärden, så att gamla labbfiler laddas och fälten inte skrivs när de
+  är tomma. `src/vpn.rs` skriver WireGuard:s `wg0.conf` (Address, ListenPort, PrivateKey,
+  Peer med PublicKey, Endpoint, AllowedIPs och PersistentKeepalive) och OpenVPN:s
+  `service.conf` (dev tun, proto udp, port, secret, remote/local, ifconfig, route,
+  keepalive), formaterar och kontrollerar OpenVPN:s 2048-bitarsnyckel, nollar
+  värdbitarna i nät, och lämnar bort nycklar, adresser, ändpunkter och peers som inte är
+  välformade. Nio enhetstester täcker motorerna, portarna, tunneladresserna, näten,
+  nycklarna, båda konfigurationerna, förinställningen och en JSON-runda.
+- [ ] VPN-gatewayn i planen och säkerheten.
+  Planen skapar nycklar automatiskt (`wg genkey`/`wg pubkey` och `openvpn --genkey` eller
+  `/dev/urandom`), sparar dem i tjänstekatalogen, skriver konfigurationerna och startar
+  motorerna efter adresserna och rutterna. Rutter läggs till för `vpn_networks`; en kabel
+  mellan två gateways blir en tunnel. Stopp och `undo` som för de andra tjänsterna.
+  `allow.rs`, `deps.rs` och paketets `Suggests` får `wireguard-tools`, `wireguard-go` och
+  `openvpn`; `validate` varnar för fel. Förhandsgranskningen visar "startar
+  VPN-gatewayn (WireGuard) på NOD". Riktigt test i `tests/real_vpn.rs`: datorer bakom var
+  sin gateway når varandra genom tunneln för båda motorerna.
+- [ ] VPN-gatewayn i gränssnittet: palett, inspektor, liveinfo och tunnel i ritytan.
+  Palettposten "VPN-gateway" skapar en router med en VPN-tjänst och en egen ikon;
+  inspektorn får läge, tunneladress, nät, gateway för fjärråtkomst och motor, och
+  liveinfon visar om tunneln kör, handskakningen (`wg show`/`swanctl`-motsvarande) och
+  de senaste loggraderna. Kabeln mellan två gateways ritas som en tunnel. README får ett
+  avsnitt om VPN-gatewayn.
+- [ ] VPN-gatewayn i felsökning och paketflöde.
+  Felsökningen rapporterar en tunnel som inte är uppe, en nyckel som inte matchar och en
+  rutt som saknas. Paketflödet visar inkapslingen (WireGuard:s UDP-paket respektive
+  OpenVPN:s UDP-paket) och avkapslingen på andra sidan. Enhetstester för båda motorerna.
+- [ ] VPN-gatewayn i CLI/MCP, mall och dokumentation.
+  `Edit::SetDevice` får fälten (läge, tunneladress, nät och gateway) med tester, och
+  MCP-schemat och AI-anvisningarna beskriver dem. En mall "VPN mellan två kontor" med två
+  gateways, var sin dator och en tunnel. README:s avsnitt om enheter, kommandon och
+  mallistan uppdateras.
 - [ ] IPsec VPN.
   IPsec plats-till-plats mellan två routrar, brandväggar eller VPN-gateways: IKEv2 med strongSwan
   (`charon` med en egen `strongswan.conf` och `swanctl`-konfiguration i tjänstkatalogen, egen

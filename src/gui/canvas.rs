@@ -1548,6 +1548,24 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             painter.line_segment([pos2(c.x - half * 0.5, mid), pos2(c.x - half * 0.5, bottom)], st);
             painter.line_segment([pos2(c.x + half * 0.5, mid), pos2(c.x + half * 0.5, bottom)], st);
         }
+        Appliance::Vpn => {
+            // En router med ett hänglås: den krypterade tunneln.
+            paint_icon(painter, rect, NodeKind::Router, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.18);
+            let w = s * 0.2;
+            let h = s * 0.16;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let body = Rect::from_center_size(c + vec2(0.0, h * 0.2), vec2(w, h));
+            painter.rect_stroke(body, CornerRadius::same(1), st, StrokeKind::Middle);
+            let r = w * 0.3;
+            let mut pts = Vec::with_capacity(13);
+            for k in 0..=12 {
+                let a = std::f32::consts::PI + k as f32 / 12.0 * std::f32::consts::PI;
+                pts.push(c + vec2(r * a.cos(), h * 0.2 + r * a.sin()));
+            }
+            painter.add(Shape::line(pts, st));
+        }
     }
 }
 

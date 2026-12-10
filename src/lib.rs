@@ -43,6 +43,7 @@ pub mod templates;
 pub mod update;
 pub mod validate;
 pub mod vm;
+pub mod vpn;
 
 #[cfg(feature = "gui")]
 pub mod gui;

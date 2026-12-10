@@ -168,11 +168,13 @@ pub enum Appliance {
     Linuxrouter,
     /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
     Brandvagg,
+    /// En router med en VPN-tjänst (WireGuard eller OpenVPN).
+    Vpn,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 7] = [
+    pub const ALL: [Appliance; 8] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -180,6 +182,7 @@ impl Appliance {
         Appliance::Proxyserver,
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
+        Appliance::Vpn,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -193,6 +196,7 @@ impl Appliance {
             Appliance::Proxyserver => "Proxyserver",
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
+            Appliance::Vpn => "VPN-gateway",
         }
     }
 
@@ -235,6 +239,12 @@ impl Appliance {
                 "En router med vidarebefordran och en brandvägg med zoner och regler. Koppla kablarna \
                  till var sitt gränssnitt och ändra zonerna och reglerna i panelen",
             ),
+            Appliance::Vpn => (
+                "router med VPN-tunnel",
+                "En router med en VPN-tjänst (WireGuard eller OpenVPN) som knyter ihop labbet med \
+                 ett annat kontor eller en enskild dator. Koppla den till en annan VPN-gateway och \
+                 ange tunneladressen, näten och motorn i panelen",
+            ),
         }
     }
 
@@ -247,7 +257,7 @@ impl Appliance {
             | Appliance::Lastbalanserare
             | Appliance::Databasserver
             | Appliance::Proxyserver => NodeKind::Pc,
-            Appliance::Linuxrouter | Appliance::Brandvagg => NodeKind::Router,
+            Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn => NodeKind::Router,
         }
     }
 
@@ -292,6 +302,15 @@ impl Appliance {
                 n.ns.forwarding = true;
                 n.ns.nat_iface = "eth1".into();
                 n.ns.firewall = true;
+            }
+            // En VPN-gateway routar mellan labbet och tunneln.
+            Appliance::Vpn => {
+                n.ns.forwarding = true;
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Vpn,
+                    engine: ServiceEngine::Wireguard,
+                    ..Service::default()
+                });
             }
             // LAN på eth0 och WAN på eth1, som en enkel brandvägg med två zoner.
             Appliance::Brandvagg => {
@@ -344,15 +363,18 @@ pub enum ServiceKind {
     Database,
     /// En proxyserver med Squid eller Tinyproxy.
     Proxy,
+    /// En VPN-gateway med WireGuard eller OpenVPN.
+    Vpn,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 5] = [
+    pub const ALL: [ServiceKind; 6] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
         ServiceKind::Database,
         ServiceKind::Proxy,
+        ServiceKind::Vpn,
     ];
 
     pub fn label(self) -> &'static str {
@@ -362,16 +384,19 @@ impl ServiceKind {
             ServiceKind::Balancer => "lastbalanseraren",
             ServiceKind::Database => "databasservern",
             ServiceKind::Proxy => "proxyservern",
+            ServiceKind::Vpn => "VPN-gatewayn",
         }
     }
 
-    /// Tjänstens standardport när `Service::port` är 0.
+    /// Tjänstens standardport när `Service::port` är 0. WireGuard är
+    /// standardmotorn för en VPN-gateway och lyssnar på 51820.
     pub fn port(self) -> u16 {
         match self {
             ServiceKind::Web | ServiceKind::Balancer => 80,
             ServiceKind::Dns => 53,
             ServiceKind::Database => 5432,
             ServiceKind::Proxy => 3128,
+            ServiceKind::Vpn => 51820,
         }
     }
 }
@@ -393,10 +418,14 @@ pub enum ServiceEngine {
     Squid,
     /// Proxyservern Tinyproxy.
     Tinyproxy,
+    /// VPN-gatewayn WireGuard (kärnans tunnel, med `wg`).
+    Wireguard,
+    /// VPN-gatewayn OpenVPN.
+    Openvpn,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 8] = [
+    pub const ALL: [ServiceEngine; 10] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -405,6 +434,8 @@ impl ServiceEngine {
         ServiceEngine::Postgres,
         ServiceEngine::Squid,
         ServiceEngine::Tinyproxy,
+        ServiceEngine::Wireguard,
+        ServiceEngine::Openvpn,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -419,6 +450,8 @@ impl ServiceEngine {
             ServiceEngine::Postgres => "postgres",
             ServiceEngine::Squid => "squid",
             ServiceEngine::Tinyproxy => "tinyproxy",
+            ServiceEngine::Wireguard => "wg",
+            ServiceEngine::Openvpn => "openvpn",
         }
     }
 
@@ -433,6 +466,8 @@ impl ServiceEngine {
             ServiceEngine::Postgres => "postgresql",
             ServiceEngine::Squid => "squid",
             ServiceEngine::Tinyproxy => "tinyproxy",
+            ServiceEngine::Wireguard => "wireguard-tools",
+            ServiceEngine::Openvpn => "openvpn",
         }
     }
 
@@ -446,6 +481,18 @@ impl ServiceEngine {
             ServiceEngine::Postgres => "PostgreSQL",
             ServiceEngine::Squid => "Squid",
             ServiceEngine::Tinyproxy => "Tinyproxy",
+            ServiceEngine::Wireguard => "WireGuard",
+            ServiceEngine::Openvpn => "OpenVPN",
+        }
+    }
+
+    /// Motorns standardport (WireGuard 51820, OpenVPN 1194, annars
+    /// tjänsteslagets). Används när `Service::port` är 0.
+    pub fn port(self) -> u16 {
+        match self {
+            ServiceEngine::Wireguard => 51820,
+            ServiceEngine::Openvpn => 1194,
+            _ => self.kind().port(),
         }
     }
 
@@ -457,6 +504,7 @@ impl ServiceEngine {
             ServiceEngine::Haproxy => ServiceKind::Balancer,
             ServiceEngine::Postgres => ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => ServiceKind::Proxy,
+            ServiceEngine::Wireguard | ServiceEngine::Openvpn => ServiceKind::Vpn,
         }
     }
 
@@ -470,6 +518,7 @@ impl ServiceEngine {
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
             ServiceEngine::Postgres => kind == ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => kind == ServiceKind::Proxy,
+            ServiceEngine::Wireguard | ServiceEngine::Openvpn => kind == ServiceKind::Vpn,
         }
     }
 
@@ -597,6 +646,32 @@ impl Backend {
     }
 }
 
+/// Hur en VPN-gateway kopplas upp.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum VpnMode {
+    /// Plats-till-plats: två gateways i labbet kopplas ihop.
+    #[default]
+    SiteToSite,
+    /// Fjärråtkomst: en enskild dator kopplar upp sig mot gatewayn.
+    RemoteAccess,
+}
+
+impl VpnMode {
+    pub const ALL: [VpnMode; 2] = [VpnMode::SiteToSite, VpnMode::RemoteAccess];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VpnMode::SiteToSite => "plats-till-plats",
+            VpnMode::RemoteAccess => "fjärråtkomst",
+        }
+    }
+
+    pub fn is_site_to_site(&self) -> bool {
+        *self == VpnMode::SiteToSite
+    }
+}
+
 /// En tjänst i en L3-nods namnrymd (t.ex. en webbserver på port 80 eller en
 /// DNS-server på port 53).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -649,6 +724,21 @@ pub struct Service {
     /// SQL som körs mot databasen vid start. Tom = ingen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
+    /// Läget för en VPN-gateway: plats-till-plats eller fjärråtkomst. Se
+    /// `crate::vpn`.
+    #[serde(default, skip_serializing_if = "VpnMode::is_site_to_site")]
+    pub vpn_mode: VpnMode,
+    /// Gatewayns adress i tunneln med prefix, t.ex. `10.99.0.1/24`. Tom =
+    /// ingen tunneladress.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vpn_address: String,
+    /// Nät (CIDR) som gatewayn routar genom tunneln, t.ex. `10.20.0.0/24`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vpn_networks: Vec<String>,
+    /// För fjärråtkomst: adressen eller namnet på gatewayn en dator kopplar
+    /// upp sig mot, t.ex. `10.10.0.1`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vpn_gateway: String,
 }
 
 impl Default for Service {
@@ -670,6 +760,10 @@ impl Default for Service {
             allowed_networks: Vec::new(),
             blocked_domains: Vec::new(),
             sql: String::new(),
+            vpn_mode: VpnMode::default(),
+            vpn_address: String::new(),
+            vpn_networks: Vec::new(),
+            vpn_gateway: String::new(),
         }
     }
 }

@@ -64,7 +64,11 @@ exit 0
 }
 
 /// Tjänstens port, eller tjänsteslagets standardport (80 eller 53) om den är 0.
+/// En VPN-gateway använder motorns port (WireGuard 51820, OpenVPN 1194).
 pub fn port(s: &Service) -> u16 {
+    if s.kind == ServiceKind::Vpn {
+        return crate::vpn::port(s);
+    }
     if s.port == 0 { s.kind.port() } else { s.port }
 }
 
