@@ -1507,6 +1507,25 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             ];
             painter.add(Shape::closed_line(pts, st));
         }
+        Appliance::Linuxrouter => {
+            // En router med en sköld: routing, NAT och brandvägg i en enhet.
+            paint_icon(painter, rect, NodeKind::Router, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.18);
+            let half = s * 0.11;
+            let top = c.y - s * 0.12;
+            let mid = c.y + s * 0.02;
+            let bottom = c.y + s * 0.12;
+            let st = Stroke::new((s * 0.04).max(1.0), color);
+            let pts = vec![
+                pos2(c.x - half, top),
+                pos2(c.x + half, top),
+                pos2(c.x + half, mid),
+                pos2(c.x, bottom),
+                pos2(c.x - half, mid),
+            ];
+            painter.add(Shape::closed_line(pts, st));
+        }
     }
 }
 

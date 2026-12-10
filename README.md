@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver och Proxyserver.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver och Linux-router.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -260,6 +260,48 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 - **Blockerade domäner** nekas före tillåtelsen, så en klient når aldrig fram till dem genom proxyn. En domän gäller också dess underdomäner.
 
 Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
+
+## Linux-router (NAT och brandvägg)
+
+Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en
+standardbrandvägg. Dra kabeln till datorerna bakom den till ett gränssnitt och kabeln ut mot
+resten av nätet till ett annat, välj det senare som **WAN-gränssnitt** i panelen och bygg.
+Förinställningen föreslår `eth1` som WAN, alltså den andra kabeln.
+
+När nätet är byggt maskerar routern (masquerade) trafiken som går ut genom WAN. Servrarna
+utanför ser då routerns WAN-adress i stället för datorernas privata adresser, och svaren hittar
+tillbaka. Utan NAT syns de privata adresserna utåt, och ett nät som saknar rutt tillbaka kan
+inte svara.
+
+**Standardbrandväggen** släpper igenom etablerade förbindelser och trafik inifrån och nekar allt
+annat in från WAN. Vill du nå en dator bakom routern utifrån lägger du till en
+**portvidarebefordran**: en port på WAN-sidan skickas (DNAT) till en intern adress och port.
+Bara trafik som portvidarebefordran har skrivit om släpps in från WAN; en direkt anslutning till
+den interna adressen nekas.
+
+Panelen har **WAN-gränssnitt**, kryssrutan **Standardbrandvägg** och en tabell
+**Portvidarebefordran** med protokoll (TCP eller UDP), WAN-port, adressen bakom routern och
+intern port. Port 0 som intern port betyder samma port som på WAN-sidan. Nodens `ns` kan till
+exempel se ut så här:
+
+```json
+{
+  "forwarding": true,
+  "nat_iface": "eth1",
+  "firewall": true,
+  "forwards": [
+    { "proto": "tcp", "external": 8080, "to": "10.91.1.10", "internal": 80 }
+  ]
+}
+```
+
+Reglerna skrivs med nftables i routerns namnrymd, i tabellen `natlabb`, och läses in när nätet
+byggs. Tabellen töms före den skrivs, så en omstart inte dubblerar reglerna. Nodens egen
+**Brandvägg (nftables)**-text ligger kvar i egna tabeller och rörs inte. Valideringen före
+bygget varnar för ett WAN-gränssnitt som inte finns på noden, för en brandvägg utan WAN, för en
+port utan WAN-port och för ett mål som inte är en giltig IPv4-adress. Riktigt test i
+`tests/real_nat.rs`: en dator bakom NAT når en server utanför, servern ser routerns WAN-adress,
+portvidarebefordran når webbservern bakom routern och brandväggen nekar annan trafik in från WAN.
 
 ## Routingstabell, ARP och MAC-tabell
 

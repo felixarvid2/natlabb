@@ -326,15 +326,45 @@ Gemensamt för uppgifterna nedan:
   beskriver fälten och den nya mallen `proxyserver` (proxy1, web1 och pc1 på en switch, nät
   10.55.0.0/24, med en blockerad domän). Enhetstester i `src/control.rs`, `src/mcp.rs` och
   `src/templates.rs` täcker fälten, felen och mallen.
-- [ ] Linux-router: förkonfigurerad router med routing, NAT och brandvägg.
-  Enhetstypen "Linux-router" i paletten: en `Router` med förinställningar. Lägg till NAT i
-  modellen: källNAT/masquerade ut genom ett valt gränssnitt och portvidarebefordran (DNAT:
-  extern port till intern adress och port), byggt med nftables i routerns namnrymd. Standard-
-  brandvägg för Linux-routern: tillåt etablerade förbindelser och trafik inifrån, neka in från
-  WAN-gränssnittet utom vidarebefordrade portar. Visa NAT-tabellen (conntrack eller `nft list`)
-  i liveinfon. Felsök (`src/pathtrace.rs`) och paketflödet (`src/packetflow.rs`) ska förstå
-  NAT-reglerna (adressen byts). Riktigt test: dator bakom NAT når en server utanför, servern ser
-  routerns WAN-adress, och portvidarebefordran fungerar.
+- [x] Linux-router: förkonfigurerad router med routing, NAT och brandvägg.
+  Delad i fyra mindre uppgifter nedan: modellen, konfigurationen och planen, NAT-tabellen i
+  liveinfon, NAT i felsökning och paketflöde, och CLI/MCP med dokumentationen. Den första
+  görs först. Riktigt test för både NAT och portvidarebefordran ligger i den första.
+- [x] Linux-routern i modellen, konfigurationen och planen (nftables).
+  Enhetstypen "Linux-router" i paletten skapar en `Router` med vidarebefordran, WAN `eth1`
+  och standardbrandvägg. `NsConfig` får `nat_iface`, `forwards` (`ForwardPort` med protokoll,
+  WAN-port, intern adress och port) och `firewall`, med serde-standardvärden så att gamla
+  labbfiler laddas. `src/nat.rs` skriver nftables-reglerna: `postrouting` masquerade ut genom
+  WAN, `prerouting` DNAT för portvidarebefordran och `forward` med standardbrandväggen
+  (etablerade och trafik inifrån släpps, bara DNAT:ad trafik släpps in från WAN). Adresser och
+  gränssnittsnamn kontrolleras. Planen läser in skriptet i routerns namnrymd, och valideringen
+  varnar för fel. Inspektorn får fälten, och ett riktigt test i `tests/real_nat.rs` visar NAT
+  och portvidarebefordran.
+  Klart: `Appliance::Linuxrouter` skapar en `Router` med `forwarding`, `nat_iface` (`eth1`) och
+  `firewall`. `NsConfig` har `nat_iface`, `forwards` och `firewall` samt `ForwardPort` och
+  `ForwardProto` med serde-standardvärden och tester för gamla labbfiler. `src/nat.rs` skriver
+  tabellen `natlabb` (masquerade, DNAT och standardbrandväggen med `ct status dnat`),
+  kontrollerar adresser och namn och töms före den skrivs, så att reglerna inte dubbleras. Planen
+  har steget "Brandvägg och NAT", `validate` varnar för fel, inspektorn har "NAT och brandvägg"
+  med WAN, kryssruta och porttabell, och `tests/real_nat.rs` visar att servern ser routerns
+  WAN-adress, att portvidarebefordran når webbservern och att brandväggen nekar annat in från
+  WAN.
+- [ ] Linux-routerns NAT-tabell i liveinfon.
+  Liveinfon får en sektion med tabellen `natlabb` (`nft list table ip natlabb`) och de aktiva
+  förbindelserna (`conntrack -L` eller `/proc/net/nf_conntrack`), lästa genom hjälpprocessen
+  med regler i `allow.rs`. NAT-reglerna syns per kedja, och förbindelserna visar den privata
+  adressen och den maskerade adressen. Enhetstester för läsningen och ett riktigt test som
+  kontrollerar raderna i liveinfon.
+- [ ] NAT i felsökning och paketflöde.
+  `src/pathtrace.rs` och `src/packetflow.rs` förstår `nat_iface` och `forwards`: källadressen
+  byts mot WAN-adressen ut genom routern (masquerade), och en vidarebefordrad port byts om
+  (DNAT) innan paketet går vidare till den interna adressen. Stegen visar den nya adressen, och
+  felsökningen pekar på en port som inte är vidarebefordrad eller en brandvägg som nekar.
+  Enhetstester för både NAT-varianterna.
+- [ ] Linux-routern i CLI/MCP och dokumentationen.
+  `Edit::SetDevice` får `nat_iface`, `firewall` och `forward_ports` (t.ex. "8080:tcp:10.0.0.10:80"),
+  med tester för tillåtna och nekade former, och MCP-schemat och AI-anvisningarna beskriver dem.
+  README:s avsnitt om Linux-routern kompletteras med liveinfon, felsökningen och kommandoraden.
 - [ ] Virtuell brandvägg.
   Enhetstypen "Brandvägg" i paletten: en router med en regeltabell i stället för fri
   nft-text. Zoner (gränssnitt grupperade, t.ex. inside/outside/dmz), regler med zon/gränssnitt

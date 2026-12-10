@@ -12,8 +12,8 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::model::{
-    Endpoint, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route, SubIface, Topology,
-    VlanMode, Vxlan,
+    Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route,
+    SubIface, Topology, VlanMode, Vxlan,
 };
 use crate::plan;
 use crate::status::StatusMap;
@@ -664,6 +664,79 @@ fn node_view(
                 heading(ui, "VXLAN-tunnlar");
                 vxlan_list(ui, ("hvx", id), &mut n.ns.vxlans, &ifnames, true, false);
                 ui.weak("Tunneln kapslar in Ethernet i UDP och kopplas till värdens brygga.");
+            }
+
+            // Linux-routerns NAT och standardbrandvägg.
+            if kind == NodeKind::Router || !n.ns.nat_iface.trim().is_empty() || !n.ns.forwards.is_empty() {
+                heading(ui, "NAT och brandvägg");
+                egui::Grid::new(("nat_grid", id))
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("WAN-gränssnitt");
+                        dev_combo(ui, ("nat_wan", id), &mut n.ns.nat_iface, &ifnames, 90.0);
+                        ui.end_row();
+                    });
+                ui.checkbox(&mut n.ns.firewall, "Standardbrandvägg")
+                    .on_hover_text(
+                        "Släpper igenom etablerade förbindelser och trafik inifrån, och nekar in \
+                         från WAN utom de vidarebefordrade portarna.",
+                    );
+                if n.ns.nat_iface.trim().is_empty() {
+                    ui.weak(
+                        "Välj vilket gränssnitt som är WAN (ut mot internet). Utan det finns \
+                         ingen NAT och ingen brandvägg.",
+                    );
+                }
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Portvidarebefordran").strong());
+                ui.weak(
+                    "En port på WAN-sidan skickas (DNAT) till en dator bakom routern. Port 0 som \
+                     intern port betyder samma port.",
+                );
+                let mut fdel = None;
+                if !n.ns.forwards.is_empty() {
+                    egui::Grid::new(("fwd_grid", id))
+                        .num_columns(5)
+                        .spacing([4.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.weak("Protokoll");
+                            ui.weak("WAN-port");
+                            ui.weak("Till adress");
+                            ui.weak("Port");
+                            ui.end_row();
+                            for (i, f) in n.ns.forwards.iter_mut().enumerate() {
+                                egui::ComboBox::from_id_salt(("fwd_proto", id, i))
+                                    .width(64.0)
+                                    .selected_text(f.proto.label())
+                                    .show_ui(ui, |ui| {
+                                        for p in ForwardProto::ALL {
+                                            ui.selectable_value(&mut f.proto, p, p.label());
+                                        }
+                                    });
+                                ui.add(egui::DragValue::new(&mut f.external).range(0..=65535))
+                                    .on_hover_text("Porten på WAN-sidan");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.to)
+                                        .desired_width(105.0)
+                                        .hint_text("10.0.0.10"),
+                                );
+                                ui.add(egui::DragValue::new(&mut f.internal).range(0..=65535))
+                                    .on_hover_text("0 = samma port som på WAN-sidan");
+                                if ui.small_button("×").on_hover_text("Ta bort porten").clicked() {
+                                    fdel = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                }
+                if let Some(i) = fdel {
+                    n.ns.forwards.remove(i);
+                }
+                if ui.button("+ Lägg till port").clicked() {
+                    n.ns.forwards.push(ForwardPort::default());
+                }
             }
 
             heading(ui, "Brandvägg (nftables)");
