@@ -300,6 +300,7 @@ pub(super) fn services_section(
                             .hint_text("tomt = en enkel sida med nodens namn och adress"),
                     );
                 }
+                ServiceKind::Database => database_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -392,8 +393,89 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
+            if ui.button("+ Lägg till databasserver").clicked() {
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Database,
+                    engine: ServiceEngine::Postgres,
+                    database: "natlabb".into(),
+                    db_user: "natlabb".into(),
+                    db_password: "natlabb".into(),
+                    ..Service::default()
+                });
+            }
         });
     }
+}
+
+/// Databasnamn, användare, lösenord, tillåtna nät och SQL för en
+/// databasserver (PostgreSQL). Tomma fält betyder standardvärdena, som står
+/// som ledtrådar.
+fn database_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    egui::Grid::new(("db_grid", id, i))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Databas");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.database)
+                    .desired_width(150.0)
+                    .hint_text("natlabb"),
+            )
+            .on_hover_text("Tomt = natlabb");
+            ui.end_row();
+            ui.label("Användare");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.db_user)
+                    .desired_width(150.0)
+                    .hint_text("natlabb"),
+            )
+            .on_hover_text("Tomt = natlabb. Bara gemener, siffror och _");
+            ui.end_row();
+            ui.label("Lösenord");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.db_password)
+                    .desired_width(150.0)
+                    .password(true)
+                    .hint_text("natlabb"),
+            )
+            .on_hover_text("Tomt = natlabb");
+            ui.end_row();
+        });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Tillåtna nät").strong());
+    ui.weak("Nät som får ansluta till databasen, t.ex. 10.0.0.0/24. Utan nät får bara noden själv ansluta.");
+    let mut del = None;
+    for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(net)
+                    .desired_width(150.0)
+                    .hint_text("10.0.0.0/24"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+                del = Some(ni);
+            }
+        });
+    }
+    if let Some(ni) = del {
+        s.allowed_networks.remove(ni);
+    }
+    if ui.button("+ Lägg till nät").clicked() {
+        s.allowed_networks.push(String::new());
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("SQL vid start").strong());
+    ui.add(
+        egui::TextEdit::multiline(&mut s.sql)
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY)
+            .desired_rows(5)
+            .hint_text("CREATE TABLE ..."),
+    );
+    ui.weak("Körs mot databasen varje gång servern startar, som användaren.");
 }
 
 /// Backends, algoritm och hälsokontroll för en lastbalanserare. Webbservrarna

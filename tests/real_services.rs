@@ -161,6 +161,95 @@ fn balance_lab(p: &str, engine: ServiceEngine) -> (Topology, NodeId) {
     (t, lb)
 }
 
+/// En databasserver och en klient på en switch, nät 10.74.1.0/24.
+fn database_lab(p: &str) -> (Topology, NodeId) {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, &format!("{p}sw"));
+    let srv = node(&mut t, NodeKind::Pc, &format!("{p}s"));
+    let cli = node(&mut t, NodeKind::Pc, &format!("{p}c"));
+    cable(
+        &mut t,
+        (sw, &format!("{p}-s"), None),
+        (srv, "eth0", Some("10.74.1.1/24")),
+    );
+    cable(
+        &mut t,
+        (sw, &format!("{p}-c"), None),
+        (cli, "eth0", Some("10.74.1.2/24")),
+    );
+    t.node_mut(srv).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Database,
+        engine: ServiceEngine::Postgres,
+        database: "skolan".into(),
+        db_user: "lisa".into(),
+        db_password: "hemlig".into(),
+        allowed_networks: vec!["10.74.1.0/24".into()],
+        sql: "CREATE TABLE IF NOT EXISTS t (id int); INSERT INTO t VALUES (1);".into(),
+        ..Service::default()
+    }];
+    (t, srv)
+}
+
+/// `psql` från klienten, med några försök medan databasservern startar.
+fn psql(cli: &str, uri: &str, sql: &str) -> Out {
+    let mut last = Out::default();
+    for _ in 0..40 {
+        last = ns(cli, &["psql", uri, "-tAc", sql]);
+        if last.ok {
+            return last;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    last
+}
+
+#[test]
+fn database_answers_queries() {
+    if !real("database_answers_queries") {
+        return;
+    }
+    if natlabb::postgres::bin_dir().is_none() {
+        eprintln!("SKIPPAR database_answers_queries: PostgreSQL saknas");
+        return;
+    }
+    if deps::find_in_path("psql").is_none() {
+        eprintln!("SKIPPAR database_answers_queries: `psql` saknas");
+        return;
+    }
+    // Eget prefix ("db0"), se den andra testfilen om namn som återanvänds.
+    let p = "db0";
+    let mut lab = Lab::new();
+    let (t, _srv) = database_lab(p);
+    lab.apply(&t);
+
+    let uri = "postgresql://lisa:hemlig@10.74.1.1:5432/skolan";
+    // En fråga från en annan dator i labbet får svar.
+    let r = psql(&format!("{p}c"), uri, "SELECT 1");
+    assert!(r.ok, "databasservern svarade inte: {}", r.text());
+    assert_eq!(r.stdout.trim(), "1", "{}", r.text());
+    // SQL:en från starten har körts som användaren.
+    let r = psql(&format!("{p}c"), uri, "SELECT count(*) FROM t");
+    assert!(r.ok, "{}", r.text());
+    assert_eq!(r.stdout.trim(), "1", "{}", r.text());
+    // Ett fel lösenord nekas av pg_hba.conf.
+    let bad = "postgresql://lisa:fel@10.74.1.1:5432/skolan";
+    let r = ns(&format!("{p}c"), &["psql", bad, "-tAc", "SELECT 1"]);
+    assert!(!r.ok, "fel lösenord godtogs: {}", r.text());
+
+    // Nedrivningen stoppar processen och tar bort filerna.
+    lab.teardown();
+    assert!(
+        !std::path::Path::new(&natlabb::services::node_dir(&format!("{p}s"))).exists(),
+        "databasserverns katalog finns kvar efter nedrivningen"
+    );
+    assert!(
+        !netns_exists(&format!("{p}s")),
+        "namnrymden finns kvar efter nedrivningen"
+    );
+    let ps = run(&["pgrep", "-f", &format!("/run/natlabb/svc/{p}s/")]);
+    assert!(!ps.ok, "processen körs kvar: {}", ps.text());
+}
+
 #[test]
 fn load_balancer_answers_for_both_engines() {
     if !real("load_balancer_answers_for_both_engines") {

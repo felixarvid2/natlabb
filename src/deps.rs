@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 24] = [
+static TOOLS: [Tool; 25] = [
     tool(
         "ip",
         "iproute2",
@@ -128,6 +128,12 @@ static TOOLS: [Tool; 24] = [
         "haproxy",
         "haproxy",
         "kör lastbalanserar-tjänster med HAProxy i labben",
+        false,
+    ),
+    tool(
+        "psql",
+        "postgresql",
+        "frågar databasserver-tjänster med PostgreSQL och kontrollerar dem",
         false,
     ),
     tool(
@@ -257,6 +263,10 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "haproxy" && x.package == "haproxy" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "psql" && x.package == "postgresql" && !x.manual)
         );
     }
 

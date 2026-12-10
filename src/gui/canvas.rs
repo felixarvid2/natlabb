@@ -1465,6 +1465,29 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             arrow(painter, c, c + vec2(s * 0.14, -s * 0.08), st, head);
             arrow(painter, c, c + vec2(s * 0.14, s * 0.08), st, head);
         }
+        Appliance::Databasserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En databassymbol på skärmen: en cylinder med två skivor.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let rx = s * 0.11;
+            let ry = s * 0.04;
+            let top = c.y - s * 0.09;
+            let bottom = c.y + s * 0.09;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let ring = |y: f32| {
+                (0..=24)
+                    .map(|k| {
+                        let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                        pos2(c.x + rx * a.cos(), y + ry * a.sin())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            painter.line_segment([pos2(c.x - rx, top), pos2(c.x - rx, bottom)], st);
+            painter.line_segment([pos2(c.x + rx, top), pos2(c.x + rx, bottom)], st);
+            painter.add(Shape::closed_line(ring(top), st));
+            painter.add(Shape::closed_line(ring(bottom), st));
+        }
     }
 }
 

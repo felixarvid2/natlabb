@@ -951,8 +951,15 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     {
         let addr = services::node_addr(t, n).unwrap_or_default();
         for i in 0..n.ns.services.len() {
-            c.push(cmd_v(services::setup_argv(n, i, &addr)));
-            c.push(in_ns_v(n.netns(), services::start_argv(n, i)));
+            // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
+            let setup = services::setup_argv(n, i, &addr);
+            if !setup.is_empty() {
+                c.push(cmd_v(setup));
+            }
+            let start = services::start_argv(n, i);
+            if !start.is_empty() {
+                c.push(in_ns_v(n.netns(), start));
+            }
         }
     }
     steps.extend(step("Tjänster", c));
@@ -2702,6 +2709,48 @@ mod tests {
             setup.undo.as_deref(),
             Some(&["rm", "-rf", "/run/natlabb/svc/ts-web/s0"].map(String::from)[..])
         );
+    }
+
+    #[test]
+    fn databasservern_skrivs_och_startas() {
+        if crate::postgres::bin_dir().is_none() {
+            return;
+        }
+        let (mut t, pc) = tjanste_topo();
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Database,
+            engine: crate::model::ServiceEngine::Postgres,
+            ..crate::model::Service::default()
+        }];
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        assert!(pos("natlabb-postgres") < pos("natlabb-postgres-start"));
+        assert!(v[pos("natlabb-postgres-start")].starts_with("ip netns exec ts-web sh -c "));
+        // Startskriptet skriver pid-filen och har ett ångra-kommando.
+        let start = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::postgres::START_NAME))
+            .unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/ts-web/s0/service.pid"].map(String::from)[..])
+        );
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::postgres::SETUP_NAME))
+            .unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        // Nedrivningen stoppar servern och tar bort katalogen.
+        let down = teardown_plan(&t);
+        let d = lines(&down);
+        assert!(d.iter().any(|x| x.contains(crate::postgres::STOP_NAME)));
+        assert!(d.iter().any(|x| x.as_str() == "rm -rf /run/natlabb/svc/ts-web"));
     }
 
     #[test]

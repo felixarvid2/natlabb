@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server och Lastbalanserare.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare och Databasserver.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -199,6 +199,40 @@ En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `ser
 Nginx passar både webbservern och lastbalanseraren, och de andra motorerna passar bara sitt eget tjänsteslag. En backend-adress som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. IPv6 skrivs inom hakparenteser. Valideringen före bygget varnar för en lastbalanserare utan backends, för en backend med felformad adress och för en motor som inte passar tjänsteslaget.
 
 HAProxy startas med `-f service.conf -p service.pid -D` i tjänstens namnrymd och skriver sin pid-fil i tjänstens katalog under `/run/natlabb/svc`. Lastbalanseraren kräver paketet `haproxy`. Riktigt test i `tests/real_services.rs` hämtar en sida genom lastbalanseraren för båda motorerna, kontrollerar att varvturen når båda webbservrarna och att en ändrad port startar om den.
+
+## Databasserver
+
+Palettposten **Databasserver** skapar en dator med en databasserver (PostgreSQL). Koppla den till en switch, ge den en adress och bygg nätet. Då skapar Nätlabb en egen databaskluster i tjänstens katalog med `initdb`, skriver en egen `postgresql.conf` och `pg_hba.conf` och startar PostgreSQL inuti nodens namnrymd. Sedan kan en annan dator i labbet fråga den med `psql`:
+
+```
+psql "postgresql://lisa:hemlig@10.0.0.10:5432/skolan" -c "SELECT 1"
+```
+
+Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de andra tjänsterna. Servern lyssnar på alla adresser i nodens namnrymd, alltså nodens egna adresser, och aldrig på datorns. En labbfil kan till exempel innehålla:
+
+```json
+{
+  "kind": "database",
+  "engine": "postgres",
+  "port": 5432,
+  "database": "skolan",
+  "db_user": "lisa",
+  "db_password": "hemlig",
+  "allowed_networks": ["10.50.0.0/24"],
+  "sql": "CREATE TABLE IF NOT EXISTS t (id int);"
+}
+```
+
+- **Motor** är PostgreSQL. Tjänsteslaget databas passar bara den.
+- **Port** 0 betyder standardporten 5432.
+- **Databas** och **användare** skapas om de inte finns. Bara gemener, siffror och `_` används, och `postgres` (superanvändaren) tillåts inte, annars gäller standardnamnet `natlabb`.
+- **Lösenord** sätts vid varje start, så ett ändrat lösenord gäller efter en omstart. Ett tomt lösenord betyder `natlabb`.
+- **Tillåtna nät** är de nät (CIDR) som får ansluta med användarens lösenord. Utan nät får bara noden själv ansluta. Den lokala socketen och `localhost` används av skriptet.
+- **SQL vid start** körs mot databasen som användaren varje gång servern startar, så skriv den gärna så att den tål att köras igen (`IF NOT EXISTS`).
+
+Inspektorn har en sektion för databasservern med **Motor**, **Port**, **Databas**, **Användare**, **Lösenord**, **Tillåtna nät** och **SQL vid start**, och liveinfon visar om servern kör, de senaste raderna ur `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`postgres`), `service_database`, `service_db_user`, `service_db_password`, `service_allowed_networks` och `service_sql`. Fälten gäller nodens första tjänst och gör den till en databasserver när ingen motor anges.
+
+PostgreSQL får inte köras som root, så Nätlabb startar servern med `setpriv --reuid=postgres`, och pid-filen pekar på själva serverprocessen. Databasnamn, användare och nät kontrolleras innan de skrivs, och ett lösenord skrivs som en SQL-sträng med `'` fördubblat. Valideringen före bygget varnar för felformade namn, lösenord och nät, för en nod utan adress och för en motor som inte passar. Riktigt test i `tests/real_services.rs` kör `SELECT 1` och en tabell från SQL:en med `psql` från en annan dator, kontrollerar att ett fel lösenord nekas och att nedrivningen stoppar servern och tar bort filerna.
 
 ## Routingstabell, ARP och MAC-tabell
 
@@ -366,7 +400,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
 
@@ -421,7 +455,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
