@@ -355,6 +355,17 @@ Felsökningen (**Följ vägen**) och **Paketflöde** visar vilken regel eller zo
 regeln som släpper igenom eller stoppar det i `forward`-kedjan, eller zonens standardpolicy när
 ingen regel matchar. Ett svar på en etablerad förbindelse släpps igenom av `ct state established`.
 
+En AI-assistent kan sätta samma zoner och regler med `natlabb_edit` och `set_device`:
+`firewall_zones` (en lista med `"namn:gränssnitt:policy"`, t.ex. `"inside:eth0:neka"`; flera
+gränssnitt skiljs med kommatecken) och `firewall_rules` (en lista med
+`"zon in:zon ut:protokoll:port:åtgärd[:logga]"`, t.ex. `"inside:outside:tcp:443:tillåt:logga"`).
+Protokollet är `alla`, `tcp`, `udp` eller `icmp`, porten 0 gäller alla portar och `logga` skriver
+paketet till kärnloggen. Listorna ersätter de befintliga, och en tom lista tömmer dem. Formerna
+kontrolleras innan något ändras, så en felformad rad lämnar brandväggen orörd. Mallen
+**Brandvägg med DMZ** visar en brandvägg mellan ett innernät (`10.70.0.0/24`) och en DMZ
+(`10.71.0.0/24`), med webbservern `web1` i DMZ och klienten `pc1` i innernätet; bara HTTP in i
+DMZ släpps igenom.
+
 Reglerna skrivs i tabellen `natlabb_fw` i routerns namnrymd, i samma steg som NAT:en, med en
 räknare per regel. Liveinfon har **Brandväggens regler** med räknarna per regel, lästa ur
 `nft list table ip natlabb_fw`, och de senaste loggade paketen ur kärnloggen (`dmesg`). Kärnan
@@ -466,6 +477,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | webbserver | En webbserver (Nginx) och en klient på en switch, nät 10.30.0.0/24 |
 | lastbalanserare | Två webbservrar bakom en lastbalanserare (HAProxy) och en klient på en switch, nät 10.40.0.0/24 |
 | proxyserver | En proxyserver (Squid), en webbserver (Nginx) och en klient på en switch, nät 10.55.0.0/24 |
+| brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 
 ## Egna skript och nät som redan finns
 
@@ -531,7 +543,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
 
@@ -542,7 +554,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon

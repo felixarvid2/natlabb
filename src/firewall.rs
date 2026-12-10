@@ -482,6 +482,103 @@ fn proto_matches(r: &FirewallRule, proto: FirewallProto, port: u16) -> bool {
     }
 }
 
+/// Tolkar en zon som `"namn:gränssnitt:policy"`, t.ex. `"inside:eth0:neka"`.
+/// Flera gränssnitt skiljs med kommatecken. `None` = fel form.
+pub fn parse_zone(s: &str) -> Option<FirewallZone> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let name = parts[0].trim();
+    if !zone_name_ok(name) {
+        return None;
+    }
+    let mut ifaces = Vec::new();
+    for i in parts[1].split(',').map(str::trim) {
+        if i.is_empty() {
+            continue;
+        }
+        if !iface_ok(i) {
+            return None;
+        }
+        ifaces.push(i.to_string());
+    }
+    Some(FirewallZone {
+        name: name.into(),
+        ifaces,
+        policy: parse_action(parts[2])?,
+    })
+}
+
+/// Tolkar en regel som `"zon:zon:protokoll:port:åtgärd[:logga]"`, t.ex.
+/// `"inside:outside:tcp:443:tillåt:logga"`. Porten 0 gäller alla portar.
+/// `None` = fel form.
+pub fn parse_rule(s: &str) -> Option<FirewallRule> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if !(5..=6).contains(&parts.len()) {
+        return None;
+    }
+    let target = |x: &str| -> Option<String> {
+        let t = x.trim();
+        if t.is_empty() {
+            return Some(String::new());
+        }
+        (zone_name_ok(t) || iface_ok(t)).then(|| t.to_string())
+    };
+    let in_zone = target(parts[0])?;
+    let out_zone = target(parts[1])?;
+    let proto = parse_proto(parts[2])?;
+    let port = match parts[3].trim() {
+        "" => 0,
+        p => p.parse().ok()?,
+    };
+    let action = parse_action(parts[4])?;
+    let log = match parts.get(5) {
+        None => false,
+        Some(x) => match x.trim().to_lowercase().as_str() {
+            "" | "inte" | "nej" => false,
+            "logga" => true,
+            _ => return None,
+        },
+    };
+    Some(FirewallRule {
+        in_zone,
+        out_zone,
+        proto,
+        port,
+        action,
+        log,
+        ..FirewallRule::default()
+    })
+}
+
+/// Ett zonnamn: bokstäver, siffror, `_` och `-` (högst 32 tecken).
+fn zone_name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+/// Åtgärden som `tillåt`, `neka` eller `avvisa`, eller nftables namnen.
+fn parse_action(s: &str) -> Option<FirewallAction> {
+    let t = s.trim().to_lowercase();
+    FirewallAction::ALL
+        .into_iter()
+        .find(|a| a.label() == t || a.program() == t)
+}
+
+/// Protokollet som `alla`, `tcp`, `udp` eller `icmp`.
+fn parse_proto(s: &str) -> Option<FirewallProto> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" | "alla" | "all" | "any" => Some(FirewallProto::Any),
+        "tcp" => Some(FirewallProto::Tcp),
+        "udp" => Some(FirewallProto::Udp),
+        "icmp" => Some(FirewallProto::Icmp),
+        _ => None,
+    }
+}
+
 /// Problem som `validate` varnar för. Tomt = inget att anmärka.
 pub fn problems(n: &Node) -> Vec<String> {
     let mut out = Vec::new();
@@ -1003,5 +1100,82 @@ mod tests {
         assert!(p.iter().any(|s| s.contains("saknar namn")));
         assert!(p.iter().any(|s| s.contains("finns mer än en gång")));
         assert!(p.iter().any(|s| s.contains("finns i mer än en zon")));
+    }
+
+    #[test]
+    fn tolkar_zoner() {
+        let z = parse_zone(" inside:eth0:neka ").unwrap();
+        assert_eq!(z, zone("inside", &["eth0"], FirewallAction::Deny));
+        // Flera gränssnitt skiljs med kommatecken och policyerna kan skrivas
+        // som i gränssnittet eller som nftables.
+        let z = parse_zone("dmz:eth1, eth2:tillåt").unwrap();
+        assert_eq!(z, zone("dmz", &["eth1", "eth2"], FirewallAction::Allow));
+        assert_eq!(
+            parse_zone("tom::avvisa").unwrap(),
+            zone("tom", &[], FirewallAction::Reject)
+        );
+        assert_eq!(
+            parse_zone("ut:eth1:accept").unwrap().policy,
+            FirewallAction::Allow
+        );
+        assert_eq!(parse_zone("ut:eth1:drop").unwrap().policy, FirewallAction::Deny);
+        // Fel form: för få eller för många delar, tomt namn, felformade
+        // gränssnitt och okänd policy.
+        for bad in [
+            "",
+            "inside",
+            "inside:eth0",
+            "inside:eth0:neka:extra",
+            ":eth0:neka",
+            "in side:eth0:neka",
+            "inside:eth 0:neka",
+            "inside:eth0:släpp",
+        ] {
+            assert!(parse_zone(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tolkar_regler() {
+        let r = parse_rule("inside:outside:tcp:443:tillåt:logga").unwrap();
+        assert_eq!(r.in_zone, "inside");
+        assert_eq!(r.out_zone, "outside");
+        assert_eq!(
+            (r.proto, r.port, r.action, r.log),
+            (FirewallProto::Tcp, 443, FirewallAction::Allow, true)
+        );
+        // Utan loggning, med porten 0 (alla portar) och med tomma zoner.
+        let r = parse_rule("dmz::udp:53:neka").unwrap();
+        assert_eq!((r.in_zone.as_str(), r.out_zone.as_str()), ("dmz", ""));
+        assert_eq!(
+            (r.proto, r.port, r.action, r.log),
+            (FirewallProto::Udp, 53, FirewallAction::Deny, false)
+        );
+        let r = parse_rule("::alla:0:avvisa:inte").unwrap();
+        assert_eq!(
+            (r.proto, r.port, r.action, r.log),
+            (FirewallProto::Any, 0, FirewallAction::Reject, false)
+        );
+        assert_eq!(
+            parse_rule("inside:outside:icmp:0:accept").unwrap().action,
+            FirewallAction::Allow
+        );
+        assert!(!parse_rule("inside:outside:tcp:80:drop:").unwrap().log);
+        // Fel form: för få delar, okänt protokoll, port utanför 1-65535 (0 är
+        // alla portar), okänd åtgärd, okänt loggord och felformade zoner.
+        for bad in [
+            "",
+            "inside:outside",
+            "inside:outside:tcp:443:tillåt:logga:extra",
+            "inside:outside:sctp:443:tillåt",
+            "inside:outside:tcp:70000:tillåt",
+            "inside:outside:tcp:-1:tillåt",
+            "inside:outside:tcp:443:släpp",
+            "inside:outside:tcp:443:tillåt:loggar",
+            "in side:outside:tcp:443:tillåt",
+            "inside:out side:tcp:443:tillåt",
+        ] {
+            assert!(parse_rule(bad).is_none(), "{bad}");
+        }
     }
 }

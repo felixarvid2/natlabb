@@ -128,6 +128,14 @@ pub enum Edit {
         /// `"WAN-port:protokoll:intern adress:intern port"` (t.ex.
         /// `"8080:tcp:10.0.0.10:80"`). Ersätter listan.
         forward_ports: Option<Vec<String>>,
+        /// Bara för en nod med egen namnrymd: brandväggens zoner, som
+        /// `"namn:gränssnitt:policy"` (t.ex. `"inside:eth0:neka"`; flera
+        /// gränssnitt skiljs med kommatecken). Ersätter listan.
+        firewall_zones: Option<Vec<String>>,
+        /// Bara för en nod med egen namnrymd: brandväggens regler, som
+        /// `"zon in:zon ut:protokoll:port:åtgärd[:logga]"` (t.ex.
+        /// `"inside:outside:tcp:443:tillåt:logga"`). Ersätter listan.
+        firewall_rules: Option<Vec<String>>,
         /// Bara för VM: avbild ur katalogen, gästens adresser och gateway.
         vm_image: Option<String>,
         vm_addrs: Option<Vec<String>>,
@@ -503,6 +511,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             nat_iface,
             firewall,
             forward_ports,
+            firewall_zones,
+            firewall_rules,
             vm_image,
             vm_addrs,
             vm_gateway,
@@ -585,12 +595,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || nft.is_some()
                 || nat_iface.is_some()
                 || firewall.is_some()
-                || forward_ports.is_some())
+                || forward_ports.is_some()
+                || firewall_zones.is_some()
+                || firewall_rules.is_some())
                 && !kind.has_netns()
             {
                 bail!(
-                    "Gateway, vidarebefordran, brandvägg, WAN-gränssnitt och \
-                     portvidarebefordran gäller Pc, Router och Host, inte {}.",
+                    "Gateway, vidarebefordran, brandvägg, WAN-gränssnitt, \
+                     portvidarebefordran och brandväggens zoner och regler gäller Pc, Router och \
+                     Host, inte {}.",
                     kind.label()
                 );
             }
@@ -845,6 +858,37 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 None => None,
             };
+            // Brandväggens zoner och regler tolkas också före något ändras, så
+            // att en felformad rad inte lämnar en halv ändring.
+            let parsed_zones = match &firewall_zones {
+                Some(list) => {
+                    let mut out = Vec::new();
+                    for s in list {
+                        let z = crate::firewall::parse_zone(s).ok_or_else(|| {
+                            anyhow!("\"{s}\" är ingen brandväggszon (t.ex. \"inside:eth0:neka\").")
+                        })?;
+                        out.push(z);
+                    }
+                    Some(out)
+                }
+                None => None,
+            };
+            let parsed_rules = match &firewall_rules {
+                Some(list) => {
+                    let mut out = Vec::new();
+                    for s in list {
+                        let r = crate::firewall::parse_rule(s).ok_or_else(|| {
+                            anyhow!(
+                                "\"{s}\" är ingen brandväggsregel (t.ex. \
+                                 \"inside:outside:tcp:443:tillåt:logga\")."
+                            )
+                        })?;
+                        out.push(r);
+                    }
+                    Some(out)
+                }
+                None => None,
+            };
             if let Some(img) = vm_image
                 && !img.is_empty()
                 && crate::vm::find_image(img).is_none()
@@ -881,6 +925,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(f) = firewall {
                 n.ns.firewall = *f;
                 parts.push(format!("standardbrandvägg {}", if *f { "på" } else { "av" }));
+            }
+            if let Some(list) = parsed_zones {
+                n.ns.firewall_zones = list;
+                parts.push(if n.ns.firewall_zones.is_empty() {
+                    "brandväggens zoner borttagna".into()
+                } else {
+                    format!("brandväggens zoner ({})", n.ns.firewall_zones.len())
+                });
+            }
+            if let Some(list) = parsed_rules {
+                n.ns.firewall_rules = list;
+                parts.push(if n.ns.firewall_rules.is_empty() {
+                    "brandväggens regler borttagna".into()
+                } else {
+                    format!("brandväggens regler ({})", n.ns.firewall_rules.len())
+                });
             }
             if let Some(list) = parsed_forwards {
                 n.ns.forwards = list;
@@ -2407,6 +2467,114 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("giltigt gränssnittsnamn"), "{e}");
+    }
+
+    #[test]
+    fn set_device_brandvaggszoner_och_regler() {
+        use crate::model::{FirewallAction, FirewallProto, FirewallRule, FirewallZone};
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "fw"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "fw",
+                   "firewall_zones": ["inside:eth0:neka", " dmz:eth1, eth2:tillåt "],
+                   "firewall_rules": ["inside:outside:tcp:443:tillåt:logga", "dmz:inside::0:neka"]}),
+        )
+        .unwrap();
+        let fw = node(&t, "fw");
+        assert_eq!(
+            fw.ns.firewall_zones,
+            vec![
+                FirewallZone {
+                    name: "inside".into(),
+                    ifaces: vec!["eth0".into()],
+                    policy: FirewallAction::Deny,
+                },
+                FirewallZone {
+                    name: "dmz".into(),
+                    ifaces: vec!["eth1".into(), "eth2".into()],
+                    policy: FirewallAction::Allow,
+                },
+            ]
+        );
+        assert_eq!(
+            fw.ns.firewall_rules,
+            vec![
+                FirewallRule {
+                    in_zone: "inside".into(),
+                    out_zone: "outside".into(),
+                    proto: FirewallProto::Tcp,
+                    port: 443,
+                    action: FirewallAction::Allow,
+                    log: true,
+                    ..FirewallRule::default()
+                },
+                FirewallRule {
+                    in_zone: "dmz".into(),
+                    out_zone: "inside".into(),
+                    action: FirewallAction::Deny,
+                    ..FirewallRule::default()
+                },
+            ]
+        );
+        // En tom lista tömmer zonerna och reglerna.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "fw", "firewall_zones": [], "firewall_rules": []}),
+        )
+        .unwrap();
+        let fw = node(&t, "fw");
+        assert!(fw.ns.firewall_zones.is_empty() && fw.ns.firewall_rules.is_empty());
+        assert_eq!(
+            apply(
+                &mut t,
+                json!({"op": "set_device", "name": "fw", "firewall_zones": ["inside:eth0:neka"]}),
+            )
+            .unwrap(),
+            "Ändrade \"fw\": brandväggens zoner (1)."
+        );
+        // Nekade former lämnas som fel, och en felformad rad ändrar inget.
+        for bad in [
+            json!({"op": "set_device", "name": "fw", "firewall_zones": ["inside:eth0"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_zones": ["inside:eth 0:neka"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_zones": ["inside:eth0:släpp"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_zones": [""]}),
+            json!({"op": "set_device", "name": "fw", "firewall_rules": ["inside:outside:tcp"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_rules": ["inside:outside:sctp:443:tillåt"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_rules": ["inside:outside:tcp:70000:tillåt"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_rules": ["inside:outside:tcp:443:släpp"]}),
+            json!({"op": "set_device", "name": "fw", "firewall_rules": ["inside:outside:tcp:443:tillåt:loggar"]}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        assert_eq!(node(&t, "fw").ns.firewall_zones.len(), 1);
+        assert!(node(&t, "fw").ns.firewall_rules.is_empty());
+        // En felformad rad lämnar de andra fälten i ändringen orörda.
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_device", "name": "fw", "gateway": "10.0.0.1",
+                       "firewall_rules": ["fel"]}),
+            )
+            .is_err()
+        );
+        assert!(node(&t, "fw").ns.gateway.is_empty());
+        // Fälten gäller bara en nod med egen namnrymd.
+        for bad in [
+            json!({"op": "set_device", "name": "sw", "firewall_zones": []}),
+            json!({"op": "set_device", "name": "sw", "firewall_rules": []}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
     }
 
     #[test]

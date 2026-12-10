@@ -173,3 +173,96 @@ fn allowed_traffic_passes_denied_stops_and_counters_grow() {
         "brandväggstabellen gick att läsa efter nedrivningen"
     );
 }
+
+/// Hämtar sidan från klienten, med några försök medan servern startar.
+fn fetch(cli: &str, url: &str) -> Out {
+    let mut last = Out::default();
+    for _ in 0..12 {
+        last = ns(cli, &["curl", "-fsS", "--max-time", "2", url]);
+        if last.ok {
+            return last;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    last
+}
+
+/// Mallen "brandvagg" med testets prefix på alla namnrymder, bryggor och
+/// veth-par, eftersom namnen delas av alla test på datorn.
+fn dmz_lab(p: &str) -> Topology {
+    let tpl = natlabb::templates::all()
+        .into_iter()
+        .find(|t| t.id == "brandvagg")
+        .expect("mallen brandvagg saknas");
+    let mut t = (tpl.build)();
+    let switches: Vec<_> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Switch)
+        .map(|n| n.id)
+        .collect();
+    for n in &mut t.nodes {
+        n.name = format!("{p}{}", n.name);
+    }
+    for l in &mut t.links {
+        if switches.contains(&l.a.node) {
+            l.a.iface.name = format!("{p}{}", l.a.iface.name);
+        }
+        if switches.contains(&l.b.node) {
+            l.b.iface.name = format!("{p}{}", l.b.iface.name);
+        }
+    }
+    t
+}
+
+#[test]
+fn dmz_template_allows_http_and_blocks_the_dmz() {
+    if !real("dmz_template_allows_http_and_blocks_the_dmz") {
+        return;
+    }
+    for prog in ["nft", "ping", "curl", "nginx"] {
+        if deps::find_in_path(prog).is_none() {
+            eprintln!("SKIPPAR dmz_template_allows_http_and_blocks_the_dmz: `{prog}` saknas");
+            return;
+        }
+    }
+
+    let p = "dmz0";
+    let t = dmz_lab(p);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    let router = format!("{p}fw1");
+    let pc = format!("{p}pc1");
+    let web = format!("{p}web1");
+
+    // 1. Klienten i innernätet hämtar webbsidan i DMZ på HTTP.
+    let before1 = counter(&router, 1);
+    let r = fetch(&pc, "http://10.71.0.10/");
+    assert!(r.ok, "webbsidan i DMZ svarade inte: {}", r.text());
+    assert!(
+        r.stdout.contains(&web) && r.stdout.contains("10.71.0.10"),
+        "fel sida: {}",
+        r.stdout
+    );
+    assert!(counter(&router, 1) > before1, "räknaren för regel 1 ökade inte");
+
+    // 2. Bara HTTP är tillåtet in i DMZ; innernätets policy stoppar en ping.
+    assert!(
+        ping_fails(&pc, "10.71.0.10"),
+        "brandväggen släppte in en ping i DMZ"
+    );
+
+    // 3. DMZ får inte starta trafik inåt, och regel 2 räknar försöket.
+    let before2 = counter(&router, 2);
+    assert!(
+        ping_fails(&web, "10.70.0.20"),
+        "brandväggen släppte ut trafik från DMZ"
+    );
+    assert!(counter(&router, 2) > before2, "räknaren för regel 2 ökade inte");
+
+    // 4. Nedrivningen tar bort allt som mallen byggde.
+    lab.teardown();
+    for name in [&router, &pc, &web] {
+        assert!(!netns_exists(name), "namnrymden {name} finns kvar");
+    }
+}

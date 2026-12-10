@@ -319,6 +319,8 @@ fn set_device(
         nat_iface: None,
         firewall: None,
         forward_ports: None,
+        firewall_zones: None,
+        firewall_rules: None,
         vm_image: None,
         vm_addrs: None,
         vm_gateway,
