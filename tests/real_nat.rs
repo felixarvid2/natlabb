@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use common::*;
 use natlabb::deps;
 use natlabb::model::{Appliance, ForwardPort, ForwardProto, NodeId, NodeKind, Service, Topology};
+use natlabb::nat;
 
 /// En dator bakom NAT, en Linux-router och en server utanför. `p` är testets
 /// eget prefix på alla namn.
@@ -57,6 +58,12 @@ fn capture_icmp(nsp: &str, iface: &str) -> Child {
         .stderr(Stdio::piped())
         .spawn()
         .expect("kunde inte starta tcpdump")
+}
+
+/// Kör ett argv som liveinfon bygger (med `ip netns exec` i sig).
+fn run_argv(argv: &[String]) -> Out {
+    let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+    run(&a)
 }
 
 /// Hämtar en sida med några försök medan servern startar.
@@ -144,4 +151,125 @@ fn nat_hides_the_lan_and_forwards_a_port() {
         !std::path::Path::new(&natlabb::services::node_dir(&format!("{p}c"))).exists(),
         "webbserverns katalog finns kvar"
     );
+}
+
+/// Liveinfons avläsning av NAT-tabellen: samma argv och tolkning som panelen
+/// använder, så att raderna per kedja blir rätt.
+#[test]
+fn live_info_reads_the_nat_table() {
+    if !real("live_info_reads_the_nat_table") {
+        return;
+    }
+    if deps::find_in_path("nft").is_none() {
+        panic!("nft saknas, men testet behöver det");
+    }
+    let p = "nat1";
+    let mut lab = Lab::new();
+    let (t, _pc) = nat_lab(p);
+    lab.apply(&t);
+
+    let router = format!("{p}r");
+    let o = run_argv(&nat::rules_argv(&router));
+    assert!(o.ok, "kunde inte läsa NAT-tabellen: {}", o.text());
+    let chains = nat::parse_table(&o.stdout);
+    let chain = |name: &str| chains.iter().find(|c| c.name == name);
+
+    let post = chain("postrouting").expect("postrouting-kedjan saknas");
+    assert!(
+        post.rules
+            .iter()
+            .any(|r| r.contains("oifname \"eth1\" masquerade")),
+        "maskerade regeln saknas: {:?}",
+        post.rules
+    );
+    let pre = chain("prerouting").expect("prerouting-kedjan saknas");
+    assert!(
+        pre.rules
+            .iter()
+            .any(|r| r.contains("tcp dport 8080") && r.contains("dnat to 10.91.1.10:80")),
+        "vidarebefordran saknas: {:?}",
+        pre.rules
+    );
+    let fwd = chain("forward").expect("forward-kedjan saknas");
+    assert!(
+        fwd.kind.contains("policy drop"),
+        "standardbrandväggen saknas: {:?}",
+        fwd.kind
+    );
+    assert!(
+        fwd.rules.iter().any(|r| r.contains("ct status dnat accept")),
+        "regeln för DNAT:ad trafik saknas: {:?}",
+        fwd.rules
+    );
+}
+
+/// Liveinfons avläsning av förbindelserna: källNAT visar den privata och den
+/// maskerade adressen, och portvidarebefordran visar den interna adressen.
+#[test]
+fn live_info_reads_active_nat_connections() {
+    if !real("live_info_reads_active_nat_connections") {
+        return;
+    }
+    for prog in ["nft", "curl"] {
+        if deps::find_in_path(prog).is_none() {
+            panic!("{prog} saknas, men testet behöver det");
+        }
+    }
+    if deps::find_in_path("nginx").is_none() {
+        eprintln!("SKIPPAR live_info_reads_active_nat_connections: `nginx` saknas");
+        return;
+    }
+    if deps::find_in_path("conntrack").is_none() {
+        eprintln!("SKIPPAR live_info_reads_active_nat_connections: `conntrack` saknas");
+        return;
+    }
+
+    let p = "nat2";
+    let mut lab = Lab::new();
+    let (t, _pc) = nat_lab(p);
+    lab.apply(&t);
+    let router = format!("{p}r");
+
+    // KällNAT: en ping inifrån och ut ger en förbindelse med privat källa.
+    let ping = ping_ok(&format!("{p}c"), "203.0.113.10");
+    assert!(ping.ok, "datorn bakom NAT nådde inte servern: {}", ping.text());
+
+    // DNAT: en hämtning utifrån genom den vidarebefordrade porten ger en
+    // förbindelse till webbserverns interna adress.
+    let page = fetch(&format!("{p}s"), "http://203.0.113.1:8080/");
+    assert!(page.ok, "portvidarebefordran svarade inte: {}", page.text());
+
+    // conntrack fyller på raden strax efter att trafiken gått igenom.
+    let mut conns = Vec::new();
+    for _ in 0..20 {
+        let o = run_argv(&nat::conntrack_argv(&router));
+        assert!(o.ok, "kunde inte läsa förbindelserna: {}", o.text());
+        conns = nat::parse_conntrack(&o.stdout);
+        let snat = conns
+            .iter()
+            .any(|c| c.private.starts_with("10.91.1.10") && c.masked.starts_with("203.0.113.1"));
+        let dnat = conns
+            .iter()
+            .any(|c| c.private == "10.91.1.10:80" && c.masked == "203.0.113.1:8080");
+        if snat && dnat {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    assert!(
+        conns
+            .iter()
+            .any(|c| c.private.starts_with("10.91.1.10") && c.masked.starts_with("203.0.113.1")),
+        "källNAT-förbindelsen visas inte med privat och maskerad adress: {conns:?}"
+    );
+    assert!(
+        conns
+            .iter()
+            .any(|c| c.private == "10.91.1.10:80" && c.masked == "203.0.113.1:8080"),
+        "den vidarebefordrade förbindelsen visas inte: {conns:?}"
+    );
+
+    lab.teardown();
+    assert!(!netns_exists(&router), "namnrymden {router} finns kvar");
 }

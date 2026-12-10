@@ -16,6 +16,7 @@ use crate::model::{
     Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Node, Service, ServiceEngine,
     ServiceKind, Zone,
 };
+use crate::nat;
 use crate::services;
 
 /// Utdata från en avläsning.
@@ -202,6 +203,133 @@ pub(super) fn tables_section(
                 |t, ui, built| t.ui(ui, built).refresh,
             );
             ui.weak("ARP kopplar en IP-adress till en MAC-adress. Så vet enheten vem den ska skicka till.");
+        });
+}
+
+/// NAT-tabellen och de aktiva förbindelserna i en Linux-router.
+pub(super) fn nat_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(n) = topo.node(id) else { return };
+    if n.kind != NodeKind::Router || n.ns.nat_iface.trim().is_empty() {
+        return;
+    }
+    let Some(ns) = n.netns() else { return };
+    egui::CollapsingHeader::new(RichText::new("NAT-tabell").strong())
+        .id_salt(("nat_live", id))
+        .show(ui, |ui| {
+            if !info.applied {
+                ui.weak("Bygg nätet för att se NAT-reglerna och förbindelserna.");
+                return;
+            }
+            ui.weak(
+                "Tabellen natlabb i routerns namnrymd och förbindelserna genom den. Den \
+                 privata adressen ligger bakom routern och den maskerade är den andra sidan ser.",
+            );
+
+            // Reglerna, per kedja.
+            ui.add_space(4.0);
+            ui.label(RichText::new("Regler per kedja").strong());
+            let key = format!("nat-rules:{id:?}");
+            want(actions, key.clone(), nat::rules_argv(ns), 2_000);
+            match info.reads.get(&key) {
+                Some(o) => match &o.error {
+                    Some(e) => {
+                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                    }
+                    None => {
+                        let chains = nat::parse_table(&o.text);
+                        if chains.is_empty() {
+                            ui.weak("Tabellen natlabb finns inte.");
+                        } else {
+                            egui::Grid::new(("nat_rules", id))
+                                .striped(true)
+                                .spacing([10.0, 2.0])
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("Kedja").weak().small());
+                                    ui.label(RichText::new("Regler").weak().small());
+                                    ui.end_row();
+                                    for c in &chains {
+                                        ui.vertical(|ui| {
+                                            ui.label(mono(&c.name));
+                                            if !c.kind.is_empty() {
+                                                ui.label(RichText::new(&c.kind).weak().small());
+                                            }
+                                        });
+                                        ui.vertical(|ui| {
+                                            if c.rules.is_empty() {
+                                                ui.weak("Inga regler.");
+                                            } else {
+                                                for r in &c.rules {
+                                                    ui.label(mono(r));
+                                                }
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    }
+                },
+                None => {
+                    ui.spinner();
+                }
+            }
+
+            // Förbindelserna.
+            ui.add_space(6.0);
+            ui.label(RichText::new("Aktiva förbindelser").strong());
+            let key = format!("nat-conn:{id:?}");
+            want(actions, key.clone(), nat::conntrack_argv(ns), 2_000);
+            match info.reads.get(&key) {
+                Some(o) => match &o.error {
+                    Some(e) => {
+                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                    }
+                    None => {
+                        let conns = nat::parse_conntrack(&o.text);
+                        if conns.is_empty() {
+                            ui.weak("Inga aktiva förbindelser.");
+                        } else {
+                            let rows = conns
+                                .iter()
+                                .map(|c| {
+                                    vec![
+                                        mono(&c.proto),
+                                        mono(&c.state),
+                                        mono(&c.original),
+                                        mono(&c.private),
+                                        mono(&c.masked),
+                                    ]
+                                })
+                                .collect();
+                            table(
+                                ui,
+                                ("nat_conn", id),
+                                &[
+                                    "Protokoll",
+                                    "Tillstånd",
+                                    "Förbindelse",
+                                    "Privat adress",
+                                    "Maskerad adress",
+                                ],
+                                rows,
+                            );
+                        }
+                    }
+                },
+                None => {
+                    ui.spinner();
+                }
+            }
+            ui.weak(
+                "Förbindelserna läses med conntrack. En tom maskerad adress betyder att \
+                 förbindelsen inte är NAT:ad (än).",
+            );
         });
 }
 

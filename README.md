@@ -303,6 +303,12 @@ port utan WAN-port och för ett mål som inte är en giltig IPv4-adress. Riktigt
 `tests/real_nat.rs`: en dator bakom NAT når en server utanför, servern ser routerns WAN-adress,
 portvidarebefordran når webbservern bakom routern och brandväggen nekar annan trafik in från WAN.
 
+Liveinfon för en Linux-router har **NAT-tabell** med reglerna per kedja, lästa ur
+`nft list table ip natlabb`, och **Aktiva förbindelser**, lästa ur `conntrack -L` i routerns
+namnrymd. Förbindelserna visar den privata adressen bakom routern och den maskerade adressen som
+andra sidan ser. Förbindelserna kräver paketet `conntrack`; utan det visar liveinfon att
+avläsningen inte gick.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".

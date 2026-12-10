@@ -18,6 +18,11 @@
 //! skriptet. Nätlabb äger tabellen `natlabb`; nodens egen `nft`-text ligger i
 //! egna tabeller och rörs inte. Tabellen töms före den skrivs, så att en
 //! omstart eller ett ombygge inte dubblerar reglerna.
+//!
+//! Liveinfon läser av samma tabell med `nft list table ip natlabb` och de
+//! aktiva förbindelserna med `conntrack -L`. [`parse_table`] delar in
+//! reglerna per kedja och [`parse_conntrack`] tar fram den privata adressen
+//! bakom routern och den maskerade adressen som andra sidan ser.
 
 use crate::model::{ForwardPort, Node};
 
@@ -178,6 +183,160 @@ pub fn problems(n: &Node) -> Vec<String> {
     out
 }
 
+// ---------------------------------------------------------------- avläsning
+
+/// En kedja i tabellen `natlabb`, så som liveinfon visar den.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NatChain {
+    /// Kedjans namn, t.ex. `postrouting`.
+    pub name: String,
+    /// Typ- och hookraden, t.ex. `type nat hook postrouting priority srcnat; policy accept;`.
+    pub kind: String,
+    /// Reglerna i kedjan, utan typ- och hookraden.
+    pub rules: Vec<String>,
+}
+
+/// En aktiv förbindelse, så som liveinfon visar den.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NatConn {
+    /// Protokollet, t.ex. `tcp` eller `icmp`.
+    pub proto: String,
+    /// Tillståndet (`ESTABLISHED`, `TIME_WAIT` ...), tomt om conntrack inte visar något.
+    pub state: String,
+    /// Första riktningen, `källa:port -> mål:port`.
+    pub original: String,
+    /// Den privata adressen bakom routern, med port när det finns en.
+    pub private: String,
+    /// Den maskerade adressen som andra sidan ser, tom när förbindelsen inte är NAT:ad.
+    pub masked: String,
+}
+
+/// argv för hela tabellen i `ns`: `nft list table ip natlabb`.
+pub fn rules_argv(ns: &str) -> Vec<String> {
+    inside(ns, &["nft", "list", "table", "ip", TABLE])
+}
+
+/// argv för de aktiva förbindelserna i `ns`: `conntrack -L`.
+pub fn conntrack_argv(ns: &str) -> Vec<String> {
+    inside(ns, &["conntrack", "-L"])
+}
+
+/// `ip netns exec NS KOMMANDO...`.
+fn inside(ns: &str, cmd: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = ["ip", "netns", "exec", ns].map(String::from).to_vec();
+    v.extend(cmd.iter().map(|s| s.to_string()));
+    v
+}
+
+/// Tolkar `nft list table ip natlabb`. Okända rader utanför en kedja lämnas
+/// bort, så en tom eller saknad tabell ger en tom lista.
+pub fn parse_table(text: &str) -> Vec<NatChain> {
+    let mut chains = Vec::new();
+    let mut cur: Option<NatChain> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if cur.is_none() {
+            if let Some(rest) = t.strip_prefix("chain ") {
+                let name = rest.trim_end_matches('{').trim().trim_matches('"').to_string();
+                if !name.is_empty() {
+                    cur = Some(NatChain {
+                        name,
+                        ..NatChain::default()
+                    });
+                }
+            }
+            continue;
+        }
+        if t == "}" {
+            if let Some(c) = cur.take() {
+                chains.push(c);
+            }
+        } else if t.starts_with("type ") {
+            if let Some(c) = cur.as_mut()
+                && c.kind.is_empty()
+            {
+                c.kind = t.to_string();
+            }
+        } else if let Some(c) = cur.as_mut() {
+            c.rules.push(t.to_string());
+        }
+    }
+    if let Some(c) = cur.take() {
+        chains.push(c);
+    }
+    chains
+}
+
+/// Tolkar `conntrack -L`. Sammanfattningsraden och rader utan adresser
+/// lämnas bort.
+pub fn parse_conntrack(text: &str) -> Vec<NatConn> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || !t.contains("src=") {
+            continue;
+        }
+        let tok: Vec<&str> = t.split_whitespace().collect();
+        let srcs = values(&tok, "src=");
+        let dsts = values(&tok, "dst=");
+        let sports = values(&tok, "sport=");
+        let dports = values(&tok, "dport=");
+        let (Some(&orig_src), Some(&orig_dst)) = (srcs.first(), dsts.first()) else {
+            continue;
+        };
+        let state = tok
+            .iter()
+            .skip(3)
+            .take_while(|x| !x.contains('='))
+            .find(|x| !x.starts_with('['))
+            .map(|x| x.to_string())
+            .unwrap_or_default();
+        let reply_src = srcs.get(1).copied();
+        let reply_dst = dsts.get(1).copied();
+        let (private, masked) = match (reply_src, reply_dst) {
+            // KällNAT: den privata källan blir routerns WAN-adress i returen.
+            (Some(_), Some(rd)) if orig_src != rd => (
+                addr_port(orig_src, sports.first().copied()),
+                addr_port(rd, dports.get(1).copied().or(sports.first().copied())),
+            ),
+            // DNAT: den vidarebefordrade adressen syns som returens källa.
+            (Some(rs), _) if orig_dst != rs => (
+                addr_port(rs, sports.get(1).copied()),
+                addr_port(orig_dst, dports.first().copied()),
+            ),
+            _ => (addr_port(orig_src, sports.first().copied()), String::new()),
+        };
+        out.push(NatConn {
+            proto: tok.first().map(|s| s.to_string()).unwrap_or_default(),
+            state,
+            original: format!(
+                "{} -> {}",
+                addr_port(orig_src, sports.first().copied()),
+                addr_port(orig_dst, dports.first().copied())
+            ),
+            private,
+            masked,
+        });
+    }
+    out
+}
+
+/// Värdena efter `key` i conntrackraden, i den ordning de står.
+fn values<'a>(tok: &[&'a str], key: &str) -> Vec<&'a str> {
+    tok.iter().filter_map(|t| t.strip_prefix(key)).collect()
+}
+
+/// `adress:port`, eller bara adressen när porten saknas (t.ex. för ICMP).
+fn addr_port(a: &str, p: Option<&str>) -> String {
+    match p {
+        Some(p) if !p.is_empty() => format!("{a}:{p}"),
+        _ => a.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +493,114 @@ mod tests {
         let s = t.to_json().unwrap();
         assert!(s.contains("\"nat_iface\": \"eth1\"") && s.contains("\"firewall\": true"));
         assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    // Verklig utdata från `nft list table ip natlabb` i en byggd labb.
+    const TABLE_FIL: &str = "table ip natlabb {\n\
+        \tchain postrouting {\n\
+        \t\ttype nat hook postrouting priority srcnat; policy accept;\n\
+        \t\toifname \"eth1\" masquerade\n\
+        \t}\n\
+        \n\
+        \tchain forward {\n\
+        \t\ttype filter hook forward priority filter; policy drop;\n\
+        \t\tct state established,related accept\n\
+        \t\tiifname != \"eth1\" accept\n\
+        \t\tiifname \"eth1\" ct status dnat accept\n\
+        \t}\n\
+        \n\
+        \tchain prerouting {\n\
+        \t\ttype nat hook prerouting priority dstnat; policy accept;\n\
+        \t\tiifname \"eth1\" tcp dport 8080 dnat to 10.91.1.10:80\n\
+        \t}\n\
+        }\n";
+
+    #[test]
+    fn tabellen_delas_per_kedja() {
+        let c = parse_table(TABLE_FIL);
+        assert_eq!(c.len(), 3, "{c:?}");
+        let names: Vec<&str> = c.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["postrouting", "forward", "prerouting"]);
+        assert_eq!(c[0].rules, vec!["oifname \"eth1\" masquerade".to_string()]);
+        assert!(c[0].kind.contains("hook postrouting"));
+        // Forward-kedjan har brandväggens regler, men ingen typrad bland reglerna.
+        assert_eq!(c[1].rules.len(), 3);
+        assert!(!c[1].rules.iter().any(|r| r.starts_with("type ")));
+        assert!(c[1].kind.contains("policy drop"));
+        assert!(c[2].rules.iter().any(|r| r.contains("dnat to 10.91.1.10:80")));
+        // En tom eller saknad tabell ger inga kedjor.
+        assert_eq!(parse_table(""), Vec::new());
+        assert_eq!(parse_table("table ip natlabb {\n}\n"), Vec::new());
+    }
+
+    // Verklig utdata från `conntrack -L` för källNAT.
+    const CONN_SNAT: &str = "tcp      6 119 TIME_WAIT src=10.0.0.2 dst=203.0.113.10 \
+        sport=40132 dport=8000 src=203.0.113.10 dst=203.0.113.1 sport=8000 dport=40132 \
+        [ASSURED] mark=0 use=1\n\
+        icmp     1 17 src=10.0.0.2 dst=203.0.113.10 type=8 code=0 id=7251 \
+        src=203.0.113.10 dst=203.0.113.1 type=0 code=0 id=7251 mark=0 use=1\n";
+
+    #[test]
+    fn forbindelser_visar_privat_och_maskerad_adress() {
+        let c = parse_conntrack(CONN_SNAT);
+        assert_eq!(c.len(), 2, "{c:?}");
+        let tcp = &c[0];
+        assert_eq!(tcp.proto, "tcp");
+        assert_eq!(tcp.state, "TIME_WAIT");
+        assert_eq!(tcp.original, "10.0.0.2:40132 -> 203.0.113.10:8000");
+        assert_eq!(tcp.private, "10.0.0.2:40132");
+        assert_eq!(tcp.masked, "203.0.113.1:40132");
+        let icmp = &c[1];
+        assert_eq!(icmp.proto, "icmp");
+        assert_eq!(icmp.state, "");
+        assert_eq!(icmp.private, "10.0.0.2");
+        assert_eq!(icmp.masked, "203.0.113.1");
+        // Sammanfattningsraden från conntrack tolkas inte som en förbindelse.
+        let c = parse_conntrack("conntrack v1.4.8 (conntrack-tools): 1 flow entries have been shown.\n");
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn dnat_och_ickesatt_forbindelse() {
+        // DNAT: utifrån mot WAN-porten 8080 blir webbserverns 10.91.1.10:80.
+        let dnat = "tcp 6 300 ESTABLISHED src=203.0.113.10 dst=203.0.113.1 sport=50123 \
+            dport=8080 src=10.91.1.10 dst=203.0.113.10 sport=80 dport=50123 \
+            [ASSURED] mark=0 use=1\n";
+        let c = parse_conntrack(dnat);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].private, "10.91.1.10:80");
+        assert_eq!(c[0].masked, "203.0.113.1:8080");
+        assert_eq!(c[0].original, "203.0.113.10:50123 -> 203.0.113.1:8080");
+
+        // Utan NAT (samma adresser i båda riktningarna) finns ingen maskerad adress.
+        let plain = "icmp 1 29 src=203.0.113.1 dst=203.0.113.10 type=8 code=0 id=1 \
+            src=203.0.113.10 dst=203.0.113.1 type=0 code=0 id=1 mark=0 use=1\n";
+        let c = parse_conntrack(plain);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].private, "203.0.113.1");
+        assert_eq!(c[0].masked, "");
+
+        // Ett svar som ännu inte kommit visar bara den privata adressen.
+        let un = "udp 17 29 src=10.0.0.2 dst=1.1.1.1 sport=1000 dport=53 \
+            [UNREPLIED] mark=0 use=1\n";
+        let c = parse_conntrack(un);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].state, "");
+        assert_eq!(c[0].private, "10.0.0.2:1000");
+        assert_eq!(c[0].masked, "");
+    }
+
+    #[test]
+    fn avlasningens_argv() {
+        assert_eq!(
+            rules_argv("r1"),
+            [
+                "ip", "netns", "exec", "r1", "nft", "list", "table", "ip", "natlabb"
+            ]
+        );
+        assert_eq!(
+            conntrack_argv("r1"),
+            ["ip", "netns", "exec", "r1", "conntrack", "-L"]
+        );
     }
 }
