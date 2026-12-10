@@ -454,6 +454,10 @@ fn set_device(
         service_allowed_networks: None,
         service_blocked_domains: None,
         service_sql: None,
+        service_vpn_mode: None,
+        service_vpn_address: None,
+        service_vpn_networks: None,
+        service_vpn_gateway: None,
         nameservers: None,
     }
 }
