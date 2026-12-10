@@ -388,14 +388,49 @@ Gemensamt för uppgifterna nedan:
   Enhetstester i `src/nat.rs`, `src/control.rs` och `src/mcp.rs` täcker tillåtna och
   nekade former, schemat och AI-anvisningarna. README beskriver fälten och
   kommandoraden.
-- [ ] Virtuell brandvägg.
-  Enhetstypen "Brandvägg" i paletten: en router med en regeltabell i stället för fri
-  nft-text. Zoner (gränssnitt grupperade, t.ex. inside/outside/dmz), regler med zon/gränssnitt
-  in och ut, källa, mål, protokoll, port, åtgärd (tillåt, neka, avvisa), loggning, och
-  standardpolicy per zon. Tillståndsbaserad (etablerade och relaterade tillåts). Genererar
-  nftables. Liveinfon visar räknare per regel och de senaste loggade paketen. Felsök och
-  paketflödet ska ange vilken regel som stoppar eller släpper igenom ett paket. Mall
-  "Brandvägg med DMZ". Riktigt test: tillåten trafik går fram, nekad stoppas, räknarna ökar.
+- [x] Virtuell brandvägg.
+  Delad i fem mindre uppgifter nedan: modellen och konfigurationen, planen och säkerheten,
+  gränssnittet, felsökningen och paketflödet, och CLI/MCP med mallen och dokumentationen.
+  Den första görs först.
+- [x] Brandväggen i modellen och konfigurationen (nftables).
+  `FirewallZone` (namn, gränssnitt och standardpolicy), `FirewallRule` (zon eller gränssnitt
+  in och ut, källa, mål, protokoll, port, åtgärd och loggning) samt `FirewallAction` och
+  `FirewallProto` i `src/model.rs`; `NsConfig` får `firewall_zones` och `firewall_rules` med
+  serde-standardvärden, så att gamla labbfiler laddas. `src/firewall.rs` skriver tabellen
+  `natlabb_fw` för en nod med zoner: etablerade och relaterade släpps igenom, reglerna i
+  ordning med räknare och valfri loggning, zonens standardpolicy sist och tabellens policy
+  neka. Zoner, gränssnitt, adresser och portar kontrolleras, och det som inte är välformat
+  lämnas bort. Enhetstester för filen, standardvärdena och filtreringen. Modulen registreras
+  i `src/lib.rs`; inkopplingen i planen kommer i nästa uppgift, så inget beteende ändras än.
+  Klart: `FirewallAction` (tillåt, neka, avvisa med `program`) och `FirewallProto` (alla,
+  TCP, UDP och ICMP) finns med standardvärden, och `FirewallZone` och `FirewallRule` täcker
+  zonens namn, gränssnitt och policy samt regelns zoner eller gränssnitt in och ut, källa,
+  mål, protokoll, port, åtgärd och loggning. `NsConfig` har `firewall_zones` och
+  `firewall_rules` som inte skrivs ut när de är tomma. `src/firewall.rs` skriver
+  `natlabb_fw` med etablerade och relaterade, reglerna i ordning med `counter`, valfri
+  `log prefix`, åtgärden och `comment`, zonernas standardpolicy sist och `policy drop`.
+  Enhetstester i `src/firewall.rs` och `src/model.rs` täcker filen, ordningen, gränssnitt
+  och adresser, felformade fält, varningarna, gamla labbfiler och en JSON-runda.
+- [ ] Brandväggen i planen och säkerheten.
+  Planen kör `firewall::script` med `nft` i nodens namnrymd och `annotate` ger tabellen ett
+  `undo`. `allow.rs` tillåter bara det fasta `nft`-anropet, `deps.rs` och paketets `Suggests`
+  har `nftables`, och `validate` varnar via `firewall::problems`. Riktigt test i
+  `tests/real_firewall.rs`: tillåten trafik går fram, nekad stoppas och räknarna ökar.
+- [ ] Brandväggen i gränssnittet: palett, inspektor och liveinfo.
+  Palettposten "Brandvägg" skapar en router med zoner och regler och en egen ikon.
+  Inspektorn får en tabell med zonerna (namn, gränssnitt och standardpolicy) och reglerna
+  (zon eller gränssnitt in och ut, källa, mål, protokoll, port, åtgärd och loggning), och
+  liveinfon visar räknare per regel och de senaste loggade paketen. README får ett avsnitt
+  om brandväggen.
+- [ ] Brandväggen i felsökning och paketflöde.
+  `src/pathtrace.rs` och `src/packetflow.rs` anger vilken regel som stoppar eller släpper
+  igenom ett paket, och felsökningen pekar på regeln. Enhetstester för båda.
+- [ ] Brandväggen i CLI/MCP, mall och dokumentation.
+  `Edit::SetDevice` får zoner och regler (t.ex. `"inside:eth0:neka"` och
+  `"inside:outside:tcp:443:tillåt:logga"`) med tester, och MCP-schemat och
+  AI-anvisningarna beskriver dem. En mall "Brandvägg med DMZ" med en brandvägg, en
+  webbserver i DMZ och en klient. README:s avsnitt om enheter, kommandon och mallistan
+  uppdateras.
 - [ ] Linux-switch med VLAN och trunking.
   Enhetstypen "Linux-switch": en Linuxbrygga (`Switch`) med `vlan_filtering 1`, access-portar
   (PVID, untagged) och trunk-portar (tillåtna VLAN, valfritt native VLAN) via `bridge vlan`,
