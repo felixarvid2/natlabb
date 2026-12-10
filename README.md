@@ -302,6 +302,14 @@ exempel se ut så här:
 }
 ```
 
+En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `nat_iface`
+(WAN-gränssnittet; en tom sträng tar bort det), `firewall` (standardbrandväggen) och
+`forward_ports` (portvidarebefordran, som ersätter listan). En portvidarebefordran skrivs som
+`"WAN-port:protokoll:intern adress:intern port"`, t.ex. `"8080:tcp:10.0.0.10:80"`. Formen
+kontrolleras innan något ändras: protokollet är `tcp` eller `udp`, adressen en IPv4-adress och
+portarna 1-65535, så att en felformad rad lämnar ändringen orörd. Fälten gäller en nod med egen
+namnrymd, som Linux-routern.
+
 Reglerna skrivs med nftables i routerns namnrymd, i tabellen `natlabb`, och läses in när nätet
 byggs. Tabellen töms före den skrivs, så en omstart inte dubblerar reglerna. Nodens egen
 **Brandvägg (nftables)**-text ligger kvar i egna tabeller och rörs inte. Valideringen före
@@ -484,7 +492,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
 

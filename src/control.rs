@@ -119,6 +119,15 @@ pub enum Edit {
         gateway: Option<String>,
         forwarding: Option<bool>,
         nft: Option<String>,
+        /// Bara för en nod med egen namnrymd: WAN-gränssnittet för NAT
+        /// (tomt = inget WAN).
+        nat_iface: Option<String>,
+        /// Bara för en nod med egen namnrymd: standardbrandväggen.
+        firewall: Option<bool>,
+        /// Bara för en nod med egen namnrymd: portvidarebefordran, som
+        /// `"WAN-port:protokoll:intern adress:intern port"` (t.ex.
+        /// `"8080:tcp:10.0.0.10:80"`). Ersätter listan.
+        forward_ports: Option<Vec<String>>,
         /// Bara för VM: avbild ur katalogen, gästens adresser och gateway.
         vm_image: Option<String>,
         vm_addrs: Option<Vec<String>>,
@@ -491,6 +500,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             gateway,
             forwarding,
             nft,
+            nat_iface,
+            firewall,
+            forward_ports,
             vm_image,
             vm_addrs,
             vm_gateway,
@@ -568,9 +580,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Avbilden \"{i}\" är inget giltigt avbildsnamn (t.ex. alpine:latest).");
             }
-            if (gateway.is_some() || forwarding.is_some() || nft.is_some()) && !kind.has_netns() {
+            if (gateway.is_some()
+                || forwarding.is_some()
+                || nft.is_some()
+                || nat_iface.is_some()
+                || firewall.is_some()
+                || forward_ports.is_some())
+                && !kind.has_netns()
+            {
                 bail!(
-                    "Gateway, vidarebefordran och brandvägg gäller Pc, Router och Host, inte {}.",
+                    "Gateway, vidarebefordran, brandvägg, WAN-gränssnitt och \
+                     portvidarebefordran gäller Pc, Router och Host, inte {}.",
                     kind.label()
                 );
             }
@@ -797,6 +817,34 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     check_cidr(x)?;
                 }
             }
+            if let Some(w) = &nat_iface
+                && !w.trim().is_empty()
+                && !crate::nat::iface_ok(w.trim())
+            {
+                bail!(
+                    "WAN-gränssnittet \"{}\" är inte ett giltigt gränssnittsnamn.",
+                    w.trim()
+                );
+            }
+            // Portvidarebefordran tolkas före något ändras, så att en felformad
+            // rad inte lämnar en halv ändring.
+            let parsed_forwards = match &forward_ports {
+                Some(list) => {
+                    let mut out = Vec::new();
+                    for s in list {
+                        let x = s.trim();
+                        let f = crate::nat::parse_forward(x).ok_or_else(|| {
+                            anyhow!(
+                                "\"{x}\" är ingen portvidarebefordran (t.ex. \
+                                 \"8080:tcp:10.0.0.10:80\")."
+                            )
+                        })?;
+                        out.push(f);
+                    }
+                    Some(out)
+                }
+                None => None,
+            };
             if let Some(img) = vm_image
                 && !img.is_empty()
                 && crate::vm::find_image(img).is_none()
@@ -820,6 +868,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "brandväggen tömd".into()
                 } else {
                     "nya brandväggsregler".into()
+                });
+            }
+            if let Some(w) = nat_iface {
+                n.ns.nat_iface = w.trim().to_string();
+                parts.push(if n.ns.nat_iface.is_empty() {
+                    "WAN-gränssnittet borttaget".into()
+                } else {
+                    format!("WAN-gränssnitt \"{}\"", n.ns.nat_iface)
+                });
+            }
+            if let Some(f) = firewall {
+                n.ns.firewall = *f;
+                parts.push(format!("standardbrandvägg {}", if *f { "på" } else { "av" }));
+            }
+            if let Some(list) = parsed_forwards {
+                n.ns.forwards = list;
+                parts.push(if n.ns.forwards.is_empty() {
+                    "portvidarebefordran borttagen".into()
+                } else {
+                    format!("{} portvidarebefordran", n.ns.forwards.len())
                 });
             }
             if let Some(i) = vm_image {
@@ -2252,6 +2320,93 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("Okänd avbild"), "{e}");
+    }
+
+    #[test]
+    fn set_device_nat_brandvaggar_och_portar() {
+        use crate::model::{ForwardPort, ForwardProto};
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Router", "name": "r"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r", "nat_iface": " eth1 ", "firewall": true,
+                   "forward_ports": ["8080:tcp:10.0.0.10:80", " 5353:UDP:10.0.0.11:53 "]}),
+        )
+        .unwrap();
+        let r = node(&t, "r");
+        assert_eq!(r.ns.nat_iface, "eth1");
+        assert!(r.ns.firewall);
+        assert_eq!(
+            r.ns.forwards,
+            vec![
+                ForwardPort {
+                    proto: ForwardProto::Tcp,
+                    external: 8080,
+                    to: "10.0.0.10".into(),
+                    internal: 80,
+                },
+                ForwardPort {
+                    proto: ForwardProto::Udp,
+                    external: 5353,
+                    to: "10.0.0.11".into(),
+                    internal: 53,
+                },
+            ]
+        );
+        // En tom sträng tar bort WAN, en tom lista tömmer portarna och
+        // kryssrutan stänger av brandväggen.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r", "nat_iface": "",
+                   "firewall": false, "forward_ports": []}),
+        )
+        .unwrap();
+        let r = node(&t, "r");
+        assert!(r.ns.nat_iface.is_empty() && !r.ns.firewall && r.ns.forwards.is_empty());
+        // Nekade former lämnas som fel, och en felformad rad ändrar inget.
+        for bad in [
+            json!({"op": "set_device", "name": "r", "nat_iface": "eth 1"}),
+            json!({"op": "set_device", "name": "r", "forward_ports": ["8080:icmp:10.0.0.10:80"]}),
+            json!({"op": "set_device", "name": "r", "forward_ports": ["8080:tcp:10.0.0.10"]}),
+            json!({"op": "set_device", "name": "r", "forward_ports": ["8080:tcp:10.0.0.300:80"]}),
+            json!({"op": "set_device", "name": "r", "forward_ports": ["0:tcp:10.0.0.10:80"]}),
+            json!({"op": "set_device", "name": "r", "forward_ports": ["8080:tcp:10.0.0.10:80:1"]}),
+            json!({"op": "set_device", "name": "r", "forward_ports": [""]}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        let r = node(&t, "r");
+        assert!(r.ns.nat_iface.is_empty() && !r.ns.firewall && r.ns.forwards.is_empty());
+        // Fälten gäller bara en nod med egen namnrymd.
+        for bad in [
+            json!({"op": "set_device", "name": "sw", "nat_iface": "eth1"}),
+            json!({"op": "set_device", "name": "sw", "firewall": true}),
+            json!({"op": "set_device", "name": "sw", "forward_ports": []}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        // En felformad port lämnar de andra fälten i ändringen orörda.
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_device", "name": "r", "nat_iface": "eth9",
+                       "forward_ports": ["fel"]}),
+            )
+            .is_err()
+        );
+        assert!(node(&t, "r").ns.nat_iface.is_empty());
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r", "nat_iface": "eth 1"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("giltigt gränssnittsnamn"), "{e}");
     }
 
     #[test]
