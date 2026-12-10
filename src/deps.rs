@@ -298,6 +298,10 @@ mod tests {
             t.iter()
                 .any(|x| x.cmd == "conntrack" && x.package == "conntrack" && !x.manual)
         );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "nft" && x.package == "nftables" && !x.manual)
+        );
     }
 
     #[test]

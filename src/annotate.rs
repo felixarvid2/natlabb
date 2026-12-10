@@ -322,9 +322,15 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = res(ResKind::Sysctl, key);
         }
         ["ethtool", "-K", n, ..] => i.res = res(ResKind::Link, n),
-        ["nft", ..] => {
+        ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
             i.effect = Effect::Create;
+            // Brandväggens tabell går att ta bort för sig, så att en
+            // återställning kan städa den utan att röra nodens andra tabeller.
+            if script.starts_with(&format!("add table ip {}", crate::firewall::TABLE)) {
+                let undo = format!("delete table ip {}", crate::firewall::TABLE);
+                i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+            }
         }
         ["wireguard-go", n] => {
             i.res = res(ResKind::Link, n);

@@ -53,6 +53,10 @@
 //!   `/run/user`, `/run/natlabb`, `/mnt` och `/media`.
 //! - **Conntrack.** `conntrack -L` bara inuti en namnrymd; den läser
 //!   förbindelserna (liveinfon visar dem) och ändrar inget.
+//! - **Brandvägg.** `nft` får läsa (`nft [-a -n -s -j] list ...`) var som
+//!   helst, och i en namnrymd bara läsa in ett helt regelverk som en enda
+//!   text (`nft REGELVERK`) eller på stdin (`nft -f -`). Inga lösa kommandon
+//!   eller filer, och reglerna får inte använda `include`.
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
 //!   -e KATALOG/error.log`, `apache2` bara som `-d KATALOG -f
 //!   KATALOG/service.conf` och `haproxy` bara som `-f KATALOG/service.conf
@@ -1141,40 +1145,38 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
 }
 
 fn nft(ctx: Ctx, args: &[String]) -> R {
+    // Läsa: `nft [-a -n -s -j] list ...` ändrar inget och får köras var som helst.
     let mut i = 0;
-    while i < args.len() && args[i].starts_with('-') && args[i].len() > 1 {
-        match args[i].as_str() {
-            "-a" | "-n" | "-nn" | "-s" | "-j" | "-c" | "--check" | "-N" | "-y" => {}
-            "-f" => {
-                // Bara stdin: en fil kunde läsas och visas i felutskriften.
-                need_ns(ctx, "nft -f")?;
-                return if args.get(i + 1).map(String::as_str) == Some("-") && args.len() == i + 2 {
-                    Ok(())
-                } else {
-                    Err("nft -f får bara läsa från stdin (-f -)".into())
-                };
-            }
-            other => return Err(format!("nft-flaggan {} är inte tillåten", short(other))),
-        }
+    while i < args.len() && matches!(args[i].as_str(), "-a" | "-n" | "-s" | "-j") {
         i += 1;
     }
-    let rest = &args[i..];
-    let Some(first) = rest.first() else {
-        return Err("nft saknar kommando".into());
-    };
-    if first.split_whitespace().next() == Some("list") && !first.contains('\n') {
-        return rest.iter().try_for_each(|a| plain(a));
+    if args
+        .get(i)
+        .is_some_and(|a| a.split_whitespace().next() == Some("list") && !a.contains('\n'))
+    {
+        return args.iter().try_for_each(|a| plain(a));
     }
+    // Ändra: bara det fasta anropet, alltså ett helt regelverk i en namnrymd.
+    // Skriptet är en enda text (planen skickar den så), eller kommer på stdin
+    // med `-f -`. En fil eller lösa kommandon skulle kunna skriva något annat.
     need_ns(ctx, "nft (ändra regler)")?;
-    for a in rest {
-        if a.len() > 128 * 1024 {
-            return Err("nft-reglerna är för långa".into());
-        }
-        if a.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|w| w == "include")
-        {
-            return Err("nft-regler får inte använda include".into());
-        }
+    let script =
+        match args {
+            [s] if s != "-f" => s.as_str(),
+            [f, dash] if f == "-f" && dash == "-" => "",
+            _ => return Err(
+                "nft får bara läsa in ett helt regelverk i en namnrymd (`nft REGELVERK` eller `nft -f -`)"
+                    .into(),
+            ),
+        };
+    if script.len() > 128 * 1024 {
+        return Err("nft-reglerna är för långa".into());
+    }
+    if script
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| w == "include")
+    {
+        return Err("nft-regler får inte använda include".into());
     }
     Ok(())
 }
@@ -3431,9 +3433,17 @@ mod tests {
 
     #[test]
     fn nft_ovs_wg() {
-        ok("ip netns exec r1 nft table inet nordvik {\\nchain forward { }\\n}");
+        ok("ip netns exec r1 nft 'table inet nordvik {\n  chain forward { }\n}'");
+        // Det fasta anropet: ett helt regelverk som en text, eller på stdin.
         ok("ip netns exec r1 nft -f -");
+        ok("ip netns exec r1 nft 'delete table ip natlabb_fw'");
+        deny("ip netns exec r1 nft delete table ip natlabb_fw");
+        ok("ip netns exec r1 nft -a list ruleset");
+        ok("ip netns exec r1 nft -j list table ip natlabb_fw");
         deny("ip netns exec r1 nft -f /etc/shadow");
+        // Lösa kommandon och flaggor nekas; bara ett helt regelverk går in.
+        deny("ip netns exec r1 nft add table ip x");
+        deny("ip netns exec r1 nft -a -f -");
         deny("nft flush ruleset");
         deny("nft add table x");
         deny("ip netns exec r1 nft 'include \"/etc/shadow\"'");
@@ -3458,6 +3468,75 @@ mod tests {
         deny("wg set wg-az1 peer short");
         deny("wg showconf wg-az1");
         deny("wg genkey");
+    }
+
+    /// En router med en brandvägg, för att köra planens kommandon genom listan.
+    fn firewall_lab() -> Topology {
+        use crate::model::{FirewallAction, FirewallProto, FirewallRule, FirewallZone};
+        let mut t = Topology::default();
+        let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let n = t.node_mut(r).unwrap();
+        n.name = "fw1".into();
+        n.ns.forwarding = true;
+        n.ns.firewall_zones = vec![
+            FirewallZone {
+                name: "inside".into(),
+                ifaces: vec!["eth0".into()],
+                policy: FirewallAction::Allow,
+            },
+            FirewallZone {
+                name: "outside".into(),
+                ifaces: vec!["eth1".into()],
+                policy: FirewallAction::Deny,
+            },
+        ];
+        n.ns.firewall_rules = vec![FirewallRule {
+            in_zone: "inside".into(),
+            out_zone: "outside".into(),
+            proto: FirewallProto::Tcp,
+            port: 443,
+            action: FirewallAction::Allow,
+            log: true,
+            ..FirewallRule::default()
+        }];
+        t
+    }
+
+    #[test]
+    fn firewall_plan_commands_are_allowed() {
+        let t = firewall_lab();
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&t, &Topology::default(), &opts),
+            plan::diff_plan(&Topology::default(), &t, &opts),
+        ] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+            cmds.extend(
+                p.restore
+                    .iter()
+                    .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+            );
+        }
+        all_ok("brandvägg", &cmds);
+        // Brandväggstabellen skrivs i nodens namnrymd som ett helt regelverk.
+        assert!(
+            cmds.iter().any(|c| {
+                c.first().map(String::as_str) == Some("ip")
+                    && c.get(4).map(String::as_str) == Some("nft")
+                    && c.get(5).is_some_and(|s| s.starts_with("add table ip natlabb_fw"))
+            }),
+            "{cmds:?}"
+        );
+        // Tabellen får ett ångra-kommando som också klarar listan.
+        assert!(
+            cmds.iter()
+                .any(|c| c.last().is_some_and(|s| s == "delete table ip natlabb_fw")),
+            "{cmds:?}"
+        );
     }
 
     #[test]
