@@ -85,6 +85,32 @@ fn logs(gw: &str) -> String {
     out
 }
 
+/// Diagnos för båda gatewayerna: XFRM-tillstånd och -policyer, rutter, SA:er
+/// och loggar.
+fn diag(t: &Topology) -> String {
+    let mut out = String::new();
+    for gw in ["ipsecgw1", "ipsecgw2"] {
+        for argv in [
+            vec!["ip", "-s", "xfrm", "state"],
+            vec!["ip", "-s", "xfrm", "policy"],
+            vec!["ip", "route"],
+            vec!["nft", "list", "ruleset"],
+        ] {
+            out.push_str(&format!(
+                "--- {gw}: {} ---\n{}\n",
+                argv.join(" "),
+                ns(gw, &argv).text()
+            ));
+        }
+        out.push_str(&format!(
+            "--- {gw}: swanctl --list-sas ---\n{}\n",
+            list_sas(t, gw).text()
+        ));
+        out.push_str(&logs(gw));
+    }
+    out
+}
+
 /// Bygger labbet. Misslyckas bygget skrivs gatewayernas loggar ut innan
 /// nedrivningen tar bort dem.
 fn build(lab: &mut Lab, t: &Topology) {
@@ -296,35 +322,51 @@ fn ipsec_tunnel_carries_esp_between_two_gateways() {
 
     // Datorerna bakom var sin gateway når varandra genom tunneln.
     let p = ping_ok("ipsecpc1", "10.87.2.10");
-    assert!(
-        p.ok,
-        "pc1 når inte pc2 genom tunneln: {}\n{}",
-        p.text(),
-        logs("ipsecgw1")
-    );
+    assert!(p.ok, "pc1 når inte pc2 genom tunneln: {}\n{}", p.text(), diag(&t));
     let p = ping_ok("ipsecpc2", "10.87.1.10");
-    assert!(p.ok, "pc2 når inte pc1 genom tunneln: {}", p.text());
+    assert!(p.ok, "pc2 når inte pc1 genom tunneln: {}\n{}", p.text(), diag(&t));
 
     // En CHILD-SA är uppe och räknarna visar trafiken.
     let sas = list_sas(&t, "ipsecgw1");
-    assert!(sas.stdout.contains("INSTALLED"), "ingen CHILD-SA: {}", sas.text());
-    assert!(sas.stdout.contains("10.87.1.0/24") && sas.stdout.contains("10.87.2.0/24"));
+    assert!(
+        sas.stdout.contains("INSTALLED"),
+        "ingen CHILD-SA: {}\n{}",
+        sas.text(),
+        diag(&t)
+    );
+    assert!(
+        sas.stdout.contains("10.87.1.0/24") && sas.stdout.contains("10.87.2.0/24"),
+        "{}",
+        diag(&t)
+    );
     let summary = ipsec::sa_summary(&sas.stdout);
-    assert!(summary.contains("1 CHILD-SA"), "{summary}");
-    assert!(!summary.contains("in 0 byte"), "räknarna står still: {summary}");
+    assert!(summary.contains("1 CHILD-SA"), "{summary}\n{}", diag(&t));
+    assert!(
+        !summary.contains("in 0 byte"),
+        "räknarna står still: {summary}\n{}",
+        diag(&t)
+    );
 
     // Trafiken gick genom tunneln, inte förbi den: på kabeln syns ESP, inte
     // ICMP-paketet.
     let dump = capture("ipsecgw1", "eth1");
     std::thread::sleep(Duration::from_millis(400));
     let p = ping_ok("ipsecpc1", "10.87.2.10");
-    assert!(p.ok, "pc1 når inte pc2 genom tunneln: {}", p.text());
+    assert!(p.ok, "pc1 når inte pc2 genom tunneln: {}\n{}", p.text(), diag(&t));
     let o = dump.wait_with_output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    assert!(text.contains("ESP"), "kabeln visade inget ESP-paket: {text}");
-    assert!(!text.contains("ICMP"), "ICMP gick okapslat på kabeln: {text}");
+    assert!(
+        text.contains("ESP"),
+        "kabeln visade inget ESP-paket: {text}\n{}",
+        diag(&t)
+    );
+    assert!(
+        !text.contains("ICMP"),
+        "ICMP gick okapslat på kabeln: {text}\n{}",
+        diag(&t)
+    );
 }

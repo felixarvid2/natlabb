@@ -528,6 +528,25 @@ pub fn sa_summary(output: &str) -> String {
         if t.contains("INSTALLED") && t.contains("ESP") {
             child += 1;
         }
+        // strongSwan 5.9: "in  c1234567,  84 bytes,  1 packets,  3s ago" och
+        // "out c7654321,  84 bytes,  1 packets,  3s ago".
+        let dir_in = t.starts_with("in ");
+        if (dir_in || t.starts_with("out ")) && !t.contains("bytes_") {
+            let toks: Vec<&str> = t.split([',', ' ', '(']).filter(|x| !x.is_empty()).collect();
+            for (i, w) in toks.iter().enumerate().skip(1) {
+                let Ok(n) = toks[i - 1].parse::<u64>() else {
+                    continue;
+                };
+                match (*w, dir_in) {
+                    ("bytes", true) => bin += n,
+                    ("bytes", false) => bout += n,
+                    ("packets" | "pkts", true) => pin += n,
+                    ("packets" | "pkts", false) => pout += n,
+                    _ => {}
+                }
+            }
+            continue;
+        }
         // "AES_CBC-256/HMAC_SHA2_256_128, 84 bytes_i (1 pkts, 3s ago), 84 bytes_o (1 pkts, 3s ago)"
         for (key, bytes, pkts) in [("bytes_i", &mut bin, &mut pin), ("bytes_o", &mut bout, &mut pout)] {
             if let Some(i) = t.find(key) {
@@ -878,6 +897,15 @@ natlabb: #1, ESTABLISHED, IKEv2, e655ae0ad4c59a02_i* 09e904a7835a87a4_r\n\
         assert_eq!(
             s,
             "1 IKE-SA, 1 CHILD-SA, in 336 byte (4 paket), ut 252 byte (3 paket)"
+        );
+        // Formatet i strongSwan 5.9.
+        let out59 = "natlabb: #1, ESTABLISHED, IKEv2, a_i* b_r\n\
+  net: #1, reqid 1, INSTALLED, TUNNEL, ESP:AES_CBC-256/HMAC_SHA2_256_128/MODP_2048\n\
+    in  c1234567,   168 bytes,     2 packets,     1s ago\n\
+    out c7654321,    84 bytes,     1 packets,     1s ago\n";
+        assert_eq!(
+            sa_summary(out59),
+            "1 IKE-SA, 1 CHILD-SA, in 168 byte (2 paket), ut 84 byte (1 paket)"
         );
         assert_eq!(sa_summary(""), "ingen SA är uppe");
         assert!(!clean_output(out).contains("plugin"));
