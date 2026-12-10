@@ -9,8 +9,11 @@
 //! egen, löst tolkande utvärdering av nft-text (`firewall_block`): `ip saddr/daddr`,
 //! `ip protocol icmp`, `iifname/oifname`, `ct state` och verdikten accept/drop/reject i kedjor
 //! med hook `forward` (routrar på vägen) och `input` (målet). Allt annat i en regel tolkas som
-//! att regeln inte matchar. NAT (masquerade) modelleras inte i `pathtrace`, så `NatWrong`
-//! genereras inte (se `applicable`).
+//! att regeln inte matchar. Brandväggszoner och NAT (masquerade) modelleras av `pathtrace`, så
+//! `NatWrong` och zonregler i `FirewallBlock` kontrolleras med samma spårning. DNS-fel
+//! (`DnsWrong`) har ett namn som mål: `resolve_name` slår upp namnet som datorn själv gör
+//! (dess namnservrar, zonerna och A-posterna), och uppdraget är löst först när namnet ger
+//! samma adress som i det fungerande nätet och den adressen nås.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -29,16 +32,18 @@ pub enum FaultKind {
     MaskWrong,
     MissingDefaultRoute,
     WrongGateway,
-    /// Fel NAT-konfiguration. Modelleras inte i `pathtrace`: genereras aldrig.
+    /// Fel NAT-konfiguration: fel utgående gränssnitt eller ingen NAT på en router.
     NatWrong,
     VxlanWrong,
     FirewallBlock,
     IfaceDown,
     ForwardingOff,
+    /// Ett DNS-fel: en post som pekar fel, saknas eller fel namnserver hos klienten.
+    DnsWrong,
 }
 
 impl FaultKind {
-    pub const ALL: [FaultKind; 9] = [
+    pub const ALL: [FaultKind; 10] = [
         FaultKind::VlanWrong,
         FaultKind::MaskWrong,
         FaultKind::MissingDefaultRoute,
@@ -48,6 +53,7 @@ impl FaultKind {
         FaultKind::FirewallBlock,
         FaultKind::IfaceDown,
         FaultKind::ForwardingOff,
+        FaultKind::DnsWrong,
     ];
 
     pub fn label(self) -> &'static str {
@@ -61,6 +67,7 @@ impl FaultKind {
             FaultKind::FirewallBlock => "Brandvägg blockerar",
             FaultKind::IfaceDown => "Gränssnitt avstängt",
             FaultKind::ForwardingOff => "Vidarebefordran av",
+            FaultKind::DnsWrong => "Fel DNS",
         }
     }
 
@@ -68,7 +75,7 @@ impl FaultKind {
     pub fn difficulty(self) -> u8 {
         match self {
             FaultKind::IfaceDown | FaultKind::ForwardingOff | FaultKind::MissingDefaultRoute => 1,
-            FaultKind::MaskWrong | FaultKind::WrongGateway | FaultKind::VlanWrong => 2,
+            FaultKind::MaskWrong | FaultKind::WrongGateway | FaultKind::VlanWrong | FaultKind::DnsWrong => 2,
             FaultKind::FirewallBlock | FaultKind::VxlanWrong | FaultKind::NatWrong => 3,
         }
     }
@@ -506,8 +513,18 @@ pub fn firewall_block(t: &Topology, from: NodeId, to: &str) -> Option<FwBlock> {
     firewall_on_path(t, &tr.hops, tr.to_node, dst)
 }
 
-/// Når `from` fram till `to` (modellen, inklusive brandvägg)?
+/// Når `from` fram till `to` (modellen, inklusive brandvägg)? `to` är en adress, ett nodnamn eller
+/// ett DNS-namn som `from` slår upp (`resolve_name`).
 pub fn reaches(t: &Topology, from: NodeId, to: &str) -> bool {
+    let resolved;
+    let to = if pathtrace::resolve_target(t, to).is_ok() {
+        to
+    } else if let Some(ip) = resolve_name(t, from, to) {
+        resolved = ip.to_string();
+        &resolved
+    } else {
+        return false;
+    };
     let Ok(tr) = pathtrace::trace(t, from, to, None) else {
         return false;
     };
@@ -518,6 +535,98 @@ pub fn reaches(t: &Topology, from: NodeId, to: &str) -> bool {
         return false;
     };
     firewall_on_path(t, &tr.hops, tr.to_node, dst).is_none()
+}
+
+/// Som `reaches`, men ett DNS-namn måste också ge adressen `expect` (adressen i det fungerande nätet),
+/// så att en post som pekar på en annan dator inte räknas som rättad.
+fn reaches_expected(t: &Topology, from: NodeId, to: &str, expect: Option<Ipv4Addr>) -> bool {
+    match expect {
+        Some(ip) => resolve_name(t, from, to) == Some(ip) && reaches(t, from, &ip.to_string()),
+        None => reaches(t, from, to),
+    }
+}
+
+/// Adressen som uppdragets mål ska ge i det fungerande nätet, när målet är ett DNS-namn.
+fn expected_ip(base: &Topology, from: NodeId, dest: &str) -> Option<Ipv4Addr> {
+    if dest.parse::<Ipv4Addr>().is_ok() {
+        return None;
+    }
+    resolve_name(base, from, dest)
+}
+
+// ---------------------------------------------------------------- DNS
+
+/// Namnet utan versaler och utan punkt sist.
+fn dns_clean(name: &str) -> String {
+    name.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Det fullständiga namnet för en post i en zon: `www` i `foretag.se` är `www.foretag.se`.
+fn record_fqdn(zone: &str, name: &str) -> String {
+    let (zone, name) = (dns_clean(zone), dns_clean(name));
+    if name.is_empty() || name == "@" {
+        zone
+    } else {
+        format!("{name}.{zone}")
+    }
+}
+
+/// Slår upp `name` som datorn `from` gör det: genom namnservrarna i dess `resolv.conf`, i ordning.
+/// En namnserver som inte är en DNS-server i nätet eller som `from` inte når räknas som att den
+/// inte svarar, och nästa provas. Den första som svarar avgör: finns zonen men inte posten får
+/// namnet inget svar. Bara A-poster (och CNAME till en A-post i samma zon) följs.
+pub fn resolve_name(t: &Topology, from: NodeId, name: &str) -> Option<Ipv4Addr> {
+    let name = dns_clean(name);
+    if name.is_empty() {
+        return None;
+    }
+    let addrs = all_addrs(t);
+    for ns in &t.node(from)?.ns.nameservers {
+        let Ok(ip) = ns.trim().parse::<Ipv4Addr>() else {
+            continue;
+        };
+        let Some(server) = addrs.iter().find(|a| a.2 == ip).and_then(|a| t.node(a.0)) else {
+            continue;
+        };
+        let dns: Vec<_> = server
+            .ns
+            .services
+            .iter()
+            .filter(|s| s.kind == crate::model::ServiceKind::Dns)
+            .collect();
+        if dns.is_empty() || (server.id != from && !reaches(t, from, &ip.to_string())) {
+            continue;
+        }
+        // Den längsta zonen som namnet hör till.
+        let zone = dns
+            .iter()
+            .flat_map(|s| &s.zones)
+            .filter(|z| {
+                let zn = dns_clean(&z.name);
+                !zn.is_empty() && (name == zn || name.ends_with(&format!(".{zn}")))
+            })
+            .max_by_key(|z| z.name.len());
+        let zone = zone?;
+        let mut want = name.clone();
+        for _ in 0..4 {
+            let r = zone.records.iter().find(|r| {
+                matches!(
+                    r.kind,
+                    crate::model::DnsRecordKind::A | crate::model::DnsRecordKind::Cname
+                ) && record_fqdn(&zone.name, &r.name) == want
+            })?;
+            if r.kind == crate::model::DnsRecordKind::A {
+                return r.value.trim().parse().ok();
+            }
+            want = if r.value.trim().ends_with('.') || r.value.contains('.') {
+                dns_clean(&r.value)
+            } else {
+                record_fqdn(&zone.name, &r.value)
+            };
+        }
+        return None;
+    }
+    None
 }
 
 // ---------------------------------------------------------------- generatorn
@@ -573,6 +682,8 @@ struct Cand {
     solution: String,
     /// Fel som bara fungerar för ett visst par (brandvägg).
     pair: Option<(NodeId, NodeId)>,
+    /// Målet som uppdraget visar i stället för måldatorns adress: ett namn (DNS-fel).
+    target: Option<String>,
 }
 
 fn iface_ends(t: &Topology) -> Vec<(usize, bool)> {
@@ -652,6 +763,7 @@ fn vlan_cands(t: &Topology) -> Vec<Cand> {
                             iface.name
                         ),
                         pair: None,
+                        target: None,
                     });
                 }
             }
@@ -667,6 +779,7 @@ fn vlan_cands(t: &Topology) -> Vec<Cand> {
                         h3: format!("Trunken {} på {owner} bär inte VLAN {gone}.", iface.name),
                         solution: format!("Lägg till VLAN {gone} bland de tillåtna VLAN:en på trunken {} i {owner} (nu: {}).", iface.name, vlan_text(&VlanMode::Trunk(ids.iter().copied().filter(|x| x != gone).collect()))),
                         pair: None,
+                        target: None,
                     });
                 }
             }
@@ -696,6 +809,7 @@ fn vlan_cands(t: &Topology) -> Vec<Cand> {
                     iface.name, s.vid
                 ),
                 pair: None,
+                target: None,
             });
         }
     }
@@ -721,6 +835,7 @@ fn mask_cands(t: &Topology) -> Vec<Cand> {
                 ),
                 solution: format!("Ändra {new} på {ifname} i {nm} till {old}."),
                 pair: None,
+                target: None,
             });
         };
         for (k, a) in iface.addrs.iter().enumerate() {
@@ -778,6 +893,7 @@ fn route_cands(t: &Topology) -> Vec<Cand> {
                     n.ns.gateway.trim()
                 ),
                 pair: None,
+                target: None,
             });
         }
         for (k, r) in n.ns.routes.iter().enumerate() {
@@ -799,6 +915,7 @@ fn route_cands(t: &Topology) -> Vec<Cand> {
                     n.name
                 ),
                 pair: None,
+                target: None,
             });
         }
     }
@@ -852,6 +969,7 @@ fn gateway_cands(t: &Topology) -> Vec<Cand> {
                     ),
                     solution: format!("Sätt standardgatewayen på {} till {g} (den stod på {w}).", n.name),
                     pair: None,
+                    target: None,
                 });
             }
         }
@@ -872,6 +990,7 @@ fn gateway_cands(t: &Topology) -> Vec<Cand> {
                             r.dest, n.name
                         ),
                         pair: None,
+                        target: None,
                     });
                 }
             }
@@ -915,6 +1034,7 @@ fn vxlan_cands(t: &Topology) -> Vec<Cand> {
                     v.vni + 1
                 ),
                 pair: None,
+                target: None,
             });
             if let Ok(r) = v.remote.trim().parse::<Ipv4Addr>() {
                 let wrong = Ipv4Addr::from(u32::from(r).wrapping_add(8));
@@ -933,6 +1053,7 @@ fn vxlan_cands(t: &Topology) -> Vec<Cand> {
                         v.name, n.name
                     ),
                     pair: None,
+                    target: None,
                 });
             }
         }
@@ -956,6 +1077,7 @@ fn down_cands(t: &Topology) -> Vec<Cand> {
             h3: format!("Gränssnittet {} på {nm} är avstängt.", iface.name),
             solution: format!("Slå på gränssnittet {} på {nm}.", iface.name),
             pair: None,
+            target: None,
         });
     }
     out
@@ -974,9 +1096,166 @@ fn forwarding_cands(t: &Topology) -> Vec<Cand> {
                 h3: format!("{} vidarebefordrar inte paket (ip_forward är av).", n.name),
                 solution: format!("Slå på vidarebefordran (ip_forward) i routern {}.", n.name),
                 pair: None,
+                target: None,
             }
         })
         .collect()
+}
+
+/// Fel NAT: routern maskerar ut genom fel gränssnitt, eller inte alls.
+fn nat_cands(t: &Topology) -> Vec<Cand> {
+    let addrs = all_addrs(t);
+    let mut out = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Router) {
+        let wan = n.ns.nat_iface.trim().to_string();
+        if wan.is_empty() {
+            continue;
+        }
+        let nm = &n.name;
+        let h2 = format!("Titta på NAT-inställningen (vilket gränssnitt som maskerar) i {nm}.");
+        let mut others: Vec<&str> = addrs
+            .iter()
+            .filter(|a| a.0 == n.id && a.1 != wan)
+            .map(|a| a.1.as_str())
+            .collect();
+        others.dedup();
+        for other in others {
+            let mut b = t.clone();
+            b.node_mut(n.id).unwrap().ns.nat_iface = other.to_string();
+            out.push(Cand {
+                broken: b,
+                h2: h2.clone(),
+                h3: format!(
+                    "{nm} maskerar ut genom {other}, men det är {wan} som leder mot det yttre nätet."
+                ),
+                solution: format!(
+                    "Sätt NAT-gränssnittet (maskera ut genom) i {nm} till {wan} (det stod på {other})."
+                ),
+                pair: None,
+                target: None,
+            });
+        }
+        // Ingen NAT alls. Standardbrandväggen kräver NAT, så den slås av med.
+        let mut b = t.clone();
+        let bn = b.node_mut(n.id).unwrap();
+        bn.ns.nat_iface.clear();
+        bn.ns.firewall = false;
+        out.push(Cand {
+            broken: b,
+            h2,
+            h3: format!("{nm} saknar NAT. Trafiken ut genom {wan} behåller sin privata avsändaradress."),
+            solution: format!("Slå på NAT (maskera ut genom {wan}) i {nm}."),
+            pair: None,
+            target: None,
+        });
+    }
+    out
+}
+
+/// Posterna i zon `zi` i tjänst `si` på noden `id`.
+fn dns_records(t: &mut Topology, id: NodeId, (si, zi): (usize, usize)) -> &mut Vec<crate::model::DnsRecord> {
+    &mut t.node_mut(id).unwrap().ns.services[si].zones[zi].records
+}
+
+/// Fel DNS: en A-post som pekar fel eller saknas, eller en klient med fel namnserver.
+fn dns_cands(t: &Topology) -> Vec<Cand> {
+    let eps = endpoints(t);
+    let used: BTreeSet<Ipv4Addr> = all_addrs(t).iter().map(|a| a.2).collect();
+    // En oanvänd adress i samma nät som `ip`.
+    let unused_near = |ip: Ipv4Addr| -> Option<Ipv4Addr> {
+        let o = ip.octets();
+        (200..250u8)
+            .rev()
+            .map(|h| Ipv4Addr::new(o[0], o[1], o[2], h))
+            .find(|a| !used.contains(a))
+    };
+    let mut out = Vec::new();
+    for (client, cname, _) in &eps {
+        let Some(c) = t.node(*client) else { continue };
+        for (ns_k, ns) in c.ns.nameservers.iter().enumerate() {
+            let Ok(ns_ip) = ns.trim().parse::<Ipv4Addr>() else {
+                continue;
+            };
+            // Namnservern, och posterna den svarar för.
+            let Some(server) = all_addrs(t)
+                .iter()
+                .find(|a| a.2 == ns_ip)
+                .and_then(|a| t.node(a.0))
+            else {
+                continue;
+            };
+            for (si, svc) in server.ns.services.iter().enumerate() {
+                for (zi, z) in svc.zones.iter().enumerate() {
+                    for (ri, r) in z.records.iter().enumerate() {
+                        if r.kind != crate::model::DnsRecordKind::A {
+                            continue;
+                        }
+                        let Ok(ip) = r.value.trim().parse::<Ipv4Addr>() else {
+                            continue;
+                        };
+                        let Some((b, bname, _)) = eps.iter().find(|e| e.2 == ip.to_string()) else {
+                            continue;
+                        };
+                        let fqdn = record_fqdn(&z.name, &r.name);
+                        if b == client
+                            || svc.kind != crate::model::ServiceKind::Dns
+                            || ns_k != 0
+                            || resolve_name(t, *client, &fqdn) != Some(ip)
+                            || !reaches(t, *client, &ip.to_string())
+                        {
+                            continue;
+                        }
+                        let sn = &server.name;
+                        let h2 = format!(
+                            "Titta på vad namnet {fqdn} svarar med på {cname}: vilken DNS-server frågar den och vad står i zonen?"
+                        );
+                        let (sid, sn_) = (server.id, (si, zi));
+                        if let Some(wrong) = unused_near(ip) {
+                            let mut br = t.clone();
+                            dns_records(&mut br, sid, sn_)[ri].value = wrong.to_string();
+                            out.push(Cand {
+                                broken: br,
+                                h2: h2.clone(),
+                                h3: format!("A-posten {} i zonen {} på {sn} pekar på {wrong}, men {bname} har adressen {ip}.", r.name, z.name),
+                                solution: format!("Ändra A-posten {} i zonen {} på {sn} till {ip} (den pekade på {wrong}).", r.name, z.name),
+                                pair: Some((*client, *b)),
+                                target: Some(fqdn.clone()),
+                            });
+                        }
+                        let mut br = t.clone();
+                        dns_records(&mut br, sid, sn_).remove(ri);
+                        out.push(Cand {
+                            broken: br,
+                            h2: h2.clone(),
+                            h3: format!(
+                                "Zonen {} på {sn} saknar A-posten {} (som ska peka på {ip}).",
+                                z.name, r.name
+                            ),
+                            solution: format!(
+                                "Lägg till A-posten {} med adressen {ip} i zonen {} på {sn}.",
+                                r.name, z.name
+                            ),
+                            pair: Some((*client, *b)),
+                            target: Some(fqdn.clone()),
+                        });
+                        if let Some(wrong) = unused_near(ns_ip) {
+                            let mut br = t.clone();
+                            br.node_mut(*client).unwrap().ns.nameservers[ns_k] = wrong.to_string();
+                            out.push(Cand {
+                                broken: br,
+                                h2: format!("Titta på vilken namnserver {cname} använder (nameservers i nodens resolv.conf)."),
+                                h3: format!("{cname} frågar namnservern {wrong}, men DNS-servern {sn} har adressen {ns_ip}."),
+                                solution: format!("Sätt namnservern i {cname} till {ns_ip} (den stod på {wrong})."),
+                                pair: Some((*client, *b)),
+                                target: Some(fqdn),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn firewall_cands(t: &Topology, pairs: &[(NodeId, NodeId)], rng: &mut Rng) -> Vec<Cand> {
@@ -1011,7 +1290,62 @@ fn firewall_cands(t: &Topology, pairs: &[(NodeId, NodeId)], rng: &mut Rng) -> Ve
                 spots.push((h.node, "forward"));
             }
         }
+        // Zonbrandväggar (Brandvägg) på vägen: ta bort en tillåt-regel, eller lägg en nekande regel först.
+        for h in tr.hops.iter().skip(1) {
+            let Some(fw) = t.node(h.node).filter(|n| !n.ns.firewall_zones.is_empty()) else {
+                continue;
+            };
+            let nm = &fw.name;
+            let h2 = format!("Titta på zonerna och reglerna i brandväggen {nm}.");
+            for (k, r) in fw.ns.firewall_rules.iter().enumerate() {
+                if r.action != crate::model::FirewallAction::Allow {
+                    continue;
+                }
+                let text = crate::firewall::describe(r, k + 1);
+                let mut br = t.clone();
+                br.node_mut(fw.id).unwrap().ns.firewall_rules.remove(k);
+                out.push(Cand {
+                    broken: br,
+                    h2: h2.clone(),
+                    h3: format!("{nm} saknar en tillåt-regel som släpper igenom trafiken från {} till {dst_ip}. Den togs bort: {text}.", node_name(t, a)),
+                    solution: format!("Lägg till regeln \"{text}\" i brandväggen {nm}."),
+                    pair: Some((a, b)),
+                    target: None,
+                });
+            }
+            let zone_of = |iface: &str| {
+                fw.ns
+                    .firewall_zones
+                    .iter()
+                    .find(|z| z.ifaces.iter().any(|i| i == iface))
+                    .map(|z| z.name.clone())
+            };
+            if let (Some(zin), Some(zout)) = (zone_of(&h.in_iface), zone_of(&h.out_iface)) {
+                let mut br = t.clone();
+                br.node_mut(fw.id).unwrap().ns.firewall_rules.insert(
+                    0,
+                    crate::model::FirewallRule {
+                        in_zone: zin.clone(),
+                        out_zone: zout.clone(),
+                        action: crate::model::FirewallAction::Deny,
+                        ..crate::model::FirewallRule::default()
+                    },
+                );
+                out.push(Cand {
+                    broken: br,
+                    h2: h2.clone(),
+                    h3: format!("Regel 1 i {nm} nekar all trafik från zonen {zin} till zonen {zout}, före de tillåtande reglerna."),
+                    solution: format!("Ta bort regel 1 i brandväggen {nm} (den nekar trafik från {zin} till {zout}), eller flytta den efter de tillåtande reglerna."),
+                    pair: Some((a, b)),
+                    target: None,
+                });
+            }
+        }
         for (node, hook) in spots {
+            // En zonbrandvägg får sina fel i zonerna och reglerna (ovan), inte i en fri nft-tabell.
+            if t.node(node).is_some_and(|n| !n.ns.firewall_zones.is_empty()) {
+                continue;
+            }
             let nm = node_name(t, node);
             let variants = [
                 format!("ip saddr {src} ip daddr {dst_ip} drop"),
@@ -1033,6 +1367,7 @@ fn firewall_cands(t: &Topology, pairs: &[(NodeId, NodeId)], rng: &mut Rng) -> Ve
                     h3: format!("{nm} har en regel i kedjan {hook} som släpper (drop) trafiken: `{rule}`."),
                     solution: format!("Ta bort brandväggsregeln `{rule}` i {nm} (tabellen labfilter), eller lägg en accept-regel före den."),
                     pair: Some((a, b)),
+                    target: None,
                 });
             }
         }
@@ -1046,11 +1381,12 @@ fn candidates(t: &Topology, kind: FaultKind, pairs: &[(NodeId, NodeId)], rng: &m
         FaultKind::MaskWrong => mask_cands(t),
         FaultKind::MissingDefaultRoute => route_cands(t),
         FaultKind::WrongGateway => gateway_cands(t),
-        FaultKind::NatWrong => Vec::new(),
+        FaultKind::NatWrong => nat_cands(t),
         FaultKind::VxlanWrong => vxlan_cands(t),
         FaultKind::FirewallBlock => firewall_cands(t, pairs, rng),
         FaultKind::IfaceDown => down_cands(t),
         FaultKind::ForwardingOff => forwarding_cands(t),
+        FaultKind::DnsWrong => dns_cands(t),
     }
 }
 
@@ -1068,9 +1404,9 @@ fn first_hint(kind: FaultKind, from: &str, to: &str) -> String {
         FaultKind::WrongGateway => format!(
             "Paketet från {from} till {to} lämnar aldrig rätt nät. Kontrollera vart datorerna skickar trafik som ska ut ur nätet."
         ),
-        FaultKind::NatWrong => {
-            format!("Följ trafiken från {from} till {to} och titta på vad som händer med adresserna.")
-        }
+        FaultKind::NatWrong => format!(
+            "{from} når sin egen router men svaret från {to} kommer aldrig tillbaka. Vad händer med avsändaradressen när trafiken lämnar det privata nätet?"
+        ),
         FaultKind::VxlanWrong => format!(
             "{from} och {to} ligger i samma nät men på olika värdar. Hur kommer ramarna mellan värdarna?"
         ),
@@ -1082,6 +1418,9 @@ fn first_hint(kind: FaultKind, from: &str, to: &str) -> String {
         ),
         FaultKind::ForwardingOff => format!(
             "{from} når sin router men inte {to}. Vad krävs av en router för att skicka paket vidare mellan nät?"
+        ),
+        FaultKind::DnsWrong => format!(
+            "Pinga {to} med dess adress: går det? Då är nätet helt, och felet sitter i hur {from} översätter namnet till en adress."
         ),
     }
 }
@@ -1117,11 +1456,12 @@ fn search(
             None => pairs.to_vec(),
         };
         rng.shuffle(&mut ps);
-        // Börja med de par som trasiga nätet bryter; ta det första.
-        if let Some(p) = ps
-            .into_iter()
-            .find(|(a, b)| !reaches(&cand.broken, *a, &ip_of(*b)))
-        {
+        // Börja med de par som trasiga nätet bryter; ta det första. Ett namn som mål måste ge samma
+        // adress som i det fungerande nätet.
+        if let Some(p) = ps.into_iter().find(|(a, b)| match &cand.target {
+            Some(name) => !reaches_expected(&cand.broken, *a, name, expected_ip(base, *a, name)),
+            None => !reaches(&cand.broken, *a, &ip_of(*b)),
+        }) {
             return Some(Found { cand, pair: p });
         }
     }
@@ -1156,15 +1496,9 @@ pub fn generate(base: &Topology, kind: Option<FaultKind>, seed: u64) -> Result<S
         );
     }
     let kinds: Vec<FaultKind> = match kind {
-        Some(FaultKind::NatWrong) => bail!(
-            "Fel NAT kan inte genereras: pathtrace modellerar inte NAT, så det går inte att kontrollera att felet bryter något."
-        ),
         Some(k) => vec![k],
         None => {
-            let mut v: Vec<FaultKind> = FaultKind::ALL
-                .into_iter()
-                .filter(|k| *k != FaultKind::NatWrong)
-                .collect();
+            let mut v: Vec<FaultKind> = FaultKind::ALL.to_vec();
             rng.shuffle(&mut v);
             v
         }
@@ -1180,7 +1514,7 @@ pub fn generate(base: &Topology, kind: Option<FaultKind>, seed: u64) -> Result<S
         if let Some(f) = search(base, k, &mut rng, &pairs, &base_errs) {
             let (a, b) = f.pair;
             let (from, to) = (node_name(base, a), node_name(base, b));
-            let dest = ip_of(b);
+            let dest = f.cand.target.clone().unwrap_or_else(|| ip_of(b));
             let hint_levels = vec![first_hint(k, &from, &to), f.cand.h2.clone(), f.cand.h3.clone()];
             return Ok(Scenario {
                 base: base.clone(),
@@ -1217,7 +1551,7 @@ pub fn check_solved(s: &Scenario, current: &Topology) -> Solved {
             message: format!("Ritningen har fått nya fel: {}", new.join("; ")),
         };
     }
-    if reaches(current, *from, dest) {
+    if reaches_expected(current, *from, dest, expected_ip(&s.base, *from, dest)) {
         Solved {
             solved: true,
             message: format!("Rätt! {} når nu {dest}. Felet var: {}", n.name, s.solution),
@@ -1289,13 +1623,173 @@ mod tests {
         assert!(parse_chains(nat).iter().all(|c| c.hook == "postrouting"));
     }
 
+    fn foretagsnat() -> Topology {
+        let tpl = templates::all()
+            .into_iter()
+            .find(|t| t.id == "foretagsnat")
+            .unwrap();
+        (tpl.build)()
+    }
+
+    /// Noden `name`s id.
+    fn id_of(t: &Topology, name: &str) -> NodeId {
+        t.nodes.iter().find(|n| n.name == name).unwrap().id
+    }
+
+    /// Alla uppdrag av sorten `k` för mallen Företagsnät: felet bryter målet, rättningen återställer det.
+    fn company_scenarios(k: FaultKind) -> Vec<Scenario> {
+        let base = foretagsnat();
+        assert!(applicable(&base).contains(&k), "{k:?} ska gå att stoppa in");
+        (1..=6u64)
+            .map(|seed| {
+                let s = generate(&base, Some(k), seed).unwrap();
+                assert_eq!(s.fault, k);
+                assert_eq!(s.hint_levels.len(), 3);
+                assert!(
+                    reaches_expected(
+                        &s.base,
+                        s.target.0,
+                        &s.target.1,
+                        expected_ip(&s.base, s.target.0, &s.target.1)
+                    ),
+                    "{k:?} {seed}: base ska nå"
+                );
+                assert!(
+                    !check_solved(&s, &s.broken).solved,
+                    "{k:?} {seed}: broken ska inte nå"
+                );
+                assert!(check_solved(&s, &s.base).solved, "{k:?} {seed}");
+                s
+            })
+            .collect()
+    }
+
     #[test]
-    fn nat_is_not_generated() {
-        let t = (templates::all()[1].build)();
-        assert!(generate(&t, Some(FaultKind::NatWrong), 1).is_err());
-        for tpl in templates::all() {
-            assert!(!applicable(&(tpl.build)()).contains(&FaultKind::NatWrong));
+    fn nat_faults_break_and_fix() {
+        let base = foretagsnat();
+        // Ett pc1 -> inet1 fungerar tack vare NAT i rt1.
+        let (pc1, inet1) = (id_of(&base, "pc1"), "192.0.2.100");
+        assert!(reaches(&base, pc1, inet1));
+        let ss = company_scenarios(FaultKind::NatWrong);
+        for s in &ss {
+            let rt1 = s.broken.node(id_of(&s.broken, "rt1")).unwrap();
+            assert_ne!(rt1.ns.nat_iface, "eth1", "NAT-felet ska ligga i rt1");
+            // Rättningen: NAT ut genom eth1 igen.
+            let mut cur = s.broken.clone();
+            cur.node_mut(rt1.id).unwrap().ns.nat_iface = "eth1".into();
+            assert!(check_solved(s, &cur).solved, "{}", s.solution);
         }
+        // Både fel gränssnitt och ingen NAT förekommer.
+        let all = nat_cands(&base);
+        assert!(all.iter().any(|c| {
+            c.broken
+                .node(id_of(&base, "rt1"))
+                .unwrap()
+                .ns
+                .nat_iface
+                .is_empty()
+        }));
+        assert!(
+            all.iter()
+                .any(|c| c.broken.node(id_of(&base, "rt1")).unwrap().ns.nat_iface == "eth0")
+        );
+        // En router utan NAT ger inga NAT-fel.
+        let plain = (templates::all()[1].build)();
+        assert!(!applicable(&plain).contains(&FaultKind::NatWrong));
+    }
+
+    #[test]
+    fn firewall_zone_faults_break_and_fix() {
+        let base = foretagsnat();
+        let fw1 = id_of(&base, "fw1");
+        let ss: Vec<Scenario> = (1..=40u64)
+            .map(|seed| generate(&base, Some(FaultKind::FirewallBlock), seed).unwrap())
+            .collect();
+        let zone_faults: Vec<&Scenario> = ss
+            .iter()
+            .filter(|s| {
+                s.broken.node(fw1).unwrap().ns.firewall_rules != base.node(fw1).unwrap().ns.firewall_rules
+            })
+            .collect();
+        assert!(!zone_faults.is_empty(), "inget zonfel bland {} uppdrag", ss.len());
+        for s in zone_faults {
+            assert!(!check_solved(s, &s.broken).solved);
+            assert!(check_solved(s, &s.base).solved);
+            // Rättningen: brandväggens regler som de var.
+            let mut cur = s.broken.clone();
+            cur.node_mut(fw1).unwrap().ns.firewall_rules = base.node(fw1).unwrap().ns.firewall_rules.clone();
+            assert!(check_solved(s, &cur).solved, "{}", s.solution);
+        }
+        // Båda sorterna kandidater finns: ta bort en tillåt-regel och en nekande regel först.
+        let pairs = reach_pairs(&base);
+        let cands = firewall_cands(&base, &pairs, &mut Rng(3));
+        let base_rules = base.node(fw1).unwrap().ns.firewall_rules.len();
+        let rules = |c: &Cand| c.broken.node(fw1).unwrap().ns.firewall_rules.len();
+        assert!(cands.iter().any(|c| rules(c) + 1 == base_rules));
+        assert!(cands.iter().any(|c| rules(c) == base_rules + 1));
+    }
+
+    #[test]
+    fn dns_faults_break_and_fix() {
+        let base = foretagsnat();
+        // Namnet slås upp i dns1 och går fram.
+        let pc1 = id_of(&base, "pc1");
+        assert_eq!(
+            resolve_name(&base, pc1, "www.foretag.se"),
+            Some("10.80.2.10".parse().unwrap())
+        );
+        assert_eq!(
+            resolve_name(&base, pc1, "WWW.foretag.se."),
+            resolve_name(&base, pc1, "www.foretag.se")
+        );
+        assert_eq!(resolve_name(&base, pc1, "finns-inte.foretag.se"), None);
+        assert_eq!(resolve_name(&base, pc1, "www.annat.se"), None);
+        let ss = company_scenarios(FaultKind::DnsWrong);
+        let mut shapes = BTreeSet::new();
+        for s in &ss {
+            assert!(s.target.1.ends_with(".foretag.se"), "{}", s.target.1);
+            assert!(s.mission().contains(&s.target.1));
+            // Adressen i sig fungerar: felet sitter i namnuppslagningen.
+            let ip = expected_ip(&s.base, s.target.0, &s.target.1).unwrap().to_string();
+            assert!(reaches(&s.broken, s.target.0, &ip), "{}", s.solution);
+            shapes.insert(s.solution.split(' ').next().unwrap().to_string());
+        }
+        assert!(shapes.len() >= 2, "{shapes:?}");
+        // Alla tre felen går att rätta: pekar fel, saknas och fel namnserver.
+        let base_dns = base.node(id_of(&base, "dns1")).unwrap().ns.services[0]
+            .zones
+            .clone();
+        let cands = dns_cands(&base);
+        let by = |f: &dyn Fn(&Topology) -> bool| cands.iter().filter(|c| f(&c.broken)).count();
+        let dns1 = id_of(&base, "dns1");
+        let recs = |t: &Topology| t.node(dns1).unwrap().ns.services[0].zones[0].records.clone();
+        assert!(
+            by(&|t| recs(t).len() + 1 == base_dns[0].records.len()) > 0,
+            "post saknas"
+        );
+        assert!(
+            by(&|t| recs(t).len() == base_dns[0].records.len() && recs(t) != base_dns[0].records) > 0,
+            "post pekar fel"
+        );
+        assert!(
+            by(&|t| t.node(pc1).unwrap().ns.nameservers != base.node(pc1).unwrap().ns.nameservers) > 0,
+            "fel namnserver"
+        );
+        // En post som pekar på en annan dator räknas inte som rättad.
+        let s = &ss[0];
+        let mut other = s.base.clone();
+        let (a, b) = (id_of(&other, "dns1"), id_of(&other, "db1"));
+        assert_ne!(a, b);
+        let www = other.node_mut(a).unwrap().ns.services[0].zones[0]
+            .records
+            .iter_mut()
+            .find(|r| record_fqdn("foretag.se", &r.name) == s.target.1);
+        if let Some(r) = www {
+            r.value = "10.80.1.60".into();
+            assert!(!check_solved(s, &other).solved);
+        }
+        // Mallar utan DNS har inga DNS-fel.
+        assert!(!applicable(&(templates::all()[1].build)()).contains(&FaultKind::DnsWrong));
     }
 
     #[test]

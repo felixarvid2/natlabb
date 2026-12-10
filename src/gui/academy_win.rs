@@ -310,7 +310,7 @@ impl AcademyWindow {
             .selected_text(self.free_kind.map(|k| k.label()).unwrap_or("Valfritt fel"))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.free_kind, None, "Valfritt fel");
-                for k in FaultKind::ALL.into_iter().filter(|k| *k != FaultKind::NatWrong) {
+                for k in FaultKind::ALL {
                     ui.selectable_value(&mut self.free_kind, Some(k), k.label());
                 }
             });

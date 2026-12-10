@@ -3099,7 +3099,7 @@ fn trace_with(
     };
     // Svarsvägen (bara för en förfrågan, inte för ett svar).
     if !established
-        && let (Some(d), Some(src)) = (walk.reached, walk.src_ip)
+        && let (Some(d), Some(src)) = (walk.reached, walk.src_now.or(walk.src_ip))
         && d != from
     {
         let back = ctx.walk(d, src, Some(from), true);
@@ -4217,6 +4217,28 @@ mod tests {
         );
         // Datorn själv har kvar sin privata adress i modellen.
         assert!(report(&t, &tr).contains("källNAT"), "{}", report(&t, &tr));
+    }
+
+    #[test]
+    fn nat_svarsvagen_gar_till_den_maskerade_adressen() {
+        // Servern har ingen gateway och ingen rutt till det privata nätet: svaret når bara
+        // fram eftersom källadressen är omskriven till routerns WAN-adress.
+        let mut t = nat_net();
+        let (pc, srv, r) = (id(&t, "pc1"), id(&t, "srv1"), id(&t, "r1"));
+        t.node_mut(srv).unwrap().ns.gateway.clear();
+        let tr = trace(&t, pc, "srv1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        // Utan NAT har svaret ingen väg tillbaka till 10.91.1.10.
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.nat_iface.clear();
+        rn.ns.firewall = false;
+        let tr = trace(&t, pc, "srv1", None).unwrap();
+        assert!(
+            matches!(tr.outcome, Outcome::Stopped { at } if at == srv),
+            "{:?}",
+            tr.outcome
+        );
+        assert!(tr.findings.iter().any(|f| f.problem == Problem::NoReturnRoute));
     }
 
     #[test]
