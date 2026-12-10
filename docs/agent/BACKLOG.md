@@ -686,13 +686,34 @@ Gemensamt för uppgifterna nedan:
   MCP-schemat och AI-anvisningarna beskriver dem. En mall "VPN mellan två kontor" med två
   gateways, var sin dator och en tunnel. README:s avsnitt om enheter, kommandon och
   mallistan uppdateras.
-- [ ] IPsec VPN.
+- [x] IPsec VPN.
   IPsec plats-till-plats mellan två routrar, brandväggar eller VPN-gateways: IKEv2 med strongSwan
   (`charon` med en egen `strongswan.conf` och `swanctl`-konfiguration i tjänstkatalogen, egen
   vici-socket per namnrymd), förhandsdelad nyckel eller certifikat, lokala och fjärrnät,
   krypteringsförslag med säkra standardvärden. Liveinfon visar SA:er (`swanctl --list-sas`) och
   räknare. Felsök och paketflödet visar ESP-inkapsling. Riktigt test: datorer bakom var sin
   router når varandra, och en fångst på länken mellan routrarna visar ESP i stället för ICMP.
+  Klart: Motorn `ServiceEngine::Strongswan` (VPN-gatewayn, `src/ipsec.rs`) kör värdens `charon`
+  (`/usr/lib/ipsec/charon`, direkt därifrån) inuti nodens namnrymd med en egen `strongswan.conf`
+  och `swanctl.conf` i tjänstekatalogen och egen vici-socket (`charon.vici`) per namnrymd;
+  `charon` skriver alltid `/var/run/charon.pid`, så startskriptet kör den i en egen
+  mountnamnrymd (`unshare -m`) där filen är bunden till tjänstekatalogens `charon.pid`, och
+  `stroke` (`charon.ctl`) laddas inte. Autentisering med förhandsdelad nyckel (`ipsec_psk`, annars
+  en slumpmässig nyckel per par och bygge); certifikat stöds inte, eftersom PSK räckte och
+  certifikat skulle kräva en egen CA och nyckelhantering. `vpn_networks` är näten bakom gatewayn
+  (`local_ts`/`remote_ts`), `ipsec_proposal` gäller IKE och ESP med standarden
+  `aes256-sha256-modp2048`, och sidan med lägst nod-id kopplar upp sig. Planen skriver filerna och
+  startar charon efter adresserna, med `undo`, stopp via `service.pid` och omskrivning av båda
+  sidorna vid ändring; `allow.rs` tillåter bara de två fasta skripten (katalog, base64 och kända
+  `charon`-sökvägar) och `swanctl --list-sas`/`--load-all` mot en tjänstekatalogs socket, `swanctl`
+  och `charon` finns i `deps.rs` och som `Suggests`, och `validate` varnar. Inspektorn har en
+  IPsec-sektion (nyckel, förslag, nät), liveinfon visar SA:er och räknare (`swanctl --list-sas`),
+  Felsök rapporterar tunnel som inte är uppe, olika motorer, olika nycklar eller förslag och nät
+  som inte skyddas, paketflödet visar ESP (IP-protokoll 50), och `Edit::SetDevice` har
+  `ipsec_networks`, `ipsec_psk` och `ipsec_proposal` (MCP-schemat och README beskriver dem).
+  `tests/real_ipsec.rs` kontrollerar en egen charon och IKE-SA per namnrymd och nedrivningen, och
+  (om kärnan har ESP) att datorer bakom var sin router pingar genom tunneln med ESP i stället för
+  ICMP på kabeln; den delen hoppar över med en notis på en kärna utan `CONFIG_INET_ESP`.
 - [ ] IDS/IPS (Suricata och Snort).
   Tjänst IDS/IPS med motor Suricata **och** Snort, och enhetstypen "IDS/IPS". IDS-läge: lyssnar på
   ett gränssnitt (af-packet/pcap) i noden eller på en kabel via spegling, och skriver larm.
