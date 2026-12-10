@@ -69,8 +69,14 @@ pub fn networks(s: &Service) -> Vec<String> {
 
 /// De välformade blockerade domänerna, gemener och utan dubbletter.
 pub fn blocked(s: &Service) -> Vec<String> {
+    clean_blocked(&s.blocked_domains)
+}
+
+/// De välformade namnen i `list`, gemener, utan avslutande punkt och utan
+/// dubbletter. Ett namn som inte är välformat lämnas bort.
+pub fn clean_blocked(list: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for d in &s.blocked_domains {
+    for d in list {
         let d = d.trim().trim_end_matches('.').to_ascii_lowercase();
         if domain_ok(&d) && !out.contains(&d) {
             out.push(d);
@@ -81,7 +87,7 @@ pub fn blocked(s: &Service) -> Vec<String> {
 
 /// Ett domännamn som går att blockera: välformat och med en toppdomän som
 /// inte bara är siffror, så att en adress som `10.0.0.1` inte tas för ett namn.
-fn domain_ok(d: &str) -> bool {
+pub fn domain_ok(d: &str) -> bool {
     crate::dns::domain_ok(d)
         && d.rsplit('.')
             .next()

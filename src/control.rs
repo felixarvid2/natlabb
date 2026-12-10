@@ -174,9 +174,11 @@ pub enum Edit {
         service_db_user: Option<String>,
         /// Bara för en databasserver: lösenordet (tomt = `natlabb`).
         service_db_password: Option<String>,
-        /// Bara för en databasserver: näten som får ansluta (CIDR). Ersätter
-        /// listan; tom lista = bara noden själv.
+        /// Näten som får ansluta (CIDR): för en databasserver klienterna,
+        /// för en proxyserver klienterna som får använda den. Ersätter listan.
         service_allowed_networks: Option<Vec<String>>,
+        /// Bara för en proxyserver: domänerna den nekar. Ersätter listan.
+        service_blocked_domains: Option<Vec<String>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
@@ -515,6 +517,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_db_user,
             service_db_password,
             service_allowed_networks,
+            service_blocked_domains,
             service_sql,
             nameservers,
         } => {
@@ -526,10 +529,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_listen.is_some();
             let balancer_fields =
                 service_backends.is_some() || service_algorithm.is_some() || service_health_check.is_some();
+            // `service_allowed_networks` gäller både databasservrar och
+            // proxyservrar. Motorn eller den befintliga tjänsten avgör vilket,
+            // och de blockerade domänerna hör alltid till proxyn.
+            let existing_kind = t.node(id).and_then(|n| n.ns.services.first()).map(|s| s.kind);
+            let proxy_engine = match service_engine {
+                Some(e) => e.kind() == ServiceKind::Proxy,
+                None => existing_kind == Some(ServiceKind::Proxy),
+            };
+            let proxy_fields =
+                service_blocked_domains.is_some() || (service_allowed_networks.is_some() && proxy_engine);
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || service_allowed_networks.is_some()
+                || (service_allowed_networks.is_some() && !proxy_fields)
                 || service_sql.is_some();
             if (engine.is_some()
                 || image.is_some()
@@ -566,13 +579,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_page.is_some()
                 || dns_fields
                 || balancer_fields
-                || db_fields)
+                || db_fields
+                || proxy_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten och databasfälten gäller en dator, router eller värd med \
-                     egen namnrymd, inte {}.",
+                     lastbalanserarfälten, databasfälten och proxyns fält gäller en dator, router \
+                     eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
             }
@@ -611,6 +625,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                      service_allowed_networks och service_sql gäller en databasserver, men \
                      service_engine är {}.",
                     e.label()
+                );
+            }
+            if let Some(e) = service_engine
+                && proxy_fields
+                && e.kind() != ServiceKind::Proxy
+            {
+                bail!(
+                    "service_blocked_domains och service_allowed_networks gäller en \
+                     proxyserver, men service_engine är {}.",
+                    e.label()
+                );
+            }
+            if proxy_fields && (dns_fields || balancer_fields) {
+                bail!(
+                    "Proxyns fält kan inte sättas i samma ändring som DNS-fälten eller \
+                     lastbalanserarfälten, eftersom en tjänst bara är ett slags tjänst."
+                );
+            }
+            if proxy_fields && db_fields {
+                bail!(
+                    "Proxyns fält kan inte sättas i samma ändring som databasfälten, \
+                     eftersom en tjänst bara är ett slags tjänst."
                 );
             }
             if dns_fields && balancer_fields {
@@ -654,6 +690,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     let n = n.trim();
                     if !n.is_empty() && crate::postgres::network_ok(n).is_none() {
                         bail!("Nätet \"{n}\" är inte ett giltigt nät (t.ex. 10.0.0.0/24).");
+                    }
+                }
+            }
+            if let Some(domains) = &service_blocked_domains {
+                for d in domains {
+                    let name = d.trim().trim_end_matches('.').to_ascii_lowercase();
+                    if !name.is_empty() && !crate::proxy::domain_ok(&name) {
+                        bail!("\"{d}\" är inte ett giltigt domännamn (t.ex. exempel.se).");
                     }
                 }
             }
@@ -856,6 +900,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || dns_fields
                 || balancer_fields
                 || db_fields
+                || proxy_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -876,6 +921,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     s.kind = ServiceKind::Dns;
                     s.engine = ServiceEngine::Bind9;
                     parts.push("tjänsten blir en DNS-server".into());
+                }
+                if proxy_fields {
+                    if s.kind != ServiceKind::Proxy {
+                        // Proxyns fält gör tjänsten till en proxyserver. En ny
+                        // tjänst får Squid när ingen motor angavs.
+                        if service_engine.is_none() && (created || !s.engine.suits(ServiceKind::Proxy)) {
+                            s.engine = ServiceEngine::Squid;
+                        }
+                        s.kind = ServiceKind::Proxy;
+                        parts.push("tjänsten blir en proxyserver".into());
+                    }
+                    if let Some(nets) = service_allowed_networks {
+                        s.allowed_networks = nets
+                            .iter()
+                            .map(|n| n.trim().to_string())
+                            .filter(|n| !n.is_empty())
+                            .collect();
+                        parts.push("proxyns tillåtna nät".into());
+                    }
+                    if let Some(domains) = service_blocked_domains {
+                        s.blocked_domains = crate::proxy::clean_blocked(domains);
+                        parts.push("proxyns blockerade domäner".into());
+                    }
                 }
                 if let Some(p) = service_port {
                     s.port = *p;
@@ -2562,6 +2630,112 @@ mod tests {
         let e = apply(
             &mut t,
             json!({"op": "set_device", "name": "sw", "service_database": "x"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_proxy() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Pc", "name": "proxy1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy1", "service_engine": "tinyproxy",
+                   "service_port": 8080,
+                   "service_allowed_networks": ["10.70.0.0/24", " fd00::/64 "],
+                   "service_blocked_domains": ["Exempel.SE.", "exempel.se", "ond.example"]}),
+        )
+        .unwrap();
+        let s = &node(&t, "proxy1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].kind, s[0].engine),
+            (ServiceKind::Proxy, ServiceEngine::Tinyproxy)
+        );
+        assert_eq!(s[0].port, 8080);
+        assert_eq!(s[0].allowed_networks, ["10.70.0.0/24", "fd00::/64"]);
+        // Gemener, utan avslutande punkt och utan dubbletter.
+        assert_eq!(s[0].blocked_domains, ["exempel.se", "ond.example"]);
+
+        // Bara domänerna ändras; motorn, porten och näten är kvar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy1",
+                   "service_blocked_domains": ["ny.example"]}),
+        )
+        .unwrap();
+        let s = &node(&t, "proxy1").ns.services[0];
+        assert_eq!(s.blocked_domains, ["ny.example"]);
+        assert_eq!((s.kind, s.engine), (ServiceKind::Proxy, ServiceEngine::Tinyproxy));
+        assert_eq!(s.port, 8080);
+
+        // Nät på en befintlig proxyserver ändrar inte tjänsteslaget.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy1",
+                   "service_allowed_networks": ["10.71.0.0/24"]}),
+        )
+        .unwrap();
+        let s = &node(&t, "proxy1").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Proxy, ServiceEngine::Tinyproxy));
+        assert_eq!(s.allowed_networks, ["10.71.0.0/24"]);
+
+        // Utan motor blir en ny tjänst en proxyserver med Squid.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Pc", "name": "proxy2"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy2",
+                   "service_blocked_domains": ["exempel.se"]}),
+        )
+        .unwrap();
+        let s = &node(&t, "proxy2").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Proxy, ServiceEngine::Squid));
+
+        // Fel motor, felformade domäner och blandade tjänsteslag nekas.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy1", "service_engine": "nginx",
+                   "service_blocked_domains": ["exempel.se"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("service_engine"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy1",
+                   "service_blocked_domains": ["inte en domän"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("giltigt domännamn"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "proxy1",
+                   "service_blocked_domains": ["exempel.se"], "service_database": "x"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Proxyns fält"), "{e}");
+        // En switch har ingen namnrymd att köra proxyn i.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw",
+                   "service_blocked_domains": ["exempel.se"]}),
         )
         .unwrap_err()
         .to_string();
