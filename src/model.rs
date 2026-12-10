@@ -1317,9 +1317,15 @@ pub struct Iface {
     /// I en `Host`: koppla gränssnittet till värdens brygga.
     #[serde(default)]
     pub bridged: bool,
-    /// På en port i Open vSwitch.
+    /// På en port i en switch: VLAN-läget (`bridge vlan` i en Linuxbrygga,
+    /// `tag`/`trunks` i Open vSwitch). `None` betyder otaggad i en
+    /// Linuxbrygga och trunk för alla VLAN i Open vSwitch.
     #[serde(default)]
     pub vlan: VlanMode,
+    /// Otaggat (native) VLAN på en trunkport i en Linuxbrygga: ramar utan
+    /// tagg hör till det VLAN:et. `None` = inget. Används inte i Open vSwitch.
+    #[serde(default)]
+    pub native_vlan: Option<u16>,
     /// Slå på gränssnittet. Sant som standard; falskt för att öva felsökning.
     #[serde(default = "yes")]
     pub up: bool,
@@ -1352,12 +1358,14 @@ impl SubIface {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub enum VlanMode {
-    /// Ingen tagg. I Open vSwitch betyder det trunk för alla VLAN.
+    /// Ingen VLAN-inställning: otaggad port i en Linuxbrygga, men trunk för
+    /// alla VLAN i Open vSwitch.
     #[default]
     None,
-    /// Accessport i ett VLAN (`tag=110`).
+    /// Accessport i ett VLAN (`tag=110`, `bridge vlan ... pvid untagged`).
     Access(u16),
-    /// Trunk som bara bär de angivna VLAN:en (`trunks=110,120`).
+    /// Trunk som bär de angivna VLAN:en taggade (`trunks=110,120`). I en
+    /// Linuxbrygga kan ett av dem vara otaggat, se `Iface::native_vlan`.
     Trunk(Vec<u16>),
 }
 

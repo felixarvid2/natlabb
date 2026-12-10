@@ -389,10 +389,16 @@ impl Frame {
 
 #[derive(Clone, Debug, PartialEq)]
 enum PortMode {
-    /// Linuxbrygga eller värdens brygga: ingen VLAN-hantering, ramen går som den är.
+    /// Linuxbrygga utan VLAN-inställning eller värdens brygga: ingen
+    /// VLAN-hantering, ramen går som den är.
     Bridge,
     Access(u16),
     Trunk(Vec<u16>),
+    /// Trunk i en Linuxbrygga med ett otaggat (native) VLAN.
+    TrunkNative {
+        ids: Vec<u16>,
+        native: u16,
+    },
     /// Open vSwitch utan inställning: alla VLAN taggade.
     OvsAll,
     /// Inte en bryggport (L3-gränssnitt, underlay).
@@ -420,6 +426,14 @@ fn ingress_dom(mode: &PortMode, wire: Option<u16>) -> std::result::Result<Option
             )),
             other => Ok(other),
         },
+        PortMode::TrunkNative { ids, native } => match wire {
+            None => Ok(Some(*native)),
+            Some(t) if !ids.contains(&t) => Err(format!(
+                "VLAN {t} är inte tillåtet på trunken (tillåtna: {})",
+                join_ids(ids)
+            )),
+            other => Ok(other),
+        },
         PortMode::Bridge | PortMode::OvsAll | PortMode::Routed => Ok(wire),
     }
 }
@@ -438,6 +452,14 @@ fn egress_tag(mode: &PortMode, dom: Option<u16>) -> std::result::Result<Option<u
             }
         }
         PortMode::Trunk(ids) => match dom {
+            Some(d) if !ids.contains(&d) => Err(format!(
+                "VLAN {d} finns inte bland trunkens tillåtna VLAN ({})",
+                join_ids(ids)
+            )),
+            other => Ok(other),
+        },
+        PortMode::TrunkNative { ids, native } => match dom {
+            Some(d) if d == *native => Ok(None),
             Some(d) if !ids.contains(&d) => Err(format!(
                 "VLAN {d} finns inte bland trunkens tillåtna VLAN ({})",
                 join_ids(ids)
@@ -617,7 +639,18 @@ impl<'a> Sim<'a> {
     fn port_of(&self, node: NodeId, link: LinkId) -> Port {
         let name = kernel_ifname(self.t, link, node);
         let mode = match (self.t.node(node).map(|n| n.kind), endpoint(self.t, link, node)) {
-            (Some(NodeKind::Switch), _) => PortMode::Bridge,
+            (Some(NodeKind::Switch), None) => PortMode::Bridge,
+            (Some(NodeKind::Switch), Some(ep)) => match &ep.iface.vlan {
+                VlanMode::Access(v) => PortMode::Access(*v),
+                VlanMode::Trunk(ids) => match ep.iface.native_vlan {
+                    Some(n) => PortMode::TrunkNative {
+                        ids: ids.clone(),
+                        native: n,
+                    },
+                    None => PortMode::Trunk(ids.clone()),
+                },
+                VlanMode::None => PortMode::Bridge,
+            },
             (Some(NodeKind::OvsSwitch), Some(ep)) => match &ep.iface.vlan {
                 VlanMode::Access(v) => PortMode::Access(*v),
                 VlanMode::Trunk(ids) => PortMode::Trunk(ids.clone()),
@@ -714,7 +747,11 @@ impl<'a> Sim<'a> {
                 " Porten {} är access i VLAN {v}, så ramen hör till VLAN {v}.",
                 inp.name
             ),
-            PortMode::Trunk(_) | PortMode::OvsAll if dom.is_some() => {
+            PortMode::TrunkNative { native, .. } if f.tag.is_none() => format!(
+                " Porten {} har VLAN {native} otaggat, så ramen hör till VLAN {native}.",
+                inp.name
+            ),
+            PortMode::Trunk(_) | PortMode::TrunkNative { .. } | PortMode::OvsAll if dom.is_some() => {
                 format!(
                     " Ramen kom taggad med VLAN {} på trunken {}.",
                     dom.unwrap_or(0),
@@ -822,7 +859,7 @@ impl<'a> Sim<'a> {
                 Layer::L2,
                 f.wire_headers(None),
                 format!(
-                    "{name} tar bort 802.1Q-taggen när ramen går ut på {} (access-porten skickar otaggat).",
+                    "{name} tar bort 802.1Q-taggen när ramen går ut på {} (porten skickar otaggat).",
                     out.name
                 ),
             ));
@@ -2092,6 +2129,55 @@ mod tests {
     }
 
     #[test]
+    fn linux_switch_trunk_tags_and_untags_vlans() {
+        let mut t = Topology::default();
+        let add = |t: &mut Topology, kind, name: &str| {
+            let n = t.add_node(kind, [0.0, 0.0]);
+            t.node_mut(n).unwrap().name = name.into();
+            n
+        };
+        let br1 = add(&mut t, NodeKind::Switch, "br1");
+        let br2 = add(&mut t, NodeKind::Switch, "br2");
+        let a = add(&mut t, NodeKind::Pc, "a");
+        let b = add(&mut t, NodeKind::Pc, "b");
+        let c = add(&mut t, NodeKind::Pc, "c");
+        let trunk = t.add_link(br1, br2);
+        t.link_mut(trunk).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        t.link_mut(trunk).unwrap().b.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        for (pc, vlan, ip) in [
+            (a, 10, "10.80.0.1/24"),
+            (b, 10, "10.80.0.2/24"),
+            (c, 20, "10.80.0.3/24"),
+        ] {
+            let sw = if pc == b { br2 } else { br1 };
+            let l = t.add_link(sw, pc);
+            let e = t.link_mut(l).unwrap();
+            let port = if e.a.node == sw { &mut e.a } else { &mut e.b };
+            port.iface.vlan = VlanMode::Access(vlan);
+            let e = t.link_mut(l).unwrap();
+            let host = if e.a.node == pc { &mut e.a } else { &mut e.b };
+            host.iface.addrs = vec![ip.into()];
+            host.iface.up = true;
+        }
+        let f = simulate_ping(&t, a, "b", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        // Taggen läggs på på trunken och tas bort på accessporten.
+        assert!(f.count(|k| *k == StepKind::VlanTag) >= 2);
+        assert!(f.count(|k| *k == StepKind::VlanUntag) >= 2);
+        let on_trunk: Vec<&Step> = f
+            .steps
+            .iter()
+            .filter(|s| {
+                matches!(s.at, Location::Link { link, .. } if link == trunk) && s.kind == StepKind::Frame
+            })
+            .collect();
+        assert!(on_trunk.iter().all(|s| eth(s).vlan == Some(10)), "{on_trunk:?}");
+        // Olika VLAN når inte varandra.
+        let g = simulate_ping(&t, a, "10.80.0.3", None).unwrap();
+        assert!(!g.delivered, "{}", g.summary);
+    }
+
+    #[test]
     fn nordvik_vxlan_between_switch_and_host() {
         let t = lab("nordvik");
         let (fil, bos) = (id(&t, "fil"), id(&t, "bos"));
@@ -2572,6 +2658,18 @@ mod tests {
         assert_eq!(egress_tag(&PortMode::Trunk(vec![10, 20]), Some(10)), Ok(Some(10)));
         assert!(egress_tag(&PortMode::Trunk(vec![10]), Some(20)).is_err());
         assert_eq!(egress_tag(&PortMode::Bridge, None), Ok(None));
+        // Native-VLAN på en trunk i en Linuxbrygga: otaggat in och ut, men
+        // bara VLAN:et självt.
+        let native = PortMode::TrunkNative {
+            ids: vec![10, 20],
+            native: 20,
+        };
+        assert_eq!(ingress_dom(&native, None), Ok(Some(20)));
+        assert_eq!(ingress_dom(&native, Some(10)), Ok(Some(10)));
+        assert!(ingress_dom(&native, Some(30)).is_err());
+        assert_eq!(egress_tag(&native, Some(20)), Ok(None));
+        assert_eq!(egress_tag(&native, Some(10)), Ok(Some(10)));
+        assert!(egress_tag(&native, Some(30)).is_err());
     }
 
     const ARP_REQ: &str = "1700000000.000000 02:00:00:02:97:24 > ff:ff:ff:ff:ff:ff, ethertype ARP (0x0806), length 42: Request who-has 192.168.10.2 tell 192.168.10.1, length 28";

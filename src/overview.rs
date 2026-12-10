@@ -170,21 +170,23 @@ fn in_cidr(addr: &str, cidr: &str) -> bool {
 }
 
 /// VLAN:en en port bär taggade.
-fn tagged_vids(kind: NodeKind, vlan: &VlanMode, all: &[u16]) -> Vec<u16> {
-    if kind != NodeKind::OvsSwitch {
-        return Vec::new();
-    }
-    match vlan {
-        VlanMode::Access(_) => Vec::new(),
-        VlanMode::None => all.to_vec(),
-        VlanMode::Trunk(ids) => ids.clone(),
+fn tagged_vids(kind: NodeKind, vlan: &VlanMode, native: Option<u16>, all: &[u16]) -> Vec<u16> {
+    match (kind, vlan) {
+        // I Open vSwitch betyder ingen inställning trunk för alla VLAN.
+        (NodeKind::OvsSwitch, VlanMode::None) => all.to_vec(),
+        (k, VlanMode::Trunk(ids)) if k.is_switch() => {
+            ids.iter().copied().filter(|v| Some(*v) != native).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
 /// VLAN:et (eller `None` = otaggat) som portens otaggade trafik hör till.
-fn untagged_key(kind: NodeKind, vlan: &VlanMode) -> Option<u16> {
+fn untagged_key(kind: NodeKind, vlan: &VlanMode, native: Option<u16>) -> Option<u16> {
     match (kind, vlan) {
-        (NodeKind::OvsSwitch, VlanMode::Access(v)) => Some(*v),
+        (NodeKind::OvsSwitch | NodeKind::Switch, VlanMode::Access(v)) => Some(*v),
+        // Native-VLAN:et på en trunk bärs otaggat.
+        (NodeKind::Switch, VlanMode::Trunk(_)) => native,
         _ => None,
     }
 }
@@ -229,12 +231,15 @@ fn switch_domain(t: &Topology, start: Vec<(NodeId, Option<u16>)>, vids: &[u16]) 
             if !ok.is_switch() || other.node == sw {
                 continue;
             }
-            if dom == untagged_key(sk, &mine.iface.vlan) {
-                stack.push((other.node, untagged_key(ok, &other.iface.vlan)));
+            if dom == untagged_key(sk, &mine.iface.vlan, mine.iface.native_vlan) {
+                stack.push((
+                    other.node,
+                    untagged_key(ok, &other.iface.vlan, other.iface.native_vlan),
+                ));
             }
             if let Some(v) = dom
-                && tagged_vids(sk, &mine.iface.vlan, vids).contains(&v)
-                && tagged_vids(ok, &other.iface.vlan, vids).contains(&v)
+                && tagged_vids(sk, &mine.iface.vlan, mine.iface.native_vlan, vids).contains(&v)
+                && tagged_vids(ok, &other.iface.vlan, other.iface.native_vlan, vids).contains(&v)
             {
                 stack.push((other.node, Some(v)));
             }
@@ -268,7 +273,7 @@ fn nets(t: &Topology) -> Vec<Net> {
             {
                 let key = match vid {
                     Some(v) => Some(v),
-                    None => untagged_key(pk, &peer.iface.vlan),
+                    None => untagged_key(pk, &peer.iface.vlan, peer.iface.native_vlan),
                 };
                 if vlan.is_none() {
                     vlan = key;
@@ -316,15 +321,20 @@ fn nets(t: &Topology) -> Vec<Net> {
 fn vlan_ports(t: &Topology) -> BTreeMap<u16, BTreeMap<NodeId, usize>> {
     let vids = all_vids(t);
     let mut out: BTreeMap<u16, BTreeMap<NodeId, usize>> = BTreeMap::new();
-    let mut add = |sw: NodeId, kind: NodeKind, m: &VlanMode| {
-        if kind != NodeKind::OvsSwitch {
+    let mut add = |sw: NodeId, kind: NodeKind, m: &VlanMode, native: Option<u16>| {
+        if !kind.is_switch() {
             return;
         }
-        let carried: Vec<u16> = match m {
-            VlanMode::Access(v) => vec![*v],
-            VlanMode::Trunk(ids) => ids.clone(),
-            VlanMode::None => vids.clone(),
+        let mut carried: Vec<u16> = match (kind, m) {
+            (_, VlanMode::Access(v)) => vec![*v],
+            // Native-VLAN:et räknas en gång, som otaggat.
+            (_, VlanMode::Trunk(ids)) => ids.iter().copied().filter(|v| Some(*v) != native).collect(),
+            (NodeKind::OvsSwitch, VlanMode::None) => vids.clone(),
+            _ => Vec::new(),
         };
+        if let Some(n) = native {
+            carried.push(n);
+        }
         for v in carried {
             *out.entry(v).or_default().entry(sw).or_default() += 1;
         }
@@ -332,13 +342,13 @@ fn vlan_ports(t: &Topology) -> BTreeMap<u16, BTreeMap<NodeId, usize>> {
     for l in &t.links {
         for ep in [&l.a, &l.b] {
             if let Some(n) = t.node(ep.node) {
-                add(n.id, n.kind, &ep.iface.vlan);
+                add(n.id, n.kind, &ep.iface.vlan, ep.iface.native_vlan);
             }
         }
     }
     for n in &t.nodes {
         for v in &n.switch.vxlans {
-            add(n.id, n.kind, &v.vlan);
+            add(n.id, n.kind, &v.vlan, None);
         }
     }
     // VLAN-subgränssnitt på routrar och datorer: VLAN:et finns även om ingen switch bär det.
@@ -624,6 +634,36 @@ mod tests {
                 .any(|g| g.kind == GroupKind::Vlan && g.label.starts_with("VLAN "))
         );
         assert!(g.iter().any(|g| g.kind == GroupKind::Subnet));
+    }
+
+    #[test]
+    fn linuxbrygga_med_vlan_i_oversikten() {
+        use crate::model::VlanMode;
+        let mut t = Topology::default();
+        let sw = |t: &mut Topology, name: &str| {
+            let id = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+            t.node_mut(id).unwrap().name = name.into();
+            id
+        };
+        let s = sw(&mut t, "br1");
+        for (name, vlan, ip) in [
+            ("a", 10, "10.70.0.1/24"),
+            ("b", 10, "10.70.0.2/24"),
+            ("c", 20, "10.70.1.1/24"),
+        ] {
+            let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+            t.node_mut(pc).unwrap().name = name.into();
+            let l = t.add_link(s, pc);
+            t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(vlan);
+            t.link_mut(l).unwrap().b.iface.addrs = vec![ip.into()];
+        }
+        let s = summary(&t, None, &validate::validate(&t));
+        assert_eq!(s.subnets.len(), 2, "{:?}", s.subnets);
+        for sn in &s.subnets {
+            assert!(sn.vlan.is_some(), "{sn:?}");
+        }
+        assert!(s.vlans.iter().any(|v| v.vid == 10));
+        assert!(s.vlans.iter().any(|v| v.vid == 20));
     }
 
     #[test]

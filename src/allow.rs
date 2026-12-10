@@ -411,7 +411,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let args = &argv[1..];
     match prog {
         "ip" => ip(ctx, args),
-        "bridge" => bridge(args),
+        "bridge" => bridge(ctx, args),
         "ovs-vsctl" => ovs_vsctl(ctx, args),
         "ovs-appctl" => match args {
             [c, br] if c == "fdb/show" => need_name("Bryggan", br),
@@ -912,7 +912,7 @@ fn ip_tuntap(ctx: Ctx, args: &[String]) -> R {
     }
 }
 
-fn bridge(args: &[String]) -> R {
+fn bridge(ctx: Ctx, args: &[String]) -> R {
     let mut i = 0;
     while i < args.len() && args[i].starts_with('-') {
         if !matches!(args[i].as_str(), "-s" | "-d" | "-j" | "-p" | "-o" | "-n") {
@@ -920,12 +920,15 @@ fn bridge(args: &[String]) -> R {
         }
         i += 1;
     }
-    match args.get(i).map(String::as_str) {
-        Some("fdb" | "link" | "vlan" | "mdb") => i += 1,
+    let obj = match args.get(i).map(String::as_str) {
+        Some(o @ ("fdb" | "link" | "vlan" | "mdb")) => o,
         _ => return Err("bridge får bara visa fdb, link, vlan eller mdb".into()),
-    }
+    };
+    i += 1;
     if matches!(args.get(i).map(String::as_str), Some("show" | "list")) {
         i += 1;
+    } else if obj == "vlan" {
+        return bridge_vlan(ctx, &args[i..]);
     }
     let rest = &args[i..];
     for (k, t) in rest.iter().enumerate() {
@@ -935,6 +938,53 @@ fn bridge(args: &[String]) -> R {
         }
     }
     Ok(())
+}
+
+/// `bridge vlan add|del dev PORT vid N [pvid] [untagged]`: VLAN på en port i
+/// en labbrygga. Datorns egna kort skyddas, som för `ip link set`.
+fn bridge_vlan(ctx: Ctx, args: &[String]) -> R {
+    let Some(verb) = args.first() else {
+        // `bridge vlan` utan verb visar tabellen.
+        return Ok(());
+    };
+    if !matches!(verb.as_str(), "add" | "del" | "delete") {
+        return Err(format!("bridge vlan {} är inte tillåtet", short(verb)));
+    }
+    let (mut dev, mut vid) = (None, None);
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "dev" => {
+                let v = args.get(i + 1).ok_or("dev saknar värde")?;
+                need_name("Gränssnittet", v)?;
+                dev = Some(v.as_str());
+                i += 1;
+            }
+            "vid" => {
+                let v = args.get(i + 1).ok_or("vid saknar värde")?;
+                let id: u16 = v
+                    .parse()
+                    .map_err(|_| format!("VLAN-id {} är ogiltigt", short(v)))?;
+                if !(1..=4094).contains(&id) {
+                    return Err(format!("VLAN-id {id} måste vara mellan 1 och 4094"));
+                }
+                vid = Some(id);
+                i += 1;
+            }
+            "pvid" | "untagged" | "self" | "master" => {}
+            other => {
+                return Err(format!("bridge vlan {verb}: {} är inte tillåtet", short(other)));
+            }
+        }
+        i += 1;
+    }
+    let Some(dev) = dev else {
+        return Err(format!("bridge vlan {verb} kräver dev NAMN"));
+    };
+    if vid.is_none() {
+        return Err(format!("bridge vlan {verb} kräver vid N"));
+    }
+    protect(ctx, dev, &format!("bridge vlan {verb}"))
 }
 
 // ---------------------------------------------------------------- Open vSwitch och WireGuard
@@ -2745,6 +2795,42 @@ mod tests {
             ok(c);
             ok(&format!("ip netns exec pc1 {c}"));
         }
+    }
+
+    #[test]
+    fn vlan_pa_en_port_i_en_linuxbrygga() {
+        ok("bridge vlan add dev v-a vid 10 pvid untagged");
+        ok("bridge vlan add dev v-a vid 20");
+        ok("bridge vlan del dev v-a vid 1");
+        ok("ip link set br1 type bridge vlan_filtering 1");
+        // Datorns egna kort skyddas.
+        deny("bridge vlan add dev eth0 vid 10");
+        deny("ip link set eth0 type bridge vlan_filtering 1");
+        // Bara add och del med dev och ett giltigt vid.
+        deny("bridge vlan flatten");
+        deny("bridge vlan add dev v-a");
+        deny("bridge vlan add dev v-a vid 5000");
+        deny("bridge vlan add dev v-a vid 10 extra");
+        deny("bridge vlan add dev v-a vid tio");
+    }
+
+    #[test]
+    fn linuxswitch_vlan_kommandon_gar_genom_hjalpen() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.node_mut(sw).unwrap().name = "br1".into();
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().a.iface.vlan = crate::model::VlanMode::Access(10);
+        let s2 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.node_mut(s2).unwrap().name = "br2".into();
+        let tr = t.add_link(sw, s2);
+        t.link_mut(tr).unwrap().a.iface.vlan = crate::model::VlanMode::Trunk(vec![10, 20]);
+        t.link_mut(tr).unwrap().a.iface.native_vlan = Some(10);
+        let p = plan::build_plan(&t, &PlanOptions::default());
+        let cmds: Vec<Vec<String>> = p.cmds().map(|c| c.argv.clone()).collect();
+        all_ok("linuxswitch vlan", &cmds);
     }
 
     #[test]

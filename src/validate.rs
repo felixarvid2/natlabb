@@ -28,6 +28,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_node_names(t, &mut out);
     check_links(t, &mut out);
     check_interface_names(t, &mut out);
+    check_trunk_vlans(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
@@ -224,7 +225,19 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
                     format!("MTU {mtu} på `{ifname}` måste vara mellan 68 och 65535."),
                 );
             }
-            check_vlan(out, n.id, Some(l.id), &ifname, n.kind, pn.kind, &ep.iface.vlan);
+            check_vlan(
+                out,
+                n.id,
+                Some(l.id),
+                VlanPort {
+                    ifname: &ifname,
+                    kind: n.kind,
+                    peer_kind: pn.kind,
+                    vlan: &ep.iface.vlan,
+                    native: ep.iface.native_vlan,
+                    port: true,
+                },
+            );
             check_subifaces(out, n, l.id, &ifname, ep, &mut all_addrs);
         }
     }
@@ -444,38 +457,103 @@ fn check_subifaces(
     }
 }
 
-fn check_vlan(
-    out: &mut Vec<Problem>,
-    node: NodeId,
-    link: Option<LinkId>,
-    ifname: &str,
+/// Ett gränssnitt vars VLAN ska kontrolleras.
+struct VlanPort<'a> {
+    ifname: &'a str,
     kind: NodeKind,
     peer_kind: NodeKind,
-    vlan: &VlanMode,
-) {
-    if kind != NodeKind::OvsSwitch {
+    vlan: &'a VlanMode,
+    native: Option<u16>,
+    /// Sant för en port i en switch, falskt för en tunnelport (VXLAN), som
+    /// bara kan ha VLAN i Open vSwitch.
+    port: bool,
+}
+
+fn check_vlan(out: &mut Vec<Problem>, node: NodeId, link: Option<LinkId>, p: VlanPort) {
+    let VlanPort {
+        ifname,
+        kind,
+        peer_kind,
+        vlan,
+        native,
+        port: switch_port,
+    } = p;
+    let ok = |id: u16| (1..=4094).contains(&id);
+    // Ett otaggat VLAN hör bara till en trunkport i en Linuxbrygga.
+    if native.is_some() && !(switch_port && kind == NodeKind::Switch) {
+        warning(
+            out,
+            Some(node),
+            link,
+            format!("Otaggat VLAN på `{ifname}` används bara på en trunk i en Linuxbrygga och ignoreras."),
+        );
+    }
+    if kind == NodeKind::OvsSwitch {
+        match vlan {
+            VlanMode::None => {
+                if matches!(peer_kind, NodeKind::Pc | NodeKind::Container | NodeKind::Vm) {
+                    warning(
+                        out,
+                        Some(node),
+                        link,
+                        format!(
+                            "Porten `{ifname}` har inget VLAN och är därför en trunk för alla VLAN i Open vSwitch, \
+                             inte en accessport i VLAN 1 som på Cisco."
+                        ),
+                    );
+                }
+            }
+            VlanMode::Access(id) => {
+                if !ok(*id) {
+                    error(
+                        out,
+                        Some(node),
+                        link,
+                        format!("VLAN-id {id} på `{ifname}` måste vara mellan 1 och 4094."),
+                    );
+                }
+            }
+            VlanMode::Trunk(ids) => {
+                if ids.is_empty() {
+                    error(
+                        out,
+                        Some(node),
+                        link,
+                        format!("Trunken på `{ifname}` har inga VLAN i listan."),
+                    );
+                }
+                for id in ids.iter().filter(|id| !ok(**id)) {
+                    error(
+                        out,
+                        Some(node),
+                        link,
+                        format!("VLAN-id {id} på `{ifname}` måste vara mellan 1 och 4094."),
+                    );
+                }
+            }
+        }
+        return;
+    }
+    if !(switch_port && kind == NodeKind::Switch) {
         if *vlan != VlanMode::None {
             warning(
                 out,
                 Some(node),
                 link,
-                format!("VLAN på `{ifname}` används bara i Open vSwitch och ignoreras."),
+                format!("VLAN på `{ifname}` används bara i en switch och ignoreras."),
             );
         }
         return;
     }
-    let ok = |id: u16| (1..=4094).contains(&id);
+    // En port i en Linuxbrygga: otaggad, access eller trunk.
     match vlan {
         VlanMode::None => {
-            if matches!(peer_kind, NodeKind::Pc | NodeKind::Container | NodeKind::Vm) {
+            if native.is_some() {
                 warning(
                     out,
                     Some(node),
                     link,
-                    format!(
-                        "Porten `{ifname}` har inget VLAN och är därför en trunk för alla VLAN i Open vSwitch, \
-                         inte en accessport i VLAN 1 som på Cisco."
-                    ),
+                    format!("Otaggat VLAN på `{ifname}` används bara på en trunk."),
                 );
             }
         }
@@ -486,6 +564,14 @@ fn check_vlan(
                     Some(node),
                     link,
                     format!("VLAN-id {id} på `{ifname}` måste vara mellan 1 och 4094."),
+                );
+            }
+            if native.is_some() {
+                warning(
+                    out,
+                    Some(node),
+                    link,
+                    format!("Otaggat VLAN på `{ifname}` används bara på en trunk."),
                 );
             }
         }
@@ -505,6 +591,68 @@ fn check_vlan(
                     link,
                     format!("VLAN-id {id} på `{ifname}` måste vara mellan 1 och 4094."),
                 );
+            }
+            if let Some(n) = native
+                && !ok(n)
+            {
+                error(
+                    out,
+                    Some(node),
+                    link,
+                    format!("Otaggat VLAN {n} på `{ifname}` måste vara mellan 1 och 4094."),
+                );
+            }
+        }
+    }
+}
+
+/// Varnar när en trunk saknar ett VLAN som en accessport på samma switch
+/// använder. Då når VLAN:et inte över trunken.
+fn check_trunk_vlans(t: &Topology, out: &mut Vec<Problem>) {
+    // VLAN och porten (och VXLAN-tunneln) som använder det, per switch.
+    let mut used: BTreeMap<NodeId, BTreeMap<u16, String>> = BTreeMap::new();
+    let mut use_port = |sw: NodeId, vid: u16, what: String| {
+        used.entry(sw).or_default().entry(vid).or_insert(what);
+    };
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(n) = t.node(ep.node) else { continue };
+            if let VlanMode::Access(v) = ep.iface.vlan
+                && let Some(p) = t.placement(ep, peer)
+            {
+                use_port(n.id, v, p.ifname);
+            }
+        }
+    }
+    for n in &t.nodes {
+        for v in &n.switch.vxlans {
+            if let VlanMode::Access(vid) = v.vlan {
+                use_port(n.id, vid, v.name.clone());
+            }
+        }
+    }
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
+        let Some(used) = used.get(&n.id) else { continue };
+        for l in t.links_of(n.id) {
+            let Some((ep, peer)) = l.ends_for(n.id) else {
+                continue;
+            };
+            let VlanMode::Trunk(ids) = &ep.iface.vlan else {
+                continue;
+            };
+            let Some(p) = t.placement(ep, peer) else { continue };
+            for (vid, port) in used {
+                if !ids.contains(vid) && Some(*vid) != ep.iface.native_vlan {
+                    warning(
+                        out,
+                        Some(n.id),
+                        Some(l.id),
+                        format!(
+                            "VLAN {vid} på `{port}` finns inte på trunken `{}`; då når den inte över den.",
+                            p.ifname
+                        ),
+                    );
+                }
             }
         }
     }
@@ -773,7 +921,19 @@ fn check_switch_vxlans(t: &Topology, out: &mut Vec<Problem>, n: &Node) {
             );
         }
         // Samma regler som för en port; ingen peer att jämföra med.
-        check_vlan(out, n.id, None, vn, n.kind, NodeKind::Switch, &v.vlan);
+        check_vlan(
+            out,
+            n.id,
+            None,
+            VlanPort {
+                ifname: vn,
+                kind: n.kind,
+                peer_kind: NodeKind::Switch,
+                vlan: &v.vlan,
+                native: None,
+                port: false,
+            },
+        );
     }
 }
 
@@ -1779,7 +1939,19 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                     ),
                 );
             }
-            check_vlan(out, id, None, vn, NodeKind::Host, NodeKind::Host, &v.vlan);
+            check_vlan(
+                out,
+                id,
+                None,
+                VlanPort {
+                    ifname: vn,
+                    kind: NodeKind::Host,
+                    peer_kind: NodeKind::Host,
+                    vlan: &v.vlan,
+                    native: None,
+                    port: false,
+                },
+            );
         }
     }
 }
@@ -1802,6 +1974,16 @@ mod tests {
         ends.a.iface.addrs = vec!["10.0.0.1/24".into()];
         ends.b.iface.addrs = vec!["10.0.0.2/24".into()];
         (t, a, b, l)
+    }
+
+    /// En Linuxbrygga med en dator: (topologi, switch, länken).
+    fn linux_switch_with_pc() -> (Topology, NodeId, LinkId) {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [200.0, 0.0]);
+        let l = t.add_link(s, a);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        (t, s, l)
     }
 
     #[test]
@@ -2070,15 +2252,72 @@ mod tests {
     }
 
     #[test]
-    fn vlan_on_linux_bridge_ignored() {
+    fn vlan_on_a_linux_switch() {
         let mut t = Topology::default();
         let s = t.add_node(Switch, [0.0, 0.0]);
         let a = t.add_node(Pc, [0.0, 0.0]);
         let l = t.add_link(s, a);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.10.10/24".into()];
+        // Otaggad port är det vanliga: ingen varning.
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
         t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(10);
-        let ps = validate(&t);
-        assert!(has(&ps, Severity::Warning, "ignoreras"));
-        assert!(!has_errors(&ps));
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(5000);
+        assert!(has(&validate(&t), Severity::Error, "mellan 1 och 4094"));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![]);
+        assert!(has(&validate(&t), Severity::Error, "inga VLAN"));
+    }
+
+    #[test]
+    fn vlan_on_a_port_that_is_not_a_switch() {
+        let (mut t, _, _, l) = pc_pc();
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(10);
+        assert!(has(&validate(&t), Severity::Warning, "används bara i en switch"));
+    }
+
+    #[test]
+    fn native_vlan_on_a_trunk() {
+        let (mut t, s, l) = linux_switch_with_pc();
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        t.link_mut(l).unwrap().a.iface.native_vlan = Some(20);
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        // Bara på en trunk (och inte i Open vSwitch).
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(10);
+        assert!(has(&validate(&t), Severity::Warning, "bara på en trunk"));
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::None;
+        assert!(has(&validate(&t), Severity::Warning, "bara på en trunk"));
+        t.node_mut(s).unwrap().kind = OvsSwitch;
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        assert!(has(&validate(&t), Severity::Warning, "ignoreras"));
+        // Orimligt id.
+        t.node_mut(s).unwrap().kind = Switch;
+        t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10]);
+        t.link_mut(l).unwrap().a.iface.native_vlan = Some(5000);
+        assert!(has(&validate(&t), Severity::Error, "mellan 1 och 4094"));
+    }
+
+    #[test]
+    fn vlan_missing_on_the_trunk() {
+        let mut t = Topology::default();
+        let s1 = t.add_node(Switch, [0.0, 0.0]);
+        let s2 = t.add_node(Switch, [0.0, 0.0]);
+        let pc = t.add_node(Pc, [0.0, 0.0]);
+        let trunk = t.add_link(s1, s2);
+        t.link_mut(trunk).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10]);
+        t.link_mut(trunk).unwrap().b.iface.vlan = VlanMode::Trunk(vec![10]);
+        let access = t.add_link(s1, pc);
+        t.link_mut(access).unwrap().a.iface.vlan = VlanMode::Access(20);
+        assert!(has(&validate(&t), Severity::Warning, "finns inte på trunken"));
+        // Med VLAN 20 på trunken (eller som native) tystnar varningen.
+        t.link_mut(trunk).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        t.link_mut(trunk).unwrap().b.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+        assert!(!has(&validate(&t), Severity::Warning, "finns inte på trunken"));
+        t.link_mut(trunk).unwrap().a.iface.vlan = VlanMode::Trunk(vec![10]);
+        t.link_mut(trunk).unwrap().b.iface.vlan = VlanMode::Trunk(vec![10]);
+        t.link_mut(trunk).unwrap().a.iface.native_vlan = Some(20);
+        assert!(!has(&validate(&t), Severity::Warning, "finns inte på trunken"));
     }
 
     #[test]

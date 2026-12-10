@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use natlabb::discover;
 use natlabb::exec::Output;
-use natlabb::model::{NodeKind, Topology};
+use natlabb::model::{NodeKind, Topology, VlanMode};
 use natlabb::plan::{self, PlanOptions};
 
 /// Två datorer på en Linuxbrygga. `p` är prefixet på alla namn.
@@ -316,4 +316,66 @@ fn cli_apply_and_teardown_roundtrip() {
     assert!(down.ok, "{}", down.text());
     assert!(!netns_exists("it9a") && !netns_exists("it9b") && link_gone("it9sw"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn linux_switches_carry_vlans_over_a_trunk() {
+    if !real("linux_switches_carry_vlans_over_a_trunk") {
+        return;
+    }
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "vl0sw1");
+    let sw2 = node(&mut t, NodeKind::Switch, "vl0sw2");
+    // Trunk mellan switcharna: bara VLAN 10 och 20 bärs (taggade).
+    let trunk = cable(&mut t, (sw1, "vl0-t1", None), (sw2, "vl0-t2", None));
+    end(&mut t, trunk, sw1).vlan = VlanMode::Trunk(vec![10, 20]);
+    end(&mut t, trunk, sw2).vlan = VlanMode::Trunk(vec![10, 20]);
+    // En dator i varje VLAN per switch, alla i samma nät (10.65.0.0/24).
+    for (name, sw, port, vlan, ip) in [
+        ("a", sw1, "vl0-a", 10, "10.65.0.1/24"),
+        ("b", sw2, "vl0-b", 10, "10.65.0.2/24"),
+        ("c", sw1, "vl0-c", 20, "10.65.0.3/24"),
+        ("d", sw2, "vl0-d", 20, "10.65.0.4/24"),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, &format!("vl0{name}"));
+        let l = cable(&mut t, (sw, port, None), (pc, "eth0", Some(ip)));
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+    }
+    let mut lab = Lab::new();
+    lab.apply(&t);
+
+    // VLAN per port i kärnan: trunken bär 10 och 20 taggade, accessporten
+    // har sitt VLAN som PVID utan tagg.
+    let show = run(&["bridge", "vlan", "show", "dev", "vl0-t1"]).stdout;
+    assert!(show.contains("10") && show.contains("20"), "{show}");
+    assert!(
+        !show.contains("PVID"),
+        "trunken ska bara bära taggade VLAN: {show}"
+    );
+    let show = run(&["bridge", "vlan", "show", "dev", "vl0-a"]).stdout;
+    assert!(show.contains("10 PVID"), "{show}");
+
+    // Samma VLAN når varandra över trunken, olika VLAN gör det inte.
+    assert!(ping_ok("vl0a", "10.65.0.2").ok, "VLAN 10 över trunken");
+    assert!(ping_ok("vl0b", "10.65.0.1").ok, "VLAN 10 andra hållet");
+    assert!(ping_ok("vl0c", "10.65.0.4").ok, "VLAN 20 över trunken");
+    assert!(ping_fails("vl0a", "10.65.0.3"), "VLAN 10 ska inte nå VLAN 20");
+    assert!(
+        ping_fails("vl0a", "10.65.0.4"),
+        "VLAN 10 ska inte nå VLAN 20 över trunken"
+    );
+    assert!(
+        ping_fails("vl0d", "10.65.0.1"),
+        "VLAN 20 ska inte nå VLAN 10 andra hållet"
+    );
+
+    // MAC-tabellen visar VLAN:et adressen lärdes i.
+    let fdb = run(&["bridge", "-j", "-s", "fdb", "show", "br", "vl0sw1"]).stdout;
+    assert!(
+        fdb.contains("\"vlan\":10") || fdb.contains("\"vlan\": 10"),
+        "{fdb}"
+    );
+
+    lab.teardown();
+    assert!(link_gone("vl0sw1") && link_gone("vl0-t1") && !netns_exists("vl0a"));
 }

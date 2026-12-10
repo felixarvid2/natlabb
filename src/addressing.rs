@@ -75,15 +75,37 @@ enum Attach {
     Other,
 }
 
-fn attach(t: &Topology, node: NodeId, vlan: &VlanMode, bridged: bool, all_vids: &[u16]) -> Attach {
+fn attach(
+    t: &Topology,
+    node: NodeId,
+    vlan: &VlanMode,
+    native: Option<u16>,
+    bridged: bool,
+    all_vids: &[u16],
+) -> Attach {
     let Some(n) = t.node(node) else {
         return Attach::Other;
     };
     match n.kind {
-        NodeKind::Switch => Attach::Carrier {
-            untagged: V::Sw(node, None),
-            tagged: vec![],
-            sw: Some(node),
+        NodeKind::Switch => match vlan {
+            VlanMode::Access(v) => Attach::Carrier {
+                untagged: V::Sw(node, Some(*v)),
+                tagged: vec![],
+                sw: Some(node),
+            },
+            VlanMode::Trunk(ids) => Attach::Carrier {
+                untagged: match native {
+                    Some(v) => V::Sw(node, Some(v)),
+                    None => V::Sw(node, None),
+                },
+                tagged: ids.clone(),
+                sw: Some(node),
+            },
+            VlanMode::None => Attach::Carrier {
+                untagged: V::Sw(node, None),
+                tagged: vec![],
+                sw: Some(node),
+            },
         },
         NodeKind::OvsSwitch => match vlan {
             VlanMode::Access(v) => Attach::Carrier {
@@ -149,8 +171,22 @@ fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
         if l.a.node == l.b.node || t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
             continue;
         }
-        let aa = attach(t, l.a.node, &l.a.iface.vlan, l.a.iface.bridged, &vids);
-        let ab = attach(t, l.b.node, &l.b.iface.vlan, l.b.iface.bridged, &vids);
+        let aa = attach(
+            t,
+            l.a.node,
+            &l.a.iface.vlan,
+            l.a.iface.native_vlan,
+            l.a.iface.bridged,
+            &vids,
+        );
+        let ab = attach(
+            t,
+            l.b.node,
+            &l.b.iface.vlan,
+            l.b.iface.native_vlan,
+            l.b.iface.bridged,
+            &vids,
+        );
         let sub_vids = |n: NodeId| -> Vec<u16> {
             l.ends_for(n)
                 .map(|(ep, _)| ep.iface.vlans.iter().map(|s| s.vid).collect())
@@ -607,6 +643,51 @@ mod tests {
             let l = t.add_link(s, pc);
             t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(v);
         }
+        assert_eq!(segments(&t).len(), 2);
+        auto_address(&mut t);
+        assert_eq!(addrs_of(&t, "pc1"), ["192.168.1.10/24"]);
+        assert_eq!(addrs_of(&t, "pc2"), ["192.168.1.11/24"]);
+        assert_eq!(addrs_of(&t, "pc3"), ["192.168.2.10/24"]);
+    }
+
+    #[test]
+    fn linux_vlans_are_split() {
+        let mut t = Topology::default();
+        let s = named(&mut t, Switch, "br0");
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        let c = named(&mut t, Pc, "pc3");
+        for (pc, v) in [(a, 10), (b, 10), (c, 20)] {
+            let l = t.add_link(s, pc);
+            t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(v);
+        }
+        assert_eq!(segments(&t).len(), 2);
+        auto_address(&mut t);
+        assert_eq!(addrs_of(&t, "pc1"), ["192.168.1.10/24"]);
+        assert_eq!(addrs_of(&t, "pc2"), ["192.168.1.11/24"]);
+        assert_eq!(addrs_of(&t, "pc3"), ["192.168.2.10/24"]);
+    }
+
+    #[test]
+    fn linux_trunk_with_native_vlan() {
+        let mut t = Topology::default();
+        let s1 = named(&mut t, Switch, "br1");
+        let s2 = named(&mut t, Switch, "br2");
+        let trunk = t.add_link(s1, s2);
+        for (node, native) in [(s1, Some(10)), (s2, Some(10))] {
+            let e = t.link_mut(trunk).unwrap();
+            let ep = if e.a.node == node { &mut e.a } else { &mut e.b };
+            ep.iface.vlan = VlanMode::Trunk(vec![10, 20]);
+            ep.iface.native_vlan = native;
+        }
+        let a = named(&mut t, Pc, "pc1");
+        let b = named(&mut t, Pc, "pc2");
+        let c = named(&mut t, Pc, "pc3");
+        for (pc, sw, v) in [(a, s1, 10), (b, s2, 10), (c, s1, 20)] {
+            let l = t.add_link(sw, pc);
+            t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Access(v);
+        }
+        // VLAN 10 bärs otaggat (native) över trunken.
         assert_eq!(segments(&t).len(), 2);
         auto_address(&mut t);
         assert_eq!(addrs_of(&t, "pc1"), ["192.168.1.10/24"]);

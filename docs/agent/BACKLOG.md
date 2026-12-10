@@ -468,13 +468,27 @@ Gemensamt för uppgifterna nedan:
   pc1; bara HTTP in i DMZ släpps igenom. Riktigt test i `tests/real_firewall.rs` hämtar
   sidan genom brandväggen, visar att en ping in i DMZ stoppas och att DMZ inte når
   innernätet. README beskriver fälten, mallen och mallistan.
-- [ ] Linux-switch med VLAN och trunking.
+- [x] Linux-switch med VLAN och trunking.
   Enhetstypen "Linux-switch": en Linuxbrygga (`Switch`) med `vlan_filtering 1`, access-portar
   (PVID, untagged) och trunk-portar (tillåtna VLAN, valfritt native VLAN) via `bridge vlan`,
   som Open vSwitch-switchen redan kan. Återanvänd samma fält i modellen som OVS-switchens
   portar där det går. Inspektorn visar VLAN per port, och MAC-tabellen visar VLAN. Validate
   varnar för VLAN som inte finns på trunken. Riktigt test: två VLAN över en trunk mellan två
   Linux-switchar, datorer i samma VLAN når varandra, olika VLAN gör det inte.
+  Klart: `Iface.vlan` används nu även på portar i en Linuxbrygga: `None` = otaggad,
+  `Access(vid)` = PVID otaggad och `Trunk(ids)` = tillåtna VLAN. Det nya fältet
+  `Iface.native_vlan` ger trunken ett otaggat (native) VLAN. Planen slår på
+  `vlan_filtering 1` på bryggan när en port har VLAN och lägger in `bridge vlan add/del`
+  (standard-VLAN 1 tas bort när det inte används). Inspektorn har en VLAN-redigerare för
+  Linuxbryggan, kabelns etikett visar VLAN, MAC-tabellen visar VLAN:et och
+  `packetflow` taggar och otaggar på samma sätt som för Open vSwitch. `validate` varnar
+  för ett VLAN som en accessport använder men som saknas på trunken, och för ett
+  native-VLAN på fel sorts port. Automatiska adresser och VLAN-vyn i översikten delar
+  segment per VLAN även för Linuxbryggan, och `allow.rs` släpper igenom
+  `bridge vlan add|del` för labbets portar. Enhetstester i `plan.rs`, `validate.rs`,
+  `packetflow.rs`, `control.rs`, `allow.rs`, `addressing.rs` och `overview.rs`; riktigt
+  test i `tests/real_l2_l3.rs` (`linux_switches_carry_vlans_over_a_trunk`). README har
+  avsnittet "VLAN och trunkar".
 - [ ] Port Security på switchar.
   Per switchport: högsta antal MAC-adresser, tillåtna (statiska) MAC-adresser, "sticky" inlärning
   och åtgärd vid överträdelse: skydda (släpp okända), begränsa (släpp och räkna/logga) och stäng
