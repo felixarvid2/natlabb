@@ -1077,6 +1077,18 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     } else {
         Vec::new()
     };
+    // OpenVPN delar en nyckel mellan båda sidorna av tunneln, så den skapas en
+    // gång per bygge. Går `/dev/urandom` inte att läsa blir det ingen tunnel;
+    // `validate` varnar redan när `openvpn` saknas.
+    let ovpn_key = if t.nodes.iter().any(|n| {
+        has_services(n)
+            && (sel.node(n.id) || sel.svc.contains(&n.id))
+            && n.ns.services.iter().any(vpn::is_openvpn)
+    }) {
+        vpn::new_static_key()
+    } else {
+        None
+    };
     let mut c = Vec::new();
     for n in t
         .nodes
@@ -1095,6 +1107,19 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 c.push(cmd_v(setup));
                 c.push(in_ns_v(n.netns(), vpn::start_argv(n, i)));
+                continue;
+            }
+            // OpenVPN skriver den delade nyckeln och konfigurationen och
+            // startar programmet med ett fast skript i nodens namnrymd.
+            if vpn::is_openvpn(&n.ns.services[i]) {
+                let Some(key) = ovpn_key.as_deref() else {
+                    continue;
+                };
+                let setup = vpn::openvpn_setup_argv(t, n, i, key);
+                if !setup.is_empty() {
+                    c.push(cmd_v(setup));
+                    c.push(in_ns_v(n.netns(), vpn::openvpn_start_argv(n, i)));
+                }
                 continue;
             }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
@@ -1269,14 +1294,26 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     // En VPN-gateway får nya nycklar när den byggs om, och då måste båda
     // sidorna av tunneln skrivas om med de nya nycklarna. Annars pekar den ena
     // sidans konfiguration på en nyckel som den andra inte längre har.
-    let has_vpn = |n: &Node| n.ns.services.iter().any(vpn::is_wireguard);
-    let vpn_touched = |ids: &HashSet<NodeId>| {
+    // WireGuard och OpenVPN har var sin nyckel, så bara samma motor skrivs om.
+    let has_wireguard = |n: &Node| n.ns.services.iter().any(vpn::is_wireguard);
+    let has_openvpn = |n: &Node| n.ns.services.iter().any(vpn::is_openvpn);
+    // `touched` säger om en ändrad nod har en VPN-gateway av det slaget.
+    let touched = |ids: &HashSet<NodeId>, key: &dyn Fn(&Node) -> bool| {
         ids.iter()
-            .any(|id| old.node(*id).is_some_and(has_vpn) || new.node(*id).is_some_and(has_vpn))
+            .any(|id| old.node(*id).is_some_and(key) || new.node(*id).is_some_and(key))
     };
-    if vpn_touched(&dn) || vpn_touched(&svc_changed) {
+    let wireguard_touched = touched(&dn, &has_wireguard) || touched(&svc_changed, &has_wireguard);
+    let openvpn_touched = touched(&dn, &has_openvpn) || touched(&svc_changed, &has_openvpn);
+    if wireguard_touched {
         for n in &new.nodes {
             if n.ns.services.iter().any(vpn::is_wireguard) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+    if openvpn_touched {
+        for n in &new.nodes {
+            if n.ns.services.iter().any(vpn::is_openvpn) {
                 svc_changed.insert(n.id);
             }
         }
@@ -3524,6 +3561,85 @@ mod tests {
         assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
         assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw2")));
         assert!(v.iter().filter(|x| x.contains("wg-quick up")).count() == 2);
+    }
+
+    /// Samma topologi som `vpn_topo`, men med OpenVPN (delad nyckel).
+    fn openvpn_topo() -> (Topology, NodeId, NodeId) {
+        let (mut t, gw1, gw2) = vpn_topo();
+        for id in [gw1, gw2] {
+            t.node_mut(id).unwrap().ns.services[0].engine = crate::model::ServiceEngine::Openvpn;
+        }
+        (t, gw1, gw2)
+    }
+
+    #[test]
+    fn openvpn_tunneln_skrivs_och_startas() {
+        let (t, _, _) = openvpn_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        // Nyckeln och konfigurationen skrivs före starten, och starten körs i
+        // nodens namnrymd.
+        assert!(pos("natlabb-openvpn") < pos("natlabb-openvpn-start"));
+        assert!(v[pos("natlabb-openvpn-start")].starts_with("ip netns exec vpn-gw1 sh -c"));
+        assert!(v.iter().any(|x| x.contains("/run/natlabb/svc/vpn-gw2/s0")));
+        // Båda sidorna skriver samma delade nyckel, och var sin konfiguration.
+        let setups: Vec<_> = p
+            .cmds()
+            .filter(|c| c.argv.iter().any(|a| a == crate::vpn::OPENVPN_SETUP_NAME))
+            .collect();
+        assert_eq!(setups.len(), 2);
+        assert_eq!(setups[0].argv[5], setups[1].argv[5]);
+        assert_ne!(setups[0].argv[6], setups[1].argv[6]);
+        // Skriptet skriver filerna, och ångringen tar bort katalogen.
+        assert_eq!(setups[0].res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setups[0].undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/vpn-gw1/s0"].map(String::from)[..])
+        );
+        // Starten kan ångras med `pkill -F` mot pid-filen.
+        let start = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::vpn::OPENVPN_START_NAME))
+            .unwrap();
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+        assert_eq!(
+            start.undo.as_deref(),
+            Some(&["pkill", "-F", "/run/natlabb/svc/vpn-gw1/s0/service.pid"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar tjänsten före namnrymden och tar bort filerna.
+        let down = teardown_plan(&t);
+        let d = lines(&down);
+        let stop = d
+            .iter()
+            .position(|x| x.contains(crate::services::STOP_NAME))
+            .unwrap();
+        let del = d.iter().position(|x| x == "ip netns del vpn-gw1").unwrap();
+        assert!(stop < del);
+        assert!(d.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+    }
+
+    #[test]
+    fn andrad_openvpn_skriver_om_bada_sidorna() {
+        let (old, gw1, _) = openvpn_topo();
+        let mut new = old.clone();
+        // En ny tunneladress på den ena sidan: den delade nyckeln skapas om,
+        // så båda sidorna skrivs om.
+        new.node_mut(gw1).unwrap().ns.services[0].vpn_address = "10.99.0.3/24".into();
+        let p = diff_plan(&old, &new, &PlanOptions::default());
+        let v = lines(&p);
+        assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+        assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw2")));
+        assert_eq!(
+            v.iter()
+                .filter(|x| x.contains(crate::vpn::OPENVPN_START_NAME))
+                .count(),
+            2
+        );
     }
 
     #[test]

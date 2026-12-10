@@ -2153,6 +2153,8 @@ enum Script {
     ProxySetup,
     ProxyStart,
     VpnSetup,
+    OpenvpnSetup,
+    OpenvpnStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -2234,6 +2236,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::VpnSetup,
+        );
+        add(
+            ["sh", "-c", crate::vpn::openvpn_setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::OpenvpnSetup,
+        );
+        add(
+            ["sh", "-c", crate::vpn::openvpn_start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::OpenvpnStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2569,6 +2583,36 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             base64_ok(conf)
         }
+        Script::OpenvpnSetup => {
+            let [n, dir, secret, conf] = rest else {
+                return Err("OpenVPN-skriptet tar katalog, nyckel och konfiguration".into());
+            };
+            if n != crate::vpn::OPENVPN_SETUP_NAME {
+                return Err("OpenVPN-skriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "VPN-gatewayns katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            base64_ok(secret)?;
+            base64_ok(conf)
+        }
+        Script::OpenvpnStart => match rest {
+            [n, dir] if n == crate::vpn::OPENVPN_START_NAME => {
+                if !crate::services::dir_ok(dir) {
+                    return Err(format!(
+                        "VPN-gatewayns katalog {} ligger inte under {}",
+                        short(dir),
+                        crate::services::RUN_DIR
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err("OpenVPN:s startskript tar en tjänstekatalog".into()),
+        },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
                 return Err("port security-vaktens skript tar läge, brygga, gränssnitt och pid-fil".into());
@@ -4628,6 +4672,69 @@ mod tests {
             }
             all_ok("vpn", &cmds);
         }
+    }
+
+    #[test]
+    fn openvpn_commands_are_allowed() {
+        let mut t = vpn_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.engine = crate::model::ServiceEngine::Openvpn;
+            }
+        }
+        let n = t.nodes.iter().find(|n| n.name == "vpn1").unwrap();
+        let key = vec![3u8; crate::vpn::STATIC_KEY_BYTES];
+        let setup = crate::vpn::openvpn_setup_argv(&t, n, 0, &key);
+        let start = in_ns("vpn1", crate::vpn::openvpn_start_argv(n, 0));
+        let stop = crate::services::stop_argv_for(&n.name, &n.ns.services[0], 0);
+        assert!(!setup.is_empty());
+        for c in [&setup, &start, &stop] {
+            if let Err(e) = check_with(c, &fake()) {
+                panic!("nekades: {e}\n  {}", plan::cmd_line(c));
+            }
+        }
+        // Bara den egna katalogen, det fasta skriptnamnet och base64-innehåll.
+        let mut bad = setup.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[6] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        // `start` har `ip netns exec NOD` först, så namnet och katalogen
+        // ligger fyra steg längre fram.
+        let mut bad = start.clone();
+        bad[8] = "/etc".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start;
+        bad[7] = "annat".into();
+        assert!(check(&bad).is_err());
+        // OpenVPN startas bara med det fasta skriptet, aldrig direkt.
+        deny("ip netns exec vpn1 openvpn --config /run/natlabb/svc/vpn1/s0/service.conf");
+        // Planens egna kommandon går igenom reglerna.
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        let opts = PlanOptions::default();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&t, &Topology::default(), &opts),
+            plan::diff_plan(&Topology::default(), &t, &opts),
+        ] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+            cmds.extend(
+                p.restore
+                    .iter()
+                    .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+            );
+        }
+        assert!(
+            cmds.iter()
+                .any(|c| c.contains(&crate::vpn::OPENVPN_START_NAME.to_string()))
+        );
+        all_ok("openvpn", &cmds);
     }
 
     #[test]

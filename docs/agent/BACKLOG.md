@@ -625,7 +625,7 @@ Gemensamt för uppgifterna nedan:
   ändrad tunneladress skrivs på båda sidorna. Åtta enhetstester i `vpn.rs`, `services.rs`,
   `plan.rs`, `allow.rs` och `validate.rs` täcker nycklarna, peeren, skriptet, start och
   stopp, ångringen, differentiella planer, reglerna och varningarna.
-- [ ] VPN-gatewayn i planen: OpenVPN-tunnlar med delad nyckel.
+- [x] VPN-gatewayn i planen: OpenVPN-tunnlar med delad nyckel.
   Planen skapar den delade nyckeln (`openvpn --genkey` eller `/dev/urandom`), skriver
   `secret.key` och `service.conf` i båda ändarnas tjänstekataloger och startar OpenVPN i
   nodens namnrymd efter adresserna och rutterna. Rutter läggs till för den andra sidans
@@ -633,6 +633,23 @@ Gemensamt för uppgifterna nedan:
   tillåter bara det fasta skriptet och det fasta startskriptet, och förhandsgranskningen
   visar "startar VPN-gatewayn (OpenVPN) på NOD". Riktigt test i `tests/real_vpn.rs` för
   OpenVPN, med en fångst som visar att trafiken går genom tunneln.
+  Klart: `vpn::new_static_key` hämtar en 2048-bitarsnyckel ur `/dev/urandom`, och planen
+  skapar den en gång per bygge så att båda sidorna får samma nyckel.
+  `vpn::openvpn_options` hittar den andra OpenVPN-gatewayn på kabeln, `vpn::openvpn_config`
+  skriver `service.conf` med `remote ADRESS PORT`/`local ADRESS`, `ifconfig`,
+  `cipher AES-256-CBC` och en `route` för varje nät bakom den andra sidan, och
+  `vpn::openvpn_setup_argv`/`openvpn_start_argv` skriver `secret.key` och `service.conf`
+  med det fasta skriptet och startar OpenVPN med det fasta startskriptet i nodens
+  namnrymd. Stoppet är tjänsternas vanliga stoppskript med `service.pid`, och `annotate`
+  ger skriptet `rm -rf` och starten `pkill -F` som `undo`. `allow.rs` tillåter bara de två
+  fasta skripten med rätt skriptnamn och en katalog under `/run/natlabb/svc`.
+  `services::start_line` och `pid_in_argv` känner igen startskriptet, så
+  förhandsgranskningen visar "startar VPN-gatewayn (OpenVPN) på NOD", och
+  `vpn::problems` kontrollerar OpenVPN som WireGuard. `openvpn` finns i `deps.rs`.
+  Fyra enhetstester i `src/vpn.rs` täcker nyckeln, konfigurationen, kommandona och
+  varningarna, med enhetstester i `services.rs`, `plan.rs`, `preview.rs`, `allow.rs` och
+  `deps.rs`; `tests/real_vpn.rs` pingar mellan datorerna genom tunneln och fångar UDP-paketen
+  på kabeln, även efter en ändrad tunneladress. README beskriver OpenVPN-tunneln.
 - [ ] VPN-gatewayn i gränssnittet: palett, inspektor, liveinfo och tunnel i ritytan.
   Palettposten "VPN-gateway" skapar en router med en VPN-tjänst och en egen ikon;
   inspektorn får läge, tunneladress, nät, gateway för fjärråtkomst och motor, och

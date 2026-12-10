@@ -875,4 +875,35 @@ mod tests {
         let p = pv(None, &t, None);
         assert_eq!(p.services, ["startar lastbalanseraren (Nginx) på pc1"]);
     }
+
+    #[test]
+    fn openvpn_is_listed_as_starting() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Router, "vpn-gw1");
+        let b = named(&mut t, NodeKind::Router, "vpn-gw2");
+        for (id, addr) in [(a, "10.99.0.1/24"), (b, "10.99.0.2/24")] {
+            t.node_mut(id).unwrap().ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine: crate::model::ServiceEngine::Openvpn,
+                vpn_address: addr.into(),
+                ..crate::model::Service::default()
+            }];
+        }
+        let l = t.add_link(a, b);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.addrs = vec!["10.98.0.1/24".into()];
+        link.b.iface.addrs = vec!["10.98.0.2/24".into()];
+        let p = pv(None, &t, None);
+        assert_eq!(
+            p.services,
+            [
+                "startar VPN-gatewayn (OpenVPN) på vpn-gw1",
+                "startar VPN-gatewayn (OpenVPN) på vpn-gw2"
+            ]
+        );
+        assert!(
+            p.to_text(false)
+                .contains("startar VPN-gatewayn (OpenVPN) på vpn-gw1")
+        );
+    }
 }

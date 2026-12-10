@@ -450,6 +450,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     if crate::proxy::is_proxy(s) {
         return crate::proxy::start_argv(n, index);
     }
+    if crate::vpn::is_openvpn(s) {
+        return crate::vpn::openvpn_start_argv(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => vec![
@@ -595,6 +598,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // OpenVPN:s startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::vpn::openvpn_start_script()
+        && *name == crate::vpn::OPENVPN_START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     if !argv.first().is_some_and(|p| is_start(p)) {
         return None;
     }
@@ -649,6 +660,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     if let ["wg-quick", "up", ..] = &a[4..] {
         let kind = ServiceKind::Vpn;
         let e = ServiceEngine::Wireguard;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // OpenVPN startar med ett fast skript i tjänstekatalogen.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::vpn::openvpn_start_script()
+        && *name == crate::vpn::OPENVPN_START_NAME
+    {
+        let kind = ServiceKind::Vpn;
+        let e = ServiceEngine::Openvpn;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     let e = engine_of(prog)?;
@@ -1127,6 +1147,27 @@ mod tests {
         n.ns.services[0].engine = ServiceEngine::Openvpn;
         let stop = stop_argv(&n, 0);
         assert_eq!(&stop[..3], ["sh", "-c", stop_script()]);
+        // OpenVPN startas och stoppas med pid-filen som de andra tjänsterna.
+        assert_eq!(start_argv(&n, 0), crate::vpn::openvpn_start_argv(&n, 0));
+        let mut start = ["ip", "netns", "exec", "vpn1"].map(String::from).to_vec();
+        start.extend(start_argv(&n, 0));
+        assert_eq!(
+            start_line(&t, &start).as_deref(),
+            Some("startar VPN-gatewayn (OpenVPN) på vpn1")
+        );
+        let start_argv = start_argv(&n, 0);
+        let sv: Vec<&str> = start_argv.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/vpn1/s0/service.pid")
+        );
+        assert_eq!(
+            log_paths(&n, 0),
+            vec![
+                ("access.log", "/run/natlabb/svc/vpn1/s0/access.log".to_string()),
+                ("error.log", "/run/natlabb/svc/vpn1/s0/error.log".to_string()),
+            ]
+        );
     }
 
     #[test]

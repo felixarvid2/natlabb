@@ -31,6 +31,14 @@
 //! tunneladress och nät, och startar `wg-quick` i nodens namnrymd. Sedan lägger
 //! `wg-quick` till tunneladressen och en rutt för varje nät som den andra
 //! sidan routar genom tunneln. `wg-quick down` stoppar tunneln igen.
+//!
+//! Med OpenVPN delas i stället en nyckel mellan båda sidorna. Planen skapar
+//! den en gång per bygge (`new_static_key`) och skriver `secret.key` och
+//! `service.conf` i båda ändarnas tjänstekataloger. Den sida som har lägst
+//! nod-id kopplar upp sig (`remote`), den andra lyssnar (`local`), och
+//! OpenVPN lägger till tunneladresserna och en rutt för varje nät som den
+//! andra sidan routar genom tunneln. Stoppet är tjänsternas vanliga
+//! stoppskript, som läser `service.pid`.
 
 use std::net::Ipv4Addr;
 
@@ -55,6 +63,10 @@ pub const WIREGUARD_CONF: &str = "wg0.conf";
 /// `$0` i skriptet som skriver VPN-gatewayns filer, så att `allow` känner
 /// igen det.
 pub const SETUP_NAME: &str = "natlabb-vpn";
+/// `$0` i skriptet som skriver OpenVPN:s nyckel och konfiguration.
+pub const OPENVPN_SETUP_NAME: &str = "natlabb-openvpn";
+/// `$0` i OpenVPN:s startskript, så att `allow` känner igen det.
+pub const OPENVPN_START_NAME: &str = "natlabb-openvpn-start";
 
 /// Ett WireGuard-nyckelpar, som `wg genkey` och `wg pubkey` skriver det.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -102,6 +114,8 @@ pub struct OpenvpnOptions {
     pub remote: String,
     /// Adressen den här sidan lyssnar på. Tom = alla nodens adresser.
     pub listen: String,
+    /// Nät (CIDR) bakom den andra sidan, som routas genom tunneln.
+    pub peer_networks: Vec<String>,
 }
 
 /// Är `s` en VPN-gateway med WireGuard eller OpenVPN?
@@ -112,6 +126,11 @@ pub fn is_vpn(s: &Service) -> bool {
 /// Är `s` en VPN-gateway som planen bygger en WireGuard-tunnel för?
 pub fn is_wireguard(s: &Service) -> bool {
     s.kind == ServiceKind::Vpn && s.engine == ServiceEngine::Wireguard
+}
+
+/// Är `s` en VPN-gateway som planen bygger en OpenVPN-tunnel för?
+pub fn is_openvpn(s: &Service) -> bool {
+    s.kind == ServiceKind::Vpn && s.engine == ServiceEngine::Openvpn
 }
 
 /// Gränssnittets namn inuti namnrymden (`wg0` eller `tun0`).
@@ -173,6 +192,19 @@ pub fn keypair() -> Option<Keypair> {
     }
     let public = run(&wg, &["pubkey"], &format!("{private}\n"))?;
     key_ok(&public).then_some(Keypair { private, public })
+}
+
+/// En ny delad OpenVPN-nyckel från `/dev/urandom` (256 byte). Båda sidorna av
+/// en tunnel får samma nyckel, så planen skapar den en gång per bygge.
+/// `None` när `/dev/urandom` inte går att läsa.
+pub fn new_static_key() -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut key = vec![0u8; STATIC_KEY_BYTES];
+    std::fs::File::open("/dev/urandom")
+        .ok()?
+        .read_exact(&mut key)
+        .ok()?;
+    Some(key)
 }
 
 /// Kör `wg ARG` med `input` på stdin och ger stdout utan radbrytningar.
@@ -262,6 +294,60 @@ fn first_ipv4(addrs: &[String]) -> Option<Ipv4Addr> {
     })
 }
 
+/// Adresserna för OpenVPN:s `service.conf` för tjänst `index` på `n`, eller
+/// `None` när noden inte har en OpenVPN-tunnel för plats-till-plats.
+///
+/// En delad nyckel ger en tunnel per gateway, så den första kabeln till en
+/// annan OpenVPN-gateway blir tunneln. Den sida som har lägst nod-id kopplar
+/// upp sig mot den andra sidans adress på kabeln; den andra lyssnar på sin egen
+/// adress på kabeln.
+pub fn openvpn_options(t: &Topology, n: &Node, index: usize, secret: &str) -> Option<OpenvpnOptions> {
+    let s = n.ns.services.get(index)?;
+    if !is_openvpn(s) || !s.vpn_mode.is_site_to_site() {
+        return None;
+    }
+    let local = local_address(s)?;
+    for l in t.links_of(n.id) {
+        let Some((own, other)) = l.ends_for(n.id) else {
+            continue;
+        };
+        let Some(other_node) = t.node(other.node) else {
+            continue;
+        };
+        let Some(ps) = other_node.ns.services.iter().find(|x| is_openvpn(x)) else {
+            continue;
+        };
+        if !ps.vpn_mode.is_site_to_site() {
+            continue;
+        }
+        let Some(peer) = local_address(ps) else {
+            continue;
+        };
+        // Den sida som kopplar upp sig behöver den andra sidans adress på
+        // kabeln; den som lyssnar behöver sin egen.
+        let (remote, listen) = if n.id < other.node {
+            let Some(cable) = first_ipv4(&other.iface.addrs) else {
+                continue;
+            };
+            (cable.to_string(), String::new())
+        } else {
+            let Some(own_cable) = first_ipv4(&own.iface.addrs) else {
+                continue;
+            };
+            (String::new(), own_cable.to_string())
+        };
+        return Some(OpenvpnOptions {
+            secret: secret.to_string(),
+            local_address: local.to_string(),
+            peer_address: peer.to_string(),
+            remote,
+            listen,
+            peer_networks: networks(&ps.vpn_networks),
+        });
+    }
+    None
+}
+
 /// Skriptet som skriver VPN-gatewayns konfiguration. `wg-quick` kräver att
 /// filen heter `<gränssnitt>.conf` och att bara root kan läsa den.
 pub fn setup_script() -> &'static str {
@@ -319,14 +405,90 @@ pub fn stop_argv(node: &str, s: &Service, index: usize) -> Vec<String> {
     ]
 }
 
-/// Problem med en WireGuard-gateway som `validate` visar som varningar: det
-/// som inte är välformat lämnas bort när konfigurationen skrivs.
+/// Skriptet som skriver OpenVPN:s delade nyckel och konfiguration. Båda
+/// filerna är base64-kodade argument, och bara root får läsa dem.
+pub fn openvpn_setup_script() -> &'static str {
+    "#!/bin/sh\n\
+     # Nätlabb: skriver VPN-gatewayns OpenVPN-nyckel och konfiguration.\n\
+     set -e\n\
+     d=\"$1\"\n\
+     mkdir -p \"$d\"\n\
+     printf '%s' \"$2\" | base64 -d > \"$d/secret.key\"\n\
+     printf '%s' \"$3\" | base64 -d > \"$d/service.conf\"\n\
+     chmod 700 \"$d\"\n\
+     chmod 600 \"$d/secret.key\" \"$d/service.conf\"\n"
+}
+
+/// argv (utan `ip netns exec`) som skriver OpenVPN:s nyckel och konfiguration
+/// i tjänstekatalogen. `key` är den delade nyckeln, som planen har skapat.
+pub fn openvpn_setup_argv(t: &Topology, n: &Node, index: usize, key: &[u8]) -> Vec<String> {
+    let dir = crate::services::paths_of(&n.name, &n.ns.services[index], index).dir;
+    let Some(o) = openvpn_options(t, n, index, &format!("{dir}/{SECRET_FILE}")) else {
+        return Vec::new();
+    };
+    let conf = openvpn_config(n, index, &o);
+    let secret = static_key(key);
+    if conf.is_empty() || secret.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        openvpn_setup_script().to_string(),
+        OPENVPN_SETUP_NAME.to_string(),
+        dir,
+        crate::services::base64(&secret),
+        crate::services::base64(&conf),
+    ]
+}
+
+/// Startskriptet som startar OpenVPN i bakgrunden i nodens namnrymd och väntar
+/// tills pid-filen finns. OpenVPN skriver själv pid-filen (`--writepid`).
+pub fn openvpn_start_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: startar VPN-gatewayn (OpenVPN) i tjänstekatalogen.
+set -e
+d="$1"
+rm -f "$d/service.pid"
+openvpn --config "$d/service.conf" --writepid "$d/service.pid" --log-append "$d/error.log" --daemon
+i=0
+while [ ! -s "$d/service.pid" ]; do
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then
+        echo "Nätlabb: VPN-gatewayn startade inte" >>"$d/error.log"
+        exit 1
+    fi
+    sleep 0.1
+done
+"#
+}
+
+/// argv (utan `ip netns exec`) som startar OpenVPN i tjänstekatalogen.
+pub fn openvpn_start_argv(n: &Node, index: usize) -> Vec<String> {
+    if !n.ns.services.get(index).is_some_and(is_openvpn) {
+        return Vec::new();
+    }
+    let dir = crate::services::paths_of(&n.name, &n.ns.services[index], index).dir;
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        openvpn_start_script().to_string(),
+        OPENVPN_START_NAME.to_string(),
+        dir,
+    ]
+}
+
+/// Problem med en VPN-gateway som `validate` visar som varningar: det som inte
+/// är välformat lämnas bort när konfigurationen skrivs. Bara motorer som
+/// bygger en tunnel kontrolleras (WireGuard och OpenVPN).
 pub fn problems(t: &Topology, n: &Node, index: usize) -> Vec<String> {
     let s = &n.ns.services[index];
     let mut out = Vec::new();
-    if !is_wireguard(s) {
+    if !is_vpn(s) {
         return out;
     }
+    // Bara en gateway med samma motor blir tunnelns andra ände.
+    let same = |o: &Service| o.kind == ServiceKind::Vpn && o.engine == s.engine;
     if split_cidr(&s.vpn_address).is_none() {
         out.push(format!(
             "Tunneladressen \"{}\" i {} är inte en adress med prefix (t.ex. 10.99.0.1/24), så \
@@ -352,7 +514,7 @@ pub fn problems(t: &Topology, n: &Node, index: usize) -> Vec<String> {
             continue;
         };
         let Some(pn) = t.node(other.node) else { continue };
-        if !pn.ns.services.iter().any(is_wireguard) {
+        if !pn.ns.services.iter().any(same) {
             continue;
         }
         tunnels += 1;
@@ -379,7 +541,7 @@ pub fn problems(t: &Topology, n: &Node, index: usize) -> Vec<String> {
                 .ns
                 .services
                 .iter()
-                .any(|os| is_wireguard(os) && local_address(os) == Some(ip))
+                .any(|os| same(os) && local_address(os) == Some(ip))
             {
                 out.push(format!(
                     "{} och {} har samma tunneladress {}, så tunneln mellan dem fungerar inte. \
@@ -515,20 +677,28 @@ pub fn openvpn_config(n: &Node, index: usize, o: &OpenvpnOptions) -> String {
         port = port(s),
         secret = o.secret
     );
-    let remote = endpoint(&o.remote, port(s));
+    // OpenVPN tar adress och port som två argument (`remote 10.0.0.1 1194`),
+    // inte som `10.0.0.1:1194`.
+    let remote = o.remote.trim();
     if !remote.is_empty() {
-        out.push_str(&format!("remote {remote}\n"));
+        if remote.parse::<Ipv4Addr>().is_err() {
+            return String::new();
+        }
+        out.push_str(&format!("remote {remote} {}\n", port(s)));
         out.push_str("nobind\n");
     } else if o.listen.parse::<Ipv4Addr>().is_ok() {
         out.push_str(&format!("local {}\n", o.listen));
     }
     out.push_str(&format!("ifconfig {} {}\n", o.local_address, o.peer_address));
-    for net in networks(&s.vpn_networks) {
+    for net in networks(&o.peer_networks) {
         if let Some((a, prefix)) = parse_cidr(&net) {
             let mask = mask(prefix);
             out.push_str(&format!("route {a} {mask}\n"));
         }
     }
+    // OpenSSL 3 har inte BF-CBC, som är OpenVPN:s gamla standard, så välj en
+    // chiffer som båda sidorna har.
+    out.push_str("cipher AES-256-CBC\n");
     out.push_str("keepalive 10 60\npersist-key\npersist-tun\nverb 3\n");
     out
 }
@@ -799,6 +969,7 @@ mod tests {
             peer_address: "10.99.0.2".into(),
             remote: String::new(),
             listen: "10.10.0.1".into(),
+            peer_networks: vec!["10.20.0.0/24".into(), "fel".into()],
         };
         let conf = openvpn_config(&n, 0, &o);
         assert!(conf.contains("dev tun0"));
@@ -808,12 +979,13 @@ mod tests {
         assert!(conf.contains("local 10.10.0.1"));
         assert!(conf.contains("ifconfig 10.99.0.1 10.99.0.2"));
         assert!(conf.contains("route 10.20.0.0 255.255.255.0"));
+        assert!(conf.contains("cipher AES-256-CBC"));
         assert!(!conf.contains("remote "));
         let mut client = o.clone();
         client.remote = "10.10.0.1".into();
         client.listen = String::new();
         let conf = openvpn_config(&n, 0, &client);
-        assert!(conf.contains("remote 10.10.0.1:1194"));
+        assert!(conf.contains("remote 10.10.0.1 1194"));
         assert!(conf.contains("nobind"));
         assert!(!conf.contains("local "));
         let mut bad = o.clone();
@@ -822,6 +994,66 @@ mod tests {
         bad = o.clone();
         bad.secret = String::new();
         assert_eq!(openvpn_config(&n, 0, &bad), "");
+        bad = client.clone();
+        bad.remote = "fel".into();
+        assert_eq!(openvpn_config(&n, 0, &bad), "");
+    }
+
+    #[test]
+    fn openvpn_tunneln_och_kommandona() {
+        let (mut t, gw1, gw2, _) = tunnel_lab();
+        for id in [gw1, gw2] {
+            t.node_mut(id).unwrap().ns.services[0].engine = ServiceEngine::Openvpn;
+        }
+        let n = t.node(gw1).unwrap();
+        let dir = "/run/natlabb/svc/gw1/s0";
+        let o = openvpn_options(&t, n, 0, &format!("{dir}/secret.key")).unwrap();
+        // gw1 har lägst id och kopplar upp sig mot gw2:s adress på kabeln.
+        assert_eq!(o.remote, "10.98.0.2");
+        assert_eq!(o.listen, "");
+        assert_eq!(o.local_address, "10.99.0.1");
+        assert_eq!(o.peer_address, "10.99.0.2");
+        assert_eq!(o.peer_networks, ["10.21.0.0/24"]);
+        assert_eq!(o.secret, format!("{dir}/secret.key"));
+        // Den andra sidan lyssnar på sin egen adress på kabeln.
+        let n2 = t.node(gw2).unwrap();
+        let dir2 = "/run/natlabb/svc/gw2/s0";
+        let o2 = openvpn_options(&t, n2, 0, &format!("{dir2}/secret.key")).unwrap();
+        assert_eq!(o2.remote, "");
+        assert_eq!(o2.listen, "10.98.0.2");
+        assert_eq!(o2.local_address, "10.99.0.2");
+        assert_eq!(o2.peer_address, "10.99.0.1");
+        assert_eq!(o2.peer_networks, ["10.20.0.0/24"]);
+
+        let key = vec![7u8; STATIC_KEY_BYTES];
+        let a = openvpn_setup_argv(&t, n, 0, &key);
+        assert_eq!(&a[..4], ["sh", "-c", openvpn_setup_script(), OPENVPN_SETUP_NAME]);
+        assert_eq!(a[4], dir);
+        assert_eq!(a[5], crate::services::base64(&static_key(&key)));
+        assert_eq!(a[6], crate::services::base64(&openvpn_config(n, 0, &o)));
+        assert!(openvpn_setup_script().contains("chmod 600"));
+        let start = openvpn_start_argv(n, 0);
+        assert_eq!(
+            &start[..4],
+            ["sh", "-c", openvpn_start_script(), OPENVPN_START_NAME]
+        );
+        assert_eq!(start[4], dir);
+        assert!(openvpn_start_script().contains("--writepid \"$d/service.pid\""));
+        assert!(openvpn_start_script().contains("--daemon"));
+        // Utan den andra sidan blir det ingen tunnel.
+        let alone = Topology::default();
+        assert!(openvpn_options(&alone, n, 0, "x").is_none());
+        assert!(openvpn_setup_argv(&alone, n, 0, &key).is_empty());
+        assert_eq!(start.len(), 5);
+        // En WireGuard-gateway får inget OpenVPN-kommando.
+        let mut wg = n.clone();
+        wg.ns.services[0].engine = ServiceEngine::Wireguard;
+        assert!(openvpn_start_argv(&wg, 0).is_empty());
+        assert!(openvpn_setup_argv(&t, &wg, 0, &key).is_empty());
+        match new_static_key() {
+            Some(k) => assert_eq!(k.len(), STATIC_KEY_BYTES),
+            None => assert!(std::fs::File::open("/dev/urandom").is_err()),
+        }
     }
 
     #[test]
@@ -1023,6 +1255,17 @@ mod tests {
         let mut ra = n.clone();
         ra.ns.services[0].vpn_mode = VpnMode::RemoteAccess;
         assert!(problems(&t3, &ra, 0).is_empty());
+        // OpenVPN-gatewayn kontrolleras på samma sätt.
+        let (mut t4, a, b, link4) = tunnel_lab();
+        for id in [a, b] {
+            t4.node_mut(id).unwrap().ns.services[0].engine = ServiceEngine::Openvpn;
+        }
+        let n = t4.node(a).unwrap().clone();
+        assert!(problems(&t4, &n, 0).is_empty());
+        t4.link_mut(link4).unwrap().b.iface.addrs.clear();
+        let p = problems(&t4, &n, 0);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("ingen IPv4-adress"));
     }
 
     #[test]

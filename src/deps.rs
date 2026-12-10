@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 31] = [
+static TOOLS: [Tool; 32] = [
     tool(
         "ip",
         "iproute2",
@@ -134,6 +134,12 @@ static TOOLS: [Tool; 31] = [
         "wg",
         "wireguard-tools",
         "behövs för VPN-gatewayns WireGuard-tunnel (nycklar och tunnel) och Azure-tunnlar",
+        false,
+    ),
+    tool(
+        "openvpn",
+        "openvpn",
+        "kör VPN-gatewayns OpenVPN-tunnel med delad nyckel",
         false,
     ),
     tool(
@@ -288,6 +294,10 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "wg" && x.package == "wireguard-tools" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "openvpn" && x.package == "openvpn" && !x.manual)
         );
         let az = t.iter().find(|x| x.cmd == "az").unwrap();
         assert!(az.manual && az.package.is_empty() && !az.required);
