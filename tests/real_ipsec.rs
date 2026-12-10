@@ -75,6 +75,28 @@ fn dir(gw: &str) -> String {
     format!("{}/{gw}/s0", services::RUN_DIR)
 }
 
+/// Innehållet i gatewayns loggfiler i tjänstekatalogen, för felmeddelanden.
+fn logs(gw: &str) -> String {
+    let mut out = String::new();
+    for f in ["error.log", "run/charon.log"] {
+        let body = std::fs::read_to_string(format!("{}/{f}", dir(gw))).unwrap_or_else(|e| format!("({e})"));
+        out.push_str(&format!("--- {gw}: {f} ---\n{body}\n"));
+    }
+    out
+}
+
+/// Bygger labbet. Misslyckas bygget skrivs gatewayernas loggar ut innan
+/// nedrivningen tar bort dem.
+fn build(lab: &mut Lab, t: &Topology) {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lab.apply(t)));
+    if let Err(e) = r {
+        for gw in ["ipsecgw1", "ipsecgw2"] {
+            eprintln!("{}", logs(gw));
+        }
+        std::panic::resume_unwind(e);
+    }
+}
+
 /// `swanctl --list-sas` mot gatewayns egen vici-socket, som liveinfon kör det.
 fn list_sas(t: &Topology, gw: &str) -> Out {
     let n = t.nodes.iter().find(|n| n.name == gw).unwrap();
@@ -185,30 +207,37 @@ fn each_namespace_gets_its_own_charon_and_ike_sa() {
     }
     let (t, _, _) = ipsec_lab();
     let mut lab = Lab::new();
-    lab.apply(&t);
+    build(&mut lab, &t);
 
     // Varje gateway har en egen charon med egna filer, utan krock.
     let (p1, p2) = (charon_pid("ipsecgw1"), charon_pid("ipsecgw2"));
     let (Some(p1), Some(p2)) = (p1, p2) else {
-        panic!("charon startade inte i båda gatewayerna: {p1:?} {p2:?}");
+        panic!(
+            "charon startade inte i båda gatewayerna: {p1:?} {p2:?}\n{}{}",
+            logs("ipsecgw1"),
+            logs("ipsecgw2")
+        );
     };
     assert_ne!(p1, p2, "båda gatewayerna delar en charon");
     assert!(alive(p1) && alive(p2), "charon kör inte: {p1} {p2}");
     for gw in ["ipsecgw1", "ipsecgw2"] {
         let d = dir(gw);
         assert!(
-            std::path::Path::new(&format!("{d}/charon.vici")).exists(),
-            "{gw} saknar vici-socket"
+            std::path::Path::new(&format!("{d}/run/charon.vici")).exists(),
+            "{gw} saknar vici-socket\n{}",
+            logs(gw)
         );
         // pid-filen som charon skriver ligger i tjänstekatalogen, och
         // stroke-socketen (charon.ctl) skapas inte.
-        let own = std::fs::read_to_string(format!("{d}/charon.pid")).unwrap_or_default();
+        let own = std::fs::read_to_string(format!("{d}/run/charon.pid")).unwrap_or_default();
         assert_eq!(
             own.trim().parse::<u32>().ok(),
             charon_pid(gw),
             "{gw}: charon.pid och service.pid skiljer sig"
         );
-        assert!(!std::path::Path::new(&format!("{d}/charon.ctl")).exists());
+        assert!(!std::path::Path::new(&format!("{d}/run/charon.ctl")).exists());
+        // Datorns egen /run rörs inte.
+        assert!(!std::path::Path::new("/run/charon.vici").exists());
     }
     assert!(!std::path::Path::new("/var/run/charon.ctl").exists());
 
@@ -219,7 +248,7 @@ fn each_namespace_gets_its_own_charon_and_ike_sa() {
             sas.stdout.contains("ESTABLISHED"),
             "ingen IKE-SA i {gw}: {}\n{}",
             sas.text(),
-            std::fs::read_to_string(format!("{}/error.log", dir(gw))).unwrap_or_default()
+            logs(gw)
         );
         assert!(sas.stdout.contains("10.87.0.1") && sas.stdout.contains("10.87.0.2"));
         assert!(ipsec::sa_summary(&sas.stdout).starts_with("1 IKE-SA"));
@@ -254,13 +283,14 @@ fn ipsec_tunnel_carries_esp_between_two_gateways() {
     }
     let (t, _, _) = ipsec_lab();
     let mut lab = Lab::new();
-    lab.apply(&t);
+    build(&mut lab, &t);
     for gw in ["ipsecgw1", "ipsecgw2"] {
         let sas = wait_ike_sa(&t, gw);
         assert!(
             sas.stdout.contains("ESTABLISHED"),
-            "ingen IKE-SA i {gw}: {}",
-            sas.text()
+            "ingen IKE-SA i {gw}: {}\n{}",
+            sas.text(),
+            logs(gw)
         );
     }
 
@@ -270,7 +300,7 @@ fn ipsec_tunnel_carries_esp_between_two_gateways() {
         p.ok,
         "pc1 når inte pc2 genom tunneln: {}\n{}",
         p.text(),
-        std::fs::read_to_string(format!("{}/error.log", dir("ipsecgw1"))).unwrap_or_default()
+        logs("ipsecgw1")
     );
     let p = ping_ok("ipsecpc2", "10.87.1.10");
     assert!(p.ok, "pc2 når inte pc1 genom tunneln: {}", p.text());

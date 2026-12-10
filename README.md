@@ -390,6 +390,43 @@ gatewayn når alltså en dator bakom den andra utan NAT. Ange näten på båda s
 skyddas bara gatewayns egen adress på kabeln.
 
 Nätlabb kör värdens `charon` (`/usr/lib/ipsec/charon`, direkt därifrån) inuti nodens
+namnrymd med en egen `strongswan.conf` och `swanctl/swanctl.conf` i tjänstens katalog
+(`/run/natlabb/svc/<nod>/s<nummer>/`). charon har fasta sökvägar, så varje charon körs i en
+egen mountnamnrymd (`unshare -m`) där `/etc/strongswan.conf`, `/etc/swanctl` och `/run` är
+bindningar mot tjänstekatalogen (`strongswan.conf`, `swanctl/` och `run/`). Där hamnar
+`charon.vici`, `charon.pid` och loggen `charon.log`, och `swanctl --load-all` och
+`--list-sas` körs i samma namnrymd med `nsenter`. `stroke` (och därmed `charon.ctl`) laddas
+inte. Datorns egna `/etc`, `/run` och strongSwan-tjänster rörs inte. Sidan med lägst nod-id kopplar upp sig mot den andra sidans adress på
+kabeln, den andra sidan lyssnar, och båda får en rutt för varje nät som den andra sidan
+routar genom tunneln. Stoppet är tjänsternas vanliga stoppskript med `service.pid`, så en
+omstart och nedrivning fungerar som för de andra tjänsterna. Nyckeln sparas bara i
+tjänstekatalogen, aldrig i labbfilen. Riktigt test i `tests/real_vpn.rs` pingar mellan
+datorerna genom OpenVPN-tunneln och fångar UDP-paketen på kabeln.
+
+### IPsec (strongSwan, IKEv2)
+
+Välj motorn **IPsec (strongSwan)** (`"strongswan"` i labbfilen) för en IPsec-tunnel mellan
+två routrar, brandväggar eller VPN-gateways som är ihopkopplade med en kabel. Tjänsten kan
+läggas på vilken router eller annan enhet med namnrymd som helst (knappen **+ Lägg till
+IPsec** i inspektorn slår på vidarebefordran).
+
+```json
+{
+  "kind": "vpn",
+  "engine": "strongswan",
+  "vpn_networks": ["10.20.0.0/24"],
+  "ipsec_psk": "valfri-nyckel",
+  "ipsec_proposal": "aes256-sha256-modp2048"
+}
+```
+
+IPsec har ingen tunneladress och inget tunnelgränssnitt. Gatewayernas adresser på kabeln är
+IKE-ändpunkterna, `vpn_networks` är näten bakom gatewayn (trafikväljarna, `local_ts` och
+`remote_ts`) och kärnan kapslar in trafiken mellan näten i ESP. En dator bakom den ena
+gatewayn når alltså en dator bakom den andra utan NAT. Ange näten på båda sidorna; utan nät
+skyddas bara gatewayns egen adress på kabeln.
+
+Nätlabb kör värdens `charon` (`/usr/lib/ipsec/charon`, direkt därifrån) inuti nodens
 namnrymd med en egen `strongswan.conf` och `swanctl.conf` i tjänstens katalog
 (`/run/natlabb/svc/<nod>/s<nummer>/`) och läser in dem med `swanctl --load-all`. Varje
 namnrymd får en egen charon med egen vici-socket (`charon.vici`), logg (`error.log`) och
@@ -409,7 +446,7 @@ nyckeln på gatewayn med lägst id. Certifikat stöds inte. **Krypteringsförsla
 Inspektorns IPsec-sektion har fälten nyckel, krypteringsförslag och **Nät bakom gatewayn**.
 Liveinfon visar en rad med antal IKE-SA och CHILD-SA och räknarna för trafiken (byte och
 paket in och ut) och hela `swanctl --list-sas` mot nodens egen vici-socket, tillsammans med
-de senaste raderna ur `error.log`. **Felsök nätet** rapporterar en tunnel som inte är uppe
+de senaste raderna ur `charon.log` och `error.log`. **Felsök nätet** rapporterar en tunnel som inte är uppe
 (charon svarar inte, ingen IKE-SA eller ingen CHILD-SA), olika motorer, olika nycklar eller
 förslag och nät som inte skyddas av tunneln. **Paketflödet** visar att kabeln mellan
 gatewayerna bär ett ESP-paket (IP-protokoll 50, krypterat) i stället för det vanliga
@@ -422,10 +459,10 @@ Via CLI och MCP sätter `set_device` fälten `service_engine: "strongswan"`,
 Programmen `swanctl` och `charon` (paketen `strongswan-swanctl` och `strongswan-charon`)
 måste vara installerade, annars varnar valideringen och ingen tunnel byggs; de är
 `Suggests` i debianpaketet. Kärnan måste ha ESP (`CONFIG_INET_ESP`, modulen `esp4`); utan
-den kommer IKE-SA:n upp men ingen trafik går. På Ubuntu begränsar AppArmor-profilerna för
-`charon` och `swanctl` vilka filer de når; tillåt `/run/natlabb/svc/**` i
-`/etc/apparmor.d/local/usr.lib.ipsec.charon` och `/etc/apparmor.d/local/usr.sbin.swanctl`
-om profilerna är påslagna. Riktigt test i `tests/real_ipsec.rs` kontrollerar att varje
+den kommer IKE-SA:n upp men ingen trafik går. Ubuntus AppArmor-profiler för `charon` och
+`swanctl` tillåter bara `/etc/strongswan.conf`, `/etc/swanctl/**` och `/run/charon.*`. Det
+är just de sökvägarna charon och swanctl ser i sin mountnamnrymd, så inga ändringar i
+`/etc/apparmor.d` behövs. Riktigt test i `tests/real_ipsec.rs` kontrollerar att varje
 namnrymd får en egen charon och en IKE-SA, och (när kärnan har ESP) att datorer bakom var sin
 router når varandra genom tunneln och att en fångst på kabeln visar ESP i stället för ICMP.
 

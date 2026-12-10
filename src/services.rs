@@ -574,9 +574,13 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::vpn::is_wireguard(s) {
         return Vec::new();
     }
-    // charon loggar till `error.log` (se `crate::ipsec::strongswan_conf`).
+    // charon loggar till `run/charon.log` (se `crate::ipsec::strongswan_conf`);
+    // `error.log` har startskriptets och swanctl:s utskrifter.
     if crate::ipsec::is_ipsec(s) {
-        return vec![("error.log", p.error)];
+        return vec![
+            ("charon.log", format!("{}/run/charon.log", p.dir)),
+            ("error.log", p.error),
+        ];
     }
     // IDS/IPS skriver larm (Suricatas `eve.json`, Snorts `alert`) och motorns
     // egna meddelanden.
