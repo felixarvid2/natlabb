@@ -290,7 +290,7 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 
 Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
 
-## VPN-gateway (WireGuard)
+## VPN-gateway (WireGuard och OpenVPN)
 
 Palettposten **VPN-gateway** skapar en router med vidarebefordran och en VPN-tjänst
 (WireGuard). Dra en kabel mellan två VPN-gateways: den kabeln blir en tunnel. Ge varje
@@ -319,6 +319,26 @@ adress på den andra sidan och två gateways med samma tunneladress. Saknas wire
 byggs ingen tunnel, och valideringen varnar om det. **Starta om** i inspektorn stoppar och
 startar tunneln. Riktigt test i `tests/real_vpn.rs` pingar mellan datorerna bakom var sin
 gateway genom tunneln och visar att en ändrad tunneladress skrivs på båda sidorna.
+
+Välj motorn `"openvpn"` i labbfilen för samma tunnel med en delad nyckel i stället:
+
+```json
+{
+  "kind": "vpn",
+  "engine": "openvpn",
+  "vpn_address": "10.99.0.1/24",
+  "vpn_networks": ["10.20.0.0/24"]
+}
+```
+
+Nätlabb skapar då en 2048-bitarsnyckel en gång per bygge (`/dev/urandom`), skriver
+`secret.key` och `service.conf` i båda ändarnas tjänstekataloger och startar OpenVPN i
+nodens namnrymd. Sidan med lägst nod-id kopplar upp sig mot den andra sidans adress på
+kabeln, den andra sidan lyssnar, och båda får en rutt för varje nät som den andra sidan
+routar genom tunneln. Stoppet är tjänsternas vanliga stoppskript med `service.pid`, så en
+omstart och nedrivning fungerar som för de andra tjänsterna. Nyckeln sparas bara i
+tjänstekatalogen, aldrig i labbfilen. Riktigt test i `tests/real_vpn.rs` pingar mellan
+datorerna genom OpenVPN-tunneln och fångar UDP-paketen på kabeln.
 
 ## Linux-router (NAT och brandvägg)
 
