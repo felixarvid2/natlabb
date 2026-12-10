@@ -794,6 +794,14 @@ pub struct NsConfig {
     /// `table inet nordvik { ... }`). Tom = inga regler.
     #[serde(default)]
     pub nft: String,
+    /// Zoner i den virtuella brandväggen: ett namn och gränssnitten som hör
+    /// dit. Se `crate::firewall`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firewall_zones: Vec<FirewallZone>,
+    /// Reglerna i den virtuella brandväggen, i den ordning de gäller. Se
+    /// `crate::firewall`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firewall_rules: Vec<FirewallRule>,
     /// KällNAT (masquerade) ut genom det här gränssnittet, t.ex. `eth1`.
     /// Tomt = ingen NAT. Se `crate::nat`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -881,6 +889,8 @@ impl Default for NsConfig {
             bridge: String::new(),
             vxlans: Vec::new(),
             nft: String::new(),
+            firewall_zones: Vec::new(),
+            firewall_rules: Vec::new(),
             nat_iface: String::new(),
             forwards: Vec::new(),
             firewall: false,
@@ -934,6 +944,134 @@ impl ForwardPort {
     pub fn addr(&self) -> Option<std::net::Ipv4Addr> {
         self.to.trim().parse().ok()
     }
+}
+
+/// Åtgärden i en brandväggsregel eller en zons standardpolicy.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallAction {
+    /// Släpp igenom paketet (`accept`).
+    Allow,
+    /// Släpp paketet utan svar (`drop`). Standard: neka det ingen regel tillåter.
+    #[default]
+    Deny,
+    /// Avvisa paketet med ett felmeddelande (`reject`).
+    Reject,
+}
+
+impl FirewallAction {
+    pub const ALL: [FirewallAction; 3] = [
+        FirewallAction::Allow,
+        FirewallAction::Deny,
+        FirewallAction::Reject,
+    ];
+
+    /// Verdict som nftables skriver (`accept`, `drop` eller `reject`).
+    pub fn program(self) -> &'static str {
+        match self {
+            FirewallAction::Allow => "accept",
+            FirewallAction::Deny => "drop",
+            FirewallAction::Reject => "reject",
+        }
+    }
+
+    /// Namnet i gränssnittet.
+    pub fn label(self) -> &'static str {
+        match self {
+            FirewallAction::Allow => "tillåt",
+            FirewallAction::Deny => "neka",
+            FirewallAction::Reject => "avvisa",
+        }
+    }
+}
+
+/// Protokollet i en brandväggsregel.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallProto {
+    /// Alla protokoll (porten gäller då inte).
+    #[default]
+    Any,
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+impl FirewallProto {
+    pub const ALL: [FirewallProto; 4] = [
+        FirewallProto::Any,
+        FirewallProto::Tcp,
+        FirewallProto::Udp,
+        FirewallProto::Icmp,
+    ];
+
+    /// Namnet som nftables skriver (`tcp`, `udp`, `icmp`). Tomt för alla.
+    pub fn program(self) -> &'static str {
+        match self {
+            FirewallProto::Any => "",
+            FirewallProto::Tcp => "tcp",
+            FirewallProto::Udp => "udp",
+            FirewallProto::Icmp => "icmp",
+        }
+    }
+
+    /// Använder protokollet portar?
+    pub fn has_ports(self) -> bool {
+        matches!(self, FirewallProto::Tcp | FirewallProto::Udp)
+    }
+
+    /// Namnet i gränssnittet.
+    pub fn label(self) -> &'static str {
+        match self {
+            FirewallProto::Any => "Alla",
+            FirewallProto::Tcp => "TCP",
+            FirewallProto::Udp => "UDP",
+            FirewallProto::Icmp => "ICMP",
+        }
+    }
+}
+
+/// En zon i den virtuella brandväggen: ett namn och gränssnitten som hör dit.
+/// Trafik inifrån zonen som ingen regel matchar får zonens `policy`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct FirewallZone {
+    /// Namnet, t.ex. `inside`, `outside` eller `dmz`.
+    pub name: String,
+    /// Gränssnitten i zonen, t.ex. `eth0` eller `eth0.10`.
+    #[serde(default)]
+    pub ifaces: Vec<String>,
+    /// Standardåtgärden för trafik inifrån zonen. Se `crate::firewall`.
+    #[serde(default)]
+    pub policy: FirewallAction,
+}
+
+/// En regel i den virtuella brandväggen. Ett tomt fält matchar allt.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct FirewallRule {
+    /// Zonen eller gränssnittet trafiken kommer in ifrån. Tomt = alla.
+    #[serde(default)]
+    pub in_zone: String,
+    /// Zonen eller gränssnittet trafiken går ut genom. Tomt = alla.
+    #[serde(default)]
+    pub out_zone: String,
+    /// Källadress eller nät, t.ex. `10.0.0.0/24`. Tomt = alla.
+    #[serde(default)]
+    pub source: String,
+    /// Måladress eller nät, t.ex. `10.1.0.10`. Tomt = alla.
+    #[serde(default)]
+    pub destination: String,
+    /// Protokollet regeln gäller. `Any` matchar alla.
+    #[serde(default)]
+    pub proto: FirewallProto,
+    /// Målporten för TCP och UDP. 0 = alla portar.
+    #[serde(default)]
+    pub port: u16,
+    /// Vad som händer med paket som matchar regeln.
+    #[serde(default)]
+    pub action: FirewallAction,
+    /// Logga paket som matchar regeln.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub log: bool,
 }
 
 /// Protokollet i en vidarebefordrad port.
@@ -1768,6 +1906,86 @@ mod tests {
                 internal: 5353
             }
         );
+    }
+
+    #[test]
+    fn brandvaggens_forinstallningar_och_standardvardena() {
+        // Ett paket som ingen regel tillåter nekas.
+        assert_eq!(FirewallAction::default(), FirewallAction::Deny);
+        assert_eq!(FirewallAction::Allow.program(), "accept");
+        assert_eq!(FirewallAction::Deny.program(), "drop");
+        assert_eq!(FirewallAction::Reject.program(), "reject");
+        assert_eq!(
+            [
+                FirewallAction::Allow.label(),
+                FirewallAction::Deny.label(),
+                FirewallAction::Reject.label()
+            ],
+            ["tillåt", "neka", "avvisa"]
+        );
+        assert_eq!(FirewallAction::ALL.len(), 3);
+        // Alla protokoll matchar allt och använder ingen port.
+        assert_eq!(FirewallProto::default(), FirewallProto::Any);
+        assert_eq!(
+            [
+                FirewallProto::Any.program(),
+                FirewallProto::Tcp.program(),
+                FirewallProto::Udp.program(),
+                FirewallProto::Icmp.program()
+            ],
+            ["", "tcp", "udp", "icmp"]
+        );
+        assert!(FirewallProto::Tcp.has_ports() && FirewallProto::Udp.has_ports());
+        assert!(!FirewallProto::Any.has_ports() && !FirewallProto::Icmp.has_ports());
+        assert_eq!(
+            [
+                FirewallProto::Any.label(),
+                FirewallProto::Tcp.label(),
+                FirewallProto::Udp.label(),
+                FirewallProto::Icmp.label()
+            ],
+            ["Alla", "TCP", "UDP", "ICMP"]
+        );
+        assert_eq!(FirewallProto::ALL.len(), 4);
+        let z = FirewallZone::default();
+        assert!(z.name.is_empty() && z.ifaces.is_empty() && z.policy == FirewallAction::Deny);
+        let r = FirewallRule::default();
+        assert!(r.in_zone.is_empty() && r.out_zone.is_empty());
+        assert!(r.source.is_empty() && r.destination.is_empty());
+        assert_eq!(
+            (r.proto, r.port, r.action, r.log),
+            (FirewallProto::Any, 0, FirewallAction::Deny, false)
+        );
+        // Gamla labbfiler saknar fälten, och tomma värden skrivs inte ut.
+        let old = r#"{"name":"gammal","nodes":[{"id":1,"name":"fw1","kind":"Router",
+            "pos":[0.0,0.0],"ns":{"gateway":""}}],"links":[],"next_id":2}"#;
+        let t = Topology::from_json(old).unwrap();
+        let n = t.node(1).unwrap();
+        assert!(n.ns.firewall_zones.is_empty() && n.ns.firewall_rules.is_empty());
+        let out = t.to_json().unwrap();
+        assert!(!out.contains("firewall_zones") && !out.contains("firewall_rules"));
+        // Zoner och regler skrivs ut och läses tillbaka likadant.
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let n = t.node_mut(id).unwrap();
+        n.ns.firewall_zones = vec![FirewallZone {
+            name: "inside".into(),
+            ifaces: vec!["eth0".into()],
+            policy: FirewallAction::Allow,
+        }];
+        n.ns.firewall_rules = vec![FirewallRule {
+            in_zone: "inside".into(),
+            proto: FirewallProto::Tcp,
+            port: 443,
+            action: FirewallAction::Allow,
+            log: true,
+            ..FirewallRule::default()
+        }];
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"firewall_zones\"") && s.contains("\"firewall_rules\""));
+        assert!(s.contains("\"policy\": \"allow\""));
+        assert!(s.contains("\"proto\": \"tcp\"") && s.contains("\"log\": true"));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
     }
 
     #[test]

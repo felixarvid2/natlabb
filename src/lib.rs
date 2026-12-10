@@ -19,6 +19,7 @@ pub mod discover;
 pub mod dns;
 pub mod exec;
 pub mod export;
+pub mod firewall;
 pub mod helper;
 pub mod inspect;
 pub mod journal;
