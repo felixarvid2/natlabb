@@ -665,10 +665,22 @@ Gemensamt för uppgifterna nedan:
   plats-till-plats som en streckad, lila tunnel (`vpn::link_is_tunnel`). Enhetstester
   täcker `link_is_tunnel`, `handshake_argv` och `handshake_text`, och README:s avsnitt om
   VPN-gatewayn beskriver inspektorn, liveinfon och den ritade tunneln.
-- [ ] VPN-gatewayn i felsökning och paketflöde.
+- [x] VPN-gatewayn i felsökning och paketflöde.
   Felsökningen rapporterar en tunnel som inte är uppe, en nyckel som inte matchar och en
   rutt som saknas. Paketflödet visar inkapslingen (WireGuard:s UDP-paket respektive
   OpenVPN:s UDP-paket) och avkapslingen på andra sidan. Enhetstester för båda motorerna.
+  Klart: `pathtrace` har `Problem::VpnDown` och `Problem::VpnKey`, `Hop::tunnel` och
+  `Tunnel`/`TunnelAction`, samt `Ctx::vpn_links` som ger en rutt för varje nät som den
+  andra gatewayn routar genom tunneln (och som läser kärnans `dev wg0`/`tun0` när nätet är
+  byggt). `vpn_no_route` pekar på en tunnel som inte är uppe, en annan motor (nycklarna
+  matchar inte) eller ett nät som den andra sidan inte routar genom tunneln; `vpn_findings`
+  ger samma fynd för hela nätet i `troubleshoot`, och `LiveState::vpn` läser WireGuard:s
+  publika nyckel och peer-nycklar med `wg show wg0 public-key`/`peers`, så att ett par
+  nycklar som inte pekar på varandra också rapporteras. `packetflow` har `StepKind::VpnEncap`/
+  `VpnDecap` och `VpnHdr` med UDP-rubriken (WireGuard 51820, OpenVPN 1194) och det inre
+  IP-paketet, och gränssnittet visar "VPN in"/"VPN ut" med motor och portar. Enhetstester för
+  båda motorerna täcker vägen, inkapslingen, avkapslingen, den saknade rutten, de olika
+  motorerna, den avlästa tunneln och en tunnel som inte är uppe; README beskriver det.
 - [ ] VPN-gatewayn i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får fälten (läge, tunneladress, nät och gateway) med tester, och
   MCP-schemat och AI-anvisningarna beskriver dem. En mall "VPN mellan två kontor" med två

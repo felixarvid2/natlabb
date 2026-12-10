@@ -410,6 +410,16 @@ pub struct PortSecurityLive {
     pub log: BTreeMap<String, Vec<Violation>>,
 }
 
+/// En WireGuard-tunnel i en byggd nod (`wg show`).
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct VpnLive {
+    /// Gränssnittets publika nyckel (`wg show wg0 public-key`). Tom om den
+    /// inte gick att läsa.
+    pub public_key: String,
+    /// De konfigurerade peer-nycklarna (`wg show wg0 peers`).
+    pub peers: Vec<String>,
+}
+
 /// Nätets tillstånd just nu.
 #[derive(Clone, Debug, PartialEq, Default, Serialize)]
 pub struct LiveState {
@@ -421,6 +431,8 @@ pub struct LiveState {
     pub missing_ns: Vec<String>,
     /// Port security i switchar som har det: nyckel = switchens namn.
     pub port_security: BTreeMap<String, PortSecurityLive>,
+    /// WireGuard-tunnlar som är uppe: nyckel = nodens namn.
+    pub vpn: BTreeMap<String, VpnLive>,
 }
 
 /// Kör kommandon som root och returnerar stdout (eller ett fel).
@@ -456,6 +468,46 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             continue;
         }
         live.ns.insert(ns.unwrap_or("").to_string(), collect_ns(ns, run));
+    }
+    // WireGuard-tunnelns nycklar, så att felsökningen kan se om de matchar.
+    for n in t.nodes.iter().filter(|n| {
+        n.ns.services
+            .iter()
+            .any(|s| crate::vpn::is_wireguard(s) && s.vpn_mode.is_site_to_site())
+    }) {
+        let Some(ns) = n.netns() else { continue };
+        if live.missing_ns.iter().any(|m| m == ns) {
+            continue;
+        }
+        let argv = |what: &str| -> Vec<String> {
+            [
+                "ip",
+                "netns",
+                "exec",
+                ns,
+                "wg",
+                "show",
+                crate::vpn::WIREGUARD_IFACE,
+                what,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let mut v = VpnLive::default();
+        if let Ok(o) = run(&argv("public-key")) {
+            v.public_key = o.trim().to_string();
+        }
+        if let Ok(o) = run(&argv("peers")) {
+            v.peers = o
+                .lines()
+                .map(str::trim)
+                .filter(|l| crate::vpn::key_ok(l))
+                .map(String::from)
+                .collect();
+        }
+        if !v.public_key.is_empty() || !v.peers.is_empty() {
+            live.vpn.insert(n.name.clone(), v);
+        }
     }
     for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
         if let Ok(out) = run(&fdb_argv(n))
@@ -775,6 +827,39 @@ mod tests {
         );
         // Allt går att skicka som JSON.
         assert!(serde_json::to_value(&live).is_ok());
+    }
+
+    #[test]
+    fn collect_reads_wireguard_keys() {
+        use crate::model::{Service, ServiceEngine, ServiceKind};
+        let mut t = Topology::default();
+        let gw = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(gw).unwrap().name = "gw1".into();
+        t.node_mut(gw).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Vpn,
+            engine: ServiceEngine::Wireguard,
+            vpn_address: "10.99.0.1/24".into(),
+            ..Default::default()
+        }];
+        // En WireGuard-nyckel är base64 för 32 byte.
+        let k1 = format!("{}=", "A".repeat(43));
+        let k2 = format!("{}=", "B".repeat(43));
+        let run = |argv: &[String]| -> Result<String> {
+            let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+            match a.as_slice() {
+                ["ip", "netns", "list"] => Ok("gw1 (id: 0)\n".into()),
+                ["ip", "-n", "gw1", "-j", ..] => Ok("[]".into()),
+                ["ip", "netns", "exec", "gw1", "cat", ..] => Ok("1\n".into()),
+                ["ip", "netns", "exec", "gw1", "nft", ..] => anyhow::bail!("ingen nft"),
+                ["ip", "netns", "exec", "gw1", "wg", "show", "wg0", "public-key"] => Ok(format!("{k1}\n")),
+                ["ip", "netns", "exec", "gw1", "wg", "show", "wg0", "peers"] => Ok(format!("{k2}\n")),
+                _ => anyhow::bail!("oväntat {a:?}"),
+            }
+        };
+        let live = collect(&t, &run);
+        let v = &live.vpn["gw1"];
+        assert_eq!(v.public_key, k1);
+        assert_eq!(v.peers, [k2]);
     }
 
     #[test]

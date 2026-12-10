@@ -86,6 +86,8 @@ pub fn kind_label(k: &StepKind) -> &'static str {
         StepKind::Firewall => "Brandvägg",
         StepKind::VxlanEncap => "VXLAN in",
         StepKind::VxlanDecap => "VXLAN ut",
+        StepKind::VpnEncap => "VPN in",
+        StepKind::VpnDecap => "VPN ut",
         StepKind::IcmpEchoRequest => "Echo Request",
         StepKind::IcmpEchoReply => "Echo Reply",
         StepKind::Drop { .. } => "STOPP",
@@ -660,6 +662,9 @@ fn layer_explanation(s: &Step) -> &'static str {
         StepKind::VxlanEncap | StepKind::VxlanDecap => {
             "Ramen (lager 2) bärs som UDP-data över ett IP-nät (lager 3). Underlay ser bara de yttre rubrikerna."
         }
+        StepKind::VpnEncap | StepKind::VpnDecap => {
+            "Lager 3: VPN-gatewayn lägger IP-paketet som UDP-data i en tunnel till den andra gatewayn. Kabeln mellan dem ser bara det yttre UDP-paketet."
+        }
         StepKind::Frame => "Samma ram följer kabeln. MAC-adresserna ändras bara när en router gör en ny ram.",
         _ => "",
     }
@@ -732,6 +737,18 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
                     row(ui, "Mål", &i.dst.to_string());
                     row(ui, "TTL", &i.ttl.to_string());
                     row(ui, "Protokoll", &format!("{} ({})", i.proto, proto_name(i.proto)));
+                });
+            });
+    }
+    if let Some(v) = &h.vpn {
+        egui::CollapsingHeader::new(title("UDP + VPN"))
+            .id_salt((id, "vpn"))
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new((id, "vpng")).num_columns(2).show(ui, |ui| {
+                    row(ui, "Motor", v.engine.label());
+                    row(ui, "UDP källport", &v.udp_src.to_string());
+                    row(ui, "UDP målport", &v.udp_dst.to_string());
                 });
             });
     }

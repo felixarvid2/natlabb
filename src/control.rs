@@ -3659,6 +3659,7 @@ mod tests {
                 note: "start".into(),
                 nat: None,
                 firewall: None,
+                tunnel: None,
             }],
             outcome: Outcome::Stopped { at: b },
             findings: vec![finding],

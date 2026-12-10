@@ -522,6 +522,7 @@ mod tests {
             note: String::new(),
             nat: None,
             firewall: None,
+            tunnel: None,
         }
     }
 

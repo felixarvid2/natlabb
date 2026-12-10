@@ -327,6 +327,14 @@ byggs ingen tunnel, och valideringen varnar om det. **Starta om** i inspektorn s
 startar tunneln. Riktigt test i `tests/real_vpn.rs` pingar mellan datorerna bakom var sin
 gateway genom tunneln och visar att en ändrad tunneladress skrivs på båda sidorna.
 
+**Felsök nätet** rapporterar en tunnel som inte är uppe (gränssnittet `wg0`/`tun0` saknas i
+kärnan, eller en tunneladress är inte välformad), två gateways med olika motorer eller
+WireGuard-nycklar som inte pekar på varandra (`wg show wg0 public-key` och `peers`), och ett
+nät som en gateway inte routar genom tunneln, så att den andra sidan saknar rutt dit. **Paketflödet** visar inkapslingen: kabeln mellan gatewayerna bär ett
+UDP-paket till motorns port (51820 för WireGuard, 1194 för OpenVPN) med det vanliga
+IP-paketet inuti, och den andra gatewayn packar upp det igen innan paketet går vidare mot
+datorn. Båda stegen syns med motor, adresser och portar, och det inre IP-paketet visas bredvid.
+
 Välj motorn `"openvpn"` i labbfilen för samma tunnel med en delad nyckel i stället:
 
 ```json

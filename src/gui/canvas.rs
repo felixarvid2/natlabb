@@ -1780,6 +1780,8 @@ fn problem_label(p: Option<crate::pathtrace::Problem>) -> &'static str {
         Some(NotForwarded) => "ingen port vidarebefordrad",
         Some(NoPath) => "ingen väg",
         Some(NoReturnRoute) => "ingen returväg",
+        Some(VpnDown) => "tunneln är inte uppe",
+        Some(VpnKey) => "nycklarna matchar inte",
         _ => "stannar här",
     }
 }
