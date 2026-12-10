@@ -81,6 +81,12 @@ pub fn all() -> Vec<Template> {
             build: brandvagg,
         },
         Template {
+            id: "vpn",
+            title: "VPN mellan två kontor",
+            description: "Två VPN-gateways med en dator bakom var sin och en WireGuard-tunnel mellan gatewayerna.",
+            build: vpn,
+        },
+        Template {
             id: "portsecurity",
             title: "Port security på en switch",
             description: "Två datorer på en switch där varje port bara får använda en MAC-adress.",
@@ -316,6 +322,55 @@ fn brandvagg() -> Topology {
                nätet och hämta sidan från pc1 med curl http://10.71.0.10/. DMZ får bara svara \
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
+        .into();
+    t
+}
+
+/// Två kontor med var sin VPN-gateway och en dator bakom. Kabeln mellan
+/// gatewayerna är det publika nätet, och WireGuard-tunneln går över den.
+fn vpn() -> Topology {
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "br0", [120.0, 140.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "br1", [680.0, 140.0]);
+    let gw1 = t.add_appliance(Appliance::Vpn, [260.0, 280.0]);
+    t.node_mut(gw1).unwrap().name = "gw1".into();
+    let gw2 = t.add_appliance(Appliance::Vpn, [540.0, 280.0]);
+    t.node_mut(gw2).unwrap().name = "gw2".into();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [120.0, 420.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [680.0, 420.0]);
+    // Kontorsnäten på eth0 och det publika nätet mellan gatewayerna på eth1.
+    for (sw, n, sw_port, addr) in [
+        (sw1, gw1, "v-gw1", "10.60.1.1/24"),
+        (sw1, pc1, "v-pc1", "10.60.1.10/24"),
+        (sw2, gw2, "v-gw2", "10.60.2.1/24"),
+        (sw2, pc2, "v-pc2", "10.60.2.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        set(&mut t, l, sw, sw_port, None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    // Kabeln mellan gatewayerna: WireGuard skickar tunneln över den.
+    let wan = t.add_link(gw1, gw2);
+    set(&mut t, wan, gw1, "eth1", Some("10.60.0.1/24"));
+    set(&mut t, wan, gw2, "eth1", Some("10.60.0.2/24"));
+    t.node_mut(pc1).unwrap().ns.gateway = "10.60.1.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.60.2.1".into();
+    for (gw, addr, net) in [
+        (gw1, "10.99.0.1/24", "10.60.1.0/24"),
+        (gw2, "10.99.0.2/24", "10.60.2.0/24"),
+    ] {
+        let s = &mut t.node_mut(gw).unwrap().ns.services[0];
+        s.vpn_address = addr.into();
+        s.vpn_networks = vec![net.into()];
+    }
+    t.name = "VPN mellan två kontor".into();
+    t.notes = "gw1 och gw2 är VPN-gateways (WireGuard) för varsitt kontor: pc1 bakom gw1 \
+               (10.60.1.0/24) och pc2 bakom gw2 (10.60.2.0/24). Kabeln mellan gatewayerna \
+               (10.60.0.0/24) är det publika nätet, och tunneln (10.99.0.0/24) går över den. \
+               Starta nätet och pinga pc2 från pc1 med ping 10.60.2.10; trafiken går genom \
+               tunneln. Byt motor, tunneladress och nät i inspektorn för gatewayerna, eller \
+               med natlabb_edit set_device service_engine, service_vpn_address och \
+               service_vpn_networks."
         .into();
     t
 }
@@ -660,6 +715,7 @@ mod tests {
                 "lastbalanserare",
                 "proxyserver",
                 "brandvagg",
+                "vpn",
                 "portsecurity"
             ]
         );
@@ -745,6 +801,40 @@ mod tests {
             assert_eq!(web.ns.services[0].engine, crate::model::ServiceEngine::Nginx);
         }
         assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+    }
+
+    #[test]
+    fn vpn_template_has_two_gateways_and_a_tunnel() {
+        use crate::model::{ServiceEngine, ServiceKind, VpnMode};
+        let t = vpn();
+        assert_eq!(t.nodes.len(), 6);
+        assert_eq!(t.links.len(), 5);
+        for (name, addr, net, pc, gateway) in [
+            ("gw1", "10.99.0.1/24", "10.60.1.0/24", "pc1", "10.60.1.1"),
+            ("gw2", "10.99.0.2/24", "10.60.2.0/24", "pc2", "10.60.2.1"),
+        ] {
+            let gw = t.nodes.iter().find(|n| n.name == name).unwrap();
+            assert_eq!(gw.appliance, Appliance::Vpn);
+            assert!(gw.ns.forwarding);
+            let s = &gw.ns.services[0];
+            assert_eq!((s.kind, s.engine), (ServiceKind::Vpn, ServiceEngine::Wireguard));
+            assert_eq!(s.vpn_mode, VpnMode::SiteToSite);
+            assert_eq!(s.vpn_address, addr);
+            assert_eq!(s.vpn_networks, [net]);
+            let host = t.nodes.iter().find(|n| n.name == pc).unwrap();
+            assert_eq!(host.ns.gateway, gateway);
+        }
+        // Kabeln mellan gatewayerna är tunneln, och den ritas som en tunnel.
+        let tunnels: Vec<_> = t
+            .links
+            .iter()
+            .filter(|l| crate::vpn::link_is_tunnel(&t, l))
+            .collect();
+        assert_eq!(tunnels.len(), 1);
+        let names = [tunnels[0].a.node, tunnels[0].b.node].map(|id| t.node(id).unwrap().name.clone());
+        assert!(names.contains(&"gw1".to_string()) && names.contains(&"gw2".to_string()));
+        let ps = validate(&t);
+        assert!(ps.iter().all(|p| p.severity != Severity::Error), "{ps:?}");
     }
 
     #[test]

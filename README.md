@@ -335,6 +335,17 @@ UDP-paket till motorns port (51820 för WireGuard, 1194 för OpenVPN) med det va
 IP-paketet inuti, och den andra gatewayn packar upp det igen innan paketet går vidare mot
 datorn. Båda stegen syns med motor, adresser och portar, och det inre IP-paketet visas bredvid.
 
+En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine`
+(`wireguard` eller `openvpn`), `service_vpn_mode` (`site-to-site` eller `remote-access`),
+`service_vpn_address` (tunneladressen med prefix, t.ex. `10.99.0.1/24`; en tom sträng tar bort
+den), `service_vpn_networks` (näten bakom gatewayn som routas genom tunneln; ersätter listan) och
+`service_vpn_gateway` (för fjärråtkomst). Fälten gäller nodens första tjänst och gör den till en
+VPN-gateway när ingen motor anges; WireGuard är standard. En adress eller ett nät som inte är
+välformat nekas, och fälten kan inte sättas i samma ändring som fälten för en annan sorts
+tjänst. Mallen **VPN mellan två kontor** (`vpn`) har två VPN-gateways med var sin dator bakom
+(10.60.1.0/24 och 10.60.2.0/24) och en WireGuard-tunnel mellan gatewayerna, över kabeln
+10.60.0.0/24. Skapa den med `natlabb template vpn`.
+
 Välj motorn `"openvpn"` i labbfilen för samma tunnel med en delad nyckel i stället:
 
 ```json
@@ -572,6 +583,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | lastbalanserare | Två webbservrar bakom en lastbalanserare (HAProxy) och en klient på en switch, nät 10.40.0.0/24 |
 | proxyserver | En proxyserver (Squid), en webbserver (Nginx) och en klient på en switch, nät 10.55.0.0/24 |
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
+| vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 
 ## Egna skript och nät som redan finns
@@ -638,7 +650,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
@@ -649,7 +661,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, portsecurity)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, vpn, portsecurity)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon

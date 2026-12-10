@@ -33,7 +33,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains) or a VPN gateway (service_engine wireguard|openvpn, service_vpn_mode site-to-site|remote-access, service_vpn_address such as 10.99.0.1/24, service_vpn_networks = the networks behind it that are routed through the tunnel, service_vpn_gateway for remote access; a cable between two VPN gateways is the tunnel, and the keys are made when the network is built), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch; the template vpn has two VPN gateways with a computer behind each and a tunnel between the gateways.
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
@@ -219,7 +219,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database or proxy)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "wireguard", "openvpn"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy or VPN gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
                 "service_zones": {
@@ -247,6 +247,10 @@ fn edit_schema() -> Value {
                 "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database or proxy only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list. For a database, empty = only the device itself; for a proxy, empty = every network"},
                 "service_blocked_domains": {"type": "array", "items": {"type": "string"}, "description": "Proxy only: domains the proxy denies, e.g. exempel.se (also their subdomains); replaces the list"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
+                "service_vpn_mode": {"type": "string", "enum": ["site-to-site", "remote-access"], "description": "VPN gateway only: site-to-site (two gateways in the lab are tied together; default) or remote-access. Makes the first service a VPN gateway (wireguard) if no engine is given"},
+                "service_vpn_address": {"type": "string", "description": "VPN gateway only: the gateway's address in the tunnel with prefix, e.g. 10.99.0.1/24 (IPv4; empty = none)"},
+                "service_vpn_networks": {"type": "array", "items": {"type": "string"}, "description": "VPN gateway only: networks (CIDR, e.g. 10.20.0.0/24) the gateway routes through the tunnel, i.e. the networks behind it; replaces the list"},
+                "service_vpn_gateway": {"type": "string", "description": "VPN gateway, remote-access only: the gateway a computer connects to (address or name, e.g. 10.10.0.1; empty = none)"},
                 "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
@@ -855,6 +859,10 @@ mod tests {
             "service_allowed_networks",
             "service_blocked_domains",
             "service_sql",
+            "service_vpn_mode",
+            "service_vpn_address",
+            "service_vpn_networks",
+            "service_vpn_gateway",
             "nameservers",
             "firewall_zones",
             "firewall_rules",
@@ -871,6 +879,8 @@ mod tests {
             "postgres",
             "squid",
             "tinyproxy",
+            "wireguard",
+            "openvpn",
         ] {
             assert!(se.iter().any(|x| x == e), "{e}");
         }
@@ -896,6 +906,10 @@ mod tests {
             .unwrap();
         for a in ["protect", "restrict", "shutdown"] {
             assert!(psa.iter().any(|x| x == a), "{a}");
+        }
+        let vm = sd["properties"]["service_vpn_mode"]["enum"].as_array().unwrap();
+        for m in ["site-to-site", "remote-access"] {
+            assert!(vm.iter().any(|x| x == m), "{m}");
         }
         let b = &sd["properties"]["service_backends"]["items"]["properties"];
         assert!(b.get("address").is_some() && b.get("port").is_some(), "{b}");
@@ -935,6 +949,9 @@ mod tests {
             json!({"op": "set_device", "name": "proxy1", "service_engine": "tinyproxy",
                    "service_port": 8080, "service_allowed_networks": ["10.0.0.0/24"],
                    "service_blocked_domains": ["exempel.se", "ond.example"]}),
+            json!({"op": "set_device", "name": "gw1", "service_engine": "wireguard",
+                   "service_vpn_mode": "site-to-site", "service_vpn_address": "10.99.0.1/24",
+                   "service_vpn_networks": ["10.20.0.0/24"], "service_vpn_gateway": "10.10.0.1"}),
             json!({"op": "set_device", "name": "fw1",
                    "firewall_zones": ["inside:eth0:neka"],
                    "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}),
@@ -970,6 +987,45 @@ mod tests {
         assert_eq!(bs[1].port(), 8080);
         assert_eq!(service_algorithm, Some(crate::model::BalanceAlgorithm::Leastconn));
         assert_eq!(service_health_check, Some(false));
+    }
+
+    #[test]
+    fn vpn_fields_deserialize() {
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "gw1",
+            "service_engine": "openvpn", "service_vpn_mode": "remote-access",
+            "service_vpn_address": "10.99.0.1/24",
+            "service_vpn_networks": ["10.20.0.0/24"], "service_vpn_gateway": "10.10.0.1"}))
+        .unwrap();
+        let Edit::SetDevice {
+            service_engine,
+            service_vpn_mode,
+            service_vpn_address,
+            service_vpn_networks,
+            service_vpn_gateway,
+            ..
+        } = e
+        else {
+            panic!("fel ändring");
+        };
+        assert_eq!(service_engine, Some(crate::model::ServiceEngine::Openvpn));
+        assert_eq!(service_vpn_mode, Some(crate::model::VpnMode::RemoteAccess));
+        assert_eq!(service_vpn_address.as_deref(), Some("10.99.0.1/24"));
+        assert_eq!(service_vpn_networks.unwrap(), ["10.20.0.0/24"]);
+        assert_eq!(service_vpn_gateway.as_deref(), Some("10.10.0.1"));
+    }
+
+    #[test]
+    fn instructions_describe_the_vpn_gateway() {
+        for w in [
+            "VPN gateway",
+            "service_vpn_mode",
+            "service_vpn_address",
+            "service_vpn_networks",
+            "service_vpn_gateway",
+            "vpn",
+        ] {
+            assert!(INSTRUCTIONS.contains(w), "{w}");
+        }
     }
 
     #[test]
