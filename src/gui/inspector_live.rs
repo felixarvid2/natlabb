@@ -974,6 +974,8 @@ pub(super) fn services_section(
                 }
                 ServiceKind::Database => database_fields(ui, s, id, i),
                 ServiceKind::Proxy => proxy_fields(ui, s),
+                // Fälten för VPN-gatewayn kommer i nästa uppgift.
+                ServiceKind::Vpn => {}
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
