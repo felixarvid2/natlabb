@@ -56,8 +56,11 @@
 //! - **Brandvägg.** `nft` får läsa (`nft [-a -n -s -j] list ...`) var som
 //!   helst, och i en namnrymd bara läsa in ett helt regelverk som en enda
 //!   text (`nft REGELVERK`) eller på stdin (`nft -f -`). Inga lösa kommandon
-//!   eller filer, och reglerna får inte använda `include`. `dmesg` får bara
-//!   läsa kärnloggen utan argument (liveinfon visar de loggade paketen).
+//!   eller filer, och reglerna får inte använda `include`. I datorns egen
+//!   namnrymd får `nft` bara röra port security-tabellerna `bridge
+//!   natlabb_ps_N` och bara med de rader planen skriver (en rad i taget
+//!   kontrolleras). `dmesg` får bara läsa kärnloggen utan argument
+//!   (liveinfon visar de loggade paketen).
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
 //!   -e KATALOG/error.log`, `apache2` bara som `-d KATALOG -f
 //!   KATALOG/service.conf` och `haproxy` bara som `-f KATALOG/service.conf
@@ -1215,10 +1218,10 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
     {
         return args.iter().try_for_each(|a| plain(a));
     }
-    // Ändra: bara det fasta anropet, alltså ett helt regelverk i en namnrymd.
+    // Ändra: bara det fasta anropet, alltså ett helt regelverk i en namnrymd
+    // (eller Nätlabbs egen port security-tabell i värdens namnrymd).
     // Skriptet är en enda text (planen skickar den så), eller kommer på stdin
     // med `-f -`. En fil eller lösa kommandon skulle kunna skriva något annat.
-    need_ns(ctx, "nft (ändra regler)")?;
     let script =
         match args {
             [s] if s != "-f" => s.as_str(),
@@ -1237,7 +1240,113 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
     {
         return Err("nft-regler får inte använda include".into());
     }
+    if !ctx.in_ns {
+        return host_bridge_table(script);
+    }
     Ok(())
+}
+
+/// `nft` i värdens namnrymd får bara röra Nätlabbs port security-tabeller
+/// (`bridge natlabb_ps_N`). Raderna kontrolleras en för en, så att skriptet
+/// inte kan ändra datorns egen brandvägg eller någon annan tabell.
+fn host_bridge_table(script: &str) -> R {
+    if script.trim().is_empty() || !script.contains(crate::portsecurity::TABLE_PREFIX) {
+        return Err(format!(
+            "nft i datorns namnrymd får bara ändra Nätlabbs port security-tabeller (`bridge {}N`)",
+            crate::portsecurity::TABLE_PREFIX
+        ));
+    }
+    for line in script.lines() {
+        if !host_bridge_line(line) {
+            return Err(format!(
+                "nft i datorns namnrymd får bara ändra port security-tabellerna `bridge {}N`; raden \"{}\" är inte tillåten",
+                crate::portsecurity::TABLE_PREFIX,
+                short(line.trim())
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Tabellen `natlabb_ps_N`, med enbart siffror efter prefixet.
+fn ps_table(name: &str) -> bool {
+    name.strip_prefix(crate::portsecurity::TABLE_PREFIX)
+        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// En kedja `cN` eller `prerouting`.
+fn ps_chain(name: &str) -> bool {
+    name == "prerouting"
+        || name
+            .strip_prefix('c')
+            .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// En mängd `lN`.
+fn ps_set(name: &str) -> bool {
+    name.strip_prefix('l')
+        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// En rad i ett port security-regelverk.
+fn host_bridge_line(line: &str) -> bool {
+    let l = line.trim();
+    if l.is_empty() || l == "}" {
+        return true;
+    }
+    for kw in ["add", "flush", "delete"] {
+        if let Some(rest) = l
+            .strip_prefix(kw)
+            .and_then(|r| r.trim().strip_prefix("table bridge "))
+        {
+            return ps_table(rest.trim());
+        }
+    }
+    if let Some(rest) = l.strip_prefix("table bridge ") {
+        return rest.strip_suffix('{').map(str::trim).is_some_and(ps_table);
+    }
+    if let Some(rest) = l.strip_prefix("chain ") {
+        return rest.strip_suffix('{').map(str::trim).is_some_and(ps_chain);
+    }
+    if let Some(rest) = l.strip_prefix("set ") {
+        return rest.strip_suffix('{').map(str::trim).is_some_and(ps_set);
+    }
+    if l == "type filter hook prerouting priority -300; policy accept;" || l == "type ether_addr" {
+        return true;
+    }
+    if let Some(n) = l.strip_prefix("size ") {
+        return n.parse::<u32>().is_ok_and(|n| (1..=4096).contains(&n));
+    }
+    if l == "flags dynamic" || l == "flags dynamic,timeout" {
+        return true;
+    }
+    if let Some(t) = l.strip_prefix("timeout ") {
+        return t == format!("{}s", crate::portsecurity::LEARN_SECS);
+    }
+    if let Some(rest) = l.strip_prefix("iifname \"")
+        && let Some((name, tail)) = rest.split_once('"')
+        && name_ok(name)
+        && let Some(chain) = tail.trim().strip_prefix("jump ")
+    {
+        return ps_chain(chain);
+    }
+    if let Some(rest) = l.strip_prefix("ether saddr ")
+        && let Some((mac, tail)) = rest.split_once(' ')
+    {
+        return tail.trim() == "counter accept" && crate::model::mac_ok(mac);
+    }
+    if let Some(rest) = l.strip_prefix("counter update @")
+        && let Some((set, tail)) = rest.split_once(' ')
+    {
+        return ps_set(set) && tail.trim() == "{ ether saddr } accept";
+    }
+    if let Some(rest) = l.strip_prefix("counter log prefix \"")
+        && let Some((prefix, tail)) = rest.split_once('"')
+        && let Some(name) = prefix.strip_prefix("natlabb ps ")
+    {
+        return name_ok(name.trim_end()) && tail.trim() == "drop";
+    }
+    l == "counter drop"
 }
 
 /// `conntrack -L` läser de aktiva förbindelserna i en namnrymd.
@@ -3553,6 +3662,24 @@ mod tests {
         deny("ip netns exec r1 nft -a -f -");
         deny("nft flush ruleset");
         deny("nft add table x");
+        // Port security i värdens namnrymd: bara Nätlabbs egen tabell.
+        let ps = "add table bridge natlabb_ps_1\nflush table bridge natlabb_ps_1\n\
+                  table bridge natlabb_ps_1 {\n  chain prerouting {\n    \
+                  type filter hook prerouting priority -300; policy accept;\n    \
+                  iifname \"v-pc1\" jump c0\n  }\n  set l0 {\n    type ether_addr\n    \
+                  size 1\n    flags dynamic,timeout\n    timeout 300s\n  }\n  \
+                  chain c0 {\n    ether saddr 02:00:00:00:00:aa counter accept\n    \
+                  counter update @l0 { ether saddr } accept\n    \
+                  counter log prefix \"natlabb ps v-pc1 \" drop\n  }\n}\n";
+        ok(&format!("nft '{ps}'"));
+        ok("nft 'delete table bridge natlabb_ps_12'");
+        ok("nft 'flush table bridge natlabb_ps_1'");
+        deny("nft 'add table bridge natlabb_ps_1\nflush table bridge natlabb_fw'");
+        deny(&format!("nft '{ps}'").replace("natlabb_ps_1", "natlabb_fw"));
+        deny(&format!("nft '{ps}'").replace("policy accept;", "policy drop;"));
+        deny("nft 'add table bridge natlabb_ps_1\nchain x { }'");
+        deny("nft 'table bridge natlabb_ps_1 { chain c0 { iifname \"eth0\" drop } }'");
+        deny("nft -f -");
         deny("ip netns exec r1 nft 'include \"/etc/shadow\"'");
         ok("ovs-vsctl --may-exist add-br sw0 -- set bridge sw0 datapath_type=netdev");
         ok("ovs-vsctl --may-exist add-port sw0 v-pc1 tag=10");

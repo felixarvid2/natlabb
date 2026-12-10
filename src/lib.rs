@@ -31,6 +31,7 @@ pub mod overview;
 pub mod packetflow;
 pub mod pathtrace;
 pub mod plan;
+pub mod portsecurity;
 pub mod postgres;
 pub mod preview;
 pub mod proxy;

@@ -324,12 +324,26 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["ethtool", "-K", n, ..] => i.res = res(ResKind::Link, n),
         ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
-            i.effect = Effect::Create;
+            i.effect = if script.starts_with("delete table ") {
+                Effect::Delete
+            } else {
+                Effect::Create
+            };
             // Brandväggens tabell går att ta bort för sig, så att en
             // återställning kan städa den utan att röra nodens andra tabeller.
             if script.starts_with(&format!("add table ip {}", crate::firewall::TABLE)) {
                 let undo = format!("delete table ip {}", crate::firewall::TABLE);
                 i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+            }
+            // Port security-tabellen ligger i värdens namnrymd och går att ta
+            // bort för sig när en uppbyggnad misslyckas.
+            if let Some(rest) = script.strip_prefix("add table bridge ")
+                && let Some(name) = rest.lines().next().map(str::trim)
+                && let Some(digits) = name.strip_prefix(crate::portsecurity::TABLE_PREFIX)
+                && !digits.is_empty()
+                && digits.chars().all(|c| c.is_ascii_digit())
+            {
+                i.undo = Some(s(&["nft", &format!("delete table bridge {name}")]));
             }
         }
         ["wireguard-go", n] => {

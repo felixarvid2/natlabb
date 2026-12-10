@@ -489,13 +489,48 @@ Gemensamt för uppgifterna nedan:
   `packetflow.rs`, `control.rs`, `allow.rs`, `addressing.rs` och `overview.rs`; riktigt
   test i `tests/real_l2_l3.rs` (`linux_switches_carry_vlans_over_a_trunk`). README har
   avsnittet "VLAN och trunkar".
-- [ ] Port Security på switchar.
+- [x] Port Security på switchar.
   Per switchport: högsta antal MAC-adresser, tillåtna (statiska) MAC-adresser, "sticky" inlärning
   och åtgärd vid överträdelse: skydda (släpp okända), begränsa (släpp och räkna/logga) och stäng
   av porten. Bygg det för Linuxbryggan (nftables i familjen `bridge`) och för Open vSwitch
   (flöden). Inspektorn visar inlärda adresser, överträdelser och portens läge, med knappen
   "Återställ port". Felsök ska rapportera en port som stängts av port security. Riktigt test: en
   tillåten dator når nätet, en dator med annan MAC stoppas, och avstängning stänger porten.
+  Delad i fyra mindre uppgifter nedan; den första är klar.
+- [x] Port Security på switchar: modell, validering och Linuxbryggan.
+  `Iface::port_security` med `PortSecurity` (högsta antal MAC-adresser, statiska adresser,
+  sticky och åtgärden skydda/begränsa/stäng av) och kontroller i `validate.rs` (felformade
+  adresser, för många adresser, port security utanför en switch, Open vSwitch tills vidare).
+  Planen skriver en nftables-tabell per switch i familjen `bridge`
+  (`natlabb_ps_<nodens id>`): statiska adresser, en dynamisk mängd som lär sig adresser upp
+  till högsta antalet, timeout för icke-sticky, och släpp med räkning/loggning vid överträdelse.
+  `allow.rs` släpper bara igenom Nätlabbs port security-tabeller i värdens namnrymd, rad för
+  rad. Enhetstester i `portsecurity.rs`, `plan.rs`, `validate.rs` och `allow.rs`; riktigt test i
+  `tests/real_l2_l3.rs` (`port_security_stoppar_en_annan_mac`) där en inlärd dator når nätet och
+  en annan MAC stoppas.
+  Klart: `PortSecurity` och `PortSecurityAction` i `src/model.rs` med MAC-kontroll,
+  `src/portsecurity.rs` som skriver nftables-regelverket, planens "Port Security"-steg före
+  routing och nedrivningens borttagning av tabellen, diffen som bara skriver om reglerna när
+  port security ändras, kontrollerna i `validate.rs`, den radvisa kontrollen i `allow.rs` samt
+  enhetstester och ett riktigt test för Linuxbryggan.
+- [ ] Port Security på switchar: Open vSwitch.
+  Samma fält på en OVS-port, byggda som flöden (`ovs-ofctl`): statiska adresser släpps
+  igenom, en inlärningsregel med `learn` och `limit` för högsta antalet, timeout för
+  icke-sticky och släpp (med räkning) vid överträdelse. `allow.rs` får bara lägga till och ta
+  bort Nätlabbs flöden i labbets egna bryggor. Enhetstester för flödestexten och ett riktigt
+  test i `tests/real_l2_l3.rs` för båda fallen (tillåten och främmande MAC).
+- [ ] Port Security på switchar: inspektor, liveinfo och "Återställ port".
+  Inspektorn får en sektion per switchport med inlärda adresser (statiska, sticky och
+  dynamiska), antalet överträdelser och portens läge, samt knappen "Återställ port" som
+  tömmer de inlärda adresserna och slår på porten igen. `shutdown` stänger av porten på
+  riktigt (en vakt som ser överträdelsen i kärnloggen och stänger porten), och liveinfon visar
+  läget och de senaste överträdelserna. Riktigt test: avstängning stänger porten och
+  "Återställ port" öppnar den igen.
+- [ ] Port Security på switchar: felsök, CLI/MCP och dokumentation.
+  Felsök rapporterar en port som stängts av port security och vad som orsakade det; CLI:t och
+  MCP:n kan sätta samma fält som inspektorn (högsta antal, adresser, sticky, åtgärd) och
+  återställa en port. README får ett avsnitt om port security, och en mall visar en switch med
+  port security.
 - [ ] VPN-gateway (WireGuard och OpenVPN).
   Enhetstypen "VPN-gateway" och en tjänst VPN med motor WireGuard **och** OpenVPN: plats-till-plats
   mellan två gateways i labbet (nycklar/certifikat skapas automatiskt och sparas i labbfilen eller
