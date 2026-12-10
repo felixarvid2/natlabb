@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Backend, BalanceAlgorithm, DnsRecord, Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction,
-    Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId, NodeKind,
+    PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
+    mac_normalized,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -211,6 +212,15 @@ pub enum Edit {
         service_blocked_domains: Option<Vec<String>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
+        /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
+        /// stoppar).
+        service_ids_mode: Option<IdsMode>,
+        /// Bara för en IDS/IPS-tjänst: gränssnittet i enheten som IDS:en lyssnar
+        /// på (tomt = `eth0`).
+        service_ids_iface: Option<String>,
+        /// Bara för en IDS/IPS-tjänst: reglerna (namn, på/av, åtgärd, protokoll,
+        /// port och text). Ersätter listan; tom lista = inga regler.
+        service_ids_rules: Option<Vec<IdsRule>>,
         /// Bara för en VPN-gateway: läget, `site-to-site` (plats-till-plats)
         /// eller `remote-access` (fjärråtkomst).
         service_vpn_mode: Option<VpnMode>,
@@ -648,6 +658,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_allowed_networks,
             service_blocked_domains,
             service_sql,
+            service_ids_mode,
+            service_ids_iface,
+            service_ids_rules,
             service_vpn_mode,
             service_vpn_address,
             service_vpn_networks,
@@ -676,6 +689,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let proxy_fields =
                 service_blocked_domains.is_some() || (service_allowed_networks.is_some() && proxy_engine);
+            let ids_fields =
+                service_ids_mode.is_some() || service_ids_iface.is_some() || service_ids_rules.is_some();
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
@@ -729,15 +744,60 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || balancer_fields
                 || db_fields
                 || proxy_fields
+                || ids_fields
                 || vpn_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält och VPN-fälten gäller en dator, router \
-                     eller värd med egen namnrymd, inte {}.",
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten och VPN-fälten gäller en \
+                     dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if ids_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Ids
+                {
+                    bail!(
+                        "service_ids_mode, service_ids_iface och service_ids_rules gäller en \
+                         IDS/IPS-tjänst, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if dns_fields || balancer_fields || db_fields || proxy_fields {
+                    bail!(
+                        "IDS/IPS-fälten kan inte sättas i samma ändring som DNS-, lastbalanserar-, \
+                         databas- eller proxyfälten, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(i) = service_ids_iface.as_deref()
+                    && !i.trim().is_empty()
+                    && !crate::ids::iface_ok(i.trim())
+                {
+                    bail!(
+                        "Gränssnittet \"{}\" är inget giltigt gränssnittsnamn (t.ex. eth0).",
+                        i.trim()
+                    );
+                }
+                if let Some(rules) = &service_ids_rules {
+                    for r in rules {
+                        if !crate::ids::name_ok(&r.name) {
+                            bail!(
+                                "Regelnamnet \"{}\" måste vara 1 till 60 tecken, bara vanliga tecken \
+                                 utan \" ; \\ och |.",
+                                r.name.trim()
+                            );
+                        }
+                        if !crate::ids::pattern_ok(&r.pattern) {
+                            bail!(
+                                "Regeltexten \"{}\" får vara högst 60 tecken, bara vanliga tecken \
+                                 utan \" ; \\ och |.",
+                                r.pattern
+                            );
+                        }
+                    }
+                }
             }
             if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
                 bail!(
@@ -1187,6 +1247,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || balancer_fields
                 || db_fields
                 || proxy_fields
+                || ids_fields
                 || vpn_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
@@ -1196,6 +1257,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.services.push(Service::default());
                 }
                 let s = &mut n.ns.services[0];
+                let was_ids = s.kind == ServiceKind::Ids;
                 if let Some(e) = service_engine {
                     // Slaget följer motorn, så att en DNS-motor ger en DNS-tjänst.
                     s.engine = *e;
@@ -1231,6 +1293,39 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         s.blocked_domains = crate::proxy::clean_blocked(domains);
                         parts.push("proxyns blockerade domäner".into());
                     }
+                }
+                if ids_fields {
+                    if s.kind != ServiceKind::Ids {
+                        // IDS/IPS-fälten gör tjänsten till en IDS/IPS. En ny
+                        // tjänst får Suricata när ingen motor angavs.
+                        if service_engine.is_none() && (created || !s.engine.suits(ServiceKind::Ids)) {
+                            s.engine = ServiceEngine::Suricata;
+                        }
+                        s.kind = ServiceKind::Ids;
+                        parts.push("tjänsten blir en IDS/IPS".into());
+                    }
+                    if let Some(m) = service_ids_mode {
+                        s.ids_mode = *m;
+                        parts.push(format!("IDS/IPS-läge {}", m.label()));
+                    }
+                    if let Some(i) = service_ids_iface {
+                        s.ids_iface = i.trim().to_string();
+                        parts.push("IDS-gränssnittet".into());
+                    }
+                    if let Some(r) = service_ids_rules {
+                        s.ids_rules = r.clone();
+                        parts.push("IDS/IPS-reglerna".into());
+                    }
+                }
+                // En tjänst som blir en IDS/IPS utan regler får standardreglerna, så
+                // att den larmar direkt. Regler som anges i samma ändring behålls.
+                if !was_ids
+                    && s.kind == ServiceKind::Ids
+                    && s.ids_rules.is_empty()
+                    && service_ids_rules.is_none()
+                {
+                    s.ids_rules = crate::ids::default_rules();
+                    parts.push("standardreglerna".into());
                 }
                 if let Some(p) = service_port {
                     s.port = *p;
@@ -3329,6 +3424,143 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_ids() {
+        use crate::model::{IdsAction, IdsMode, IdsProto};
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "ids1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1", "service_engine": "snort",
+                   "service_ids_mode": "ips", "service_ids_iface": " eth1 ",
+                   "service_ids_rules": [
+                       {"name": "ping", "action": "drop", "proto": "icmp"},
+                       {"name": "web", "enabled": false, "proto": "tcp", "port": 80,
+                        "pattern": "GET /admin"}]}),
+        )
+        .unwrap();
+        let s = &node(&t, "ids1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].kind, s[0].engine), (ServiceKind::Ids, ServiceEngine::Snort));
+        assert_eq!(s[0].ids_mode, IdsMode::Ips);
+        assert_eq!(s[0].ids_iface, "eth1");
+        assert_eq!(s[0].ids_rules.len(), 2);
+        assert_eq!(
+            (s[0].ids_rules[0].action, s[0].ids_rules[0].proto),
+            (IdsAction::Drop, IdsProto::Icmp)
+        );
+        assert!(!s[0].ids_rules[1].enabled);
+
+        // Bara läget ändras; motorn, gränssnittet och reglerna är kvar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1", "service_ids_mode": "ids"}),
+        )
+        .unwrap();
+        let s = &node(&t, "ids1").ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine, s.ids_mode),
+            (ServiceKind::Ids, ServiceEngine::Snort, IdsMode::Ids)
+        );
+        assert_eq!((s.ids_iface.as_str(), s.ids_rules.len()), ("eth1", 2));
+
+        // Tomma regler på en befintlig IDS ger inga regler.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1", "service_ids_rules": []}),
+        )
+        .unwrap();
+        assert!(node(&t, "ids1").ns.services[0].ids_rules.is_empty());
+
+        // Utan motor blir en ny tjänst en IDS med Suricata och standardreglerna.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "ids2"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids2", "service_ids_mode": "ips"}),
+        )
+        .unwrap();
+        let s = &node(&t, "ids2").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Ids, ServiceEngine::Suricata));
+        assert_eq!(s.ids_rules, crate::ids::default_rules());
+        // Bara en motor räcker också, och även då får den standardreglerna.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "ids3"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids3", "service_engine": "snort"}),
+        )
+        .unwrap();
+        let s = &node(&t, "ids3").ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine, s.ids_rules.len()),
+            (ServiceKind::Ids, ServiceEngine::Snort, 3)
+        );
+
+        // Fel: motor av fel slag, felformade regler, fel gränssnitt och en switch.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1", "service_engine": "nginx",
+                   "service_ids_mode": "ids"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("IDS/IPS-tjänst"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1",
+                   "service_ids_rules": [{"name": "a\"; sid:1"}]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Regelnamnet"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1",
+                   "service_ids_rules": [{"name": "ok", "pattern": "a|00|b"}]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Regeltexten"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1", "service_ids_iface": "-i x"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("gränssnitt"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "ids1", "service_ids_mode": "ids",
+                   "service_blocked_domains": ["exempel.se"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("samma ändring"), "{e}");
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw1"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw1", "service_ids_mode": "ids"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("egen namnrymd"), "{e}");
     }
 
     #[test]

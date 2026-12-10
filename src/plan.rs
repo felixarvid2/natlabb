@@ -10,6 +10,7 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
+use crate::ids;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
     Vxlan,
@@ -1131,6 +1132,11 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             if !start.is_empty() {
                 c.push(in_ns_v(n.netns(), start));
             }
+            // IPS-läget: kö-regeln läggs när motorn är igång, så att inga
+            // paket skickas till en kö som ingen lyssnar på.
+            if ids::is_inline(&n.ns.services[i]) {
+                c.push(in_ns_v(n.netns(), ids::queue_argv(n, i, true)));
+            }
         }
     }
     steps.extend(step("Tjänster", c));
@@ -1432,6 +1438,11 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
             continue;
         }
         for i in 0..n.ns.services.len() {
+            // IPS-läget: kö-regeln tas bort först, så att trafiken inte
+            // skickas till en motor som håller på att stoppas.
+            if ids::is_inline(&n.ns.services[i]) {
+                c.push(ign(in_ns_v(n.netns(), ids::queue_argv(n, i, false))));
+            }
             // WireGuard-tunneln stoppas inuti nodens namnrymd, där `wg0` finns.
             let stop = services::stop_argv(n, i);
             if vpn::is_wireguard(&n.ns.services[i]) {
@@ -3640,6 +3651,115 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn ids_skrivs_startas_och_far_en_ko_i_ips_laget() {
+        use crate::model::{IdsMode, Service, ServiceEngine, ServiceKind};
+        for engine in [ServiceEngine::Suricata, ServiceEngine::Snort] {
+            let (mut t, pc) = tjanste_topo();
+            t.node_mut(pc).unwrap().ns.forwarding = true;
+            t.node_mut(pc).unwrap().ns.services = vec![Service {
+                kind: ServiceKind::Ids,
+                engine,
+                ids_mode: IdsMode::Ips,
+                ids_rules: crate::ids::default_rules(),
+                ..Service::default()
+            }];
+            let p = build_plan(&t, &PlanOptions::default());
+            let v = lines(&p);
+            let pos = |needle: &str| {
+                v.iter()
+                    .position(|x| x.contains(needle))
+                    .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+            };
+            // Filerna skrivs före starten och kö-regeln läggs efter den, och
+            // allt utom skrivningen körs i nodens namnrymd.
+            assert!(pos("natlabb-ids ") < pos("natlabb-ids-start"));
+            assert!(pos("natlabb-ids-start") < pos("natlabb-ids-queue"));
+            assert!(v[pos("natlabb-ids-start")].starts_with("ip netns exec ts-web sh -c "));
+            assert!(v[pos("natlabb-ids-start")].ends_with(&format!("{} ips 0", engine.program())));
+            assert!(v[pos("natlabb-ids-queue")].starts_with("ip netns exec ts-web sh -c "));
+            assert!(v[pos("natlabb-ids-queue")].ends_with(" up 0 forward"));
+            // Starten har ett ångra-kommando, skriptet ett som tar bort
+            // filerna och kö-regeln ett som tar bort tabellen.
+            let start = p
+                .cmds()
+                .find(|c| c.argv.iter().any(|a| a == crate::ids::START_NAME))
+                .unwrap();
+            assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
+            assert_eq!(
+                start.undo.as_deref(),
+                Some(&["pkill", "-F", "/run/natlabb/svc/ts-web/s0/service.pid"].map(String::from)[..])
+            );
+            let setup = p
+                .cmds()
+                .find(|c| c.argv.iter().any(|a| a == crate::ids::SETUP_NAME))
+                .unwrap();
+            assert_eq!(
+                setup.undo.as_deref(),
+                Some(&["rm", "-rf", "/run/natlabb/svc/ts-web/s0"].map(String::from)[..])
+            );
+            let queue = p
+                .cmds()
+                .find(|c| c.argv.iter().any(|a| a == crate::ids::QUEUE_NAME))
+                .unwrap();
+            assert_eq!(queue.res.as_ref().unwrap().kind, ResKind::Nft);
+            let undo = queue.undo.as_ref().unwrap();
+            assert_eq!(&undo[..4], ["ip", "netns", "exec", "ts-web"]);
+            assert_eq!(&undo[undo.len() - 3..], ["down", "0", "forward"]);
+            // Nedrivningen tar bort kö-regeln före stoppet.
+            let down = lines(&teardown_plan(&t));
+            let q = down.iter().position(|x| x.contains("natlabb-ids-queue")).unwrap();
+            let stop = down
+                .iter()
+                .position(|x| x.contains(crate::services::STOP_NAME))
+                .unwrap();
+            assert!(q < stop, "{down:?}");
+            assert!(down[q].ends_with(" down 0 forward"));
+            // IDS-läget har ingen kö-regel.
+            t.node_mut(pc).unwrap().ns.services[0].ids_mode = IdsMode::Ids;
+            let v = lines(&build_plan(&t, &PlanOptions::default()));
+            assert!(
+                v.iter()
+                    .any(|x| x.ends_with(&format!("{} ids eth0", engine.program())))
+            );
+            assert!(!v.iter().any(|x| x.contains("natlabb-ids-queue")), "{v:?}");
+            assert!(
+                !lines(&teardown_plan(&t))
+                    .iter()
+                    .any(|x| x.contains("natlabb-ids-queue"))
+            );
+        }
+    }
+
+    #[test]
+    fn ids_andring_av_lage_tar_bort_ko_regeln_och_startar_om() {
+        use crate::model::{IdsMode, Service, ServiceKind};
+        let (mut old, pc) = tjanste_topo();
+        old.node_mut(pc).unwrap().ns.forwarding = true;
+        old.node_mut(pc).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Ids,
+            engine: ServiceEngine::Suricata,
+            ids_mode: IdsMode::Ips,
+            ids_rules: crate::ids::default_rules(),
+            ..Service::default()
+        }];
+        let mut new = old.clone();
+        new.node_mut(pc).unwrap().ns.services[0].ids_mode = IdsMode::Ids;
+        let v = lines(&diff_plan(&old, &new, &PlanOptions::default()));
+        let q = v
+            .iter()
+            .position(|x| x.contains("natlabb-ids-queue") && x.ends_with(" down 0 forward"))
+            .unwrap_or_else(|| panic!("saknar kö-borttagning: {v:?}"));
+        let stop = v
+            .iter()
+            .position(|x| x.contains(crate::services::STOP_NAME))
+            .unwrap();
+        let start = v.iter().position(|x| x.contains("natlabb-ids-start")).unwrap();
+        assert!(q < stop && stop < start, "{v:?}");
+        // Och ingen kö-regel läggs om i IDS-läget.
+        assert!(!v.iter().any(|x| x.ends_with(" up 0 forward")), "{v:?}");
     }
 
     #[test]

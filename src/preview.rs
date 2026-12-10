@@ -906,4 +906,27 @@ mod tests {
                 .contains("startar VPN-gatewayn (OpenVPN) på vpn-gw1")
         );
     }
+
+    #[test]
+    fn ids_is_listed_as_starting() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Router, "ids1");
+        let b = named(&mut t, NodeKind::Pc, "pc1");
+        t.node_mut(a).unwrap().ns.forwarding = true;
+        t.node_mut(a).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Ids,
+            engine: crate::model::ServiceEngine::Snort,
+            ids_mode: crate::model::IdsMode::Ips,
+            ids_rules: crate::ids::default_rules(),
+            ..crate::model::Service::default()
+        }];
+        let l = t.add_link(a, b);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.99.5.1/24".into()];
+        let p = pv(None, &t, None);
+        assert_eq!(p.services, ["startar IDS/IPS-tjänsten (Snort) på ids1"]);
+        assert!(
+            p.to_text(false)
+                .contains("startar IDS/IPS-tjänsten (Snort) på ids1")
+        );
+    }
 }

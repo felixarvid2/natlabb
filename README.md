@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver, VPN-gateway, Linux-router och Brandvägg.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver, VPN-gateway, IDS/IPS, Linux-router och Brandvägg.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -366,6 +366,75 @@ omstart och nedrivning fungerar som för de andra tjänsterna. Nyckeln sparas ba
 tjänstekatalogen, aldrig i labbfilen. Riktigt test i `tests/real_vpn.rs` pingar mellan
 datorerna genom OpenVPN-tunneln och fångar UDP-paketen på kabeln.
 
+## IDS/IPS (Suricata och Snort)
+
+Palettposten **IDS/IPS** skapar en router med vidarebefordran och en IDS/IPS-tjänst (Suricata)
+med tre färdiga regler: ICMP-ping, telnet (port 23) och ett HTTP-anrop mot `/admin`. Sätt den
+mellan två nät (till exempel som routern mellan en klient och en webbserver) och bygg nätet.
+Tjänsten körs med värdens eget `suricata` eller `snort` i nodens namnrymd och finns i två lägen:
+
+- **IDS** lyssnar på ett gränssnitt i noden (Suricata med af-packet, Snort med pcap) och skriver
+  larm. Trafiken påverkas inte, och en regel med åtgärden "stoppa" blir ett larm. På en router
+  ser motorn allt som passerar gränssnittet, och gränssnittet väljer du i **Lyssnar på** (tomt
+  är `eth0`).
+- **IPS** sitter inline. En nft-regel `queue num N bypass` i en egen tabell, `natlabb_ids`, i
+  nodens namnrymd skickar paketen genom NFQUEUE till motorn, som släpper igenom dem eller
+  stoppar dem när en regel med åtgärden "stoppa" matchar. På en router ligger regeln i
+  `forward` (efter brandväggens `natlabb_fw`, så motorn bara ser trafik som brandväggen släpper
+  igenom), på en dator i `input` och `output`. `bypass` släpper igenom trafiken om motorn inte
+  kör. Tabellen läggs sist i planen, när motorn är igång, och tas bort före stoppet och vid
+  ångra. Båda motorerna kan köra IPS-läget (Snort med `--daq nfq`).
+
+Saknar kärnan `nft_queue` (en del kärnor har bara xtables-målet NFQUEUE) lägger skriptet i
+stället regeln i en egen kedja, `NATLABB_IDS`, med `iptables`, och tar bort den på samma sätt.
+
+Reglerna är en liten uppsättning som skrivs till `local.rules` med samma text för båda
+motorerna: ett **namn** (visas i larmet), **på/av**, **åtgärd** (larma eller stoppa),
+**protokoll** (ICMP, TCP, UDP eller IP), **målport** (0 = alla) och en **text** som ska finnas
+i paketets innehåll (till exempel `GET /admin`). Namn och text får bara ha vanliga ASCII-tecken
+utan `"`, `;`, `\` och `|`, och en regel som inte är välformad skrivs inte. En regel som är
+avslagen skrivs inte heller, men de andra behåller sina nummer. Så här ser en labbfil ut:
+
+```json
+{
+  "kind": "ids",
+  "engine": "snort",
+  "ids_mode": "ips",
+  "ids_iface": "eth0",
+  "ids_rules": [
+    {"name": "ICMP-ping", "action": "drop", "proto": "icmp"},
+    {"name": "Telnet", "action": "drop", "proto": "tcp", "port": 23},
+    {"name": "HTTP-anrop mot /admin", "action": "alert", "proto": "tcp", "port": 80,
+     "pattern": "GET /admin", "enabled": false}
+  ]
+}
+```
+
+Filerna ligger i `/run/natlabb/svc/<nod>/s<nummer>/`: `service.conf` (en liten
+`suricata.yaml` eller `snort.conf`), `local.rules`, `service.pid` (skrivs av startskriptet, så
+stoppet och liveinfon hittar processen), `eve.json` (Suricatas larm), `alert` (Snorts larm)
+och `error.log`. Startskriptet väntar tills motorn säger att den är igång, så trafik som
+skickas direkt efter bygget missas inte.
+
+Inspektorn har en sektion för IDS/IPS:en med **Motor**, **Läge**, **Lyssnar på** och en lista med
+regler (på/av, namn, åtgärd, protokoll, port och text) samt knapparna **+ Lägg till regel** och
+**Standardregler**. Liveinfon visar om tjänsten kör, **Larm** (de senaste överst, ur `eve.json`
+eller `alert`, med stoppade paket markerade) och de senaste raderna ur larmfilen och
+`error.log`, med knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit`
+och `set_device`: `service_engine` (`suricata` eller `snort`), `service_ids_mode` (`ids` eller
+`ips`), `service_ids_iface` och `service_ids_rules`. Fälten gäller nodens första tjänst och gör
+den till en IDS/IPS när ingen motor anges; en ny IDS/IPS utan regler får standardreglerna.
+
+Valideringen före bygget varnar för en IDS/IPS utan påslagna regler, en regel som inte är
+välformad, ett gränssnitt som enheten inte har, IPS-läge på en enhet som inte vidarebefordrar
+trafik och att programmet saknas. Riktigt test i `tests/real_ids.rs` bygger en klient, en router
+med IDS/IPS och en webbserver, och visar för båda motorerna att en ping och ett HTTP-anrop mot
+`/admin` ger ett larm i IDS-läget och går fram, att samma trafik stoppas i IPS-läget (en vanlig
+sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
+
+Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
+som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
+
 ## Linux-router (NAT och brandvägg)
 
 Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en
@@ -650,7 +719,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
@@ -706,7 +775,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
@@ -750,6 +819,7 @@ Källkoden ligger i `src/`:
 | `plan.rs` | Kommandona som bygger, river och ändrar nätet |
 | `validate.rs` | Kontrollerna före bygget |
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
+| `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |

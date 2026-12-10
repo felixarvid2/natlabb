@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 32] = [
+static TOOLS: [Tool; 34] = [
     tool(
         "ip",
         "iproute2",
@@ -179,6 +179,13 @@ static TOOLS: [Tool; 32] = [
         false,
     ),
     tool(
+        "suricata",
+        "suricata",
+        "kör IDS/IPS-tjänster med Suricata i labben",
+        false,
+    ),
+    tool("snort", "snort", "kör IDS/IPS-tjänster med Snort i labben", false),
+    tool(
         "docker",
         "docker.io",
         "kör containrar (Docker) som enheter i labbet",
@@ -321,6 +328,14 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "tinyproxy" && x.package == "tinyproxy" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "suricata" && x.package == "suricata" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "snort" && x.package == "snort" && !x.manual)
         );
         assert!(
             t.iter()

@@ -1575,6 +1575,29 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             }
             painter.add(Shape::line(pts, st));
         }
+        Appliance::Ids => {
+            // En router med ett öga: IDS/IPS:en bevakar trafiken.
+            paint_icon(painter, rect, NodeKind::Router, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.18);
+            let w = s * 0.13;
+            let h = s * 0.08;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            // Ögats kontur: två bågar som möts i hörnen.
+            let mut pts = Vec::with_capacity(25);
+            for k in 0..=12 {
+                let x = -w + 2.0 * w * k as f32 / 12.0;
+                let y = -h * (1.0 - (x / w).powi(2));
+                pts.push(c + vec2(x, y));
+            }
+            for k in (0..=12).rev() {
+                let x = -w + 2.0 * w * k as f32 / 12.0;
+                let y = h * (1.0 - (x / w).powi(2));
+                pts.push(c + vec2(x, y));
+            }
+            painter.add(Shape::closed_line(pts, st));
+            painter.circle_filled(c, h * 0.55, color);
+        }
     }
 }
 

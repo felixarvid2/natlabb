@@ -94,6 +94,13 @@
 //!   en tjänstekatalog under `/run/natlabb/svc`. Skriptet som skriver
 //!   konfigurationen är fast och får bara en sådan katalog och base64-kodat
 //!   innehåll till `wg0.conf`.
+//! - **IDS/IPS.** Suricata och Snort startas bara av ett fast skript som får
+//!   en tjänstekatalog, programmet (`suricata` eller `snort`), läget (`ids`
+//!   eller `ips`) och ett gränssnitt eller en kö. Skriptet som skriver filerna
+//!   får bara base64-kodat innehåll till `service.conf` eller `local.rules`, och
+//!   kö-skriptet bara handlingen `up` eller `down`, ett könummer och
+//!   kopplingen (`forward` eller `local`). De har samma stoppskript som de
+//!   andra tjänsterna.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -2152,6 +2159,9 @@ enum Script {
     PostgresStop,
     ProxySetup,
     ProxyStart,
+    IdsSetup,
+    IdsStart,
+    IdsQueue,
     VpnSetup,
     OpenvpnSetup,
     OpenvpnStart,
@@ -2230,6 +2240,24 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::ProxyStart,
+        );
+        add(
+            ["sh", "-c", crate::ids::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IdsSetup,
+        );
+        add(
+            ["sh", "-c", crate::ids::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IdsStart,
+        );
+        add(
+            ["sh", "-c", crate::ids::queue_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IdsQueue,
         );
         add(
             ["sh", "-c", crate::vpn::setup_script()]
@@ -2564,6 +2592,94 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             if !crate::proxy::program_ok(prog) {
                 return Err(format!("proxyns startskript får inte starta \"{}\"", short(prog)));
+            }
+            Ok(())
+        }
+        Script::IdsSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("IDS/IPS-skriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::ids::SETUP_NAME {
+                return Err("IDS/IPS-skriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "IDS/IPS-skriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("IDS/IPS-skriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::ids::file_ok(&pair[0]) {
+                    return Err(format!("IDS/IPS-skriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::IdsStart => {
+            let [n, dir, prog, mode, target] = rest else {
+                return Err("IDS/IPS-startskriptet tar katalog, program, läge och mål".into());
+            };
+            if n != crate::ids::START_NAME {
+                return Err("IDS/IPS-startskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "IDS/IPS-katalogen {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if !crate::ids::program_ok(prog) {
+                return Err(format!(
+                    "IDS/IPS-startskriptet får inte starta \"{}\"",
+                    short(prog)
+                ));
+            }
+            if !crate::ids::mode_ok(mode) {
+                return Err(format!(
+                    "IDS/IPS-läget \"{}\" är varken ids eller ips",
+                    short(mode)
+                ));
+            }
+            // Läget avgör målet: ett gränssnitt (IDS) eller ett könummer (IPS).
+            if mode == "ips" {
+                if target.parse::<u16>().is_err() {
+                    return Err(format!("kön \"{}\" är inget tal", short(target)));
+                }
+            } else if !crate::ids::iface_ok(target) {
+                return Err(format!(
+                    "gränssnittet \"{}\" är inget giltigt namn",
+                    short(target)
+                ));
+            }
+            Ok(())
+        }
+        Script::IdsQueue => {
+            let [n, action, queue, hook] = rest else {
+                return Err("IDS/IPS-kö-skriptet tar handling, kö och koppling".into());
+            };
+            if n != crate::ids::QUEUE_NAME {
+                return Err("IDS/IPS-kö-skriptet har fel skriptnamn".into());
+            }
+            if !crate::ids::queue_action_ok(action) {
+                return Err(format!(
+                    "kö-handlingen \"{}\" är varken up eller down",
+                    short(action)
+                ));
+            }
+            if queue.parse::<u16>().is_err() {
+                return Err(format!("kön \"{}\" är inget tal", short(queue)));
+            }
+            if !crate::ids::hook_ok(hook) {
+                return Err(format!(
+                    "kopplingen \"{}\" är varken forward eller local",
+                    short(hook)
+                ));
             }
             Ok(())
         }
@@ -4561,6 +4677,141 @@ mod tests {
                 .any(|c| c.contains(&crate::proxy::START_NAME.to_string())),
             "{cmds:?}"
         );
+    }
+
+    /// En IDS/IPS (router) med en dator, med motorn och läget valda.
+    fn ids_lab(engine: crate::model::ServiceEngine, mode: crate::model::IdsMode) -> Topology {
+        let mut t = Topology::default();
+        let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(r).unwrap().name = "ids1".into();
+        t.node_mut(r).unwrap().ns.forwarding = true;
+        let l = t.add_link(r, pc);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.84.0.1/24".into()];
+        t.node_mut(r).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Ids,
+            engine,
+            ids_mode: mode,
+            ids_rules: crate::ids::default_rules(),
+            ..crate::model::Service::default()
+        }];
+        t
+    }
+
+    #[test]
+    fn ids_commands_are_allowed() {
+        use crate::model::{IdsMode, ServiceEngine};
+        for (engine, mode) in [
+            (ServiceEngine::Suricata, IdsMode::Ids),
+            (ServiceEngine::Suricata, IdsMode::Ips),
+            (ServiceEngine::Snort, IdsMode::Ids),
+            (ServiceEngine::Snort, IdsMode::Ips),
+        ] {
+            let t = ids_lab(engine, mode);
+            let opts = PlanOptions::default();
+            let mut cmds: Vec<Vec<String>> = Vec::new();
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&t, &Topology::default(), &opts),
+                plan::diff_plan(&Topology::default(), &t, &opts),
+            ] {
+                cmds.extend(p.cmds().map(|c| c.argv.clone()));
+                cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+                cmds.extend(
+                    p.restore
+                        .iter()
+                        .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+                );
+            }
+            all_ok("IDS/IPS:en", &cmds);
+            for name in [crate::ids::SETUP_NAME, crate::ids::START_NAME] {
+                assert!(
+                    cmds.iter().any(|c| c.contains(&name.to_string())),
+                    "{name}: {cmds:?}"
+                );
+            }
+            // Kö-regeln finns bara i IPS-läget.
+            assert_eq!(
+                cmds.iter()
+                    .any(|c| c.contains(&crate::ids::QUEUE_NAME.to_string())),
+                mode == IdsMode::Ips,
+                "{engine:?} {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ids_script_args_are_locked_down() {
+        use crate::model::{IdsMode, ServiceEngine};
+        let t = ids_lab(ServiceEngine::Suricata, IdsMode::Ips);
+        let n = t.nodes.iter().find(|n| n.name == "ids1").unwrap();
+        let setup = crate::ids::setup_argv(n, 0);
+        let start = crate::ids::start_argv(n, 0);
+        let queue = crate::ids::queue_argv(n, 0, true);
+        let stop = crate::services::stop_argv_for(&n.name, &n.ns.services[0], 0);
+        for a in [&setup, &start, &queue, &stop] {
+            assert!(check_with(a, &fake()).is_ok(), "{a:?}");
+        }
+        // IDS-läget tar ett gränssnitt i stället för en kö.
+        let t2 = ids_lab(ServiceEngine::Snort, IdsMode::Ids);
+        let n2 = t2.nodes.iter().find(|n| n.name == "ids1").unwrap();
+        let start_ids = crate::ids::start_argv(n2, 0);
+        assert_eq!(start_ids[7], "eth0");
+        assert!(check_with(&start_ids, &fake()).is_ok());
+        // Katalogen, skriptnamnet och filerna kontrolleras.
+        let mut bad = setup.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[5] = "eve.json".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[6] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad.push("local.rules".into());
+        assert!(check(&bad).is_err());
+        // Startskriptet tar bara de två programmen, lägena och rätt slags mål.
+        let mut bad = start.clone();
+        bad[5] = "nginx".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[6] = "inline".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[7] = "eth0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start_ids.clone();
+        bad[7] = "-c".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start_ids.clone();
+        bad[7] = "eth0;reboot".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[4] = "/etc".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad.push("extra".into());
+        assert!(check(&bad).is_err());
+        // Kö-skriptet tar bara handling, könummer och koppling.
+        for (i, v) in [(4, "flush"), (5, "x"), (5, "70000"), (6, "input")] {
+            let mut bad = queue.clone();
+            bad[i] = v.into();
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+        let mut bad = queue.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        // Skripttexten får inte ändras.
+        for a in [&setup, &start, &queue] {
+            let mut bad = a.clone();
+            bad[2].push_str("\n rm -rf /");
+            assert!(check(&bad).is_err());
+        }
     }
 
     /// Två VPN-gateways med en kabel mellan sig (tunneln).
