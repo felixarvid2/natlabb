@@ -355,6 +355,25 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.mark_links.push((n.to_string(), ResKind::Link));
             }
         }
+        // `wg-quick up` skapar VPN-gatewayns gränssnitt (`wg0`) och
+        // `wg-quick down` tar bort det. Namnet står i konfigurationsfilens namn.
+        ["wg-quick", verb @ ("up" | "down"), path, ..] => {
+            let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".conf");
+            i.res = res(ResKind::Link, name);
+            if *verb == "up" {
+                i.effect = Effect::Create;
+                if !st.covered(ns, name) {
+                    i.undo = Some(in_ns(ns, &["wg-quick", "down", path]));
+                }
+                st.links.insert((ns.map(String::from), name.to_string()));
+                if ns.is_none() && mark.is_some() {
+                    i.mark_links.push((name.to_string(), ResKind::Link));
+                }
+            } else {
+                i.effect = Effect::Delete;
+                st.links.remove(&(ns.map(String::from), name.to_string()));
+            }
+        }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
         [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
@@ -424,6 +443,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["sh", "-c", script, ..] if *script == crate::proxy::setup_script() => {
             // Skriptet skriver proxyserverns filer.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::vpn::setup_script() => {
+            // Skriptet skriver VPN-gatewayns konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
             i.res = Some(Resource::new(ResKind::File, dir, None));
             i.effect = Effect::Create;

@@ -39,7 +39,7 @@ Programmet körs som vanlig användare. Ett hjälpprogram behöver root och star
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver, Linux-router och Brandvägg.
+Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver, VPN-gateway, Linux-router och Brandvägg.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
@@ -289,6 +289,36 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 - **Blockerade domäner** nekas före tillåtelsen, så en klient når aldrig fram till dem genom proxyn. En domän gäller också dess underdomäner.
 
 Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
+
+## VPN-gateway (WireGuard)
+
+Palettposten **VPN-gateway** skapar en router med vidarebefordran och en VPN-tjänst
+(WireGuard). Dra en kabel mellan två VPN-gateways: den kabeln blir en tunnel. Ge varje
+gateway en tunneladress och de nät den routar genom tunneln, till exempel i en labbfil:
+
+```json
+{
+  "kind": "vpn",
+  "engine": "wireguard",
+  "vpn_address": "10.99.0.1/24",
+  "vpn_networks": ["10.20.0.0/24"]
+}
+```
+
+När nätet byggs skapar Nätlabb ett nyckelpar per gateway med `wg genkey` och `wg pubkey`,
+skriver `wg0.conf` i tjänstens katalog (`/run/natlabb/svc/<nod>/s<nummer>/`) och startar
+`wg-quick` i nodens namnrymd. Den andra sidans publika nyckel, tunneladress och nät hamnar
+som en peer, så `wg-quick` lägger också till en rutt för varje nät som den andra sidan
+routar genom tunneln. En dator bakom den ena gatewayn når då en dator bakom den andra utan
+NAT, eftersom båda sidorna känner igen den andra sidans adresser. Nycklarna skapas
+automatiskt och sparas bara i tjänstens katalog, aldrig i labbfilen.
+
+Valideringen före bygget varnar för en tunneladress som inte är välformad, ett nät som inte
+är välformat, en gateway som inte har någon kabel till en annan gateway, en kabel som saknar
+adress på den andra sidan och två gateways med samma tunneladress. Saknas wireguard-tools
+byggs ingen tunnel, och valideringen varnar om det. **Starta om** i inspektorn stoppar och
+startar tunneln. Riktigt test i `tests/real_vpn.rs` pingar mellan datorerna bakom var sin
+gateway genom tunneln och visar att en ändrad tunneladress skrivs på båda sidorna.
 
 ## Linux-router (NAT och brandvägg)
 

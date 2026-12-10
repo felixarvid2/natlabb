@@ -22,9 +22,19 @@
 //! routas genom tunneln och `vpn_gateway` är adressen till gatewayn för en
 //! dator med fjärråtkomst. Ett fält som inte är välformat lämnas bort, så en
 //! labbfil kan inte smyga in egna rader i konfigurationen.
+//!
+//! # Tunneln mellan två gateways
+//!
+//! En kabel mellan två VPN-gateways blir en tunnel. Planen skapar ett
+//! WireGuard-nyckelpar per gateway (`wg genkey` och `wg pubkey`), skriver
+//! `wg0.conf` i tjänstekatalogen med den andra sidans publika nyckel,
+//! tunneladress och nät, och startar `wg-quick` i nodens namnrymd. Sedan lägger
+//! `wg-quick` till tunneladressen och en rutt för varje nät som den andra
+//! sidan routar genom tunneln. `wg-quick down` stoppar tunneln igen.
 
-use crate::model::{Node, Service, ServiceEngine, ServiceKind};
 use std::net::Ipv4Addr;
+
+use crate::model::{Node, NodeId, Service, ServiceEngine, ServiceKind, Topology};
 
 /// WireGuard:s gränssnittsnamn inuti nodens namnrymd.
 pub const WIREGUARD_IFACE: &str = "wg0";
@@ -42,6 +52,25 @@ pub const KEEPALIVE: u16 = 25;
 pub const SECRET_FILE: &str = "secret.key";
 /// Filen med WireGuard-konfigurationen.
 pub const WIREGUARD_CONF: &str = "wg0.conf";
+/// `$0` i skriptet som skriver VPN-gatewayns filer, så att `allow` känner
+/// igen det.
+pub const SETUP_NAME: &str = "natlabb-vpn";
+
+/// Ett WireGuard-nyckelpar, som `wg genkey` och `wg pubkey` skriver det.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keypair {
+    pub private: String,
+    pub public: String,
+}
+
+/// En VPN-gateway som planen bygger en tunnel för, med sitt nyckelpar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gateway {
+    pub node: NodeId,
+    /// Tjänstens nummer på noden (`s<nummer>` i katalogen).
+    pub index: usize,
+    pub keys: Keypair,
+}
 
 /// En annan gateway eller dator som tunneln kopplas till. Planen fyller i
 /// nycklarna när den har skapat dem.
@@ -78,6 +107,11 @@ pub struct OpenvpnOptions {
 /// Är `s` en VPN-gateway med WireGuard eller OpenVPN?
 pub fn is_vpn(s: &Service) -> bool {
     s.kind == ServiceKind::Vpn && matches!(s.engine, ServiceEngine::Wireguard | ServiceEngine::Openvpn)
+}
+
+/// Är `s` en VPN-gateway som planen bygger en WireGuard-tunnel för?
+pub fn is_wireguard(s: &Service) -> bool {
+    s.kind == ServiceKind::Vpn && s.engine == ServiceEngine::Wireguard
 }
 
 /// Gränssnittets namn inuti namnrymden (`wg0` eller `tun0`).
@@ -123,6 +157,235 @@ pub fn clean_cidrs(list: &[String]) -> Vec<String> {
             let text = format!("{net}/{prefix}");
             if !out.contains(&text) {
                 out.push(text);
+            }
+        }
+    }
+    out
+}
+
+/// Ett nytt WireGuard-nyckelpar: `wg genkey` och `wg pubkey`. `None` när
+/// wireguard-tools saknas, så att `validate` kan varna i stället.
+pub fn keypair() -> Option<Keypair> {
+    let wg = crate::deps::find_in_path("wg")?;
+    let private = run(&wg, &["genkey"], "")?;
+    if !key_ok(&private) {
+        return None;
+    }
+    let public = run(&wg, &["pubkey"], &format!("{private}\n"))?;
+    key_ok(&public).then_some(Keypair { private, public })
+}
+
+/// Kör `wg ARG` med `input` på stdin och ger stdout utan radbrytningar.
+fn run(wg: &std::path::Path, args: &[&str], input: &str) -> Option<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(wg)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(input.as_bytes()).ok()?;
+    let out = child.wait_with_output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Nyckelparet för varje WireGuard-gateway i `t`. Nycklarna skapas en gång
+/// per plan, så att båda sidorna av en tunnel får varandras publika nycklar.
+/// Utan wireguard-tools blir listan tom (validate varnar).
+pub fn gateways(t: &Topology) -> Vec<Gateway> {
+    let mut out = Vec::new();
+    for n in &t.nodes {
+        for (index, s) in n.ns.services.iter().enumerate() {
+            if !is_wireguard(s) {
+                continue;
+            }
+            let Some(keys) = keypair() else {
+                return out;
+            };
+            out.push(Gateway {
+                node: n.id,
+                index,
+                keys,
+            });
+        }
+    }
+    out
+}
+
+/// Den andra sidan av tunneln för tjänst `index` på `n`: en peer för varje
+/// kabel till en annan VPN-gateway med WireGuard. Kabeln mellan dem är
+/// tunneln, och den andra sidans adress på kabeln är tunnelns ändpunkt.
+pub fn peers(t: &Topology, n: &Node, index: usize, gws: &[Gateway]) -> Vec<Peer> {
+    let s = &n.ns.services[index];
+    if !is_wireguard(s) || !s.vpn_mode.is_site_to_site() {
+        return Vec::new();
+    }
+    let mut out: Vec<Peer> = Vec::new();
+    let mut seen: Vec<NodeId> = Vec::new();
+    for l in t.links_of(n.id) {
+        let Some((_, other)) = l.ends_for(n.id) else {
+            continue;
+        };
+        if seen.contains(&other.node) {
+            continue;
+        }
+        let Some(pn) = t.node(other.node) else { continue };
+        let Some(g) = gws.iter().find(|g| g.node == pn.id) else {
+            continue;
+        };
+        let ps = &pn.ns.services[g.index];
+        // Tunnelns ändpunkt är den andra sidans adress på kabeln.
+        let Some(ip) = first_ipv4(&other.iface.addrs) else {
+            continue;
+        };
+        seen.push(pn.id);
+        out.push(Peer {
+            name: pn.name.clone(),
+            public_key: g.keys.public.clone(),
+            endpoint: format!("{ip}:{}", port(ps)),
+            address: local_address(ps).map(|a| a.to_string()).unwrap_or_default(),
+            networks: networks(&ps.vpn_networks),
+        });
+    }
+    out
+}
+
+/// Den första IPv4-adressen i `addrs` (utan prefix).
+fn first_ipv4(addrs: &[String]) -> Option<Ipv4Addr> {
+    addrs.iter().find_map(|a| {
+        let (ip, _) = a.trim().split_once('/')?;
+        ip.parse::<Ipv4Addr>().ok()
+    })
+}
+
+/// Skriptet som skriver VPN-gatewayns konfiguration. `wg-quick` kräver att
+/// filen heter `<gränssnitt>.conf` och att bara root kan läsa den.
+pub fn setup_script() -> &'static str {
+    "#!/bin/sh\n\
+     # Nätlabb: skriver VPN-gatewayns konfiguration.\n\
+     set -e\n\
+     d=\"$1\"\n\
+     mkdir -p \"$d\"\n\
+     printf '%s' \"$2\" | base64 -d > \"$d/wg0.conf\"\n\
+     chmod 700 \"$d\"\n\
+     chmod 600 \"$d/wg0.conf\"\n"
+}
+
+/// argv (utan `ip netns exec`) som skriver konfigurationen. Den andra sidans
+/// nycklar finns i `gws`, eftersom planen har skapat dem.
+pub fn setup_argv(t: &Topology, n: &Node, index: usize, gws: &[Gateway]) -> Vec<String> {
+    let Some(g) = gws.iter().find(|g| g.node == n.id && g.index == index) else {
+        return Vec::new();
+    };
+    let conf = wireguard_config(n, index, &g.keys.private, &peers(t, n, index, gws));
+    if conf.is_empty() {
+        return Vec::new();
+    }
+    let dir = crate::services::paths_of(&n.name, &n.ns.services[index], index).dir;
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        setup_script().to_string(),
+        SETUP_NAME.to_string(),
+        dir,
+        crate::services::base64(&conf),
+    ]
+}
+
+/// argv (utan `ip netns exec`) som startar tunneln. `wg-quick` tar
+/// konfigurationen, sätter adressen och lägger till en rutt för varje nät som
+/// den andra sidan routar genom tunneln.
+pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
+    let p = crate::services::paths_of(&n.name, &n.ns.services[index], index);
+    vec![
+        "wg-quick".to_string(),
+        "up".to_string(),
+        format!("{}/{WIREGUARD_CONF}", p.dir),
+    ]
+}
+
+/// argv (utan `ip netns exec`) som stoppar tunneln. Gränssnittet finns i
+/// nodens namnrymd, så den som kör kommandot lägger till `ip netns exec`.
+pub fn stop_argv(node: &str, s: &Service, index: usize) -> Vec<String> {
+    let p = crate::services::paths_of(node, s, index);
+    vec![
+        "wg-quick".to_string(),
+        "down".to_string(),
+        format!("{}/{WIREGUARD_CONF}", p.dir),
+    ]
+}
+
+/// Problem med en WireGuard-gateway som `validate` visar som varningar: det
+/// som inte är välformat lämnas bort när konfigurationen skrivs.
+pub fn problems(t: &Topology, n: &Node, index: usize) -> Vec<String> {
+    let s = &n.ns.services[index];
+    let mut out = Vec::new();
+    if !is_wireguard(s) {
+        return out;
+    }
+    if split_cidr(&s.vpn_address).is_none() {
+        out.push(format!(
+            "Tunneladressen \"{}\" i {} är inte en adress med prefix (t.ex. 10.99.0.1/24), så \
+             tunneln kan inte byggas. Ge gatewayn en tunneladress.",
+            s.vpn_address, n.name
+        ));
+    }
+    for net in &s.vpn_networks {
+        if !net.trim().is_empty() && parse_cidr(net).is_none() {
+            out.push(format!(
+                "\"{net}\" i {} är inte ett giltigt nät (t.ex. 10.20.0.0/24), så det routas inte \
+                 genom tunneln.",
+                n.name
+            ));
+        }
+    }
+    if !s.vpn_mode.is_site_to_site() {
+        return out;
+    }
+    let mut tunnels = 0;
+    for l in t.links_of(n.id) {
+        let Some((_, other)) = l.ends_for(n.id) else {
+            continue;
+        };
+        let Some(pn) = t.node(other.node) else { continue };
+        if !pn.ns.services.iter().any(is_wireguard) {
+            continue;
+        }
+        tunnels += 1;
+        if first_ipv4(&other.iface.addrs).is_none() {
+            out.push(format!(
+                "Kabeln mellan {} och {} har ingen IPv4-adress på {}, så tunnelns ändpunkt \
+                 saknas. Ge gränssnittet en adress.",
+                n.name, pn.name, pn.name
+            ));
+        }
+    }
+    if tunnels == 0 {
+        out.push(format!(
+            "{} är en VPN-gateway för plats-till-plats men har ingen kabel till en annan \
+             VPN-gateway, så det blir ingen tunnel. Koppla en kabel till en annan VPN-gateway.",
+            n.name
+        ));
+    }
+    // Två gateways med samma tunneladress kan inte nå varandra. Bara en av dem
+    // rapporterar det, så att varningen inte kommer två gånger.
+    if let Some(ip) = local_address(s) {
+        for other in t.nodes.iter().filter(|o| o.id > n.id) {
+            if other
+                .ns
+                .services
+                .iter()
+                .any(|os| is_wireguard(os) && local_address(os) == Some(ip))
+            {
+                out.push(format!(
+                    "{} och {} har samma tunneladress {}, så tunneln mellan dem fungerar inte. \
+                     Ge dem olika adresser.",
+                    n.name, other.name, ip
+                ));
             }
         }
     }
@@ -589,6 +852,177 @@ mod tests {
         let json = serde_json::to_string(&t).unwrap();
         let back: Topology = serde_json::from_str(&json).unwrap();
         assert_eq!(back, t);
+    }
+
+    /// Två VPN-gateways med en kabel mellan sig (tunneln). Bara `vpn_address`
+    /// och `vpn_networks` skiljer dem.
+    fn tunnel_lab() -> (Topology, NodeId, NodeId, crate::model::LinkId) {
+        let mut t = Topology::default();
+        let gw1 = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(gw1).unwrap().name = "gw1".into();
+        let gw2 = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(gw2).unwrap().name = "gw2".into();
+        for (id, addr, net) in [
+            (gw1, "10.99.0.1/24", "10.20.0.0/24"),
+            (gw2, "10.99.0.2/24", "10.21.0.0/24"),
+        ] {
+            t.node_mut(id).unwrap().ns.forwarding = true;
+            t.node_mut(id).unwrap().ns.services = vec![Service {
+                kind: ServiceKind::Vpn,
+                engine: ServiceEngine::Wireguard,
+                vpn_address: addr.into(),
+                vpn_networks: vec![net.into()],
+                ..Service::default()
+            }];
+        }
+        let l = t.add_link(gw1, gw2);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.name = "eth1".into();
+        link.a.iface.addrs = vec!["10.98.0.1/24".into()];
+        link.b.iface.name = "eth1".into();
+        link.b.iface.addrs = vec!["10.98.0.2/24".into()];
+        (t, gw1, gw2, l)
+    }
+
+    fn tunnel_keys(a: NodeId, b: NodeId) -> Vec<Gateway> {
+        vec![
+            Gateway {
+                node: a,
+                index: 0,
+                keys: Keypair {
+                    private: key('a'),
+                    public: key('b'),
+                },
+            },
+            Gateway {
+                node: b,
+                index: 0,
+                keys: Keypair {
+                    private: key('c'),
+                    public: key('d'),
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn kabeln_mellan_tva_gateways_ar_en_tunnel() {
+        let (t, gw1, gw2, _) = tunnel_lab();
+        let gws = tunnel_keys(gw1, gw2);
+        let n = t.node(gw1).unwrap();
+        let list = peers(&t, n, 0, &gws);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "gw2");
+        assert_eq!(list[0].public_key, key('d'));
+        assert_eq!(list[0].endpoint, "10.98.0.2:51820");
+        assert_eq!(list[0].address, "10.99.0.2");
+        assert_eq!(list[0].networks, vec!["10.21.0.0/24".to_string()]);
+        // Konfigurationen och de fasta kommandona.
+        let conf = wireguard_config(n, 0, &key('a'), &list);
+        assert!(conf.contains("Address = 10.99.0.1/24"));
+        assert!(conf.contains(&format!("PublicKey = {}", key('d'))));
+        assert!(conf.contains("Endpoint = 10.98.0.2:51820"));
+        assert!(conf.contains("AllowedIPs = 10.99.0.2/32, 10.21.0.0/24"));
+        let a = setup_argv(&t, n, 0, &gws);
+        assert_eq!(&a[..4], ["sh", "-c", setup_script(), SETUP_NAME]);
+        assert_eq!(a[4], "/run/natlabb/svc/gw1/s0");
+        assert_eq!(a[5], crate::services::base64(&conf));
+        assert!(setup_script().contains("chmod 600 \"$d/wg0.conf\""));
+        assert_eq!(
+            start_argv(n, 0),
+            ["wg-quick", "up", "/run/natlabb/svc/gw1/s0/wg0.conf"]
+                .map(String::from)
+                .to_vec()
+        );
+        assert_eq!(
+            stop_argv("gw1", &n.ns.services[0], 0),
+            ["wg-quick", "down", "/run/natlabb/svc/gw1/s0/wg0.conf"]
+                .map(String::from)
+                .to_vec()
+        );
+        // Utan den andra sidans nycklar blir det ingen tunnel.
+        assert!(peers(&t, n, 0, &[]).is_empty());
+        assert!(setup_argv(&t, n, 0, &[]).is_empty());
+    }
+
+    #[test]
+    fn motorn_och_nycklarna() {
+        assert!(is_wireguard(&Service {
+            kind: ServiceKind::Vpn,
+            engine: ServiceEngine::Wireguard,
+            ..Service::default()
+        }));
+        assert!(!is_wireguard(&Service {
+            kind: ServiceKind::Vpn,
+            engine: ServiceEngine::Openvpn,
+            ..Service::default()
+        }));
+        assert!(!is_wireguard(&Service {
+            kind: ServiceKind::Web,
+            engine: ServiceEngine::Wireguard,
+            ..Service::default()
+        }));
+        // Nyckelparet skapas bara när wireguard-tools finns.
+        match keypair() {
+            Some(k) => {
+                assert!(key_ok(&k.private) && key_ok(&k.public));
+                assert_ne!(k.private, k.public);
+            }
+            None => assert!(crate::deps::find_in_path("wg").is_none()),
+        }
+        // Listan är tom när `wg` saknas.
+        let (t, ..) = tunnel_lab();
+        let gws = gateways(&t);
+        if crate::deps::find_in_path("wg").is_some() {
+            assert_eq!(gws.len(), 2);
+            assert!(gws.iter().all(|g| key_ok(&g.keys.public)));
+        } else {
+            assert!(gws.is_empty());
+        }
+    }
+
+    #[test]
+    fn problemen_vid_tunneln() {
+        let (mut t, gw1, _, link) = tunnel_lab();
+        let n = t.node(gw1).unwrap().clone();
+        assert!(problems(&t, &n, 0).is_empty());
+        // Felformad tunneladress och felformat nät.
+        let mut bad = n.clone();
+        bad.ns.services[0].vpn_address = "fel".into();
+        bad.ns.services[0].vpn_networks = vec!["också fel".into()];
+        let p = problems(&t, &bad, 0);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].contains("Tunneladressen") && p[1].contains("giltigt nät"));
+        // En gateway utan kabel till en annan gateway blir ingen tunnel.
+        let mut lone = node(NodeKind::Router, "lonely");
+        lone.id = 9;
+        lone.ns.services = vec![Service {
+            kind: ServiceKind::Vpn,
+            engine: ServiceEngine::Wireguard,
+            vpn_address: "10.99.0.9/24".into(),
+            ..Service::default()
+        }];
+        let mut t2 = Topology::default();
+        t2.nodes.push(lone.clone());
+        let p = problems(&t2, &lone, 0);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("ingen kabel"));
+        // Kabeln till den andra gatewayn har ingen adress där.
+        t.link_mut(link).unwrap().b.iface.addrs.clear();
+        let p = problems(&t, &n, 0);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("ingen IPv4-adress"));
+        // Två gateways med samma tunneladress varnas en gång.
+        let (mut t3, gw, gw2, _) = tunnel_lab();
+        t3.node_mut(gw2).unwrap().ns.services[0].vpn_address = "10.99.0.1/24".into();
+        let n = t3.node(gw).unwrap().clone();
+        let p = problems(&t3, &n, 0);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("samma tunneladress"));
+        // Fjärråtkomst bygger ingen tunnel mellan två gateways.
+        let mut ra = n.clone();
+        ra.ns.services[0].vpn_mode = VpnMode::RemoteAccess;
+        assert!(problems(&t3, &ra, 0).is_empty());
     }
 
     #[test]

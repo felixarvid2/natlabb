@@ -133,7 +133,7 @@ static TOOLS: [Tool; 31] = [
     tool(
         "wg",
         "wireguard-tools",
-        "behövs för Azure-tunnlar (WireGuard-nycklar och tunnel)",
+        "behövs för VPN-gatewayns WireGuard-tunnel (nycklar och tunnel) och Azure-tunnlar",
         false,
     ),
     tool(

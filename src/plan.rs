@@ -16,6 +16,7 @@ use crate::model::{
 };
 use crate::portsecurity;
 use crate::services;
+use crate::vpn;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -1063,6 +1064,19 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Tjänster: först skrivs konfigurationen och startsidan, sedan startas
     // programmen i nodens namnrymd. Det sker efter adresserna och rutterna, så
     // att startsidan kan visa nodens IP.
+    //
+    // VPN-gatewayns nycklar skapas en gång för hela planen, så att båda
+    // sidorna av en tunnel får varandras publika nycklar. Saknas
+    // wireguard-tools blir listan tom och ingen tunnel byggs (validate varnar).
+    let gws = if t.nodes.iter().any(|n| {
+        has_services(n)
+            && (sel.node(n.id) || sel.svc.contains(&n.id))
+            && n.ns.services.iter().any(vpn::is_wireguard)
+    }) {
+        vpn::gateways(t)
+    } else {
+        Vec::new()
+    };
     let mut c = Vec::new();
     for n in t
         .nodes
@@ -1071,6 +1085,18 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     {
         let addr = services::node_addr(t, n).unwrap_or_default();
         for i in 0..n.ns.services.len() {
+            // VPN-gatewayn skriver konfigurationen med det fasta skriptet och
+            // startar tunneln med `wg-quick`; `wg-quick` sätter adressen och
+            // lägger till rutterna för `vpn_networks`.
+            if vpn::is_wireguard(&n.ns.services[i]) {
+                let setup = vpn::setup_argv(t, n, i, &gws);
+                if setup.is_empty() {
+                    continue;
+                }
+                c.push(cmd_v(setup));
+                c.push(in_ns_v(n.netns(), vpn::start_argv(n, i)));
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -1240,6 +1266,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             }
         }
     }
+    // En VPN-gateway får nya nycklar när den byggs om, och då måste båda
+    // sidorna av tunneln skrivas om med de nya nycklarna. Annars pekar den ena
+    // sidans konfiguration på en nyckel som den andra inte längre har.
+    let has_vpn = |n: &Node| n.ns.services.iter().any(vpn::is_wireguard);
+    let vpn_touched = |ids: &HashSet<NodeId>| {
+        ids.iter()
+            .any(|id| old.node(*id).is_some_and(has_vpn) || new.node(*id).is_some_and(has_vpn))
+    };
+    if vpn_touched(&dn) || vpn_touched(&svc_changed) {
+        for n in &new.nodes {
+            if n.ns.services.iter().any(vpn::is_wireguard) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
     let down = teardown_sel(
         old,
         &Sel {
@@ -1353,7 +1395,13 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
             continue;
         }
         for i in 0..n.ns.services.len() {
-            c.push(ign(cmd_v(services::stop_argv(n, i))));
+            // WireGuard-tunneln stoppas inuti nodens namnrymd, där `wg0` finns.
+            let stop = services::stop_argv(n, i);
+            if vpn::is_wireguard(&n.ns.services[i]) {
+                c.push(ign(in_ns_v(n.netns(), stop)));
+            } else {
+                c.push(ign(cmd_v(stop)));
+            }
         }
         c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
         // Bind9 skriver under /var/cache/bind i stället för /run/natlabb/svc.
@@ -3386,6 +3434,96 @@ mod tests {
         let d = lines(&down);
         assert!(d.iter().any(|x| x.contains(crate::services::STOP_NAME)));
         assert!(d.iter().any(|x| x.as_str() == "rm -rf /run/natlabb/svc/ts-web"));
+    }
+
+    /// Två VPN-gateways med en kabel mellan sig (tunneln).
+    fn vpn_topo() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let gw1 = named(&mut t, NodeKind::Router, "vpn-gw1");
+        let gw2 = named(&mut t, NodeKind::Router, "vpn-gw2");
+        for (id, addr, net) in [
+            (gw1, "10.99.0.1/24", "10.20.0.0/24"),
+            (gw2, "10.99.0.2/24", "10.21.0.0/24"),
+        ] {
+            t.node_mut(id).unwrap().ns.forwarding = true;
+            t.node_mut(id).unwrap().ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine: crate::model::ServiceEngine::Wireguard,
+                vpn_address: addr.into(),
+                vpn_networks: vec![net.into()],
+                ..crate::model::Service::default()
+            }];
+        }
+        let l = t.add_link(gw1, gw2);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.name = "eth1".into();
+        link.a.iface.addrs = vec!["10.98.0.1/24".into()];
+        link.b.iface.name = "eth1".into();
+        link.b.iface.addrs = vec!["10.98.0.2/24".into()];
+        (t, gw1, gw2)
+    }
+
+    #[test]
+    fn vpn_tunneln_skrivs_och_startas() {
+        if crate::deps::find_in_path("wg").is_none() {
+            return;
+        }
+        let (t, _, _) = vpn_topo();
+        let p = build_plan(&t, &PlanOptions::default());
+        let v = lines(&p);
+        let pos = |needle: &str| {
+            v.iter()
+                .position(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("saknar {needle}: {v:?}"))
+        };
+        // Nycklarna och konfigurationen skrivs före starten, och starten körs i
+        // nodens namnrymd med `wg-quick`.
+        assert!(pos("natlabb-vpn") < pos("wg-quick up"));
+        assert!(
+            v[pos("wg-quick up")]
+                .starts_with("ip netns exec vpn-gw1 wg-quick up /run/natlabb/svc/vpn-gw1/s0/wg0.conf")
+        );
+        let start = p.cmds().find(|c| c.argv.iter().any(|a| a == "wg-quick")).unwrap();
+        // `wg-quick up` skapar gatewayns gränssnitt. Namnrymden skapas av
+        // samma plan, så det behövs ingen egen ångring här.
+        assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Link);
+        assert_eq!(start.res.as_ref().unwrap().name, "wg0");
+        assert!(start.undo.is_none());
+        // Den andra sidans nyckel, tunneladress och nät finns i konfigurationen.
+        let setup = p
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::vpn::SETUP_NAME))
+            .unwrap();
+        assert_eq!(setup.res.as_ref().unwrap().kind, ResKind::File);
+        assert_eq!(
+            setup.undo.as_deref(),
+            Some(&["rm", "-rf", "/run/natlabb/svc/vpn-gw1/s0"].map(String::from)[..])
+        );
+        // Nedrivningen stoppar tunneln före namnrymden och tar bort filen.
+        let down = teardown_plan(&t);
+        let d = lines(&down);
+        let stop = d.iter().position(|x| x.contains("wg-quick down")).unwrap();
+        let del = d.iter().position(|x| x == "ip netns del vpn-gw1").unwrap();
+        assert!(stop < del);
+        assert!(d.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+    }
+
+    #[test]
+    fn andrad_vpn_skriver_om_bada_sidorna() {
+        if crate::deps::find_in_path("wg").is_none() {
+            return;
+        }
+        let (old, gw1, _) = vpn_topo();
+        let mut new = old.clone();
+        // En ny tunneladress på den ena sidan: båda sidorna får nya nycklar
+        // och måste därför skrivas om.
+        new.node_mut(gw1).unwrap().ns.services[0].vpn_address = "10.99.0.3/24".into();
+        let p = diff_plan(&old, &new, &PlanOptions::default());
+        let v = lines(&p);
+        // Båda katalogerna rivs och skrivs om.
+        assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+        assert!(v.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw2")));
+        assert!(v.iter().filter(|x| x.contains("wg-quick up")).count() == 2);
     }
 
     #[test]

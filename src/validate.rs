@@ -1352,7 +1352,7 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             continue;
         }
         let mut ports: Vec<u16> = Vec::new();
-        for s in &n.ns.services {
+        for (index, s) in n.ns.services.iter().enumerate() {
             let port = crate::services::port(s);
             let who = format!("{} ({}) i {}", s.kind.label(), s.engine.label(), n.name);
             if ports.contains(&port) {
@@ -1410,6 +1410,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            // VPN-gatewayns tunneladress, nät och tunnelns andra ände.
+            if s.kind == crate::model::ServiceKind::Vpn {
+                for message in crate::vpn::problems(t, n, index) {
                     warning(out, Some(n.id), None, message);
                 }
             }
@@ -3437,6 +3443,82 @@ mod tests {
             has(&ps, Severity::Warning, "passar inte till tjänsteslaget"),
             "{ps:?}"
         );
+    }
+
+    /// Två VPN-gateways med en kabel mellan sig (tunneln).
+    fn vpn_net() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let a = t.add_node(crate::model::NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(a).unwrap().name = "vpn-a".into();
+        let b = t.add_node(crate::model::NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(b).unwrap().name = "vpn-b".into();
+        for (id, addr, net) in [
+            (a, "10.99.0.1/24", "10.20.0.0/24"),
+            (b, "10.99.0.2/24", "10.21.0.0/24"),
+        ] {
+            t.node_mut(id).unwrap().ns.forwarding = true;
+            t.node_mut(id).unwrap().ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine: crate::model::ServiceEngine::Wireguard,
+                vpn_address: addr.into(),
+                vpn_networks: vec![net.into()],
+                ..crate::model::Service::default()
+            }];
+        }
+        let l = t.add_link(a, b);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.name = "eth1".into();
+        link.a.iface.addrs = vec!["10.98.2.1/24".into()];
+        link.b.iface.name = "eth1".into();
+        link.b.iface.addrs = vec!["10.98.2.2/24".into()];
+        (t, a, b)
+    }
+
+    #[test]
+    fn vpn_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, a, _) = vpn_net();
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "Tunneladressen"), "{ps:?}");
+        // Felformad tunneladress och felformat nät ger varningar, inte fel.
+        t.node_mut(a).unwrap().ns.services[0].vpn_address = "fel".into();
+        t.node_mut(a).unwrap().ns.services[0].vpn_networks = vec!["också fel".into()];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "Tunneladressen"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "giltigt nät"), "{ps:?}");
+        // En kabel utan adress på den andra sidan ger ingen ändpunkt.
+        let (mut t2, _, b) = vpn_net();
+        for l in &mut t2.links {
+            if l.a.node == b {
+                l.a.iface.addrs.clear();
+            }
+            if l.b.node == b {
+                l.b.iface.addrs.clear();
+            }
+        }
+        let ps = validate(&t2);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen IPv4-adress"), "{ps:?}");
+        // Utan kabel till en annan gateway blir det ingen tunnel.
+        let mut t3 = Topology::default();
+        let lone = t3.add_node(crate::model::NodeKind::Router, [0.0, 0.0]);
+        t3.node_mut(lone).unwrap().name = "vpn-lone".into();
+        t3.node_mut(lone).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Vpn,
+            engine: crate::model::ServiceEngine::Wireguard,
+            vpn_address: "10.99.0.9/24".into(),
+            ..crate::model::Service::default()
+        }];
+        let ps = validate(&t3);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen kabel"), "{ps:?}");
+        // Två gateways med samma tunneladress varnas om.
+        let (mut t4, _, b) = vpn_net();
+        t4.node_mut(b).unwrap().ns.services[0].vpn_address = "10.99.0.1/24".into();
+        let ps = validate(&t4);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "samma tunneladress"), "{ps:?}");
     }
 
     #[test]

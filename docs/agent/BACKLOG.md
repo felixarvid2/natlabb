@@ -566,9 +566,9 @@ Gemensamt för uppgifterna nedan:
   security. Riktiga tester i `tests/real_l2_l3.rs` (felsökningen efter en avstängning) och
   `tests/real_cli.rs` (kommandoraden återställer porten).
 - [x] VPN-gateway (WireGuard och OpenVPN).
-  Delad i fem mindre uppgifter nedan: modellen och konfigurationen, planen och säkerheten,
-  gränssnittet, felsökningen och paketflödet, samt CLI/MCP med mallen och dokumentationen.
-  Den första görs först.
+  Delad i sex mindre uppgifter nedan: modellen och konfigurationen, planen (WireGuard och
+  sedan OpenVPN), gränssnittet, felsökningen och paketflödet, samt CLI/MCP med mallen och
+  dokumentationen. Den första görs först.
 - [x] VPN-gatewayn i modellen och konfigurationen (WireGuard och OpenVPN).
   Enhetstypen "VPN-gateway" (`Appliance::Vpn`) och tjänsteslaget `ServiceKind::Vpn` med
   motorerna `ServiceEngine::Wireguard` och `ServiceEngine::Openvpn`. `Service` får
@@ -591,15 +591,48 @@ Gemensamt för uppgifterna nedan:
   värdbitarna i nät, och lämnar bort nycklar, adresser, ändpunkter och peers som inte är
   välformade. Nio enhetstester täcker motorerna, portarna, tunneladresserna, näten,
   nycklarna, båda konfigurationerna, förinställningen och en JSON-runda.
-- [ ] VPN-gatewayn i planen och säkerheten.
-  Planen skapar nycklar automatiskt (`wg genkey`/`wg pubkey` och `openvpn --genkey` eller
-  `/dev/urandom`), sparar dem i tjänstekatalogen, skriver konfigurationerna och startar
-  motorerna efter adresserna och rutterna. Rutter läggs till för `vpn_networks`; en kabel
-  mellan två gateways blir en tunnel. Stopp och `undo` som för de andra tjänsterna.
-  `allow.rs`, `deps.rs` och paketets `Suggests` får `wireguard-tools`, `wireguard-go` och
-  `openvpn`; `validate` varnar för fel. Förhandsgranskningen visar "startar
-  VPN-gatewayn (WireGuard) på NOD". Riktigt test i `tests/real_vpn.rs`: datorer bakom var
-  sin gateway når varandra genom tunneln för båda motorerna.
+- [x] VPN-gatewayn i planen och säkerheten.
+  Delad i två mindre uppgifter nedan: WireGuard-tunneln först, sedan OpenVPN-tunneln.
+  Klart: delad, eftersom nycklar, tunnel, plan, säkerhet och riktigt test inte får plats
+  för båda motorerna i en körning.
+- [x] VPN-gatewayn i planen: WireGuard-tunnlar mellan två gateways.
+  Planen skapar WireGuard-nycklar automatiskt (`wg genkey`/`wg pubkey`), sparar dem i
+  tjänstekatalogen (`wg0.conf`), skriver konfigurationen och startar `wg-quick` i nodens
+  namnrymd efter adresserna och rutterna. En kabel mellan två VPN-gateways blir en tunnel:
+  den ena sidans publika nyckel, tunneladress och `vpn_networks` hamnar som peer hos den
+  andra, och `wg-quick` lägger till rutter för `vpn_networks`. Stoppet är `wg-quick down`
+  och `annotate` ger starten ett `undo`, så att transaktion, journal och återställning
+  fungerar. `allow.rs` tillåter bara det fasta skriptet och `wg-quick up|down
+  KATALOG/wg0.conf`; `deps.rs` har `wireguard-tools` och `wireguard-go`, och paketets
+  `Suggests` får `wireguard-go` och `openvpn`. `validate` varnar för fel (felformad
+  tunneladress, felformat nät, ingen kabel till en annan gateway, kabel utan adress och två
+  gateways med samma tunneladress). Förhandsgranskningen visar "startar VPN-gatewayn
+  (WireGuard) på NOD". Riktigt test i `tests/real_vpn.rs`: datorer bakom var sin gateway
+  når varandra genom tunneln.
+  Klart: `src/vpn.rs` skapar ett nyckelpar per gateway (`wg genkey`/`wg pubkey`), hittar
+  tunnelns andra ände i topologin och skriver `wg0.conf` med den andra sidans nyckel,
+  tunneladress och nät. Planens "Tjänster"-steg skriver filen med det fasta skriptet
+  `natlabb-vpn` och startar `wg-quick up KATALOG/wg0.conf`; `wg-quick` lägger till
+  adressen och rutterna för `vpn_networks`, stoppet är `ip netns exec NOD wg-quick down`
+  och `annotate` ger starten ett `undo`. En ändring i en VPN-gateway skriver om alla
+  gateways, så att båda sidorna får de nya nycklarna. `allow.rs` tillåter bara det fasta
+  skriptet och `wg-quick up|down KATALOG/wg0.conf` i en tjänstekatalog under
+  `/run/natlabb/svc`, paketet har `wireguard-go` och `openvpn` i `Suggests`, och
+  `validate` varnar för felformade adresser och nät, en gateway utan tunnel, en kabel utan
+  adress och samma tunneladress på två gateways. Liveinfon frågar om `wg0` finns i
+  namnrymden i stället för en pid-fil, och `tests/real_vpn.rs` pingar mellan datorerna
+  bakom var sin gateway genom tunneln, ser trafiken i `wg show transfer` och visar att en
+  ändrad tunneladress skrivs på båda sidorna. Åtta enhetstester i `vpn.rs`, `services.rs`,
+  `plan.rs`, `allow.rs` och `validate.rs` täcker nycklarna, peeren, skriptet, start och
+  stopp, ångringen, differentiella planer, reglerna och varningarna.
+- [ ] VPN-gatewayn i planen: OpenVPN-tunnlar med delad nyckel.
+  Planen skapar den delade nyckeln (`openvpn --genkey` eller `/dev/urandom`), skriver
+  `secret.key` och `service.conf` i båda ändarnas tjänstekataloger och startar OpenVPN i
+  nodens namnrymd efter adresserna och rutterna. Rutter läggs till för den andra sidans
+  `vpn_networks`, och stopp och `undo` fungerar som för de andra tjänsterna. `allow.rs`
+  tillåter bara det fasta skriptet och det fasta startskriptet, och förhandsgranskningen
+  visar "startar VPN-gatewayn (OpenVPN) på NOD". Riktigt test i `tests/real_vpn.rs` för
+  OpenVPN, med en fångst som visar att trafiken går genom tunneln.
 - [ ] VPN-gatewayn i gränssnittet: palett, inspektor, liveinfo och tunnel i ritytan.
   Palettposten "VPN-gateway" skapar en router med en VPN-tjänst och en egen ikon;
   inspektorn får läge, tunneladress, nät, gateway för fjärråtkomst och motor, och
