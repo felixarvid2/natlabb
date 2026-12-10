@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use natlabb::discover;
 use natlabb::exec::Output;
-use natlabb::model::{NodeKind, Topology, VlanMode};
+use natlabb::model::{NodeKind, PortSecurity, Topology, VlanMode};
 use natlabb::plan::{self, PlanOptions};
 
 /// Två datorer på en Linuxbrygga. `p` är prefixet på alla namn.
@@ -378,4 +378,54 @@ fn linux_switches_carry_vlans_over_a_trunk() {
 
     lab.teardown();
     assert!(link_gone("vl0sw1") && link_gone("vl0-t1") && !netns_exists("vl0a"));
+}
+
+#[test]
+fn port_security_stoppar_en_annan_mac() {
+    if !real("port_security_stoppar_en_annan_mac") {
+        return;
+    }
+    let mut lab = Lab::new();
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "pssw");
+    let a = node(&mut t, NodeKind::Pc, "psa");
+    let b = node(&mut t, NodeKind::Pc, "psb");
+    let l = cable(&mut t, (sw, "ps-a", None), (a, "eth0", Some("192.168.150.1/24")));
+    cable(&mut t, (sw, "ps-b", None), (b, "eth0", Some("192.168.150.2/24")));
+    // Porten får bara lära sig en enda adress: den som först hörs på porten.
+    end(&mut t, l, sw).port_security = Some(PortSecurity {
+        max_macs: 1,
+        ..PortSecurity::default()
+    });
+    lab.apply(&t);
+
+    let table = format!("natlabb_ps_{sw}");
+    assert!(
+        run(&["nft", "list", "table", "bridge", &table]).ok,
+        "port security-tabellen byggdes inte"
+    );
+    // Första pinget lär porten psa:s adress, så trafiken går fram.
+    assert!(
+        ping_ok("psa", "192.168.150.2").ok,
+        "den första datorn ska nå nätet"
+    );
+
+    // En annan MAC på samma port får inte plats och stoppas därför.
+    ns("psa", &["ip", "link", "set", "eth0", "down"]);
+    ns(
+        "psa",
+        &["ip", "link", "set", "eth0", "address", "02:00:00:00:00:99"],
+    );
+    ns("psa", &["ip", "link", "set", "eth0", "up"]);
+    assert!(
+        ping_fails("psa", "192.168.150.2"),
+        "en främmande MAC ska stoppas av port security"
+    );
+
+    lab.teardown();
+    assert!(
+        !run(&["nft", "list", "table", "bridge", &table]).ok,
+        "port security-tabellen ska tas bort vid nedrivningen"
+    );
+    assert!(!netns_exists("psa") && !netns_exists("psb") && link_gone("pssw"));
 }

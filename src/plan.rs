@@ -13,6 +13,7 @@ use crate::dns;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan,
 };
+use crate::portsecurity;
 use crate::services;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -867,6 +868,24 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Gränssnitt", c));
 
+    // Port security på switchportar. Switchen ligger i värdens namnrymd, så
+    // reglerna skrivs dit (inte i en nodnamnrymd). Skriptet skapar tabellen
+    // och tömmer den, så att en omstart inte dubblerar reglerna. När port
+    // security stängs av tar nedrivningen bort tabellen.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Switch && (sel.node(n.id) || sel.ps.contains(&n.id)))
+    {
+        let ports = portsecurity::secured_ports(t, n);
+        let script = portsecurity::script(n.id, &ports);
+        if !script.is_empty() {
+            c.push(cmd(&["nft", &script]));
+        }
+    }
+    steps.extend(step("Port Security", c));
+
     // VXLAN
     let mut c = Vec::new();
     for n in t
@@ -1058,6 +1077,8 @@ struct Sel {
     dhcp: HashSet<NodeId>,
     /// Orörda noder vars tjänster ska startas om.
     svc: HashSet<NodeId>,
+    /// Orörda switchar vars port security-regler ska skrivas om.
+    ps: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -1069,6 +1090,7 @@ impl Sel {
             vx: HashSet::new(),
             dhcp: HashSet::new(),
             svc: HashSet::new(),
+            ps: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -1133,6 +1155,33 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dl.insert(l.id);
         }
     }
+    // Orörda switchar vars port security ändras (en port får eller tappar
+    // regler): bara nft-reglerna skrivs om, inte bryggan.
+    let ps_of = |t: &Topology, l: &crate::model::Link, id: NodeId| {
+        if t.node(id).is_none_or(|n| n.kind != NodeKind::Switch) {
+            return None;
+        }
+        l.ends_for(id).and_then(|(ep, _)| ep.iface.port_security.clone())
+    };
+    let mut ps: HashSet<NodeId> = HashSet::new();
+    for l in &new.links {
+        for id in [l.a.node, l.b.node] {
+            let before = old.link(l.id).and_then(|o| ps_of(old, o, id));
+            if before != ps_of(new, l, id) {
+                ps.insert(id);
+            }
+        }
+    }
+    for l in &old.links {
+        if new.link(l.id).is_none() {
+            for id in [l.a.node, l.b.node] {
+                if ps_of(old, l, id).is_some() {
+                    ps.insert(id);
+                }
+            }
+        }
+    }
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -1168,6 +1217,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vx: vx.clone(),
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
+            ps: ps.clone(),
         },
     );
     let up = build_sel(
@@ -1180,6 +1230,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vx: vx.clone(),
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
+            ps: ps.clone(),
         },
     );
     // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
@@ -1193,6 +1244,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vx,
             dhcp: dhcp_changed,
             svc: svc_changed,
+            ps: ps.clone(),
         },
     )
     .steps;
@@ -1291,6 +1343,21 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         .map(|n| ign(cmd(&["ovs-vsctl", "--if-exists", "del-br", &n.name])))
         .collect();
     steps.extend(step("Open vSwitch", c));
+
+    // Port security-reglerna tas bort innan bryggan och portarna försvinner.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Switch && (dirty(n.id) || sel.ps.contains(&n.id)))
+        .filter(|n| !portsecurity::secured_ports(t, n).is_empty())
+        .map(|n| {
+            ign(cmd(&[
+                "nft",
+                &format!("delete table bridge {}", portsecurity::table_name(n.id)),
+            ]))
+        })
+        .collect();
+    steps.extend(step("Port Security", c));
 
     // En containers namnrymd lever kvar när den kopplas ur, och tar inte med sig
     // veth-ändar och TAP:ar. De tas bort här, före `ip netns del`.
@@ -1731,6 +1798,65 @@ mod tests {
         );
         assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
         assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn port_security_pa_linuxbryggan() {
+        use crate::model::{PortSecurity, PortSecurityAction};
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 2,
+            sticky: true,
+            violation: PortSecurityAction::Shutdown,
+            ..PortSecurity::default()
+        });
+        let p = build_plan(&t, &PlanOptions::default());
+        let table = crate::portsecurity::table_name(sw);
+        let del = ["nft".to_string(), format!("delete table bridge {table}")];
+        // Bygget skapar tabellen med `add`/`flush`, utan ett separat `delete`.
+        assert!(!p.cmds().any(|c| c.argv == del), "{:?}", lines(&p));
+        let rules = p
+            .cmds()
+            .find(|c| c.argv.len() == 2 && c.argv[0] == "nft" && c.argv[1].starts_with("add table bridge"))
+            .expect("port security-reglerna saknas");
+        let text = &rules.argv[1];
+        assert!(text.starts_with(&format!("add table bridge {table}\n")));
+        assert!(text.contains("iifname \"v-pc1\" jump c0"));
+        assert!(text.contains("flags dynamic\n"));
+        assert!(text.contains("size 2"));
+        assert!(text.contains("log prefix \"natlabb ps v-pc1 \""));
+        // En misslyckad uppbyggnad tar bort tabellen igen.
+        assert_eq!(rules.undo.as_deref(), Some(&del[..]));
+        // Reglerna skrivs efter gränssnittet (portarna sitter i bryggan) och
+        // före routing.
+        let title = |s: &str| p.steps.iter().position(|st| st.title == s).unwrap();
+        assert!(title("Gränssnitt") < title("Port Security"));
+        assert!(title("Port Security") < title("Routing"));
+
+        // Stängs port security av tas tabellen bort och byggs inte igen.
+        let mut new = t.clone();
+        new.link_mut(l).unwrap().a.iface.port_security = None;
+        let d = diff_plan(&t, &new, &PlanOptions::default());
+        assert!(d.cmds().any(|c| c.argv == del));
+        assert!(
+            !d.cmds().any(|c| c.argv.len() == 2
+                && c.argv[0] == "nft"
+                && c.argv[1].starts_with("add table bridge"))
+        );
+    }
+
+    #[test]
+    fn port_security_byggs_inte_i_open_vswitch() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "sw0");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().a.iface.port_security = Some(crate::model::PortSecurity::default());
+        let p = build_plan(&t, &PlanOptions::default());
+        assert!(!lines(&p).iter().any(|x| x.contains("natlabb_ps_")));
     }
 
     #[test]

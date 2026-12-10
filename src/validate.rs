@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use crate::model::{Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
+use crate::model::{
+    Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan, mac_normalized,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -238,6 +240,7 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
                     port: true,
                 },
             );
+            check_port_security(out, n, l.id, &ifname, ep);
             check_subifaces(out, n, l.id, &ifname, ep, &mut all_addrs);
         }
     }
@@ -603,6 +606,79 @@ fn check_vlan(out: &mut Vec<Problem>, node: NodeId, link: Option<LinkId>, p: Vla
                 );
             }
         }
+    }
+}
+
+/// Port security: bara på en port i en switch. Fälten kontrolleras här så att
+/// planen kan skriva reglerna utan att tolka om texten.
+fn check_port_security(out: &mut Vec<Problem>, n: &Node, link: LinkId, ifname: &str, ep: &Endpoint) {
+    let Some(ps) = &ep.iface.port_security else {
+        return;
+    };
+    if !n.kind.is_switch() {
+        warning(
+            out,
+            Some(n.id),
+            Some(link),
+            format!("Port security på `{ifname}` används bara på en port i en switch och ignoreras."),
+        );
+        return;
+    }
+    if ps.max_macs == 0 || ps.max_macs > 4096 {
+        error(
+            out,
+            Some(n.id),
+            Some(link),
+            format!("Högsta antalet MAC-adresser på `{ifname}` måste vara mellan 1 och 4096."),
+        );
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for a in &ps.allowed {
+        match mac_normalized(a) {
+            Some(m) => {
+                if seen.contains(&m) {
+                    warning(
+                        out,
+                        Some(n.id),
+                        Some(link),
+                        format!("MAC-adressen `{m}` står två gånger bland de tillåtna på `{ifname}`."),
+                    );
+                } else {
+                    seen.push(m);
+                }
+            }
+            None => error(
+                out,
+                Some(n.id),
+                Some(link),
+                format!(
+                    "MAC-adressen `{}` på `{ifname}` är ogiltig. Skriv den som aa:bb:cc:dd:ee:ff.",
+                    a.trim()
+                ),
+            ),
+        }
+    }
+    if seen.len() > ps.max_macs as usize {
+        error(
+            out,
+            Some(n.id),
+            Some(link),
+            format!(
+                "`{ifname}` har {} tillåtna MAC-adresser men högst {} får användas. Höj högsta antalet.",
+                seen.len(),
+                ps.max_macs
+            ),
+        );
+    }
+    if n.kind == NodeKind::OvsSwitch {
+        warning(
+            out,
+            Some(n.id),
+            Some(link),
+            format!(
+                "Port security på `{ifname}` i Open vSwitch byggs ännu inte; porten lär sig som vanligt."
+            ),
+        );
     }
 }
 
@@ -2268,6 +2344,57 @@ mod tests {
         assert!(validate(&t).is_empty(), "{:?}", validate(&t));
         t.link_mut(l).unwrap().a.iface.vlan = VlanMode::Trunk(vec![]);
         assert!(has(&validate(&t), Severity::Error, "inga VLAN"));
+    }
+
+    #[test]
+    fn port_security_rules() {
+        use crate::model::{PortSecurity, PortSecurityAction};
+        let (mut t, _, l) = linux_switch_with_pc();
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 2,
+            allowed: vec!["02:00:00:00:00:AA".into()],
+            sticky: true,
+            violation: PortSecurityAction::Shutdown,
+        });
+        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        // Samma adress med små bokstäver är samma adress.
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 2,
+            allowed: vec!["02:00:00:00:00:aa".into(), "02:00:00:00:00:AA".into()],
+            ..PortSecurity::default()
+        });
+        assert!(has(&validate(&t), Severity::Warning, "står två gånger"));
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 1,
+            allowed: vec!["02:00:00:00:00:aa".into(), "02:00:00:00:00:bb".into()],
+            ..PortSecurity::default()
+        });
+        assert!(has(&validate(&t), Severity::Error, "högst 1 får användas"));
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 0,
+            allowed: vec!["inte-en-mac".into()],
+            ..PortSecurity::default()
+        });
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Error, "mellan 1 och 4096"));
+        assert!(has(&ps, Severity::Error, "är ogiltig"));
+        // Bara på en port i en switch.
+        let (mut t, _, _, l) = pc_pc();
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
+        assert!(has(
+            &validate(&t),
+            Severity::Warning,
+            "används bara på en port i en switch"
+        ));
+        // Open vSwitch byggs i ett senare steg, men inställningen får inte
+        // försvinna tyst.
+        let mut t = Topology::default();
+        let s = t.add_node(OvsSwitch, [0.0, 0.0]);
+        let a = t.add_node(Pc, [0.0, 0.0]);
+        let l = t.add_link(s, a);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity::default());
+        assert!(has(&validate(&t), Severity::Warning, "byggs ännu inte"));
     }
 
     #[test]

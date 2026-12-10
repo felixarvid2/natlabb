@@ -1337,6 +1337,88 @@ pub struct Iface {
     /// nätet byggs). `addrs` används inte då.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dhcp: bool,
+    /// Port security på en port i en switch. `None` = av: porten lär sig
+    /// alla MAC-adresser som vanligt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_security: Option<PortSecurity>,
+}
+
+/// Port security på en switchport: vilka MAC-adresser som får använda porten
+/// och vad som händer med de andra.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PortSecurity {
+    /// Högsta antal MAC-adresser på porten, statiska inräknade (1 till 4096).
+    #[serde(default = "one_mac")]
+    pub max_macs: u16,
+    /// Tillåtna MAC-adresser, utöver de som porten lär sig.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
+    /// Sant = lärda adresser ligger kvar (sticky). Falskt = de glöms efter
+    /// en stund utan trafik.
+    #[serde(default)]
+    pub sticky: bool,
+    /// Vad som händer när en främmande MAC-adress hörs på porten.
+    #[serde(default)]
+    pub violation: PortSecurityAction,
+}
+
+fn one_mac() -> u16 {
+    1
+}
+
+impl Default for PortSecurity {
+    fn default() -> Self {
+        PortSecurity {
+            max_macs: 1,
+            allowed: Vec::new(),
+            sticky: false,
+            violation: PortSecurityAction::Protect,
+        }
+    }
+}
+
+/// Åtgärden vid en överträdelse av port security.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PortSecurityAction {
+    /// Släpp paketet utan att räkna eller logga det.
+    #[default]
+    Protect,
+    /// Släpp paketet, räkna det och logga det.
+    Restrict,
+    /// Stäng av porten (tills den återställs).
+    Shutdown,
+}
+
+impl PortSecurityAction {
+    pub const ALL: [PortSecurityAction; 3] = [
+        PortSecurityAction::Protect,
+        PortSecurityAction::Restrict,
+        PortSecurityAction::Shutdown,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PortSecurityAction::Protect => "skydda",
+            PortSecurityAction::Restrict => "begränsa",
+            PortSecurityAction::Shutdown => "stäng av porten",
+        }
+    }
+}
+
+/// En MAC-adress med sex grupper om två hexadecimala siffror, t.ex.
+/// `aa:bb:cc:dd:ee:ff`.
+pub fn mac_ok(s: &str) -> bool {
+    let s = s.trim();
+    s.len() == 17
+        && s.split(':').count() == 6
+        && s.split(':')
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// MAC-adressen med små bokstäver, eller `None` om den inte är välformad.
+pub fn mac_normalized(s: &str) -> Option<String> {
+    mac_ok(s).then(|| s.trim().to_ascii_lowercase())
 }
 
 /// Ett VLAN-subgränssnitt, `<gränssnitt>.<vid>`.
@@ -2283,6 +2365,42 @@ mod tests {
         let old = r#"{"kind":"proxy","engine":"squid","port":0,"page":""}"#;
         let s: Service = serde_json::from_str(old).unwrap();
         assert!(s.allowed_networks.is_empty() && s.blocked_domains.is_empty());
+    }
+
+    #[test]
+    fn port_security_json() {
+        let mut t = Topology::default();
+        let s = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let p = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let l = t.add_link(s, p);
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            max_macs: 2,
+            allowed: vec!["02:00:00:00:00:AA".into()],
+            sticky: true,
+            violation: PortSecurityAction::Shutdown,
+        });
+        let json = t.to_json().unwrap();
+        assert!(json.contains("\"port_security\"") && json.contains("\"shutdown\""));
+        assert_eq!(Topology::from_json(&json).unwrap(), t);
+        // En gammal fil utan fältet läses som "port security av".
+        let old: Iface = serde_json::from_str(r#"{"name":"eth0"}"#).unwrap();
+        assert!(old.port_security.is_none());
+        assert_eq!(PortSecurity::default().max_macs, 1);
+        assert_eq!(PortSecurity::default().violation, PortSecurityAction::Protect);
+        assert_eq!(PortSecurityAction::Restrict.label(), "begränsa");
+    }
+
+    #[test]
+    fn mac_addresses_normalize() {
+        assert!(mac_ok("aa:bb:cc:dd:ee:ff"));
+        assert!(mac_ok("AA:BB:CC:DD:EE:FF"));
+        assert!(!mac_ok("aa:bb:cc:dd:ee"));
+        assert!(!mac_ok("aa:bb:cc:dd:ee:zz"));
+        assert_eq!(
+            mac_normalized("AA:BB:CC:DD:EE:FF").as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(mac_normalized("inte-en-mac"), None);
     }
 
     #[test]
