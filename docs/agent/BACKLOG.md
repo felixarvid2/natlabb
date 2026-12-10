@@ -240,12 +240,26 @@ Gemensamt för uppgifterna nedan:
   `src/mcp.rs` täcker dem. Mallen "Lastbalanserade webbservrar" (`lastbalanserare`) har två
   webbservrar, en lastbalanserare med båda som backends och en klient, nät 10.40.0.0/24, med ett
   enhetstest. README beskriver fälten, mallen och kommandoraden, och mallistan har en ny rad.
-- [ ] Databasserver (PostgreSQL).
+- [x] Databasserver (PostgreSQL).
   Tjänst databas med PostgreSQL: `initdb` i tjänstens datakatalog som användaren `postgres`,
   egen `postgresql.conf`/`pg_hba.conf` (lyssna på nodens adresser, tillåt valda nät), databasnamn,
   användare och lösenord, valfri SQL att köra vid start. Hitta binärerna under
   `/usr/lib/postgresql/<version>/bin`. Palettpost "Databasserver". Riktigt test: `psql` från en
   annan dator i labbet kör `SELECT 1` mot servern.
+  Klart: `ServiceKind::Database` och `ServiceEngine::Postgres` med fälten `database`, `db_user`,
+  `db_password`, `allowed_networks` och `sql`. `src/postgres.rs` hittar den nyaste versionen under
+  `/usr/lib/postgresql/<version>/bin`, skapar klustret med `initdb` som `postgres`, skriver egen
+  `postgresql.conf` (lyssnar på `*` i nodens namnrymd), `pg_hba.conf` (lokal socket och localhost
+  utan lösenord, valda nät med scram-sha-256), `init.sql` och `start.sql`, startar servern med
+  `setpriv --reuid=postgres` och kör SQL:en vid start. Planen skriver och startar tjänsten efter
+  adresserna, stoppar den vid nedrivning och ändring (med `undo`), `allow.rs` tillåter bara de fasta
+  skripten och deras filer, `deps.rs` och paketets `Suggests` har `postgresql`, och `validate`
+  varnar för felformade namn, lösenord, nät, en nod utan adress och en motor som inte passar.
+  Palettposten "Databasserver", inspektorns fält och liveinfon är på plats, och `Edit::SetDevice`
+  har `service_database`, `service_db_user`, `service_db_password`, `service_allowed_networks` och
+  `service_sql` (även i MCP-schemat). `tests/real_services.rs` kör `SELECT 1` och tabellen från
+  SQL:en med `psql` från en annan dator, nekar ett fel lösenord och kontrollerar nedrivningen.
+  README har ett avsnitt om databasserver.
 - [ ] Proxyserver (Squid och Tinyproxy).
   Tjänst proxy med motor Squid **och** Tinyproxy: port, vilka nät som får använda den, valfri
   lista med blockerade domäner, åtkomstlogg i liveinfon. Palettpost "Proxyserver". Riktigt test:

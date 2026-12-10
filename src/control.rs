@@ -168,6 +168,17 @@ pub enum Edit {
         service_algorithm: Option<BalanceAlgorithm>,
         /// Bara för en lastbalanserare: kontrollera att backend-servrarna svarar.
         service_health_check: Option<bool>,
+        /// Bara för en databasserver: databasens namn (tomt = `natlabb`).
+        service_database: Option<String>,
+        /// Bara för en databasserver: användaren (tom = `natlabb`).
+        service_db_user: Option<String>,
+        /// Bara för en databasserver: lösenordet (tomt = `natlabb`).
+        service_db_password: Option<String>,
+        /// Bara för en databasserver: näten som får ansluta (CIDR). Ersätter
+        /// listan; tom lista = bara noden själv.
+        service_allowed_networks: Option<Vec<String>>,
+        /// Bara för en databasserver: SQL som körs mot databasen vid start.
+        service_sql: Option<String>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -500,6 +511,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_backends,
             service_algorithm,
             service_health_check,
+            service_database,
+            service_db_user,
+            service_db_password,
+            service_allowed_networks,
+            service_sql,
             nameservers,
         } => {
             let id = find_node(t, name)?;
@@ -510,6 +526,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_listen.is_some();
             let balancer_fields =
                 service_backends.is_some() || service_algorithm.is_some() || service_health_check.is_some();
+            let db_fields = service_database.is_some()
+                || service_db_user.is_some()
+                || service_db_password.is_some()
+                || service_allowed_networks.is_some()
+                || service_sql.is_some();
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -544,13 +565,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_port.is_some()
                 || service_page.is_some()
                 || dns_fields
-                || balancer_fields)
+                || balancer_fields
+                || db_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
-                    "service_engine, service_port, service_page, DNS-fälten och \
-                     lastbalanserarfälten gäller en dator, router eller värd med egen \
-                     namnrymd, inte {}.",
+                    "service_engine, service_port, service_page, DNS-fälten, \
+                     lastbalanserarfälten och databasfälten gäller en dator, router eller värd med \
+                     egen namnrymd, inte {}.",
                     kind.label()
                 );
             }
@@ -580,11 +602,60 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     e.label()
                 );
             }
+            if let Some(e) = service_engine
+                && db_fields
+                && *e != ServiceEngine::Postgres
+            {
+                bail!(
+                    "service_database, service_db_user, service_db_password, \
+                     service_allowed_networks och service_sql gäller en databasserver, men \
+                     service_engine är {}.",
+                    e.label()
+                );
+            }
             if dns_fields && balancer_fields {
                 bail!(
                     "DNS-fälten och lastbalanserarfälten kan inte sättas i samma ändring, eftersom \
                      en tjänst är antingen en DNS-server eller en lastbalanserare."
                 );
+            }
+            if db_fields && (dns_fields || balancer_fields) {
+                bail!(
+                    "Databasfälten kan inte sättas i samma ändring som DNS-fälten eller \
+                     lastbalanserarfälten, eftersom en tjänst bara är ett slags tjänst."
+                );
+            }
+            if let Some(db) = &service_database
+                && !db.trim().is_empty()
+                && !crate::postgres::name_ok(db.trim())
+            {
+                bail!(
+                    "Databasnamnet \"{}\" får bara ha gemener, siffror och _ (högst 63 tecken).",
+                    db.trim()
+                );
+            }
+            if let Some(u) = &service_db_user
+                && !u.trim().is_empty()
+                && !crate::postgres::name_ok(u.trim())
+            {
+                bail!(
+                    "Databasanvändaren \"{}\" får bara ha gemener, siffror och _ (högst 63 tecken).",
+                    u.trim()
+                );
+            }
+            if let Some(p) = &service_db_password
+                && !p.is_empty()
+                && !crate::postgres::password_ok(p)
+            {
+                bail!("Databaslösenordet får inte innehålla styrtecken (högst 128 tecken).");
+            }
+            if let Some(nets) = &service_allowed_networks {
+                for n in nets {
+                    let n = n.trim();
+                    if !n.is_empty() && crate::postgres::network_ok(n).is_none() {
+                        bail!("Nätet \"{n}\" är inte ett giltigt nät (t.ex. 10.0.0.0/24).");
+                    }
+                }
             }
             if let Some(ns) = &nameservers {
                 for a in ns {
@@ -784,6 +855,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_page.is_some()
                 || dns_fields
                 || balancer_fields
+                || db_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -866,6 +938,41 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Some(h) = service_health_check {
                         s.health_check = *h;
                         parts.push(format!("hälsokontroll {}", if *h { "på" } else { "av" }));
+                    }
+                }
+                if db_fields {
+                    if s.kind != ServiceKind::Database {
+                        // Databasfälten gör tjänsten till en databasserver.
+                        // En ny tjänst får PostgreSQL när ingen motor angavs.
+                        if service_engine.is_none() && (created || !s.engine.suits(ServiceKind::Database)) {
+                            s.engine = ServiceEngine::Postgres;
+                        }
+                        s.kind = ServiceKind::Database;
+                        parts.push("tjänsten blir en databasserver".into());
+                    }
+                    if let Some(d) = service_database {
+                        s.database = d.trim().to_string();
+                        parts.push("databasens namn".into());
+                    }
+                    if let Some(u) = service_db_user {
+                        s.db_user = u.trim().to_string();
+                        parts.push("databasens användare".into());
+                    }
+                    if let Some(p) = service_db_password {
+                        s.db_password = p.to_string();
+                        parts.push("databasens lösenord".into());
+                    }
+                    if let Some(nets) = service_allowed_networks {
+                        s.allowed_networks = nets
+                            .iter()
+                            .map(|n| n.trim().to_string())
+                            .filter(|n| !n.is_empty())
+                            .collect();
+                        parts.push("databasens tillåtna nät".into());
+                    }
+                    if let Some(q) = service_sql {
+                        s.sql = q.to_string();
+                        parts.push("databasens SQL".into());
                     }
                 }
             }
@@ -2345,6 +2452,116 @@ mod tests {
         let e = apply(
             &mut t,
             json!({"op": "set_device", "name": "sw", "service_algorithm": "roundrobin"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_database() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "db1"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1", "service_engine": "postgres",
+                   "service_database": "skolan", "service_db_user": "lisa",
+                   "service_db_password": "hemlig",
+                   "service_allowed_networks": ["10.81.0.0/24", " 10.82.0.0/24 "],
+                   "service_sql": "SELECT 1;"}),
+        )
+        .unwrap();
+        let s = &node(&t, "db1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].kind, s[0].engine),
+            (ServiceKind::Database, ServiceEngine::Postgres)
+        );
+        assert_eq!(s[0].database, "skolan");
+        assert_eq!(s[0].db_user, "lisa");
+        assert_eq!(s[0].db_password, "hemlig");
+        assert_eq!(s[0].allowed_networks, ["10.81.0.0/24", "10.82.0.0/24"]);
+        assert_eq!(s[0].sql, "SELECT 1;");
+        // Bara SQL:en ändras; de andra fälten är kvar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1", "service_sql": "SELECT 2;"}),
+        )
+        .unwrap();
+        let s = &node(&t, "db1").ns.services[0];
+        assert_eq!(s.sql, "SELECT 2;");
+        assert_eq!(s.database, "skolan");
+
+        // Utan motor blir en ny tjänst en databasserver med PostgreSQL.
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "db2"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db2", "service_database": "data"}),
+        )
+        .unwrap();
+        let s = &node(&t, "db2").ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine),
+            (ServiceKind::Database, ServiceEngine::Postgres)
+        );
+        assert_eq!(s.database, "data");
+
+        // Fel motor, felformade namn och nät nekas.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1", "service_engine": "nginx",
+                   "service_database": "skolan"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("service_engine"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1", "service_database": "Skolan"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Databasnamnet"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1", "service_db_user": "1lisa"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Databasanvändaren"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1", "service_db_password": "a\nb"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("styrtecken"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1",
+                   "service_allowed_networks": ["10.0.0.1/33"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("giltigt nät"), "{e}");
+        // Databasfälten hör inte ihop med DNS- eller lastbalanserarfälten.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "db1",
+                   "service_database": "x", "service_algorithm": "roundrobin"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Databasfälten"), "{e}");
+        // En switch har ingen namnrymd att köra databasen i.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw", "service_database": "x"}),
         )
         .unwrap_err()
         .to_string();

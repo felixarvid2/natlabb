@@ -1126,7 +1126,7 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
-            if crate::deps::find_in_path(s.engine.program()).is_none() {
+            if !crate::services::installed(s.engine) {
                 warning(
                     out,
                     Some(n.id),
@@ -1145,6 +1145,31 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // Databasens namn, användare, lösenord, nät och SQL.
+            if s.kind == crate::model::ServiceKind::Database {
+                for message in crate::postgres::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+        }
+        // En databasserver kan bara frågas på en adress.
+        if let Some(d) =
+            n.ns.services
+                .iter()
+                .find(|s| s.kind == crate::model::ServiceKind::Database)
+            && crate::services::node_addr(t, n).is_none()
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "{} i {} har ingen IPv4-adress, så ingen annan dator kan ansluta till databasen. \
+                     Ge enheten en adress.",
+                    d.kind.label(),
+                    n.name
+                ),
+            );
         }
         // Bara en webbserver har en startsida som behöver en adress.
         if let Some(w) =
@@ -2828,6 +2853,44 @@ mod tests {
         }];
         let ps = validate(&t);
         assert!(!has(&ps, Severity::Warning, "backend"), "{ps:?}");
+    }
+
+    #[test]
+    fn database_problems_warn_but_do_not_stop_the_build() {
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Database,
+            engine: crate::model::ServiceEngine::Postgres,
+            ..crate::model::Service::default()
+        };
+        // Ett tomt nät och standardvärdena är inga problem.
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "Databasnamnet"), "{ps:?}");
+        // Felformade namn, lösenord och nät ger varningar, inte fel.
+        t.node_mut(p).unwrap().ns.services[0].database = "Skolan".into();
+        t.node_mut(p).unwrap().ns.services[0].db_user = "1lisa".into();
+        t.node_mut(p).unwrap().ns.services[0].db_password = "a\nb".into();
+        t.node_mut(p).unwrap().ns.services[0].allowed_networks = vec!["ont-nat".into()];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "Databasnamnet"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "Databasanvändaren"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "Lösenordet"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "giltigt nät"), "{ps:?}");
+        // En nod utan adress kan inte frågas av någon annan dator.
+        let (mut t2, _) = service_net();
+        t2.node_mut(p).unwrap().ns.services[0] = crate::model::Service {
+            kind: crate::model::ServiceKind::Database,
+            engine: crate::model::ServiceEngine::Postgres,
+            ..crate::model::Service::default()
+        };
+        for l in &mut t2.links {
+            l.b.iface.addrs.clear();
+        }
+        let ps = validate(&t2);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen IPv4-adress"), "{ps:?}");
     }
 
     #[test]

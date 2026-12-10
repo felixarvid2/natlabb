@@ -307,6 +307,11 @@ fn set_device(
         service_backends: None,
         service_algorithm: None,
         service_health_check: None,
+        service_database: None,
+        service_db_user: None,
+        service_db_password: None,
+        service_allowed_networks: None,
+        service_sql: None,
         nameservers: None,
     }
 }

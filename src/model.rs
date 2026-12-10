@@ -160,11 +160,18 @@ pub enum Appliance {
     Dns,
     /// En dator med en lastbalanserare (HAProxy som standard).
     Lastbalanserare,
+    /// En dator med en databasserver (PostgreSQL).
+    Databasserver,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 3] = [Appliance::Webbserver, Appliance::Dns, Appliance::Lastbalanserare];
+    pub const ALL: [Appliance; 4] = [
+        Appliance::Webbserver,
+        Appliance::Dns,
+        Appliance::Lastbalanserare,
+        Appliance::Databasserver,
+    ];
 
     /// Namnet i paletten och i inspektorn.
     pub fn label(self) -> &'static str {
@@ -173,6 +180,7 @@ impl Appliance {
             Appliance::Webbserver => "Webbserver",
             Appliance::Dns => "DNS-server",
             Appliance::Lastbalanserare => "Lastbalanserare",
+            Appliance::Databasserver => "Databasserver",
         }
     }
 
@@ -195,15 +203,22 @@ impl Appliance {
                 "En dator med en lastbalanserare (HAProxy eller Nginx) som delar trafiken mellan \
                  webbservrarna i labbet. Välj backends i egenskapspanelen",
             ),
+            Appliance::Databasserver => (
+                "dator med databas",
+                "En dator med en databasserver (PostgreSQL) som svarar på SQL-frågor. Koppla den \
+                 till en switch, ange databas, användare och lösenord och fråga den med psql",
+            ),
         }
     }
 
     /// Enhetstypen förinställningen skapar.
     pub fn node_kind(self) -> NodeKind {
         match self {
-            Appliance::None | Appliance::Webbserver | Appliance::Dns | Appliance::Lastbalanserare => {
-                NodeKind::Pc
-            }
+            Appliance::None
+            | Appliance::Webbserver
+            | Appliance::Dns
+            | Appliance::Lastbalanserare
+            | Appliance::Databasserver => NodeKind::Pc,
         }
     }
 
@@ -230,6 +245,14 @@ impl Appliance {
                 engine: ServiceEngine::Haproxy,
                 ..Service::default()
             }),
+            Appliance::Databasserver => n.ns.services.push(Service {
+                kind: ServiceKind::Database,
+                engine: ServiceEngine::Postgres,
+                database: "natlabb".into(),
+                db_user: "natlabb".into(),
+                db_password: "natlabb".into(),
+                ..Service::default()
+            }),
         }
     }
 }
@@ -245,16 +268,24 @@ pub enum ServiceKind {
     Dns,
     /// En lastbalanserare med HAProxy eller Nginx.
     Balancer,
+    /// En databasserver med PostgreSQL.
+    Database,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 3] = [ServiceKind::Web, ServiceKind::Dns, ServiceKind::Balancer];
+    pub const ALL: [ServiceKind; 4] = [
+        ServiceKind::Web,
+        ServiceKind::Dns,
+        ServiceKind::Balancer,
+        ServiceKind::Database,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ServiceKind::Web => "webbservern",
             ServiceKind::Dns => "DNS-servern",
             ServiceKind::Balancer => "lastbalanseraren",
+            ServiceKind::Database => "databasservern",
         }
     }
 
@@ -263,6 +294,7 @@ impl ServiceKind {
         match self {
             ServiceKind::Web | ServiceKind::Balancer => 80,
             ServiceKind::Dns => 53,
+            ServiceKind::Database => 5432,
         }
     }
 }
@@ -278,18 +310,22 @@ pub enum ServiceEngine {
     Dnsmasq,
     /// Lastbalanseraren HAProxy.
     Haproxy,
+    /// Databasservern PostgreSQL.
+    Postgres,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 5] = [
+    pub const ALL: [ServiceEngine; 6] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
         ServiceEngine::Dnsmasq,
         ServiceEngine::Haproxy,
+        ServiceEngine::Postgres,
     ];
 
-    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`).
+    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`
+    /// eller `postgres`).
     pub fn program(self) -> &'static str {
         match self {
             ServiceEngine::Nginx => "nginx",
@@ -297,6 +333,7 @@ impl ServiceEngine {
             ServiceEngine::Bind9 => "named",
             ServiceEngine::Dnsmasq => "dnsmasq",
             ServiceEngine::Haproxy => "haproxy",
+            ServiceEngine::Postgres => "postgres",
         }
     }
 
@@ -308,6 +345,7 @@ impl ServiceEngine {
             ServiceEngine::Bind9 => "bind9",
             ServiceEngine::Dnsmasq => "dnsmasq",
             ServiceEngine::Haproxy => "haproxy",
+            ServiceEngine::Postgres => "postgresql",
         }
     }
 
@@ -318,6 +356,7 @@ impl ServiceEngine {
             ServiceEngine::Bind9 => "Bind9",
             ServiceEngine::Dnsmasq => "Dnsmasq",
             ServiceEngine::Haproxy => "HAProxy",
+            ServiceEngine::Postgres => "PostgreSQL",
         }
     }
 
@@ -327,6 +366,7 @@ impl ServiceEngine {
             ServiceEngine::Nginx | ServiceEngine::Apache => ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => ServiceKind::Dns,
             ServiceEngine::Haproxy => ServiceKind::Balancer,
+            ServiceEngine::Postgres => ServiceKind::Database,
         }
     }
 
@@ -338,6 +378,7 @@ impl ServiceEngine {
             ServiceEngine::Apache => kind == ServiceKind::Web,
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
+            ServiceEngine::Postgres => kind == ServiceKind::Database,
         }
     }
 
@@ -498,6 +539,21 @@ pub struct Service {
     /// Kontrollerar lastbalanseraren att backend-servrarna svarar? Standard: ja.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub health_check: bool,
+    /// Databasens namn för en databasserver. Tom = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub database: String,
+    /// Användaren databasservern skapar. Tom = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub db_user: String,
+    /// Användarens lösenord. Tom = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub db_password: String,
+    /// Nät (CIDR) som får ansluta till databasen. Tomt = bara lokalt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_networks: Vec<String>,
+    /// SQL som körs mot databasen vid start. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sql: String,
 }
 
 impl Default for Service {
@@ -513,6 +569,11 @@ impl Default for Service {
             backends: Vec::new(),
             algorithm: BalanceAlgorithm::default(),
             health_check: true,
+            database: String::new(),
+            db_user: String::new(),
+            db_password: String::new(),
+            allowed_networks: Vec::new(),
+            sql: String::new(),
         }
     }
 }
@@ -1461,6 +1522,62 @@ mod tests {
         let s = t.to_json().unwrap();
         assert!(s.contains("\"appliance\": \"lastbalanserare\""));
         assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn databasforinstallningen_skapar_en_databasserver() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Databasserver, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Pc);
+        assert_eq!(n.appliance, Appliance::Databasserver);
+        assert_eq!(
+            n.ns.services,
+            vec![Service {
+                kind: ServiceKind::Database,
+                engine: ServiceEngine::Postgres,
+                database: "natlabb".into(),
+                db_user: "natlabb".into(),
+                db_password: "natlabb".into(),
+                ..Service::default()
+            }]
+        );
+        assert_eq!(Appliance::Databasserver.label(), "Databasserver");
+        assert_eq!(Appliance::Databasserver.node_kind(), NodeKind::Pc);
+        assert!(Appliance::ALL.contains(&Appliance::Databasserver));
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"databasserver\""));
+        assert!(s.contains("\"database\": \"natlabb\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn databasmotorn_och_standardvardena() {
+        assert!(ServiceEngine::Postgres.suits(ServiceKind::Database));
+        assert!(!ServiceEngine::Postgres.suits(ServiceKind::Web));
+        assert!(!ServiceEngine::Nginx.suits(ServiceKind::Database));
+        assert_eq!(
+            ServiceEngine::for_kind(ServiceKind::Database),
+            vec![ServiceEngine::Postgres]
+        );
+        assert_eq!(
+            ServiceEngine::from_program("postgres"),
+            Some(ServiceEngine::Postgres)
+        );
+        assert_eq!(ServiceEngine::Postgres.package(), "postgresql");
+        assert_eq!(ServiceEngine::Postgres.label(), "PostgreSQL");
+        assert_eq!(ServiceEngine::Postgres.kind(), ServiceKind::Database);
+        assert_eq!(ServiceKind::Database.port(), 5432);
+        assert_eq!(ServiceKind::Database.label(), "databasservern");
+        // En gammal tjänst utan databaskfälten får tomma standardvärden,
+        // och de skrivs inte ut när de är tomma.
+        let old = r#"{"kind":"database","engine":"postgres","port":0,"page":""}"#;
+        let s: Service = serde_json::from_str(old).unwrap();
+        assert!(s.database.is_empty() && s.db_user.is_empty());
+        assert!(s.db_password.is_empty() && s.allowed_networks.is_empty());
+        assert!(s.sql.is_empty());
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(!out.contains("\"database\":"));
     }
 
     #[test]

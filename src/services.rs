@@ -330,6 +330,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if s.kind == ServiceKind::Dns {
         return crate::dns::config(n, index);
     }
+    if crate::postgres::is_database(s) {
+        return crate::postgres::config(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
@@ -383,6 +386,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if s.kind == ServiceKind::Dns {
         return crate::dns::setup_argv(n, index);
     }
+    if crate::postgres::is_database(s) {
+        return crate::postgres::setup_argv(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);
     [
@@ -411,12 +417,25 @@ pub fn is_start(p: &str) -> bool {
     engine_of(p).is_some()
 }
 
+/// Är motorns program installerat? PostgreSQL ligger under
+/// `/usr/lib/postgresql/<version>/bin` och finns därför inte i `PATH`.
+pub fn installed(e: ServiceEngine) -> bool {
+    if e == ServiceEngine::Postgres {
+        crate::postgres::installed()
+    } else {
+        crate::deps::find_in_path(e.program()).is_some()
+    }
+}
+
 /// argv (utan `ip netns exec`) som startar tjänsten i bakgrunden. Programmet
 /// skriver sin pid-fil i tjänstens katalog.
 pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     let s = &n.ns.services[index];
     if s.kind == ServiceKind::Dns {
         return crate::dns::start_argv(n, index);
+    }
+    if crate::postgres::is_database(s) {
+        return crate::postgres::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -456,6 +475,9 @@ pub fn stop_argv(n: &Node, index: usize) -> Vec<String> {
 
 /// Som `stop_argv`, men för en tjänst som redan är lånad (inspektorn).
 pub fn stop_argv_for(node: &str, s: &Service, index: usize) -> Vec<String> {
+    if crate::postgres::is_database(s) {
+        return crate::postgres::stop_argv(node, s, index);
+    }
     [
         "sh".to_string(),
         "-c".to_string(),
@@ -499,6 +521,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             _ => Vec::new(),
         };
     }
+    if crate::postgres::is_database(s) {
+        return vec![("error.log", p.error)];
+    }
     vec![("access.log", p.log), ("error.log", p.error)]
 }
 
@@ -521,6 +546,14 @@ pub fn in_ns(n: &Node, argv: Vec<String>) -> Vec<String> {
 /// Pid-filen som ett start- eller stoppkommando gäller, om det är en tjänst.
 /// `annotate` använder den för att ge starten ett ångra-kommando.
 pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
+    // Databasserverns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::postgres::start_script()
+        && *name == crate::postgres::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     if !argv.first().is_some_and(|p| is_start(p)) {
         return None;
     }
@@ -552,6 +585,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         ["ip", "netns", "exec", ns, prog, ..] => (*ns, *prog),
         _ => return None,
     };
+    // Databasservern startar med ett fast skript (den får inte köras som root).
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::postgres::start_script()
+        && *name == crate::postgres::START_NAME
+    {
+        let kind = ServiceKind::Database;
+        let e = ServiceEngine::Postgres;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
     let e = engine_of(prog)?;
     let kind = service_kind(t, ns, e, &a).unwrap_or_else(|| e.kind());
     Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()))
@@ -948,6 +990,72 @@ mod tests {
             Some("startar webbservern (Nginx) på pc1")
         );
         assert!(start_line(&Topology::default(), &["ip".to_string(), "addr".to_string()]).is_none());
+    }
+
+    #[test]
+    fn databasserverns_kommandon() {
+        let mut n = node();
+        n.ns.services[0] = Service {
+            kind: ServiceKind::Database,
+            engine: ServiceEngine::Postgres,
+            database: "skolan".into(),
+            db_user: "lisa".into(),
+            db_password: "hemlig".into(),
+            allowed_networks: vec!["10.80.1.0/24".into()],
+            ..Service::default()
+        };
+        // Konfigurationen skrivs av det fasta skriptet.
+        let a = setup_argv(&n, 0, "10.80.1.1");
+        if crate::postgres::bin_dir().is_none() {
+            assert!(a.is_empty() && start_argv(&n, 0).is_empty());
+            return;
+        }
+        assert_eq!(
+            &a[..4],
+            ["sh", "-c", crate::postgres::setup_script(), "natlabb-postgres"]
+        );
+        let s = start_argv(&n, 0);
+        assert_eq!(
+            &s[..4],
+            [
+                "sh",
+                "-c",
+                crate::postgres::start_script(),
+                "natlabb-postgres-start"
+            ]
+        );
+        let sv: Vec<&str> = s.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/pc1/s0/service.pid")
+        );
+        // Stoppet stoppar serverprocessen med pid-filen.
+        let stop = stop_argv(&n, 0);
+        assert_eq!(
+            &stop[..4],
+            [
+                "sh",
+                "-c",
+                crate::postgres::stop_script(),
+                "natlabb-postgres-stop"
+            ]
+        );
+        assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
+        assert_eq!(
+            log_paths(&n, 0),
+            vec![("error.log", "/run/natlabb/svc/pc1/s0/error.log".to_string())]
+        );
+        assert_eq!(
+            describe(&n.ns.services[0]),
+            "databasservern (PostgreSQL) på port 5432"
+        );
+        let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+        argv.extend(s);
+        assert_eq!(
+            start_line(&Topology::default(), &argv).as_deref(),
+            Some("startar databasservern (PostgreSQL) på pc1")
+        );
+        assert!(installed(ServiceEngine::Postgres) || crate::postgres::bin_dir().is_none());
     }
 
     #[test]

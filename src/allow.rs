@@ -68,6 +68,12 @@
 //!   `zones/NAMN.zone`. Skriptet som skriver nodens `resolv.conf` är fast
 //!   och får bara ett giltigt namnrymdsnamn och giltiga adresser; det
 //!   skriver bara under `/etc/netns`.
+//! - **Databas.** PostgreSQL:s tre skript är fasta. Skriptet som skapar
+//!   klustret får en tjänstekatalog, en programkatalog under
+//!   `/usr/lib/postgresql/<version>/bin` och base64-kodat innehåll till
+//!   `service.conf`, `pg_hba.conf`, `init.sql` och `start.sql`. Startskriptet
+//!   får dessutom porten och giltiga databas- och användarnamn, och
+//!   stoppskriptet bara en pid-fil i tjänstekatalogen.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -1689,6 +1695,9 @@ enum Script {
     ServiceStop,
     DnsSetup,
     DnsResolv,
+    PostgresSetup,
+    PostgresStart,
+    PostgresStop,
     Pcap,
     Fdb,
     AzInstall,
@@ -1732,6 +1741,24 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::DnsResolv,
+        );
+        add(
+            ["sh", "-c", crate::postgres::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::PostgresSetup,
+        );
+        add(
+            ["sh", "-c", crate::postgres::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::PostgresStart,
+        );
+        add(
+            ["sh", "-c", crate::postgres::stop_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::PostgresStop,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         let p = crate::capture::Point {
@@ -1904,6 +1931,90 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::PostgresSetup => {
+            let [n, dir, bin, pairs @ ..] = rest else {
+                return Err(
+                    "databasskriptet tar katalog, programkatalog och par av filnamn och innehåll".into(),
+                );
+            };
+            if n != crate::postgres::SETUP_NAME {
+                return Err("databasskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "databasskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if !crate::postgres::bin_dir_ok(bin) {
+                return Err(format!(
+                    "PostgreSQL:s programkatalog {} ligger inte under {}",
+                    short(bin),
+                    crate::postgres::VERSION_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("databasskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::postgres::file_ok(&pair[0]) {
+                    return Err(format!("databasskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::PostgresStart => {
+            let [n, dir, bin, port, user, db] = rest else {
+                return Err(
+                    "databasens startskript tar katalog, programkatalog, port, användare och databas".into(),
+                );
+            };
+            if n != crate::postgres::START_NAME {
+                return Err("databasens startskript har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "databasens katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if !crate::postgres::bin_dir_ok(bin) {
+                return Err(format!(
+                    "PostgreSQL:s programkatalog {} ligger inte under {}",
+                    short(bin),
+                    crate::postgres::VERSION_DIR
+                ));
+            }
+            need_num("Porten", port)?;
+            if !crate::postgres::name_ok(user) {
+                return Err(format!(
+                    "Databasanvändaren \"{}\" är inte giltig (bara gemener, siffror och _)",
+                    short(user)
+                ));
+            }
+            if !crate::postgres::name_ok(db) {
+                return Err(format!(
+                    "Databasnamnet \"{}\" är inte giltigt (bara gemener, siffror och _)",
+                    short(db)
+                ));
+            }
+            Ok(())
+        }
+        Script::PostgresStop => match rest {
+            [n, pid] if n == crate::postgres::STOP_NAME => {
+                if !crate::services::path_ok(pid) || !pid.ends_with("/service.pid") {
+                    return Err(format!(
+                        "databasens pid-fil {} ligger inte i en tjänstekatalog",
+                        short(pid)
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err("databasens stoppskript tar en pid-fil".into()),
+        },
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
                 need_engine(e)?;
@@ -3389,5 +3500,120 @@ mod tests {
         let mut bad = crate::container::rm_argv(crate::model::Engine::Podman, "x");
         bad.push("extra".into());
         assert!(check_with(&bad, &fake()).is_err());
+    }
+
+    fn postgres_lab() -> Topology {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "db1".into();
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.81.0.1/24".into()];
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Database,
+            engine: crate::model::ServiceEngine::Postgres,
+            database: "skolan".into(),
+            db_user: "lisa".into(),
+            db_password: "hemlig".into(),
+            allowed_networks: vec!["10.81.0.0/24".into()],
+            sql: "SELECT 1;".into(),
+            ..crate::model::Service::default()
+        }];
+        t
+    }
+
+    #[test]
+    fn database_commands_are_allowed() {
+        let t = postgres_lab();
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&t, &Topology::default(), &opts),
+            plan::diff_plan(&Topology::default(), &t, &opts),
+        ] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+            cmds.extend(
+                p.restore
+                    .iter()
+                    .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+            );
+        }
+        all_ok("databas", &cmds);
+        if crate::postgres::bin_dir().is_some() {
+            assert!(
+                cmds.iter()
+                    .any(|c| c.contains(&crate::postgres::SETUP_NAME.to_string())),
+                "{cmds:?}"
+            );
+            assert!(
+                cmds.iter()
+                    .any(|c| c.contains(&crate::postgres::START_NAME.to_string())),
+                "{cmds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn database_script_args_are_locked_down() {
+        let t = postgres_lab();
+        let n = t.nodes.iter().find(|n| n.name == "db1").unwrap();
+        let setup = crate::postgres::setup_argv(n, 0);
+        let start = crate::postgres::start_argv(n, 0);
+        let stop = crate::postgres::stop_argv(&n.name, &n.ns.services[0], 0);
+        if setup.is_empty() {
+            // Utan PostgreSQL blir det inga kommandon att kontrollera.
+            assert!(start.is_empty());
+            return;
+        }
+        assert!(check_with(&setup, &fake()).is_ok());
+        assert!(check_with(&start, &fake()).is_ok());
+        assert!(check_with(&stop, &fake()).is_ok());
+        // Fel katalog, fel skriptnamn och fel programkatalog nekas.
+        let mut bad = setup.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[5] = "/usr/lib/postgresql/../bin".into();
+        assert!(check(&bad).is_err());
+        // Bara de fyra filerna får skrivas, med base64-kodat innehåll.
+        let mut bad = setup.clone();
+        bad[6] = "postgresql.conf".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[7] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad.push("start.sql".into());
+        assert!(check(&bad).is_err());
+        // Startskriptet tar bara port, ett giltigt användarnamn och databasnamn.
+        let mut bad = start.clone();
+        bad[6] = "x".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[7] = "Lisa".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[8] = "skolan;drop".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[4] = "/etc".into();
+        assert!(check(&bad).is_err());
+        // Stoppskriptet tar bara en pid-fil i tjänstekatalogen.
+        let mut bad = stop.clone();
+        bad[4] = "/etc/x.pid".into();
+        assert!(check(&bad).is_err());
+        let mut bad = stop;
+        bad[4] = "/run/natlabb/svc/db1/s0/service.conf".into();
+        assert!(check(&bad).is_err());
+        // Skriptets text får inte ändras.
+        let mut bad = setup;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
     }
 }
