@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 30] = [
+static TOOLS: [Tool; 31] = [
     tool(
         "ip",
         "iproute2",
@@ -72,6 +72,12 @@ static TOOLS: [Tool; 30] = [
         "dmesg",
         "util-linux",
         "läser de loggade brandväggspaketen i liveinfon",
+        false,
+    ),
+    tool(
+        "setsid",
+        "util-linux",
+        "kopplar loss port security-vakten från bygget",
         false,
     ),
     tool(
@@ -321,6 +327,10 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "dmesg" && x.package == "util-linux" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "setsid" && x.package == "util-linux" && !x.manual)
         );
     }
 

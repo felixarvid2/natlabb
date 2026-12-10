@@ -11,6 +11,7 @@ use super::*;
 use crate::addressing;
 use crate::control::{self, ControlServer, Pending, Request, Response};
 use crate::deps::{self, Tool as DepTool};
+use crate::portsecurity;
 use crate::services;
 use crate::vm::{self, Prepared};
 
@@ -162,6 +163,44 @@ impl App {
                 })
             };
             let _ = tx.send(r);
+        });
+        self.feat.svc_ops.push(SvcOp { what, rx });
+    }
+
+    /// Återställer en switchport: tömmer de inlärda adresserna, nollställer
+    /// överträdelserna och slår på porten igen. Körs i bakgrunden.
+    pub(super) fn port_security_reset(&mut self, id: NodeId, ifname: String) {
+        if self.applied.is_none() {
+            self.message("Nätet är inte byggt", "Bygg nätet först, så att porten finns.");
+            return;
+        }
+        let Some(exec) = self.live_exec() else {
+            self.message(
+                "Inte ansluten",
+                "Tryck på Anslut i verktygsfältet och försök igen.",
+            );
+            return;
+        };
+        let Some(cmds) = portsecurity::reset_argv(&self.topo, id, &ifname) else {
+            return;
+        };
+        let what = format!("Återställningen av {ifname}");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for argv in cmds {
+                let o = exec.run_blocking(argv, Duration::from_secs(8));
+                if !o.ok() {
+                    let e = o.stderr.trim();
+                    let e = if e.is_empty() {
+                        "kommandot misslyckades".to_string()
+                    } else {
+                        e.to_string()
+                    };
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+            let _ = tx.send(Ok(()));
         });
         self.feat.svc_ops.push(SvcOp { what, rx });
     }

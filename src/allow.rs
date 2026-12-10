@@ -470,6 +470,9 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::RUN_DIR
                     || d == crate::services::RUN_PARENT
                     || d == crate::services::BIND_DIR
+                    || d == crate::portsecurity::RUN_DIR
+                    || d == crate::portsecurity::RUN_PARENT
+                    || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
                 Ok(())
@@ -1515,6 +1518,14 @@ fn host_bridge_line(line: &str) -> bool {
             return ps_table(rest.trim());
         }
     }
+    if let Some(rest) = l.strip_prefix("reset rules bridge ") {
+        return ps_table(rest.trim());
+    }
+    if let Some(rest) = l.strip_prefix("flush set bridge ")
+        && let Some((table, set)) = rest.split_once(' ')
+    {
+        return ps_table(table) && ps_set(set);
+    }
     if let Some(rest) = l.strip_prefix("table bridge ") {
         return rest.strip_suffix('{').map(str::trim).is_some_and(ps_table);
     }
@@ -1857,8 +1868,10 @@ fn rm(args: &[String]) -> R {
             if f == "-rf"
                 && (d == dir
                     || d == svc
+                    || d == crate::portsecurity::RUN_DIR
                     || crate::services::path_ok(d)
-                    || crate::services::bind_path_ok(d)) =>
+                    || crate::services::bind_path_ok(d)
+                    || crate::portsecurity::path_ok(d)) =>
         {
             Ok(())
         }
@@ -2106,6 +2119,8 @@ enum Script {
     CtPull,
     CtAttach,
     CtRm,
+    PsGuard,
+    PsStop,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -2175,6 +2190,18 @@ fn scripts() -> &'static [(String, Script)] {
             Script::ProxyStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
+        add(
+            ["sh", "-c", crate::portsecurity::guard_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::PsGuard,
+        );
+        add(
+            ["sh", "-c", crate::portsecurity::stop_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::PsStop,
+        );
         let p = crate::capture::Point {
             ns: None,
             iface: "x".into(),
@@ -2480,6 +2507,41 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::PsGuard => {
+            let [n, mode, br, iface, pid] = rest else {
+                return Err("port security-vaktens skript tar läge, brygga, gränssnitt och pid-fil".into());
+            };
+            if n != crate::portsecurity::GUARD_NAME {
+                return Err("port security-vaktens skript har fel skriptnamn".into());
+            }
+            match mode.as_str() {
+                "nft" | "ovs" => {}
+                _ => return Err("port security-vaktens läge är varken nft eller ovs".into()),
+            }
+            need_name("Bryggan", br)?;
+            need_name("Gränssnittet", iface)?;
+            if !crate::portsecurity::path_ok(pid) || !pid.ends_with(".pid") {
+                return Err(format!(
+                    "vaktens pid-fil {} ligger inte under {}",
+                    short(pid),
+                    crate::portsecurity::RUN_DIR
+                ));
+            }
+            Ok(())
+        }
+        Script::PsStop => match rest {
+            [n, pid] if n == crate::portsecurity::STOP_NAME => {
+                if !crate::portsecurity::path_ok(pid) || !pid.ends_with(".pid") {
+                    return Err(format!(
+                        "vaktens pid-fil {} ligger inte under {}",
+                        short(pid),
+                        crate::portsecurity::RUN_DIR
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err("port security-vaktens stoppskript tar en pid-fil".into()),
+        },
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
                 need_engine(e)?;
@@ -3887,6 +3949,12 @@ mod tests {
         ok(&format!("nft '{ps}'"));
         ok("nft 'delete table bridge natlabb_ps_12'");
         ok("nft 'flush table bridge natlabb_ps_1'");
+        // Återställning: nollställ räknarna och töm portens mängd.
+        ok("nft 'reset rules bridge natlabb_ps_1'");
+        ok("nft 'flush set bridge natlabb_ps_1 l0'");
+        deny("nft 'flush set bridge natlabb_fw l0'");
+        deny("nft 'flush set bridge natlabb_ps_1 lx'");
+        deny("nft 'reset rules bridge natlabb_fw'");
         deny("nft 'add table bridge natlabb_ps_1\nflush table bridge natlabb_fw'");
         deny(&format!("nft '{ps}'").replace("natlabb_ps_1", "natlabb_fw"));
         deny(&format!("nft '{ps}'").replace("policy accept;", "policy drop;"));
@@ -3981,6 +4049,49 @@ mod tests {
         deny("ovs-ofctl --strict del-flows sw0 'cookie=0x4e41544c00000000/0xffffffff00000000'");
         deny("ovs-ofctl del-flows sw0 'cookie=0x4e41544c00000000/0xffffffff00000000' extra");
         deny("ovs-ofctl");
+    }
+
+    #[test]
+    fn port_security_guard_is_exact() {
+        let g = crate::portsecurity::guard_argv(7, NodeKind::Switch, "pssw", "v-pc1");
+        assert!(check(&g).is_ok(), "{g:?}");
+        // Skriptnamnet, läget, bryggan, gränssnittet och pid-filen är fasta.
+        for (i, bad) in [
+            (3, "annat"),
+            (4, "annat"),
+            (5, "ont namn"),
+            (6, "../etc"),
+            (7, "/run/natlabb/ps/../etc/passwd"),
+            (7, "/run/natlabb/ps/7/x"),
+        ] {
+            let mut a = g.clone();
+            a[i] = bad.into();
+            assert!(check(&a).is_err(), "{a:?}");
+        }
+        // Innehållet i skriptet är byte för byte Nätlabbs eget.
+        let mut a = g.clone();
+        a[2].push_str("\nrm -rf /");
+        assert!(check(&a).is_err());
+        // Fel antal argument.
+        let mut a = g;
+        a.push("extra".into());
+        assert!(check(&a).is_err());
+
+        let s = crate::portsecurity::stop_argv(7, "v-pc1");
+        assert!(check(&s).is_ok(), "{s:?}");
+        let mut bad = s.clone();
+        bad[4] = "/etc/passwd".into();
+        assert!(check(&bad).is_err());
+        let mut bad = s.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = s;
+        bad[4] = "/run/natlabb/ps/7/v-pc1".into();
+        assert!(check(&bad).is_err());
+
+        // Liveinfon läser portarnas namn och nummer.
+        let p = crate::portsecurity::ovs_ports_argv();
+        assert!(check(&p).is_ok(), "{p:?}");
     }
 
     /// En router med en brandvägg, för att köra planens kommandon genom listan.

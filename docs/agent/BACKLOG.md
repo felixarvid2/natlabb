@@ -531,13 +531,24 @@ Gemensamt för uppgifterna nedan:
   `plan.rs`, `allow.rs`, `validate.rs` och `deps.rs`; riktigt test
   `port_security_pa_en_open_vswitch` i `tests/real_l2_l3.rs` visar både en tillåten och en
   främmande MAC.
-- [ ] Port Security på switchar: inspektor, liveinfo och "Återställ port".
+- [x] Port Security på switchar: inspektor, liveinfo och "Återställ port".
   Inspektorn får en sektion per switchport med inlärda adresser (statiska, sticky och
   dynamiska), antalet överträdelser och portens läge, samt knappen "Återställ port" som
   tömmer de inlärda adresserna och slår på porten igen. `shutdown` stänger av porten på
   riktigt (en vakt som ser överträdelsen i kärnloggen och stänger porten), och liveinfon visar
   läget och de senaste överträdelserna. Riktigt test: avstängning stänger porten och
   "Återställ port" öppnar den igen.
+  Klart: Inspektorn har en "Port security"-sektion per switchport med högsta antal,
+  tillåtna adresser, sticky och åtgärden skydda/begränsa/stäng av, samt liveuppgifterna
+  statiska, sticky och dynamiska adresser, antal överträdelser, portens läge och knappen
+  "Återställ port". Vakten (`guard_script`) startas av planen för portar med "stäng av",
+  kopplas loss med `setsid`, läser kärnloggen (`dmesg -W`) respektive OpenFlow-räknaren
+  och stänger bara en port som verkligen hör till labbets switch. `allow.rs` tillåter de
+  två fasta skripten, `nft reset rules`/`flush set` och pid-filerna under `/run/natlabb/ps`.
+  Återställningen nollställer räknarna, tömmer portens mängd (eller bygger om OVS-flödena)
+  och slår på porten. Riktiga tester `port_security_shutdown_och_aterstall` och
+  `port_security_shutdown_pa_en_open_vswitch` i `tests/real_l2_l3.rs` visar att vakten
+  stänger porten och att "Återställ port" öppnar den igen.
 - [ ] Port Security på switchar: felsök, CLI/MCP och dokumentation.
   Felsök rapporterar en port som stängts av port security och vad som orsakade det; CLI:t och
   MCP:n kan sätta samma fält som inspektorn (högsta antal, adresser, sticky, åtgärd) och

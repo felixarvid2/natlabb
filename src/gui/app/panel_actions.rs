@@ -49,6 +49,7 @@ impl App {
                 InspectorAction::ContainerConsole(n) => self.ct_console(n),
                 InspectorAction::ContainerWindow => self.ct_open_window(),
                 InspectorAction::ServiceRestart { node, index } => self.service_restart(node, index),
+                InspectorAction::PortSecurityReset { node, ifname } => self.port_security_reset(node, ifname),
                 InspectorAction::AzureOpenWindow => self.az.win.open = true,
                 InspectorAction::AzureRefreshVms => self.az_refresh_vms(),
                 InspectorAction::AzureConnect(n) => self.az_connect(n),

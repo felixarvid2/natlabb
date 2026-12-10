@@ -11,7 +11,8 @@ use crate::container;
 use crate::dhcp;
 use crate::dns;
 use crate::model::{
-    Endpoint, Iface, LinkId, Node, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan,
+    Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
+    Vxlan,
 };
 use crate::portsecurity;
 use crate::services;
@@ -885,6 +886,12 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if !script.is_empty() {
             c.push(cmd(&["nft", &script]));
         }
+        for p in ports
+            .iter()
+            .filter(|p| p.cfg.violation == PortSecurityAction::Shutdown)
+        {
+            c.push(cmd_v(portsecurity::guard_argv(n.id, n.kind, &n.name, &p.ifname)));
+        }
     }
     for n in t
         .nodes
@@ -894,6 +901,12 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         let ports = portsecurity::secured_ports(t, n);
         for argv in portsecurity::ovs_argv(n, &ports) {
             c.push(cmd_v(argv));
+        }
+        for p in ports
+            .iter()
+            .filter(|p| p.cfg.violation == PortSecurityAction::Shutdown)
+        {
+            c.push(cmd_v(portsecurity::guard_argv(n.id, n.kind, &n.name, &p.ifname)));
         }
     }
     steps.extend(step("Port Security", c));
@@ -1368,19 +1381,46 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Open vSwitch", c));
 
-    // Port security-reglerna tas bort innan bryggan och portarna försvinner.
-    let c = t
+    // Vakterna stoppas och port security-reglerna tas bort innan bryggan och
+    // portarna försvinner. Katalogen med pid-filer tas bort när switchen rivs.
+    let mut c = Vec::new();
+    for n in t
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Switch && (dirty(n.id) || sel.ps.contains(&n.id)))
-        .filter(|n| !portsecurity::secured_ports(t, n).is_empty())
-        .map(|n| {
-            ign(cmd(&[
+        .filter(|n| n.kind.is_switch() && (dirty(n.id) || sel.ps.contains(&n.id)))
+    {
+        let ports = portsecurity::secured_ports(t, n);
+        if ports.is_empty() {
+            continue;
+        }
+        for p in ports
+            .iter()
+            .filter(|p| p.cfg.violation == PortSecurityAction::Shutdown)
+        {
+            c.push(ign(cmd_v(portsecurity::stop_argv(n.id, &p.ifname))));
+        }
+        if n.kind == NodeKind::Switch {
+            c.push(ign(cmd(&[
                 "nft",
                 &format!("delete table bridge {}", portsecurity::table_name(n.id)),
-            ]))
-        })
+            ])));
+        }
+        if dirty(n.id) {
+            c.push(ign(cmd(&["rm", "-rf", &portsecurity::switch_dir(n.id)])));
+        } else {
+            c.push(ign(cmd(&["rmdir", &portsecurity::switch_dir(n.id)])));
+        }
+    }
+    // Hela mappen tas bort när alla switchar med vakter rivs.
+    let secured: Vec<&Node> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch() && !portsecurity::secured_ports(t, n).is_empty())
         .collect();
+    if !secured.is_empty() && secured.iter().all(|n| dirty(n.id)) {
+        c.push(ign(cmd(&["rm", "-rf", portsecurity::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", portsecurity::RUN_PARENT])));
+    }
     steps.extend(step("Port Security", c));
 
     // En containers namnrymd lever kvar när den kopplas ur, och tar inte med sig
@@ -1870,6 +1910,80 @@ mod tests {
                 && c.argv[0] == "nft"
                 && c.argv[1].starts_with("add table bridge"))
         );
+    }
+
+    #[test]
+    fn port_security_vakt_och_aterstallning() {
+        use crate::model::{PortSecurity, PortSecurityAction};
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "br1");
+        let pc = named(&mut t, NodeKind::Pc, "pc1");
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            violation: PortSecurityAction::Shutdown,
+            ..PortSecurity::default()
+        });
+        let guard = crate::portsecurity::guard_argv(sw, NodeKind::Switch, "br1", "v-pc1");
+        let stop = crate::portsecurity::stop_argv(sw, "v-pc1");
+        let p = build_plan(&t, &PlanOptions::default());
+        let g = p.cmds().find(|c| c.argv == guard).expect("vakten startas inte");
+        assert_eq!(g.effect, Effect::Create);
+        assert_eq!(g.undo.as_deref(), Some(&stop[..]));
+        assert!(crate::allow::check(&guard).is_ok(), "{guard:?}");
+        assert!(crate::allow::check(&stop).is_ok(), "{stop:?}");
+
+        // Nedrivningen stoppar vakten före tabellen och katalogen tas bort.
+        let td = teardown_plan(&t);
+        assert!(td.cmds().any(|c| c.argv == stop), "{:?}", lines(&td));
+        let rm = vec![
+            "rm".to_string(),
+            "-rf".to_string(),
+            crate::portsecurity::switch_dir(sw),
+        ];
+        assert!(td.cmds().any(|c| c.argv == rm), "{:?}", lines(&td));
+        let root = vec![
+            "rm".to_string(),
+            "-rf".to_string(),
+            crate::portsecurity::RUN_DIR.to_string(),
+        ];
+        assert!(td.cmds().any(|c| c.argv == root), "{:?}", lines(&td));
+
+        // Utan åtgärden "stäng av porten" startas ingen vakt.
+        let mut restrict = t.clone();
+        restrict.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            violation: PortSecurityAction::Restrict,
+            ..PortSecurity::default()
+        });
+        let p = build_plan(&restrict, &PlanOptions::default());
+        assert!(!p.cmds().any(|c| c.argv == guard));
+
+        // En ändrad åtgärd stoppar den gamla vakten och startar ingen ny.
+        let d = diff_plan(&t, &restrict, &PlanOptions::default());
+        assert!(d.cmds().any(|c| c.argv == stop), "{:?}", lines(&d));
+        assert!(!d.cmds().any(|c| c.argv == guard));
+
+        // Att slå på "stäng av porten" startar vakten i diffen.
+        let d = diff_plan(&restrict, &t, &PlanOptions::default());
+        assert!(d.cmds().any(|c| c.argv == guard), "{:?}", lines(&d));
+
+        // Återställningen tömmer portens mängd och slår på porten.
+        let reset = crate::portsecurity::reset_argv(&t, sw, "v-pc1").unwrap();
+        assert!(reset.iter().all(|a| crate::allow::check(a).is_ok()), "{reset:?}");
+
+        // Open vSwitch får en vakt som läser flödesräknaren i stället.
+        let mut o = Topology::default();
+        let sw = named(&mut o, NodeKind::OvsSwitch, "sw0");
+        let pc = named(&mut o, NodeKind::Pc, "pc1");
+        let l = o.add_link(sw, pc);
+        o.link_mut(l).unwrap().a.iface.port_security = Some(PortSecurity {
+            violation: PortSecurityAction::Shutdown,
+            ..PortSecurity::default()
+        });
+        let guard = crate::portsecurity::guard_argv(sw, NodeKind::OvsSwitch, "sw0", "v-pc1");
+        assert_eq!(guard[4], "ovs");
+        let p = build_plan(&o, &PlanOptions::default());
+        assert!(p.cmds().any(|c| c.argv == guard), "{:?}", lines(&p));
+        assert!(crate::allow::check(&guard).is_ok(), "{guard:?}");
     }
 
     #[test]

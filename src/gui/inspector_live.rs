@@ -15,9 +15,11 @@ use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
 use crate::model::{
     Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction,
-    FirewallProto, FirewallRule, FirewallZone, Node, Service, ServiceEngine, ServiceKind, Zone,
+    FirewallProto, FirewallRule, FirewallZone, Node, PortSecurity, PortSecurityAction, Service,
+    ServiceEngine, ServiceKind, Zone, mac_normalized,
 };
 use crate::nat;
+use crate::portsecurity;
 use crate::services;
 
 /// Utdata från en avläsning.
@@ -631,6 +633,279 @@ pub(super) fn mac_section(
             );
             ui.weak("Switchen skickar bara ramar vidare till porten där MAC-adressen sågs senast.");
         });
+}
+
+/// Port security på en switchport: inställningarna, de inlärda adresserna,
+/// överträdelserna, portens läge och knappen "Återställ port".
+#[allow(clippy::too_many_arguments)]
+pub(super) fn port_security_section(
+    ui: &mut egui::Ui,
+    iface: &mut Iface,
+    kind: NodeKind,
+    id: NodeId,
+    br: &str,
+    ifname: &str,
+    index: Option<usize>,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    heading(ui, "Port security");
+    let mut on = iface.port_security.is_some();
+    if ui
+        .checkbox(&mut on, "Port security på porten")
+        .on_hover_text(
+            "Porten får bara använda de tillåtna och de inlärda MAC-adresserna, högst det högsta antalet.",
+        )
+        .changed()
+    {
+        iface.port_security = on.then(PortSecurity::default);
+    }
+    let Some(ps) = iface.port_security.as_mut() else {
+        ui.weak("Porten lär sig alla MAC-adresser som vanligt.");
+        return;
+    };
+
+    egui::Grid::new(("ps_fields", id, ifname))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Högsta antal MAC-adresser");
+            ui.add(egui::DragValue::new(&mut ps.max_macs).range(1..=4096))
+                .on_hover_text("Statiska och inlärda adresser räknas tillsammans.");
+            ui.end_row();
+            ui.label("Vid överträdelse");
+            egui::ComboBox::from_id_salt(("ps_action", id, ifname))
+                .selected_text(ps.violation.label())
+                .show_ui(ui, |ui| {
+                    for a in PortSecurityAction::ALL {
+                        ui.selectable_value(&mut ps.violation, a, a.label());
+                    }
+                });
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut ps.sticky, "Sticky (lärda adresser stannar)")
+                .on_hover_text("Utan sticky glöms en inlärd adress efter en stund utan trafik.");
+            ui.end_row();
+        });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Tillåtna MAC-adresser").strong());
+    let mut del = None;
+    if !ps.allowed.is_empty() {
+        egui::Grid::new(("ps_allowed", id, ifname))
+            .num_columns(2)
+            .spacing([4.0, 4.0])
+            .show(ui, |ui| {
+                for (i, a) in ps.allowed.iter_mut().enumerate() {
+                    ui.add(
+                        egui::TextEdit::singleline(a)
+                            .desired_width(150.0)
+                            .hint_text("aa:bb:cc:dd:ee:ff"),
+                    );
+                    if !crate::model::mac_ok(a) {
+                        ui.colored_label(red(ui), "Ogiltig adress.");
+                    } else if ui.small_button("×").on_hover_text("Ta bort adressen").clicked() {
+                        del = Some(i);
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    if let Some(i) = del {
+        ps.allowed.remove(i);
+    }
+    if ui.button("+ Lägg till adress").clicked() {
+        ps.allowed.push(String::new());
+    }
+    if kind == NodeKind::OvsSwitch {
+        ui.weak("Open vSwitch bygger reglerna som flöden. Överträdelserna räknas i släppregeln.");
+    } else {
+        ui.weak("Linuxbryggan bygger reglerna med nftables. Överträdelserna loggas i kärnloggen.");
+    }
+    if ps.violation == PortSecurityAction::Shutdown {
+        ui.weak(
+            "Vid en överträdelse stänger en vakt av porten. Vakten kontrollerar att porten hör till \
+             labbets switch innan den stängs.",
+        );
+    }
+
+    if !info.applied {
+        ui.weak("Bygg nätet för att se inlärda adresser, överträdelser och portens läge.");
+        return;
+    }
+    let Some(index) = index else {
+        ui.weak("Porten har ingen byggd plats i switchen än.");
+        return;
+    };
+
+    ui.add_space(6.0);
+    let lkey = format!("pslinks:{id:?}");
+    want(actions, lkey.clone(), crate::inspect::links_argv(None), 3_000);
+    let up = info
+        .reads
+        .get(&lkey)
+        .filter(|o| o.error.is_none())
+        .and_then(|o| crate::inspect::parse_links(&o.text).ok())
+        .and_then(|links| links.into_iter().find(|l| l.name == ifname).map(|l| l.admin_up));
+
+    let state = if kind == NodeKind::OvsSwitch {
+        let key = format!("psovs:{id:?}");
+        want(
+            actions,
+            key.clone(),
+            vec!["ovs-ofctl".into(), "dump-flows".into(), br.into()],
+            3_000,
+        );
+        // Utdata skriver portens nummer, så namnlistan läses också.
+        let pkey = format!("psovsports:{id:?}");
+        want(actions, pkey.clone(), portsecurity::ovs_ports_argv(), 5_000);
+        let ports = info
+            .reads
+            .get(&pkey)
+            .filter(|o| o.error.is_none())
+            .map(|o| portsecurity::parse_ovs_ports(&o.text))
+            .unwrap_or_default();
+        info.reads
+            .get(&key)
+            .filter(|o| o.error.is_none())
+            .map(|o| portsecurity::parse_ovs(&o.text, &ports))
+            .and_then(|m| m.get(ifname).cloned())
+            .unwrap_or_default()
+    } else {
+        let key = format!("ps:{id:?}");
+        want(
+            actions,
+            key.clone(),
+            vec![
+                "nft".into(),
+                "-j".into(),
+                "list".into(),
+                "table".into(),
+                "bridge".into(),
+                portsecurity::table_name(id),
+            ],
+            3_000,
+        );
+        info.reads
+            .get(&key)
+            .filter(|o| o.error.is_none())
+            .and_then(|o| portsecurity::parse_table(&o.text).ok())
+            .and_then(|v| v.get(index).cloned())
+            .unwrap_or_default()
+    };
+
+    egui::Grid::new(("ps_live", id, ifname))
+        .num_columns(2)
+        .spacing([8.0, 2.0])
+        .show(ui, |ui| {
+            ui.weak("Läge");
+            match up {
+                Some(true) => ui.label("uppe"),
+                Some(false) => ui.label(RichText::new("nere").color(red(ui))),
+                None => ui.weak("okänt"),
+            };
+            ui.end_row();
+            ui.weak("Överträdelser");
+            ui.label(state.violations.to_string());
+            ui.end_row();
+        });
+    if up == Some(false) && ps.violation == PortSecurityAction::Shutdown {
+        ui.colored_label(
+            red(ui),
+            "Porten är nere. Om port security stängde av den öppnar Återställ port den igen.",
+        );
+    }
+
+    let statics: Vec<String> = ps.allowed.iter().filter_map(|a| mac_normalized(a)).collect();
+    let sticky: Vec<&str> = state
+        .learned
+        .iter()
+        .filter(|m| m.sticky)
+        .map(|m| m.mac.as_str())
+        .collect();
+    let dynamic: Vec<&str> = state
+        .learned
+        .iter()
+        .filter(|m| !m.sticky)
+        .map(|m| m.mac.as_str())
+        .collect();
+    ui.add_space(4.0);
+    ui.label(RichText::new("Inlärda adresser").strong());
+    let list = |ui: &mut egui::Ui, what: &str, macs: &[&str]| {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("{what}:"));
+            if macs.is_empty() {
+                ui.label("-");
+            } else {
+                ui.label(RichText::new(macs.join(", ")).monospace());
+            }
+        });
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("Statiska:");
+        if statics.is_empty() {
+            ui.label("-");
+        } else {
+            ui.label(RichText::new(statics.join(", ")).monospace());
+        }
+    });
+    list(ui, "Sticky", &sticky);
+    list(ui, "Dynamiska", &dynamic);
+
+    if kind != NodeKind::OvsSwitch {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Senaste överträdelserna").strong());
+        let key = format!("pslog:{id:?}");
+        want(actions, key.clone(), vec!["dmesg".into()], 5_000);
+        match info.reads.get(&key) {
+            Some(o) if o.error.is_some() => {
+                ui.colored_label(red(ui), "Det gick inte att läsa kärnloggen.");
+            }
+            Some(o) => {
+                let logs = portsecurity::parse_log(&o.text, ifname);
+                if logs.is_empty() {
+                    ui.weak("Inga överträdelser har loggats.");
+                } else {
+                    let start = logs.len().saturating_sub(5);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("ps_log", id, ifname))
+                        .max_height(110.0)
+                        .show(ui, |ui| {
+                            for l in &logs[start..] {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&l.time).weak().small().monospace());
+                                    ui.label(mono(&l.text));
+                                });
+                            }
+                        });
+                }
+            }
+            None => {
+                ui.spinner();
+            }
+        }
+    } else {
+        ui.weak(
+            "Open vSwitch skriver inte överträdelserna i kärnloggen. Räknaren ovan visar hur \
+             många paket som har stoppats.",
+        );
+    }
+
+    ui.add_space(6.0);
+    let can = info.applied && !ifname.is_empty();
+    if ui
+        .add_enabled(can, egui::Button::new("Återställ port"))
+        .on_hover_text("Tömmer de inlärda adresserna, nollställer överträdelserna och slår på porten igen.")
+        .on_disabled_hover_text("Bygg nätet först.")
+        .clicked()
+    {
+        actions.push(InspectorAction::PortSecurityReset {
+            node: id,
+            ifname: ifname.to_string(),
+        });
+    }
 }
 
 /// Tjänster på en nod: motor, port och egen HTML, samt läget, de senaste

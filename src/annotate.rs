@@ -358,6 +358,25 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
         [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
+        ["sh", "-c", script, ..] if *script == crate::portsecurity::guard_script() => {
+            // Vakten skriver pid-filen och stängs av med stoppskriptet.
+            let pid = a.get(7).copied().unwrap_or(crate::portsecurity::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::Process, &base(pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::portsecurity::stop_script(),
+                crate::portsecurity::STOP_NAME,
+                pid,
+            ]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::portsecurity::stop_script() => {
+            // Stoppskriptet tar bort pid-filen och avslutar vakten.
+            let pid = a.get(4).copied().unwrap_or(crate::portsecurity::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::Process, &base(pid), None));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, ..] if *script == crate::services::setup_script() => {
             // Skriptet skriver tjänstens konfiguration och startsida.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
