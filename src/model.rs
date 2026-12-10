@@ -270,14 +270,17 @@ pub enum ServiceKind {
     Balancer,
     /// En databasserver med PostgreSQL.
     Database,
+    /// En proxyserver med Squid eller Tinyproxy.
+    Proxy,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 4] = [
+    pub const ALL: [ServiceKind; 5] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
         ServiceKind::Database,
+        ServiceKind::Proxy,
     ];
 
     pub fn label(self) -> &'static str {
@@ -286,6 +289,7 @@ impl ServiceKind {
             ServiceKind::Dns => "DNS-servern",
             ServiceKind::Balancer => "lastbalanseraren",
             ServiceKind::Database => "databasservern",
+            ServiceKind::Proxy => "proxyservern",
         }
     }
 
@@ -295,6 +299,7 @@ impl ServiceKind {
             ServiceKind::Web | ServiceKind::Balancer => 80,
             ServiceKind::Dns => 53,
             ServiceKind::Database => 5432,
+            ServiceKind::Proxy => 3128,
         }
     }
 }
@@ -312,20 +317,26 @@ pub enum ServiceEngine {
     Haproxy,
     /// Databasservern PostgreSQL.
     Postgres,
+    /// Proxyservern Squid.
+    Squid,
+    /// Proxyservern Tinyproxy.
+    Tinyproxy,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 6] = [
+    pub const ALL: [ServiceEngine; 8] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
         ServiceEngine::Dnsmasq,
         ServiceEngine::Haproxy,
         ServiceEngine::Postgres,
+        ServiceEngine::Squid,
+        ServiceEngine::Tinyproxy,
     ];
 
-    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`
-    /// eller `postgres`).
+    /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
+    /// `postgres`, `squid` eller `tinyproxy`).
     pub fn program(self) -> &'static str {
         match self {
             ServiceEngine::Nginx => "nginx",
@@ -334,6 +345,8 @@ impl ServiceEngine {
             ServiceEngine::Dnsmasq => "dnsmasq",
             ServiceEngine::Haproxy => "haproxy",
             ServiceEngine::Postgres => "postgres",
+            ServiceEngine::Squid => "squid",
+            ServiceEngine::Tinyproxy => "tinyproxy",
         }
     }
 
@@ -346,6 +359,8 @@ impl ServiceEngine {
             ServiceEngine::Dnsmasq => "dnsmasq",
             ServiceEngine::Haproxy => "haproxy",
             ServiceEngine::Postgres => "postgresql",
+            ServiceEngine::Squid => "squid",
+            ServiceEngine::Tinyproxy => "tinyproxy",
         }
     }
 
@@ -357,6 +372,8 @@ impl ServiceEngine {
             ServiceEngine::Dnsmasq => "Dnsmasq",
             ServiceEngine::Haproxy => "HAProxy",
             ServiceEngine::Postgres => "PostgreSQL",
+            ServiceEngine::Squid => "Squid",
+            ServiceEngine::Tinyproxy => "Tinyproxy",
         }
     }
 
@@ -367,6 +384,7 @@ impl ServiceEngine {
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => ServiceKind::Dns,
             ServiceEngine::Haproxy => ServiceKind::Balancer,
             ServiceEngine::Postgres => ServiceKind::Database,
+            ServiceEngine::Squid | ServiceEngine::Tinyproxy => ServiceKind::Proxy,
         }
     }
 
@@ -379,6 +397,7 @@ impl ServiceEngine {
             ServiceEngine::Bind9 | ServiceEngine::Dnsmasq => kind == ServiceKind::Dns,
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
             ServiceEngine::Postgres => kind == ServiceKind::Database,
+            ServiceEngine::Squid | ServiceEngine::Tinyproxy => kind == ServiceKind::Proxy,
         }
     }
 
@@ -548,9 +567,13 @@ pub struct Service {
     /// Användarens lösenord. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub db_password: String,
-    /// Nät (CIDR) som får ansluta till databasen. Tomt = bara lokalt.
+    /// Nät (CIDR) som får ansluta till tjänsten. Tomt = bara lokalt för
+    /// databasen och alla nät för proxyn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_networks: Vec<String>,
+    /// Domäner proxyn nekar, t.ex. `exempel.se`. Tomt = inga.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_domains: Vec<String>,
     /// SQL som körs mot databasen vid start. Tom = ingen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
@@ -573,6 +596,7 @@ impl Default for Service {
             db_user: String::new(),
             db_password: String::new(),
             allowed_networks: Vec::new(),
+            blocked_domains: Vec::new(),
             sql: String::new(),
         }
     }
@@ -1709,6 +1733,50 @@ mod tests {
         assert!(s.backends.is_empty());
         assert_eq!(s.algorithm, BalanceAlgorithm::Roundrobin);
         assert!(s.health_check);
+    }
+
+    #[test]
+    fn proxyservern_och_motorerna() {
+        // Squid och Tinyproxy passar bara proxyservern.
+        assert!(ServiceEngine::Squid.suits(ServiceKind::Proxy));
+        assert!(ServiceEngine::Tinyproxy.suits(ServiceKind::Proxy));
+        assert!(!ServiceEngine::Squid.suits(ServiceKind::Web));
+        assert!(!ServiceEngine::Nginx.suits(ServiceKind::Proxy));
+        assert_eq!(
+            ServiceEngine::for_kind(ServiceKind::Proxy),
+            vec![ServiceEngine::Squid, ServiceEngine::Tinyproxy]
+        );
+        assert_eq!(ServiceEngine::from_program("squid"), Some(ServiceEngine::Squid));
+        assert_eq!(
+            ServiceEngine::from_program("tinyproxy"),
+            Some(ServiceEngine::Tinyproxy)
+        );
+        assert_eq!(ServiceEngine::Squid.package(), "squid");
+        assert_eq!(ServiceEngine::Tinyproxy.package(), "tinyproxy");
+        assert_eq!(ServiceEngine::Squid.label(), "Squid");
+        assert_eq!(ServiceEngine::Tinyproxy.label(), "Tinyproxy");
+        assert_eq!(ServiceEngine::Squid.kind(), ServiceKind::Proxy);
+        assert_eq!(ServiceEngine::Tinyproxy.kind(), ServiceKind::Proxy);
+        assert_eq!(ServiceKind::Proxy.port(), 3128);
+        assert_eq!(ServiceKind::Proxy.label(), "proxyservern");
+        // En proxy med nät och blockerade domäner överlever en JSON-runda.
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(id).unwrap().ns.services = vec![Service {
+            kind: ServiceKind::Proxy,
+            engine: ServiceEngine::Tinyproxy,
+            allowed_networks: vec!["10.70.0.0/24".into()],
+            blocked_domains: vec!["exempel.se".into()],
+            ..Service::default()
+        }];
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"kind\": \"proxy\"") && s.contains("\"engine\": \"tinyproxy\""));
+        assert!(s.contains("\"blocked_domains\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+        // En gammal fil utan de nya fälten får tomma standardvärden.
+        let old = r#"{"kind":"proxy","engine":"squid","port":0,"page":""}"#;
+        let s: Service = serde_json::from_str(old).unwrap();
+        assert!(s.allowed_networks.is_empty() && s.blocked_domains.is_empty());
     }
 
     #[test]

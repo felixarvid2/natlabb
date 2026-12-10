@@ -31,6 +31,7 @@ pub mod pathtrace;
 pub mod plan;
 pub mod postgres;
 pub mod preview;
+pub mod proxy;
 pub mod scenario;
 pub mod services;
 pub mod stats;
