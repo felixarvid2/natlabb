@@ -311,6 +311,7 @@ fn set_device(
         service_db_user: None,
         service_db_password: None,
         service_allowed_networks: None,
+        service_blocked_domains: None,
         service_sql: None,
         nameservers: None,
     }

@@ -33,7 +33,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check) or a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
@@ -206,8 +206,8 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer or database)"},
-                "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database or proxy)"},
+                "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
                 "service_zones": {
                     "type": "array",
@@ -231,7 +231,8 @@ fn edit_schema() -> Value {
                 "service_database": {"type": "string", "description": "Database only: database name (empty = natlabb). Makes the first service a database server (postgres) if no engine is given"},
                 "service_db_user": {"type": "string", "description": "Database only: user the server creates (empty = natlabb; lowercase letters, digits and _)"},
                 "service_db_password": {"type": "string", "description": "Database only: password for the user (empty = natlabb)"},
-                "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list, empty = only the device itself"},
+                "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database or proxy only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list. For a database, empty = only the device itself; for a proxy, empty = every network"},
+                "service_blocked_domains": {"type": "array", "items": {"type": "string"}, "description": "Proxy only: domains the proxy denies, e.g. exempel.se (also their subdomains); replaces the list"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
                 "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
@@ -825,13 +826,23 @@ mod tests {
             "service_db_user",
             "service_db_password",
             "service_allowed_networks",
+            "service_blocked_domains",
             "service_sql",
             "nameservers",
         ] {
             assert!(sd["properties"].get(f).is_some(), "{f}");
         }
         let se = sd["properties"]["service_engine"]["enum"].as_array().unwrap();
-        for e in ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres"] {
+        for e in [
+            "nginx",
+            "apache",
+            "bind9",
+            "dnsmasq",
+            "haproxy",
+            "postgres",
+            "squid",
+            "tinyproxy",
+        ] {
             assert!(se.iter().any(|x| x == e), "{e}");
         }
         let sa = sd["properties"]["service_algorithm"]["enum"].as_array().unwrap();
@@ -869,6 +880,9 @@ mod tests {
                    "service_database": "skolan", "service_db_user": "lisa",
                    "service_db_password": "hemlig",
                    "service_allowed_networks": ["10.0.0.0/24"], "service_sql": "SELECT 1;"}),
+            json!({"op": "set_device", "name": "proxy1", "service_engine": "tinyproxy",
+                   "service_port": 8080, "service_allowed_networks": ["10.0.0.0/24"],
+                   "service_blocked_domains": ["exempel.se", "ond.example"]}),
             json!({"op": "auto_address"}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),
@@ -927,6 +941,29 @@ mod tests {
         assert_eq!(service_db_password.as_deref(), Some("hemlig"));
         assert_eq!(service_allowed_networks.unwrap(), ["10.0.0.0/24", "fd00::/64"]);
         assert_eq!(service_sql.as_deref(), Some("CREATE TABLE t (id int);"));
+    }
+
+    #[test]
+    fn proxy_fields_deserialize() {
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "proxy1",
+            "service_engine": "tinyproxy", "service_port": 8080,
+            "service_allowed_networks": ["10.0.0.0/24", "fd00::/64"],
+            "service_blocked_domains": ["exempel.se", "ond.example"]}))
+        .unwrap();
+        let Edit::SetDevice {
+            service_engine,
+            service_port,
+            service_allowed_networks,
+            service_blocked_domains,
+            ..
+        } = e
+        else {
+            panic!("fel ändring");
+        };
+        assert_eq!(service_engine, Some(crate::model::ServiceEngine::Tinyproxy));
+        assert_eq!(service_port, Some(8080));
+        assert_eq!(service_allowed_networks.unwrap(), ["10.0.0.0/24", "fd00::/64"]);
+        assert_eq!(service_blocked_domains.unwrap(), ["exempel.se", "ond.example"]);
     }
 
     #[test]

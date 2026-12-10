@@ -259,7 +259,7 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 - **Tillåtna nät** är de nät (CIDR) som får använda proxyn. Utan nät får alla nät använda den, eftersom en proxy utan klienter inte gör någon nytta. En klient vars adress inte ligger i näten nekas.
 - **Blockerade domäner** nekas före tillåtelsen, så en klient når aldrig fram till dem genom proxyn. En domän gäller också dess underdomäner.
 
-Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
+Inspektorn har en sektion för proxyn med **Motor**, **Port**, **Tillåtna nät** och **Blockerade domäner**, och liveinfon visar om proxyn kör, de senaste raderna ur `access.log` och `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`squid` eller `tinyproxy`), `service_port`, `service_allowed_networks` och `service_blocked_domains`. Fälten gäller nodens första tjänst och gör den till en proxyserver när ingen motor anges. Mallen **Proxyserver** visar en proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24. Nät och domännamn kontrolleras innan de skrivs, och valideringen före bygget varnar för det som inte är välformat. Riktigt test i `tests/real_proxy.rs` hämtar en sida genom proxyn från en annan dator och nekar en blockerad domän, för båda motorerna.
 
 ## Routingstabell, ARP och MAC-tabell
 
@@ -362,6 +362,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | dhcp | Labb: DHCP och relä. Router on a stick med VLAN 10 och 20, DHCP på r1 och en separat server som r1 reläar för VLAN 20 |
 | webbserver | En webbserver (Nginx) och en klient på en switch, nät 10.30.0.0/24 |
 | lastbalanserare | Två webbservrar bakom en lastbalanserare (HAProxy) och en klient på en switch, nät 10.40.0.0/24 |
+| proxyserver | En proxyserver (Squid), en webbserver (Nginx) och en klient på en switch, nät 10.55.0.0/24 |
 
 ## Egna skript och nät som redan finns
 
@@ -427,7 +428,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in) och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 21 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot` och `natlabb_propose_edits`.
 
@@ -438,7 +439,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon

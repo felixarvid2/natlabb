@@ -312,11 +312,20 @@ Gemensamt för uppgifterna nedan:
   blockerade domäner, och en knapp lägger till en proxyserver på en nod. Liveinfon visar om
   proxyn kör, `access.log`, `error.log` och Starta om som för de andra tjänsterna. README har
   ett avsnitt om proxyservern, och ett enhetstest täcker förinställningen och JSON-rundan.
-- [ ] Proxyservern i CLI/MCP, mall och dokumentation.
+- [x] Proxyservern i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får fälten för proxyn (motor, port, nät och blockerade domäner) med
   tester, och MCP-schemat och AI-anvisningarna beskriver dem. En mall "Proxyserver" (en
   proxyserver, en webbserver och en klient) med ett enhetstest. README:s avsnitt om enheter,
   kommandon och mallistan uppdateras.
+  Klart: `Edit::SetDevice` har `service_blocked_domains`, och `service_allowed_networks` gäller
+  både databasservrar och proxyservrar. Motorn eller den befintliga tjänsten avgör vilket, och
+  proxyns fält gör tjänsten till en proxyserver med Squid som standard. Nät och domäner
+  kontrolleras, och domänerna blir gemener utan dubbletter (`proxy::clean_blocked`). MCP-schemat
+  har `squid` och `tinyproxy` bland motorerna och beskriver `service_blocked_domains`;
+  AI-anvisningarna och README (proxyservern, assistenten, mallistan och kommandot `template`)
+  beskriver fälten och den nya mallen `proxyserver` (proxy1, web1 och pc1 på en switch, nät
+  10.55.0.0/24, med en blockerad domän). Enhetstester i `src/control.rs`, `src/mcp.rs` och
+  `src/templates.rs` täcker fälten, felen och mallen.
 - [ ] Linux-router: förkonfigurerad router med routing, NAT och brandvägg.
   Enhetstypen "Linux-router" i paletten: en `Router` med förinställningar. Lägg till NAT i
   modellen: källNAT/masquerade ut genom ett valt gränssnitt och portvidarebefordran (DNAT:

@@ -68,6 +68,12 @@ pub fn all() -> Vec<Template> {
             description: "Två webbservrar bakom en lastbalanserare och en klient på samma switch, nät 10.40.0.0/24.",
             build: lastbalanserare,
         },
+        Template {
+            id: "proxyserver",
+            title: "Proxyserver på en switch",
+            description: "En proxyserver, en webbserver och en klient på samma switch, nät 10.55.0.0/24.",
+            build: proxyserver,
+        },
     ]
 }
 
@@ -198,6 +204,37 @@ fn lastbalanserare() -> Topology {
                svaren kommer i tur och ordning från web1 och web2. Byt algoritm, backends och \
                hälsokontroll i inspektorn för lb1, eller med natlabb_edit set_device \
                service_backends, service_algorithm och service_health_check."
+        .into();
+    t
+}
+
+fn proxyserver() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let proxy = t.add_appliance(Appliance::Proxyserver, [180.0, 360.0]);
+    t.node_mut(proxy).unwrap().name = "proxy1".into();
+    let web = t.add_appliance(Appliance::Webbserver, [400.0, 360.0]);
+    t.node_mut(web).unwrap().name = "web1".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [620.0, 360.0]);
+    for (n, addr) in [
+        (proxy, "10.55.0.10/24"),
+        (web, "10.55.0.20/24"),
+        (pc, "10.55.0.30/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    t.node_mut(proxy).unwrap().ns.services[0].allowed_networks = vec!["10.55.0.0/24".into()];
+    t.node_mut(proxy).unwrap().ns.services[0].blocked_domains = vec!["exempel.se".into()];
+    t.name = "Proxyserver på en switch".into();
+    t.notes = "proxy1 är en dator med en proxyserver (Squid), web1 en webbserver (Nginx) och \
+               pc1 klienten. Starta nätet och hämta sidan genom proxyn från pc1 med \
+               curl -x http://10.55.0.10:3128 http://10.55.0.20/. En blockerad domän nekas. \
+               Byt motor, port, tillåtna nät och blockerade domäner i inspektorn för proxy1, \
+               eller med natlabb_edit set_device service_engine, service_port, \
+               service_allowed_networks och service_blocked_domains."
         .into();
     t
 }
@@ -510,7 +547,8 @@ mod tests {
                 "nordvik",
                 "containrar",
                 "webbserver",
-                "lastbalanserare"
+                "lastbalanserare",
+                "proxyserver"
             ]
         );
     }
@@ -594,6 +632,29 @@ mod tests {
             assert_eq!(web.appliance, Appliance::Webbserver);
             assert_eq!(web.ns.services[0].engine, crate::model::ServiceEngine::Nginx);
         }
+        assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+    }
+
+    #[test]
+    fn proxyserver_template_has_proxy_and_client() {
+        let t = proxyserver();
+        assert_eq!(t.nodes.len(), 4);
+        assert_eq!(t.links.len(), 3);
+        let proxy = t.nodes.iter().find(|n| n.name == "proxy1").unwrap();
+        assert_eq!(proxy.appliance, Appliance::Proxyserver);
+        assert_eq!(proxy.ns.services.len(), 1);
+        let s = &proxy.ns.services[0];
+        assert_eq!(s.kind, crate::model::ServiceKind::Proxy);
+        assert_eq!(s.engine, crate::model::ServiceEngine::Squid);
+        assert_eq!(s.allowed_networks, ["10.55.0.0/24"]);
+        assert_eq!(s.blocked_domains, ["exempel.se"]);
+        let web = t.nodes.iter().find(|n| n.name == "web1").unwrap();
+        assert_eq!(web.appliance, Appliance::Webbserver);
+        assert_eq!(web.ns.services[0].engine, crate::model::ServiceEngine::Nginx);
+        let pc = t.nodes.iter().find(|n| n.name == "pc1").unwrap();
+        assert_eq!(pc.appliance, Appliance::None);
+        assert!(pc.ns.services.is_empty());
+        // Alla har en adress i samma nät, och proxyn får en klient.
         assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
     }
 
