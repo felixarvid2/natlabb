@@ -68,7 +68,7 @@ Maintainer: Felix Arvid <felixarvid@gmail.com>
 Installed-Size: $SIZE
 Depends: $DEPENDS
 Recommends: openvswitch-switch, tcpdump, nftables, pkexec | policykit-1, xdg-utils, iputils-ping, qemu-system-x86, qemu-utils, cloud-image-utils, traceroute, wireguard-tools, dnsmasq-base, isc-dhcp-client, ethtool
-Suggests: wireshark, podman | docker.io, nginx | apache2, bind9, haproxy, postgresql, squid, tinyproxy, conntrack, wireguard-go, openvpn, strongswan-swanctl, strongswan-charon
+Suggests: wireshark, podman | docker.io, nginx | apache2, bind9, haproxy, postgresql, squid, tinyproxy, suricata, snort, conntrack, wireguard-go, openvpn, strongswan-swanctl, strongswan-charon
 Homepage: https://github.com/felixarvid2/natlabb
 Vcs-Git: https://github.com/felixarvid2/natlabb.git
 Vcs-Browser: https://github.com/felixarvid2/natlabb

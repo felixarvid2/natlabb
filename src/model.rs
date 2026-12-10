@@ -170,11 +170,13 @@ pub enum Appliance {
     Brandvagg,
     /// En router med en VPN-tjänst (WireGuard eller OpenVPN).
     Vpn,
+    /// En router med en IDS/IPS-tjänst (Suricata eller Snort).
+    Ids,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 8] = [
+    pub const ALL: [Appliance; 9] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -183,6 +185,7 @@ impl Appliance {
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
         Appliance::Vpn,
+        Appliance::Ids,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -197,6 +200,7 @@ impl Appliance {
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
+            Appliance::Ids => "IDS/IPS",
         }
     }
 
@@ -245,6 +249,12 @@ impl Appliance {
                  ett annat kontor eller en enskild dator. Koppla den till en annan VPN-gateway och \
                  ange tunneladressen, näten och motorn i panelen",
             ),
+            Appliance::Ids => (
+                "router som larmar och stoppar",
+                "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
+                 gränssnitt och skriver larm när trafiken matchar en regel; i IPS-läge sitter den \
+                 inline och stoppar trafik som matchar en droppregel. Läge och regler ändras i panelen",
+            ),
         }
     }
 
@@ -257,7 +267,9 @@ impl Appliance {
             | Appliance::Lastbalanserare
             | Appliance::Databasserver
             | Appliance::Proxyserver => NodeKind::Pc,
-            Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn => NodeKind::Router,
+            Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
+                NodeKind::Router
+            }
         }
     }
 
@@ -309,6 +321,16 @@ impl Appliance {
                 n.ns.services.push(Service {
                     kind: ServiceKind::Vpn,
                     engine: ServiceEngine::Wireguard,
+                    ..Service::default()
+                });
+            }
+            // En IDS/IPS routar trafiken mellan sina kablar och lyssnar på eth0.
+            Appliance::Ids => {
+                n.ns.forwarding = true;
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Ids,
+                    engine: ServiceEngine::Suricata,
+                    ids_rules: crate::ids::default_rules(),
                     ..Service::default()
                 });
             }
@@ -365,16 +387,19 @@ pub enum ServiceKind {
     Proxy,
     /// En VPN-gateway med WireGuard, OpenVPN eller IPsec.
     Vpn,
+    /// Ett intrångsdetekterings- och skyddssystem med Suricata eller Snort.
+    Ids,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 6] = [
+    pub const ALL: [ServiceKind; 7] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
         ServiceKind::Database,
         ServiceKind::Proxy,
         ServiceKind::Vpn,
+        ServiceKind::Ids,
     ];
 
     pub fn label(self) -> &'static str {
@@ -385,6 +410,7 @@ impl ServiceKind {
             ServiceKind::Database => "databasservern",
             ServiceKind::Proxy => "proxyservern",
             ServiceKind::Vpn => "VPN-gatewayn",
+            ServiceKind::Ids => "IDS/IPS-tjänsten",
         }
     }
 
@@ -397,6 +423,8 @@ impl ServiceKind {
             ServiceKind::Database => 5432,
             ServiceKind::Proxy => 3128,
             ServiceKind::Vpn => 51820,
+            // IDS/IPS lyssnar inte på någon port.
+            ServiceKind::Ids => 0,
         }
     }
 }
@@ -424,10 +452,14 @@ pub enum ServiceEngine {
     Openvpn,
     /// IPsec med strongSwan (`charon` och `swanctl`, IKEv2).
     Strongswan,
+    /// IDS/IPS-tjänsten Suricata.
+    Suricata,
+    /// IDS/IPS-tjänsten Snort.
+    Snort,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 11] = [
+    pub const ALL: [ServiceEngine; 13] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -439,6 +471,8 @@ impl ServiceEngine {
         ServiceEngine::Wireguard,
         ServiceEngine::Openvpn,
         ServiceEngine::Strongswan,
+        ServiceEngine::Suricata,
+        ServiceEngine::Snort,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -456,6 +490,8 @@ impl ServiceEngine {
             ServiceEngine::Wireguard => "wg",
             ServiceEngine::Openvpn => "openvpn",
             ServiceEngine::Strongswan => "swanctl",
+            ServiceEngine::Suricata => "suricata",
+            ServiceEngine::Snort => "snort",
         }
     }
 
@@ -473,6 +509,8 @@ impl ServiceEngine {
             ServiceEngine::Wireguard => "wireguard-tools",
             ServiceEngine::Openvpn => "openvpn",
             ServiceEngine::Strongswan => "strongswan-swanctl",
+            ServiceEngine::Suricata => "suricata",
+            ServiceEngine::Snort => "snort",
         }
     }
 
@@ -489,6 +527,8 @@ impl ServiceEngine {
             ServiceEngine::Wireguard => "WireGuard",
             ServiceEngine::Openvpn => "OpenVPN",
             ServiceEngine::Strongswan => "IPsec (strongSwan)",
+            ServiceEngine::Suricata => "Suricata",
+            ServiceEngine::Snort => "Snort",
         }
     }
 
@@ -512,6 +552,7 @@ impl ServiceEngine {
             ServiceEngine::Postgres => ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => ServiceKind::Proxy,
             ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => ServiceKind::Vpn,
+            ServiceEngine::Suricata | ServiceEngine::Snort => ServiceKind::Ids,
         }
     }
 
@@ -528,6 +569,7 @@ impl ServiceEngine {
             ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => {
                 kind == ServiceKind::Vpn
             }
+            ServiceEngine::Suricata | ServiceEngine::Snort => kind == ServiceKind::Ids,
         }
     }
 
@@ -681,6 +723,129 @@ impl VpnMode {
     }
 }
 
+/// Läget för en IDS/IPS-tjänst.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IdsMode {
+    /// IDS: lyssnar på ett gränssnitt och skriver larm. Trafiken påverkas inte.
+    #[default]
+    Ids,
+    /// IPS: sitter inline via NFQUEUE och stoppar trafik som matchar en droppregel.
+    Ips,
+}
+
+impl IdsMode {
+    pub const ALL: [IdsMode; 2] = [IdsMode::Ids, IdsMode::Ips];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IdsMode::Ids => "IDS (larm)",
+            IdsMode::Ips => "IPS (stoppar)",
+        }
+    }
+
+    pub fn is_ids(&self) -> bool {
+        *self == IdsMode::Ids
+    }
+}
+
+/// Vad en IDS/IPS-regel gör när trafiken matchar.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IdsAction {
+    /// Skriv ett larm.
+    #[default]
+    Alert,
+    /// Skriv ett larm och stoppa paketet (bara i IPS-läge; i IDS-läge blir det ett larm).
+    Drop,
+}
+
+impl IdsAction {
+    pub const ALL: [IdsAction; 2] = [IdsAction::Alert, IdsAction::Drop];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IdsAction::Alert => "larma",
+            IdsAction::Drop => "stoppa",
+        }
+    }
+}
+
+/// Protokollet en IDS/IPS-regel gäller.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IdsProto {
+    Icmp,
+    #[default]
+    Tcp,
+    Udp,
+    /// All IP-trafik.
+    Ip,
+}
+
+impl IdsProto {
+    pub const ALL: [IdsProto; 4] = [IdsProto::Icmp, IdsProto::Tcp, IdsProto::Udp, IdsProto::Ip];
+
+    /// Ordet i regeltexten (samma i Suricata och Snort).
+    pub fn program(self) -> &'static str {
+        match self {
+            IdsProto::Icmp => "icmp",
+            IdsProto::Tcp => "tcp",
+            IdsProto::Udp => "udp",
+            IdsProto::Ip => "ip",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IdsProto::Icmp => "ICMP",
+            IdsProto::Tcp => "TCP",
+            IdsProto::Udp => "UDP",
+            IdsProto::Ip => "IP",
+        }
+    }
+
+    /// Har protokollet portar?
+    pub fn has_ports(self) -> bool {
+        matches!(self, IdsProto::Tcp | IdsProto::Udp)
+    }
+}
+
+/// En regel i en IDS/IPS-tjänst. Reglerna skrivs som Suricata- och Snort-regler
+/// (samma text för båda motorerna), se `crate::ids`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct IdsRule {
+    /// Regelns namn, som står i larmet (t.ex. `ICMP-ping`).
+    #[serde(default)]
+    pub name: String,
+    /// Av regler skrivs inte till motorn.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub action: IdsAction,
+    #[serde(default)]
+    pub proto: IdsProto,
+    /// Målport (TCP och UDP). 0 = alla portar.
+    #[serde(default)]
+    pub port: u16,
+    /// Text som ska finnas i paketets innehåll (t.ex. `GET /admin`). Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pattern: String,
+}
+
+impl Default for IdsRule {
+    fn default() -> Self {
+        IdsRule {
+            name: String::new(),
+            enabled: true,
+            action: IdsAction::default(),
+            proto: IdsProto::default(),
+            port: 0,
+            pattern: String::new(),
+        }
+    }
+}
+
 /// En tjänst i en L3-nods namnrymd (t.ex. en webbserver på port 80 eller en
 /// DNS-server på port 53).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -756,6 +921,15 @@ pub struct Service {
     /// `aes256-sha256-modp2048`. Tom = standardförslaget.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ipsec_proposal: String,
+    /// Läget för en IDS/IPS-tjänst: IDS (larm) eller IPS (inline, stoppar).
+    #[serde(default, skip_serializing_if = "IdsMode::is_ids")]
+    pub ids_mode: IdsMode,
+    /// Gränssnittet en IDS lyssnar på. Tomt = `eth0`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ids_iface: String,
+    /// Reglerna i en IDS/IPS-tjänst. Se `crate::ids`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids_rules: Vec<IdsRule>,
 }
 
 impl Default for Service {
@@ -783,6 +957,9 @@ impl Default for Service {
             vpn_gateway: String::new(),
             ipsec_psk: String::new(),
             ipsec_proposal: String::new(),
+            ids_mode: IdsMode::default(),
+            ids_iface: String::new(),
+            ids_rules: Vec::new(),
         }
     }
 }
@@ -2514,6 +2691,73 @@ mod tests {
             Some("aa:bb:cc:dd:ee:ff")
         );
         assert_eq!(mac_normalized("inte-en-mac"), None);
+    }
+
+    #[test]
+    fn idsforinstallningen_och_motorerna() {
+        // Suricata och Snort passar bara IDS/IPS-tjänsten.
+        for e in [ServiceEngine::Suricata, ServiceEngine::Snort] {
+            assert!(e.suits(ServiceKind::Ids));
+            assert!(!e.suits(ServiceKind::Web));
+            assert_eq!(e.kind(), ServiceKind::Ids);
+        }
+        assert!(!ServiceEngine::Squid.suits(ServiceKind::Ids));
+        assert_eq!(
+            ServiceEngine::for_kind(ServiceKind::Ids),
+            vec![ServiceEngine::Suricata, ServiceEngine::Snort]
+        );
+        assert_eq!(
+            ServiceEngine::from_program("suricata"),
+            Some(ServiceEngine::Suricata)
+        );
+        assert_eq!(ServiceEngine::from_program("snort"), Some(ServiceEngine::Snort));
+        assert_eq!(ServiceEngine::Suricata.package(), "suricata");
+        assert_eq!(ServiceEngine::Snort.package(), "snort");
+        assert_eq!(ServiceEngine::Suricata.label(), "Suricata");
+        assert_eq!(ServiceKind::Ids.label(), "IDS/IPS-tjänsten");
+        assert!(ServiceKind::ALL.contains(&ServiceKind::Ids));
+        // Paletten skapar en router med vidarebefordran och en IDS med standardreglerna.
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Ids, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Router);
+        assert_eq!(n.appliance, Appliance::Ids);
+        assert!(n.ns.forwarding);
+        assert_eq!(
+            n.ns.services,
+            vec![Service {
+                kind: ServiceKind::Ids,
+                engine: ServiceEngine::Suricata,
+                ids_rules: crate::ids::default_rules(),
+                ..Service::default()
+            }]
+        );
+        assert!(Appliance::ALL.contains(&Appliance::Ids));
+        assert_eq!(Appliance::Ids.label(), "IDS/IPS");
+        assert_eq!(Appliance::Ids.node_kind(), NodeKind::Router);
+        assert!(!Appliance::Ids.help().0.is_empty());
+        // Läge, gränssnitt och regler överlever en JSON-runda, och reglerna får
+        // standardvärden för det som saknas.
+        t.node_mut(id).unwrap().ns.services[0].ids_mode = IdsMode::Ips;
+        t.node_mut(id).unwrap().ns.services[0].ids_iface = "eth1".into();
+        t.node_mut(id).unwrap().ns.services[0].ids_rules[1].enabled = false;
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"ids\""));
+        assert!(s.contains("\"kind\": \"ids\"") && s.contains("\"engine\": \"suricata\""));
+        assert!(s.contains("\"ids_mode\": \"ips\"") && s.contains("\"ids_iface\": \"eth1\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+        let r: IdsRule = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert_eq!(
+            (r.enabled, r.action, r.proto, r.port),
+            (true, IdsAction::Alert, IdsProto::Tcp, 0)
+        );
+        // En gammal fil utan de nya fälten får standardvärden.
+        let old = r#"{"kind":"ids","engine":"snort","port":0,"page":""}"#;
+        let s: Service = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (s.ids_mode, s.ids_iface.as_str(), s.ids_rules.len()),
+            (IdsMode::Ids, "", 0)
+        );
     }
 
     #[test]

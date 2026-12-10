@@ -806,6 +806,12 @@ fn endpoint(host: &str, default_port: u16) -> String {
     format!("{ip}:{port}")
 }
 
+/// Är `s` en IPv4-adress med prefix (t.ex. `10.99.0.1/24`)? Värdbitarna får
+/// vara satta, så att det passar både tunneladresser och nät.
+pub fn cidr_ok(s: &str) -> bool {
+    split_cidr(s).is_some()
+}
+
 /// En adress med prefix, t.ex. `10.99.0.1/24` (prefix 0-32).
 pub(crate) fn split_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
     let s = s.trim();

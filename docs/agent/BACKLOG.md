@@ -681,11 +681,21 @@ Gemensamt för uppgifterna nedan:
   IP-paketet, och gränssnittet visar "VPN in"/"VPN ut" med motor och portar. Enhetstester för
   båda motorerna täcker vägen, inkapslingen, avkapslingen, den saknade rutten, de olika
   motorerna, den avlästa tunneln och en tunnel som inte är uppe; README beskriver det.
-- [ ] VPN-gatewayn i CLI/MCP, mall och dokumentation.
+- [x] VPN-gatewayn i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får fälten (läge, tunneladress, nät och gateway) med tester, och
   MCP-schemat och AI-anvisningarna beskriver dem. En mall "VPN mellan två kontor" med två
   gateways, var sin dator och en tunnel. README:s avsnitt om enheter, kommandon och
   mallistan uppdateras.
+  Klart: `Edit::SetDevice` tar `service_vpn_mode` (`site-to-site`/`remote-access`),
+  `service_vpn_address`, `service_vpn_networks` och `service_vpn_gateway`, och
+  `service_engine` tar `wireguard` och `openvpn`. Fälten gör nodens första tjänst till en
+  VPN-gateway (WireGuard om ingen motor anges), nekar felformade adresser, nät och gatewayer,
+  en motor som inte passar och fält för en annan sorts tjänst i samma ändring. MCP-schemat och
+  instruktionerna beskriver fälten, och enhetstester i `src/control.rs` och `src/mcp.rs` täcker
+  dem. Mallen "VPN mellan två kontor" (`vpn`) har två VPN-gateways med var sin dator bakom och
+  en WireGuard-tunnel över kabeln mellan dem, med ett enhetstest som visar att den validerar och
+  att tunneln finns. README:s avsnitt om VPN-gatewayn, mallistan, kommandona och MCP-listan
+  är uppdaterade.
 - [x] IPsec VPN.
   IPsec plats-till-plats mellan två routrar, brandväggar eller VPN-gateways: IKEv2 med strongSwan
   (`charon` med en egen `strongswan.conf` och `swanctl`-konfiguration i tjänstkatalogen, egen
@@ -693,28 +703,7 @@ Gemensamt för uppgifterna nedan:
   krypteringsförslag med säkra standardvärden. Liveinfon visar SA:er (`swanctl --list-sas`) och
   räknare. Felsök och paketflödet visar ESP-inkapsling. Riktigt test: datorer bakom var sin
   router når varandra, och en fångst på länken mellan routrarna visar ESP i stället för ICMP.
-  Klart: Motorn `ServiceEngine::Strongswan` (VPN-gatewayn, `src/ipsec.rs`) kör värdens `charon`
-  (`/usr/lib/ipsec/charon`, direkt därifrån) inuti nodens namnrymd med en egen `strongswan.conf`
-  och `swanctl.conf` i tjänstekatalogen och egen vici-socket (`charon.vici`) per namnrymd;
-  `charon` skriver alltid `/var/run/charon.pid`, så startskriptet kör den i en egen
-  mountnamnrymd (`unshare -m`) där filen är bunden till tjänstekatalogens `charon.pid`, och
-  `stroke` (`charon.ctl`) laddas inte. Autentisering med förhandsdelad nyckel (`ipsec_psk`, annars
-  en slumpmässig nyckel per par och bygge); certifikat stöds inte, eftersom PSK räckte och
-  certifikat skulle kräva en egen CA och nyckelhantering. `vpn_networks` är näten bakom gatewayn
-  (`local_ts`/`remote_ts`), `ipsec_proposal` gäller IKE och ESP med standarden
-  `aes256-sha256-modp2048`, och sidan med lägst nod-id kopplar upp sig. Planen skriver filerna och
-  startar charon efter adresserna, med `undo`, stopp via `service.pid` och omskrivning av båda
-  sidorna vid ändring; `allow.rs` tillåter bara de två fasta skripten (katalog, base64 och kända
-  `charon`-sökvägar) och `swanctl --list-sas`/`--load-all` mot en tjänstekatalogs socket, `swanctl`
-  och `charon` finns i `deps.rs` och som `Suggests`, och `validate` varnar. Inspektorn har en
-  IPsec-sektion (nyckel, förslag, nät), liveinfon visar SA:er och räknare (`swanctl --list-sas`),
-  Felsök rapporterar tunnel som inte är uppe, olika motorer, olika nycklar eller förslag och nät
-  som inte skyddas, paketflödet visar ESP (IP-protokoll 50), och `Edit::SetDevice` har
-  `ipsec_networks`, `ipsec_psk` och `ipsec_proposal` (MCP-schemat och README beskriver dem).
-  `tests/real_ipsec.rs` kontrollerar en egen charon och IKE-SA per namnrymd och nedrivningen, och
-  (om kärnan har ESP) att datorer bakom var sin router pingar genom tunneln med ESP i stället för
-  ICMP på kabeln; den delen hoppar över med en notis på en kärna utan `CONFIG_INET_ESP`.
-- [ ] IDS/IPS (Suricata och Snort).
+- [x] IDS/IPS (Suricata och Snort).
   Tjänst IDS/IPS med motor Suricata **och** Snort, och enhetstypen "IDS/IPS". IDS-läge: lyssnar på
   ett gränssnitt (af-packet/pcap) i noden eller på en kabel via spegling, och skriver larm.
   IPS-läge: inline i en router eller brandvägg via NFQUEUE (nftables-regel `queue`), och stoppar
@@ -722,6 +711,23 @@ Gemensamt för uppgifterna nedan:
   enkelt HTTP-mönster) som användaren kan redigera och slå av och på. Larmen visas i liveinfon
   (Suricatas `eve.json`, Snorts `alert`). Riktigt test: en ping eller ett HTTP-anrop som matchar
   en regel ger ett larm i IDS-läge och stoppas i IPS-läge, för båda motorerna.
+  Klart: `ServiceKind::Ids` med motorerna Suricata och Snort, `IdsMode` (IDS/IPS), `IdsRule` och
+  `Appliance::Ids` (en router med vidarebefordran och en IDS med tre standardregler: ICMP-ping,
+  telnet och ett HTTP-anrop mot /admin) i `src/model.rs`. `src/ids.rs` skriver reglerna (samma text
+  för båda motorerna, namn och text kontrolleras), en liten `suricata.yaml` eller `snort.conf`,
+  fasta skript för skrivning och start (pid-filen skrivs av skriptet, programmen körs direkt ur
+  `PATH` med `/usr/sbin`) och för kö-regeln, samt tolkar larmen (`eve.json`, `alert`). IPS-läget
+  lägger `queue num N bypass` i en egen nft-tabell, `natlabb_ids`, i nodens namnrymd (efter
+  brandväggen, prioritet 10) och tar bort den vid ångra, ändring och nedrivning; saknar kärnan
+  `nft_queue` används xtables-målet NFQUEUE via `iptables` i kedjan `NATLABB_IDS`. Båda motorerna
+  kör IPS (Snort 2.9.20 har `nfq` i `--daq-list`); `validate` varnar om `daq_nfq.so` saknas.
+  Tillstånd i `allow.rs`, program i `deps.rs` och `Suggests`, plan, förhandsgranskning,
+  inspektor med regellista och larm i liveinfon, palettpost med ikon (en router med ett öga),
+  `Edit::SetDevice` (`service_ids_mode`, `service_ids_iface`, `service_ids_rules`) och MCP-schemat,
+  README. Riktigt test i `tests/real_ids.rs` för båda motorerna: ping och ett HTTP-anrop mot /admin
+  ger larm i IDS-läget, stoppas i IPS-läget (diff-bygge) och går igen när läget byts tillbaka.
+  Begränsning: ingen spegling av en kabel (port mirroring); en IDS lyssnar på ett gränssnitt i sin
+  egen nod, så den sätts i en router som trafiken går genom.
 - [ ] Mall och dokumentation för de nya enheterna.
   En mall "Företagsnät" som använder de nya enhetstyperna tillsammans (Linux-router med NAT,
   brandvägg med DMZ, webbserver bakom lastbalanserare, DNS, databas, proxy, VPN till ett

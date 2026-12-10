@@ -975,6 +975,7 @@ pub(super) fn services_section(
                 ServiceKind::Database => database_fields(ui, s, id, i),
                 ServiceKind::Proxy => proxy_fields(ui, s),
                 ServiceKind::Vpn => vpn_fields(ui, s, id, i),
+                ServiceKind::Ids => ids_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1008,6 +1009,12 @@ pub(super) fn services_section(
                     del = Some(i);
                 }
             });
+
+            // Larmen: Suricatas `eve.json` eller Snorts `alert`, läst genom
+            // hjälpprocessen och omskriven till en rad per larm.
+            if s.kind == ServiceKind::Ids {
+                ids_alerts(ui, s, &node, id, i, info, actions);
+            }
 
             // Handskakningen: WireGuard svarar med `wg show wg0
             // latest-handshakes`; OpenVPN har ingen sådan lista.
@@ -1137,6 +1144,14 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
+            if ui.button("+ Lägg till IDS/IPS").clicked() {
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Ids,
+                    engine: ServiceEngine::Suricata,
+                    ids_rules: crate::ids::default_rules(),
+                    ..Service::default()
+                });
+            }
         });
     }
 }
@@ -1259,6 +1274,166 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
     }
     if ui.button("+ Lägg till domän").clicked() {
         s.blocked_domains.push(String::new());
+    }
+}
+
+/// Läge, gränssnitt och regler för en IDS/IPS. Reglerna går att slå av och på,
+/// byta åtgärd på och redigera; samma text skrivs för Suricata och Snort.
+fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    use crate::model::{IdsAction, IdsMode, IdsProto, IdsRule};
+    ui.add_space(4.0);
+    egui::Grid::new(("ids_grid", id, i))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Läge");
+            egui::ComboBox::from_id_salt(("ids_mode", id, i))
+                .selected_text(s.ids_mode.label())
+                .show_ui(ui, |ui| {
+                    for m in IdsMode::ALL {
+                        ui.selectable_value(&mut s.ids_mode, m, m.label());
+                    }
+                });
+            ui.end_row();
+
+            if s.ids_mode == IdsMode::Ids {
+                ui.label("Lyssnar på");
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.ids_iface)
+                        .desired_width(150.0)
+                        .hint_text(crate::ids::DEFAULT_IFACE),
+                )
+                .on_hover_text("Gränssnittet i enheten som motorn lyssnar på. Tomt = eth0");
+                ui.end_row();
+            }
+        });
+    ui.weak(match s.ids_mode {
+        IdsMode::Ids => {
+            "IDS: motorn lyssnar på gränssnittet och skriver larm. Trafiken påverkas inte, och \
+             en regel som stoppar blir ett larm."
+        }
+        IdsMode::Ips => {
+            "IPS: motorn sitter inline (NFQUEUE) i en router eller brandvägg och stoppar trafik \
+             som matchar en regel med åtgärden stoppa."
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Regler").strong());
+    ui.weak(
+        "Namn och text får bara ha vanliga tecken (inga citattecken, semikolon, snedstreck eller \
+         lodstreck). Port 0 = alla portar.",
+    );
+    let mut del = None;
+    for (ri, r) in s.ids_rules.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut r.enabled, "")
+                .on_hover_text("Slå regeln av och på");
+            ui.add(
+                egui::TextEdit::singleline(&mut r.name)
+                    .desired_width(130.0)
+                    .hint_text("namn"),
+            );
+            egui::ComboBox::from_id_salt(("ids_action", id, i, ri))
+                .width(70.0)
+                .selected_text(r.action.label())
+                .show_ui(ui, |ui| {
+                    for a in IdsAction::ALL {
+                        ui.selectable_value(&mut r.action, a, a.label());
+                    }
+                });
+            egui::ComboBox::from_id_salt(("ids_proto", id, i, ri))
+                .width(60.0)
+                .selected_text(r.proto.label())
+                .show_ui(ui, |ui| {
+                    for p in IdsProto::ALL {
+                        ui.selectable_value(&mut r.proto, p, p.label());
+                    }
+                });
+            if r.proto.has_ports() {
+                ui.add(egui::DragValue::new(&mut r.port).range(0..=65535))
+                    .on_hover_text("Målport, 0 = alla");
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut r.pattern)
+                    .desired_width(110.0)
+                    .hint_text("text i innehållet"),
+            )
+            .on_hover_text("Text som ska finnas i paketet, t.ex. GET /admin. Tomt = ingen");
+            if ui.small_button("×").on_hover_text("Ta bort regeln").clicked() {
+                del = Some(ri);
+            }
+        });
+    }
+    if let Some(ri) = del {
+        s.ids_rules.remove(ri);
+    }
+    ui.horizontal(|ui| {
+        if ui.button("+ Lägg till regel").clicked() {
+            s.ids_rules.push(IdsRule {
+                name: "Ny regel".into(),
+                ..IdsRule::default()
+            });
+        }
+        if ui
+            .button("Standardregler")
+            .on_hover_text("Ersätter reglerna med ICMP, telnet och ett HTTP-mönster")
+            .clicked()
+        {
+            s.ids_rules = crate::ids::default_rules();
+        }
+    });
+}
+
+/// Larmen från en IDS/IPS: de senaste överst, med stoppade paket markerade.
+fn ids_alerts(
+    ui: &mut egui::Ui,
+    s: &Service,
+    node: &str,
+    id: NodeId,
+    i: usize,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.label(RichText::new("Larm").strong());
+    if !info.applied {
+        ui.weak("Bygg nätet för att se larmen.");
+        return;
+    }
+    let (_, path) = crate::ids::alert_file(node, s, i);
+    let key = format!("svc-alerts:{id:?}:{i}");
+    want(
+        actions,
+        key.clone(),
+        vec!["tail".into(), "-n".into(), "200".into(), path],
+        2_000,
+    );
+    match info.reads.get(&key) {
+        Some(o) if o.error.is_none() => {
+            let alerts = crate::ids::parse_alerts(s.engine, &o.text);
+            if alerts.is_empty() {
+                ui.weak("Inga larm än.");
+            } else {
+                ui.weak(format!("{} larm (de senaste överst).", alerts.len()));
+                egui::ScrollArea::vertical()
+                    .id_salt(("ids_alerts", id, i))
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        for a in alerts.iter().rev().take(40) {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&a.time).weak().small().monospace());
+                                ui.label(mono(&a.text));
+                            });
+                        }
+                    });
+            }
+        }
+        Some(_) => {
+            ui.weak("Ingen larmfil än.");
+        }
+        None => {
+            ui.spinner();
+        }
     }
 }
 

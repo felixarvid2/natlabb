@@ -21,6 +21,7 @@ pub mod exec;
 pub mod export;
 pub mod firewall;
 pub mod helper;
+pub mod ids;
 pub mod inspect;
 pub mod ipsec;
 pub mod journal;
