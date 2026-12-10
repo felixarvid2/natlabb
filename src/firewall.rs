@@ -25,7 +25,7 @@
 
 use std::net::Ipv4Addr;
 
-use crate::model::{FirewallProto, FirewallRule, FirewallZone, Node};
+use crate::model::{FirewallAction, FirewallProto, FirewallRule, FirewallZone, Node};
 use crate::nat::iface_ok;
 
 /// Tabellen som Nätlabb äger i brandväggens namnrymd.
@@ -314,6 +314,171 @@ fn normalize_addr(s: &str) -> Option<String> {
         (prefix <= 32).then(|| format!("{ip}/{prefix}"))
     } else {
         t.parse::<Ipv4Addr>().ok().map(|ip| ip.to_string())
+    }
+}
+
+/// Vad brandväggen gör med ett paket, och vilken regel eller zon som avgjorde.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    /// Regelns nummer (1 = den första regeln). `None` när en zon eller
+    /// tabellens policy avgjorde.
+    pub rule: Option<usize>,
+    /// Zonen vars standardpolicy avgjorde, när `rule` är `None`. `None` när
+    /// trafiken inte hörde till någon zon och tabellens policy avgjorde.
+    pub zone: Option<String>,
+    /// Åtgärden för paketet.
+    pub action: FirewallAction,
+}
+
+impl Verdict {
+    /// Verbformen för åtgärden: `tillåter`, `nekar` eller `avvisar`.
+    pub fn verb(&self) -> &'static str {
+        match self.action {
+            FirewallAction::Allow => "tillåter",
+            FirewallAction::Deny => "nekar",
+            FirewallAction::Reject => "avvisar",
+        }
+    }
+
+    /// Kort beskrivning för vägen och paketflödet, t.ex.
+    /// `brandväggsregel 2 nekar` eller `zonen outside nekar`.
+    pub fn label(&self) -> String {
+        let verb = self.verb();
+        match (self.rule, &self.zone) {
+            (Some(nr), _) => format!("brandväggsregel {nr} {verb}"),
+            (None, Some(z)) => format!("zonen {z} {verb}"),
+            (None, None) => format!("tabellens policy {verb}"),
+        }
+    }
+}
+
+/// Avgör vad brandväggen i `n` gör med ett paket som kommer in på `in_iface`
+/// och går ut på `out_iface`. Reglerna gäller i ordning och den första som
+/// matchar avgör. Matchar ingen regel gäller zonens standardpolicy, och trafik
+/// som inte hör till någon zon nekas av tabellens policy.
+///
+/// `None` = noden har ingen brandvägg (varken zoner eller regler), så paketet
+/// går igenom. Regler som skriptet lämnar bort (okänd zon, ogiltigt
+/// gränssnitt eller felformad adress) kan inte matcha här heller.
+pub fn decide(
+    n: &Node,
+    in_iface: &str,
+    out_iface: &str,
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    proto: FirewallProto,
+    port: u16,
+) -> Option<Verdict> {
+    let zones = &n.ns.firewall_zones;
+    if zones.is_empty() && n.ns.firewall_rules.is_empty() {
+        return None;
+    }
+    let packet = Packet {
+        in_iface,
+        out_iface,
+        src,
+        dst,
+        proto,
+        port,
+    };
+    for (i, r) in n.ns.firewall_rules.iter().enumerate() {
+        if rule_matches(r, zones, &packet) {
+            return Some(Verdict {
+                rule: Some(i + 1),
+                zone: None,
+                action: r.action,
+            });
+        }
+    }
+    for z in zones {
+        let name = z.name.trim();
+        if !name.is_empty() && zone_has_iface(z, packet.in_iface) {
+            return Some(Verdict {
+                rule: None,
+                zone: Some(name.to_string()),
+                action: z.policy,
+            });
+        }
+    }
+    Some(Verdict {
+        rule: None,
+        zone: None,
+        action: FirewallAction::Deny,
+    })
+}
+
+/// Ett paket som brandväggen prövar i `forward`-kedjan.
+struct Packet<'a> {
+    in_iface: &'a str,
+    out_iface: &'a str,
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    proto: FirewallProto,
+    port: u16,
+}
+
+/// Matchar regeln paketet? `rule_line` lämnar bort regler med en okänd zon,
+/// ett gränssnitt utan giltigt namn eller en felformad adress; de matchar inte.
+fn rule_matches(r: &FirewallRule, zones: &[FirewallZone], p: &Packet) -> bool {
+    target_matches(&target(zones, &r.in_zone), p.in_iface)
+        && target_matches(&target(zones, &r.out_zone), p.out_iface)
+        && addr_matches(&r.source, p.src)
+        && addr_matches(&r.destination, p.dst)
+        && proto_matches(r, p.proto, p.port)
+}
+
+/// Matchar gränssnittet mot regelns zon eller gränssnitt?
+fn target_matches(t: &Target, iface: &str) -> bool {
+    match t {
+        Target::Any => true,
+        Target::Iface(i) => *i == iface,
+        Target::Zone(z) => zone_has_iface(z, iface),
+        Target::Invalid => false,
+    }
+}
+
+/// Hör gränssnittet till zonen? Bara giltiga gränssnittsnamn räknas, som i
+/// skriptet.
+fn zone_has_iface(z: &FirewallZone, iface: &str) -> bool {
+    z.ifaces.iter().any(|i| i.trim() == iface && iface_ok(i.trim()))
+}
+
+/// Matchar adressen eller nätet? Tomt = alla, felformat = ingen.
+fn addr_matches(spec: &str, ip: Ipv4Addr) -> bool {
+    if spec.trim().is_empty() {
+        return true;
+    }
+    let Some((net, len)) = addr_spec(spec) else {
+        return false;
+    };
+    let m = if len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(len))
+    };
+    u32::from(net) & m == u32::from(ip) & m
+}
+
+/// En adress eller ett nät som `(adress, prefixlängd)`, annars `None`.
+fn addr_spec(s: &str) -> Option<(Ipv4Addr, u8)> {
+    let t = s.trim();
+    match t.split_once('/') {
+        Some((a, p)) => {
+            let ip: Ipv4Addr = a.trim().parse().ok()?;
+            let len: u8 = p.trim().parse().ok()?;
+            (len <= 32).then_some((ip, len))
+        }
+        None => Some((t.parse::<Ipv4Addr>().ok()?, 32)),
+    }
+}
+
+/// Matchar protokollet och porten? En port utan portprotokoll skrivs inte i
+/// skriptet och gäller därför alla portar.
+fn proto_matches(r: &FirewallRule, proto: FirewallProto, port: u16) -> bool {
+    match r.proto {
+        FirewallProto::Any => true,
+        FirewallProto::Icmp => proto == FirewallProto::Icmp,
+        FirewallProto::Tcp | FirewallProto::Udp => r.proto == proto && (r.port == 0 || r.port == port),
     }
 }
 
@@ -645,6 +810,185 @@ mod tests {
             ]
         );
         assert_eq!(log_argv("fw0r"), ["ip", "netns", "exec", "fw0r", "dmesg"]);
+    }
+
+    #[test]
+    fn regeln_i_ordning_avgor_paketet() {
+        let mut n = node();
+        n.ns.firewall_zones = vec![
+            zone("inside", &["eth0"], FirewallAction::Allow),
+            zone("outside", &["eth1"], FirewallAction::Deny),
+        ];
+        n.ns.firewall_rules = vec![
+            FirewallRule {
+                in_zone: "inside".into(),
+                out_zone: "outside".into(),
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            },
+            FirewallRule {
+                in_zone: "outside".into(),
+                out_zone: "inside".into(),
+                action: FirewallAction::Deny,
+                log: true,
+                ..FirewallRule::default()
+            },
+        ];
+        let (src, dst) = (
+            "10.0.0.10".parse::<Ipv4Addr>().unwrap(),
+            "203.0.113.10".parse::<Ipv4Addr>().unwrap(),
+        );
+        let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
+        assert_eq!(
+            v,
+            Verdict {
+                rule: Some(1),
+                zone: None,
+                action: FirewallAction::Allow
+            }
+        );
+        assert_eq!(v.label(), "brandväggsregel 1 tillåter");
+        let v = decide(&n, "eth1", "eth0", dst, src, FirewallProto::Icmp, 0).unwrap();
+        assert_eq!(v.rule, Some(2));
+        assert_eq!(v.action, FirewallAction::Deny);
+        assert_eq!(v.label(), "brandväggsregel 2 nekar");
+        // En nod utan zoner och regler har ingen brandvägg att fråga.
+        assert_eq!(
+            decide(&node(), "eth0", "eth1", src, dst, FirewallProto::Icmp, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn zonens_standardpolicy_galler_utan_regel() {
+        let mut n = node();
+        n.ns.firewall_zones = vec![zone("inside", &["eth0"], FirewallAction::Deny)];
+        let (src, dst) = (
+            "10.0.0.10".parse::<Ipv4Addr>().unwrap(),
+            "203.0.113.10".parse::<Ipv4Addr>().unwrap(),
+        );
+        let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
+        assert_eq!(v.rule, None);
+        assert_eq!(v.zone.as_deref(), Some("inside"));
+        assert_eq!(v.action, FirewallAction::Deny);
+        assert_eq!(v.label(), "zonen inside nekar");
+        // Trafik in på ett gränssnitt som inte hör till någon zon nekas av
+        // tabellens policy.
+        let v = decide(&n, "eth2", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
+        assert_eq!(v.rule, None);
+        assert_eq!(v.zone, None);
+        assert_eq!(v.action, FirewallAction::Deny);
+        assert_eq!(v.label(), "tabellens policy nekar");
+        // Zonen "inside" tillåter när dess policy är tillåt.
+        n.ns.firewall_zones[0].policy = FirewallAction::Allow;
+        let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
+        assert_eq!(v.action, FirewallAction::Allow);
+    }
+
+    #[test]
+    fn adress_port_och_protokoll_styr_matchningen() {
+        let mut n = node();
+        n.ns.firewall_zones = vec![zone("inside", &["eth0"], FirewallAction::Deny)];
+        n.ns.firewall_rules = vec![
+            FirewallRule {
+                in_zone: "inside".into(),
+                source: "10.0.0.0/24".into(),
+                destination: "203.0.113.5".into(),
+                proto: FirewallProto::Tcp,
+                port: 443,
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            },
+            FirewallRule {
+                in_zone: "inside".into(),
+                source: "10.0.1.0/24".into(),
+                action: FirewallAction::Reject,
+                ..FirewallRule::default()
+            },
+        ];
+        let dst: Ipv4Addr = "203.0.113.5".parse().unwrap();
+        let ok = |src: &str, proto: FirewallProto, port: u16| {
+            decide(&n, "eth0", "eth1", src.parse().unwrap(), dst, proto, port).unwrap()
+        };
+        assert_eq!(ok("10.0.0.10", FirewallProto::Tcp, 443).rule, Some(1));
+        // Fel port, fel protokoll och fel nät matchar inte regel 1.
+        assert_eq!(
+            ok("10.0.0.10", FirewallProto::Tcp, 80).action,
+            FirewallAction::Deny
+        );
+        assert_eq!(
+            ok("10.0.0.10", FirewallProto::Udp, 443).action,
+            FirewallAction::Deny
+        );
+        assert_eq!(ok("10.0.2.10", FirewallProto::Tcp, 443).rule, None);
+        // Regel 2 gäller alla protokoll och portar i sitt nät.
+        let v = ok("10.0.1.10", FirewallProto::Udp, 53);
+        assert_eq!(v.rule, Some(2));
+        assert_eq!(v.action, FirewallAction::Reject);
+    }
+
+    #[test]
+    fn adress_utan_nat_galler_bara_adressen() {
+        let mut n = node();
+        n.ns.firewall_zones = vec![zone("inside", &["eth0"], FirewallAction::Deny)];
+        n.ns.firewall_rules = vec![FirewallRule {
+            in_zone: "inside".into(),
+            source: "10.0.0.10".into(),
+            action: FirewallAction::Allow,
+            ..FirewallRule::default()
+        }];
+        let dst: Ipv4Addr = "203.0.113.5".parse().unwrap();
+        let ok = |src: &str| {
+            decide(
+                &n,
+                "eth0",
+                "eth1",
+                src.parse().unwrap(),
+                dst,
+                FirewallProto::Icmp,
+                0,
+            )
+            .unwrap()
+        };
+        assert_eq!(ok("10.0.0.10").rule, Some(1));
+        // En annan adress i samma nät matchar inte en ensam adress.
+        assert_eq!(ok("10.0.0.11").rule, None);
+    }
+
+    #[test]
+    fn felformade_regler_kan_inte_matcha() {
+        let mut n = node();
+        n.ns.firewall_zones = vec![
+            zone("inside", &["eth0"], FirewallAction::Allow),
+            zone("tom", &["eth 9"], FirewallAction::Deny),
+        ];
+        n.ns.firewall_rules = vec![
+            FirewallRule {
+                in_zone: "dmark 1".into(),
+                action: FirewallAction::Deny,
+                ..FirewallRule::default()
+            },
+            FirewallRule {
+                source: "10.0.0.300".into(),
+                action: FirewallAction::Deny,
+                ..FirewallRule::default()
+            },
+            FirewallRule {
+                in_zone: "tom".into(),
+                out_zone: "eth 9".into(),
+                action: FirewallAction::Deny,
+                ..FirewallRule::default()
+            },
+        ];
+        let (src, dst) = (
+            "10.0.0.10".parse::<Ipv4Addr>().unwrap(),
+            "203.0.113.10".parse::<Ipv4Addr>().unwrap(),
+        );
+        // Ingen av de felformade reglerna matchar, så zonen "inside" avgör.
+        let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
+        assert_eq!(v.rule, None);
+        assert_eq!(v.zone.as_deref(), Some("inside"));
+        assert_eq!(v.action, FirewallAction::Allow);
     }
 
     #[test]

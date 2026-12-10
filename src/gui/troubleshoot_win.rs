@@ -521,6 +521,7 @@ mod tests {
             links: vec![],
             note: String::new(),
             nat: None,
+            firewall: None,
         }
     }
 

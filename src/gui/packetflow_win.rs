@@ -83,6 +83,7 @@ pub fn kind_label(k: &StepKind) -> &'static str {
         StepKind::VlanUntag => "VLAN-tagg av",
         StepKind::Route => "Routing",
         StepKind::Nat => "NAT",
+        StepKind::Firewall => "Brandvägg",
         StepKind::VxlanEncap => "VXLAN in",
         StepKind::VxlanDecap => "VXLAN ut",
         StepKind::IcmpEchoRequest => "Echo Request",
@@ -649,6 +650,9 @@ fn layer_explanation(s: &Step) -> &'static str {
         }
         StepKind::Nat => {
             "Lager 3: NAT skriver om en adress i IP-rubriken (källNAT ut genom WAN eller DNAT för en vidarebefordrad port). MAC-adresserna och TTL ändras inte."
+        }
+        StepKind::Firewall => {
+            "Lager 3: brandväggen i forward-kedjan jämför paketets gränssnitt, adresser, protokoll och port med reglerna i ordning. Den första regeln som matchar avgör."
         }
         StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => {
             "Lager 2: ARP översätter nästa hopps IP-adress till en MAC-adress. Frågan är broadcast, svaret går direkt till frågaren."
