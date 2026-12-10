@@ -894,15 +894,16 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Routing", c));
 
-    // Brandvägg (aldrig på datorn själv)
+    // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
-        let rules = n.ns.nft.trim();
-        if !rules.is_empty() {
-            c.push(in_ns(Some(&n.name), &["nft", rules]));
+        // Nodens egen nft-text och Linux-routerns NAT och brandvägg.
+        let rules = crate::nat::script(n);
+        if !rules.trim().is_empty() {
+            c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
         }
     }
-    steps.extend(step("Brandvägg", c));
+    steps.extend(step("Brandvägg och NAT", c));
 
     // DHCP: servrar och reläer först, sedan klienterna. Allt körs i nodens
     // namnrymd och startas i bakgrunden när adresserna och rutterna finns.
@@ -1871,7 +1872,7 @@ mod tests {
         );
         assert_eq!(v[i + 3], "ip netns exec r ip link set trunk.10 up");
         assert!(has(&p, "ip netns exec r ip link set trunk.110 mtu 1450"));
-        assert_eq!(p.steps.last().unwrap().title, "Brandvägg");
+        assert_eq!(p.steps.last().unwrap().title, "Brandvägg och NAT");
         let sh = to_shell_script(&p, false);
         assert!(sh.contains(
             "\nip netns exec r nft -f - <<'EOF'\ntable inet nordvik {\n  chain forward { }\n}\nEOF\n"
@@ -1882,6 +1883,41 @@ mod tests {
         assert!(b.ends_with("echo \"Klart. Kontrollera: sudo ip netns list\"\n"));
         let r = script(&t, &PlanOptions::default(), ScriptKind::Riv);
         assert!(r.contains("\nset -u\n") && r.ends_with("echo \"--- namnrymder kvar:\"; ip netns list\n"));
+    }
+
+    #[test]
+    fn linuxrouter_med_nat_och_brandvagg() {
+        let mut t = Topology::default();
+        let r = named(&mut t, NodeKind::Router, "nat-r");
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.nat_iface = "eth1".into();
+            n.ns.firewall = true;
+            n.ns.forwards = vec![crate::model::ForwardPort {
+                external: 8080,
+                to: "10.0.0.10".into(),
+                ..Default::default()
+            }];
+        }
+        let p = build_plan(&t, &PlanOptions::default());
+        let st = p.steps.iter().find(|s| s.title == "Brandvägg och NAT").unwrap();
+        let c = st
+            .cmds
+            .iter()
+            .find(|c| {
+                c.argv
+                    .starts_with(&["ip".into(), "netns".into(), "exec".into(), "nat-r".into()])
+            })
+            .expect("nft-kommandot saknas");
+        let rules = c.argv.last().unwrap();
+        assert!(rules.contains("oifname \"eth1\" masquerade"));
+        assert!(rules.contains("iifname \"eth1\" tcp dport 8080 dnat to 10.0.0.10:8080"));
+        assert!(rules.contains("policy drop") && rules.contains("ct state established,related accept"));
+        // Kommandot klarar behörighetskontrollen, och skriptet blir en heredoc.
+        assert!(crate::allow::check(&c.argv).is_ok());
+        let sh = to_shell_script(&p, false);
+        assert!(sh.contains("ip netns exec nat-r nft -f - <<'EOF'"));
+        assert!(sh.contains("add table ip natlabb\nflush table ip natlabb\n"));
     }
 
     #[test]

@@ -164,16 +164,19 @@ pub enum Appliance {
     Databasserver,
     /// En dator med en proxyserver (Squid som standard).
     Proxyserver,
+    /// En router med vidarebefordran, källNAT och standardbrandvägg.
+    Linuxrouter,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 5] = [
+    pub const ALL: [Appliance; 6] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
         Appliance::Databasserver,
         Appliance::Proxyserver,
+        Appliance::Linuxrouter,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -185,6 +188,7 @@ impl Appliance {
             Appliance::Lastbalanserare => "Lastbalanserare",
             Appliance::Databasserver => "Databasserver",
             Appliance::Proxyserver => "Proxyserver",
+            Appliance::Linuxrouter => "Linux-router",
         }
     }
 
@@ -217,6 +221,11 @@ impl Appliance {
                 "En dator med en proxyserver (Squid eller Tinyproxy) som andra datorer hämtar sidor \
                  genom. Koppla den till en switch och ange nät och blockerade domäner",
             ),
+            Appliance::Linuxrouter => (
+                "router med NAT och brandvägg",
+                "En router med vidarebefordran, källNAT (masquerade) ut genom WAN-gränssnittet och en \
+                 standardbrandvägg. Välj WAN och portvidarebefordran i panelen",
+            ),
         }
     }
 
@@ -229,6 +238,7 @@ impl Appliance {
             | Appliance::Lastbalanserare
             | Appliance::Databasserver
             | Appliance::Proxyserver => NodeKind::Pc,
+            Appliance::Linuxrouter => NodeKind::Router,
         }
     }
 
@@ -268,6 +278,12 @@ impl Appliance {
                 engine: ServiceEngine::Squid,
                 ..Service::default()
             }),
+            // LAN på eth0 och WAN på eth1, som i academy-labbet om NAT.
+            Appliance::Linuxrouter => {
+                n.ns.forwarding = true;
+                n.ns.nat_iface = "eth1".into();
+                n.ns.firewall = true;
+            }
         }
     }
 }
@@ -778,6 +794,19 @@ pub struct NsConfig {
     /// `table inet nordvik { ... }`). Tom = inga regler.
     #[serde(default)]
     pub nft: String,
+    /// KällNAT (masquerade) ut genom det här gränssnittet, t.ex. `eth1`.
+    /// Tomt = ingen NAT. Se `crate::nat`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nat_iface: String,
+    /// Portvidarebefordran (DNAT) från WAN-gränssnittet till en intern
+    /// adress och port. Se `crate::nat`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<ForwardPort>,
+    /// Standardbrandvägg: tillåt etablerade förbindelser och trafik inifrån,
+    /// neka in från WAN-gränssnittet utom vidarebefordrade portar. Kräver
+    /// `nat_iface`. Se `crate::nat`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub firewall: bool,
     /// Bara för `Host`: värden är datorn själv (värdens egen namnrymd), som
     /// Göteborg i Nordvik. Ingen namnrymd skapas, och gränssnitten hamnar
     /// direkt på datorn. Routning och vidarebefordran rörs inte.
@@ -852,6 +881,9 @@ impl Default for NsConfig {
             bridge: String::new(),
             vxlans: Vec::new(),
             nft: String::new(),
+            nat_iface: String::new(),
+            forwards: Vec::new(),
+            firewall: false,
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
@@ -867,6 +899,68 @@ impl NsConfig {
             "br0"
         } else {
             self.bridge.trim()
+        }
+    }
+}
+
+/// En vidarebefordrad port (DNAT) i en router.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ForwardPort {
+    /// Protokollet som porten gäller.
+    #[serde(default)]
+    pub proto: ForwardProto,
+    /// Porten på WAN-sidan. 0 = ingen regel.
+    #[serde(default)]
+    pub external: u16,
+    /// Den interna adressen, t.ex. `10.0.0.10`.
+    #[serde(default)]
+    pub to: String,
+    /// Den interna porten. 0 = samma som `external`.
+    #[serde(default)]
+    pub internal: u16,
+}
+
+impl ForwardPort {
+    /// Den interna porten som DNAT skriver: `internal`, annars `external`.
+    pub fn port(&self) -> u16 {
+        if self.internal == 0 {
+            self.external
+        } else {
+            self.internal
+        }
+    }
+
+    /// Adressen, om den är en välformad IPv4-adress.
+    pub fn addr(&self) -> Option<std::net::Ipv4Addr> {
+        self.to.trim().parse().ok()
+    }
+}
+
+/// Protokollet i en vidarebefordrad port.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ForwardProto {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+impl ForwardProto {
+    pub const ALL: [ForwardProto; 2] = [ForwardProto::Tcp, ForwardProto::Udp];
+
+    /// Namnet som nftables skriver (`tcp`, `udp`).
+    pub fn program(self) -> &'static str {
+        match self {
+            ForwardProto::Tcp => "tcp",
+            ForwardProto::Udp => "udp",
+        }
+    }
+
+    /// Namnet i gränssnittet.
+    pub fn label(self) -> &'static str {
+        match self {
+            ForwardProto::Tcp => "TCP",
+            ForwardProto::Udp => "UDP",
         }
     }
 }
@@ -1613,6 +1707,67 @@ mod tests {
         assert!(s.contains("\"appliance\": \"proxyserver\""));
         assert!(s.contains("\"kind\": \"proxy\"") && s.contains("\"engine\": \"squid\""));
         assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn linuxrouterforinstallningen_skapar_en_router_med_nat() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Linuxrouter, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Router);
+        assert_eq!(n.appliance, Appliance::Linuxrouter);
+        assert!(n.ns.forwarding && n.ns.firewall);
+        assert_eq!(n.ns.nat_iface, "eth1");
+        assert!(n.ns.forwards.is_empty());
+        assert_eq!(Appliance::Linuxrouter.label(), "Linux-router");
+        assert_eq!(Appliance::Linuxrouter.help().0, "router med NAT och brandvägg");
+        assert_eq!(Appliance::Linuxrouter.node_kind(), NodeKind::Router);
+        assert!(Appliance::ALL.contains(&Appliance::Linuxrouter));
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"linuxrouter\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn portvidarebefordran_och_standardvardena() {
+        let f = ForwardPort::default();
+        assert_eq!(f.proto, ForwardProto::Tcp);
+        assert_eq!((f.external, f.port(), f.internal), (0, 0, 0));
+        assert!(f.addr().is_none());
+        let f = ForwardPort {
+            external: 8080,
+            to: "10.0.0.10".into(),
+            ..ForwardPort::default()
+        };
+        // Port 0 internt betyder samma port som på WAN-sidan.
+        assert_eq!(f.port(), 8080);
+        assert_eq!(f.addr().unwrap().to_string(), "10.0.0.10");
+        assert_eq!(ForwardProto::Udp.program(), "udp");
+        assert_eq!(ForwardProto::ALL.len(), 2);
+        // Gamla labbfiler saknar fälten, och tomma värden skrivs inte ut.
+        let old = r#"{"name":"gammal","nodes":[{"id":1,"name":"r1","kind":"Router",
+            "pos":[0.0,0.0],"ns":{"gateway":""}}],"links":[],"next_id":2}"#;
+        let t = Topology::from_json(old).unwrap();
+        let n = t.node(1).unwrap();
+        assert!(n.ns.nat_iface.is_empty() && n.ns.forwards.is_empty() && !n.ns.firewall);
+        let out = t.to_json().unwrap();
+        assert!(!out.contains("nat_iface") && !out.contains("forwards") && !out.contains("firewall"));
+        let s = serde_json::to_string(&ForwardPort {
+            proto: ForwardProto::Udp,
+            external: 53,
+            to: "10.0.0.53".into(),
+            internal: 5353,
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<ForwardPort>(&s).unwrap(),
+            ForwardPort {
+                proto: ForwardProto::Udp,
+                external: 53,
+                to: "10.0.0.53".into(),
+                internal: 5353
+            }
+        );
     }
 
     #[test]

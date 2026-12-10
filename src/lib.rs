@@ -25,6 +25,7 @@ pub mod journal;
 pub mod layout;
 pub mod mcp;
 pub mod model;
+pub mod nat;
 pub mod overview;
 pub mod packetflow;
 pub mod pathtrace;

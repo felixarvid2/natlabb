@@ -1615,7 +1615,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
         && (n.ns.forwarding
             || !n.ns.gateway.trim().is_empty()
             || !n.ns.routes.is_empty()
-            || !n.ns.nft.trim().is_empty())
+            || !n.ns.nft.trim().is_empty()
+            || !n.ns.nat_iface.trim().is_empty()
+            || n.ns.firewall
+            || !n.ns.forwards.is_empty())
     {
         warning(
             out,
@@ -1657,6 +1660,27 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
             None,
             format!(
                 "Routern `{}` skickar inte vidare paket, eftersom vidarebefordran är avstängd. Slå på den i routerns inställningar.",
+                n.name
+            ),
+        );
+    }
+
+    // NAT, portvidarebefordran och standardbrandväggen.
+    for p in crate::nat::problems(n) {
+        warning(out, Some(id), None, p);
+    }
+    let wan = n.ns.nat_iface.trim();
+    if !wan.is_empty()
+        && (!ifnames.is_empty() || !subnames.is_empty())
+        && !ifnames.iter().any(|x| x == wan)
+        && !subnames.iter().any(|x| x == wan)
+    {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "WAN-gränssnittet `{wan}` finns inte på `{}`. Dra en kabel eller välj ett av enhetens gränssnitt som WAN.",
                 n.name
             ),
         );
@@ -1759,7 +1783,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{NodeKind::*, Route, Vxlan};
+    use crate::model::{ForwardPort, NodeKind::*, Route, Vxlan};
 
     fn has(ps: &[Problem], sev: Severity, text: &str) -> bool {
         ps.iter().any(|p| p.severity == sev && p.message.contains(text))
@@ -2340,6 +2364,65 @@ mod tests {
         assert!(has(&validate(&t), Severity::Error, "Brandväggsreglerna"));
         t.node_mut(r).unwrap().ns.nft = "table inet x { }".into();
         assert!(!has_errors(&validate(&t)));
+    }
+
+    #[test]
+    fn nat_och_brandvaggsregler() {
+        let mut t = Topology::default();
+        let s = t.add_node(Switch, [0.0, 0.0]);
+        let r = t.add_node(Router, [0.0, 0.0]);
+        let l = t.add_link(s, r);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.1/24".into()];
+        // Ett WAN-gränssnitt som inte finns på noden varnas om.
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.nat_iface = "eth7".into();
+            n.ns.firewall = true;
+        }
+        assert!(has(&validate(&t), Severity::Warning, "finns inte på"));
+        // Utan WAN-gränssnitt kan brandväggen inte skilja inifrån från utifrån.
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.nat_iface.clear();
+            n.ns.firewall = true;
+        }
+        assert!(has(&validate(&t), Severity::Warning, "kräver ett WAN-gränssnitt"));
+        // Ett felformat mål och en port utan WAN-port varnas, men stoppar inte bygget.
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.nat_iface = "eth0".into();
+            n.ns.forwards = vec![
+                ForwardPort {
+                    external: 8080,
+                    to: "10.0.0.300".into(),
+                    ..Default::default()
+                },
+                ForwardPort {
+                    external: 0,
+                    to: "10.0.0.10".into(),
+                    ..Default::default()
+                },
+            ];
+            n.ns.firewall = false;
+        }
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "inte en giltig IPv4-adress"));
+        assert!(has(&ps, Severity::Warning, "saknar porten"));
+        // Utan NAT och brandvägg tystnar varningarna.
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.nat_iface.clear();
+            n.ns.forwards.clear();
+        }
+        assert!(!has(&validate(&t), Severity::Warning, "NAT"));
+        // NAT kräver vidarebefordran.
+        {
+            let n = t.node_mut(r).unwrap();
+            n.ns.nat_iface = "eth0".into();
+            n.ns.forwarding = false;
+        }
+        assert!(has(&validate(&t), Severity::Warning, "vidarebefordrar IP-trafik"));
     }
 
     #[test]
