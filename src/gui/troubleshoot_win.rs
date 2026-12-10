@@ -520,6 +520,7 @@ mod tests {
             out_iface: String::new(),
             links: vec![],
             note: String::new(),
+            nat: None,
         }
     }
 

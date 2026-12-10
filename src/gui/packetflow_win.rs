@@ -82,6 +82,7 @@ pub fn kind_label(k: &StepKind) -> &'static str {
         StepKind::VlanTag => "VLAN-tagg på",
         StepKind::VlanUntag => "VLAN-tagg av",
         StepKind::Route => "Routing",
+        StepKind::Nat => "NAT",
         StepKind::VxlanEncap => "VXLAN in",
         StepKind::VxlanDecap => "VXLAN ut",
         StepKind::IcmpEchoRequest => "Echo Request",
@@ -645,6 +646,9 @@ fn layer_explanation(s: &Step) -> &'static str {
         }
         StepKind::Route => {
             "Lager 3: routern tittar på mål-IP-adressen, väljer utgång i routingtabellen, minskar TTL och bygger en ny Ethernet-ram med nya MAC-adresser."
+        }
+        StepKind::Nat => {
+            "Lager 3: NAT skriver om en adress i IP-rubriken (källNAT ut genom WAN eller DNAT för en vidarebefordrad port). MAC-adresserna och TTL ändras inte."
         }
         StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => {
             "Lager 2: ARP översätter nästa hopps IP-adress till en MAC-adress. Frågan är broadcast, svaret går direkt till frågaren."

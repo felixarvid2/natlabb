@@ -1728,6 +1728,7 @@ fn problem_label(p: Option<crate::pathtrace::Problem>) -> &'static str {
         Some(VlanMismatch) => "VLAN stämmer inte",
         Some(ForwardingOff) => "vidarebefordrar inte",
         Some(Firewall) => "brandvägg",
+        Some(NotForwarded) => "ingen port vidarebefordrad",
         Some(NoPath) => "ingen väg",
         Some(NoReturnRoute) => "ingen returväg",
         _ => "stannar här",

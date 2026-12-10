@@ -364,12 +364,19 @@ Gemensamt för uppgifterna nedan:
   `conntrack` lades till i `deps.rs` och som Suggests i paketet. Enhetstester
   täcker tolkningen och tillåtelsereglerna, och `tests/real_nat.rs` kontrollerar
   raderna i en byggd labb.
-- [ ] NAT i felsökning och paketflöde.
+- [x] NAT i felsökning och paketflöde.
   `src/pathtrace.rs` och `src/packetflow.rs` förstår `nat_iface` och `forwards`: källadressen
   byts mot WAN-adressen ut genom routern (masquerade), och en vidarebefordrad port byts om
   (DNAT) innan paketet går vidare till den interna adressen. Stegen visar den nya adressen, och
   felsökningen pekar på en port som inte är vidarebefordrad eller en brandvägg som nekar.
   Enhetstester för både NAT-varianterna.
+  Klart: `Hop` har `nat` med den nya käll- eller måladressen, och `trace` maskerar
+  källadressen ut genom WAN (`Nat.src`) och skriver om målet för en vidarebefordrad port
+  (`Nat.dst`). Ett fynd `NotForwarded` pekar på en WAN-adress som ingen port
+  vidarebefordran når, och standardbrandväggen stoppar direkt trafik från WAN med ett
+  verifierat brandväggsfynd. `packetflow` har steget `Nat`, visar den nya adressen i
+  rubrikerna och skickar svaret tillbaka via källNAT. Enhetstester täcker båda
+  NAT-varianterna, brandväggen och fyndet; README beskriver dem.
 - [ ] Linux-routern i CLI/MCP och dokumentationen.
   `Edit::SetDevice` får `nat_iface`, `firewall` och `forward_ports` (t.ex. "8080:tcp:10.0.0.10:80"),
   med tester för tillåtna och nekade former, och MCP-schemat och AI-anvisningarna beskriver dem.
