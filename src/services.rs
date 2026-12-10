@@ -340,6 +340,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if s.kind == ServiceKind::Proxy {
         return crate::proxy::config(n, index);
     }
+    if crate::ids::is_ids(s) {
+        return crate::ids::config(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
@@ -399,6 +402,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::proxy::is_proxy(s) {
         return crate::proxy::setup_argv(n, index);
     }
+    if crate::ids::is_ids(s) {
+        return crate::ids::setup_argv(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);
     [
@@ -449,6 +455,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::proxy::is_proxy(s) {
         return crate::proxy::start_argv(n, index);
+    }
+    if crate::ids::is_ids(s) {
+        return crate::ids::start_argv(n, index);
     }
     if crate::vpn::is_openvpn(s) {
         return crate::vpn::openvpn_start_argv(n, index);
@@ -560,6 +569,11 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::vpn::is_wireguard(s) {
         return Vec::new();
     }
+    // IDS/IPS skriver larm (Suricatas `eve.json`, Snorts `alert`) och motorns
+    // egna meddelanden.
+    if s.kind == ServiceKind::Ids {
+        return vec![crate::ids::alert_file(node, s, index), ("error.log", p.error)];
+    }
     vec![("access.log", p.log), ("error.log", p.error)]
 }
 
@@ -594,6 +608,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::proxy::start_script()
         && *name == crate::proxy::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // IDS/IPS-motorns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::ids::start_script()
+        && *name == crate::ids::START_NAME
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -655,6 +677,18 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         let kind = service_kind(t, ns, e, &a).unwrap_or_else(|| e.kind());
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
+    // IDS/IPS startar också med ett fast skript, som tar programmet och läget.
+    if let ["sh", "-c", script, name, _, prog, ..] = &a[4..]
+        && *script == crate::ids::start_script()
+        && *name == crate::ids::START_NAME
+        && let Some(e) = ServiceEngine::from_program(prog)
+    {
+        return Some(format!(
+            "startar {} ({}) på {ns}",
+            ServiceKind::Ids.label(),
+            e.label()
+        ));
+    }
     // VPN-gatewayn startar sin tunnel med `wg-quick` i stället för en
     // bakgrundsprocess.
     if let ["wg-quick", "up", ..] = &a[4..] {
@@ -694,6 +728,13 @@ pub fn parse_pid(text: &str) -> Option<u32> {
 
 /// En textrad som sammanfattar tjänsten, t.ex. "webbservern (Nginx) på port 80".
 pub fn describe(s: &Service) -> String {
+    if s.kind == ServiceKind::Ids {
+        let mode = match s.ids_mode {
+            crate::model::IdsMode::Ids => "IDS-läge",
+            crate::model::IdsMode::Ips => "IPS-läge",
+        };
+        return format!("{} ({}) i {mode}", s.kind.label(), s.engine.label());
+    }
     format!("{} ({}) på port {}", s.kind.label(), s.engine.label(), port(s))
 }
 
@@ -1168,6 +1209,73 @@ mod tests {
                 ("error.log", "/run/natlabb/svc/vpn1/s0/error.log".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn ids_tjanstens_kommandon() {
+        use crate::model::IdsMode;
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let mut n = t.node(id).unwrap().clone();
+        n.name = "r1".into();
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Ids,
+            engine: ServiceEngine::Snort,
+            ids_mode: IdsMode::Ids,
+            ids_rules: crate::ids::default_rules(),
+            ..Service::default()
+        }];
+        *t.node_mut(id).unwrap() = n.clone();
+        // Filerna skrivs med det fasta skriptet och starten kör programmet.
+        let setup = setup_argv(&n, 0, "10.0.0.1");
+        assert_eq!(
+            &setup[..4],
+            ["sh", "-c", crate::ids::setup_script(), "natlabb-ids"]
+        );
+        assert_eq!(setup[4], "/run/natlabb/svc/r1/s0");
+        assert_eq!(setup[5], "service.conf");
+        assert!(config(&n, 0).contains("output alert_fast: alert"));
+        let start = start_argv(&n, 0);
+        assert_eq!(
+            &start[..4],
+            ["sh", "-c", crate::ids::start_script(), "natlabb-ids-start"]
+        );
+        assert_eq!(&start[4..], ["/run/natlabb/svc/r1/s0", "snort", "ids", "eth0"]);
+        let sv: Vec<&str> = start.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/r1/s0/service.pid")
+        );
+        // Stoppet är tjänsternas vanliga skript och hittar pid-filen.
+        assert_eq!(stop_argv(&n, 0)[4], "/run/natlabb/svc/r1/s0/service.pid");
+        // Liveinfon läser larmfilen och felloggen.
+        assert_eq!(
+            log_paths(&n, 0),
+            vec![
+                ("alert", "/run/natlabb/svc/r1/s0/alert".to_string()),
+                ("error.log", "/run/natlabb/svc/r1/s0/error.log".to_string()),
+            ]
+        );
+        n.ns.services[0].engine = ServiceEngine::Suricata;
+        assert_eq!(log_paths(&n, 0)[0].0, "eve.json");
+        let mut argv = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+        argv.extend(start);
+        assert_eq!(
+            start_line(&t, &argv).as_deref(),
+            Some("startar IDS/IPS-tjänsten (Snort) på r1")
+        );
+        assert_eq!(
+            describe(&n.ns.services[0]),
+            "IDS/IPS-tjänsten (Suricata) i IDS-läge"
+        );
+        n.ns.services[0].ids_mode = IdsMode::Ips;
+        assert_eq!(
+            describe(&n.ns.services[0]),
+            "IDS/IPS-tjänsten (Suricata) i IPS-läge"
+        );
+        // En annan motor ger ingen IDS-konfiguration.
+        n.ns.services[0].engine = ServiceEngine::Nginx;
+        assert!(config(&n, 0).is_empty() || !config(&n, 0).contains("alert_fast"));
     }
 
     #[test]
