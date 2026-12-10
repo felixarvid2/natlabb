@@ -482,6 +482,34 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
+        ["sh", "-c", script, ..] if *script == crate::ids::setup_script() => {
+            // Skriptet skriver IDS/IPS-tjänstens konfiguration och regler.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::ids::start_script() => {
+            // Startskriptet skriver pid-filen i tjänstekatalogen.
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
+        ["sh", "-c", script, name, action, queue, hook] if *script == crate::ids::queue_script() => {
+            // Kö-skriptet lägger NFQUEUE-regeln i nodens egen tabell. Ångra
+            // är samma skript med `down`, som tar bort tabellen.
+            i.res = res(ResKind::Nft, crate::ids::TABLE);
+            if *action == "up" {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &["sh", "-c", script, name, "down", queue, hook]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         ["sh", "-c", script, ..] if script.starts_with("mkdir -p ") => {
             i.res = Some(Resource::new(ResKind::File, dhcp::RUN_DIR, None));
             i.effect = Effect::Create;

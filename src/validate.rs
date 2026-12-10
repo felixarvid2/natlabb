@@ -1355,7 +1355,8 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
         for (index, s) in n.ns.services.iter().enumerate() {
             let port = crate::services::port(s);
             let who = format!("{} ({}) i {}", s.kind.label(), s.engine.label(), n.name);
-            if ports.contains(&port) {
+            // IDS/IPS lyssnar inte på någon port, så den delar inte port med de andra.
+            if s.kind != crate::model::ServiceKind::Ids && ports.contains(&port) {
                 error(
                     out,
                     Some(n.id),
@@ -1366,7 +1367,9 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
-            ports.push(port);
+            if s.kind != crate::model::ServiceKind::Ids {
+                ports.push(port);
+            }
             // Nginx passar både webbservern och lastbalanseraren; de andra
             // motorerna passar bara sitt eget tjänsteslag.
             if !s.engine.suits(s.kind) {
@@ -1410,6 +1413,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            // IDS/IPS:ens regler, gränssnitt och läge.
+            if s.kind == crate::model::ServiceKind::Ids {
+                for message in crate::ids::problems(t, n, s) {
                     warning(out, Some(n.id), None, message);
                 }
             }
@@ -3414,6 +3423,52 @@ mod tests {
         let ps = validate(&t2);
         assert!(!has_errors(&ps), "{ps:?}");
         assert!(has(&ps, Severity::Warning, "ingen IPv4-adress"), "{ps:?}");
+    }
+
+    #[test]
+    fn ids_problems_warn_but_do_not_stop_the_build() {
+        use crate::model::{IdsMode, IdsRule, Service, ServiceEngine, ServiceKind};
+        let (mut t, p) = service_net();
+        t.node_mut(p).unwrap().ns.forwarding = true;
+        let ids = |mode, rules| Service {
+            kind: ServiceKind::Ids,
+            engine: ServiceEngine::Suricata,
+            ids_mode: mode,
+            ids_rules: rules,
+            ..Service::default()
+        };
+        // En IDS med standardreglerna på ett gränssnitt som finns är hel.
+        t.node_mut(p).unwrap().ns.services = vec![ids(IdsMode::Ids, crate::ids::default_rules())];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "påslagna regler"), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "inget gränssnitt"), "{ps:?}");
+        // Två IDS/IPS på samma nod delar ingen port.
+        t.node_mut(p)
+            .unwrap()
+            .ns
+            .services
+            .push(ids(IdsMode::Ids, crate::ids::default_rules()));
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        t.node_mut(p).unwrap().ns.services.truncate(1);
+        // Inga regler, ett okänt gränssnitt och en felformad regel ger varningar.
+        t.node_mut(p).unwrap().ns.services[0].ids_rules = vec![IdsRule {
+            name: "a;b".into(),
+            ..IdsRule::default()
+        }];
+        t.node_mut(p).unwrap().ns.services[0].ids_iface = "eth9".into();
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "påslagna regler"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "inget gränssnitt"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "skrivs inte"), "{ps:?}");
+        // IPS på en nod som inte vidarebefordrar ser bara sin egen trafik.
+        t.node_mut(p).unwrap().ns.forwarding = false;
+        t.node_mut(p).unwrap().ns.services = vec![ids(IdsMode::Ips, crate::ids::default_rules())];
+        let ps = validate(&t);
+        assert!(!has_errors(&ps), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "egen trafik"), "{ps:?}");
     }
 
     #[test]
