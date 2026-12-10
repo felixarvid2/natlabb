@@ -89,6 +89,11 @@
 //!   och skriptet som skriver filerna får dessutom bara användaren `proxy`
 //!   eller `tinyproxy` och base64-kodat innehåll till `service.conf` eller
 //!   `blocked.txt`. Båda har samma stoppskript som de andra tjänsterna.
+//! - **VPN-gateway.** WireGuard-tunneln startas och stoppas bara med
+//!   `wg-quick up|down KATALOG/wg0.conf` inuti en namnrymd, där katalogen är
+//!   en tjänstekatalog under `/run/natlabb/svc`. Skriptet som skriver
+//!   konfigurationen är fast och får bara en sådan katalog och base64-kodat
+//!   innehåll till `wg0.conf`.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -426,6 +431,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             _ => Err("wireguard-go tar exakt ett gränssnittsnamn".into()),
         },
         "wg" => wg(args),
+        "wg-quick" => wg_quick(ctx, args),
         "sysctl" => sysctl(ctx, args),
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
@@ -1367,6 +1373,39 @@ fn wg(args: &[String]) -> R {
     }
 }
 
+/// `wg-quick` startar och stoppar VPN-gatewayns tunnel (`wg0`). Bara
+/// konfigurationen i tjänstens egen katalog, och bara inuti nodens namnrymd.
+fn wg_quick(ctx: Ctx, args: &[String]) -> R {
+    need_ns(ctx, "wg-quick")?;
+    match args {
+        [verb, path] if matches!(verb.as_str(), "up" | "down") => {
+            let Some((dir, name)) = path.rsplit_once('/') else {
+                return Err("wg-quick får bara ta KATALOG/wg0.conf".into());
+            };
+            if name != crate::vpn::WIREGUARD_CONF {
+                return Err(format!(
+                    "wg-quick får bara ta {}, inte {}",
+                    crate::vpn::WIREGUARD_CONF,
+                    short(name)
+                ));
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "wg-quick:s katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(
+            "wg-quick får bara köras som `up KATALOG/wg0.conf` eller `down KATALOG/wg0.conf` \
+             i en tjänstekatalog under /run/natlabb/svc"
+                .into(),
+        ),
+    }
+}
+
 // ---------------------------------------------------------------- sysctl och nft
 
 fn sysctl(ctx: Ctx, args: &[String]) -> R {
@@ -2113,6 +2152,7 @@ enum Script {
     PostgresStop,
     ProxySetup,
     ProxyStart,
+    VpnSetup,
     Pcap,
     Fdb,
     AzInstall,
@@ -2188,6 +2228,12 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::ProxyStart,
+        );
+        add(
+            ["sh", "-c", crate::vpn::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::VpnSetup,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2506,6 +2552,22 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 return Err(format!("proxyns startskript får inte starta \"{}\"", short(prog)));
             }
             Ok(())
+        }
+        Script::VpnSetup => {
+            let [n, dir, conf] = rest else {
+                return Err("VPN-skriptet tar katalog och konfiguration".into());
+            };
+            if n != crate::vpn::SETUP_NAME {
+                return Err("VPN-skriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "VPN-gatewayns katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            base64_ok(conf)
         }
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
@@ -4455,6 +4517,117 @@ mod tests {
                 .any(|c| c.contains(&crate::proxy::START_NAME.to_string())),
             "{cmds:?}"
         );
+    }
+
+    /// Två VPN-gateways med en kabel mellan sig (tunneln).
+    fn vpn_lab() -> Topology {
+        let mut t = Topology::default();
+        let a = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(a).unwrap().name = "vpn1".into();
+        let b = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        t.node_mut(b).unwrap().name = "vpn2".into();
+        for (id, addr) in [(a, "10.99.0.1/24"), (b, "10.99.0.2/24")] {
+            t.node_mut(id).unwrap().ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Vpn,
+                engine: crate::model::ServiceEngine::Wireguard,
+                vpn_address: addr.into(),
+                vpn_networks: vec!["10.83.0.0/24".into()],
+                ..crate::model::Service::default()
+            }];
+        }
+        let l = t.add_link(a, b);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.name = "eth1".into();
+        link.a.iface.addrs = vec!["10.98.1.1/24".into()];
+        link.b.iface.name = "eth1".into();
+        link.b.iface.addrs = vec!["10.98.1.2/24".into()];
+        t
+    }
+
+    /// En välformad WireGuard-nyckel (`c` 43 gånger och `=`).
+    fn wg_key(c: char) -> String {
+        format!("{}{}", c.to_string().repeat(43), '=')
+    }
+
+    #[test]
+    fn vpn_commands_are_allowed() {
+        let t = vpn_lab();
+        let n = t.nodes.iter().find(|n| n.name == "vpn1").unwrap();
+        let peer = t.nodes.iter().find(|n| n.name == "vpn2").unwrap();
+        let gws = vec![
+            crate::vpn::Gateway {
+                node: n.id,
+                index: 0,
+                keys: crate::vpn::Keypair {
+                    private: wg_key('a'),
+                    public: wg_key('b'),
+                },
+            },
+            crate::vpn::Gateway {
+                node: peer.id,
+                index: 0,
+                keys: crate::vpn::Keypair {
+                    private: wg_key('c'),
+                    public: wg_key('d'),
+                },
+            },
+        ];
+        let setup = crate::vpn::setup_argv(&t, n, 0, &gws);
+        let start = in_ns("vpn1", crate::vpn::start_argv(n, 0));
+        let stop = in_ns(
+            "vpn1",
+            crate::services::stop_argv_for(&n.name, &n.ns.services[0], 0),
+        );
+        assert!(!setup.is_empty());
+        for c in [&setup, &start, &stop] {
+            if let Err(e) = check_with(c, &fake()) {
+                panic!("nekades: {e}\n  {}", plan::cmd_line(c));
+            }
+        }
+        // Konfigurationen bara i gatewayns egen katalog.
+        let mut bad = setup.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup;
+        bad[5] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        // `wg-quick` bara i en namnrymd och med gatewayns `wg0.conf`.
+        deny("wg-quick up /run/natlabb/svc/vpn1/s0/wg0.conf");
+        deny("ip netns exec vpn1 wg-quick up /run/natlabb/svc/vpn1/s0/service.conf");
+        deny("ip netns exec vpn1 wg-quick up /run/natlabb/svc/vpn1/s0/../etc/wg0.conf");
+        deny("ip netns exec vpn1 wg-quick up /etc/wg0.conf");
+        deny("ip netns exec vpn1 wg-quick up /run/natlabb/svc/vpn1/s0/wg0.conf extra");
+        deny("ip netns exec vpn1 wg-quick strip /run/natlabb/svc/vpn1/s0/wg0.conf");
+        ok("ip netns exec vpn1 wg-quick up /run/natlabb/svc/vpn1/s0/wg0.conf");
+        ok("ip netns exec vpn1 wg-quick down /run/natlabb/svc/vpn1/s0/wg0.conf");
+        // Liveinfon frågar om gränssnittet finns.
+        let check = crate::services::check_argv_for(&n.name, &n.ns.services[0], 0);
+        if let Err(e) = check_with(&check, &fake()) {
+            panic!("läget nekades: {e}\n  {}", plan::cmd_line(&check));
+        }
+        // Planens egna kommandon går igenom reglerna (kräver `wg`).
+        if crate::deps::find_in_path("wg").is_some() {
+            let opts = PlanOptions::default();
+            let mut cmds: Vec<Vec<String>> = Vec::new();
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&t, &Topology::default(), &opts),
+                plan::diff_plan(&Topology::default(), &t, &opts),
+            ] {
+                cmds.extend(p.cmds().map(|c| c.argv.clone()));
+                cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+                cmds.extend(
+                    p.restore
+                        .iter()
+                        .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+                );
+            }
+            all_ok("vpn", &cmds);
+        }
     }
 
     #[test]

@@ -491,6 +491,11 @@ pub fn stop_argv_for(node: &str, s: &Service, index: usize) -> Vec<String> {
     if crate::postgres::is_database(s) {
         return crate::postgres::stop_argv(node, s, index);
     }
+    // WireGuard-tunneln är ett gränssnitt, så stoppet är `wg-quick down` inuti
+    // nodens namnrymd (det finns ingen pid-fil att stoppa).
+    if crate::vpn::is_wireguard(s) {
+        return crate::vpn::stop_argv(node, s, index);
+    }
     [
         "sh".to_string(),
         "-c".to_string(),
@@ -509,6 +514,17 @@ pub fn check_argv(n: &Node, index: usize) -> Vec<String> {
 
 /// Som `check_argv`, men för en tjänst som redan är lånad (inspektorn).
 pub fn check_argv_for(node: &str, s: &Service, index: usize) -> Vec<String> {
+    // WireGuard-tunneln är ett gränssnitt och har ingen pid-fil: den kör när
+    // gränssnittet `wg0` finns i nodens namnrymd.
+    if crate::vpn::is_wireguard(s) {
+        let mut v: Vec<String> = ["ip", "netns", "exec", node].map(String::from).to_vec();
+        v.extend(
+            ["ip", "link", "show", crate::vpn::iface(s)]
+                .map(String::from)
+                .to_vec(),
+        );
+        return v;
+    }
     vec![
         "pkill".to_string(),
         "-0".to_string(),
@@ -536,6 +552,10 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     }
     if crate::postgres::is_database(s) {
         return vec![("error.log", p.error)];
+    }
+    // WireGuard skriver ingen loggfil; `wg-quick` skriver i byggloggen.
+    if crate::vpn::is_wireguard(s) {
+        return Vec::new();
     }
     vec![("access.log", p.log), ("error.log", p.error)]
 }
@@ -622,6 +642,13 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         && let Some(e) = ServiceEngine::from_program(prog)
     {
         let kind = service_kind(t, ns, e, &a).unwrap_or_else(|| e.kind());
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // VPN-gatewayn startar sin tunnel med `wg-quick` i stället för en
+    // bakgrundsprocess.
+    if let ["wg-quick", "up", ..] = &a[4..] {
+        let kind = ServiceKind::Vpn;
+        let e = ServiceEngine::Wireguard;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     let e = engine_of(prog)?;
@@ -1037,6 +1064,69 @@ mod tests {
         // En annan motor ger ingen proxykonfiguration.
         px.ns.services[0].engine = ServiceEngine::Nginx;
         assert!(config(&px, 0).is_empty());
+    }
+
+    #[test]
+    fn vpn_tunnelns_kommandon() {
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let mut n = t.node(id).unwrap().clone();
+        n.name = "vpn1".into();
+        n.ns.forwarding = true;
+        n.ns.services = vec![Service {
+            kind: ServiceKind::Vpn,
+            engine: ServiceEngine::Wireguard,
+            vpn_address: "10.99.0.1/24".into(),
+            ..Service::default()
+        }];
+        *t.node_mut(id).unwrap() = n.clone();
+        // Tunneln stoppas med `wg-quick down` inuti nodens namnrymd, eftersom
+        // gränssnittet och dess rutter finns där.
+        assert_eq!(
+            stop_argv(&n, 0),
+            ["wg-quick", "down", "/run/natlabb/svc/vpn1/s0/wg0.conf"]
+                .map(String::from)
+                .to_vec()
+        );
+        // Den som stoppar tunneln lägger till namnrymden.
+        assert_eq!(
+            in_ns(&n, stop_argv(&n, 0)),
+            [
+                "ip",
+                "netns",
+                "exec",
+                "vpn1",
+                "wg-quick",
+                "down",
+                "/run/natlabb/svc/vpn1/s0/wg0.conf"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+        let stop = stop_argv(&n, 0);
+        let sv: Vec<&str> = stop.iter().map(String::as_str).collect();
+        // Det finns ingen pid-fil att stoppa.
+        assert!(pid_in_argv(&sv).is_none());
+        // Läget läses från gränssnittet i nodens namnrymd.
+        assert_eq!(
+            check_argv(&n, 0),
+            ["ip", "netns", "exec", "vpn1", "ip", "link", "show", "wg0"]
+                .map(String::from)
+                .to_vec()
+        );
+        // Liveinfon visar ingen loggfil för tunneln.
+        assert!(log_paths(&n, 0).is_empty());
+        // Förhandsgranskningen visar VPN-gatewayn.
+        let mut argv = ["ip", "netns", "exec", "vpn1"].map(String::from).to_vec();
+        argv.extend(crate::vpn::start_argv(&n, 0));
+        assert_eq!(
+            start_line(&t, &argv).as_deref(),
+            Some("startar VPN-gatewayn (WireGuard) på vpn1")
+        );
+        // En annan motor har ingen tunnel här: tjänsternas vanliga stoppskript.
+        n.ns.services[0].engine = ServiceEngine::Openvpn;
+        let stop = stop_argv(&n, 0);
+        assert_eq!(&stop[..3], ["sh", "-c", stop_script()]);
     }
 
     #[test]
