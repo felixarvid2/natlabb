@@ -24,7 +24,7 @@
 //! reglerna per kedja och [`parse_conntrack`] tar fram den privata adressen
 //! bakom routern och den maskerade adressen som andra sidan ser.
 
-use crate::model::{ForwardPort, Node};
+use crate::model::{ForwardPort, ForwardProto, Node};
 
 /// Tabellen som Nätlabb äger i routerns namnrymd.
 pub const TABLE: &str = "natlabb";
@@ -114,8 +114,42 @@ fn forwards(n: &Node) -> Vec<&ForwardPort> {
         .collect()
 }
 
+/// Tolkar en portvidarebefordran på formen
+/// `"WAN-port:protokoll:intern adress:intern port"`, t.ex.
+/// `"8080:tcp:10.0.0.10:80"`. `None` = fel form.
+///
+/// Adressen måste vara en IPv4-adress, eftersom DNAT-regeln bara gäller IPv4,
+/// och portarna 1-65535 (0 betyder ingen regel).
+pub fn parse_forward(s: &str) -> Option<ForwardPort> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let external = parse_port(parts[0])?;
+    let proto = match parts[1].trim().to_ascii_lowercase().as_str() {
+        "tcp" => ForwardProto::Tcp,
+        "udp" => ForwardProto::Udp,
+        _ => return None,
+    };
+    let to = parts[2].trim();
+    to.parse::<std::net::Ipv4Addr>().ok()?;
+    let internal = parse_port(parts[3])?;
+    Some(ForwardPort {
+        proto,
+        external,
+        to: to.to_string(),
+        internal,
+    })
+}
+
+/// En port 1-65535. 0 är ingen port.
+fn parse_port(s: &str) -> Option<u16> {
+    let p: u16 = s.trim().parse().ok()?;
+    (p != 0).then_some(p)
+}
+
 /// Går namnet att skriva inom citattecken i ett nft-skript?
-fn iface_ok(s: &str) -> bool {
+pub fn iface_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= crate::model::MAX_IFNAME
         && s.chars()
@@ -444,6 +478,33 @@ mod tests {
         assert!(p.iter().any(|s| s.contains("giltigt gränssnittsnamn")));
         assert!(p.iter().any(|s| s.contains("inte en giltig IPv4-adress")));
         assert!(p.iter().any(|s| s.contains("saknar porten")));
+    }
+
+    #[test]
+    fn tolkar_portvidarebefordran() {
+        // WAN-port, protokoll, intern adress och intern port.
+        let f = parse_forward(" 8080:TCP:10.0.0.10:80 ").unwrap();
+        assert_eq!(f, forward(8080, "10.0.0.10", 80));
+        let f = parse_forward("5353:udp:10.0.0.11:53").unwrap();
+        assert_eq!(f.proto, ForwardProto::Udp);
+        assert_eq!((f.external, f.to.as_str(), f.internal), (5353, "10.0.0.11", 53));
+        // Fel former lämnas bort: för få eller för många delar, okänt protokoll,
+        // ingen IPv4-adress och port 0 eller utanför 1-65535.
+        for bad in [
+            "",
+            "8080",
+            "8080:tcp:10.0.0.10",
+            "8080:tcp:10.0.0.10:80:extra",
+            "8080:icmp:10.0.0.10:80",
+            "8080:tcp:10.0.0.300:80",
+            "8080:tcp:fd00::1:80",
+            "0:tcp:10.0.0.10:80",
+            "8080:tcp:10.0.0.10:0",
+            "70000:tcp:10.0.0.10:80",
+            "-1:tcp:10.0.0.10:80",
+        ] {
+            assert!(parse_forward(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

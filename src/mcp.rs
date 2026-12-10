@@ -34,6 +34,7 @@ Privacy: Nätlabb only answers locally; what these tools return goes to the AI a
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
 Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
+Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
 
@@ -184,6 +185,9 @@ fn edit_schema() -> Value {
                 "gateway": {"type": "string", "description": "Default gateway (Pc/Router/Host); empty string clears"},
                 "forwarding": {"type": "boolean", "description": "IP forwarding (routers)"},
                 "nft": {"type": "string", "description": "nftables rules in nft syntax; empty string clears"},
+                "nat_iface": {"type": "string", "description": "Linux router only: WAN interface for NAT, e.g. eth1; empty string clears it"},
+                "firewall": {"type": "boolean", "description": "Linux router only: the standard firewall (established connections and traffic from inside pass; only forwarded ports are allowed in from WAN)"},
+                "forward_ports": {"type": "array", "items": {"type": "string"}, "description": "Linux router only: port forwards as \"WAN-port:protocol:internal address:internal port\", e.g. \"8080:tcp:10.0.0.10:80\"; replaces the list, empty list clears it. Protocol tcp or udp, an IPv4 address and ports 1-65535"},
                 "vm_image": {"type": "string", "description": "VM only: image id from natlabb_list_vm_images"},
                 "vm_addrs": {"type": "array", "items": {"type": "string"}, "description": "VM only: guest addresses with prefix"},
                 "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"},
@@ -1151,6 +1155,39 @@ mod tests {
             e,
             Edit::SetDevice {
                 engine: Some(Engine::Podman),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn linux_router_fields_in_schema_and_instructions() {
+        let (r, _) = exchange(&[rpc(1, "tools/list", json!({}))], ok(""));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let edit = tools.iter().find(|t| t["name"] == "natlabb_edit").unwrap();
+        let sd = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["properties"]["op"]["const"] == "set_device")
+            .unwrap();
+        for f in ["nat_iface", "firewall", "forward_ports"] {
+            assert!(sd["properties"].get(f).is_some(), "{f}");
+        }
+        for s in ["nat_iface", "firewall", "forward_ports", "8080:tcp:10.0.0.10:80"] {
+            assert!(INSTRUCTIONS.contains(s), "{s}");
+        }
+        // Fälten går att skicka in som ändringen anger dem.
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "r1",
+            "nat_iface": "eth1", "firewall": true,
+            "forward_ports": ["8080:tcp:10.0.0.10:80"]}))
+        .unwrap();
+        assert!(matches!(
+            e,
+            Edit::SetDevice {
+                nat_iface: Some(_),
+                firewall: Some(true),
+                forward_ports: Some(_),
                 ..
             }
         ));

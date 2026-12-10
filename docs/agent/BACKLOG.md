@@ -377,10 +377,17 @@ Gemensamt för uppgifterna nedan:
   verifierat brandväggsfynd. `packetflow` har steget `Nat`, visar den nya adressen i
   rubrikerna och skickar svaret tillbaka via källNAT. Enhetstester täcker båda
   NAT-varianterna, brandväggen och fyndet; README beskriver dem.
-- [ ] Linux-routern i CLI/MCP och dokumentationen.
+- [x] Linux-routern i CLI/MCP och dokumentationen.
   `Edit::SetDevice` får `nat_iface`, `firewall` och `forward_ports` (t.ex. "8080:tcp:10.0.0.10:80"),
   med tester för tillåtna och nekade former, och MCP-schemat och AI-anvisningarna beskriver dem.
   README:s avsnitt om Linux-routern kompletteras med liveinfon, felsökningen och kommandoraden.
+  Klart: `Edit::SetDevice` har `nat_iface`, `firewall` och `forward_ports`.
+  `nat::parse_forward` tolkar "8080:tcp:10.0.0.10:80" (protokoll, IPv4 och portar
+  1-65535), och kontrollen nekar felformade gränssnittsnamn och rader innan något
+  ändras. En tom sträng tar bort WAN, och en tom lista tömmer portvidarebefordran.
+  Enhetstester i `src/nat.rs`, `src/control.rs` och `src/mcp.rs` täcker tillåtna och
+  nekade former, schemat och AI-anvisningarna. README beskriver fälten och
+  kommandoraden.
 - [ ] Virtuell brandvägg.
   Enhetstypen "Brandvägg" i paletten: en router med en regeltabell i stället för fri
   nft-text. Zoner (gränssnitt grupperade, t.ex. inside/outside/dmz), regler med zon/gränssnitt
