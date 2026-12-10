@@ -101,6 +101,11 @@ pub enum InspectorAction {
         node: NodeId,
         index: usize,
     },
+    /// Töm de inlärda adresserna på switchporten och slå på den igen.
+    PortSecurityReset {
+        node: NodeId,
+        ifname: String,
+    },
     ResetDisk(NodeId),
     InstallQemu,
     AzureOpenWindow,
@@ -998,6 +1003,17 @@ fn end_title(topo: &Topology, lid: LinkId, node: NodeId, show_peer: bool) -> Str
     }
 }
 
+/// Numret på porten i switch säkerhetsordning, om den har port security.
+fn ps_index(topo: &Topology, node: NodeId, kind: NodeKind, ifname: &str) -> Option<usize> {
+    if !kind.is_switch() {
+        return None;
+    }
+    let n = topo.node(node)?;
+    crate::portsecurity::secured_ports(topo, n)
+        .iter()
+        .position(|p| p.ifname == ifname)
+}
+
 /// Redigerar ena änden av en kabel. `delegate`: för en VM/ett kort, visa den
 /// andra ändens inställningar (som är de som gäller).
 #[allow(clippy::too_many_arguments)]
@@ -1021,6 +1037,18 @@ fn end_editor(
     let own_kind = topo.node(node).map(|n| n.kind).unwrap_or(NodeKind::Pc);
     let peer_kind = topo.node(peer_node).map(|n| n.kind).unwrap_or(NodeKind::Pc);
     let peer_name = topo.node(peer_node).map(|n| n.name.clone()).unwrap_or_default();
+    let own_ifname = own_place
+        .as_ref()
+        .map(|p| p.ifname.clone())
+        .unwrap_or_else(|| own.iface.name.clone());
+    let peer_ifname = peer_place
+        .as_ref()
+        .map(|p| p.ifname.clone())
+        .unwrap_or_else(|| peer.iface.name.clone());
+    let own_br = topo.node(node).map(|n| n.name.clone()).unwrap_or_default();
+    let peer_br = topo.node(peer_node).map(|n| n.name.clone()).unwrap_or_default();
+    let own_ps_index = ps_index(topo, node, own_kind, &own_ifname);
+    let peer_ps_index = ps_index(topo, peer_node, peer_kind, &peer_ifname);
 
     egui::CollapsingHeader::new(RichText::new(title).strong())
         .id_salt(("end", lid, node))
@@ -1079,6 +1107,19 @@ fn end_editor(
                         .unwrap_or_else(|| peer.iface.name.clone());
                     iface_fields(ui, (lid, peer_node), &mut peer.iface, peer_kind, false, &parent);
                     status_block(ui, info, peer_place.as_ref());
+                    if peer_kind.is_switch() {
+                        live::port_security_section(
+                            ui,
+                            &mut peer.iface,
+                            peer_kind,
+                            peer_node,
+                            &peer_br,
+                            &peer_ifname,
+                            peer_ps_index,
+                            info,
+                            actions,
+                        );
+                    }
                 } else {
                     ui.weak("Adresser, brygga och VLAN ställs in på andra änden av kabeln.");
                 }
@@ -1096,6 +1137,19 @@ fn end_editor(
                     &parent,
                 );
                 status_block(ui, info, own_place.as_ref());
+                if own_kind.is_switch() {
+                    live::port_security_section(
+                        ui,
+                        &mut own.iface,
+                        own_kind,
+                        node,
+                        &own_br,
+                        &own_ifname,
+                        own_ps_index,
+                        info,
+                        actions,
+                    );
+                }
             }
         });
 }

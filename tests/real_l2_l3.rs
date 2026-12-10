@@ -6,8 +6,32 @@ mod common;
 use common::*;
 use natlabb::discover;
 use natlabb::exec::Output;
-use natlabb::model::{NodeKind, PortSecurity, Topology, VlanMode};
+use natlabb::model::{NodeKind, PortSecurity, PortSecurityAction, Topology, VlanMode};
 use natlabb::plan::{self, PlanOptions};
+use std::time::Duration;
+
+/// Är gränssnittet i värdens namnrymd administrativt uppe?
+fn admin_up(name: &str) -> bool {
+    let o = run(&["ip", "-j", "link", "show", name]);
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&o.stdout) else {
+        return false;
+    };
+    v.get(0)
+        .and_then(|e| e.get("flags"))
+        .and_then(|f| f.as_array())
+        .is_some_and(|f| f.iter().any(|x| x.as_str() == Some("UP")))
+}
+
+/// Väntar tills `f` blir sann (högst tio sekunder).
+fn wait_until(mut f: impl FnMut() -> bool) -> bool {
+    for _ in 0..40 {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
 
 /// Två datorer på en Linuxbrygga. `p` är prefixet på alla namn.
 fn bridge_lab(p: &str, ip_a: &str, ip_b: &str) -> Topology {
@@ -499,6 +523,158 @@ fn port_security_pa_en_open_vswitch() {
     assert!(!netns_exists("it13a") && !netns_exists("it13b"));
     assert!(
         !run(&["ovs-vsctl", "br-exists", "it13sw"]).ok,
+        "OVS-bryggan ska vara borta"
+    );
+}
+
+#[test]
+fn port_security_shutdown_och_aterstall() {
+    if !real("port_security_shutdown_och_aterstall") {
+        return;
+    }
+    let mut lab = Lab::new();
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "ps2sw");
+    let a = node(&mut t, NodeKind::Pc, "ps2a");
+    let b = node(&mut t, NodeKind::Pc, "ps2b");
+    let l = cable(&mut t, (sw, "ps2-a", None), (a, "eth0", Some("192.168.152.1/24")));
+    cable(&mut t, (sw, "ps2-b", None), (b, "eth0", Some("192.168.152.2/24")));
+    end(&mut t, l, sw).port_security = Some(PortSecurity {
+        max_macs: 1,
+        violation: PortSecurityAction::Shutdown,
+        ..PortSecurity::default()
+    });
+    lab.apply(&t);
+
+    // Första pinget lär porten a:s adress, så trafiken går fram.
+    assert!(
+        ping_ok("ps2a", "192.168.152.2").ok,
+        "den första datorn ska nå nätet"
+    );
+    assert!(admin_up("ps2-a"), "porten ska vara uppe");
+
+    // En annan MAC på samma port loggar en överträdelse, och vakten stänger
+    // av porten.
+    ns("ps2a", &["ip", "link", "set", "eth0", "down"]);
+    ns(
+        "ps2a",
+        &["ip", "link", "set", "eth0", "address", "02:00:00:00:00:99"],
+    );
+    ns("ps2a", &["ip", "link", "set", "eth0", "up"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        ping_fails("ps2a", "192.168.152.2"),
+        "en främmande MAC ska stoppas av port security"
+    );
+    assert!(
+        wait_until(|| !admin_up("ps2-a")),
+        "vakten ska ha stängt av porten"
+    );
+
+    // Återställ porten: de inlärda adresserna töms och porten slås på.
+    let reset = natlabb::portsecurity::reset_argv(&t, sw, "ps2-a").expect("ingen port att återställa");
+    for argv in reset {
+        let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let o = run(&a);
+        assert!(o.ok, "återställningen misslyckades: {}", o.text());
+    }
+    assert!(admin_up("ps2-a"), "porten ska vara uppe igen");
+    assert!(
+        ping_ok("ps2a", "192.168.152.2").ok,
+        "efter återställningen ska datorn nå nätet igen"
+    );
+
+    // Överträdelserna syns i kärnloggen och tabellen finns kvar.
+    let table = format!("natlabb_ps_{sw}");
+    assert!(
+        run(&["nft", "list", "table", "bridge", &table]).ok,
+        "port security-tabellen ska finnas kvar"
+    );
+
+    // Återställningen startar också om vakten, så att en ny överträdelse
+    // stänger porten igen.
+    let pid = natlabb::portsecurity::pid_path(sw, "ps2-a");
+    assert!(
+        std::path::Path::new(&pid).exists(),
+        "vakten ska vara igång efter återställningen"
+    );
+    lab.teardown();
+    assert!(!netns_exists("ps2a") && !netns_exists("ps2b"));
+    assert!(link_gone("ps2sw") && link_gone("ps2-a"));
+    assert!(
+        !std::path::Path::new(&pid).exists(),
+        "vaktens pid-fil ska vara borta"
+    );
+}
+
+#[test]
+fn port_security_shutdown_pa_en_open_vswitch() {
+    if !real("port_security_shutdown_pa_en_open_vswitch") {
+        return;
+    }
+    if !have_ovs() {
+        eprintln!(
+            "SKIPPAR port_security_shutdown_pa_en_open_vswitch: Open vSwitch saknas eller tjänsten svarar inte (openvswitch-switch)"
+        );
+        return;
+    }
+    let mut lab = Lab::new();
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::OvsSwitch, "ps3sw");
+    let a = node(&mut t, NodeKind::Pc, "ps3a");
+    let b = node(&mut t, NodeKind::Pc, "ps3b");
+    let l = cable(&mut t, (sw, "ps3-a", None), (a, "eth0", Some("192.168.153.1/24")));
+    cable(&mut t, (sw, "ps3-b", None), (b, "eth0", Some("192.168.153.2/24")));
+    end(&mut t, l, sw).port_security = Some(PortSecurity {
+        max_macs: 1,
+        violation: PortSecurityAction::Shutdown,
+        ..PortSecurity::default()
+    });
+    lab.apply(&t);
+
+    assert!(
+        ping_ok("ps3a", "192.168.153.2").ok,
+        "den första datorn ska nå nätet"
+    );
+    assert!(admin_up("ps3-a"), "porten ska vara uppe");
+
+    // En annan MAC räknas i släppregeln, och vakten stänger av porten.
+    ns("ps3a", &["ip", "link", "set", "eth0", "down"]);
+    ns(
+        "ps3a",
+        &["ip", "link", "set", "eth0", "address", "02:00:00:00:00:99"],
+    );
+    ns("ps3a", &["ip", "link", "set", "eth0", "up"]);
+    assert!(
+        ping_fails("ps3a", "192.168.153.2"),
+        "en främmande MAC ska stoppas av port security"
+    );
+    assert!(
+        wait_until(|| !admin_up("ps3-a")),
+        "vakten ska ha stängt av porten"
+    );
+
+    let reset = natlabb::portsecurity::reset_argv(&t, sw, "ps3-a").expect("ingen port att återställa");
+    for argv in reset {
+        let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let o = run(&a);
+        assert!(o.ok, "återställningen misslyckades: {}", o.text());
+    }
+    assert!(admin_up("ps3-a"), "porten ska vara uppe igen");
+    assert!(
+        ping_ok("ps3a", "192.168.153.2").ok,
+        "efter återställningen ska datorn nå nätet igen"
+    );
+    let pid = natlabb::portsecurity::pid_path(sw, "ps3-a");
+    assert!(
+        std::path::Path::new(&pid).exists(),
+        "vakten ska vara igång efter återställningen"
+    );
+
+    lab.teardown();
+    assert!(!netns_exists("ps3a") && !netns_exists("ps3b"));
+    assert!(
+        !run(&["ovs-vsctl", "br-exists", "ps3sw"]).ok,
         "OVS-bryggan ska vara borta"
     );
 }

@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use crate::model::{
-    Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan, mac_normalized,
+    Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode, Vxlan,
+    mac_normalized,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -669,6 +670,35 @@ fn check_port_security(out: &mut Vec<Problem>, n: &Node, link: LinkId, ifname: &
                 ps.max_macs
             ),
         );
+    }
+    if ps.violation == PortSecurityAction::Shutdown {
+        // Vakten stänger av porten: den behöver kärnloggen (Linuxbryggan)
+        // eller OpenFlow-räknaren (Open vSwitch), och `setsid` för att
+        // koppla loss sig från bygget.
+        let tool = if n.kind == NodeKind::OvsSwitch {
+            "ovs-ofctl"
+        } else {
+            "dmesg"
+        };
+        if crate::deps::find_in_path(tool).is_none() {
+            warning(
+                out,
+                Some(n.id),
+                Some(link),
+                format!(
+                    "Port security kan inte stänga av `{ifname}`: programmet `{tool}` saknas. \
+                     Installera paketet som innehåller det."
+                ),
+            );
+        }
+        if crate::deps::find_in_path("setsid").is_none() {
+            warning(
+                out,
+                Some(n.id),
+                Some(link),
+                format!("Port security kan inte stänga av `{ifname}`: programmet `setsid` saknas."),
+            );
+        }
     }
 }
 
