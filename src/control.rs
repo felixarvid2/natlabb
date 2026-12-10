@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    DnsRecord, Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Service, ServiceEngine, ServiceKind, Topology,
-    VlanMode, Zone,
+    Backend, BalanceAlgorithm, DnsRecord, Engine, LinkId, MAX_IFNAME, NodeId, NodeKind, Service,
+    ServiceEngine, ServiceKind, Topology, VlanMode, Zone,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -161,6 +161,13 @@ pub enum Edit {
         service_forwarders: Option<Vec<String>>,
         /// Bara för en DNS-tjänst: adressen servern lyssnar på (tom = alla).
         service_listen: Option<String>,
+        /// Bara för en lastbalanserare: servrarna trafiken delas mellan
+        /// (adress och port). Ersätter listan.
+        service_backends: Option<Vec<Backend>>,
+        /// Bara för en lastbalanserare: hur backend-servrarna väljs.
+        service_algorithm: Option<BalanceAlgorithm>,
+        /// Bara för en lastbalanserare: kontrollera att backend-servrarna svarar.
+        service_health_check: Option<bool>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -490,6 +497,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_records,
             service_forwarders,
             service_listen,
+            service_backends,
+            service_algorithm,
+            service_health_check,
             nameservers,
         } => {
             let id = find_node(t, name)?;
@@ -498,6 +508,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_records.is_some()
                 || service_forwarders.is_some()
                 || service_listen.is_some();
+            let balancer_fields =
+                service_backends.is_some() || service_algorithm.is_some() || service_health_check.is_some();
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -528,12 +540,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     kind.label()
                 );
             }
-            if (service_engine.is_some() || service_port.is_some() || service_page.is_some() || dns_fields)
+            if (service_engine.is_some()
+                || service_port.is_some()
+                || service_page.is_some()
+                || dns_fields
+                || balancer_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
-                    "service_engine, service_port, service_page och DNS-fälten gäller en dator, router \
-                     eller värd med egen namnrymd, inte {}.",
+                    "service_engine, service_port, service_page, DNS-fälten och \
+                     lastbalanserarfälten gäller en dator, router eller värd med egen \
+                     namnrymd, inte {}.",
                     kind.label()
                 );
             }
@@ -551,6 +568,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "service_zones, service_records, service_forwarders och service_listen gäller en \
                      DNS-tjänst, men service_engine är {}.",
                     e.label()
+                );
+            }
+            if let Some(e) = service_engine
+                && balancer_fields
+                && !e.suits(ServiceKind::Balancer)
+            {
+                bail!(
+                    "service_backends, service_algorithm och service_health_check gäller en \
+                     lastbalanserare, men service_engine är {}.",
+                    e.label()
+                );
+            }
+            if dns_fields && balancer_fields {
+                bail!(
+                    "DNS-fälten och lastbalanserarfälten kan inte sättas i samma ändring, eftersom \
+                     en tjänst är antingen en DNS-server eller en lastbalanserare."
                 );
             }
             if let Some(ns) = &nameservers {
@@ -574,6 +607,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && a.trim().parse::<std::net::IpAddr>().is_err()
             {
                 bail!("Den lyssnande adressen \"{}\" är ingen IP-adress.", a.trim());
+            }
+            if let Some(bs) = &service_backends {
+                for b in bs {
+                    if b.address.trim().parse::<std::net::IpAddr>().is_err() {
+                        bail!("Backend-adressen \"{}\" är ingen IP-adress.", b.address.trim());
+                    }
+                }
             }
             if service_records.is_some() {
                 let has_zone = match &service_zones {
@@ -739,10 +779,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "namnservrar".into()
                 });
             }
-            if service_engine.is_some() || service_port.is_some() || service_page.is_some() || dns_fields {
+            if service_engine.is_some()
+                || service_port.is_some()
+                || service_page.is_some()
+                || dns_fields
+                || balancer_fields
+            {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
-                if n.ns.services.is_empty() {
+                let created = n.ns.services.is_empty();
+                if created {
                     n.ns.services.push(Service::default());
                 }
                 let s = &mut n.ns.services[0];
@@ -792,6 +838,35 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(a) = service_listen {
                     s.listen = a.trim().to_string();
                     parts.push("tjänstens lyssnande adress".into());
+                }
+                if balancer_fields {
+                    if s.kind != ServiceKind::Balancer {
+                        // Lastbalanserarfälten gör tjänsten till en lastbalanserare.
+                        // En ny tjänst får HAProxy när ingen motor angavs.
+                        if service_engine.is_none() && (created || !s.engine.suits(ServiceKind::Balancer)) {
+                            s.engine = ServiceEngine::Haproxy;
+                        }
+                        s.kind = ServiceKind::Balancer;
+                        parts.push("tjänsten blir en lastbalanserare".into());
+                    }
+                    if let Some(b) = service_backends {
+                        s.backends = b
+                            .iter()
+                            .map(|x| Backend {
+                                address: x.address.trim().to_string(),
+                                port: x.port,
+                            })
+                            .collect();
+                        parts.push("lastbalanserarens backends".into());
+                    }
+                    if let Some(a) = service_algorithm {
+                        s.algorithm = *a;
+                        parts.push(format!("lastbalanserarens algoritm ({})", a.label()));
+                    }
+                    if let Some(h) = service_health_check {
+                        s.health_check = *h;
+                        parts.push(format!("hälsokontroll {}", if *h { "på" } else { "av" }));
+                    }
                 }
             }
             Ok(format!(
@@ -2143,6 +2218,133 @@ mod tests {
         let e = apply(
             &mut t,
             json!({"op": "set_device", "name": "sw", "nameservers": ["10.0.0.53"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_balancer() {
+        use crate::model::Backend;
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "lb1"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb1", "service_engine": "haproxy",
+                   "service_backends": [{"address": "10.40.0.11", "port": 0},
+                                        {"address": " fd00::12 ", "port": 8080}],
+                   "service_algorithm": "leastconn", "service_health_check": false}),
+        )
+        .unwrap();
+        let s = &node(&t, "lb1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].kind, s[0].engine),
+            (ServiceKind::Balancer, ServiceEngine::Haproxy)
+        );
+        assert_eq!(
+            s[0].backends,
+            vec![
+                Backend {
+                    address: "10.40.0.11".into(),
+                    port: 0
+                },
+                Backend {
+                    address: "fd00::12".into(),
+                    port: 8080
+                }
+            ]
+        );
+        assert_eq!(s[0].algorithm, crate::model::BalanceAlgorithm::Leastconn);
+        assert!(!s[0].health_check);
+        // Bara hälsokontrollen ändras; backends och algoritm är kvar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb1", "service_health_check": true}),
+        )
+        .unwrap();
+        let s = &node(&t, "lb1").ns.services[0];
+        assert!(s.health_check);
+        assert_eq!(s.backends.len(), 2);
+        assert_eq!(s.algorithm, crate::model::BalanceAlgorithm::Leastconn);
+
+        // Utan motor blir en ny tjänst en lastbalanserare med HAProxy.
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "lb2"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb2", "service_algorithm": "source"}),
+        )
+        .unwrap();
+        let s = &node(&t, "lb2").ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine),
+            (ServiceKind::Balancer, ServiceEngine::Haproxy)
+        );
+        assert_eq!(s.algorithm, crate::model::BalanceAlgorithm::Source);
+
+        // Nginx passar lastbalanseraren och behålls som motor.
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "lb3"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb3", "service_engine": "nginx",
+                   "service_backends": [{"address": "10.40.0.11", "port": 80}]}),
+        )
+        .unwrap();
+        let s = &node(&t, "lb3").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Balancer, ServiceEngine::Nginx));
+        // En webbserver med Nginx blir lastbalanserare utan att byta motor.
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "web9"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "web9", "service_engine": "nginx"}),
+        )
+        .unwrap();
+        assert_eq!(node(&t, "web9").ns.services[0].kind, ServiceKind::Web);
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "web9",
+                   "service_health_check": false}),
+        )
+        .unwrap();
+        let s = &node(&t, "web9").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Balancer, ServiceEngine::Nginx));
+
+        // En motor som inte passar lastbalanseraren och felformade adresser nekas.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb1", "service_engine": "apache",
+                   "service_backends": []}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("service_engine"), "{e}");
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb1",
+                   "service_backends": [{"address": "inte-en-adress", "port": 80}]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("Backend-adressen"), "{e}");
+        // DNS-fälten och lastbalanserarfälten hör till olika tjänsteslag.
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "lb1",
+                   "service_zones": [], "service_algorithm": "roundrobin"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("DNS-fälten"), "{e}");
+        // En switch har ingen namnrymd att köra lastbalanseraren i.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw", "service_algorithm": "roundrobin"}),
         )
         .unwrap_err()
         .to_string();

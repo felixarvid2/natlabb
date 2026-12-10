@@ -1,7 +1,8 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::model::{
-    Appliance, DhcpRelay, DhcpServer, Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode, Vxlan,
+    Appliance, Backend, DhcpRelay, DhcpServer, Iface, LinkId, NodeId, NodeKind, SubIface, Topology, VlanMode,
+    Vxlan,
 };
 
 pub struct Template {
@@ -60,6 +61,12 @@ pub fn all() -> Vec<Template> {
             title: "Webbserver på en switch",
             description: "En dator med webbserver och en klient på samma switch, nät 10.30.0.0/24.",
             build: webbserver,
+        },
+        Template {
+            id: "lastbalanserare",
+            title: "Lastbalanserade webbservrar",
+            description: "Två webbservrar bakom en lastbalanserare och en klient på samma switch, nät 10.40.0.0/24.",
+            build: lastbalanserare,
         },
     ]
 }
@@ -150,6 +157,47 @@ fn webbserver() -> Topology {
                Starta nätet och hämta sidan från pc1 med curl http://10.30.0.10/. \
                Byt motor, port eller egen HTML i inspektorn för web1, eller med \
                natlabb_edit set_device service_engine, service_port och service_page."
+        .into();
+    t
+}
+
+fn lastbalanserare() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let web1 = t.add_appliance(Appliance::Webbserver, [120.0, 360.0]);
+    t.node_mut(web1).unwrap().name = "web1".into();
+    let web2 = t.add_appliance(Appliance::Webbserver, [300.0, 360.0]);
+    t.node_mut(web2).unwrap().name = "web2".into();
+    let lb = t.add_appliance(Appliance::Lastbalanserare, [480.0, 360.0]);
+    t.node_mut(lb).unwrap().name = "lb1".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [660.0, 360.0]);
+    for (n, addr) in [
+        (web1, "10.40.0.11/24"),
+        (web2, "10.40.0.12/24"),
+        (lb, "10.40.0.10/24"),
+        (pc, "10.40.0.20/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    t.node_mut(lb).unwrap().ns.services[0].backends = vec![
+        Backend {
+            address: "10.40.0.11".into(),
+            port: 0,
+        },
+        Backend {
+            address: "10.40.0.12".into(),
+            port: 0,
+        },
+    ];
+    t.name = "Lastbalanserade webbservrar".into();
+    t.notes = "lb1 delar trafiken mellan web1 och web2 med HAProxy. pc1 är klienten. \
+               Starta nätet och hämta sidan flera gånger från pc1 med curl http://10.40.0.10/; \
+               svaren kommer i tur och ordning från web1 och web2. Byt algoritm, backends och \
+               hälsokontroll i inspektorn för lb1, eller med natlabb_edit set_device \
+               service_backends, service_algorithm och service_health_check."
         .into();
     t
 }
@@ -461,7 +509,8 @@ mod tests {
                 "dhcp",
                 "nordvik",
                 "containrar",
-                "webbserver"
+                "webbserver",
+                "lastbalanserare"
             ]
         );
     }
@@ -514,6 +563,37 @@ mod tests {
         assert_eq!(pc.appliance, Appliance::None);
         assert!(pc.ns.services.is_empty());
         // Båda har en adress i samma nät.
+        assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
+    }
+
+    #[test]
+    fn lastbalanserare_template_has_backends() {
+        let t = lastbalanserare();
+        assert_eq!(t.nodes.len(), 5);
+        assert_eq!(t.links.len(), 4);
+        let lb = t.nodes.iter().find(|n| n.name == "lb1").unwrap();
+        assert_eq!(lb.appliance, Appliance::Lastbalanserare);
+        assert_eq!(lb.ns.services.len(), 1);
+        assert_eq!(lb.ns.services[0].kind, crate::model::ServiceKind::Balancer);
+        assert_eq!(lb.ns.services[0].engine, crate::model::ServiceEngine::Haproxy);
+        assert_eq!(
+            lb.ns.services[0].backends,
+            vec![
+                Backend {
+                    address: "10.40.0.11".into(),
+                    port: 0
+                },
+                Backend {
+                    address: "10.40.0.12".into(),
+                    port: 0
+                }
+            ]
+        );
+        for name in ["web1", "web2"] {
+            let web = t.nodes.iter().find(|n| n.name == name).unwrap();
+            assert_eq!(web.appliance, Appliance::Webbserver);
+            assert_eq!(web.ns.services[0].engine, crate::model::ServiceEngine::Nginx);
+        }
         assert!(validate(&t).iter().all(|p| p.severity != Severity::Error));
     }
 
