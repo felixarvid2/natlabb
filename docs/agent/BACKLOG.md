@@ -650,12 +650,21 @@ Gemensamt för uppgifterna nedan:
   varningarna, med enhetstester i `services.rs`, `plan.rs`, `preview.rs`, `allow.rs` och
   `deps.rs`; `tests/real_vpn.rs` pingar mellan datorerna genom tunneln och fångar UDP-paketen
   på kabeln, även efter en ändrad tunneladress. README beskriver OpenVPN-tunneln.
-- [ ] VPN-gatewayn i gränssnittet: palett, inspektor, liveinfo och tunnel i ritytan.
+- [x] VPN-gatewayn i gränssnittet: palett, inspektor, liveinfo och tunnel i ritytan.
   Palettposten "VPN-gateway" skapar en router med en VPN-tjänst och en egen ikon;
   inspektorn får läge, tunneladress, nät, gateway för fjärråtkomst och motor, och
   liveinfon visar om tunneln kör, handskakningen (`wg show`/`swanctl`-motsvarande) och
   de senaste loggraderna. Kabeln mellan två gateways ritas som en tunnel. README får ett
   avsnitt om VPN-gatewayn.
+  Klart: Palettposten "VPN-gateway" fanns redan med en egen ikon, och inspektorns
+  tjänstesektion har fått fälten Läge, Tunneladress, Nät genom tunneln och (för
+  fjärråtkomst) Gateway, vid sidan av motorväljaren. Liveinfon visar handskakningen med
+  `ip netns exec NOD wg show wg0 latest-handshakes` (som "senast för N s sedan") och
+  "Tunneln är inte uppe" när tunneln inte kör; OpenVPN hänvisar till `error.log`, och en
+  tjänst utan loggfil säger det. Ritytan ritar kabeln mellan två VPN-gateways för
+  plats-till-plats som en streckad, lila tunnel (`vpn::link_is_tunnel`). Enhetstester
+  täcker `link_is_tunnel`, `handshake_argv` och `handshake_text`, och README:s avsnitt om
+  VPN-gatewayn beskriver inspektorn, liveinfon och den ritade tunneln.
 - [ ] VPN-gatewayn i felsökning och paketflöde.
   Felsökningen rapporterar en tunnel som inte är uppe, en nyckel som inte matchar och en
   rutt som saknas. Paketflödet visar inkapslingen (WireGuard:s UDP-paket respektive

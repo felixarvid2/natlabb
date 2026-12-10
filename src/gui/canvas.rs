@@ -823,6 +823,15 @@ pub fn show(
                 9.0 * z.max(0.6),
                 5.0 * z.max(0.6),
             ));
+        } else if crate::vpn::link_is_tunnel(topo, l) {
+            // Kabeln mellan två VPN-gateways är tunneln: streckad och lila.
+            let tunnel = Color32::from_rgb(150, 110, 220);
+            painter.extend(Shape::dashed_line(
+                &poly.pts,
+                Stroke::new(width, if selected { ACCENT } else { tunnel }),
+                8.0 * z.max(0.6),
+                5.0 * z.max(0.6),
+            ));
         } else {
             painter.add(Shape::line(
                 poly.pts.clone(),

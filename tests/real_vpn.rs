@@ -225,6 +225,21 @@ fn wireguard_tunnel_between_two_gateways() {
         .and_then(|x| x.parse().ok())
         .unwrap_or(0);
     assert!(rx > 0, "ingen trafik genom tunneln: {}", tr.text());
+    // Liveinfon läser den senaste handskakningen med `wg show wg0
+    // latest-handshakes`, och den visar en tid efter trafiken.
+    let hs = wg_show("vpn0gw1", "latest-handshakes");
+    assert!(hs.ok, "handskakningen gick inte att läsa: {}", hs.text());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let text = natlabb::vpn::handshake_text(&hs.stdout, now);
+    assert_ne!(
+        text,
+        "ingen handskakning än",
+        "ingen handskakning efter trafiken: {}",
+        hs.text()
+    );
     // Rutten för den andra sidans nät går via tunneln.
     let route = ns("vpn0gw1", &["ip", "route", "show", "10.85.2.0/24"]);
     assert!(
