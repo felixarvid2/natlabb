@@ -33,7 +33,7 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql) or a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains) or an IDS/IPS (service_engine suricata|snort, service_ids_mode ids|ips, service_ids_iface, service_ids_rules; IDS listens on an interface and writes alerts, IPS sits inline via NFQUEUE in a router or firewall and drops traffic that matches a drop rule), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch. The palette entry IDS/IPS is a router with an IDS/IPS service (Suricata) and a few default rules (ICMP, telnet, an HTTP pattern).
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
@@ -139,6 +139,19 @@ fn edit_schema() -> Value {
         "required": ["address"],
         "additionalProperties": false
     });
+    let ids_rule = json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Rule name shown in the alert, 1 to 60 plain ASCII characters without \" ; \\ and |"},
+            "enabled": {"type": "boolean", "description": "Off = the rule is not written to the engine (default true)"},
+            "action": {"type": "string", "enum": ["alert", "drop"], "description": "alert = write an alert; drop = also stop the packet (IPS mode only; in IDS mode it is an alert)"},
+            "proto": {"type": "string", "enum": ["icmp", "tcp", "udp", "ip"], "description": "Protocol the rule matches (default tcp)"},
+            "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Destination port (tcp and udp); 0 = any"},
+            "pattern": {"type": "string", "description": "Text that must be in the packet payload, e.g. GET /admin (up to 60 plain ASCII characters); empty = none"}
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    });
     let dns_zone = json!({
         "type": "object",
         "properties": {
@@ -219,7 +232,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database or proxy)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy or IDS/IPS)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
                 "service_zones": {
@@ -247,6 +260,13 @@ fn edit_schema() -> Value {
                 "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database or proxy only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list. For a database, empty = only the device itself; for a proxy, empty = every network"},
                 "service_blocked_domains": {"type": "array", "items": {"type": "string"}, "description": "Proxy only: domains the proxy denies, e.g. exempel.se (also their subdomains); replaces the list"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
+                "service_ids_mode": {"type": "string", "enum": ["ids", "ips"], "description": "IDS/IPS only: ids = listen on an interface and write alerts; ips = inline via NFQUEUE (best in a router or firewall), drops traffic that matches a drop rule. Makes the first service an IDS/IPS (suricata) if no engine is given"},
+                "service_ids_iface": {"type": "string", "description": "IDS/IPS only: interface of the device the IDS listens on (empty = eth0)"},
+                "service_ids_rules": {
+                    "type": "array",
+                    "description": "IDS/IPS only: rules (alert or drop on icmp, a tcp/udp port or a payload text); replaces the list. A new IDS/IPS without rules gets ICMP, telnet and an HTTP pattern",
+                    "items": ids_rule.clone()
+                },
                 "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
@@ -855,6 +875,9 @@ mod tests {
             "service_allowed_networks",
             "service_blocked_domains",
             "service_sql",
+            "service_ids_mode",
+            "service_ids_iface",
+            "service_ids_rules",
             "nameservers",
             "firewall_zones",
             "firewall_rules",
@@ -871,6 +894,8 @@ mod tests {
             "postgres",
             "squid",
             "tinyproxy",
+            "suricata",
+            "snort",
         ] {
             assert!(se.iter().any(|x| x == e), "{e}");
         }
@@ -935,6 +960,11 @@ mod tests {
             json!({"op": "set_device", "name": "proxy1", "service_engine": "tinyproxy",
                    "service_port": 8080, "service_allowed_networks": ["10.0.0.0/24"],
                    "service_blocked_domains": ["exempel.se", "ond.example"]}),
+            json!({"op": "set_device", "name": "ids1", "service_engine": "snort",
+                   "service_ids_mode": "ips", "service_ids_iface": "eth1",
+                   "service_ids_rules": [{"name": "ping", "action": "drop", "proto": "icmp"},
+                                         {"name": "web", "enabled": false, "proto": "tcp",
+                                          "port": 80, "pattern": "GET /admin"}]}),
             json!({"op": "set_device", "name": "fw1",
                    "firewall_zones": ["inside:eth0:neka"],
                    "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}),
@@ -1019,6 +1049,45 @@ mod tests {
         assert_eq!(service_port, Some(8080));
         assert_eq!(service_allowed_networks.unwrap(), ["10.0.0.0/24", "fd00::/64"]);
         assert_eq!(service_blocked_domains.unwrap(), ["exempel.se", "ond.example"]);
+    }
+
+    #[test]
+    fn ids_fields_deserialize() {
+        let e: Edit = serde_json::from_value(json!({"op": "set_device", "name": "ids1",
+            "service_engine": "suricata", "service_ids_mode": "ips", "service_ids_iface": "eth1",
+            "service_ids_rules": [
+                {"name": "ping", "action": "drop", "proto": "icmp"},
+                {"name": "web", "enabled": false, "port": 80, "pattern": "GET /admin"}]}))
+        .unwrap();
+        let Edit::SetDevice {
+            service_engine,
+            service_ids_mode,
+            service_ids_iface,
+            service_ids_rules,
+            ..
+        } = e
+        else {
+            panic!("fel ändring");
+        };
+        assert_eq!(service_engine, Some(crate::model::ServiceEngine::Suricata));
+        assert_eq!(service_ids_mode, Some(crate::model::IdsMode::Ips));
+        assert_eq!(service_ids_iface.as_deref(), Some("eth1"));
+        let r = service_ids_rules.unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(
+            (r[0].action, r[0].proto, r[0].enabled),
+            (crate::model::IdsAction::Drop, crate::model::IdsProto::Icmp, true)
+        );
+        // Ett utelämnat fält får standardvärdet: påslagen, larm, TCP.
+        assert_eq!(
+            (r[1].action, r[1].proto, r[1].enabled, r[1].port),
+            (
+                crate::model::IdsAction::Alert,
+                crate::model::IdsProto::Tcp,
+                false,
+                80
+            )
+        );
     }
 
     #[test]

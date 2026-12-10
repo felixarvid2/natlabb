@@ -693,7 +693,7 @@ Gemensamt för uppgifterna nedan:
   krypteringsförslag med säkra standardvärden. Liveinfon visar SA:er (`swanctl --list-sas`) och
   räknare. Felsök och paketflödet visar ESP-inkapsling. Riktigt test: datorer bakom var sin
   router når varandra, och en fångst på länken mellan routrarna visar ESP i stället för ICMP.
-- [ ] IDS/IPS (Suricata och Snort).
+- [x] IDS/IPS (Suricata och Snort).
   Tjänst IDS/IPS med motor Suricata **och** Snort, och enhetstypen "IDS/IPS". IDS-läge: lyssnar på
   ett gränssnitt (af-packet/pcap) i noden eller på en kabel via spegling, och skriver larm.
   IPS-läge: inline i en router eller brandvägg via NFQUEUE (nftables-regel `queue`), och stoppar
@@ -701,6 +701,23 @@ Gemensamt för uppgifterna nedan:
   enkelt HTTP-mönster) som användaren kan redigera och slå av och på. Larmen visas i liveinfon
   (Suricatas `eve.json`, Snorts `alert`). Riktigt test: en ping eller ett HTTP-anrop som matchar
   en regel ger ett larm i IDS-läge och stoppas i IPS-läge, för båda motorerna.
+  Klart: `ServiceKind::Ids` med motorerna Suricata och Snort, `IdsMode` (IDS/IPS), `IdsRule` och
+  `Appliance::Ids` (en router med vidarebefordran och en IDS med tre standardregler: ICMP-ping,
+  telnet och ett HTTP-anrop mot /admin) i `src/model.rs`. `src/ids.rs` skriver reglerna (samma text
+  för båda motorerna, namn och text kontrolleras), en liten `suricata.yaml` eller `snort.conf`,
+  fasta skript för skrivning och start (pid-filen skrivs av skriptet, programmen körs direkt ur
+  `PATH` med `/usr/sbin`) och för kö-regeln, samt tolkar larmen (`eve.json`, `alert`). IPS-läget
+  lägger `queue num N bypass` i en egen nft-tabell, `natlabb_ids`, i nodens namnrymd (efter
+  brandväggen, prioritet 10) och tar bort den vid ångra, ändring och nedrivning; saknar kärnan
+  `nft_queue` används xtables-målet NFQUEUE via `iptables` i kedjan `NATLABB_IDS`. Båda motorerna
+  kör IPS (Snort 2.9.20 har `nfq` i `--daq-list`); `validate` varnar om `daq_nfq.so` saknas.
+  Tillstånd i `allow.rs`, program i `deps.rs` och `Suggests`, plan, förhandsgranskning,
+  inspektor med regellista och larm i liveinfon, palettpost med ikon (en router med ett öga),
+  `Edit::SetDevice` (`service_ids_mode`, `service_ids_iface`, `service_ids_rules`) och MCP-schemat,
+  README. Riktigt test i `tests/real_ids.rs` för båda motorerna: ping och ett HTTP-anrop mot /admin
+  ger larm i IDS-läget, stoppas i IPS-läget (diff-bygge) och går igen när läget byts tillbaka.
+  Begränsning: ingen spegling av en kabel (port mirroring); en IDS lyssnar på ett gränssnitt i sin
+  egen nod, så den sätts i en router som trafiken går genom.
 - [ ] Mall och dokumentation för de nya enheterna.
   En mall "Företagsnät" som använder de nya enhetstyperna tillsammans (Linux-router med NAT,
   brandvägg med DMZ, webbserver bakom lastbalanserare, DNS, databas, proxy, VPN till ett

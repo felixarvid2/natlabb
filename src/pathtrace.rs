@@ -454,6 +454,9 @@ fn set_device(
         service_allowed_networks: None,
         service_blocked_domains: None,
         service_sql: None,
+        service_ids_mode: None,
+        service_ids_iface: None,
+        service_ids_rules: None,
         nameservers: None,
     }
 }
