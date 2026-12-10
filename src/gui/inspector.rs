@@ -12,8 +12,8 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::model::{
-    Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind, Placement, Route,
-    SubIface, Topology, VlanMode, Vxlan,
+    Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
+    Placement, Route, SubIface, Topology, VlanMode, Vxlan,
 };
 use crate::plan;
 use crate::status::StatusMap;
@@ -579,6 +579,13 @@ fn node_view(
             live::services_section(ui, n, id, &candidates, info, actions);
         }
 
+        if !n.ns.firewall_zones.is_empty()
+            || !n.ns.firewall_rules.is_empty()
+            || n.appliance == Appliance::Brandvagg
+        {
+            live::firewall_section(ui, n, id);
+        }
+
         if kind.has_netns() {
             heading(ui, "Namnrymd");
             ui.checkbox(&mut n.ns.forwarding, "Vidarebefordra IP-trafik (routing)")
@@ -824,6 +831,7 @@ fn node_view(
     live::dhcp_section(ui, topo, id, info, actions);
     live::tables_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
+    live::firewall_live_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);
 
     // Gränssnitt.

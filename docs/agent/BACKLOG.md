@@ -424,12 +424,23 @@ Gemensamt för uppgifterna nedan:
   mer behövdes där. `validate` varnar genom `firewall::problems`. `tests/real_firewall.rs`
   visar att en tillåten ping går fram, att en nekad ping stoppas och att räknarna för båda
   reglerna ökar. README beskriver tabellen och valideringen.
-- [ ] Brandväggen i gränssnittet: palett, inspektor och liveinfo.
+- [x] Brandväggen i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "Brandvägg" skapar en router med zoner och regler och en egen ikon.
   Inspektorn får en tabell med zonerna (namn, gränssnitt och standardpolicy) och reglerna
   (zon eller gränssnitt in och ut, källa, mål, protokoll, port, åtgärd och loggning), och
   liveinfon visar räknare per regel och de senaste loggade paketen. README får ett avsnitt
   om brandväggen.
+  Klart: `Appliance::Brandvagg` ("Brandvägg") skapar en router med vidarebefordran, zonerna
+  `inside` (eth0, tillåt) och `outside` (eth1, neka) samt reglerna inifrån och ut (tillåt)
+  och utifrån och in (neka, logga), och paletten ritar en egen ikon med en tegelmur.
+  Inspektorn har sektionen "Brandvägg (zoner och regler)" med zonernas namn, gränssnitt och
+  standardpolicy samt reglernas in och ut (zon eller gränssnitt), källa, mål, protokoll,
+  port, åtgärd och loggning, med knappar för att lägga till och ta bort. Liveinfon har
+  "Brandväggens regler" med räknarna per regel ur `nft list table ip natlabb_fw` och de
+  senaste loggade paketen ur kärnloggen (`dmesg`, tillåtet utan argument i `allow.rs` och i
+  `deps.rs` som `util-linux`). Enhetstester täcker förinställningen, tolkningen av räknarna
+  och loggen, beskrivningen och tillåtelsereglerna, och `tests/real_firewall.rs` jämför
+  liveinfons räknare med de riktiga. README har avsnittet "Brandvägg".
 - [ ] Brandväggen i felsökning och paketflöde.
   `src/pathtrace.rs` och `src/packetflow.rs` anger vilken regel som stoppar eller släpper
   igenom ett paket, och felsökningen pekar på regeln. Enhetstester för båda.

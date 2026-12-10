@@ -1526,6 +1526,24 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             ];
             painter.add(Shape::closed_line(pts, st));
         }
+        Appliance::Brandvagg => {
+            // En router med en tegelmur: brandväggen stoppar trafiken mellan zonerna.
+            paint_icon(painter, rect, NodeKind::Router, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.18);
+            let half = s * 0.12;
+            let top = c.y - s * 0.1;
+            let mid = c.y;
+            let bottom = c.y + s * 0.1;
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let wall = Rect::from_min_max(pos2(c.x - half, top), pos2(c.x + half, bottom));
+            painter.rect_stroke(wall, CornerRadius::same(1), st, StrokeKind::Middle);
+            painter.line_segment([pos2(c.x - half, mid), pos2(c.x + half, mid)], st);
+            // Förskjutna fogar: en i mitten övre varvet, två i undre.
+            painter.line_segment([pos2(c.x, top), pos2(c.x, mid)], st);
+            painter.line_segment([pos2(c.x - half * 0.5, mid), pos2(c.x - half * 0.5, bottom)], st);
+            painter.line_segment([pos2(c.x + half * 0.5, mid), pos2(c.x + half * 0.5, bottom)], st);
+        }
     }
 }
 

@@ -141,7 +141,31 @@ fn allowed_traffic_passes_denied_stops_and_counters_grow() {
         "räknaren för regel 2 ökade inte ({before2} -> {after2})"
     );
 
-    // 4. Nedrivningen tar bort namnrymden och därmed tabellen.
+    // 4. Liveinfons tolkning av tabellen ser samma räknare som testet ovan.
+    let text = ns(&router, &["nft", "list", "table", "ip", "natlabb_fw"]);
+    assert!(text.ok, "kunde inte läsa brandväggstabellen: {}", text.text());
+    let counters = natlabb::firewall::parse_counters(&text.stdout);
+    let live1 = counters
+        .iter()
+        .find(|c| c.nr == 1)
+        .map(|c| c.packets)
+        .unwrap_or(0);
+    let live2 = counters
+        .iter()
+        .find(|c| c.nr == 2)
+        .map(|c| c.packets)
+        .unwrap_or(0);
+    assert_eq!(live1, after1, "liveinfon läste fel räknare för regel 1");
+    assert_eq!(live2, after2, "liveinfon läste fel räknare för regel 2");
+
+    // 5. Liveinfon läser kärnloggen i routerns namnrymd. Kärnan skriver bara
+    // nft-loggar från en namnrymd när net.netfilter.nf_log_all_netns är 1, så
+    // testet kräver inga loggade rader, bara att läsningen går igenom.
+    let log = ns(&router, &["dmesg"]);
+    assert!(log.ok, "dmesg gick inte att läsa: {}", log.text());
+    let _ = natlabb::firewall::parse_log(&log.stdout);
+
+    // 6. Nedrivningen tar bort namnrymden och därmed tabellen.
     lab.teardown();
     assert!(!netns_exists(&router), "namnrymden {router} finns kvar");
     assert!(

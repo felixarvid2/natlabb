@@ -166,17 +166,20 @@ pub enum Appliance {
     Proxyserver,
     /// En router med vidarebefordran, källNAT och standardbrandvägg.
     Linuxrouter,
+    /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
+    Brandvagg,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 6] = [
+    pub const ALL: [Appliance; 7] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
         Appliance::Databasserver,
         Appliance::Proxyserver,
         Appliance::Linuxrouter,
+        Appliance::Brandvagg,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -189,6 +192,7 @@ impl Appliance {
             Appliance::Databasserver => "Databasserver",
             Appliance::Proxyserver => "Proxyserver",
             Appliance::Linuxrouter => "Linux-router",
+            Appliance::Brandvagg => "Brandvägg",
         }
     }
 
@@ -226,6 +230,11 @@ impl Appliance {
                 "En router med vidarebefordran, källNAT (masquerade) ut genom WAN-gränssnittet och en \
                  standardbrandvägg. Välj WAN och portvidarebefordran i panelen",
             ),
+            Appliance::Brandvagg => (
+                "router med zoner och regler",
+                "En router med vidarebefordran och en brandvägg med zoner och regler. Koppla kablarna \
+                 till var sitt gränssnitt och ändra zonerna och reglerna i panelen",
+            ),
         }
     }
 
@@ -238,7 +247,7 @@ impl Appliance {
             | Appliance::Lastbalanserare
             | Appliance::Databasserver
             | Appliance::Proxyserver => NodeKind::Pc,
-            Appliance::Linuxrouter => NodeKind::Router,
+            Appliance::Linuxrouter | Appliance::Brandvagg => NodeKind::Router,
         }
     }
 
@@ -283,6 +292,38 @@ impl Appliance {
                 n.ns.forwarding = true;
                 n.ns.nat_iface = "eth1".into();
                 n.ns.firewall = true;
+            }
+            // LAN på eth0 och WAN på eth1, som en enkel brandvägg med två zoner.
+            Appliance::Brandvagg => {
+                n.ns.forwarding = true;
+                n.ns.firewall_zones = vec![
+                    FirewallZone {
+                        name: "inside".into(),
+                        ifaces: vec!["eth0".into()],
+                        policy: FirewallAction::Allow,
+                    },
+                    FirewallZone {
+                        name: "outside".into(),
+                        ifaces: vec!["eth1".into()],
+                        policy: FirewallAction::Deny,
+                    },
+                ];
+                n.ns.firewall_rules = vec![
+                    // Allt inifrån får gå ut, och allt utifrån loggas och nekas.
+                    FirewallRule {
+                        in_zone: "inside".into(),
+                        out_zone: "outside".into(),
+                        action: FirewallAction::Allow,
+                        ..FirewallRule::default()
+                    },
+                    FirewallRule {
+                        in_zone: "outside".into(),
+                        out_zone: "inside".into(),
+                        action: FirewallAction::Deny,
+                        log: true,
+                        ..FirewallRule::default()
+                    },
+                ];
             }
         }
     }
@@ -1863,6 +1904,50 @@ mod tests {
         assert!(Appliance::ALL.contains(&Appliance::Linuxrouter));
         let s = t.to_json().unwrap();
         assert!(s.contains("\"appliance\": \"linuxrouter\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn brandvaggsforinstallningen_skapar_zoner_och_regler() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Brandvagg, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Router);
+        assert_eq!(n.appliance, Appliance::Brandvagg);
+        assert!(n.ns.forwarding);
+        // Brandväggen behöver ingen NAT.
+        assert!(n.ns.nat_iface.is_empty() && !n.ns.firewall);
+        assert_eq!(
+            n.ns.firewall_zones,
+            vec![
+                FirewallZone {
+                    name: "inside".into(),
+                    ifaces: vec!["eth0".into()],
+                    policy: FirewallAction::Allow,
+                },
+                FirewallZone {
+                    name: "outside".into(),
+                    ifaces: vec!["eth1".into()],
+                    policy: FirewallAction::Deny,
+                },
+            ]
+        );
+        assert_eq!(n.ns.firewall_rules.len(), 2);
+        assert_eq!(n.ns.firewall_rules[0].in_zone, "inside");
+        assert_eq!(n.ns.firewall_rules[0].out_zone, "outside");
+        assert_eq!(n.ns.firewall_rules[0].action, FirewallAction::Allow);
+        assert!(!n.ns.firewall_rules[0].log);
+        assert_eq!(n.ns.firewall_rules[1].in_zone, "outside");
+        assert_eq!(n.ns.firewall_rules[1].action, FirewallAction::Deny);
+        assert!(n.ns.firewall_rules[1].log);
+        // Reglerna skrivs i tabellen som liveinfon läser.
+        assert!(crate::firewall::table(n).contains("comment \"regel 1\""));
+        assert_eq!(Appliance::Brandvagg.label(), "Brandvägg");
+        assert_eq!(Appliance::Brandvagg.help().0, "router med zoner och regler");
+        assert_eq!(Appliance::Brandvagg.node_kind(), NodeKind::Router);
+        assert!(Appliance::ALL.contains(&Appliance::Brandvagg));
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"brandvagg\""));
         assert_eq!(Topology::from_json(&s).unwrap(), t);
     }
 

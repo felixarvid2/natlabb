@@ -18,6 +18,10 @@
 //! inte är välformat lämnas bort, så en labbfil kan inte smyga in egna rader i
 //! skriptet. Tabellen töms före den skrivs, så att en omstart eller ett ombygge
 //! inte dubblerar reglerna.
+//!
+//! Liveinfon läser räknarna per regel med `nft list table ip natlabb_fw` och de
+//! senaste loggade paketen ur kärnloggen med `dmesg`. Kärnan skriver bara
+//! nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` är 1.
 
 use std::net::Ipv4Addr;
 
@@ -26,6 +30,136 @@ use crate::nat::iface_ok;
 
 /// Tabellen som Nätlabb äger i brandväggens namnrymd.
 pub const TABLE: &str = "natlabb_fw";
+
+/// Räknaren för en regel i brandväggstabellen.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RuleCounter {
+    /// Regelns nummer (1 = första regeln i `ns.firewall_rules`).
+    pub nr: usize,
+    /// Antalet paket regeln har matchat.
+    pub packets: u64,
+    /// Antalet byte regeln har matchat.
+    pub bytes: u64,
+}
+
+/// En rad ur kärnloggen som en regel har loggat.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct LogEntry {
+    /// Tiden från kärnloggen, t.ex. `1102.051833`.
+    pub time: String,
+    /// Paketraden, t.ex. `natlabb regel 1 IN= ...`.
+    pub text: String,
+}
+
+/// argv för brandväggstabellen i `ns`: `nft list table ip natlabb_fw`.
+pub fn counters_argv(ns: &str) -> Vec<String> {
+    inside(ns, &["nft", "list", "table", "ip", TABLE])
+}
+
+/// argv för kärnloggen i `ns`: `dmesg`. Regeln skriver dit med `log prefix`.
+pub fn log_argv(ns: &str) -> Vec<String> {
+    inside(ns, &["dmesg"])
+}
+
+/// `ip netns exec NS KOMMANDO...`.
+fn inside(ns: &str, cmd: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = ["ip", "netns", "exec", ns].map(String::from).to_vec();
+    v.extend(cmd.iter().map(|s| s.to_string()));
+    v
+}
+
+/// En kort beskrivning av regeln för liveinfon, t.ex.
+/// `Regel 1: inside -> outside TCP 443: tillåt, loggar`.
+pub fn describe(r: &FirewallRule, nr: usize) -> String {
+    let target = |s: &str| {
+        let t = s.trim();
+        if t.is_empty() {
+            "alla".to_string()
+        } else {
+            t.to_string()
+        }
+    };
+    let mut s = format!("Regel {nr}: {} -> {}", target(&r.in_zone), target(&r.out_zone));
+    if r.proto != FirewallProto::Any {
+        s.push(' ');
+        s.push_str(r.proto.label());
+        if r.port != 0 {
+            s.push_str(&format!(" {}", r.port));
+        }
+    }
+    s.push_str(": ");
+    s.push_str(r.action.label());
+    if r.log {
+        s.push_str(", loggar");
+    }
+    s
+}
+
+/// Tolkar `nft list table ip natlabb_fw`. Bara rader med Nätlabbs egen
+/// kommentar (`comment "regel N"`) räknas, så användarens egna regler i
+/// tabellen lämnas bort.
+pub fn parse_counters(text: &str) -> Vec<RuleCounter> {
+    let mut out: Vec<RuleCounter> = Vec::new();
+    for line in text.lines() {
+        let Some(nr) = rule_nr(line) else { continue };
+        let (packets, bytes) = counter_values(line).unwrap_or((0, 0));
+        if let Some(c) = out.iter_mut().find(|c| c.nr == nr) {
+            // Samma nummer en gång till (borde inte hända): summera i stället
+            // för att visa två rader med samma regel.
+            c.packets += packets;
+            c.bytes += bytes;
+        } else {
+            out.push(RuleCounter { nr, packets, bytes });
+        }
+    }
+    out.sort_by_key(|c| c.nr);
+    out
+}
+
+/// Regelns nummer från `comment "regel N"`.
+fn rule_nr(line: &str) -> Option<usize> {
+    const MARK: &str = "comment \"regel ";
+    let i = line.find(MARK)?;
+    let rest = &line[i + MARK.len()..];
+    let n = rest.split('"').next()?.trim();
+    n.parse().ok().filter(|n| *n > 0)
+}
+
+/// `packets` och `bytes` från `counter packets P bytes B`.
+fn counter_values(line: &str) -> Option<(u64, u64)> {
+    const MARK: &str = "counter packets ";
+    let i = line.find(MARK)?;
+    let mut it = line[i + MARK.len()..].split_whitespace();
+    let packets = it.next()?.parse().ok()?;
+    if it.next()? != "bytes" {
+        return None;
+    }
+    let bytes = it.next()?.parse().ok()?;
+    Some((packets, bytes))
+}
+
+/// Tolkar `dmesg`. Bara rader som börjar med Nätlabbs loggprefix
+/// (`natlabb regel N`) tas med, så datorns egen kärnlogg lämnas bort.
+pub fn parse_log(text: &str) -> Vec<LogEntry> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix('[') else {
+            continue;
+        };
+        let Some((time, msg)) = rest.split_once(']') else {
+            continue;
+        };
+        let msg = msg.trim();
+        if !msg.starts_with("natlabb regel ") {
+            continue;
+        }
+        out.push(LogEntry {
+            time: time.trim().to_string(),
+            text: msg.to_string(),
+        });
+    }
+    out
+}
 
 /// Skriptet som `plan` kör med `nft` i nodens namnrymd. Tomt = inget att göra.
 pub fn script(n: &Node) -> String {
@@ -400,6 +534,117 @@ mod tests {
         assert!(p.iter().any(|s| s.contains("använder inga portar")));
         assert!(p.iter().any(|s| s.contains("giltigt gränssnittsnamn")));
         assert!(p.iter().any(|s| s.contains("inga giltiga gränssnitt")));
+    }
+
+    #[test]
+    fn raknarna_lases_per_regel() {
+        // Verklig utdata från `nft list table ip natlabb_fw`.
+        let out = r#"table ip natlabb_fw {
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		ct state established,related accept
+		iifname "eth0" oifname "eth1" tcp dport 443 log prefix "natlabb regel 1 " counter packets 3 bytes 180 accept comment "regel 1"
+		iifname "eth1" ip saddr 203.0.113.5 counter packets 7 bytes 588 drop comment "regel 2"
+		iifname "eth0" counter packets 0 bytes 0 accept
+	}
+}"#;
+        assert_eq!(
+            parse_counters(out),
+            vec![
+                RuleCounter {
+                    nr: 1,
+                    packets: 3,
+                    bytes: 180
+                },
+                RuleCounter {
+                    nr: 2,
+                    packets: 7,
+                    bytes: 588
+                },
+            ]
+        );
+        // Zonens standardpolicy har ingen kommentar och räknas inte.
+        assert_eq!(parse_counters(out).len(), 2);
+        assert!(parse_counters("").is_empty());
+        // En tabell utan Nätlabbs kommentar ger inga räknare.
+        assert!(parse_counters("iifname \"eth0\" counter packets 1 bytes 1 accept").is_empty());
+        // En rad med kommentar men utan räknare visar noll.
+        assert_eq!(
+            parse_counters("iifname \"eth0\" accept comment \"regel 4\""),
+            vec![RuleCounter {
+                nr: 4,
+                packets: 0,
+                bytes: 0
+            }]
+        );
+        // Kommentaren måste vara Nätlabbs egen form.
+        assert!(parse_counters("counter accept comment \"min regel\"").is_empty());
+    }
+
+    #[test]
+    fn loggen_lases_ur_karnloggen() {
+        // Verklig utdata från `dmesg` i en router med loggande regel.
+        let out = "[    0.000000] Linux version 6.8.0\n\
+                   [ 1102.051833] natlabb regel 1 IN= OUT=eth0 \
+                   SRC=10.199.0.1 DST=10.199.0.2 LEN=84 PROTO=ICMP TYPE=8 CODE=0 ID=7533 SEQ=1\n\
+                   [ 1102.052000] systemd-fstab-generator[5761]: Checking was requested for \"x\"\n\
+                   \x20 [ 1103.000000] natlabb regel 2 IN=eth1 OUT= SRC=203.0.113.5 DST=10.199.0.1\n";
+        let logs = parse_log(out);
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].time, "1102.051833");
+        assert!(logs[0].text.starts_with("natlabb regel 1 IN="));
+        assert_eq!(logs[1].time, "1103.000000");
+        assert!(logs[1].text.starts_with("natlabb regel 2 "));
+        // Andra rader i kärnloggen lämnas bort.
+        assert!(parse_log("Linux version 6.8.0\n").is_empty());
+        assert!(parse_log("natlabb regel 1 utan tid\n").is_empty());
+        assert!(parse_log("").is_empty());
+    }
+
+    #[test]
+    fn regeln_beskrivs_i_liveinfon() {
+        let r = FirewallRule {
+            in_zone: "inside".into(),
+            out_zone: "outside".into(),
+            proto: FirewallProto::Tcp,
+            port: 443,
+            action: FirewallAction::Allow,
+            log: true,
+            ..FirewallRule::default()
+        };
+        assert_eq!(
+            describe(&r, 1),
+            "Regel 1: inside -> outside TCP 443: tillåt, loggar"
+        );
+        let r = FirewallRule {
+            in_zone: "eth2".into(),
+            action: FirewallAction::Reject,
+            ..FirewallRule::default()
+        };
+        assert_eq!(describe(&r, 2), "Regel 2: eth2 -> alla: avvisa");
+        assert_eq!(
+            describe(&FirewallRule::default(), 3),
+            "Regel 3: alla -> alla: neka"
+        );
+    }
+
+    #[test]
+    fn argv_laser_tabellen_och_loggen_i_namnrymden() {
+        assert_eq!(
+            counters_argv("fw0r"),
+            [
+                "ip",
+                "netns",
+                "exec",
+                "fw0r",
+                "nft",
+                "list",
+                "table",
+                "ip",
+                "natlabb_fw"
+            ]
+        );
+        assert_eq!(log_argv("fw0r"), ["ip", "netns", "exec", "fw0r", "dmesg"]);
     }
 
     #[test]

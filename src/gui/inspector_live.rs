@@ -10,11 +10,12 @@ use super::*;
 use crate::balance;
 use crate::dhcp;
 use crate::dns;
+use crate::firewall;
 use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
 use crate::model::{
-    Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Node, Service, ServiceEngine,
-    ServiceKind, Zone,
+    Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction,
+    FirewallProto, FirewallRule, FirewallZone, Node, Service, ServiceEngine, ServiceKind, Zone,
 };
 use crate::nat;
 use crate::services;
@@ -330,6 +331,274 @@ pub(super) fn nat_section(
                 "Förbindelserna läses med conntrack. En tom maskerad adress betyder att \
                  förbindelsen inte är NAT:ad (än).",
             );
+        });
+}
+
+/// Brandväggens zoner och regler.
+pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
+    if n.ns.firewall_zones.is_empty() && n.ns.firewall_rules.is_empty() && n.appliance != Appliance::Brandvagg
+    {
+        return;
+    }
+    heading(ui, "Brandvägg (zoner och regler)");
+    ui.weak(
+        "Zonerna delar in gränssnitten. Trafik inifrån en zon som ingen regel matchar får zonens \
+         standardpolicy. Reglerna gäller i ordning, och den första som matchar avgör.",
+    );
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Zoner").strong());
+    let mut zdel = None;
+    egui::Grid::new(("fw_zones", id))
+        .num_columns(4)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            ui.weak("Namn");
+            ui.weak("Gränssnitt");
+            ui.weak("Standardpolicy");
+            ui.end_row();
+            for (i, z) in n.ns.firewall_zones.iter_mut().enumerate() {
+                ui.add(
+                    egui::TextEdit::singleline(&mut z.name)
+                        .desired_width(76.0)
+                        .hint_text("inside"),
+                );
+                ui.vertical(|ui| {
+                    let mut del = None;
+                    for (j, iface) in z.ifaces.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(iface)
+                                    .desired_width(54.0)
+                                    .hint_text("eth0"),
+                            );
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Ta bort gränssnittet")
+                                .clicked()
+                            {
+                                del = Some(j);
+                            }
+                        });
+                    }
+                    if let Some(j) = del {
+                        z.ifaces.remove(j);
+                    }
+                    if ui.small_button("+ gränssnitt").clicked() {
+                        z.ifaces.push(String::new());
+                    }
+                });
+                egui::ComboBox::from_id_salt(("fw_policy", id, i))
+                    .width(68.0)
+                    .selected_text(z.policy.label())
+                    .show_ui(ui, |ui| {
+                        for a in FirewallAction::ALL {
+                            ui.selectable_value(&mut z.policy, a, a.label());
+                        }
+                    });
+                if ui.small_button("×").on_hover_text("Ta bort zonen").clicked() {
+                    zdel = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = zdel {
+        n.ns.firewall_zones.remove(i);
+    }
+    if ui.button("+ Lägg till zon").clicked() {
+        n.ns.firewall_zones.push(FirewallZone::default());
+    }
+
+    ui.add_space(6.0);
+    ui.label(RichText::new("Regler").strong());
+    ui.weak("Tomma fält matchar allt. En port gäller bara TCP och UDP, och 0 betyder alla portar.");
+    let mut rdel = None;
+    for (i, r) in n.ns.firewall_rules.iter_mut().enumerate() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Regel {}", i + 1)).strong());
+                if ui.small_button("×").on_hover_text("Ta bort regeln").clicked() {
+                    rdel = Some(i);
+                }
+            });
+            egui::Grid::new(("fw_rule", id, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("In");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.in_zone)
+                            .desired_width(165.0)
+                            .hint_text("zon eller gränssnitt, tomt = alla"),
+                    );
+                    ui.end_row();
+                    ui.label("Ut");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.out_zone)
+                            .desired_width(165.0)
+                            .hint_text("zon eller gränssnitt, tomt = alla"),
+                    );
+                    ui.end_row();
+                    ui.label("Källa");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.source)
+                            .desired_width(165.0)
+                            .hint_text("10.0.0.0/24, tomt = alla"),
+                    );
+                    ui.end_row();
+                    ui.label("Mål");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.destination)
+                            .desired_width(165.0)
+                            .hint_text("10.1.0.10, tomt = alla"),
+                    );
+                    ui.end_row();
+                    ui.label("Protokoll");
+                    egui::ComboBox::from_id_salt(("fw_proto", id, i))
+                        .width(70.0)
+                        .selected_text(r.proto.label())
+                        .show_ui(ui, |ui| {
+                            for p in FirewallProto::ALL {
+                                ui.selectable_value(&mut r.proto, p, p.label());
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Port");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut r.port).range(0..=65535));
+                        if r.port == 0 {
+                            ui.weak("(alla)");
+                        } else if !r.proto.has_ports() {
+                            ui.weak("(bara TCP och UDP)");
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Åtgärd");
+                    egui::ComboBox::from_id_salt(("fw_action", id, i))
+                        .width(70.0)
+                        .selected_text(r.action.label())
+                        .show_ui(ui, |ui| {
+                            for a in FirewallAction::ALL {
+                                ui.selectable_value(&mut r.action, a, a.label());
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Logga");
+                    ui.checkbox(&mut r.log, "Skriv paketen till kärnloggen");
+                    ui.end_row();
+                });
+        });
+    }
+    if let Some(i) = rdel {
+        n.ns.firewall_rules.remove(i);
+    }
+    if ui.button("+ Lägg till regel").clicked() {
+        n.ns.firewall_rules.push(FirewallRule::default());
+    }
+}
+
+/// Brandväggens räknare per regel och de senaste loggade paketen.
+pub(super) fn firewall_live_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(n) = topo.node(id) else { return };
+    if n.ns.firewall_zones.is_empty() && n.ns.firewall_rules.is_empty() {
+        return;
+    }
+    let Some(ns) = n.netns() else { return };
+    egui::CollapsingHeader::new(RichText::new("Brandväggens regler").strong())
+        .id_salt(("fw_live", id))
+        .show(ui, |ui| {
+            if !info.applied {
+                ui.weak("Bygg nätet för att se räknarna och de loggade paketen.");
+                return;
+            }
+            ui.weak(
+                "Tabellen natlabb_fw i routerns namnrymd. Räknaren visar hur många paket varje \
+                 regel har matchat.",
+            );
+
+            ui.add_space(4.0);
+            ui.label(RichText::new("Räknare per regel").strong());
+            let key = format!("fw-count:{id:?}");
+            want(actions, key.clone(), firewall::counters_argv(ns), 2_000);
+            match info.reads.get(&key) {
+                Some(o) => match &o.error {
+                    Some(e) => {
+                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                    }
+                    None => {
+                        let counters = firewall::parse_counters(&o.text);
+                        if counters.is_empty() {
+                            ui.weak("Tabellen natlabb_fw finns inte.");
+                        } else {
+                            let rows = counters
+                                .iter()
+                                .map(|c| {
+                                    let what =
+                                        c.nr.checked_sub(1)
+                                            .and_then(|i| n.ns.firewall_rules.get(i))
+                                            .map(|r| firewall::describe(r, c.nr))
+                                            .unwrap_or_else(|| format!("Regel {}", c.nr));
+                                    vec![
+                                        RichText::new(what),
+                                        mono(c.packets.to_string()),
+                                        mono(c.bytes.to_string()),
+                                    ]
+                                })
+                                .collect();
+                            table(ui, ("fw_count", id), &["Regel", "Paket", "Byte"], rows);
+                        }
+                    }
+                },
+                None => {
+                    ui.spinner();
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("Senaste loggade paketen").strong());
+            let key = format!("fw-log:{id:?}");
+            want(actions, key.clone(), firewall::log_argv(ns), 5_000);
+            match info.reads.get(&key) {
+                Some(o) => match &o.error {
+                    Some(e) => {
+                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                    }
+                    None => {
+                        let logs = firewall::parse_log(&o.text);
+                        if logs.is_empty() {
+                            ui.weak("Inga loggade paket.");
+                            ui.weak(
+                                "Kärnan skriver bara brandväggsloggar från en namnrymd när \
+                                 net.netfilter.nf_log_all_netns är 1 på datorn \
+                                 (sudo sysctl -w net.netfilter.nf_log_all_netns=1).",
+                            );
+                        } else {
+                            let start = logs.len().saturating_sub(8);
+                            egui::ScrollArea::vertical()
+                                .id_salt(("fw_log", id))
+                                .max_height(150.0)
+                                .show(ui, |ui| {
+                                    for l in &logs[start..] {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&l.time).weak().small().monospace());
+                                            ui.label(mono(&l.text));
+                                        });
+                                    }
+                                });
+                        }
+                    }
+                },
+                None => {
+                    ui.spinner();
+                }
+            }
+            ui.weak("Loggade paket skrivs bara för regler med Logga ikryssad.");
         });
 }
 
