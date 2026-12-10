@@ -11,7 +11,7 @@
 //!     blocked.txt    blockerade domäner som reguljära uttryck (bara Tinyproxy)
 //!     service.pid    pid-filen som stoppet och liveinfon läser
 //!     access.log     anropen liveinfon visar
-//!     error.log      fel och startmeddelanden (bara Squid)
+//!     error.log      fel och startmeddelanden
 //! ```
 //!
 //! Bara de nät användaren anger får använda proxyn. En tom lista betyder alla
@@ -23,7 +23,8 @@
 //! inte är välformat lämnas bort, så en labbfil kan inte smyga in egna rader i
 //! konfigurationen. Skriptet som skriver filerna ger katalogen till motorns
 //! användare (`proxy` eller `tinyproxy`), så att loggarna och pid-filen kan
-//! skrivas inuti namnrymden.
+//! skrivas inuti namnrymden. Båda programmen skriver sin pid-fil själva;
+//! startskriptet väntar tills den finns.
 
 use crate::model::{Node, Service, ServiceEngine};
 
@@ -32,6 +33,34 @@ pub const FILTER_FILE: &str = "blocked.txt";
 
 /// `$0` i skriptet som skriver filerna, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-proxy";
+/// `$0` i skriptet som startar proxyservern, så att `allow` känner igen det.
+pub const START_NAME: &str = "natlabb-proxy-start";
+
+/// Användaren som äger tjänstekatalogen och kör programmet: Squid kör som
+/// `proxy` och Tinyproxy som `tinyproxy`.
+pub fn user(s: &Service) -> &'static str {
+    match s.engine {
+        ServiceEngine::Squid => "proxy",
+        ServiceEngine::Tinyproxy => "tinyproxy",
+        _ => "",
+    }
+}
+
+/// Är `u` en av användarna en proxyserver kör som?
+pub fn user_ok(u: &str) -> bool {
+    u == "proxy" || u == "tinyproxy"
+}
+
+/// Är `p` ett av programmen en proxyserver startas med?
+pub fn program_ok(p: &str) -> bool {
+    p == ServiceEngine::Squid.program() || p == ServiceEngine::Tinyproxy.program()
+}
+
+/// Är `s` en proxyserver som ska startas med Squid eller Tinyproxy?
+pub fn is_proxy(s: &Service) -> bool {
+    s.kind == crate::model::ServiceKind::Proxy
+        && matches!(s.engine, ServiceEngine::Squid | ServiceEngine::Tinyproxy)
+}
 
 /// De välformade näten som får använda proxyn, utan dubbletter.
 pub fn networks(s: &Service) -> Vec<String> {
@@ -70,7 +99,9 @@ pub fn config(n: &Node, index: usize) -> String {
 
 /// Squid:s konfiguration. `http_access` nekar de blockerade domänerna före
 /// tillåtelsen, och en tom nätlista betyder att alla får använda proxyn.
-/// Cachen är avstängd, så servern behöver ingen cachekatalog.
+/// Cachen är avstängd, så servern behöver ingen cachekatalog. Den stänger
+/// snabbt (`shutdown_lifetime 1 seconds`), så att en omstart inte behöver
+/// vänta en halv minut.
 fn squid_conf(n: &Node, index: usize) -> String {
     let s = &n.ns.services[index];
     let p = crate::services::paths_of(&n.name, s, index);
@@ -81,7 +112,8 @@ fn squid_conf(n: &Node, index: usize) -> String {
          pid_filename {pid}\n\
          access_log stdio:{log}\n\
          cache_log {error}\n\
-         cache deny all\n",
+         cache deny all\n\
+         shutdown_lifetime 1 seconds\n",
         node = n.name,
         port = crate::services::port(s),
         pid = p.pid,
@@ -168,6 +200,96 @@ pub fn file_ok(name: &str) -> bool {
     name == "service.conf" || name == FILTER_FILE
 }
 
+/// Det fasta skalskriptet som skriver filerna. Det tar tjänstekatalogen,
+/// användaren som äger den och par av filnamn och base64-kodat innehåll.
+pub fn setup_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: skriver en proxyservers filer.
+set -e
+d="$1"
+u="$2"
+shift 2
+mkdir -p "$d"
+while [ "$#" -ge 2 ]; do
+    printf '%s' "$2" | base64 -d > "$d/$1"
+    shift 2
+done
+: > "$d/access.log"
+: > "$d/error.log"
+chown -R "$u:$u" "$d"
+chmod 700 "$d"
+"#
+}
+
+/// argv (utan `ip netns exec`) som skriver filerna.
+pub fn setup_argv(n: &Node, index: usize) -> Vec<String> {
+    let s = &n.ns.services[index];
+    let p = crate::services::paths_of(&n.name, s, index);
+    let mut v: Vec<String> = vec![
+        "sh".into(),
+        "-c".into(),
+        setup_script().into(),
+        SETUP_NAME.into(),
+        p.dir.clone(),
+        user(s).to_string(),
+    ];
+    for (name, content) in files(n, index) {
+        v.push(name);
+        v.push(crate::services::base64(&content));
+    }
+    v
+}
+
+/// Det fasta skalskriptet som startar proxyservern. Squid körs utan att
+/// daemonisera i bakgrunden, Tinyproxy daemoniserar själv. Båda skriver
+/// pid-filen i tjänstekatalogen, och skriptet väntar tills den finns så att
+/// ett misslyckat program ger ett fel i planen i stället för tystnad.
+pub fn start_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: startar proxyservern i tjänstekatalogen.
+set -e
+d="$1"
+p="$2"
+rm -f "$d/service.pid"
+case "$p" in
+    squid)
+        squid -f "$d/service.conf" -N >>"$d/error.log" 2>&1 &
+        ;;
+    tinyproxy)
+        tinyproxy -c "$d/service.conf" >>"$d/error.log" 2>&1
+        ;;
+    *)
+        echo "Nätlabb: okänt proxyprogram $p" >>"$d/error.log"
+        exit 1
+        ;;
+esac
+i=0
+while [ ! -s "$d/service.pid" ]; do
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then
+        echo "Nätlabb: proxyservern startade inte" >>"$d/error.log"
+        exit 1
+    fi
+    sleep 0.1
+done
+"#
+}
+
+/// argv (utan `ip netns exec`) som startar proxyservern. Programmet är
+/// kontrollerat (`program_ok`), så en labbfil kan inte köra något annat.
+pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
+    let s = &n.ns.services[index];
+    let p = crate::services::paths_of(&n.name, s, index);
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        start_script().to_string(),
+        START_NAME.to_string(),
+        p.dir,
+        s.engine.program().to_string(),
+    ]
+}
+
 /// Problem med proxyns nät och blockerade domäner. `validate` visar dem som
 /// varningar: det som inte är välformat lämnas bort.
 pub fn problems(s: &Service) -> Vec<String> {
@@ -222,6 +344,8 @@ mod tests {
         assert!(c.contains(&format!("access_log stdio:{}", p.log)));
         assert!(c.contains(&format!("cache_log {}", p.error)));
         assert!(c.contains("cache deny all"));
+        // Servern stänger snabbt, så att en omstart inte fastnar.
+        assert!(c.contains("shutdown_lifetime 1 seconds"));
         assert!(c.contains("acl allowed src 10.70.0.0/24"));
         assert!(c.contains("acl blocked dstdomain .exempel.se"));
         // Nekan står före tillåtelsen.
@@ -342,5 +466,61 @@ mod tests {
         n.ns.services[0].engine = ServiceEngine::Nginx;
         // En annan motor ger ingen proxykonfiguration.
         assert!(config(&n, 0).is_empty());
+    }
+
+    #[test]
+    fn anvandaren_och_programmet_kontrolleras() {
+        let n = node();
+        assert_eq!(user(&n.ns.services[0]), "proxy");
+        let mut s = n.ns.services[0].clone();
+        s.engine = ServiceEngine::Tinyproxy;
+        assert_eq!(user(&s), "tinyproxy");
+        assert!(user_ok("proxy") && user_ok("tinyproxy"));
+        assert!(!user_ok("root") && !user_ok("") && !user_ok("proxy "));
+        assert!(program_ok("squid") && program_ok("tinyproxy"));
+        assert!(!program_ok("nginx") && !program_ok("sh") && !program_ok(""));
+        assert!(is_proxy(&n.ns.services[0]));
+        // Bara proxyservern med Squid eller Tinyproxy startas av modulen.
+        s.kind = ServiceKind::Web;
+        assert!(!is_proxy(&s));
+        s.kind = ServiceKind::Proxy;
+        s.engine = ServiceEngine::Nginx;
+        assert!(!is_proxy(&s));
+    }
+
+    #[test]
+    fn skripten_ar_fasta_och_tar_egna_argument() {
+        assert!(setup_script().starts_with("#!/bin/sh"));
+        assert!(setup_script().contains("chown -R \"$u:$u\" \"$d\""));
+        assert!(setup_script().contains("chmod 700 \"$d\""));
+        assert!(start_script().starts_with("#!/bin/sh"));
+        assert!(start_script().contains("rm -f \"$d/service.pid\""));
+        assert!(start_script().contains("squid -f \"$d/service.conf\" -N"));
+        assert!(start_script().contains("tinyproxy -c \"$d/service.conf\""));
+        assert!(start_script().contains("while [ ! -s \"$d/service.pid\" ]"));
+
+        let mut n = node();
+        let a = setup_argv(&n, 0);
+        assert_eq!(&a[..4], ["sh", "-c", setup_script(), SETUP_NAME]);
+        assert_eq!(a[4], "/run/natlabb/svc/proxy1/s0");
+        assert_eq!(a[5], "proxy");
+        // Filerna kommer som par av namn och base64-kodat innehåll.
+        let written = files(&n, 0);
+        assert_eq!((a.len() - 6) / 2, written.len());
+        for pair in a[6..].chunks(2) {
+            assert!(file_ok(&pair[0]));
+            assert!(
+                pair[1]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+            );
+        }
+        let s = start_argv(&n, 0);
+        assert_eq!(&s[..4], ["sh", "-c", start_script(), START_NAME]);
+        assert_eq!(&s[4..], ["/run/natlabb/svc/proxy1/s0", "squid"]);
+        // Tinyproxy startas i stället för Squid.
+        n.ns.services[0].engine = ServiceEngine::Tinyproxy;
+        assert_eq!(setup_argv(&n, 0)[5], "tinyproxy");
+        assert_eq!(start_argv(&n, 0)[5], "tinyproxy");
     }
 }

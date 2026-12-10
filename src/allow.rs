@@ -74,6 +74,11 @@
 //!   `service.conf`, `pg_hba.conf`, `init.sql` och `start.sql`. Startskriptet
 //!   får dessutom porten och giltiga databas- och användarnamn, och
 //!   stoppskriptet bara en pid-fil i tjänstekatalogen.
+//! - **Proxyserver.** Squid och Tinyproxy startas bara av ett fast skript
+//!   som får en tjänstekatalog och programmet (`squid` eller `tinyproxy`),
+//!   och skriptet som skriver filerna får dessutom bara användaren `proxy`
+//!   eller `tinyproxy` och base64-kodat innehåll till `service.conf` eller
+//!   `blocked.txt`. Båda har samma stoppskript som de andra tjänsterna.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -1698,6 +1703,8 @@ enum Script {
     PostgresSetup,
     PostgresStart,
     PostgresStop,
+    ProxySetup,
+    ProxyStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -1759,6 +1766,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::PostgresStop,
+        );
+        add(
+            ["sh", "-c", crate::proxy::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ProxySetup,
+        );
+        add(
+            ["sh", "-c", crate::proxy::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::ProxyStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         let p = crate::capture::Point {
@@ -2015,6 +2034,57 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             _ => Err("databasens stoppskript tar en pid-fil".into()),
         },
+        Script::ProxySetup => {
+            let [n, dir, owner, pairs @ ..] = rest else {
+                return Err("proxyskriptet tar katalog, användare och par av filnamn och innehåll".into());
+            };
+            if n != crate::proxy::SETUP_NAME {
+                return Err("proxyskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "proxyskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            // Bara användarna som Squid och Tinyproxy kör som.
+            if !crate::proxy::user_ok(owner) {
+                return Err(format!(
+                    "proxyskriptet får inte ge katalogen till \"{}\"",
+                    short(owner)
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("proxyskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::proxy::file_ok(&pair[0]) {
+                    return Err(format!("proxyskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::ProxyStart => {
+            let [n, dir, prog] = rest else {
+                return Err("proxyns startskript tar katalog och program".into());
+            };
+            if n != crate::proxy::START_NAME {
+                return Err("proxyns startskript har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "proxyns katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if !crate::proxy::program_ok(prog) {
+                return Err(format!("proxyns startskript får inte starta \"{}\"", short(prog)));
+            }
+            Ok(())
+        }
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
                 need_engine(e)?;
@@ -3613,6 +3683,108 @@ mod tests {
         assert!(check(&bad).is_err());
         // Skriptets text får inte ändras.
         let mut bad = setup;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+    }
+
+    fn proxy_lab() -> Topology {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(pc).unwrap().name = "proxy1".into();
+        let l = t.add_link(sw, pc);
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.82.0.1/24".into()];
+        t.node_mut(pc).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Proxy,
+            engine: crate::model::ServiceEngine::Tinyproxy,
+            allowed_networks: vec!["10.82.0.0/24".into()],
+            blocked_domains: vec!["exempel.se".into()],
+            ..crate::model::Service::default()
+        }];
+        t
+    }
+
+    #[test]
+    fn proxy_commands_are_allowed() {
+        let t = proxy_lab();
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&t, &Topology::default(), &opts),
+            plan::diff_plan(&Topology::default(), &t, &opts),
+        ] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+            cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+            cmds.extend(
+                p.restore
+                    .iter()
+                    .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+            );
+        }
+        all_ok("proxyn", &cmds);
+        assert!(
+            cmds.iter()
+                .any(|c| c.contains(&crate::proxy::SETUP_NAME.to_string())),
+            "{cmds:?}"
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| c.contains(&crate::proxy::START_NAME.to_string())),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
+    fn proxy_script_args_are_locked_down() {
+        let t = proxy_lab();
+        let n = t.nodes.iter().find(|n| n.name == "proxy1").unwrap();
+        let setup = crate::proxy::setup_argv(n, 0);
+        let start = crate::proxy::start_argv(n, 0);
+        let stop = crate::services::stop_argv_for(&n.name, &n.ns.services[0], 0);
+        assert!(check_with(&setup, &fake()).is_ok());
+        assert!(check_with(&start, &fake()).is_ok());
+        assert!(check_with(&stop, &fake()).is_ok());
+        // Fel katalog, fel skriptnamn och en annan användare nekas.
+        let mut bad = setup.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[5] = "root".into();
+        assert!(check(&bad).is_err());
+        // Bara de två filerna får skrivas, med base64-kodat innehåll.
+        let mut bad = setup.clone();
+        bad[6] = "squid.conf".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[7] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad.push("blocked.txt".into());
+        assert!(check(&bad).is_err());
+        // Startskriptet tar bara en katalog och ett av programmen.
+        let mut bad = start.clone();
+        bad[4] = "/etc".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[5] = "nginx".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        // Stoppskriptet tar bara en pid-fil i tjänstekatalogen.
+        let mut bad = stop.clone();
+        bad[4] = "/etc/x.pid".into();
+        assert!(check(&bad).is_err());
+        // Skriptets text får inte ändras.
+        let mut bad = setup;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        let mut bad = start;
         bad[2].push_str("\n rm -rf /");
         assert!(check(&bad).is_err());
     }

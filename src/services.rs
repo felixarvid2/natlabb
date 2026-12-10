@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! /run/natlabb/svc/<nod>/<tjänst>/
-//!     service.conf   konfigurationen (nginx.conf eller apache2.conf)
+//!     service.conf   konfigurationen (nginx.conf, apache2.conf, squid.conf ...)
 //!     service.pid    pid-filen som stoppet och liveinfon läser
 //!     access.log     de senaste anropen
 //!     error.log      fel och startmeddelanden
@@ -333,6 +333,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::postgres::is_database(s) {
         return crate::postgres::config(n, index);
     }
+    if s.kind == ServiceKind::Proxy {
+        return crate::proxy::config(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
@@ -389,6 +392,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::postgres::is_database(s) {
         return crate::postgres::setup_argv(n, index);
     }
+    if crate::proxy::is_proxy(s) {
+        return crate::proxy::setup_argv(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);
     [
@@ -436,6 +442,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::postgres::is_database(s) {
         return crate::postgres::start_argv(n, index);
+    }
+    if crate::proxy::is_proxy(s) {
+        return crate::proxy::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -505,8 +514,8 @@ pub fn check_argv_for(node: &str, s: &Service, index: usize) -> Vec<String> {
 }
 
 /// Loggfilerna liveinfon visar för tjänst `index`: namn och sökväg. Webbservern
-/// skriver `access.log` och `error.log`; Bind9:s `logging` går till `error.log`
-/// och dnsmasq loggar i `dnsmasq.log`.
+/// och proxyservern skriver `access.log` och `error.log`; Bind9:s `logging` går
+/// till `error.log` och dnsmasq loggar i `dnsmasq.log`.
 pub fn log_paths(n: &Node, index: usize) -> Vec<(&'static str, String)> {
     log_paths_for(&n.name, &n.ns.services[index], index)
 }
@@ -554,6 +563,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     {
         return Some(format!("{dir}/service.pid"));
     }
+    // Proxyserverns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::proxy::start_script()
+        && *name == crate::proxy::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
     if !argv.first().is_some_and(|p| is_start(p)) {
         return None;
     }
@@ -592,6 +609,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     {
         let kind = ServiceKind::Database;
         let e = ServiceEngine::Postgres;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // Proxyservern startar också med ett fast skript, som tar programmet.
+    if let ["sh", "-c", script, name, _, prog] = &a[4..]
+        && *script == crate::proxy::start_script()
+        && *name == crate::proxy::START_NAME
+        && let Some(e) = ServiceEngine::from_program(prog)
+    {
+        let kind = service_kind(t, ns, e, &a).unwrap_or_else(|| e.kind());
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     let e = engine_of(prog)?;
@@ -953,6 +979,60 @@ mod tests {
             start_line(&t, &argv).as_deref(),
             Some("startar lastbalanseraren (Nginx) på pc1")
         );
+    }
+
+    #[test]
+    fn proxyserverns_kommandon() {
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let mut px = t.node(id).unwrap().clone();
+        px.name = "pc1".into();
+        px.ns.services = vec![Service {
+            kind: ServiceKind::Proxy,
+            engine: ServiceEngine::Tinyproxy,
+            allowed_networks: vec!["10.60.0.0/24".into()],
+            blocked_domains: vec!["exempel.se".into()],
+            ..Service::default()
+        }];
+        *t.node_mut(id).unwrap() = px.clone();
+        // Filerna skrivs med det fasta skriptet, och starten kör programmet.
+        let setup = setup_argv(&px, 0, "10.60.0.1");
+        assert_eq!(
+            &setup[..4],
+            ["sh", "-c", crate::proxy::setup_script(), "natlabb-proxy"]
+        );
+        assert_eq!(&setup[4..6], ["/run/natlabb/svc/pc1/s0", "tinyproxy"]);
+        let start = start_argv(&px, 0);
+        assert_eq!(
+            &start[..4],
+            ["sh", "-c", crate::proxy::start_script(), "natlabb-proxy-start"]
+        );
+        assert_eq!(&start[4..], ["/run/natlabb/svc/pc1/s0", "tinyproxy"]);
+        let sv: Vec<&str> = start.iter().map(String::as_str).collect();
+        assert_eq!(
+            pid_in_argv(&sv).as_deref(),
+            Some("/run/natlabb/svc/pc1/s0/service.pid")
+        );
+        // Stoppet är tjänsternas vanliga skript och hittar pid-filen.
+        let stop = stop_argv(&px, 0);
+        assert_eq!(stop[4], "/run/natlabb/svc/pc1/s0/service.pid");
+        // Liveinfon läser åtkomst- och felloggen.
+        assert_eq!(
+            log_paths(&px, 0),
+            vec![
+                ("access.log", "/run/natlabb/svc/pc1/s0/access.log".to_string()),
+                ("error.log", "/run/natlabb/svc/pc1/s0/error.log".to_string()),
+            ]
+        );
+        let mut argv = ["ip", "netns", "exec", "pc1"].map(String::from).to_vec();
+        argv.extend(start);
+        assert_eq!(
+            start_line(&t, &argv).as_deref(),
+            Some("startar proxyservern (Tinyproxy) på pc1")
+        );
+        // En annan motor ger ingen proxykonfiguration.
+        px.ns.services[0].engine = ServiceEngine::Nginx;
+        assert!(config(&px, 0).is_empty());
     }
 
     #[test]
