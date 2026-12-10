@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use crate::model::{
     Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId, NodeKind,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, Zone, mac_normalized,
+    PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
+    mac_normalized,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -220,6 +221,18 @@ pub enum Edit {
         /// Bara för en IDS/IPS-tjänst: reglerna (namn, på/av, åtgärd, protokoll,
         /// port och text). Ersätter listan; tom lista = inga regler.
         service_ids_rules: Option<Vec<IdsRule>>,
+        /// Bara för en VPN-gateway: läget, `site-to-site` (plats-till-plats)
+        /// eller `remote-access` (fjärråtkomst).
+        service_vpn_mode: Option<VpnMode>,
+        /// Bara för en VPN-gateway: gatewayns adress i tunneln med prefix
+        /// (t.ex. `10.99.0.1/24`; tom = ingen).
+        service_vpn_address: Option<String>,
+        /// Bara för en VPN-gateway: nät (CIDR) som routas genom tunneln.
+        /// Ersätter listan.
+        service_vpn_networks: Option<Vec<String>>,
+        /// Bara för en VPN-gateway i fjärråtkomstläge: gatewayn en dator
+        /// kopplar upp sig mot (adress eller namn; tom = ingen).
+        service_vpn_gateway: Option<String>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -648,6 +661,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
+            service_vpn_mode,
+            service_vpn_address,
+            service_vpn_networks,
+            service_vpn_gateway,
             nameservers,
         } => {
             let id = find_node(t, name)?;
@@ -656,6 +673,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_records.is_some()
                 || service_forwarders.is_some()
                 || service_listen.is_some();
+            let vpn_fields = service_vpn_mode.is_some()
+                || service_vpn_address.is_some()
+                || service_vpn_networks.is_some()
+                || service_vpn_gateway.is_some();
             let balancer_fields =
                 service_backends.is_some() || service_algorithm.is_some() || service_health_check.is_some();
             // `service_allowed_networks` gäller både databasservrar och
@@ -723,12 +744,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || balancer_fields
                 || db_fields
                 || proxy_fields
-                || ids_fields)
+                || ids_fields
+                || vpn_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält och IDS/IPS-fälten gäller en \
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten och VPN-fälten gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
@@ -802,6 +824,48 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                      lastbalanserare, men service_engine är {}.",
                     e.label()
                 );
+            }
+            if let Some(e) = service_engine
+                && vpn_fields
+                && e.kind() != ServiceKind::Vpn
+            {
+                bail!(
+                    "service_vpn_mode, service_vpn_address, service_vpn_networks och \
+                     service_vpn_gateway gäller en VPN-gateway, men service_engine är {}.",
+                    e.label()
+                );
+            }
+            if vpn_fields && (dns_fields || balancer_fields || proxy_fields || db_fields) {
+                bail!(
+                    "VPN-gatewayns fält kan inte sättas i samma ändring som fälten för en annan \
+                     tjänst, eftersom en tjänst bara är ett slags tjänst."
+                );
+            }
+            if let Some(a) = &service_vpn_address
+                && !a.trim().is_empty()
+                && !crate::vpn::cidr_ok(a)
+            {
+                bail!(
+                    "Tunneladressen \"{}\" är ingen adress med prefix (t.ex. 10.99.0.1/24).",
+                    a.trim()
+                );
+            }
+            if let Some(nets) = &service_vpn_networks {
+                for n in nets {
+                    if !crate::vpn::cidr_ok(n) {
+                        bail!("Nätet \"{}\" är inget nät (t.ex. 10.20.0.0/24).", n.trim());
+                    }
+                }
+            }
+            if let Some(g) = &service_vpn_gateway {
+                let g = g.trim();
+                if g.len() > 253
+                    || !g
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+                {
+                    bail!("Gatewayn \"{g}\" är varken en adress eller ett namn (t.ex. 10.10.0.1).");
+                }
             }
             if let Some(e) = service_engine
                 && db_fields
@@ -1184,6 +1248,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || db_fields
                 || proxy_fields
                 || ids_fields
+                || vpn_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -1323,6 +1388,33 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Some(h) = service_health_check {
                         s.health_check = *h;
                         parts.push(format!("hälsokontroll {}", if *h { "på" } else { "av" }));
+                    }
+                }
+                if vpn_fields {
+                    if s.kind != ServiceKind::Vpn {
+                        // VPN-fälten gör tjänsten till en VPN-gateway. En ny
+                        // tjänst får WireGuard när ingen motor angavs.
+                        if service_engine.is_none() && (created || !s.engine.suits(ServiceKind::Vpn)) {
+                            s.engine = ServiceEngine::Wireguard;
+                        }
+                        s.kind = ServiceKind::Vpn;
+                        parts.push("tjänsten blir en VPN-gateway".into());
+                    }
+                    if let Some(m) = service_vpn_mode {
+                        s.vpn_mode = *m;
+                        parts.push(format!("VPN-läget ({})", m.label()));
+                    }
+                    if let Some(a) = service_vpn_address {
+                        s.vpn_address = a.trim().to_string();
+                        parts.push("VPN-tunneladressen".into());
+                    }
+                    if let Some(nets) = service_vpn_networks {
+                        s.vpn_networks = crate::vpn::clean_cidrs(nets);
+                        parts.push("VPN-näten".into());
+                    }
+                    if let Some(g) = service_vpn_gateway {
+                        s.vpn_gateway = g.trim().to_string();
+                        parts.push("VPN-gatewayn".into());
                     }
                 }
                 if db_fields {
@@ -3131,6 +3223,93 @@ mod tests {
         let e = apply(
             &mut t,
             json!({"op": "set_device", "name": "sw", "service_algorithm": "roundrobin"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_vpn() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "gw1"}),
+        )
+        .unwrap();
+        // Utan motor blir en ny tjänst en VPN-gateway med WireGuard.
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "service_vpn_address": " 10.99.0.1/24 ",
+                   "service_vpn_networks": ["10.20.0.5/24", "10.20.0.0/24", " 10.30.0.0/16 "]}),
+        )
+        .unwrap();
+        assert!(msg.contains("VPN-gateway"), "{msg}");
+        let s = &node(&t, "gw1").ns.services;
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].kind, s[0].engine),
+            (ServiceKind::Vpn, ServiceEngine::Wireguard)
+        );
+        assert_eq!(s[0].vpn_mode, VpnMode::SiteToSite);
+        assert_eq!(s[0].vpn_address, "10.99.0.1/24");
+        // Näten får värdbitarna nollade och dubbletter tas bort.
+        assert_eq!(s[0].vpn_networks, ["10.20.0.0/24", "10.30.0.0/16"]);
+        // Motor, läge och gateway sätts; de andra fälten är kvar.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "service_engine": "openvpn",
+                   "service_vpn_mode": "remote-access", "service_vpn_gateway": "10.10.0.1"}),
+        )
+        .unwrap();
+        let s = &node(&t, "gw1").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Vpn, ServiceEngine::Openvpn));
+        assert_eq!(s.vpn_mode, VpnMode::RemoteAccess);
+        assert_eq!(s.vpn_gateway, "10.10.0.1");
+        assert_eq!(s.vpn_address, "10.99.0.1/24");
+        // En tom adress och en tom lista tömmer fälten.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "service_vpn_address": "",
+                   "service_vpn_networks": [], "service_vpn_gateway": ""}),
+        )
+        .unwrap();
+        let s = &node(&t, "gw1").ns.services[0];
+        assert!(s.vpn_address.is_empty() && s.vpn_networks.is_empty() && s.vpn_gateway.is_empty());
+
+        // Nekade former, och en felaktig ändring ändrar inget.
+        for bad in [
+            json!({"op": "set_device", "name": "gw1", "service_vpn_address": "10.99.0.1"}),
+            json!({"op": "set_device", "name": "gw1", "service_vpn_address": "10.99.0.1/33"}),
+            json!({"op": "set_device", "name": "gw1", "service_vpn_networks": ["fel"]}),
+            json!({"op": "set_device", "name": "gw1", "service_vpn_networks": [""]}),
+            json!({"op": "set_device", "name": "gw1", "service_vpn_gateway": "a b"}),
+            json!({"op": "set_device", "name": "gw1", "service_engine": "nginx",
+                   "service_vpn_address": "10.99.0.1/24"}),
+            json!({"op": "set_device", "name": "gw1", "service_vpn_address": "10.99.0.1/24",
+                   "service_algorithm": "roundrobin"}),
+            json!({"op": "set_device", "name": "gw1", "service_vpn_address": "10.99.0.1/24",
+                   "service_allowed_networks": ["10.0.0.0/24"]}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        assert!(node(&t, "gw1").ns.services[0].vpn_address.is_empty());
+        // Ett okänt läge går inte att läsa som ändring.
+        assert!(
+            serde_json::from_value::<Edit>(
+                json!({"op": "set_device", "name": "gw1", "service_vpn_mode": "bridge"})
+            )
+            .is_err()
+        );
+        // En switch har ingen namnrymd.
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Switch", "name": "sw"}),
+        )
+        .unwrap();
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "sw", "service_vpn_address": "10.99.0.1/24"}),
         )
         .unwrap_err()
         .to_string();

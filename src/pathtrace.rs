@@ -457,6 +457,10 @@ fn set_device(
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,
+        service_vpn_mode: None,
+        service_vpn_address: None,
+        service_vpn_networks: None,
+        service_vpn_gateway: None,
         nameservers: None,
     }
 }

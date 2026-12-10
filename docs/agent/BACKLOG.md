@@ -681,11 +681,21 @@ Gemensamt för uppgifterna nedan:
   IP-paketet, och gränssnittet visar "VPN in"/"VPN ut" med motor och portar. Enhetstester för
   båda motorerna täcker vägen, inkapslingen, avkapslingen, den saknade rutten, de olika
   motorerna, den avlästa tunneln och en tunnel som inte är uppe; README beskriver det.
-- [ ] VPN-gatewayn i CLI/MCP, mall och dokumentation.
+- [x] VPN-gatewayn i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får fälten (läge, tunneladress, nät och gateway) med tester, och
   MCP-schemat och AI-anvisningarna beskriver dem. En mall "VPN mellan två kontor" med två
   gateways, var sin dator och en tunnel. README:s avsnitt om enheter, kommandon och
   mallistan uppdateras.
+  Klart: `Edit::SetDevice` tar `service_vpn_mode` (`site-to-site`/`remote-access`),
+  `service_vpn_address`, `service_vpn_networks` och `service_vpn_gateway`, och
+  `service_engine` tar `wireguard` och `openvpn`. Fälten gör nodens första tjänst till en
+  VPN-gateway (WireGuard om ingen motor anges), nekar felformade adresser, nät och gatewayer,
+  en motor som inte passar och fält för en annan sorts tjänst i samma ändring. MCP-schemat och
+  instruktionerna beskriver fälten, och enhetstester i `src/control.rs` och `src/mcp.rs` täcker
+  dem. Mallen "VPN mellan två kontor" (`vpn`) har två VPN-gateways med var sin dator bakom och
+  en WireGuard-tunnel över kabeln mellan dem, med ett enhetstest som visar att den validerar och
+  att tunneln finns. README:s avsnitt om VPN-gatewayn, mallistan, kommandona och MCP-listan
+  är uppdaterade.
 - [ ] IPsec VPN.
   IPsec plats-till-plats mellan två routrar, brandväggar eller VPN-gateways: IKEv2 med strongSwan
   (`charon` med en egen `strongswan.conf` och `swanctl`-konfiguration i tjänstkatalogen, egen
