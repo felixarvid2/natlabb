@@ -14,6 +14,12 @@
 //! i [`Nat`], och ett fynd pekar på en port som inte vidarebefordras eller på
 //! standardbrandväggens nej till direkt trafik från WAN.
 //!
+//! Den virtuella brandväggens zoner och regler (se `crate::firewall`) prövas
+//! också: den första regeln i `forward`-kedjan som matchar avgör, annars gäller
+//! zonens standardpolicy. Hoppets [`Hop::firewall`] anger regeln eller zonen,
+//! och ett fynd på en nekande regel eller policy är verifierat. Fritexten i
+//! `nft` går inte att tolka och blir därför bara en hypotes.
+//!
 //! Varje fynd säger om det är **verifierat** (syns i modellen eller i det
 //! avlästa tillståndet) eller en **hypotes** (rimlig förklaring som inte går
 //! att bevisa härifrån, t.ex. att en brandväggsregel kan blockera). Fynd kan
@@ -27,8 +33,9 @@ use anyhow::{Result, bail};
 
 use crate::addressing::{self, L2Segment};
 use crate::control::Edit;
+use crate::firewall;
 use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
-use crate::model::{LinkId, Node, NodeId, NodeKind, Topology, VlanMode};
+use crate::model::{FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, Topology, VlanMode};
 
 /// Hur säkert ett fynd är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +120,9 @@ pub struct Hop {
     pub note: String,
     /// NAT som hoppet gör: den nya käll- eller måladressen.
     pub nat: Option<Nat>,
+    /// Brandväggens avgörande i hoppet: regeln eller zonen som släppte
+    /// igenom eller stoppade paketet (i `forward`-kedjan).
+    pub firewall: Option<firewall::Verdict>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1092,6 +1102,58 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// Fyndet som pekar på brandväggsregeln (eller zonen) som stoppar paketet.
+    fn firewall_denied(
+        &self,
+        n: NodeId,
+        v: &firewall::Verdict,
+        in_name: &str,
+        out_name: &str,
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+    ) -> Finding {
+        let nm = self.name(n);
+        let between = format!("{src} -> {dst} in på {in_name} och ut på {out_name}");
+        let (message, evidence) = match (v.rule, &v.zone) {
+            (Some(nr), _) => {
+                let mut ev = vec![format!("{nm}: {between}")];
+                if let Some(r) = self.t.node(n).and_then(|x| x.ns.firewall_rules.get(nr - 1)) {
+                    ev.push(firewall::describe(r, nr));
+                }
+                (
+                    format!(
+                        "{nm}: brandväggsregel {nr} {} trafiken ({between}), så paketet stannar där.",
+                        v.verb()
+                    ),
+                    ev,
+                )
+            }
+            (None, Some(z)) => (
+                format!(
+                    "{nm}: zonen \"{z}\" har standardpolicyn {} och ingen regel släpper igenom trafiken ({between}), så paketet stannar där.",
+                    v.action.label()
+                ),
+                vec![format!(
+                    "{nm}: zonen \"{z}\" har standardpolicyn {} för trafik inifrån",
+                    v.action.label()
+                )],
+            ),
+            (None, None) => (
+                format!(
+                    "{nm}: {in_name} hör inte till någon zon och tabellens policy nekar, så paketet till {dst} stannar där."
+                ),
+                vec![format!(
+                    "{nm}: {in_name} finns inte i någon zon (tabellens policy nekar)"
+                )],
+            ),
+        };
+        verified(Problem::Firewall, Some(n), message).with(
+            evidence,
+            "Lägg till en regel som tillåter trafiken (tillåt), eller ändra rätt zon, om den ska gå fram.",
+            vec![],
+        )
+    }
+
     fn walk(&self, start: NodeId, dst: Ipv4Addr, dst_node: Option<NodeId>, ret: bool) -> Walk {
         let mut w = Walk {
             hops: Vec::new(),
@@ -1110,6 +1172,9 @@ impl<'a> Ctx<'a> {
         loop {
             ttl -= 1;
             let nm = self.name(cur);
+            // Brandväggens avgörande i det här hoppet (fylls i efter
+            // routingtabellen, när utgången är känd).
+            let mut fw: Option<firewall::Verdict> = None;
             if ttl == 0 {
                 w.findings.push(verified(
                     Problem::Other,
@@ -1141,6 +1206,7 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note: "namnrymden saknas".into(),
                     nat: None,
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1172,6 +1238,7 @@ impl<'a> Ctx<'a> {
                         links: vec![],
                         note: format!("målet: {dst}"),
                         nat: None,
+                        firewall: fw.clone(),
                     });
                     w.reached = Some(cur);
                     return w;
@@ -1222,6 +1289,7 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note,
                     nat: nat.clone(),
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1257,6 +1325,7 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note: "brandväggen nekar".into(),
                     nat: None,
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1280,6 +1349,7 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note,
                     nat: nat.clone(),
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1290,6 +1360,39 @@ impl<'a> Ctx<'a> {
                 w.src_now = w.src_ip;
             }
             let ename = self.ifs[e].name.clone();
+            // Brandväggens zoner och regler i `forward`-kedjan: den första
+            // regeln som matchar avgör. Paketet från noden själv går genom
+            // `output`, och svaret på en förbindelse är redan etablerat
+            // (`ct state established`), så de prövas inte här.
+            if !ret
+                && cur != start
+                && let Some(src) = w.src_now
+                && let Some(node) = self.t.node(cur)
+                && let Some(v) = firewall::decide(node, &in_name, &ename, src, dst, FirewallProto::Icmp, 0)
+            {
+                if v.action == FirewallAction::Allow {
+                    fw = Some(v);
+                } else {
+                    w.findings
+                        .push(self.firewall_denied(cur, &v, &in_name, &ename, src, dst));
+                    let note = if nat_note.is_empty() {
+                        v.label()
+                    } else {
+                        format!("{nat_note}, {}", v.label())
+                    };
+                    w.hops.push(Hop {
+                        node: cur,
+                        in_iface: in_name.clone(),
+                        out_iface: String::new(),
+                        links: vec![],
+                        note,
+                        nat: nat.clone(),
+                        firewall: Some(v),
+                    });
+                    w.stopped = Some(cur);
+                    return w;
+                }
+            }
             // KällNAT (masquerade) ut genom WAN: källadressen blir WAN-adressen.
             if let Some(wan_ip) = self.masquerade(cur, e) {
                 let old = w.src_now.unwrap_or(wan_ip);
@@ -1321,6 +1424,7 @@ impl<'a> Ctx<'a> {
                     links: vec![],
                     note,
                     nat: nat.clone(),
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1339,6 +1443,7 @@ impl<'a> Ctx<'a> {
                         format!("{nat_note}, ingen kabel når fram")
                     },
                     nat: nat.clone(),
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1365,6 +1470,7 @@ impl<'a> Ctx<'a> {
                         format!("{nat_note}, {} - ingen svarar på {nh}", rt.label)
                     },
                     nat: nat.clone(),
+                    firewall: fw.clone(),
                 });
                 w.stopped = Some(cur);
                 return w;
@@ -1432,12 +1538,22 @@ impl<'a> Ctx<'a> {
                 in_iface: in_name.clone(),
                 out_iface: ename,
                 links,
-                note: if nat_note.is_empty() {
-                    rt.label.clone()
-                } else {
-                    format!("{} ({nat_note})", rt.label)
+                note: {
+                    let mut notes: Vec<String> = Vec::new();
+                    if let Some(v) = &fw {
+                        notes.push(v.label());
+                    }
+                    if !nat_note.is_empty() {
+                        notes.push(nat_note.clone());
+                    }
+                    if notes.is_empty() {
+                        rt.label.clone()
+                    } else {
+                        format!("{} ({})", rt.label, notes.join(", "))
+                    }
                 },
                 nat: nat.clone(),
+                firewall: fw.clone(),
             });
             if let Some(b) = blocked {
                 w.findings.push(b);
@@ -1878,21 +1994,40 @@ pub fn resolve_target_live(
 
 /// Följer vägen från `from` till `to` (nodnamn eller adress).
 pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
+    trace_with(t, from, to, live, false)
+}
+
+/// Som [`trace`], men paketet är svaret på en förbindelse som redan finns.
+/// Brandväggens `forward`-regler släpper igenom etablerade förbindelser
+/// (`ct state established`), så de prövas inte på vägen tillbaka. Svarspaketet
+/// får heller ingen egen svarsväg.
+pub fn trace_reply(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
+    trace_with(t, from, to, live, true)
+}
+
+fn trace_with(
+    t: &Topology,
+    from: NodeId,
+    to: &str,
+    live: Option<&LiveState>,
+    established: bool,
+) -> Result<Trace> {
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let dst: Ipv4Addr = to_ip.parse()?;
     let ctx = Ctx::new(t, live);
-    let mut walk = ctx.walk(from, dst, to_node, false);
+    let mut walk = ctx.walk(from, dst, to_node, established);
     let mut findings = std::mem::take(&mut walk.findings);
     let mut hops = std::mem::take(&mut walk.hops);
     let mut outcome = match walk.stopped {
         Some(at) => Outcome::Stopped { at },
         None => Outcome::Reached,
     };
-    // Svarsvägen.
-    if let (Some(d), Some(src)) = (walk.reached, walk.src_ip)
+    // Svarsvägen (bara för en förfrågan, inte för ett svar).
+    if !established
+        && let (Some(d), Some(src)) = (walk.reached, walk.src_ip)
         && d != from
     {
         let back = ctx.walk(d, src, Some(from), true);
@@ -1953,6 +2088,7 @@ pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> 
             links: vec![],
             note: String::new(),
             nat: None,
+            firewall: None,
         });
     }
     Ok(Trace {
@@ -2430,7 +2566,7 @@ mod tests {
     use crate::inspect::{LinkInfo, NsState};
     use crate::model::DhcpServer;
     use crate::model::NodeKind::*;
-    use crate::model::{ForwardPort, ForwardProto, SubIface};
+    use crate::model::{FirewallAction, FirewallRule, FirewallZone, ForwardPort, ForwardProto, SubIface};
 
     fn named(t: &mut Topology, k: NodeKind, name: &str) -> NodeId {
         let id = t.add_node(k, [0.0, 0.0]);
@@ -2531,6 +2667,53 @@ mod tests {
         rn.ns.nat_iface = "eth1".into();
         rn.ns.firewall = true;
         t
+    }
+
+    /// En brandvägg mellan LAN (`eth0`, zonen `inside`) och WAN (`eth1`,
+    /// zonen `outside`), som `Appliance::Brandvagg` ställer in den.
+    fn fw_net() -> (Topology, NodeId, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let pc = named(&mut t, Pc, "pc1");
+        let srv = named(&mut t, Pc, "srv1");
+        let r = named(&mut t, Router, "fw1");
+        let l1 = t.add_link(pc, r);
+        t.link_mut(l1).unwrap().a.iface.addrs = vec!["10.92.1.10/24".into()];
+        t.link_mut(l1).unwrap().b.iface.addrs = vec!["10.92.1.1/24".into()];
+        let l2 = t.add_link(r, srv);
+        t.link_mut(l2).unwrap().a.iface.addrs = vec!["203.0.114.1/24".into()];
+        t.link_mut(l2).unwrap().b.iface.addrs = vec!["203.0.114.10/24".into()];
+        t.node_mut(pc).unwrap().ns.gateway = "10.92.1.1".into();
+        t.node_mut(srv).unwrap().ns.gateway = "203.0.114.1".into();
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.forwarding = true;
+        rn.ns.firewall_zones = vec![
+            FirewallZone {
+                name: "inside".into(),
+                ifaces: vec!["eth0".into()],
+                policy: FirewallAction::Allow,
+            },
+            FirewallZone {
+                name: "outside".into(),
+                ifaces: vec!["eth1".into()],
+                policy: FirewallAction::Deny,
+            },
+        ];
+        rn.ns.firewall_rules = vec![
+            FirewallRule {
+                in_zone: "inside".into(),
+                out_zone: "outside".into(),
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            },
+            FirewallRule {
+                in_zone: "outside".into(),
+                out_zone: "inside".into(),
+                action: FirewallAction::Deny,
+                log: true,
+                ..FirewallRule::default()
+            },
+        ];
+        (t, pc, r, srv)
     }
 
     /// Ett avläst tillstånd som stämmer med ritningen.
@@ -2923,6 +3106,86 @@ mod tests {
         t2.node_mut(r).unwrap().ns.firewall = false;
         let tr = trace(&t2, id(&t2, "srv1"), "10.91.1.10", None).unwrap();
         assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t2, &tr));
+    }
+
+    // ---- brandväggens zoner och regler ----
+
+    #[test]
+    fn brandvaggens_regel_slapper_igenom_och_stoppar() {
+        let (t, pc, r, srv) = fw_net();
+        let tr = trace(&t, pc, "srv1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+        let fw = hop.firewall.as_ref().expect("brandväggens avgörande saknas");
+        assert_eq!((fw.rule, fw.action), (Some(1), FirewallAction::Allow));
+        assert!(hop.note.contains("brandväggsregel 1 tillåter"), "{}", hop.note);
+        // Trafik från WAN nekas av regel 2.
+        let tr = trace(&t, srv, "pc1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: r });
+        let f = find(&tr, Problem::Firewall);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert!(f.message.contains("brandväggsregel 2"), "{}", f.message);
+        assert!(
+            f.evidence
+                .iter()
+                .any(|e| e == "Regel 2: outside -> inside: neka, loggar"),
+            "{:?}",
+            f.evidence
+        );
+        let hop = tr.hops.last().unwrap();
+        assert_eq!(hop.node, r);
+        assert_eq!(hop.firewall.as_ref().and_then(|v| v.rule), Some(2));
+    }
+
+    #[test]
+    fn svaret_slapps_igenom_som_etablerat() {
+        let (t, _pc, r, srv) = fw_net();
+        // Svaret på en förbindelse är etablerat, så brandväggens regler för
+        // nya förbindelser prövas inte: trafik från WAN går igenom.
+        let tr = trace_reply(&t, srv, "10.92.1.10", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        assert!(
+            !tr.findings.iter().any(|f| f.problem == Problem::Firewall),
+            "{:#?}",
+            tr.findings
+        );
+        let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+        assert!(hop.firewall.is_none());
+    }
+
+    #[test]
+    fn brandvaggens_zonepolicy_avgor_utan_regel() {
+        let (mut t, pc, r, srv) = fw_net();
+        t.node_mut(r).unwrap().ns.firewall_rules.clear();
+        // Utan regel nekar zonen "outside" trafiken inifrån WAN.
+        let tr = trace(&t, srv, "pc1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: r });
+        let f = find(&tr, Problem::Firewall);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert!(
+            f.message.contains("zonen \"outside\" har standardpolicyn neka"),
+            "{}",
+            f.message
+        );
+        // Zonen "inside" tillåter trafik ut (dess policy är tillåt).
+        let tr = trace(&t, pc, "srv1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+        assert!(hop.note.contains("zonen inside tillåter"), "{}", hop.note);
+    }
+
+    #[test]
+    fn trafik_utan_zon_nekas_av_tabellen() {
+        let (mut t, _pc, r, srv) = fw_net();
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.firewall_rules.clear();
+        // Bara zonen "inside" finns; trafiken in på eth1 hör inte till någon zon.
+        rn.ns.firewall_zones.retain(|z| z.name == "inside");
+        let tr = trace(&t, srv, "pc1", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Stopped { at: r });
+        let f = find(&tr, Problem::Firewall);
+        assert_eq!(f.certainty, Certainty::Verified);
+        assert!(f.message.contains("hör inte till någon zon"), "{}", f.message);
     }
 
     #[test]

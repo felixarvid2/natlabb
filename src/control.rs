@@ -3296,6 +3296,7 @@ mod tests {
                 links: vec![],
                 note: "start".into(),
                 nat: None,
+                firewall: None,
             }],
             outcome: Outcome::Stopped { at: b },
             findings: vec![finding],

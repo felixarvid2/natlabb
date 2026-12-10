@@ -441,9 +441,16 @@ Gemensamt för uppgifterna nedan:
   `deps.rs` som `util-linux`). Enhetstester täcker förinställningen, tolkningen av räknarna
   och loggen, beskrivningen och tillåtelsereglerna, och `tests/real_firewall.rs` jämför
   liveinfons räknare med de riktiga. README har avsnittet "Brandvägg".
-- [ ] Brandväggen i felsökning och paketflöde.
+- [x] Brandväggen i felsökning och paketflöde.
   `src/pathtrace.rs` och `src/packetflow.rs` anger vilken regel som stoppar eller släpper
   igenom ett paket, och felsökningen pekar på regeln. Enhetstester för båda.
+  Klart: `firewall::decide` prövar paketet mot `firewall_zones` och `firewall_rules` i
+  ordning (zon eller gränssnitt in och ut, källa, mål, protokoll och port) och ger
+  `Verdict` med regelns nummer eller zonens standardpolicy; `Hop::firewall` bär
+  avgörandet, vägens not visar "brandväggsregel N tillåter/nekar" och ett nekande fynd är
+  verifierat och pekar på regeln eller zonen. `trace_reply` räknar svaret som etablerat,
+  så `ct state established` släpps igenom, och `packetflow` får steget `Firewall` före
+  stoppet. Enhetstester i `src/firewall.rs`, `src/pathtrace.rs` och `src/packetflow.rs`.
 - [ ] Brandväggen i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får zoner och regler (t.ex. `"inside:eth0:neka"` och
   `"inside:outside:tcp:443:tillåt:logga"`) med tester, och MCP-schemat och

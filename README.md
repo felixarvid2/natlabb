@@ -351,6 +351,10 @@ TCP, UDP eller ICMP), målport och väljer åtgärden tillåt, neka eller avvisa
 nftables paketet till kärnloggen. Zoner, gränssnitt, adresser och portar kontrolleras innan de
 skrivs, och valideringen varnar för det som inte är välformat.
 
+Felsökningen (**Följ vägen**) och **Paketflöde** visar vilken regel eller zon som avgör paketet:
+regeln som släpper igenom eller stoppar det i `forward`-kedjan, eller zonens standardpolicy när
+ingen regel matchar. Ett svar på en etablerad förbindelse släpps igenom av `ct state established`.
+
 Reglerna skrivs i tabellen `natlabb_fw` i routerns namnrymd, i samma steg som NAT:en, med en
 räknare per regel. Liveinfon har **Brandväggens regler** med räknarna per regel, lästa ur
 `nft list table ip natlabb_fw`, och de senaste loggade paketen ur kärnloggen (`dmesg`). Kärnan
@@ -374,7 +378,7 @@ Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj 
 2. **Följ vägen** markerar vägen på ritningen med gröna, numrerade hopp. Stannar paketet någonstans markeras det i rött, med orsaken. Vägen följer NAT: källadressen blir WAN-adressen ut genom en Linux-router, och en vidarebefordrad port skrivs om (DNAT) till den interna adressen.
 3. **Sök fel i hela nätet** letar efter vanliga fel: saknad adress, saknad route, fel default gateway, gränssnitt som är nere, fel nätmask, VLAN- och trunkproblem, att vidarebefordran av routern är av, saknad returroute, brandväggsregler och att nätet inte är byggt.
 
-Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett förslag på åtgärd. Fyndet pekar också på en port som inte vidarebefordras och på standardbrandväggens nej till direkt trafik från WAN. Nodens egna brandväggsregler läses inte, så de är alltid en hypotes; standardbrandväggens regler känner Nätlabb till, så det fyndet är verifierat. **Tillämpa…** visar ändringen och frågar först.
+Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett förslag på åtgärd. Fyndet pekar också på en port som inte vidarebefordras och på standardbrandväggens nej till direkt trafik från WAN. Brandväggens zoner och regler känner Nätlabb till, så vägen visar vilken regel eller zon som släpper igenom eller stoppar paketet och fyndet är verifierat. En fri `nft`-text går inte att tolka, så den är alltid en hypotes. **Tillämpa…** visar ändringen och frågar först.
 
 **Läs av det byggda nätet** jämför ritningen med det som finns i datorns kärna just nu. **Kopiera rapporten** lägger texten på urklipp, så du kan klistra in den i en AI.
 
@@ -419,6 +423,7 @@ Välj **Nät → Visa paketets väg (animering)…**, eller högerklicka på en 
 - VLAN-taggar på trunkar.
 - Routing: TTL minskar och MAC-adresserna skrivs om.
 - NAT: källadressen byts mot WAN-adressen ut genom en Linux-router, och en vidarebefordrad port (DNAT) skrivs om till den interna adressen.
+- Brandvägg: regeln eller zonen i `forward`-kedjan som släpper igenom eller stoppar paketet.
 - VXLAN-inkapsling.
 - ICMP Echo Request och Echo Reply.
 - Var paketet stannar, om det gör det, och varför.

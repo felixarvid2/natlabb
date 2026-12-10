@@ -4,9 +4,9 @@
 //! vidarebefordran och var paketet stannar) och expanderar vägen till en lista
 //! `Step`: ARP-fråga och ARP-svar, Ethernet-ramar med MAC-adresser, switchens
 //! MAC-inlärning och flödning, 802.1Q-taggar på trunkar, routerns TTL och
-//! omskrivna MAC-adresser, källNAT och portvidarebefordran (DNAT), VXLAN-
-//! inkapsling, ICMP Echo Request och Echo Reply, och om något stoppas: var och
-//! varför.
+//! omskrivna MAC-adresser, källNAT och portvidarebefordran (DNAT), brandväggens
+//! regel eller zon i `forward`-kedjan, VXLAN-inkapsling, ICMP Echo Request och
+//! Echo Reply, och om något stoppas: var och varför.
 //!
 //! Det här är en **pedagogisk simulering** av hur paketet bör gå enligt
 //! ritningen (`Source::Simulation`). MAC-adresserna är påhittade men fasta
@@ -24,7 +24,7 @@ use anyhow::{Result, bail};
 
 use crate::addressing;
 use crate::inspect::LiveState;
-use crate::model::{LinkId, NodeId, NodeKind, Topology, VlanMode, Vxlan};
+use crate::model::{FirewallAction, LinkId, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 use crate::pathtrace::{self, Finding, Hop, Outcome, Problem, Trace};
 
 pub const BROADCAST_MAC: &str = "ff:ff:ff:ff:ff:ff";
@@ -75,6 +75,8 @@ pub enum StepKind {
     Route,
     /// NAT skriver om käll- eller måladressen i IP-rubriken.
     Nat,
+    /// Brandväggens regel (eller zon) i `forward`-kedjan avgör paketet.
+    Firewall,
     /// Ramen kapslas in i VXLAN (UDP) över underlay.
     VxlanEncap,
     /// Ramen packas upp ur VXLAN.
@@ -194,6 +196,7 @@ impl Step {
         match self.kind {
             StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => "ARP",
             StepKind::Nat => "NAT",
+            StepKind::Firewall => "FW",
             StepKind::VxlanEncap | StepKind::VxlanDecap => "VXLAN",
             _ if self.headers.vxlan.is_some() => "VXLAN",
             _ if self.headers.arp.is_some() => "ARP",
@@ -1087,6 +1090,21 @@ impl<'a> Sim<'a> {
                     ));
                 }
             }
+            // Brandväggens regel (eller zon) som avgjorde i `forward`-kedjan.
+            if let Some(fw) = &hop.firewall {
+                let text = if fw.action == FirewallAction::Allow {
+                    format!("{cname}: {}. Paketet går vidare.", fw.label())
+                } else {
+                    format!("{cname}: {}. Paketet stoppas.", fw.label())
+                };
+                self.push(Step::new(
+                    StepKind::Firewall,
+                    Location::Node(cur),
+                    Layer::L3,
+                    self.icmp_headers(pkt, None),
+                    text,
+                ));
+            }
             // Slutpunkt utan utgång: framme eller stoppat här.
             if hop.out_iface.is_empty() {
                 if hop.note.starts_with("målet") {
@@ -1474,7 +1492,7 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
         let back_ok = if dnode == from {
             true
         } else {
-            match pathtrace::trace(t, dnode, &pkt.src.to_string(), live) {
+            match pathtrace::trace_reply(t, dnode, &pkt.src.to_string(), live) {
                 Ok(mut bt) => {
                     if matches!(bt.outcome, Outcome::Stopped { .. })
                         && !findings.iter().any(|f| f.message.starts_with("Svarsvägen"))
@@ -1833,6 +1851,7 @@ pub fn observed_from_capture(t: &Topology, from: NodeId, to_ip: &str, captures: 
 mod tests {
     use super::*;
     use crate::inspect::{LinkInfo, NsState, RouteEntry, RouteKind};
+    use crate::model::{FirewallAction, FirewallRule, FirewallZone};
     use crate::templates;
 
     fn lab(id: &str) -> Topology {
@@ -2291,6 +2310,64 @@ mod tests {
                 .any(|s| s.kind == StepKind::Deliver && s.at == Location::Node(pc))
         );
         assert_eq!(f.steps.last().unwrap().at, Location::Node(srv));
+    }
+
+    #[test]
+    fn brandvaggens_regel_syns_i_flodet() {
+        let (mut t, pc, r, srv, _l1, _l2) = nat_net();
+        // Linux-routern blir en brandvägg med zoner och regler i stället.
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.firewall = false;
+        rn.ns.nat_iface.clear();
+        rn.ns.firewall_zones = vec![
+            FirewallZone {
+                name: "inside".into(),
+                ifaces: vec!["eth0".into()],
+                policy: FirewallAction::Allow,
+            },
+            FirewallZone {
+                name: "outside".into(),
+                ifaces: vec!["eth1".into()],
+                policy: FirewallAction::Deny,
+            },
+        ];
+        rn.ns.firewall_rules = vec![
+            FirewallRule {
+                in_zone: "inside".into(),
+                out_zone: "outside".into(),
+                action: FirewallAction::Allow,
+                ..FirewallRule::default()
+            },
+            FirewallRule {
+                in_zone: "outside".into(),
+                out_zone: "inside".into(),
+                action: FirewallAction::Deny,
+                log: true,
+                ..FirewallRule::default()
+            },
+        ];
+        let f = simulate_ping(&t, pc, "srv1", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        let fw = f
+            .steps
+            .iter()
+            .find(|s| s.kind == StepKind::Firewall && s.at == Location::Node(r))
+            .expect("brandväggssteget saknas");
+        assert!(fw.text.contains("brandväggsregel 1 tillåter"), "{}", fw.text);
+        // Från WAN stoppas paketet av regel 2, efter brandväggssteget.
+        let g = simulate_ping(&t, srv, "10.91.1.10", None).unwrap();
+        assert!(!g.delivered, "{}", g.summary);
+        let StepKind::Drop { reason } = &drop_step(&g).kind else {
+            panic!("ett Drop-steg")
+        };
+        assert!(reason.contains("brandväggsregel 2"), "{reason}");
+        assert!(
+            g.steps.iter().any(|s| s.kind == StepKind::Firewall
+                && s.at == Location::Node(r)
+                && s.text.contains("brandväggsregel 2 nekar")),
+            "{:?}",
+            g.steps.iter().map(|s| &s.text).collect::<Vec<_>>()
+        );
     }
 
     #[test]
