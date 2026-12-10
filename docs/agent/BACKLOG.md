@@ -302,11 +302,16 @@ Gemensamt för uppgifterna nedan:
   genom proxyn från en annan dator och nekar en blockerad domän för båda motorerna, och provar
   en ändrad port och nedrivningen. Squid stänger snabbt (`shutdown_lifetime 1 seconds`), så att
   en omstart inte fastnar.
-- [ ] Proxyservern i gränssnittet: palett, inspektor och liveinfo.
+- [x] Proxyservern i gränssnittet: palett, inspektor och liveinfo.
   Palettposten "Proxyserver" skapar en dator med en proxytjänst (Squid) och en egen ikon;
   inspektorn får motor, port, näten som får använda proxyn och de blockerade domänerna, och
   liveinfon visar om proxyn kör, de senaste raderna ur åtkomstloggen och en knapp som startar
   om den. README får ett avsnitt om proxyservern.
+  Klart: `Appliance::Proxyserver` skapar en dator med `ServiceKind::Proxy` och Squid, och
+  paletten visar den med en egen sköldikon. Inspektorn har motor, port, tillåtna nät och
+  blockerade domäner, och en knapp lägger till en proxyserver på en nod. Liveinfon visar om
+  proxyn kör, `access.log`, `error.log` och Starta om som för de andra tjänsterna. README har
+  ett avsnitt om proxyservern, och ett enhetstest täcker förinställningen och JSON-rundan.
 - [ ] Proxyservern i CLI/MCP, mall och dokumentation.
   `Edit::SetDevice` får fälten för proxyn (motor, port, nät och blockerade domäner) med
   tester, och MCP-schemat och AI-anvisningarna beskriver dem. En mall "Proxyserver" (en

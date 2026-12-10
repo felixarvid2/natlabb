@@ -162,15 +162,18 @@ pub enum Appliance {
     Lastbalanserare,
     /// En dator med en databasserver (PostgreSQL).
     Databasserver,
+    /// En dator med en proxyserver (Squid som standard).
+    Proxyserver,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 4] = [
+    pub const ALL: [Appliance; 5] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
         Appliance::Databasserver,
+        Appliance::Proxyserver,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -181,6 +184,7 @@ impl Appliance {
             Appliance::Dns => "DNS-server",
             Appliance::Lastbalanserare => "Lastbalanserare",
             Appliance::Databasserver => "Databasserver",
+            Appliance::Proxyserver => "Proxyserver",
         }
     }
 
@@ -208,6 +212,11 @@ impl Appliance {
                 "En dator med en databasserver (PostgreSQL) som svarar på SQL-frågor. Koppla den \
                  till en switch, ange databas, användare och lösenord och fråga den med psql",
             ),
+            Appliance::Proxyserver => (
+                "dator som förmedlar trafik",
+                "En dator med en proxyserver (Squid eller Tinyproxy) som andra datorer hämtar sidor \
+                 genom. Koppla den till en switch och ange nät och blockerade domäner",
+            ),
         }
     }
 
@@ -218,7 +227,8 @@ impl Appliance {
             | Appliance::Webbserver
             | Appliance::Dns
             | Appliance::Lastbalanserare
-            | Appliance::Databasserver => NodeKind::Pc,
+            | Appliance::Databasserver
+            | Appliance::Proxyserver => NodeKind::Pc,
         }
     }
 
@@ -251,6 +261,11 @@ impl Appliance {
                 database: "natlabb".into(),
                 db_user: "natlabb".into(),
                 db_password: "natlabb".into(),
+                ..Service::default()
+            }),
+            Appliance::Proxyserver => n.ns.services.push(Service {
+                kind: ServiceKind::Proxy,
+                engine: ServiceEngine::Squid,
                 ..Service::default()
             }),
         }
@@ -1572,6 +1587,31 @@ mod tests {
         let s = t.to_json().unwrap();
         assert!(s.contains("\"appliance\": \"databasserver\""));
         assert!(s.contains("\"database\": \"natlabb\""));
+        assert_eq!(Topology::from_json(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn proxyforinstallningen_skapar_en_proxyserver() {
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Proxyserver, [1.0, 2.0]);
+        let n = t.node(id).unwrap();
+        assert_eq!(n.kind, NodeKind::Pc);
+        assert_eq!(n.appliance, Appliance::Proxyserver);
+        assert_eq!(
+            n.ns.services,
+            vec![Service {
+                kind: ServiceKind::Proxy,
+                engine: ServiceEngine::Squid,
+                ..Service::default()
+            }]
+        );
+        assert!(Appliance::ALL.contains(&Appliance::Proxyserver));
+        assert_eq!(Appliance::Proxyserver.label(), "Proxyserver");
+        assert_eq!(Appliance::Proxyserver.node_kind(), NodeKind::Pc);
+        assert_eq!(Appliance::Proxyserver.help().0, "dator som förmedlar trafik");
+        let s = t.to_json().unwrap();
+        assert!(s.contains("\"appliance\": \"proxyserver\""));
+        assert!(s.contains("\"kind\": \"proxy\"") && s.contains("\"engine\": \"squid\""));
         assert_eq!(Topology::from_json(&s).unwrap(), t);
     }
 
