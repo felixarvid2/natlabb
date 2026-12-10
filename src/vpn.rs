@@ -42,7 +42,7 @@
 
 use std::net::Ipv4Addr;
 
-use crate::model::{Node, NodeId, Service, ServiceEngine, ServiceKind, Topology};
+use crate::model::{Link, Node, NodeId, Service, ServiceEngine, ServiceKind, Topology};
 
 /// WireGuard:s gränssnittsnamn inuti nodens namnrymd.
 pub const WIREGUARD_IFACE: &str = "wg0";
@@ -165,6 +165,69 @@ pub fn local_address(s: &Service) -> Option<Ipv4Addr> {
 /// De välformade näten, utan dubbletter och med värdbitarna nollade.
 pub fn networks(list: &[String]) -> Vec<String> {
     clean_cidrs(list)
+}
+
+/// Är kabeln `l` en tunnel mellan två VPN-gateways för plats-till-plats?
+/// Båda ändarna måste ha en VPN-tjänst med plats-till-plats och samma motor,
+/// som `peers` och `openvpn_options` kopplar ihop dem. Ritytan ritar då
+/// kabeln som en tunnel.
+pub fn link_is_tunnel(t: &Topology, l: &Link) -> bool {
+    let (Some(a), Some(b)) = (t.node(l.a.node), t.node(l.b.node)) else {
+        return false;
+    };
+    let engines = |n: &Node| -> Vec<ServiceEngine> {
+        n.ns.services
+            .iter()
+            .filter(|s| is_vpn(s) && s.vpn_mode.is_site_to_site())
+            .map(|s| s.engine)
+            .collect()
+    };
+    let (ea, eb) = (engines(a), engines(b));
+    ea.iter().any(|e| eb.contains(e))
+}
+
+/// argv (utan `ip netns exec`) som läser WireGuard-handskakningen med
+/// `wg show wg0 latest-handshakes`. Tom när tjänsten inte är WireGuard.
+pub fn handshake_argv(node: &str, s: &Service) -> Vec<String> {
+    if !is_wireguard(s) {
+        return Vec::new();
+    }
+    [
+        "ip",
+        "netns",
+        "exec",
+        node,
+        "wg",
+        "show",
+        WIREGUARD_IFACE,
+        "latest-handshakes",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// En rad om den senaste handskakningen ur `wg show wg0 latest-handshakes`,
+/// där `now` är tiden i sekunder sedan Unix-epoken. Tomt eller noll betyder
+/// att ingen peer har handskakat än.
+pub fn handshake_text(output: &str, now: u64) -> String {
+    let latest = output
+        .lines()
+        .filter_map(|l| l.rsplit_once('\t')?.1.trim().parse::<u64>().ok())
+        .filter(|t| *t > 0)
+        .max();
+    let Some(t) = latest else {
+        return "ingen handskakning än".into();
+    };
+    if t >= now {
+        return "nyss".into();
+    }
+    let age = now - t;
+    match age {
+        0..60 => format!("senast för {age} s sedan"),
+        60..3600 => format!("senast för {} min sedan", age / 60),
+        3600..86400 => format!("senast för {} tim sedan", age / 3600),
+        _ => format!("senast för {} dygn sedan", age / 86400),
+    }
 }
 
 /// De välformade näten i `list`, utan dubbletter. Ett nät som inte är
@@ -1266,6 +1329,65 @@ mod tests {
         let p = problems(&t4, &n, 0);
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].contains("ingen IPv4-adress"));
+    }
+
+    #[test]
+    fn kabeln_som_ritas_som_en_tunnel() {
+        let (mut t, gw1, gw2, link) = tunnel_lab();
+        assert!(link_is_tunnel(&t, t.link(link).unwrap()));
+        // En dator utan VPN-tjänst gör ingen tunnel.
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let l = t.add_link(gw1, pc);
+        assert!(!link_is_tunnel(&t, t.link(l).unwrap()));
+        // Fjärråtkomst kopplar ihop en dator, inte två gateways.
+        t.node_mut(gw2).unwrap().ns.services[0].vpn_mode = VpnMode::RemoteAccess;
+        assert!(!link_is_tunnel(&t, t.link(link).unwrap()));
+        // Olika motorer blir inte en tunnel.
+        t.node_mut(gw2).unwrap().ns.services[0].vpn_mode = VpnMode::SiteToSite;
+        t.node_mut(gw2).unwrap().ns.services[0].engine = ServiceEngine::Openvpn;
+        assert!(!link_is_tunnel(&t, t.link(link).unwrap()));
+        // En kabel till en nod som inte finns ritas som en vanlig kabel.
+        let mut gone = t.link(link).unwrap().clone();
+        gone.b.node = 99;
+        assert!(!link_is_tunnel(&t, &gone));
+    }
+
+    #[test]
+    fn handskakningen_i_liveinfon() {
+        let g = gateway("10.99.0.1/24", &[]);
+        assert_eq!(
+            handshake_argv(&g.name, &g.ns.services[0]),
+            [
+                "ip",
+                "netns",
+                "exec",
+                "gw1",
+                "wg",
+                "show",
+                "wg0",
+                "latest-handshakes"
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+        let mut o = g.clone();
+        o.ns.services[0].engine = ServiceEngine::Openvpn;
+        assert!(handshake_argv(&o.name, &o.ns.services[0]).is_empty());
+
+        // Ingen peer har handskakat, eller tiden är noll.
+        assert_eq!(handshake_text("", 100), "ingen handskakning än");
+        assert_eq!(handshake_text("abc=\t0\n", 100), "ingen handskakning än");
+        assert_eq!(handshake_text("abc=\n", 100), "ingen handskakning än");
+        // Den senaste tiden bland peerarna.
+        assert_eq!(handshake_text("abc=\t90\n", 100), "senast för 10 s sedan");
+        assert_eq!(
+            handshake_text("abc=\t40\ndef=\t30\n", 100),
+            "senast för 1 min sedan"
+        );
+        assert_eq!(handshake_text("abc=\t100\n", 4600), "senast för 1 tim sedan");
+        assert_eq!(handshake_text("abc=\t100\n", 86_500), "senast för 1 dygn sedan");
+        // En klocka som går före säger nyss i stället för negativ tid.
+        assert_eq!(handshake_text("abc=\t200\n", 100), "nyss");
     }
 
     #[test]

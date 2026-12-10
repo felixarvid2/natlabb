@@ -16,7 +16,7 @@ use crate::inspect;
 use crate::model::{
     Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction,
     FirewallProto, FirewallRule, FirewallZone, Node, PortSecurity, PortSecurityAction, Service,
-    ServiceEngine, ServiceKind, Zone, mac_normalized,
+    ServiceEngine, ServiceKind, VpnMode, Zone, mac_normalized,
 };
 use crate::nat;
 use crate::portsecurity;
@@ -974,8 +974,7 @@ pub(super) fn services_section(
                 }
                 ServiceKind::Database => database_fields(ui, s, id, i),
                 ServiceKind::Proxy => proxy_fields(ui, s),
-                // Fälten för VPN-gatewayn kommer i nästa uppgift.
-                ServiceKind::Vpn => {}
+                ServiceKind::Vpn => vpn_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1010,6 +1009,38 @@ pub(super) fn services_section(
                 }
             });
 
+            // Handskakningen: WireGuard svarar med `wg show wg0
+            // latest-handshakes`; OpenVPN har ingen sådan lista.
+            if crate::vpn::is_wireguard(s) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Handskakning").strong());
+                    if !info.applied {
+                        ui.weak("Bygg nätet för att se handskakningen.");
+                    } else if let Some(ns) = netns.as_deref() {
+                        let key = format!("svc-wg:{id:?}:{i}");
+                        want(actions, key.clone(), crate::vpn::handshake_argv(ns, s), 2_000);
+                        match info.reads.get(&key) {
+                            Some(o) if o.error.is_none() => {
+                                ui.label(crate::vpn::handshake_text(&o.text, now_secs()));
+                            }
+                            Some(_) => {
+                                ui.weak("Tunneln är inte uppe.");
+                            }
+                            None => {
+                                ui.weak("Läser av...");
+                            }
+                        }
+                    } else {
+                        ui.weak("Noden kör i datorns namnrymd.");
+                    }
+                });
+            } else if crate::vpn::is_openvpn(s) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Handskakning").strong());
+                    ui.weak("OpenVPN har ingen handskakningslista; läget syns i error.log.");
+                });
+            }
+
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
             // /var/cache/bind/natlabb för Bind9).
             let logs = services::log_paths_for(&n.name, s, i);
@@ -1018,6 +1049,10 @@ pub(super) fn services_section(
                 .show(ui, |ui| {
                     if !info.applied {
                         ui.weak("Nätet är inte byggt.");
+                        return;
+                    }
+                    if logs.is_empty() {
+                        ui.weak("Tjänsten skriver ingen loggfil.");
                         return;
                     }
                     for (name, path) in &logs {
@@ -1207,6 +1242,73 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
     }
     if ui.button("+ Lägg till domän").clicked() {
         s.blocked_domains.push(String::new());
+    }
+}
+
+/// Läge, tunneladress, nät och gateway för en VPN-gateway. Ett tomt fält
+/// betyder att tunneln inte byggs, och valideringen varnar före bygget.
+fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    egui::Grid::new(("vpn_grid", id, i))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Läge");
+            egui::ComboBox::from_id_salt(("vpn_mode", id, i))
+                .selected_text(s.vpn_mode.label())
+                .show_ui(ui, |ui| {
+                    for m in VpnMode::ALL {
+                        ui.selectable_value(&mut s.vpn_mode, m, m.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Tunneladress");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.vpn_address)
+                    .desired_width(150.0)
+                    .hint_text("10.99.0.1/24"),
+            )
+            .on_hover_text("Gatewayns adress i tunneln med prefix, t.ex. 10.99.0.1/24");
+            ui.end_row();
+
+            // Bara fjärråtkomst kopplar upp sig mot en gateway.
+            if !s.vpn_mode.is_site_to_site() {
+                ui.label("Gateway");
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.vpn_gateway)
+                        .desired_width(150.0)
+                        .hint_text("10.10.0.1"),
+                )
+                .on_hover_text("Adressen eller namnet på gatewayn datorn kopplar upp sig mot");
+                ui.end_row();
+            }
+        });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Nät genom tunneln").strong());
+    ui.weak(
+        "Nät (CIDR) som gatewayn routar genom tunneln, t.ex. 10.20.0.0/24. Den andra sidan lägger \
+         en rutt hit.",
+    );
+    let mut del = None;
+    for (ni, net) in s.vpn_networks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(net)
+                    .desired_width(150.0)
+                    .hint_text("10.20.0.0/24"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+                del = Some(ni);
+            }
+        });
+    }
+    if let Some(ni) = del {
+        s.vpn_networks.remove(ni);
+    }
+    if ui.button("+ Lägg till nät").clicked() {
+        s.vpn_networks.push(String::new());
     }
 }
 
@@ -1743,14 +1845,19 @@ pub(super) fn dhcp_section(
     }
 }
 
+/// Tiden i sekunder sedan Unix-epoken.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn lease_left(expires: u64) -> String {
     if expires == 0 {
         return "aldrig".into();
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now = now_secs();
     match expires.checked_sub(now) {
         Some(s) if s >= 3600 => format!("om {} h {} min", s / 3600, (s % 3600) / 60),
         Some(s) if s >= 60 => format!("om {} min", s / 60),

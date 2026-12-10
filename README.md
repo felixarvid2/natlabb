@@ -313,6 +313,13 @@ routar genom tunneln. En dator bakom den ena gatewayn når då en dator bakom de
 NAT, eftersom båda sidorna känner igen den andra sidans adresser. Nycklarna skapas
 automatiskt och sparas bara i tjänstens katalog, aldrig i labbfilen.
 
+Inspektorn visar gatewayns **Tjänster** med motor (WireGuard eller OpenVPN), **Läge**,
+**Tunneladress** och **Nät genom tunneln**, och för fjärråtkomst dessutom **Gateway**.
+Liveinfon visar om tunneln kör, **Handskakningen** (`wg show wg0 latest-handshakes`) och de
+senaste loggraderna, med knappen **Starta om**. OpenVPN har ingen handskakningslista; dess
+läge syns i `error.log`. Kabeln mellan två VPN-gateways ritas i ritytan som en streckad,
+lila tunnel.
+
 Valideringen före bygget varnar för en tunneladress som inte är välformad, ett nät som inte
 är välformat, en gateway som inte har någon kabel till en annan gateway, en kabel som saknar
 adress på den andra sidan och två gateways med samma tunneladress. Saknas wireguard-tools
