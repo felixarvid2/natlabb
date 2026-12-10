@@ -363,7 +363,7 @@ pub enum ServiceKind {
     Database,
     /// En proxyserver med Squid eller Tinyproxy.
     Proxy,
-    /// En VPN-gateway med WireGuard eller OpenVPN.
+    /// En VPN-gateway med WireGuard, OpenVPN eller IPsec.
     Vpn,
 }
 
@@ -422,10 +422,12 @@ pub enum ServiceEngine {
     Wireguard,
     /// VPN-gatewayn OpenVPN.
     Openvpn,
+    /// IPsec med strongSwan (`charon` och `swanctl`, IKEv2).
+    Strongswan,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 10] = [
+    pub const ALL: [ServiceEngine; 11] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -436,6 +438,7 @@ impl ServiceEngine {
         ServiceEngine::Tinyproxy,
         ServiceEngine::Wireguard,
         ServiceEngine::Openvpn,
+        ServiceEngine::Strongswan,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -452,6 +455,7 @@ impl ServiceEngine {
             ServiceEngine::Tinyproxy => "tinyproxy",
             ServiceEngine::Wireguard => "wg",
             ServiceEngine::Openvpn => "openvpn",
+            ServiceEngine::Strongswan => "swanctl",
         }
     }
 
@@ -468,6 +472,7 @@ impl ServiceEngine {
             ServiceEngine::Tinyproxy => "tinyproxy",
             ServiceEngine::Wireguard => "wireguard-tools",
             ServiceEngine::Openvpn => "openvpn",
+            ServiceEngine::Strongswan => "strongswan-swanctl",
         }
     }
 
@@ -483,6 +488,7 @@ impl ServiceEngine {
             ServiceEngine::Tinyproxy => "Tinyproxy",
             ServiceEngine::Wireguard => "WireGuard",
             ServiceEngine::Openvpn => "OpenVPN",
+            ServiceEngine::Strongswan => "IPsec (strongSwan)",
         }
     }
 
@@ -492,6 +498,7 @@ impl ServiceEngine {
         match self {
             ServiceEngine::Wireguard => 51820,
             ServiceEngine::Openvpn => 1194,
+            ServiceEngine::Strongswan => 500,
             _ => self.kind().port(),
         }
     }
@@ -504,7 +511,7 @@ impl ServiceEngine {
             ServiceEngine::Haproxy => ServiceKind::Balancer,
             ServiceEngine::Postgres => ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => ServiceKind::Proxy,
-            ServiceEngine::Wireguard | ServiceEngine::Openvpn => ServiceKind::Vpn,
+            ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => ServiceKind::Vpn,
         }
     }
 
@@ -518,7 +525,9 @@ impl ServiceEngine {
             ServiceEngine::Haproxy => kind == ServiceKind::Balancer,
             ServiceEngine::Postgres => kind == ServiceKind::Database,
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => kind == ServiceKind::Proxy,
-            ServiceEngine::Wireguard | ServiceEngine::Openvpn => kind == ServiceKind::Vpn,
+            ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => {
+                kind == ServiceKind::Vpn
+            }
         }
     }
 
@@ -739,6 +748,14 @@ pub struct Service {
     /// upp sig mot, t.ex. `10.10.0.1`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vpn_gateway: String,
+    /// För IPsec: den förhandsdelade nyckeln. Tom = Nätlabb skapar en ny nyckel
+    /// för varje bygge. Se `crate::ipsec`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipsec_psk: String,
+    /// För IPsec: krypteringsförslaget för IKE och ESP, t.ex.
+    /// `aes256-sha256-modp2048`. Tom = standardförslaget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipsec_proposal: String,
 }
 
 impl Default for Service {
@@ -764,6 +781,8 @@ impl Default for Service {
             vpn_address: String::new(),
             vpn_networks: Vec::new(),
             vpn_gateway: String::new(),
+            ipsec_psk: String::new(),
+            ipsec_proposal: String::new(),
         }
     }
 }

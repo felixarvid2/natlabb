@@ -1415,7 +1415,10 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             }
             // VPN-gatewayns tunneladress, nät och tunnelns andra ände.
             if s.kind == crate::model::ServiceKind::Vpn {
-                for message in crate::vpn::problems(t, n, index) {
+                for message in crate::vpn::problems(t, n, index)
+                    .into_iter()
+                    .chain(crate::ipsec::problems(t, n, index))
+                {
                     warning(out, Some(n.id), None, message);
                 }
             }

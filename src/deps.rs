@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 32] = [
+static TOOLS: [Tool; 34] = [
     tool(
         "ip",
         "iproute2",
@@ -143,6 +143,18 @@ static TOOLS: [Tool; 32] = [
         false,
     ),
     tool(
+        "swanctl",
+        "strongswan-swanctl",
+        "läser in och visar VPN-gatewayns IPsec-tunnlar (strongSwan, IKEv2)",
+        false,
+    ),
+    tool(
+        "charon",
+        "strongswan-charon",
+        "kör VPN-gatewayns IPsec-tunnlar (strongSwan, IKEv2)",
+        false,
+    ),
+    tool(
         "nginx",
         "nginx",
         "kör webbserver-tjänster med Nginx i labben",
@@ -223,9 +235,17 @@ pub fn tools() -> &'static [Tool] {
 }
 
 /// Katalogerna där administrationsprogram ligger även om användarens `PATH` saknar dem.
-const EXTRA_DIRS: [&str; 2] = ["/usr/sbin", "/sbin"];
+const EXTRA_DIRS: [&str; 5] = [
+    "/usr/sbin",
+    "/sbin",
+    // strongSwans `charon` ligger utanför PATH (se `crate::ipsec::CHARON_PATHS`).
+    "/usr/lib/ipsec",
+    "/usr/libexec/ipsec",
+    "/usr/lib/strongswan",
+];
 
-/// Var kommandot ligger: i `PATH`, annars i `/usr/sbin` eller `/sbin`.
+/// Var kommandot ligger: i `PATH`, annars i `/usr/sbin`, `/sbin` eller strongSwans
+/// programkatalog.
 pub fn find_in_path(cmd: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::env::split_paths(&path).chain(EXTRA_DIRS.iter().map(PathBuf::from));
@@ -298,6 +318,14 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "openvpn" && x.package == "openvpn" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "swanctl" && x.package == "strongswan-swanctl" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "charon" && x.package == "strongswan-charon" && !x.manual)
         );
         let az = t.iter().find(|x| x.cmd == "az").unwrap();
         assert!(az.manual && az.package.is_empty() && !az.required);

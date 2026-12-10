@@ -94,6 +94,13 @@
 //!   en tjänstekatalog under `/run/natlabb/svc`. Skriptet som skriver
 //!   konfigurationen är fast och får bara en sådan katalog och base64-kodat
 //!   innehåll till `wg0.conf`.
+//! - **IPsec.** strongSwan startas bara av ett fast skript som får en
+//!   tjänstekatalog under `/run/natlabb/svc` och en av de kända sökvägarna
+//!   till `charon` (programmet körs direkt från `/usr/...`). Skriptet som
+//!   skriver konfigurationen är fast och får bara en sådan katalog och
+//!   base64-kodat innehåll till `strongswan.conf` och `swanctl.conf`.
+//!   `swanctl` får bara `--list-sas` och `--load-all --file KATALOG/
+//!   swanctl.conf`, alltid mot `--uri unix://KATALOG/charon.vici`.
 //! - **QEMU.** Bara kända flaggor; diskar, `-cdrom` och `-kernel` måste ligga
 //!   under kända kataloger, `-netdev` är `tap` (med `script=no`) eller `user`,
 //!   `-serial`/`-monitor` får inte skriva till filer eller nätverk.
@@ -432,6 +439,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         },
         "wg" => wg(args),
         "wg-quick" => wg_quick(ctx, args),
+        "swanctl" => swanctl(args),
         "sysctl" => sysctl(ctx, args),
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
@@ -1373,6 +1381,45 @@ fn wg(args: &[String]) -> R {
     }
 }
 
+/// `swanctl` läser in IPsec-gatewayns konfiguration och listar SA:erna, alltid
+/// mot vici-socketen i en tjänstekatalog.
+fn swanctl(args: &[String]) -> R {
+    let uri_of = |a: &[String]| -> R {
+        match a {
+            [u, uri] if u == "--uri" && crate::ipsec::uri_ok(uri) => Ok(()),
+            _ => Err(format!(
+                "swanctl måste ange --uri unix://KATALOG/{} i en tjänstekatalog",
+                crate::ipsec::VICI_SOCKET
+            )),
+        }
+    };
+    match args {
+        [v, rest @ ..] if v == "--list-sas" => uri_of(rest),
+        [v, rest @ ..] if v == "--load-all" => match rest {
+            [u, uri, f, file] if u == "--uri" && f == "--file" => {
+                uri_of(&[u.clone(), uri.clone()])?;
+                let Some((dir, name)) = file.rsplit_once('/') else {
+                    return Err("swanctl --file måste ta KATALOG/swanctl.conf".into());
+                };
+                if name != crate::ipsec::SWANCTL_CONF || !crate::services::dir_ok(dir) {
+                    return Err(format!(
+                        "swanctl --file måste vara {}/KATALOG/{}, inte {}",
+                        crate::services::RUN_DIR,
+                        crate::ipsec::SWANCTL_CONF,
+                        short(file)
+                    ));
+                }
+                if !uri.starts_with(&format!("unix://{dir}/")) {
+                    return Err("swanctl --uri och --file måste höra till samma tjänst".into());
+                }
+                Ok(())
+            }
+            _ => Err("swanctl --load-all tar bara --uri och --file".into()),
+        },
+        _ => Err("swanctl får bara köras som `--list-sas` eller `--load-all` mot en tjänstekatalog".into()),
+    }
+}
+
 /// `wg-quick` startar och stoppar VPN-gatewayns tunnel (`wg0`). Bara
 /// konfigurationen i tjänstens egen katalog, och bara inuti nodens namnrymd.
 fn wg_quick(ctx: Ctx, args: &[String]) -> R {
@@ -2155,6 +2202,8 @@ enum Script {
     VpnSetup,
     OpenvpnSetup,
     OpenvpnStart,
+    IpsecSetup,
+    IpsecStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -2248,6 +2297,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::OpenvpnStart,
+        );
+        add(
+            ["sh", "-c", crate::ipsec::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IpsecSetup,
+        );
+        add(
+            ["sh", "-c", crate::ipsec::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IpsecStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2612,6 +2673,43 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("OpenVPN:s startskript tar en tjänstekatalog".into()),
+        },
+        Script::IpsecSetup => {
+            let [n, dir, strongswan, swanctl] = rest else {
+                return Err("IPsec-skriptet tar katalog och två konfigurationer".into());
+            };
+            if n != crate::ipsec::SETUP_NAME {
+                return Err("IPsec-skriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "IPsec-gatewayns katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            base64_ok(strongswan)?;
+            base64_ok(swanctl)
+        }
+        Script::IpsecStart => match rest {
+            [n, dir, charon] if n == crate::ipsec::START_NAME => {
+                if !crate::services::dir_ok(dir) {
+                    return Err(format!(
+                        "IPsec-gatewayns katalog {} ligger inte under {}",
+                        short(dir),
+                        crate::services::RUN_DIR
+                    ));
+                }
+                if !crate::ipsec::charon_ok(charon) {
+                    return Err(format!(
+                        "charon får bara startas från {} (inte {})",
+                        crate::ipsec::CHARON_PATHS.join(" eller "),
+                        short(charon)
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err("IPsec-startskriptet tar en tjänstekatalog och sökvägen till charon".into()),
         },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
@@ -4735,6 +4833,106 @@ mod tests {
                 .any(|c| c.contains(&crate::vpn::OPENVPN_START_NAME.to_string()))
         );
         all_ok("openvpn", &cmds);
+    }
+
+    #[test]
+    fn ipsec_commands_are_allowed() {
+        let mut t = vpn_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.engine = crate::model::ServiceEngine::Strongswan;
+            }
+        }
+        let n = t.nodes.iter().find(|n| n.name == "vpn1").unwrap();
+        let keys = crate::ipsec::pair_keys(&t);
+        let setup = crate::ipsec::setup_argv(&t, n, 0, &keys);
+        let start = in_ns(
+            "vpn1",
+            crate::ipsec::start_argv_with(n, 0, "/usr/lib/ipsec/charon"),
+        );
+        let stop = crate::services::stop_argv_for(&n.name, &n.ns.services[0], 0);
+        let list = crate::ipsec::list_sas_argv(&n.name, &n.ns.services[0], 0);
+        assert!(!setup.is_empty() && !list.is_empty());
+        for c in [&setup, &start, &stop, &list] {
+            if let Err(e) = check_with(c, &fake()) {
+                panic!("nekades: {e}\n  {}", plan::cmd_line(c));
+            }
+        }
+        // Bara den egna katalogen, det fasta skriptnamnet och base64-innehåll.
+        let mut bad = setup.clone();
+        bad[4] = "/tmp/s0".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[3] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup.clone();
+        bad[6] = "#!/bin/sh".into();
+        assert!(check(&bad).is_err());
+        let mut bad = setup;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        // Startskriptet: katalog, skriptnamn och en känd sökväg till charon
+        // (`start` har `ip netns exec NOD` först).
+        let mut bad = start.clone();
+        bad[8] = "/etc".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[7] = "annat".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[9] = "/tmp/charon".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start.clone();
+        bad[9] = "charon".into();
+        assert!(check(&bad).is_err());
+        let mut bad = start;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        // swanctl bara mot en tjänstekatalogs vici-socket.
+        ok("swanctl --list-sas --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici");
+        ok("ip netns exec vpn1 swanctl --list-sas --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici");
+        ok(
+            "swanctl --load-all --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici --file /run/natlabb/svc/vpn1/s0/swanctl.conf",
+        );
+        deny("swanctl --list-sas");
+        deny("swanctl --list-sas --uri unix:///var/run/charon.vici");
+        deny("swanctl --list-sas --uri tcp://10.0.0.1:4502");
+        deny("swanctl --terminate --ike natlabb --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici");
+        deny(
+            "swanctl --load-all --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici --file /etc/swanctl/swanctl.conf",
+        );
+        deny(
+            "swanctl --load-all --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici --file /run/natlabb/svc/vpn2/s0/swanctl.conf",
+        );
+        deny(
+            "swanctl --load-all --uri unix:///run/natlabb/svc/vpn1/s0/charon.vici --file /run/natlabb/svc/vpn1/s0/x.conf",
+        );
+        // charon startas aldrig direkt.
+        deny("ip netns exec vpn1 /usr/lib/ipsec/charon");
+        // Planens egna kommandon går igenom reglerna (kräver charon).
+        if crate::ipsec::charon_path().is_some() {
+            let mut cmds: Vec<Vec<String>> = Vec::new();
+            let opts = PlanOptions::default();
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&t, &Topology::default(), &opts),
+                plan::diff_plan(&Topology::default(), &t, &opts),
+            ] {
+                cmds.extend(p.cmds().map(|c| c.argv.clone()));
+                cmds.extend(p.cmds().filter_map(|c| c.undo.clone()));
+                cmds.extend(
+                    p.restore
+                        .iter()
+                        .flat_map(|s| s.cmds.iter().map(|c| c.argv.clone())),
+                );
+            }
+            assert!(
+                cmds.iter()
+                    .any(|c| c.contains(&crate::ipsec::START_NAME.to_string()))
+            );
+            all_ok("ipsec", &cmds);
+        }
     }
 
     #[test]

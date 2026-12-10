@@ -455,6 +455,23 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
+        ["sh", "-c", script, ..] if *script == crate::ipsec::setup_script() => {
+            // Skriptet skriver IPsec-gatewayns konfiguration.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::ipsec::start_script() => {
+            // Startskriptet startar charon och skriver pid-filen i katalogen.
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
         ["sh", "-c", script, ..] if *script == crate::vpn::openvpn_setup_script() => {
             // Skriptet skriver VPN-gatewayns OpenVPN-nyckel och konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
