@@ -9,6 +9,16 @@ set -euo pipefail
 repo="$GITHUB_REPOSITORY"
 branch="deepseek/run-${GITHUB_RUN_ID}"
 summary() { echo "$*" >>"$GITHUB_STEP_SUMMARY"; }
+# Kör ett gh-kommando igen vid tillfälliga fel hos GitHub (t.ex. "GraphQL: Something went wrong").
+retry() {
+  local i
+  for i in 1 2 3 4 5; do
+    "$@" && return 0
+    echo "Attempt $i of 5 failed: $*" >&2
+    sleep $((i * 15))
+  done
+  return 1
+}
 agent_name="DeepSeek agent"
 
 git config user.name "Natlabb DeepSeek agent"
@@ -73,7 +83,7 @@ num="${url##*/}"
 summary "PR: $url"
 
 close() {
-  gh pr close "$num" --repo "$repo" --delete-branch --comment "$1"
+  retry gh pr close "$num" --repo "$repo" --delete-branch --comment "$1" || true
   summary "Closed without merging: $1"
   exit 1
 }
@@ -87,21 +97,42 @@ close_conflict() {
 
 # Kör hela CI på grenens huvud ($sha) och stänger PR:en om den misslyckas. CI startas med
 # workflow_dispatch eftersom en PR som GITHUB_TOKEN öppnar inte startar pull_request-körningar.
-# `gh run watch` väntar på hela körningen, alltså alla jobb inklusive `integration`.
+# Väntan frågar REST-API:t om körningens status (alla jobb, inklusive `integration`) och tål
+# tillfälliga fel: `gh run watch` avbröts av ett enstaka GraphQL-fel och lämnade en grön PR omergad.
+wait_ci() {
+  local state fails=0
+  while :; do
+    if state="$(gh api "repos/$repo/actions/runs/$ci_run" --jq '.status + " " + (.conclusion // "")' 2>/dev/null)"; then
+      fails=0
+      case "$state" in
+        "completed success") return 0 ;;
+        completed*) return 1 ;;
+      esac
+    else
+      fails=$((fails + 1))
+      [ "$fails" -lt 20 ] || return 2
+    fi
+    sleep 30
+  done
+}
 run_ci() {
-  gh workflow run ci.yml --repo "$repo" --ref "$branch"
+  retry gh workflow run ci.yml --repo "$repo" --ref "$branch"
   ci_run=""
   for _ in $(seq 1 30); do
     ci_run="$(gh run list --repo "$repo" --workflow ci.yml --branch "$branch" --event workflow_dispatch \
-      --json databaseId,headSha --jq ".[] | select(.headSha == \"$sha\") | .databaseId" | head -n 1)"
+      --json databaseId,headSha --jq ".[] | select(.headSha == \"$sha\") | .databaseId" | head -n 1)" || ci_run=""
     [ -n "$ci_run" ] && break
     sleep 10
   done
   [ -n "$ci_run" ] || close "CI could not be started on the branch."
   ci_url="https://github.com/${repo}/actions/runs/${ci_run}"
-  if ! gh run watch "$ci_run" --repo "$repo" --exit-status --interval 30 >/dev/null; then
-    close "CI failed: $ci_url"
-  fi
+  local rc=0
+  wait_ci || rc=$?
+  case "$rc" in
+    0) ;;
+    1) close "CI failed: $ci_url" ;;
+    *) close "The CI status could not be read from GitHub: $ci_url" ;;
+  esac
 }
 
 run_ci
@@ -116,5 +147,7 @@ for _ in 1 2; do
   run_ci
 done
 
-gh pr merge "$num" --repo "$repo" --merge --delete-branch --match-head-commit "$sha"
+merged() { [ "$(gh api "repos/$repo/pulls/$num" --jq .merged 2>/dev/null)" = true ]; }
+retry gh pr merge "$num" --repo "$repo" --merge --delete-branch --match-head-commit "$sha" \
+  || merged || { summary "Could not merge after green CI: $ci_url"; exit 1; }
 summary "Merged after green CI: $ci_url"
