@@ -823,6 +823,7 @@ fn node_view(
 
     live::dhcp_section(ui, topo, id, info, actions);
     live::tables_section(ui, topo, id, info, actions);
+    live::nat_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);
 
     // Gränssnitt.

@@ -51,6 +51,8 @@
 //!   filer där; `pkill -F` och `pkill -0 -F` bara mot pid-filer där; skrivning
 //!   (`tcpdump -w`, fångstfil) bara under hemkatalog, `/tmp`, `/var/tmp`,
 //!   `/run/user`, `/run/natlabb`, `/mnt` och `/media`.
+//! - **Conntrack.** `conntrack -L` bara inuti en namnrymd; den läser
+//!   förbindelserna (liveinfon visar dem) och ändrar inget.
 //! - **Tjänster.** `nginx` bara som `-c KATALOG/service.conf -p KATALOG/
 //!   -e KATALOG/error.log`, `apache2` bara som `-d KATALOG -f
 //!   KATALOG/service.conf` och `haproxy` bara som `-f KATALOG/service.conf
@@ -417,6 +419,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "wg" => wg(args),
         "sysctl" => sysctl(ctx, args),
         "nft" => nft(ctx, args),
+        "conntrack" => conntrack(ctx, args),
         "iptables" | "ip6tables" | "iptables-save" | "ip6tables-save" => {
             need_ns(ctx, prog)?;
             plain_all(args)?;
@@ -1174,6 +1177,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
         }
     }
     Ok(())
+}
+
+/// `conntrack -L` läser de aktiva förbindelserna i en namnrymd.
+fn conntrack(ctx: Ctx, args: &[String]) -> R {
+    need_ns(ctx, "conntrack (läsa förbindelserna)")?;
+    match args {
+        [a] if a == "-L" || a == "--dump" => Ok(()),
+        _ => Err("conntrack får bara läsa förbindelserna med `conntrack -L` (den ändrar inget)".into()),
+    }
 }
 
 // ---------------------------------------------------------------- fångst, DHCP, filer
@@ -2757,6 +2769,12 @@ mod tests {
         ok("ip netns exec pc1 curl -s -o /dev/null -w %{http_code} http://10.0.0.2/");
         // Liveinfons kontroll av en backend i lastbalanserarens namnrymd.
         ok("ip netns exec lb1 curl -s -o /dev/null --max-time 2 -w %{http_code} http://10.0.0.2:80/");
+        // Liveinfons läsning av NAT-reglerna och förbindelserna.
+        ok("ip netns exec r1 nft list table ip natlabb");
+        ok("ip netns exec r1 conntrack -L");
+        ok("ip netns exec r1 conntrack --dump");
+        deny("conntrack -L");
+        deny("ip netns exec r1 conntrack -F");
         ok("ip netns exec pc1 iperf3 -c 10.0.0.2");
         ok("ip netns exec r1 ip netns exec pc1 ip -br addr");
         ok("/usr/sbin/ip -br addr");

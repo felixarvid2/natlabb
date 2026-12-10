@@ -349,12 +349,21 @@ Gemensamt för uppgifterna nedan:
   med WAN, kryssruta och porttabell, och `tests/real_nat.rs` visar att servern ser routerns
   WAN-adress, att portvidarebefordran når webbservern och att brandväggen nekar annat in från
   WAN.
-- [ ] Linux-routerns NAT-tabell i liveinfon.
+- [x] Linux-routerns NAT-tabell i liveinfon.
   Liveinfon får en sektion med tabellen `natlabb` (`nft list table ip natlabb`) och de aktiva
   förbindelserna (`conntrack -L` eller `/proc/net/nf_conntrack`), lästa genom hjälpprocessen
   med regler i `allow.rs`. NAT-reglerna syns per kedja, och förbindelserna visar den privata
   adressen och den maskerade adressen. Enhetstester för läsningen och ett riktigt test som
   kontrollerar raderna i liveinfon.
+  Klart: Liveinfon har en sektion "NAT-tabell" med reglerna per kedja
+  (`nat::rules_argv`, `nat::parse_table`) och de aktiva förbindelserna
+  (`nat::conntrack_argv`, `nat::parse_conntrack`), lästa genom hjälpprocessen.
+  `allow.rs` tillåter `conntrack -L` bara inuti en namnrymd. Förbindelserna
+  visar protokoll, tillstånd, den första riktningen, den privata adressen och den
+  maskerade adressen; DNAT och icke-NAT:ade förbindelser hanteras också.
+  `conntrack` lades till i `deps.rs` och som Suggests i paketet. Enhetstester
+  täcker tolkningen och tillåtelsereglerna, och `tests/real_nat.rs` kontrollerar
+  raderna i en byggd labb.
 - [ ] NAT i felsökning och paketflöde.
   `src/pathtrace.rs` och `src/packetflow.rs` förstår `nat_iface` och `forwards`: källadressen
   byts mot WAN-adressen ut genom routern (masquerade), och en vidarebefordrad port byts om

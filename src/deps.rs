@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 27] = [
+static TOOLS: [Tool; 28] = [
     tool(
         "ip",
         "iproute2",
@@ -56,6 +56,12 @@ static TOOLS: [Tool; 27] = [
     ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
     tool("nft", "nftables", "brandväggsregler i routrar och datorer", false),
+    tool(
+        "conntrack",
+        "conntrack",
+        "läser de aktiva förbindelserna i Linux-routerns liveinfo",
+        false,
+    ),
     tool(
         "pkexec",
         "pkexec",
@@ -287,6 +293,10 @@ mod tests {
         assert!(
             t.iter()
                 .any(|x| x.cmd == "tinyproxy" && x.package == "tinyproxy" && !x.manual)
+        );
+        assert!(
+            t.iter()
+                .any(|x| x.cmd == "conntrack" && x.package == "conntrack" && !x.manual)
         );
     }
 
