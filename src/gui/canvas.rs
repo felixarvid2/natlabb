@@ -25,7 +25,7 @@ pub enum Tool {
     Cable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
 pub enum Selection {
     #[default]
     None,
@@ -126,7 +126,6 @@ const ZOOM_MIN: f32 = 0.3;
 const ZOOM_MAX: f32 = 3.0;
 /// Ikonens sida i världskoordinater.
 const ICON: f32 = 52.0;
-const ACCENT: Color32 = Color32::from_rgb(40, 220, 255);
 const NEUTRAL: Color32 = Color32::from_rgb(120, 126, 138);
 const GREEN: Color32 = Color32::from_rgb(80, 200, 110);
 const RED: Color32 = Color32::from_rgb(230, 75, 75);
@@ -359,7 +358,7 @@ fn vxlan_pairs(topo: &Topology) -> VxlanSplit {
 /// Ljust och svart pill med vit text i Hög kontrast.
 fn pill_colors(theme: Theme, text: Color32) -> (Color32, Color32) {
     match theme {
-        Theme::Mörkt => (Color32::from_black_alpha(165), text),
+        Theme::Mörkt => (Color32::from_rgb(30, 40, 56), text),
         Theme::Ljust => (
             Color32::from_white_alpha(235),
             Color32::from_rgb(
@@ -377,11 +376,18 @@ fn pill(painter: &Painter, theme: Theme, centre: Pos2, text: String, font: FontI
     let g = painter.layout_no_wrap(text, font, fg);
     let rect = Rect::from_center_size(centre, g.size() + vec2(8.0, 3.0));
     painter.rect_filled(rect, CornerRadius::same(5), bg);
-    if theme == Theme::Ljust {
+    if theme != Theme::HögKontrast {
         painter.rect_stroke(
             rect,
             CornerRadius::same(5),
-            Stroke::new(1.0, Color32::from_gray(190)),
+            Stroke::new(
+                1.0,
+                if theme.is_dark() {
+                    Color32::from_rgb(53, 68, 87)
+                } else {
+                    Color32::from_gray(190)
+                },
+            ),
             StrokeKind::Inside,
         );
     }
@@ -511,25 +517,22 @@ fn menu_item(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     }
 }
 
-fn hint_text(state: &CanvasState) -> String {
-    match state.tool {
-        Tool::Select => {
-            "Klicka för att markera, dra för att flytta. Högerklick ger meny, dubbelklick öppnar konsol."
-                .into()
-        }
-        Tool::Place(k) => format!(
-            "Klicka på ritytan för att placera: {}. Håll Skift för flera. Esc avbryter.",
-            k.label()
-        ),
-        Tool::PlaceAppliance(a) => format!(
-            "Klicka på ritytan för att placera: {}. Håll Skift för flera. Esc avbryter.",
-            a.label()
-        ),
-        Tool::Cable if state.cable_from.is_some() => {
-            "Klicka på enheten kabeln ska gå till. Esc avbryter.".into()
-        }
-        Tool::Cable => "Klicka på en enhet och sedan på en annan för att dra en kabel. Esc avbryter.".into(),
+/// Zooma runt en punkt som ska ligga kvar på samma plats på skärmen.
+pub fn zoom_at(state: &mut CanvasState, view: Rect, at: Pos2, factor: f32) {
+    let w = Xf::new(view, state).to_world(at);
+    state.zoom = (state.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+    state.offset = at - view.min - w.to_vec2() * state.zoom;
+}
+
+/// Undvik att samla etiketter utanför bilden längs kanten. En för stor
+/// etikett får klippas av ritytan, aldrig ge omvända gränser till clamp.
+fn label_center(view: Rect, label: Rect) -> Option<Pos2> {
+    if !view.intersects(label) {
+        return None;
     }
+    let half = label.size().min(view.size()) * 0.5;
+    let bounds = view.shrink2(half);
+    Some(label.center().max(bounds.min).min(bounds.max))
 }
 
 /// Ritar och hanterar ritytan. Fyller hela `ui`.
@@ -551,10 +554,7 @@ pub fn show(
         let (scroll, zd) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         let factor = zd * (scroll * 0.0015).exp();
         if (factor - 1.0).abs() > 1e-4 {
-            let xf = Xf::new(rect, state);
-            let w = xf.to_world(hp);
-            state.zoom = (state.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
-            state.offset = hp - rect.min - w.to_vec2() * state.zoom;
+            zoom_at(state, rect, hp, factor);
         }
     }
 
@@ -649,7 +649,7 @@ pub fn show(
     // Tangenter.
     let pointer_in = ui.rect_contains_pointer(rect);
     let no_focus = ui.ctx().memory(|m| m.focused().is_none());
-    if pointer_in && no_focus {
+    if pointer_in && no_focus && !ui.ctx().memory(|m| m.top_modal_layer().is_some()) {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if state.cable_from.is_some() {
                 state.cable_from = None;
@@ -773,6 +773,7 @@ pub fn show(
     // Ritning.
     let xf = Xf::new(rect, state);
     let theme = state.theme;
+    let accent = ui.visuals().hyperlink_color;
     let time = ui.input(|i| i.time);
     let hover = response.hover_pos().filter(|_| !response.context_menu_opened());
     paint_background(&painter, rect, &xf, theme);
@@ -819,7 +820,7 @@ pub fn show(
             let blue = Color32::from_rgb(0, 137, 214);
             painter.extend(Shape::dashed_line(
                 &poly.pts,
-                Stroke::new(width, if selected { ACCENT } else { blue }),
+                Stroke::new(width, if selected { accent } else { blue }),
                 9.0 * z.max(0.6),
                 5.0 * z.max(0.6),
             ));
@@ -828,18 +829,18 @@ pub fn show(
             let tunnel = Color32::from_rgb(150, 110, 220);
             painter.extend(Shape::dashed_line(
                 &poly.pts,
-                Stroke::new(width, if selected { ACCENT } else { tunnel }),
+                Stroke::new(width, if selected { accent } else { tunnel }),
                 8.0 * z.max(0.6),
                 5.0 * z.max(0.6),
             ));
         } else {
             painter.add(Shape::line(
                 poly.pts.clone(),
-                Stroke::new(width, if selected { ACCENT } else { color }),
+                Stroke::new(width, if selected { accent } else { color }),
             ));
         }
         if selected && !probs.is_empty() {
-            painter.add(Shape::line(poly.pts.clone(), Stroke::new(1.0, ACCENT)));
+            painter.add(Shape::line(poly.pts.clone(), Stroke::new(1.0, accent)));
         }
         let act = live.activity.get(&l.id).copied().unwrap_or(0.0).clamp(0.0, 1.0);
         if act > 0.0 {
@@ -960,7 +961,8 @@ pub fn show(
         Color32::from_gray(20)
     };
     let mut blocks: Vec<Rect> = Vec::new();
-    let mut names: Vec<(Pos2, String, f32)> = Vec::new();
+    let mut names = Vec::new();
+    let mut captions = HashMap::new();
     for n in &topo.nodes {
         let r = xf.node_rect(n.pos);
         blocks.push(Rect::from_min_max(
@@ -970,46 +972,58 @@ pub fn show(
         let selected = state.selection == Selection::Node(n.id);
         let cable_hot = state.tool == Tool::Cable
             && (state.cable_from == Some(n.id) || hover.is_some_and(|h| r.contains(h)));
-        if selected || cable_hot {
-            painter.rect_stroke(
-                r.expand(4.0 * z),
-                CornerRadius::same(8),
-                Stroke::new(2.0, ACCENT),
-                StrokeKind::Middle,
-            );
-        }
-        painter.rect_filled(r.shrink(2.0 * z), CornerRadius::same(8), backdrop);
+        let color = kind_color(n.kind, theme);
+        let radius = (10.0 * z).clamp(3.0, 20.0);
+        let active = selected || cable_hot;
+        let border = if active {
+            Stroke::new(2.0, accent)
+        } else {
+            Stroke::new(1.0, color.gamma_multiply(0.52))
+        };
+        painter.rect_filled(r, radius, backdrop);
+        painter.rect(
+            r,
+            radius,
+            color.gamma_multiply(if active { 0.18 } else { 0.08 }),
+            border,
+            StrokeKind::Inside,
+        );
+        let icon = r.shrink(5.0 * z);
         let in_root = n.kind == NodeKind::Host && n.ns.in_root;
         if n.appliance != Appliance::None {
-            let color = kind_color(n.appliance.node_kind(), theme);
-            paint_appliance_icon(&painter, r, n.appliance, color);
+            paint_appliance_icon(&painter, icon, n.appliance, color);
         } else {
-            paint_icon_variant(&painter, r, n.kind, kind_color(n.kind, theme), in_root);
+            paint_icon_variant(&painter, icon, n.kind, color, in_root);
         }
         if z >= 0.45 {
-            let fs = (12.5 * z).clamp(9.0, 18.0);
+            let fs = (13.5 * z).clamp(11.0, 18.0);
             let p = pos2(r.center().x, r.max.y + 3.0 * z);
-            let name_rect = Rect::from_center_size(
-                p + vec2(0.0, fs * 0.6),
-                vec2(n.name.chars().count() as f32 * fs * 0.55, fs * 1.2),
-            );
-            names.push((p, n.name.clone(), fs));
-            let sub_font = FontId::proportional((fs * 0.82).max(8.0));
+            let name = painter.layout_no_wrap(n.name.clone(), FontId::proportional(fs), name_col);
+            let name_rect = Rect::from_min_size(p - vec2(name.size().x * 0.5, 0.0), name.size());
+            names.push((name_rect, name));
+            let mut caption = name_rect.expand2(vec2(3.0, 0.0));
+            let sub_font = FontId::proportional((fs * 0.82).max(10.0));
             let sub_pos = pos2(r.center().x, name_rect.max.y + 1.0);
-            let sub_col = match theme {
-                Theme::Mörkt => Color32::from_gray(150),
-                Theme::Ljust => Color32::from_gray(70),
-                Theme::HögKontrast => Color32::WHITE,
-            };
-            if in_root {
-                painter.text(sub_pos, Align2::CENTER_TOP, "(datorn)", sub_font, sub_col);
-            } else if n.netns().is_some()
-                && let Some(a) = topo
-                    .links_of(n.id)
+            let sub = if in_root {
+                Some("(datorn)")
+            } else if n.netns().is_some() {
+                topo.links_of(n.id)
                     .find_map(|l| l.ends_for(n.id).and_then(|(e, _)| e.iface.addrs.first()))
-            {
-                painter.text(sub_pos, Align2::CENTER_TOP, a, sub_font, sub_col);
+                    .map(String::as_str)
+            } else {
+                None
+            };
+            if let Some(sub) = sub {
+                let col = ui.visuals().weak_text_color();
+                let g = painter.layout_no_wrap(sub.to_owned(), sub_font, col);
+                let pos = sub_pos - vec2(g.size().x * 0.5, 0.0);
+                let bg = Rect::from_min_size(pos, g.size()).expand2(vec2(3.0, 1.0));
+                painter.rect_filled(bg, 3, backdrop);
+                painter.galley(pos, g, col);
+                caption = caption.union(bg);
             }
+            blocks.push(caption);
+            captions.insert(n.id, caption);
         }
         if n.kind == NodeKind::Container {
             if n.container.existing {
@@ -1219,20 +1233,26 @@ pub fn show(
             .flatten();
         for (from_a, ep, peer) in [(true, &l.a, &l.b), (false, &l.b, &l.a)] {
             let o = end_oper(topo, live, ep, peer);
-            let (c, _) = poly.end_point(from_a, d);
-            painter.circle(
-                c,
-                (4.5 * z).max(3.0),
-                oper_color(o),
-                Stroke::new(1.0, Color32::from_gray(20)),
-            );
+            let radius = (4.5 * z).max(3.0);
+            let mut dot_distance = d;
+            if let Some(caption) = captions.get(&ep.node) {
+                // Pricken på en nedåtgående kabel kan annars hamna mitt i enhetens namn.
+                let avoid = caption.expand(radius + 2.0);
+                while dot_distance < len * 0.5 - radius * 2.0
+                    && avoid.contains(poly.end_point(from_a, dot_distance).0)
+                {
+                    dot_distance += 2.0;
+                }
+            }
+            let (c, _) = poly.end_point(from_a, dot_distance);
+            painter.circle(c, radius, oper_color(o), Stroke::new(1.0, Color32::from_gray(20)));
             if state.show_labels
                 && z >= 0.6
                 && len > 170.0 * z
                 && let Some((main, vlan)) = end_label(topo, ep, peer)
             {
-                let font = FontId::proportional((10.5 * z).clamp(8.5, 14.0));
-                let col = Color32::from_gray(185);
+                let font = FontId::proportional((11.5 * z).clamp(10.0, 14.0));
+                let col = Color32::from_gray(210);
                 type Item = (String, Vec2, f32);
                 let mut items: Vec<Item> = Vec::new();
                 for (text, side) in [(Some(main), 1.0f32), (vlan, -1.0)] {
@@ -1269,38 +1289,38 @@ pub fn show(
                         .collect()
                 };
                 // Flytta utåt längs kabeln tills etiketterna inte täcker någon enhets namn.
-                let mut dd = d + 8.0 * z + if outward.is_some() { 36.0 * z } else { 0.0 };
+                let mut dd = dot_distance + 10.0 * z + if outward.is_some() { 36.0 * z } else { 0.0 };
                 while dd < len / 2.0 && place(dd).iter().any(|r| blocks.iter().any(|b| b.intersects(*r))) {
                     dd += 5.0 * z;
                 }
                 let rects = place(dd);
                 for ((text, size, _), r) in items.iter().zip(rects) {
-                    let c = r.center();
-                    let c = pos2(
-                        c.x.clamp(
-                            rect.min.x + size.x / 2.0,
-                            (rect.max.x - size.x / 2.0).max(rect.min.x),
-                        ),
-                        c.y.clamp(
-                            rect.min.y + size.y / 2.0,
-                            (rect.max.y - size.y / 2.0).max(rect.min.y),
-                        ),
-                    );
-                    pill(&painter, theme, c, text.clone(), font.clone(), col);
+                    if let Some(c) = label_center(rect.shrink(5.0), r) {
+                        // Vid kanten kan en etikett annars hamna rakt över kabeln.
+                        let (anchor, _) = poly.end_point(from_a, dd);
+                        let mirror = Rect::from_center_size(anchor + (anchor - r.center()), *size);
+                        let c =
+                            if outward.is_none() && c != r.center() && rect.shrink(5.0).contains_rect(mirror)
+                            {
+                                mirror.center()
+                            } else {
+                                c
+                            };
+                        let label = Rect::from_center_size(c, *size);
+                        if blocks.iter().any(|b| b.intersects(label)) {
+                            continue;
+                        }
+                        blocks.push(label);
+                        pill(&painter, theme, c, text.clone(), font.clone(), col);
+                    }
                 }
             }
         }
     }
 
     // Enheternas namn överst, med bakgrund så att kablar inte täcker dem.
-    for (p, name, fs) in names_late {
-        let g = painter.layout_no_wrap(name, FontId::proportional(fs), name_col);
-        let r = Rect::from_min_size(pos2(p.x - g.size().x / 2.0, p.y), g.size());
-        painter.rect_filled(
-            r.expand2(vec2(3.0, 0.0)),
-            CornerRadius::same(3),
-            theme.canvas_bg().gamma_multiply(0.82),
-        );
+    for (r, g) in names_late {
+        painter.rect_filled(r.expand2(vec2(3.0, 0.0)), CornerRadius::same(3), backdrop);
         painter.galley(r.min, g.clone(), name_col);
         painter.galley(r.min + vec2(0.6, 0.0), g, name_col);
     }
@@ -1322,27 +1342,30 @@ pub fn show(
         state.cable_from.and_then(|id| node_screen(topo, xfc, id)),
         response.hover_pos(),
     ) {
-        painter.extend(Shape::dashed_line(&[from, h], Stroke::new(2.0, ACCENT), 7.0, 5.0));
+        painter.extend(Shape::dashed_line(&[from, h], Stroke::new(2.0, accent), 7.0, 5.0));
     }
 
-    // Tips.
-    if !state.hide_hints {
+    if topo.nodes.is_empty() && state.tool == Tool::Select && !state.hide_hints {
+        let c = rect.center();
+        if rect.width() >= 240.0 && rect.height() >= 185.0 {
+            super::design::network(&painter, c - vec2(0., 35.), theme);
+        }
+        let title = c + vec2(0., if rect.height() >= 185.0 { 28.0 } else { -32.0 });
         painter.text(
-            rect.min + vec2(10.0, 8.0),
-            Align2::LEFT_TOP,
-            hint_text(state),
-            FontId::proportional(12.5),
-            Color32::from_gray(150),
+            title,
+            Align2::CENTER_CENTER,
+            "Din första enhet",
+            FontId::proportional(20.0),
+            name_col,
         );
-    }
-    if topo.nodes.is_empty() {
+        let color = ui.visuals().weak_text_color();
         let g = painter.layout(
-            "Välj en enhet till vänster och klicka här för att placera den, eller öppna en mall i Arkiv-menyn.".into(),
-            FontId::proportional(16.0),
-            Color32::from_gray(130),
-            (rect.width() - 60.0).max(100.0),
+            "Välj en enhet till vänster och klicka på ritytan för att placera den.".into(),
+            FontId::proportional(14.0),
+            color,
+            (rect.width() - 30.0).clamp(100.0, 420.0),
         );
-        painter.galley(rect.center() - g.size() / 2.0, g, Color32::from_gray(130));
+        painter.galley(title + vec2(-g.size().x / 2.0, 20.0), g, color);
     }
 
     // Verktygstips om problem.
@@ -1396,14 +1419,14 @@ fn delete_selection(topo: &mut Topology, state: &mut CanvasState, actions: &mut 
 
 fn paint_background(painter: &Painter, rect: Rect, xf: &Xf, theme: Theme) {
     painter.rect_filled(rect, 0, theme.canvas_bg());
-    let mut step = 40.0 * xf.zoom;
-    while step < 14.0 {
+    let mut step = 32.0 * xf.zoom;
+    while step < 18.0 {
         step *= 2.0;
     }
     let sx = (xf.origin.x + xf.offset.x - rect.min.x).rem_euclid(step);
     let sy = (xf.origin.y + xf.offset.y - rect.min.y).rem_euclid(step);
     let dot = match theme {
-        Theme::Mörkt => Color32::from_rgb(52, 57, 66),
+        Theme::Mörkt => Color32::from_rgb(45, 59, 78),
         Theme::Ljust => Color32::from_rgb(208, 213, 222),
         Theme::HögKontrast => Color32::from_rgb(70, 70, 70),
     };
@@ -1766,6 +1789,18 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
     }
 }
 
+/// Behåll "Visa allt" när ritytan ändrar storlek. Vid manuell zoom eller
+/// panorering behåller vi i stället samma mittpunkt och skala.
+pub fn resize(state: &mut CanvasState, topo: &Topology, old: Rect, new: Rect) {
+    let mut fitted = CanvasState::default();
+    zoom_to_fit(&mut fitted, topo, old);
+    if fitted.zoom == state.zoom && fitted.offset == state.offset {
+        zoom_to_fit(state, topo, new);
+    } else {
+        state.offset += (new.size() - old.size()) * 0.5;
+    }
+}
+
 /// Zoomar och panorerar så att alla enheter syns i `view` (ritytans yta på skärmen).
 pub fn zoom_to_fit(state: &mut CanvasState, topo: &Topology, view: Rect) {
     if topo.nodes.is_empty() {
@@ -1780,7 +1815,7 @@ pub fn zoom_to_fit(state: &mut CanvasState, topo: &Topology, view: Rect) {
         max = max.max(pos2(n.pos[0], n.pos[1]));
     }
     let size = max - min;
-    let avail = (view.size() - Vec2::splat(160.0)).max(Vec2::splat(1.0));
+    let avail = (view.size() - (view.size() * 0.32).min(Vec2::splat(184.0))).max(Vec2::splat(1.0));
     let zx = if size.x > 0.0 { avail.x / size.x } else { f32::MAX };
     let zy = if size.y > 0.0 { avail.y / size.y } else { f32::MAX };
     state.zoom = zx.min(zy).clamp(ZOOM_MIN, 1.5);
@@ -1965,6 +2000,51 @@ mod tests {
         let mid = st.offset + vec2(100.0, 50.0) * st.zoom;
         assert!((mid - view.size() / 2.0).length() < 1e-3);
         assert!(st.zoom <= 1.5 && st.zoom >= 0.3);
+    }
+
+    #[test]
+    fn zoom_preserves_anchor_at_both_limits() {
+        let view = Rect::from_min_size(pos2(222.0, 84.0), vec2(700.0, 400.0));
+        let at = view.center() + vec2(25.0, 80.0);
+        let mut state = CanvasState::default();
+        let world = Xf::new(view, &state).to_world(at);
+        for (factor, expected) in [(10.0, ZOOM_MAX), (0.01, ZOOM_MIN)] {
+            zoom_at(&mut state, view, at, factor);
+            assert_eq!(state.zoom, expected);
+            assert!(Xf::new(view, &state).to_screen(world).distance(at) < 0.001);
+        }
+    }
+
+    #[test]
+    fn resizing_respects_fit_and_manual_pan() {
+        let mut t = Topology::default();
+        t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.add_node(NodeKind::Pc, [400.0, 200.0]);
+        let large = Rect::from_min_size(pos2(222.0, 84.0), vec2(860.0, 600.0));
+        let small = Rect::from_min_size(pos2(222.0, 117.0), vec2(300.0, 280.0));
+        let mut state = CanvasState::default();
+        zoom_to_fit(&mut state, &t, large);
+        resize(&mut state, &t, large, small);
+        let xf = Xf::new(small, &state);
+        assert!(t.nodes.iter().all(|n| small.contains_rect(xf.node_rect(n.pos))));
+
+        state.offset += vec2(20.0, 15.0);
+        let zoom = state.zoom;
+        let center = Xf::new(small, &state).to_world(small.center());
+        resize(&mut state, &t, small, large);
+        assert_eq!(state.zoom, zoom);
+        assert!(Xf::new(large, &state).to_world(large.center()).distance(center) < 0.001);
+    }
+
+    #[test]
+    fn oversized_and_offscreen_labels() {
+        let view = Rect::from_min_size(pos2(100.0, 80.0), vec2(80.0, 30.0));
+        let huge = Rect::from_center_size(view.min, vec2(400.0, 60.0));
+        assert_eq!(label_center(view, huge), Some(view.center()));
+        let outside = Rect::from_min_size(pos2(5.0, 40.0), vec2(40.0, 20.0));
+        assert_eq!(label_center(view, outside), None);
+        let at_edge = Rect::from_center_size(view.max, vec2(20.0, 10.0));
+        assert_eq!(label_center(view, at_edge), Some(view.max - vec2(10.0, 5.0)));
     }
 
     #[test]

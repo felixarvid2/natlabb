@@ -5,6 +5,7 @@ mod app;
 mod azure_win;
 mod bottom;
 mod canvas;
+mod design;
 mod graphs;
 mod inspector;
 mod overview_win;
@@ -21,6 +22,7 @@ pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Nätlabb")
             .with_app_id("natlabb")
+            .with_min_inner_size([800.0, 540.0])
             .with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };

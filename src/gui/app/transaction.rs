@@ -138,7 +138,12 @@ impl App {
     }
 
     fn tx_backend(&self, exec: &Executor) -> Box<dyn NetworkBackend> {
-        Box::new(exec.linux_backend(Some(Journal::open(&self.journal_key()))))
+        if exec.backend() == Backend::DryRun {
+            // Torrkörningar ska inte registrera ägarskap i den riktiga byggloggen.
+            Box::new(backend::DryRunBackend::new())
+        } else {
+            Box::new(exec.linux_backend(Some(Journal::open(&self.journal_key()))))
+        }
     }
 
     // ------------------------------------------------------------------ förhandsgranskning
@@ -483,7 +488,11 @@ impl App {
             self.feat.plan_finished = Some((true, None));
             self.last_change = Some(format!("{label}: {} kommandon, klart", res.done.len()));
             if ctx.purpose == TxPurpose::Build || ctx.current.is_none() {
-                self.toast("Nätet är byggt.");
+                self.toast(if self.backend == Backend::DryRun {
+                    "Torrkörningen är klar. Datorns nätverk är oförändrat."
+                } else {
+                    "Nätet är byggt."
+                });
             }
             return;
         }
@@ -522,7 +531,9 @@ impl App {
     fn start_teardown(&mut self, exec: &Executor, topo: Topology, force: bool) {
         self.kill_jobs();
         self.bottom.push_log(
-            if force {
+            if exec.backend() == Backend::DryRun {
+                "== Tar bort det simulerade nätet ==".into()
+            } else if force {
                 "== River nätet (force) ==".into()
             } else {
                 "== River nätet ==".into()
@@ -530,7 +541,12 @@ impl App {
             LogStatus::Info,
         );
         self.bottom.tab = Tab::Log;
-        let job = backend::spawn_teardown(self.tx_backend(exec), topo.clone(), force);
+        let job = if exec.backend() == Backend::DryRun {
+            // Som i DryRunBackend::would_teardown simuleras alla steg utan ägarkontroll.
+            backend::spawn_teardown(Box::new(backend::DryRunBackend::new()), topo.clone(), true)
+        } else {
+            backend::spawn_teardown(self.tx_backend(exec), topo.clone(), force)
+        };
         self.running = Some(RunningPlan {
             build: false,
             label: String::new(),
@@ -564,7 +580,11 @@ impl App {
                 armed: false,
             });
         } else {
-            self.toast("Nätet är rivet.");
+            self.toast(if self.backend == Backend::DryRun {
+                "Det simulerade nätet är borttaget."
+            } else {
+                "Nätet är rivet."
+            });
         }
     }
 

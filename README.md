@@ -2,9 +2,9 @@
 
 Nätlabb är ett skrivbordsprogram i Rust (egui) för Linux. Man ritar ett nät, ungefär som i Cisco Packet Tracer, men det som ritas byggs på riktigt i Linux-kärnan. Datorer och routrar är nätverksnamnrymder (network namespaces), kablar är veth-par, switchar är Linux-bryggor eller Open vSwitch, och VXLAN-tunnlar och TAP-gränssnitt för riktiga virtuella maskiner finns också. Programmet är gjort för laborationerna 01A, 01B och 02A och för Nordvik-projektet (M-1 till M-3).
 
-![Labb 02A byggd live: två värdar och en VXLAN-tunnel](docs/skarmbild.png)
+![Labb 02A i Nätlabb med två värdar, två datorer och en VXLAN-tunnel](docs/skarmbild.png)
 
-Bilden visar labb 02A. VXLAN-tunneln är streckad i lila. Gröna kablar betyder att gränssnittet är uppe. En kabel lyser när trafik går över den.
+Bilden visar labb 02A före bygget. Den streckade lila linjen visar VXLAN-tunneln mellan värdarna. När nätet är byggt blir kablarna gröna om båda ändarna är uppe. En kabel lyser gult när trafik går över den.
 
 ## Kom igång
 
@@ -16,7 +16,7 @@ sudo apt install ./natlabb_*_amd64.deb
 
 Paketet drar in det programmet behöver. Open vSwitch, tcpdump, nftables, QEMU, dnsmasq-base och isc-dhcp-client följer med som rekommenderade paket. Wireshark är valfritt och installeras från programmet om du vill ha det. Paketet kräver glibc 2.39, alltså Ubuntu 24.04 eller Debian 13 (trixie) och senare. Sedan finns **Nätlabb** i programmenyn, eller kör `natlabb` i en terminal.
 
-Första gången visas ett välkomstfönster. Där kan du gå igenom en guide på fem minuter som bygger ett första nät steg för steg, öppna en färdig labb eller börja med en tom ritning. Fönstret kontrollerar också att det som behövs finns på datorn och kan installera det som saknas. Det går att öppna igen under Hjälp → **Välkommen och guide**.
+I [välkomstfönstret](docs/valkommen.png) kan du starta en femminutersguide, öppna en färdig labb eller börja med en tom ritning. Fäll ut **Kontroll av datorn** för att se vilka verktyg som saknas och installera dem. Du kan öppna fönstret igen under **Hjälp → Välkommen och guide**.
 
 Programmet söker efter nya versioner när det startar, högst en gång per dygn. Finns en ny version visas en rad överst med knappen **Uppdatera**, som laddar ner paketet, kontrollerar summan och installerar det. Under Hjälp finns **Sök efter uppdateringar** och en ruta för att stänga av den automatiska kontrollen. På kommandoraden: `natlabb update --check`, eller `sudo natlabb update` för att installera.
 
@@ -35,15 +35,19 @@ cargo build --release
 
 Debianpaketet byggs med `sh packaging/build-deb.sh` och hamnar i `target/debian/`, med en `.sha256` bredvid.
 
-Programmet körs som vanlig användare. Ett hjälpprogram behöver root och startas en gång. Under "Rättigheter" i verktygsraden väljer du hur det ska få root: pkexec, sudo, eller direkt om du redan är root. Klicka sedan på **Anslut**.
+Du kan rita som vanlig användare. För att bygga nätet i Linux behöver hjälpprogrammet root. Välj **pkexec**, **sudo** eller **root** (om du redan är root) i menyn bredvid **Anslut**. I läget **Bygg direkt** körs väntande ändringar så snart du ansluter. Använd en labbdator eller en virtuell maskin.
+
+Välj **torrkörning** och klicka på **Anslut** om du vill simulera ett bygge. Du kan följa kommandona i fliken **Logg**. Simuleringen sparas bara i minnet och påverkar varken det byggda nätet eller dess bygglogg.
 
 ## Bygga ett nät
 
-Lägg ut enheter från paletten till vänster: Dator, Router, Switch (brygga), Switch (Open vSwitch), Värd, Virtuell maskin, Befintligt gränssnitt, Webbserver, DNS-server, Lastbalanserare, Databasserver, Proxyserver, VPN-gateway, IDS/IPS, Linux-router och Brandvägg.
+Välj en enhet i paletten till vänster och klicka på ritytan för att placera den. Du kan söka efter både enheter och tjänster. Skriv till exempel `nginx` för att hitta **Webbserver**.
 
 Välj **Kabel** och klicka på två enheter för att dra en kabel mellan dem. Ett gränssnitt skapas på varje sida.
 
-Adresser, gateway, VLAN, MTU och andra inställningar ändrar du i högerpanelen, som visar den enhet eller kabel som är vald.
+Adresser, gateway, VLAN, MTU och andra inställningar ändrar du i högerpanelen, som visar den enhet eller kabel som är vald. Klicka på en tom del av ritytan för att se hela nätets inställningar och länken **Visa översikt**.
+
+Använd **−** och **+** under ritytan för att zooma. **Visa allt** anpassar ritningen till fönstret.
 
 Det finns två lägen. Växla dem i början av verktygsraden:
 
@@ -395,8 +399,8 @@ datorerna genom OpenVPN-tunneln och fångar UDP-paketen på kabeln.
 
 Välj motorn **IPsec (strongSwan)** (`"strongswan"` i labbfilen) för en IPsec-tunnel mellan
 två routrar, brandväggar eller VPN-gateways som är ihopkopplade med en kabel. Tjänsten kan
-läggas på vilken router eller annan enhet med namnrymd som helst (knappen **+ Lägg till
-IPsec** i inspektorn slår på vidarebefordran).
+läggas på vilken router eller annan enhet med namnrymd som helst. Välj **+ Lägg till
+tjänst → IPsec** i inspektorn för att lägga till tjänsten och slå på vidarebefordran.
 
 ```json
 {
@@ -421,44 +425,8 @@ egen mountnamnrymd (`unshare -m`) där `/etc/strongswan.conf`, `/etc/swanctl` oc
 bindningar mot tjänstekatalogen (`strongswan.conf`, `swanctl/` och `run/`). Där hamnar
 `charon.vici`, `charon.pid` och loggen `charon.log`, och `swanctl --load-all` och
 `--list-sas` körs i samma namnrymd med `nsenter`. `stroke` (och därmed `charon.ctl`) laddas
-inte. Datorns egna `/etc`, `/run` och strongSwan-tjänster rörs inte. Sidan med lägst nod-id kopplar upp sig mot den andra sidans adress på
-kabeln, den andra sidan lyssnar, och båda får en rutt för varje nät som den andra sidan
-routar genom tunneln. Stoppet är tjänsternas vanliga stoppskript med `service.pid`, så en
-omstart och nedrivning fungerar som för de andra tjänsterna. Nyckeln sparas bara i
-tjänstekatalogen, aldrig i labbfilen. Riktigt test i `tests/real_vpn.rs` pingar mellan
-datorerna genom OpenVPN-tunneln och fångar UDP-paketen på kabeln.
-
-### IPsec (strongSwan, IKEv2)
-
-Välj motorn **IPsec (strongSwan)** (`"strongswan"` i labbfilen) för en IPsec-tunnel mellan
-två routrar, brandväggar eller VPN-gateways som är ihopkopplade med en kabel. Tjänsten kan
-läggas på vilken router eller annan enhet med namnrymd som helst (knappen **+ Lägg till
-IPsec** i inspektorn slår på vidarebefordran).
-
-```json
-{
-  "kind": "vpn",
-  "engine": "strongswan",
-  "vpn_networks": ["10.20.0.0/24"],
-  "ipsec_psk": "valfri-nyckel",
-  "ipsec_proposal": "aes256-sha256-modp2048"
-}
-```
-
-IPsec har ingen tunneladress och inget tunnelgränssnitt. Gatewayernas adresser på kabeln är
-IKE-ändpunkterna, `vpn_networks` är näten bakom gatewayn (trafikväljarna, `local_ts` och
-`remote_ts`) och kärnan kapslar in trafiken mellan näten i ESP. En dator bakom den ena
-gatewayn når alltså en dator bakom den andra utan NAT. Ange näten på båda sidorna; utan nät
-skyddas bara gatewayns egen adress på kabeln.
-
-Nätlabb kör värdens `charon` (`/usr/lib/ipsec/charon`, direkt därifrån) inuti nodens
-namnrymd med en egen `strongswan.conf` och `swanctl.conf` i tjänstens katalog
-(`/run/natlabb/svc/<nod>/s<nummer>/`) och läser in dem med `swanctl --load-all`. Varje
-namnrymd får en egen charon med egen vici-socket (`charon.vici`), logg (`error.log`) och
-pid-fil: charon skriver alltid `/var/run/charon.pid`, så den körs i en egen
-mountnamnrymd där filen är bunden till tjänstekatalogens `charon.pid`, och `stroke` (och
-därmed `charon.ctl`) laddas inte. Datorns `/etc/strongswan.conf`, `/etc/swanctl` och
-egna strongSwan-tjänster rörs inte. Sidan med lägst nod-id kopplar upp sig (`start`), den
+inte. Datorns egna `/etc`, `/run` och strongSwan-tjänster rörs inte.
+Sidan med lägst nod-id kopplar upp sig (`start`), den
 andra svarar (`trap`).
 
 Autentiseringen är en **förhandsdelad nyckel** (`ipsec_psk`, 8-64 tecken). Är fältet tomt

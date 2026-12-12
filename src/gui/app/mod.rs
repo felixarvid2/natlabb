@@ -87,39 +87,46 @@ impl eframe::App for App {
         self.tx_tick(&ctx);
         self.poll_discover(&ctx);
         self.poll_status(dt);
-        self.shortcuts(&ctx);
+        if !self.feat.welcome {
+            self.shortcuts(&ctx);
+        }
 
         // Stäng fönstret.
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.quit_ok {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.feat.welcome = false;
             self.ask_save = Some(After::Quit);
         }
         if self.quit_ok {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        let changed_since_build = self
-            .applied
-            .as_ref()
-            .is_some_and(|a| !direct::same_net(a, &self.topo));
+        let changed_since_build = self.applied.as_ref().map_or_else(
+            || !self.topo.nodes.is_empty(),
+            |a| !direct::same_net(a, &self.topo),
+        );
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(2.0);
-            self.toolbar(ui, changed_since_build);
-            ui.add_space(2.0);
-        });
+        let panel = egui::Frame::side_top_panel(ui.style());
+        egui::Panel::top("menu")
+            .frame(panel.inner_margin(egui::Margin::symmetric(12, 6)))
+            .show(ui, |ui| self.menu(ui));
+        egui::Panel::top("toolbar")
+            .frame(panel.inner_margin(egui::Margin::symmetric(12, 8)))
+            .show(ui, |ui| self.toolbar(ui, changed_since_build));
         self.update_banner(ui);
         egui::Panel::left("tools")
             .resizable(false)
-            .exact_size(200.0)
+            .frame(panel.inner_margin(egui::Margin::symmetric(10, 10)))
+            .exact_size(222.0)
             .show(ui, |ui| self.tools_panel(ui));
         let mut ins_actions = Vec::new();
         let missing_wg = self.wg_missing();
         egui::Panel::right("inspector")
             .resizable(true)
+            .frame(panel.inner_margin(egui::Margin::symmetric(14, 8)))
             .default_size(320.0)
-            .min_size(240.0)
+            .min_size(270.0)
+            .max_size((ui.available_width() - 320.0).max(270.0))
             .show(ui, |ui| {
                 self.feat.rects.retain(|(h, _)| *h != Highlight::Inspector);
                 self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
@@ -141,8 +148,10 @@ impl eframe::App for App {
         let mut bottom_actions = Vec::new();
         egui::Panel::bottom("bottom")
             .resizable(true)
-            .default_size(240.0)
-            .min_size(90.0)
+            .frame(panel.inner_margin(egui::Margin::symmetric(10, 7)))
+            .default_size(170.0)
+            .min_size(110.0)
+            .max_size((ui.available_height() - 220.0).max(110.0))
             .show(ui, |ui| {
                 let cx = BottomCtx {
                     topo: &self.topo,
@@ -150,14 +159,20 @@ impl eframe::App for App {
                 };
                 bottom_actions = bottom::show(ui, &mut self.bottom, &cx);
             });
+        egui::Panel::bottom("canvas_bar")
+            .frame(panel.inner_margin(egui::Margin::symmetric(10, 5)))
+            .show(ui, |ui| self.canvas_bar(ui));
         let mut canvas_actions = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
+                let previous = self.canvas_rect;
                 self.canvas_rect = ui.available_rect_before_wrap();
                 if self.want_fit {
                     self.want_fit = false;
                     canvas::zoom_to_fit(&mut self.canvas, &self.topo, self.canvas_rect);
+                } else if previous.is_positive() && previous.size() != self.canvas_rect.size() {
+                    canvas::resize(&mut self.canvas, &self.topo, previous, self.canvas_rect);
                 }
                 let dhcp_servers: std::collections::HashSet<NodeId> = self
                     .topo
@@ -181,10 +196,6 @@ impl eframe::App for App {
                     groups,
                 };
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
-                self.connect_banner(&ctx, self.canvas_rect);
-                if !self.canvas.hide_hints {
-                    self.paint_hint(ui, self.canvas_rect);
-                }
             });
 
         self.canvas_actions(canvas_actions);

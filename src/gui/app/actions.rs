@@ -35,10 +35,12 @@ impl App {
     pub(super) fn replace_topo(&mut self, t: Topology) {
         self.topo = t;
         self.pf.reset();
+        self.last_edit = None;
         self.undo.clear();
         self.redo.clear();
         self.dirty = false;
         self.skip = Skip::Reset;
+        self.canvas.tool = Tool::Select;
         self.canvas.selection = Selection::None;
         self.canvas.cable_from = None;
         self.want_fit = true;

@@ -844,7 +844,10 @@ mod tests {
         }
         let d = tmp("dpkg");
         let root = d.join("pkg");
+        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(root.join("DEBIAN")).unwrap();
+        // dpkg-deb kräver 0755–0775 även när testprocessen har umask 0077.
+        std::fs::set_permissions(root.join("DEBIAN"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(
             root.join("DEBIAN/control"),
             "Package: natlabb\nVersion: 9.8.7\nArchitecture: amd64\nMaintainer: t <t@example.com>\nDescription: test\n",

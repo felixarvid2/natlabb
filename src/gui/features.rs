@@ -681,6 +681,7 @@ impl App {
     }
 
     pub(super) fn start_tutorial(&mut self) {
+        self.tool_search.clear();
         self.feat.tutorial = Some(Tutorial::new());
         self.feat.tut_console = false;
         self.feat.tut_ping_base = count_bytes_from(&self.bottom);
@@ -689,7 +690,7 @@ impl App {
     pub(super) fn feat_windows(&mut self, ctx: &egui::Context) {
         // Välkomst.
         if self.feat.welcome
-            && let Some(a) = welcome::show(ctx, &self.feat.missing, self.feat.kvm)
+            && let Some(a) = welcome::show(ctx, &self.feat.missing, self.feat.kvm, self.theme())
         {
             match a {
                 WelcomeAction::Close => {}
@@ -705,7 +706,7 @@ impl App {
                         self.request(After::Template(i));
                     }
                 }
-                WelcomeAction::Empty => {}
+                WelcomeAction::Empty => self.request(After::New),
                 WelcomeAction::OpenAcademy => self.acad.win.open = true,
                 WelcomeAction::InstallPackages(p) => self.install_deps(p),
             }
@@ -1257,7 +1258,8 @@ impl App {
     // Hjälptext på ritytan
 
     pub(super) fn canvas_hint(&self) -> String {
-        if let Some((t, when)) = &self.feat.last_event
+        if self.canvas.tool == Tool::Select
+            && let Some((t, when)) = &self.feat.last_event
             && when.elapsed() < Duration::from_secs(8)
         {
             return t.clone();
@@ -1265,14 +1267,20 @@ impl App {
         let name = |id: NodeId| self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
         match self.canvas.tool {
             Tool::Cable => match self.canvas.cable_from {
-                Some(f) => format!("Klicka på en annan enhet för att dra kabeln från {}.", name(f)),
-                None => "Dra en kabel: klicka på den första enheten och sedan på nästa.".into(),
+                Some(f) => format!("Välj den andra änden av kabeln från {}. Esc avbryter.", name(f)),
+                None => "Klicka på två enheter för att dra en kabel. Esc avbryter.".into(),
             },
-            Tool::Place(k) => format!("Klicka i ritytan för att placera: {}.", k.label()),
-            Tool::PlaceAppliance(a) => format!("Klicka i ritytan för att placera: {}.", a.label()),
+            Tool::Place(k) => format!(
+                "Placera {} med ett klick. Håll Skift för flera. Esc avbryter.",
+                k.label()
+            ),
+            Tool::PlaceAppliance(a) => format!(
+                "Placera {} med ett klick. Håll Skift för flera. Esc avbryter.",
+                a.label()
+            ),
             Tool::Select => {
                 if self.topo.nodes.is_empty() {
-                    return "Välj en enhet i listan till vänster och klicka i ritytan.".into();
+                    return "Du hittar färdiga labbar under Arkiv / Mallar.".into();
                 }
                 if let Selection::Node(n) = self.canvas.selection {
                     let nm = name(n);
@@ -1311,27 +1319,58 @@ impl App {
                 if self.topo.links.is_empty() {
                     return "Välj verktyget Kabel och koppla ihop enheterna.".into();
                 }
-                if self.mode == Mode::Direct {
-                    "Allt du ritar byggs direkt på datorn.".into()
-                } else {
+                if self.mode == Mode::Manual {
                     "Tryck på Bygg (F5) när du är klar.".into()
+                } else if self.backend == Backend::DryRun {
+                    "Torrkörning ändrar inte datorns nätverk.".into()
+                } else if !self.exec_alive() && self.pending_since.is_some() {
+                    "När du ansluter byggs väntande ändringar direkt.".into()
+                } else {
+                    "Dra för att flytta enheter. Högerklicka för fler val.".into()
                 }
             }
         }
     }
 
-    pub(super) fn paint_hint(&self, ui: &egui::Ui, rect: egui::Rect) {
-        let text = self.canvas_hint();
-        if text.is_empty() {
-            return;
-        }
-        let font = egui::FontId::proportional(13.5);
-        let g = ui.painter().layout_no_wrap(text, font, Color32::from_gray(225));
-        let pos = egui::pos2(rect.min.x + 12.0, rect.max.y - 12.0 - g.size().y);
-        let bg = egui::Rect::from_min_size(pos, g.size()).expand2(Vec2::new(8.0, 4.0));
-        ui.painter()
-            .rect_filled(bg, 6.0, Color32::from_rgba_unmultiplied(20, 22, 28, 215));
-        ui.painter().galley(pos, g, Color32::from_gray(225));
+    pub(super) fn canvas_bar(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Visa allt")
+                    .on_hover_text("Anpassa hela nätet till ritytan")
+                    .clicked()
+                {
+                    self.want_fit = true;
+                }
+                let plus = ui.button("+").on_hover_text("Zooma in");
+                let percent = format!("{:.0} %", self.canvas.zoom * 100.0);
+                let reset = ui.button(percent).on_hover_text("Återställ till 100 %");
+                let minus = ui.button("−").on_hover_text("Zooma ut");
+                let factor = if plus.clicked() {
+                    1.2
+                } else if minus.clicked() {
+                    1.0 / 1.2
+                } else if reset.clicked() {
+                    1.0 / self.canvas.zoom
+                } else {
+                    1.0
+                };
+                if factor != 1.0 && self.canvas_rect.is_positive() {
+                    canvas::zoom_at(
+                        &mut self.canvas,
+                        self.canvas_rect,
+                        self.canvas_rect.center(),
+                        factor,
+                    );
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let hint = self.canvas_hint();
+                    ui.add(egui::Label::new(RichText::new(&hint).weak()).truncate())
+                        .on_hover_text(hint);
+                });
+            });
+        });
     }
 }
 

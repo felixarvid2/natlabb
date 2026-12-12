@@ -55,6 +55,31 @@ impl App {
         }
     }
 
+    /// Byggtillståndet hör till körsättet. En simulering får varken riva
+    /// datorns nät eller bli utgångspunkt för nästa riktiga ändringsplan.
+    pub(super) fn change_backend(&mut self, next: Backend) {
+        self.kill_jobs();
+        self.exec = None;
+        if next == Backend::DryRun {
+            self.before_dry_run = self.applied.take();
+            self.pending_since =
+                (self.mode == Mode::Direct && !self.topo.nodes.is_empty()).then(Instant::now);
+        } else if self.backend == Backend::DryRun {
+            self.applied = self.before_dry_run.take();
+            self.pending_since = None;
+            if self.mode == Mode::Direct
+                && !direct::same_net(self.applied.as_ref().unwrap_or(&Topology::default()), &self.topo)
+            {
+                self.toast("Torrkörningen är avslutad. Anslut och tryck F5 för att bygga ritningen.");
+            }
+        }
+        self.backend = next;
+        self.last_change = None;
+        self.status.clear();
+        self.activity.clear();
+        self.prev_counters.clear();
+    }
+
     pub(super) fn do_connect(&mut self, then: Then) {
         match Executor::start(self.backend) {
             Ok(e) => {

@@ -242,7 +242,8 @@ pub enum BottomAction {
 
 pub fn show(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>) -> Vec<BottomAction> {
     let mut actions = Vec::new();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = if ui.available_width() < 360.0 { 2.0 } else { 8.0 };
         let r = ui.selectable_value(&mut st.tab, Tab::Console, "Konsol");
         st.console_tab_rect = Some(r.rect);
         ui.selectable_value(&mut st.tab, Tab::Log, "Logg");
@@ -297,7 +298,19 @@ fn quick_commands(topo: &Topology, node: NodeId) -> Vec<String> {
 
 fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, actions: &mut Vec<BottomAction>) {
     if st.consoles.is_empty() {
-        ui.weak("Ingen konsol är öppen. Dubbelklicka på en enhet i ritytan för att öppna dess konsol.");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(">_")
+                    .monospace()
+                    .size(16.0)
+                    .color(ui.visuals().hyperlink_color),
+            );
+            ui.add(
+                egui::Label::new(RichText::new("Dubbelklicka på en enhet för att öppna en konsol.").weak())
+                    .wrap(),
+            );
+        });
         return;
     }
     if st

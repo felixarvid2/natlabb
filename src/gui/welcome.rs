@@ -1,13 +1,12 @@
 //! Välkomstfönstret som visas första gången (och från Hjälp-menyn).
 
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, vec2,
-};
+use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 
+use super::design;
+use super::overview_win::{Theme, kind_color};
+use crate::deps::Tool;
 use crate::model::NodeKind;
 use crate::templates;
-
-use crate::deps::Tool;
 
 /// Vad användaren valde i välkomstfönstret.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,152 +25,224 @@ pub enum WelcomeAction {
     Close,
 }
 
-/// Ett stort klickbart kort med ikon, rubrik och förklaring.
-fn card(ui: &mut egui::Ui, width: f32, kind: NodeKind, color: Color32, title: &str, text: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 150.0), Sense::click());
-    let v = ui.visuals();
-    let fill = if resp.hovered() {
-        v.widgets.hovered.bg_fill
-    } else {
-        v.widgets.inactive.bg_fill
+enum Choice {
+    Guide,
+    Templates,
+    Empty,
+}
+
+fn card(ui: &mut Ui, width: f32, theme: Theme, choice: Choice) -> bool {
+    let (kind, title, text) = match choice {
+        Choice::Guide => (
+            NodeKind::Pc,
+            "Starta guiden",
+            "Bygg ditt första nät steg för steg på fem minuter.",
+        ),
+        Choice::Templates => (
+            NodeKind::Router,
+            "Öppna en labb",
+            "Välj ett färdigt nät att utforska och ändra.",
+        ),
+        Choice::Empty => (
+            NodeKind::Switch,
+            "Tom ritning",
+            "Börja från grunden med egna enheter och kablar.",
+        ),
     };
-    let stroke = if resp.hovered() {
-        Stroke::new(1.5, color)
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 132.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    let color = kind_color(kind, theme);
+    let v = ui.visuals();
+    let (fill, stroke) = if resp.hovered() || resp.has_focus() {
+        (v.widgets.hovered.bg_fill, Stroke::new(1.5, color))
     } else {
-        v.widgets.inactive.bg_stroke
+        (v.faint_bg_color, v.window_stroke)
     };
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
-    let icon = Rect::from_center_size(rect.center_top() + vec2(0.0, 34.0), Vec2::splat(44.0));
-    super::canvas::paint_icon(p, icon, kind, color);
+    p.rect(rect, 10, fill, stroke, StrokeKind::Inside);
+    let c = rect.min + vec2(27.0, 27.0);
+    let pen = Stroke::new(1.8, color);
+    // Bok, staplade ritningar och plustecken.
+    match choice {
+        Choice::Guide => {
+            for dx in [-10.0, 10.0] {
+                p.add(egui::Shape::line(
+                    vec![
+                        c + vec2(0., 8.),
+                        c + vec2(dx, 5.),
+                        c + vec2(dx, -9.),
+                        c + vec2(0., -6.),
+                        c + vec2(0., 8.),
+                    ],
+                    pen,
+                ));
+            }
+        }
+        Choice::Templates => {
+            let layer = [c + vec2(-11., -2.), c + vec2(0., 3.), c + vec2(11., -2.)];
+            p.add(egui::Shape::closed_line(
+                vec![layer[0], layer[1], layer[2], c - vec2(0., 8.)],
+                pen,
+            ));
+            p.add(egui::Shape::line(layer.map(|x| x + vec2(0., 5.)).to_vec(), pen));
+        }
+        Choice::Empty => {
+            for delta in [vec2(9., 0.), vec2(0., 9.)] {
+                p.line_segment([c - delta, c + delta], pen);
+            }
+        }
+    }
+    p.arrow(rect.right_top() + vec2(-34., 27.), vec2(16., 0.), pen);
     p.text(
-        rect.center_top() + vec2(0.0, 70.0),
-        Align2::CENTER_TOP,
+        rect.min + vec2(16., 49.),
+        Align2::LEFT_TOP,
         title,
-        FontId::proportional(15.0),
+        FontId::proportional(17.),
         v.strong_text_color(),
     );
     let g = p.layout(
-        text.to_string(),
-        FontId::proportional(12.0),
+        text.into(),
+        FontId::proportional(13.5),
         v.weak_text_color(),
-        width - 20.0,
+        width - 32.0,
     );
-    p.galley(pos_below(rect, &g), g, v.weak_text_color());
+    p.galley(rect.min + vec2(16., 78.), g, v.weak_text_color());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn pos_below(rect: Rect, g: &egui::Galley) -> egui::Pos2 {
-    egui::pos2(rect.center().x - g.size().x / 2.0, rect.min.y + 94.0)
+fn system_check(ui: &mut Ui, missing: &[&Tool], has_kvm: bool, action: &mut Option<WelcomeAction>) {
+    let required = missing.iter().filter(|t| t.required).count();
+    let summary = if required == 1 {
+        "Ett obligatoriskt verktyg saknas".to_owned()
+    } else if required > 0 {
+        format!("{} obligatoriska verktyg saknas", required)
+    } else if missing.len() == 1 {
+        "Ett valfritt verktyg saknas".to_owned()
+    } else if missing.is_empty() {
+        "Alla verktyg finns".to_owned()
+    } else {
+        format!(
+            "Grundkraven är uppfyllda. {} valfria verktyg saknas.",
+            missing.len()
+        )
+    };
+    let color = if required > 0 {
+        ui.visuals().warn_fg_color
+    } else {
+        ui.visuals().text_color()
+    };
+    egui::CollapsingHeader::new(RichText::new(format!("Kontroll av datorn   ·   {summary}")).color(color))
+        .id_salt("system_check")
+        .show(ui, |ui| {
+            let mut packages = Vec::new();
+            for t in missing {
+                let tag = if t.manual {
+                    "valfritt, se Azure i verktygsraden"
+                } else if t.required {
+                    "obligatoriskt"
+                } else {
+                    "valfritt"
+                };
+                ui.label(format!("{} ({tag}) – {}", t.cmd, t.why));
+                if !t.manual && !t.package.is_empty() && !packages.iter().any(|p| p == t.package) {
+                    packages.push(t.package.to_owned());
+                }
+            }
+            if !packages.is_empty() && ui.button("Installera det som saknas").clicked() {
+                *action = Some(WelcomeAction::InstallPackages(packages));
+            }
+            ui.weak(if has_kvm {
+                "KVM finns och kan snabba upp virtuella maskiner."
+            } else {
+                "KVM saknas. Virtuella maskiner kan ta några minuter att starta."
+            });
+        });
 }
 
-/// Visar välkomstfönstret mitt i fönstret. `missing` är det som saknas
-/// (`deps::missing()`), `has_kvm` om VM:ar går snabbt. Returnerar ett val när
-/// användaren klickat.
-pub fn show(ctx: &egui::Context, missing: &[&Tool], has_kvm: bool) -> Option<WelcomeAction> {
+/// Välkomstfönstret håller anslutning och redigering i bakgrunden tills ett val gjorts.
+pub fn show(ctx: &egui::Context, missing: &[&Tool], has_kvm: bool, theme: Theme) -> Option<WelcomeAction> {
     let mut action = None;
-    let list_id = egui::Id::unique("natlabb_welcome_templates");
-    let show_list = ctx.data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
-    egui::Window::new("Välkommen till Nätlabb")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(620.0)
+    let id = egui::Id::unique("natlabb_welcome");
+    let list_id = id.with("templates");
+    let mut list = ctx.data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
+    let frame = egui::Frame::window(&ctx.global_style())
+        .corner_radius(16)
+        .inner_margin(24);
+    let modal = egui::Modal::new(id)
+        .frame(frame)
+        .backdrop_color(egui::Color32::from_black_alpha(148))
         .show(ctx, |ui| {
-            let h = (ctx.content_rect().height() - 80.0).max(200.0);
-            // min_scrolled_height: annars krymper rutan till 64 px när innehållet
-            // är högre än vad fönstret hann mäta upp första bildrutan.
-            egui::ScrollArea::vertical().max_height(h).min_scrolled_height(h).show(ui, |ui| {
+            ui.set_width((ctx.content_rect().width() - 84.0).clamp(340.0, 680.0));
+            let height = (ctx.content_rect().height() - 90.0).max(170.0);
+            ui.set_max_height(height);
+            egui::ScrollArea::vertical().id_salt(("welcome", list)).max_height(height).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Välkommen till Nätlabb");
+                    let title = if list { "Välj en labb" } else { "Välkommen till Nätlabb" };
+                    ui.label(RichText::new(title).size(27.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Stäng").clicked() {
+                        if ui.button("×").on_hover_text("Stäng (Esc)").clicked() {
                             action = Some(WelcomeAction::Close);
                         }
                     });
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    "Du ritar ett nät med datorer, switchar och kablar \u{2013} och Nätlabb bygger det på riktigt i Linux, \
-                     så att du kan pinga, fånga trafik och felsöka precis som i labbarna.",
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Obs: Nätlabb ändrar datorns nät och kör som root. Använd en labbdator eller en virtuell maskin. \
-                         Allt som byggts försvinner när du trycker på Töm.",
-                    )
-                    .color(Color32::from_rgb(235, 190, 80)),
-                );
-                ui.add_space(10.0);
-
-                let w = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
-                ui.horizontal(|ui| {
-                    if card(ui, w, NodeKind::Pc, Color32::from_rgb(120, 155, 255), "Gå igenom guiden (5 min)", "Vi bygger ett första nät tillsammans, steg för steg.") {
-                        action = Some(WelcomeAction::StartTutorial);
+                if list {
+                    if ui.link("Tillbaka").clicked() {
+                        list = false;
                     }
-                    if card(ui, w, NodeKind::Router, Color32::from_rgb(255, 165, 70), "Öppna en labb", "Färdiga nät att utforska och ändra på.") {
-                        ctx.data_mut(|d| d.insert_temp(list_id, !show_list));
-                    }
-                    if card(ui, w, NodeKind::Switch, Color32::from_rgb(90, 205, 140), "Börja med en tom ritning", "Rita ditt eget nät från början.") {
-                        action = Some(WelcomeAction::Empty);
-                    }
-                });
-
-                ui.add_space(6.0);
-                if ui.button("Öppna övningarna (Academy)").clicked() {
-                    action = Some(WelcomeAction::OpenAcademy);
-                }
-
-                if show_list {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Välj en labb").strong());
+                    ui.add_space(6.0);
                     for t in templates::all() {
-                        let r = ui.add(egui::Button::new(egui::RichText::new(t.title).strong()).min_size(vec2(ui.available_width(), 0.0)));
-                        ui.label(egui::RichText::new(t.description).weak().small());
+                        let r = ui.add(egui::Button::new(RichText::new(t.title).strong())
+                            .min_size(vec2(ui.available_width(), 32.0)));
+                        ui.weak(t.description);
+                        ui.add_space(5.0);
                         if r.clicked() {
                             action = Some(WelcomeAction::OpenTemplate(t.id.to_string()));
                         }
                     }
+                    return;
                 }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label(egui::RichText::new("Kontroll av datorn").strong());
-                if missing.is_empty() {
-                    ui.label("Allt som behövs finns.");
-                } else {
-                    for t in missing {
-                        let tag = if t.manual {
-                            " (valfritt, se Nät > Azure…)"
-                        } else if t.required {
-                            " (behövs)"
-                        } else {
-                            " (valfritt)"
-                        };
-                        ui.label(format!("{} \u{2013} {}{tag}", t.cmd, t.why));
-                    }
-                    // Paket som går att installera med apt (inte az, som har en egen knapp).
-                    let mut pk: Vec<String> = Vec::new();
-                    for t in missing.iter().filter(|t| !t.manual && !t.package.is_empty()) {
-                        if !pk.iter().any(|p| p == t.package) {
-                            pk.push(t.package.to_string());
-                        }
-                    }
-                    if !pk.is_empty() && ui.button("Installera det som saknas").clicked() {
-                        action = Some(WelcomeAction::InstallPackages(pk));
-                    }
+                let wide = ui.available_width() >= 610.0;
+                let top = ui.cursor().min;
+                if wide {
+                    let center = top + vec2(ui.available_width() - 151.0, 5.0);
+                    design::network(ui.painter(), center, theme);
                 }
-                if has_kvm {
-                    ui.label("VM:ar går snabbt (KVM finns).");
-                } else {
-                    ui.label("VM:ar går långsamt här (KVM saknas) \u{2013} de fungerar men startar på några minuter.");
+                ui.allocate_ui(vec2(if wide { 380.0 } else { ui.available_width() }, 0.0), |ui| {
+                    ui.label(RichText::new("Rita ett nät och bygg det i Linux. Koppla ihop datorer, följ trafiken och testa dina inställningar.").size(15.0));
+                });
+                ui.add_space(22.0);
+                let mut options = |ui: &mut Ui| {
+                    let w = if wide { (ui.available_width() - 24.0) / 3.0 } else { ui.available_width() };
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if card(ui, w, theme, Choice::Guide) {
+                        action = Some(WelcomeAction::StartTutorial);
+                    }
+                    if card(ui, w, theme, Choice::Templates) {
+                        list = true;
+                    }
+                    if card(ui, w, theme, Choice::Empty) {
+                        action = Some(WelcomeAction::Empty);
+                    }
+                };
+                if wide { ui.horizontal(options); } else { options(ui); }
+                ui.add_space(6.0);
+                if ui.link("Öppna övningarna i Nätlabb Academy").clicked() {
+                    action = Some(WelcomeAction::OpenAcademy);
                 }
+                ui.add_space(9.0);
+                let warn = ui.visuals().warn_fg_color;
+                egui::Frame::new().fill(warn.gamma_multiply(0.08)).corner_radius(8).inner_margin(12).show(ui, |ui| {
+                    ui.colored_label(warn, "Använd en labbdator eller en virtuell maskin");
+                    ui.set_width(ui.available_width());
+                    ui.label("När du bygger ett nät kör Nätlabb kommandon som root och ändrar datorns nätverk. Välj Töm eller Riv för att ta bort nätet igen.");
+                });
+                ui.add_space(5.0);
+                system_check(ui, missing, has_kvm, &mut action);
             });
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && action.is_none() {
+    if modal.should_close() && action.is_none() {
         action = Some(WelcomeAction::Close);
     }
+    ctx.data_mut(|d| d.insert_temp(list_id, list && action.is_none()));
     action
 }
