@@ -980,7 +980,7 @@ pub(super) fn services_section(
 
             // Läget: pid-filen svarar bara när tjänsten kör.
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if info.applied {
                     let key = format!("svc-run:{id:?}:{i}");
                     want(actions, key.clone(), services::check_argv_for(&node, s, i), 2_000);
@@ -1104,18 +1104,21 @@ pub(super) fn services_section(
         n.ns.services.remove(i);
     }
     if n.creates_netns() {
-        ui.horizontal(|ui| {
-            if ui.button("+ Lägg till webbserver").clicked() {
+        ui.menu_button("+ Lägg till tjänst", |ui| {
+            if ui.button("Webbserver").clicked() {
+                ui.close();
                 n.ns.services.push(Service::default());
             }
-            if ui.button("+ Lägg till DNS-server").clicked() {
+            if ui.button("DNS-server").clicked() {
+                ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Dns,
                     engine: ServiceEngine::Bind9,
                     ..Service::default()
                 });
             }
-            if ui.button("+ Lägg till databasserver").clicked() {
+            if ui.button("Databasserver").clicked() {
+                ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Database,
                     engine: ServiceEngine::Postgres,
@@ -1126,25 +1129,28 @@ pub(super) fn services_section(
                 });
             }
             if ui
-                .button("+ Lägg till IPsec")
+                .button("IPsec")
                 .on_hover_text("En IPsec-tunnel (strongSwan) mot en annan gateway. Slår på vidarebefordran.")
                 .clicked()
             {
                 n.ns.forwarding = true;
+                ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Vpn,
                     engine: ServiceEngine::Strongswan,
                     ..Service::default()
                 });
             }
-            if ui.button("+ Lägg till proxyserver").clicked() {
+            if ui.button("Proxyserver").clicked() {
+                ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Proxy,
                     engine: ServiceEngine::Squid,
                     ..Service::default()
                 });
             }
-            if ui.button("+ Lägg till IDS/IPS").clicked() {
+            if ui.button("IDS/IPS").clicked() {
+                ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Ids,
                     engine: ServiceEngine::Suricata,

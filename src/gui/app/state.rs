@@ -118,6 +118,7 @@ pub struct App {
     pub(super) path: Option<PathBuf>,
     pub(super) dirty: bool,
     pub(super) canvas: CanvasState,
+    pub(super) tool_search: String,
     pub(super) undo: Vec<Topology>,
     pub(super) redo: Vec<Topology>,
     pub(super) last_edit: Option<Instant>,
@@ -125,6 +126,8 @@ pub struct App {
     pub(super) exec: Option<Executor>,
     pub(super) backend: Backend,
     pub(super) applied: Option<Topology>,
+    /// Det verkliga bygget medan `applied` används för en torrkörning.
+    pub(super) before_dry_run: Option<Topology>,
     pub(super) running: Option<RunningPlan>,
     pub(super) bottom: BottomState,
     pub(super) problems: Vec<Problem>,
@@ -184,7 +187,8 @@ impl App {
             .storage
             .and_then(|s| eframe::get_value(s, PREFS_KEY))
             .unwrap_or_default();
-        let applied = state_path()
+        let backend = Backend::detect();
+        let applied = state_path(backend)
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| Topology::from_json(&s).ok());
         let (mut topo, mut path) = (Topology::default(), None);
@@ -216,19 +220,21 @@ impl App {
         let pending_since = (mode == Mode::Direct
             && !direct::same_net(&applied.clone().unwrap_or_default(), &topo))
         .then(Instant::now);
-        let auto_connect = mode == Mode::Direct && Backend::detect() == Backend::Direct;
+        let auto_connect = mode == Mode::Direct && backend == Backend::Direct;
         let mut app = App {
             topo,
             path,
             dirty: false,
             canvas: CanvasState::default(),
+            tool_search: String::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
             skip: Skip::None,
             exec: None,
-            backend: Backend::detect(),
+            backend,
             applied,
+            before_dry_run: None,
             running: None,
             bottom: BottomState::default(),
             problems,

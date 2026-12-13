@@ -67,7 +67,11 @@ impl Default for Prefs {
     }
 }
 
-pub(super) fn state_path() -> Option<PathBuf> {
+pub(super) fn state_path(backend: Backend) -> Option<PathBuf> {
+    // Ingen simulering får skapa, ersätta eller ta bort det sparade nätet.
+    if backend == Backend::DryRun {
+        return None;
+    }
     dirs::state_dir()
         .or_else(dirs::data_local_dir)
         .map(|d| d.join("natlabb").join("applied.json"))
@@ -107,7 +111,7 @@ pub(super) fn expand_home(s: &str) -> PathBuf {
 
 impl App {
     pub(super) fn save_state(&mut self) {
-        let Some(p) = state_path() else { return };
+        let Some(p) = state_path(self.backend) else { return };
         match &self.applied {
             Some(t) => {
                 if let Some(dir) = p.parent() {
@@ -127,6 +131,11 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dry_run_never_uses_saved_network() {
+        assert_eq!(state_path(Backend::DryRun), None);
+    }
 
     #[test]
     fn old_prefs_without_progress_still_load() {

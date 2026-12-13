@@ -57,7 +57,7 @@ GLIBC=$(readelf -V "$ROOT/usr/bin/natlabb" | grep -o 'Name: GLIBC_[0-9.]*' | sed
 DEPENDS="libc6 (>= $GLIBC), libgcc-s1, libgl1, libegl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, iproute2, curl"
 SIZE=$(du -sk "$ROOT" | cut -f1)
 
-mkdir -p "$ROOT/DEBIAN"
+install -d -m755 "$ROOT/DEBIAN"
 cat > "$ROOT/DEBIAN/control" <<CONTROL
 Package: natlabb
 Version: $VERSION
@@ -81,6 +81,7 @@ Description: rita ett nät och bygg det på riktigt i Linux
  Programmet ändrar datorns nät som root. Använd det i en VM eller på en
  labbdator.
 CONTROL
+chmod 644 "$ROOT/DEBIAN/control"
 
 dpkg-deb --root-owner-group --build "$ROOT" "$PKG.deb" >/dev/null
 (cd "$(dirname "$PKG")" && sha256sum "$(basename "$PKG").deb" > "$(basename "$PKG").deb.sha256")

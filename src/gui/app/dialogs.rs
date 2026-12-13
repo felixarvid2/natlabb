@@ -534,7 +534,9 @@ impl App {
             .default_width(600.0)
             .show(ctx, |ui| {
                 ui.label(RichText::new(p.summary()).strong());
-                ui.label(if update {
+                ui.label(if self.backend == Backend::DryRun {
+                    "Torrkörning. Datorns nätverk påverkas inte."
+                } else if update {
                     "Uppdatering av det byggda nätet: bara skillnaden mot det som är byggt körs."
                 } else {
                     "Nytt nät: allt nedan skapas på datorn."

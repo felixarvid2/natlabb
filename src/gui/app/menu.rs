@@ -5,6 +5,8 @@ use super::*;
 impl App {
     pub(super) fn menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
+            crate::gui::design::brand(ui);
+            ui.separator();
             ui.menu_button("Arkiv", |ui| {
                 if ui.add(egui::Button::new("Ny").shortcut_text("Ctrl+N")).clicked() {
                     self.request(After::New);
@@ -272,6 +274,36 @@ impl App {
                     &mut self.prefs.check_updates,
                     "Sök efter uppdateringar automatiskt",
                 );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.ai_connected() {
+                    ui.colored_label(green(ui.visuals().dark_mode), "AI ansluten")
+                        .on_hover_text("En AI-assistent är kopplad till Nätlabb");
+                    ui.separator();
+                }
+                if self.exec_alive() {
+                    let who = match (self.backend, self.exec.as_ref().and_then(|e| e.helper_uid())) {
+                        (Backend::DryRun, _) => "Ansluten (torrkörning)".to_owned(),
+                        (_, Some(uid)) => format!("Ansluten som {}", user_label(uid)),
+                        _ => "Ansluten".to_owned(),
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(who).color(green(ui.visuals().dark_mode))).truncate(),
+                    );
+                    ui.separator();
+                }
+                let name = self
+                    .path
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or("Namnlös ritning".into());
+                let file = if self.dirty {
+                    format!("•  {name}")
+                } else {
+                    name.into_owned()
+                };
+                ui.add(egui::Label::new(RichText::new(file).weak()).truncate());
             });
         });
     }

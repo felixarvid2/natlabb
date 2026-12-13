@@ -36,6 +36,7 @@ impl App {
     pub(super) fn inspector_actions(&mut self, ctx: &egui::Context, actions: Vec<InspectorAction>) {
         for a in actions {
             match a {
+                InspectorAction::OpenOverview => self.ov.panel.open = true,
                 InspectorAction::StartVm(n) => self.vm_start(n, None),
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),
                 InspectorAction::StopVm(n) => self.vm_stop(n),

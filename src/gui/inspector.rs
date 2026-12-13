@@ -79,6 +79,7 @@ pub struct AzureUi<'a> {
 /// Saker panelen ber appen göra.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
+    OpenOverview,
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -141,13 +142,14 @@ pub fn show(
     info: &InspectorInfo<'_>,
 ) -> Vec<InspectorAction> {
     let mut actions = Vec::new();
-    egui::ScrollArea::vertical()
-        .id_salt("inspector_scroll")
+    // Breda tabeller ska kunna rullas utan att trycka undan ritytan.
+    egui::ScrollArea::both()
+        .id_salt(("inspector_scroll", selection))
         .auto_shrink([false, false])
         .show(ui, |ui| match selection {
             Selection::Node(id) if topo.node(id).is_some() => node_view(ui, topo, id, info, &mut actions),
             Selection::Link(id) if topo.link(id).is_some() => link_view(ui, topo, id, info, &mut actions),
-            _ => nothing_view(ui, topo, info),
+            _ => nothing_view(ui, topo, info, &mut actions),
         });
     actions
 }
@@ -483,10 +485,17 @@ fn subif_list(ui: &mut egui::Ui, key: (LinkId, NodeId), parent: &str, subs: &mut
     }
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).strong().size(14.0));
+fn title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).strong().size(17.0));
+    ui.add_space(2.0);
     ui.separator();
+    ui.add_space(3.0);
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(7.0);
+    ui.separator();
+    ui.label(RichText::new(text).strong().size(14.5));
 }
 
 fn red(ui: &egui::Ui) -> Color32 {
@@ -550,13 +559,59 @@ fn dev_combo(
 // ---------------------------------------------------------------------------
 // Inget markerat
 
-fn nothing_view(ui: &mut egui::Ui, topo: &mut Topology, info: &InspectorInfo<'_>) {
-    heading(ui, "Nätet");
+fn nothing_view(
+    ui: &mut egui::Ui,
+    topo: &mut Topology,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Nätet").strong().size(17.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .link("Visa översikt")
+                .on_hover_text("Öppna nätverksöversikten")
+                .clicked()
+            {
+                actions.push(InspectorAction::OpenOverview);
+            }
+        });
+    });
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .inner_margin(10)
+        .corner_radius(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 3.0 * ui.spacing().item_spacing.x) * 0.5;
+                for (i, (label, count)) in [("Enheter", topo.nodes.len()), ("Kablar", topo.links.len())]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(width);
+                            ui.label(RichText::new(count.to_string()).strong().size(19.0));
+                            ui.weak(label);
+                        },
+                    );
+                }
+            });
+        });
+    ui.add_space(7.0);
     ui.label("Namn");
     ui.add(
         egui::TextEdit::singleline(&mut topo.name)
             .desired_width(f32::INFINITY)
-            .hint_text("natverk"),
+            .margin(egui::Margin::symmetric(8, 6))
+            .hint_text("Nätets namn"),
     );
     ui.add_space(4.0);
     ui.label("Anteckningar");
@@ -564,16 +619,10 @@ fn nothing_view(ui: &mut egui::Ui, topo: &mut Topology, info: &InspectorInfo<'_>
         egui::TextEdit::multiline(&mut topo.notes)
             .desired_width(f32::INFINITY)
             .desired_rows(6)
+            .margin(egui::Margin::symmetric(8, 6))
             .hint_text("Egna anteckningar om labben"),
     );
-    ui.add_space(6.0);
-    ui.label(format!(
-        "{} enheter, {} kablar",
-        topo.nodes.len(),
-        topo.links.len()
-    ));
-
-    heading(ui, "Problem");
+    heading(ui, "Kontroll av nätet");
     let errors = info
         .problems
         .iter()
@@ -581,7 +630,25 @@ fn nothing_view(ui: &mut egui::Ui, topo: &mut Topology, info: &InspectorInfo<'_>
         .count();
     let warnings = info.problems.len() - errors;
     if info.problems.is_empty() {
-        ui.label("Inga problem hittades.");
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(15.0), egui::Sense::hover());
+            let c = r.center();
+            let color = if ui.visuals().dark_mode {
+                Color32::from_rgb(99, 215, 162)
+            } else {
+                Color32::from_rgb(12, 118, 74)
+            };
+            ui.painter().circle_stroke(c, 7.0, egui::Stroke::new(1.4, color));
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    c - egui::vec2(3.5, 0.),
+                    c + egui::vec2(-1., 2.5),
+                    c + egui::vec2(3.5, -2.5),
+                ],
+                egui::Stroke::new(1.5, color),
+            ));
+            ui.colored_label(color, "Inga problem hittades");
+        });
     } else {
         ui.label(format!("{errors} fel, {warnings} varningar"));
         for p in info.problems.iter().take(6) {
@@ -612,9 +679,10 @@ fn node_view(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    let Some(kind) = topo.node(id).map(|n| n.kind) else {
+    let Some(node) = topo.node(id) else {
         return;
     };
+    let kind = node.kind;
     let ifnames = node_ifnames(topo, id);
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
@@ -624,7 +692,12 @@ fn node_view(
     let mut suggest_vm = false;
     let mut remove = false;
 
-    heading(ui, "Enhet");
+    let label = if node.appliance.is_none() {
+        kind.label()
+    } else {
+        node.appliance.label()
+    };
+    title(ui, label);
     if let Some(n) = topo.node_mut(id) {
         egui::Grid::new(("node_grid", id))
             .num_columns(2)
@@ -633,9 +706,11 @@ fn node_view(
                 ui.label("Namn");
                 ui.add(egui::TextEdit::singleline(&mut n.name).desired_width(190.0));
                 ui.end_row();
-                ui.label("Sort");
-                ui.label(kind.label());
-                ui.end_row();
+                if label != kind.label() {
+                    ui.label("Sort");
+                    ui.label(kind.label());
+                    ui.end_row();
+                }
             });
         if n.name.trim().is_empty() {
             ui.colored_label(red(ui), "Enheten måste ha ett namn.");
@@ -972,7 +1047,7 @@ fn link_view(
     let Some((a, b)) = topo.link(id).map(|l| (l.a.node, l.b.node)) else {
         return;
     };
-    heading(ui, "Kabel");
+    title(ui, "Kabel");
     for node in [a, b] {
         let title = end_title(topo, id, node, false);
         end_editor(ui, topo, id, node, info, &title, false, actions);

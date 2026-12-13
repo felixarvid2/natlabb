@@ -1,19 +1,26 @@
 //! Verktygsraden överst och verktygspanelen till vänster (enhetstyper, kabel, markering).
 
 use super::*;
+use crate::gui::{design, overview_win::kind_color};
 use crate::model::Appliance;
+use egui::{Align, Layout, Rect, Stroke, vec2};
 
 impl App {
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, changed_since_build: bool) {
-        let dark = ui.visuals().dark_mode;
+        let narrow = ui.available_width() < 985.0;
+        ui.spacing_mut().interact_size.y = 28.0;
+        ui.spacing_mut().button_padding.x = 10.0;
         ui.horizontal(|ui| {
-            let idle = self.running.is_none();
+            let idle = self.running.is_none() && !self.tx.busy();
             let direct = self.mode == Mode::Direct;
+            let dry = self.backend == Backend::DryRun;
             // Läge.
             let mut want = None;
-            let rd = ui
-                .selectable_label(direct, "Bygg direkt")
-                .on_hover_text("Varje ändring i ritningen byggs på datorn direkt");
+            let rd = ui.selectable_label(direct, "Bygg direkt").on_hover_text(if dry {
+                "Varje ändring simuleras direkt"
+            } else {
+                "Varje ändring i ritningen byggs på datorn direkt"
+            });
             self.feat.rects.retain(|(h, _)| *h != Highlight::BuildButton);
             self.feat.rects.push((Highlight::BuildButton, rd.rect));
             if rd.clicked() {
@@ -31,11 +38,14 @@ impl App {
             }
             ui.separator();
             if !direct {
-                let build =
-                    egui::Button::new(RichText::new("Bygg").strong()).fill(ui.visuals().selection.bg_fill);
+                let build = design::primary(ui, "Bygg");
                 if ui
                     .add_enabled(idle, build)
-                    .on_hover_text("Bygg nätet på riktigt (F5)")
+                    .on_hover_text(if dry {
+                        "Simulera bygget (F5)"
+                    } else {
+                        "Bygg nätet på riktigt (F5)"
+                    })
                     .clicked()
                 {
                     self.build();
@@ -46,7 +56,11 @@ impl App {
                     idle && self.applied.is_some(),
                     egui::Button::new(if direct { "Töm" } else { "Riv" }),
                 )
-                .on_hover_text("Riv det byggda nätet")
+                .on_hover_text(if dry {
+                    "Ta bort det simulerade nätet"
+                } else {
+                    "Riv det byggda nätet"
+                })
                 .clicked()
             {
                 self.teardown();
@@ -58,267 +72,307 @@ impl App {
             {
                 self.open_script_dialog();
             }
-            // Läge.
-            let direct_chip = self.direct_chip(dark);
-            let (text, color) = match (&self.running, &self.applied) {
-                _ if direct => direct_chip,
-                (Some(r), _) => (
-                    format!(
-                        "{}… {}/{}",
-                        if r.build { "Bygger" } else { "River" },
-                        r.done.min(r.total),
-                        r.total
-                    ),
-                    amber(dark),
-                ),
-                (None, _) if self.script_job.is_some() => {
-                    (format!("Skript: {}…", self.bottom.script_name), amber(dark))
-                }
-                (None, None) => ("Inte byggt".to_string(), ui.visuals().weak_text_color()),
-                (None, Some(_)) if changed_since_build => ("Ändrat sedan bygget".to_string(), amber(dark)),
-                (None, Some(_)) => ("Byggt".to_string(), green(dark)),
-            };
-            let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 5.0, color);
-            ui.label(RichText::new(text).color(color).strong());
-            if let Some(r) = &self.running {
-                ui.add(egui::ProgressBar::new(r.done as f32 / r.total.max(1) as f32).desired_width(120.0));
+            if !narrow {
+                ui.separator();
+                self.build_status(ui, changed_since_build);
             }
-            if direct {
-                if let Some(c) = &self.last_change {
-                    // Kort, så att resten av verktygsraden får plats.
-                    let short: String = if c.chars().count() > 40 {
-                        c.chars().take(39).chain(std::iter::once('…')).collect()
-                    } else {
-                        c.clone()
-                    };
-                    ui.weak(short).on_hover_text(format!("Senaste ändring: {c}"));
-                }
-            } else if self.applied.is_some() && self.running.is_none() {
-                ui.weak("Nätet finns kvar tills du river det.");
-            }
-            ui.separator();
-            ui.label("Rättigheter:");
-            let before = self.backend;
-            egui::ComboBox::from_id_salt("backend")
-                .selected_text(self.backend.label())
-                .show_ui(ui, |ui| {
-                    for b in [Backend::Direct, Backend::Sudo, Backend::Pkexec, Backend::DryRun] {
-                        ui.selectable_value(&mut self.backend, b, b.label());
-                    }
-                });
-            if before != self.backend {
-                self.kill_jobs();
-                self.script_job = None;
-                self.bottom.script_running = false;
-                self.exec = None;
-            }
-            if self.exec_alive() {
-                let who = match (self.backend, self.exec.as_ref().and_then(|e| e.helper_uid())) {
-                    (Backend::DryRun, _) => "Ansluten (torrkörning)".to_string(),
-                    (_, Some(uid)) => format!("Ansluten som {}", user_label(uid)),
-                    (_, None) => "Ansluten".to_string(),
-                };
-                ui.label(RichText::new(who).color(green(dark)));
-            } else {
-                ui.label(RichText::new("Inte ansluten").color(ui.visuals().weak_text_color()));
-                if ui
-                    .add_enabled(self.connect.is_none(), egui::Button::new("Anslut"))
-                    .clicked()
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !self.exec_alive()
+                    && ui
+                        .add_enabled(self.connect.is_none(), design::primary(ui, "Anslut"))
+                        .on_hover_text(if dry {
+                            "Starta en torrkörning utan att ändra datorns nätverk."
+                        } else if direct && self.pending_since.is_some() {
+                            "När du ansluter byggs väntande ändringar direkt."
+                        } else {
+                            "Anslut till hjälpprogrammet för att kunna bygga nätet."
+                        })
+                        .clicked()
                 {
                     self.connect = Some((Then::Nothing, 0));
                 }
-            }
-            if ui
-                .button(RichText::new("Azure").color(Color32::from_rgb(70, 160, 235)))
-                .on_hover_text("Logga in i Azure och koppla in dina VM:ar i nätet")
-                .clicked()
-            {
-                self.az.win.open = true;
-            }
-            if self.ai_connected() {
+                let can_switch = idle
+                    && !self.confirm_riv
+                    && self.confirm_mode.is_none()
+                    && self.pending_replace.is_none()
+                    && self.connect.is_none()
+                    && self.discover_rx.is_none()
+                    && self.pending_discovered.is_none()
+                    && self.script_job.is_none();
+                ui.add_enabled_ui(can_switch, |ui| self.backend_picker(ui))
+                    .response
+                    .on_disabled_hover_text("Vänta tills den pågående åtgärden är klar.");
+                if !narrow {
+                    ui.label("Rättigheter");
+                }
                 ui.separator();
-                ui.label(RichText::new("AI ansluten").color(green(dark)))
-                    .on_hover_text("En AI-assistent är kopplad till Nätlabb (Hjälp, Koppla en AI)");
-            }
-            ui.separator();
-            let name = self
-                .path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "(namnlös)".into());
-            ui.label(format!("{name}{}", if self.dirty { " *" } else { "" }));
+                if ui
+                    .button(RichText::new("Azure").color(kind_color(NodeKind::Azure, self.theme())))
+                    .on_hover_text("Logga in i Azure och koppla in dina VM:ar i nätet")
+                    .clicked()
+                {
+                    self.az.win.open = true;
+                }
+                if !narrow
+                    && direct
+                    && let Some(c) = &self.last_change
+                {
+                    ui.add(egui::Label::new(RichText::new(c).weak()).truncate())
+                        .on_hover_text(format!("Senaste ändring: {c}"));
+                }
+            });
         });
+        if narrow {
+            ui.horizontal(|ui| self.build_status(ui, changed_since_build));
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn tool_button(
-        ui: &mut egui::Ui,
-        selected: bool,
-        label: &str,
-        kind: Option<NodeKind>,
-        appliance: Option<Appliance>,
-        cable: bool,
-        sub: &str,
-        tip: &str,
-    ) -> egui::Response {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
-        let v = ui.visuals();
-        let bg = if selected {
-            Some(v.selection.bg_fill)
-        } else if resp.hovered() {
-            Some(v.widgets.hovered.bg_fill)
-        } else {
-            None
+    fn build_status(&self, ui: &mut egui::Ui, changed_since_build: bool) {
+        let dark = ui.visuals().dark_mode;
+        let (text, color) = match (&self.running, &self.applied) {
+            _ if self.mode == Mode::Direct => self.direct_chip(dark, changed_since_build),
+            (Some(r), _) => (
+                format!(
+                    "{}… {}/{}",
+                    if r.build { "Bygger" } else { "River" },
+                    r.done.min(r.total),
+                    r.total
+                ),
+                amber(dark),
+            ),
+            (None, _) if self.script_job.is_some() => ("Kör skript…".to_owned(), amber(dark)),
+            (None, None) => ("Inte byggt".to_owned(), ui.visuals().weak_text_color()),
+            (None, Some(_)) if changed_since_build => ("Ändrat sedan bygget".to_owned(), amber(dark)),
+            (None, Some(_)) if self.backend == Backend::DryRun => ("Simulerat".to_owned(), amber(dark)),
+            (None, Some(_)) => ("Byggt".to_owned(), green(dark)),
         };
-        let fg = if selected {
-            v.selection.stroke.color
-        } else {
-            v.text_color()
-        };
-        let strong = v.strong_text_color();
-        let v_weak = v.weak_text_color();
-        if let Some(bg) = bg {
-            ui.painter().rect_filled(rect, 4.0, bg);
+        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 4.0, color);
+        let response = ui.colored_label(color, text);
+        if self.script_job.is_some() {
+            response.on_hover_text(&self.bottom.script_name);
+        } else if self.backend != Backend::DryRun && self.applied.is_some() && self.mode == Mode::Manual {
+            response.on_hover_text("Nätet finns kvar tills du river det.");
         }
-        let icon = egui::Rect::from_min_size(rect.min + Vec2::new(4.0, 3.0), Vec2::splat(32.0));
-        match (kind, appliance) {
-            (Some(k), _) => canvas::paint_icon(ui.painter(), icon, k, if selected { fg } else { strong }),
-            (None, Some(a)) => {
-                canvas::paint_appliance_icon(ui.painter(), icon, a, if selected { fg } else { strong })
-            }
-            (None, None) if cable => {
-                ui.painter().line_segment(
-                    [
-                        icon.left_bottom() + Vec2::new(3.0, -6.0),
-                        icon.right_top() + Vec2::new(-3.0, 6.0),
-                    ],
-                    egui::Stroke::new(2.5, fg),
-                );
-            }
-            (None, None) => {
-                ui.painter().text(
-                    icon.center(),
-                    Align2::CENTER_CENTER,
-                    "^",
-                    FontId::proportional(22.0),
-                    fg,
-                );
-            }
+        if let Some(r) = &self.running
+            && ui.available_width() > 465.0
+        {
+            ui.add(egui::ProgressBar::new(r.done as f32 / r.total.max(1) as f32).desired_width(90.0));
         }
-        if sub.is_empty() {
-            ui.painter().text(
-                egui::pos2(icon.right() + 8.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(14.0),
-                fg,
-            );
-        } else {
-            ui.painter().text(
-                egui::pos2(icon.right() + 8.0, rect.center().y - 7.0),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(14.0),
-                fg,
-            );
-            ui.painter().text(
-                egui::pos2(icon.right() + 8.0, rect.center().y + 9.0),
-                Align2::LEFT_CENTER,
-                sub,
-                FontId::proportional(10.5),
-                v_weak,
-            );
-        }
-        if tip.is_empty() {
-            resp
-        } else {
-            resp.on_hover_text(tip)
+    }
+
+    fn backend_picker(&mut self, ui: &mut egui::Ui) {
+        let mut next = self.backend;
+        egui::ComboBox::from_id_salt("backend")
+            .width(112.0)
+            .selected_text(self.backend.label())
+            .show_ui(ui, |ui| {
+                for b in [Backend::Direct, Backend::Sudo, Backend::Pkexec, Backend::DryRun] {
+                    ui.selectable_value(&mut next, b, b.label());
+                }
+            })
+            .response
+            .on_hover_text("Rättigheter för att bygga nätet");
+        if next != self.backend {
+            self.change_backend(next);
         }
     }
 
     pub(super) fn tools_panel(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.label(RichText::new("Verktyg").strong());
-        if Self::tool_button(
-            ui,
-            self.canvas.tool == Tool::Select,
-            "Markera",
-            None,
-            None,
-            false,
-            "",
-            "Klicka på enheter och kablar för att välja dem och flytta dem",
-        )
-        .clicked()
-        {
-            self.canvas.tool = Tool::Select;
-            self.canvas.cable_from = None;
-        }
-        let cable = Self::tool_button(
-            ui,
-            self.canvas.tool == Tool::Cable,
-            "Kabel",
-            None,
-            None,
-            true,
-            "",
-            "Klicka på två enheter för att koppla ihop dem. Du kan också dra från en enhet till en annan",
-        );
-        self.feat.rects.retain(|(h, _)| *h != Highlight::CableTool);
-        self.feat.rects.push((Highlight::CableTool, cable.rect));
-        if cable.clicked() {
-            self.canvas.tool = Tool::Cable;
-            self.canvas.cable_from = None;
-        }
-        ui.add_space(6.0);
-        ui.separator();
-        ui.label(RichText::new("Enheter").strong());
-        egui::ScrollArea::vertical().id_salt("tools_scroll").show(ui, |ui| {
-            for kind in NodeKind::ALL {
-                let (sub, tip) = features::kind_help(kind);
-                let r = Self::tool_button(
-                    ui,
-                    self.canvas.tool == Tool::Place(kind),
-                    kind.label(),
-                    Some(kind),
-                    None,
-                    false,
-                    sub,
-                    tip,
-                );
-                self.feat.rects.retain(|(h, _)| *h != Highlight::Palette(kind));
-                self.feat.rects.push((Highlight::Palette(kind), r.rect));
+        let theme = self.theme();
+        ui.label(RichText::new("Verktyg").strong().size(16.0));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            for tool in [Tool::Select, Tool::Cable] {
+                let r = tool_button(ui, tool, self.canvas.tool == tool, theme, width);
+                if tool == Tool::Cable {
+                    self.feat.rects.retain(|(h, _)| *h != Highlight::CableTool);
+                    self.feat.rects.push((Highlight::CableTool, r.rect));
+                }
                 if r.clicked() {
-                    self.canvas.tool = Tool::Place(kind);
+                    self.canvas.tool = tool;
                     self.canvas.cable_from = None;
                 }
             }
-            ui.add_space(6.0);
-            ui.label(RichText::new("Förinställningar").strong());
-            for appliance in Appliance::ALL {
-                let (sub, tip) = appliance.help();
-                let r = Self::tool_button(
-                    ui,
-                    matches!(self.canvas.tool, Tool::PlaceAppliance(a) if a == appliance),
-                    appliance.label(),
-                    None,
-                    Some(appliance),
-                    false,
-                    sub,
-                    tip,
-                );
-                if r.clicked() {
-                    self.canvas.tool = Tool::PlaceAppliance(appliance);
-                    self.canvas.cable_from = None;
-                }
-            }
-            ui.add_space(8.0);
-            ui.weak(
-                "Välj en enhet och klicka i ritytan för att placera den. Välj Kabel och klicka på två enheter. \
-                 Dubbelklicka på en enhet för att öppna en konsol, högerklicka för fler val.",
-            );
         });
+        ui.add_space(4.0);
+        ui.separator();
+        let mut reset_scroll = false;
+        ui.horizontal(|ui| {
+            let width = if self.tool_search.is_empty() {
+                ui.available_width()
+            } else {
+                ui.available_width() - 34.0
+            };
+            reset_scroll = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.tool_search)
+                        .desired_width(width)
+                        .margin(egui::Margin::symmetric(8, 6))
+                        .hint_text("Sök enhet eller tjänst…"),
+                )
+                .changed();
+            if !self.tool_search.is_empty() && ui.button("×").on_hover_text("Rensa sökning").clicked() {
+                self.tool_search.clear();
+                reset_scroll = true;
+            }
+        });
+        let query = self.tool_search.trim().to_lowercase();
+        let mut scroll = egui::ScrollArea::vertical().id_salt("tools_scroll");
+        if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        self.feat
+            .rects
+            .retain(|(h, _)| !matches!(h, Highlight::Palette(_)));
+        scroll.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut found = false;
+            let devices = NodeKind::ALL.map(Tool::Place);
+            let presets = Appliance::ALL.map(Tool::PlaceAppliance);
+            for (heading, tools) in [
+                ("Enheter", devices.as_slice()),
+                ("Förinställningar", presets.as_slice()),
+            ] {
+                let mut first = true;
+                for &tool in tools {
+                    if !matches_search(tool, &query) {
+                        continue;
+                    }
+                    if first {
+                        ui.add_space(9.0);
+                        ui.label(RichText::new(heading).strong().size(14.0));
+                        ui.add_space(3.0);
+                        first = false;
+                    }
+                    found = true;
+                    let r = tool_button(ui, tool, self.canvas.tool == tool, theme, ui.available_width());
+                    if let Tool::Place(kind) = tool {
+                        self.feat.rects.push((Highlight::Palette(kind), r.rect));
+                    }
+                    if r.clicked() {
+                        self.canvas.tool = tool;
+                        self.canvas.cable_from = None;
+                    }
+                }
+            }
+            if !found {
+                ui.add_space(10.0);
+                ui.weak("Ingen enhet matchar sökningen.");
+            }
+        });
+    }
+}
+
+fn tool_text(tool: Tool) -> (&'static str, &'static str, &'static str) {
+    match tool {
+        Tool::Select => (
+            "Markera",
+            "",
+            "Klicka för att markera, dra för att flytta. Högerklicka för fler val.",
+        ),
+        Tool::Cable => ("Kabel", "", "Klicka på två enheter för att koppla ihop dem."),
+        Tool::Place(k) => {
+            let (sub, tip) = features::kind_help(k);
+            (k.label(), sub, tip)
+        }
+        Tool::PlaceAppliance(a) => {
+            let (sub, tip) = a.help();
+            (a.label(), sub, tip)
+        }
+    }
+}
+
+fn matches_search(tool: Tool, query: &str) -> bool {
+    let (label, sub, tip) = tool_text(tool);
+    query.is_empty()
+        || [label, sub, tip]
+            .iter()
+            .any(|text| text.to_lowercase().contains(query))
+}
+
+fn tool_button(ui: &mut egui::Ui, tool: Tool, selected: bool, theme: Theme, width: f32) -> egui::Response {
+    let (label, sub, tip) = tool_text(tool);
+    let compact = sub.is_empty();
+    let (r, resp) = ui.allocate_exact_size(vec2(width, if compact { 34.0 } else { 43.0 }), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label));
+    let style = ui.style().interact_selectable(&resp, selected);
+    let fg = style.text_color();
+    let p = ui.painter_at(r);
+    if selected || compact || resp.hovered() || resp.has_focus() {
+        let border = if selected {
+            Stroke::new(1.0, ui.visuals().hyperlink_color)
+        } else {
+            style.bg_stroke
+        };
+        p.rect(r, 7, style.bg_fill, border, egui::StrokeKind::Inside);
+    }
+    let center = r.left_center() + vec2(if compact { 18.0 } else { 22.0 }, 0.0);
+    let icon = Rect::from_center_size(center, Vec2::splat(27.0));
+    let color = |kind| if selected { fg } else { kind_color(kind, theme) };
+    match tool {
+        Tool::Place(k) => canvas::paint_icon(&p, icon, k, color(k)),
+        Tool::PlaceAppliance(a) => canvas::paint_appliance_icon(&p, icon, a, color(a.node_kind())),
+        Tool::Cable => {
+            let a = center + vec2(-6.0, 5.0);
+            let b = center + vec2(6.0, -5.0);
+            p.line_segment([a, b], Stroke::new(1.8, fg));
+            for end in [a, b] {
+                p.circle_filled(end, 2.6, fg);
+            }
+        }
+        Tool::Select => {
+            let path = [
+                (-6., -8.),
+                (-3., 6.),
+                (0., 2.),
+                (4., 8.),
+                (7., 6.),
+                (3., 0.),
+                (8., -1.),
+                (-6., -8.),
+            ];
+            p.add(egui::Shape::line(
+                path.map(|(x, y)| center + vec2(x, y)).to_vec(),
+                Stroke::new(1.5, fg),
+            ));
+        }
+    }
+    let origin = r.left_center() + vec2(if compact { 34.0 } else { 45.0 }, 0.0);
+    let title = origin - vec2(0.0, if compact { 0.0 } else { 7.5 });
+    p.text(title, Align2::LEFT_CENTER, label, FontId::proportional(14.0), fg);
+    if !compact {
+        let sub_color = if selected {
+            fg
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        p.text(
+            origin + vec2(0.0, 9.0),
+            Align2::LEFT_CENTER,
+            sub,
+            FontId::proportional(11.5),
+            sub_color,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_uses_name_subtitle_and_help() {
+        assert!(matches_search(Tool::Place(NodeKind::External), "gränssnitt"));
+        assert!(matches_search(Tool::Place(NodeKind::Container), "podman"));
+        assert!(matches_search(
+            Tool::PlaceAppliance(Appliance::Webbserver),
+            "nginx"
+        ));
+        assert!(!matches_search(Tool::Place(NodeKind::Router), "nginx"));
+        assert!(matches_search(Tool::Place(NodeKind::Vm), ""));
     }
 }

@@ -54,8 +54,8 @@ impl Theme {
     /// Ritytans bakgrund.
     pub fn canvas_bg(self) -> Color32 {
         match self {
-            Theme::Mörkt => Color32::from_rgb(24, 27, 33),
-            Theme::Ljust => Color32::from_rgb(244, 246, 249),
+            Theme::Mörkt => Color32::from_rgb(16, 22, 32),
+            Theme::Ljust => Color32::from_rgb(242, 246, 251),
             Theme::HögKontrast => Color32::BLACK,
         }
     }
@@ -111,47 +111,65 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme) {
     } else {
         egui::Visuals::light()
     };
-    match theme {
-        Theme::Mörkt => {
-            v.panel_fill = Color32::from_rgb(24, 27, 33);
-            v.window_fill = Color32::from_rgb(30, 34, 41);
-            v.extreme_bg_color = Color32::from_rgb(17, 19, 24);
-            v.faint_bg_color = Color32::from_rgb(34, 38, 46);
-            v.selection.bg_fill = Color32::from_rgb(40, 110, 160);
-            v.hyperlink_color = Color32::from_rgb(90, 170, 255);
+    let rgb = Color32::from_rgb;
+    if theme == Theme::HögKontrast {
+        v.panel_fill = Color32::BLACK;
+        v.window_fill = Color32::BLACK;
+        v.extreme_bg_color = Color32::BLACK;
+        v.faint_bg_color = Color32::from_gray(28);
+        v.selection.bg_fill = rgb(255, 235, 0);
+        v.selection.stroke = Stroke::new(2.0, Color32::BLACK);
+        v.hyperlink_color = rgb(0, 229, 255);
+        v.weak_text_color = Some(Color32::WHITE);
+        v.window_stroke = Stroke::new(2.0, Color32::WHITE);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::WHITE);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.bg_stroke = Stroke::new(1.5, Color32::WHITE);
+            w.fg_stroke = Stroke::new(1.5, Color32::WHITE);
         }
-        Theme::Ljust => {
-            v.panel_fill = Color32::from_rgb(243, 245, 248);
-            v.window_fill = Color32::WHITE;
-            v.extreme_bg_color = Color32::WHITE;
-            v.faint_bg_color = Color32::from_rgb(234, 238, 244);
-            v.selection.bg_fill = Color32::from_rgb(150, 190, 245);
-            v.hyperlink_color = Color32::from_rgb(0, 90, 200);
-        }
-        Theme::HögKontrast => {
-            v.panel_fill = Color32::BLACK;
-            v.window_fill = Color32::BLACK;
-            v.extreme_bg_color = Color32::BLACK;
-            v.faint_bg_color = Color32::from_rgb(28, 28, 28);
-            v.override_text_color = Some(Color32::WHITE);
-            v.selection.bg_fill = Color32::from_rgb(255, 235, 0);
-            v.selection.stroke = Stroke::new(2.0, Color32::BLACK);
-            v.hyperlink_color = Color32::from_rgb(0, 229, 255);
-            v.window_stroke = Stroke::new(2.0, Color32::WHITE);
-            v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::WHITE);
-            for w in [
-                &mut v.widgets.inactive,
-                &mut v.widgets.hovered,
-                &mut v.widgets.active,
-                &mut v.widgets.open,
-            ] {
-                w.bg_stroke = Stroke::new(1.5, Color32::WHITE);
-                w.fg_stroke = Stroke::new(1.5, Color32::WHITE);
-            }
-            v.widgets.hovered.bg_fill = Color32::from_rgb(60, 60, 60);
-            v.widgets.active.bg_fill = Color32::from_rgb(90, 90, 90);
+        v.widgets.hovered.bg_fill = Color32::from_gray(60);
+        v.widgets.active.bg_fill = Color32::from_gray(90);
+    } else {
+        let pick = |dark, light| if theme.is_dark() { dark } else { light };
+        let line = pick(rgb(49, 62, 80), rgb(211, 221, 231));
+        let text = pick(rgb(210, 220, 234), rgb(40, 54, 75));
+        let strong = pick(rgb(244, 248, 255), rgb(15, 29, 48));
+        let accent = pick(rgb(95, 225, 203), rgb(0, 104, 96));
+        v.panel_fill = pick(rgb(24, 32, 45), Color32::WHITE);
+        v.window_fill = pick(rgb(28, 37, 52), Color32::WHITE);
+        v.window_stroke = Stroke::new(1.0, line);
+        v.weak_text_color = Some(pick(rgb(154, 172, 194), rgb(83, 101, 125)));
+        v.extreme_bg_color = pick(rgb(15, 22, 33), rgb(243, 247, 251));
+        v.faint_bg_color = pick(rgb(34, 45, 62), rgb(238, 243, 249));
+        v.selection.bg_fill = pick(rgb(22, 70, 72), rgb(210, 246, 239));
+        v.selection.stroke = Stroke::new(1.5, accent);
+        v.hyperlink_color = accent;
+        v.warn_fg_color = pick(rgb(255, 198, 104), rgb(145, 80, 5));
+        v.widgets.noninteractive.fg_stroke.color = text;
+        v.widgets.noninteractive.bg_stroke = v.window_stroke;
+        let button = pick(rgb(40, 53, 72), rgb(240, 244, 249));
+        let hover = pick(rgb(50, 67, 89), rgb(225, 235, 245));
+        for (w, fill, border, fg) in [
+            (&mut v.widgets.inactive, button, line, text),
+            (&mut v.widgets.hovered, hover, accent, strong),
+            (&mut v.widgets.active, hover, accent, strong),
+            (&mut v.widgets.open, button, line, strong),
+        ] {
+            w.bg_fill = fill;
+            w.weak_bg_fill = fill;
+            w.bg_stroke = Stroke::new(1.0, border);
+            w.fg_stroke.color = fg;
+            w.corner_radius = CornerRadius::same(6);
+            w.expansion = 0.0;
         }
     }
+    v.window_corner_radius = CornerRadius::same(10);
     let which = if theme.is_dark() {
         egui::Theme::Dark
     } else {
@@ -162,7 +180,14 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme) {
     } else {
         egui::ThemePreference::Light
     });
-    ctx.set_visuals_of(which, v);
+    ctx.style_mut_of(which, |style| {
+        style.visuals = v;
+        style.spacing.window_margin = egui::Margin::same(12);
+        style.spacing.button_padding = vec2(7.0, 4.0);
+        style.spacing.item_spacing = vec2(7.0, 5.0);
+        style.spacing.interact_size.y = 24.0;
+        style.visuals.interact_cursor = Some(CursorIcon::PointingHand);
+    });
 }
 
 /// Färgen för ett enhetsslag. Olika för alla slag i alla teman.
