@@ -1,5 +1,16 @@
 # Ändringslogg
 
+## 0.7.0
+
+- Välkomstfönstret samlar guiden, labbmallarna och en tom ritning. Nätlabb frågar om du vill spara en ändrad ritning innan du börjar på en ny.
+- Sök efter enheter och tjänster i paletten. Verktygsraden anpassar sig till smalare fönster, ritytan har zoomknappar och IP-adresser är lättare att läsa när kablar passerar bakom dem.
+- Anslutningsstatusen visar när hjälpprogrammet är frånkopplat. Torrkörningar i gränssnittet har en egen nätstatus i minnet och lämnar det sparade nätet och byggloggen orörda.
+- Nya tjänster för webb, DNS, lastbalansering, PostgreSQL och proxy. I inspektorn kan du ändra inställningar, se loggar och starta om tjänster.
+- Linux-routrar med NAT och portvidarebefordran, brandväggar med zoner och regler, VLAN och trunkar på Linux-bryggor samt port security på både Linux-bryggor och Open vSwitch.
+- VPN med WireGuard, OpenVPN och IPsec (strongSwan) samt IDS/IPS med Suricata och Snort.
+- Sju nya labbmallar, bland annat Företagsnät, Brandvägg med DMZ och VPN mellan två kontor. Nya felsökningsuppdrag för NAT, brandväggar och DNS.
+- Debianpaketet går nu att bygga även med restriktiva filrättigheter (`umask 0077`).
+
 ## 0.6.0
 
 - Containrar: Docker- och Podman-containrar som enheter i nätet (`Container`). Nätlabb startar dem med `--network none`, kopplar in namnrymden och bygger kablar, adresser, gateway och rutter som för en dator. Riv tar bort bara containrar som Nätlabb skapat.
