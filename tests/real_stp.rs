@@ -85,12 +85,26 @@ fn blocked(t: &Topology, ring: &[LinkId], down: Option<LinkId>) -> Option<Vec<(L
 }
 
 /// Väntar tills exakt `want` ringportar är spärrade och resten vidarebefordrar.
-fn wait_blocked(t: &Topology, ring: &[LinkId], down: Option<LinkId>, want: usize) -> Vec<(LinkId, NodeId)> {
+fn wait_blocked(t: &Topology, ring: &[LinkId], down: Option<LinkId>, want: usize) {
+    wait_for(t, ring, down, &format!("{want} spärrade portar"), |b| {
+        b.len() == want
+    });
+}
+
+/// Väntar tills ringen har kommit till läget `done`. Direkt efter en ändring visar
+/// switcharna fortfarande det gamla läget, så ett enda avläst läge säger inget.
+fn wait_for(
+    t: &Topology,
+    ring: &[LinkId],
+    down: Option<LinkId>,
+    want: &str,
+    done: impl Fn(&[(LinkId, NodeId)]) -> bool,
+) {
     let mut last = None;
     for _ in 0..180 {
         last = blocked(t, ring, down);
-        if last.as_ref().is_some_and(|b| b.len() == want) {
-            return last.unwrap();
+        if last.as_ref().is_some_and(|b| done(b)) {
+            return;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -99,11 +113,7 @@ fn wait_blocked(t: &Topology, ring: &[LinkId], down: Option<LinkId>, want: usize
         "-c",
         "bridge link show; grep . /sys/class/net/*/bridge/root_id",
     ]);
-    panic!(
-        "väntade på {want} spärrade portar: {last:?}\n{:#?}\n{}",
-        read(t),
-        kernel.text()
-    );
+    panic!("väntade på {want}: {last:?}\n{:#?}\n{}", read(t), kernel.text());
 }
 
 fn ping_soon(from: &str, ip: &str) {
@@ -123,9 +133,10 @@ fn check(p: &str, kind: NodeKind, rstp: bool) {
     let a = format!("{p}a");
     eprintln!("{p}: byggt");
 
-    let b = wait_blocked(&t, &ring, None, 1);
     // sw1 har lägst prioritet: roten, så spärren sitter mellan sw2 och sw3.
-    assert_eq!(b[0].0, ring[2], "{b:?}");
+    wait_for(&t, &ring, None, "en spärr mellan sw2 och sw3", |b| {
+        b.len() == 1 && b[0].0 == ring[2]
+    });
     let live = read(&t);
     let root = &live[&format!("{p}s1")];
     assert!(root.is_root, "{live:#?}");
@@ -154,8 +165,9 @@ fn check(p: &str, kind: NodeKind, rstp: bool) {
     for c in natlabb::plan::diff_plan(&t, &dear, &lab.opts).cmds() {
         eprintln!("{p}: {}", c.argv.join(" "));
     }
-    let b = wait_blocked(&dear, &ring, None, 1);
-    assert_eq!(b[0], (ring[1], sw[2]), "{b:?}");
+    wait_for(&dear, &ring, None, "spärren hos sw3 mot roten", |b| {
+        b == [(ring[1], sw[2])]
+    });
     ping_soon(&a, "10.75.1.2");
 
     lab.teardown();
