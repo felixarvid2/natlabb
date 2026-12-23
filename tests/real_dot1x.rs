@@ -105,6 +105,27 @@ fn reaches(from: &str, secs: u64) -> bool {
     false
 }
 
+/// Väntar tills pingen slutar gå, i högst `secs` sekunder.
+fn closes(from: &str, ip: &str, secs: u64) -> bool {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if !run(&["ip", "netns", "exec", from, "ping", "-c1", "-W1", ip]).ok {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+/// Skickar `signal` till labbets process i pid-filen (bara den).
+fn kill_pid_file(path: &str, signal: &str) {
+    let pid = read(path);
+    let pid = pid.trim();
+    assert!(pid.parse::<u32>().is_ok(), "{path}: {pid}");
+    let out = run(&["kill", signal, pid]);
+    assert!(out.ok, "{}", out.text());
+}
+
 /// Väntar tills `path` innehåller `text`.
 fn wait_for(path: &str, text: &str, secs: u64) -> bool {
     let end = Instant::now() + Duration::from_secs(secs);
@@ -118,7 +139,7 @@ fn wait_for(path: &str, text: &str, secs: u64) -> bool {
 }
 
 fn processes() -> String {
-    run(&["pgrep", "-af", "hostapd|wpa_supplicant|freeradius"]).stdout
+    run(&["pgrep", "-af", "hostapd|wpa_supplicant|freeradius|natlabb-1x"]).stdout
 }
 
 #[test]
@@ -167,6 +188,7 @@ fn a_port_opens_only_after_login() {
     assert!(read(&fel).contains("spärrad"), "{}", read(&fel));
     assert!(read(&utan).contains("spärrad"), "{}", read(&utan));
     assert!(read(&auth).contains("godkänd för anna"), "{}", read(&auth));
+    assert!(wait_for(&auth, "inloggningen nekades", 30), "{}", logs(&ids));
 
     // Port security gäller fortfarande: den inloggade datorns adress är inlärd,
     // den nekades inte.
@@ -234,6 +256,31 @@ fn a_port_opens_only_after_login() {
         logs(&ids)
     );
 
+    // Logga in igen och döda hostapd: porten ska stängas.
+    let out = ns(
+        "dxfel",
+        &[
+            "wpa_cli",
+            "-p",
+            &format!("{dir}/ctrl-eth0"),
+            "-s",
+            &dir,
+            "-i",
+            "eth0",
+            "logon",
+        ],
+    );
+    assert!(out.ok, "{}", out.text());
+    assert!(reaches("dxfel", 120), "ny inloggning\n{}", logs(&ids));
+    kill_pid_file(&format!("{}/hostapd.pid", dot1x::switch_dir(ids.sw)), "-KILL");
+    assert!(
+        closes("dxfel", RADIUS, 30),
+        "porten är öppen utan hostapd\n{}",
+        logs(&ids)
+    );
+    assert!(wait_for(&fel, "spärrad", 20), "{}", logs(&ids));
+    assert!(read(&auth).contains("utloggad"), "{}", read(&auth));
+
     lab.teardown();
     let left = processes();
     assert!(!left.contains("natlabb"), "processer finns kvar: {left}");
@@ -269,5 +316,13 @@ fn the_template_works() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert!(ping_fails("pc2", server), "pc2 har fel lösenord men släpptes in");
+    // Dör vaktslingan utan att hinna stänga går öppningen ut av sig själv.
+    let t = (tpl.build)();
+    let sw = t.nodes.iter().find(|n| n.name == "br0").unwrap().id;
+    kill_pid_file(&format!("{}/watch.pid", dot1x::switch_dir(sw)), "-KILL");
+    assert!(
+        closes("pc1", server, u64::from(dot1x::LEASE_SECS) + 30),
+        "porten är öppen utan vaktslinga"
+    );
     lab.teardown();
 }

@@ -105,6 +105,9 @@ fn files_are_written_and_read_over_smb() {
             .ok()
             .map(|m| m.len()),
     );
+    // Datorn kan köra en egen Samba: bara processer som labbet lägger till räknas.
+    let samba = ["smbd", "samba-dcerpcd", "rpcd_.*"];
+    let running = samba.map(pids);
     let t = lab_with(ServiceEngine::Samba);
     let mut lab = Lab::new();
     lab.apply(&t);
@@ -152,8 +155,10 @@ fn files_are_written_and_read_over_smb() {
     let _ = ns("filpc", &["smbclient", "-L", SERVER, "-U", anna]);
     let _ = std::fs::remove_dir_all(&dir);
     stopped(&mut lab, "natlabb/svc/filsrv");
-    let holding = run(&["pgrep", "-af", "smbd|samba-dcerpcd|rpcd_"]);
-    assert!(!holding.ok, "Sambas processer finns kvar: {}", holding.text());
+    for (name, before) in samba.iter().zip(&running) {
+        let left: Vec<_> = pids(name).difference(before).cloned().collect();
+        assert!(left.is_empty(), "{name} finns kvar: {left:?}");
+    }
     let after = (
         host("/etc/passwd"),
         host("/etc/samba/smb.conf"),

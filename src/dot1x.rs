@@ -11,9 +11,11 @@
 //!   per spärrad port. `tc` flyttar portens EAPOL-ramar (ethertype 0x888e)
 //!   till veth-paret och tillbaka, så att bryggan aldrig ser dem.
 //! - En nftables-tabell per switch (`bridge natlabb_1x_<id>`) kastar allt annat
-//!   till och från porten. `hostapd_cli` kör `action.sh` i datorns namnrymd,
-//!   som lägger in datorns MAC-adress när inloggningen godkänns och tar bort
-//!   den vid utloggning. Utan hostapd eller adress förblir porten spärrad.
+//!   till och från porten. En fast vaktslinga i datorns namnrymd frågar
+//!   `hostapd` två gånger i sekunden vilka som är godkända och gör mängderna i
+//!   tabellen likadana. Posterna har en livstid och förnyas varje varv, så en
+//!   port stängs även om `hostapd` eller slingan dör. Inga filer körs från
+//!   `/run`, som ofta är monterad `noexec`.
 //! - Spärren ligger före port security (priority -350 mot -300), så att en
 //!   dator som inte loggat in inte lärs in.
 //!
@@ -38,6 +40,8 @@ pub const SWITCH_SETUP_NAME: &str = "natlabb-1x-switch";
 pub const HOSTAPD_NAME: &str = "natlabb-1x-hostapd";
 pub const WATCH_NAME: &str = "natlabb-1x-watch";
 pub const STOP_NAME: &str = "natlabb-1x-stop";
+/// Så länge en öppning gäller utan att vaktslingan förnyar den.
+pub const LEASE_SECS: u32 = 30;
 pub const CLIENT_SETUP_NAME: &str = "natlabb-1x-client";
 pub const CLIENT_START_NAME: &str = "natlabb-1x-login";
 pub const CLIENT_STOP_NAME: &str = "natlabb-1x-logoff";
@@ -221,9 +225,11 @@ pub fn script(id: u32, ports: &[String]) -> String {
          table bridge {table} {{\n\
          \x20 set auth {{\n\
          \x20   type ifname . ether_addr\n\
+         \x20   flags timeout\n\
          \x20 }}\n\
          \x20 set open {{\n\
          \x20   type ifname\n\
+         \x20   flags timeout\n\
          \x20 }}\n\
          \x20 chain prerouting {{\n\
          \x20   type filter hook prerouting priority -350; policy accept;\n\
@@ -286,8 +292,7 @@ pub fn hostapd_conf(n: &Node, c: &Config<'_>, i: usize) -> String {
 }
 
 /// Skriptet som skriver switchens filer: tabellnamnet och för varje port
-/// portens namn och `hostapd`-konfigurationen (base64). `action.sh` är fast,
-/// så att innehållet i den inte går att styra utifrån.
+/// portens namn och `hostapd`-konfigurationen (base64).
 pub fn switch_setup_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: skriver filerna för en switch med 802.1X.
@@ -303,42 +308,13 @@ while [ "$#" -ge 2 ]; do
     printf '%s' "$2" | base64 -d > "$d/p$i.conf"
     chmod 600 "$d/p$i.conf"
     printf 'spärrad\n' > "$d/eap$i.status"
+    : > "$d/eap$i.macs"
     i=$((i + 1))
     shift 2
 done
 : > "$d/auth.log"
 : > "$d/error.log"
-cat > "$d/action.sh" <<'EOF'
-#!/bin/sh
-# Nätlabb: öppnar och stänger en port när hostapd godkänner eller loggar ut.
-d=$(dirname "$0")
-read -r port table < "$d/$1.port" || exit 0
-mac=$3
-case "$mac" in
-    [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
-    *) exit 0 ;;
-esac
-case "$2" in
-AP-STA-CONNECTED)
-    user=$(/usr/sbin/hostapd_cli -p "$d/ctrl" -s "$d" -i "$1" sta "$mac" |
-        sed -n 's/^dot1xAuthSessionUserName=//p' | tr -cd 'a-z0-9._-')
-    nft add element bridge "$table" auth "{ \"$port\" . $mac }"
-    nft add element bridge "$table" open "{ \"$port\" }"
-    printf 'godkänd: %s (%s)\n' "$user" "$mac" > "$d/$1.status"
-    echo "port $port: godkänd för $user ($mac)" >> "$d/auth.log"
-    ;;
-AP-STA-DISCONNECTED)
-    nft delete element bridge "$table" auth "{ \"$port\" . $mac }" 2>/dev/null || exit 0
-    nft delete element bridge "$table" open "{ \"$port\" }" 2>/dev/null
-    printf 'spärrad\n' > "$d/$1.status"
-    echo "port $port: utloggad ($mac)" >> "$d/auth.log"
-    ;;
-CTRL-EVENT-EAP-FAILURE*)
-    echo "port $port: inloggningen nekades ($mac)" >> "$d/auth.log"
-    ;;
-esac
-EOF
-chmod 700 "$d/action.sh"
+: > "$d/hostapd.log"
 "#
 }
 
@@ -366,8 +342,11 @@ d="$1"
 "#
 }
 
-/// Kopplar `hostapd_cli` till varje port (körs i datorns namnrymd, så att
-/// `action.sh` når bryggans nftables-tabell).
+/// Startar vaktslingan (körs i datorns namnrymd, så att den når bryggans
+/// nftables-tabell). Slingan frågar `hostapd` vilka stationer som är godkända
+/// och öppnar bara för dem. Svarar `hostapd` inte stängs porten. Den kopplas
+/// loss med `setsid` och håller inte byggets utdata öppen. Livstiden `30s` i
+/// skriptet är [`LEASE_SECS`].
 pub fn watch_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: bevakar inloggningarna på en switchs portar.
@@ -384,25 +363,140 @@ for f in "$d"/*.port; do
         fi
         sleep 0.1
     done
-    /usr/sbin/hostapd_cli -p "$d/ctrl" -s "$d" -i "$i" -B -P "$d/cli-$i.pid" -a "$d/action.sh" >>"$d/error.log" 2>&1
+done
+: > "$d/watch.pid"
+setsid sh -c '
+d="$1"
+echo $$ > "$d/watch.pid"
+mac_ok() {
+    case "$1" in
+        [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) return 0 ;;
+    esac
+    return 1
+}
+cli() {
+    timeout 3 /usr/sbin/hostapd_cli -p "$d/ctrl" -s "$d" -i "$i" "$@" 2>/dev/null || true
+}
+close_all() {
+    for f in "$d"/*.port; do
+        read -r port table < "$f" || continue
+        i=${f##*/}
+        i=${i%.port}
+        nft "flush set bridge $table auth; flush set bridge $table open" || true
+        printf "spärrad\n" > "$d/$i.status"
+        : > "$d/$i.macs"
+    done
+}
+trap close_all EXIT
+trap "exit 0" TERM INT HUP
+seen=0
+while :; do
+    for f in "$d"/*.port; do
+        read -r port table < "$f" || continue
+        i=${f##*/}
+        i=${i%.port}
+        # Godkända stationer, en rad "mac namn". Namnet kommer från datorn.
+        new=""
+        for mac in $(cli list_sta); do
+            mac_ok "$mac" || continue
+            reply=$(cli sta "$mac")
+            case $(printf "%s\n" "$reply" | sed -n "s/^flags=//p" | head -n 1) in
+                *"[AUTHORIZED]"*) ;;
+                *) continue ;;
+            esac
+            user=$(printf "%s\n" "$reply" | sed -n "s/^dot1xAuthSessionUserName=//p" |
+                head -n 1 | tr -cd "a-z0-9._-" | cut -c 1-64)
+            new="$new$mac $user
+"
+        done
+        old=$(cat "$d/$i.macs" 2>/dev/null || true)
+        for mac in $old; do
+            case "$new" in
+                *"$mac "*) ;;
+                *)
+                    nft "delete element bridge $table auth { \"$port\" . $mac }" 2>/dev/null || true
+                    echo "port $port: utloggad ($mac)" >> "$d/auth.log"
+                    ;;
+            esac
+        done
+        macs=""
+        status=""
+        while read -r mac user; do
+            [ -n "$mac" ] || continue
+            a="{ \"$port\" . $mac"
+            o="{ \"$port\""
+            # Ta bort och lägg till i samma transaktion förnyar livstiden.
+            if nft "add element bridge $table auth $a }; delete element bridge $table auth $a }; add element bridge $table auth $a timeout 30s }; add element bridge $table open $o }; delete element bridge $table open $o }; add element bridge $table open $o timeout 30s }"; then
+                case " $old " in
+                    *"$mac"*) ;;
+                    *) echo "port $port: godkänd för $user ($mac)" >> "$d/auth.log" ;;
+                esac
+                macs="$macs$mac "
+                status="${status}godkänd: $user ($mac)
+"
+            fi
+        done <<EOF
+$new
+EOF
+        if [ -z "$macs" ]; then
+            nft "delete element bridge $table open { \"$port\" }" 2>/dev/null || true
+            status="spärrad
+"
+        fi
+        echo "$macs" > "$d/$i.macs"
+        if [ "$(cat "$d/$i.status" 2>/dev/null)" != "${status%?}" ]; then
+            printf "%s" "$status" > "$d/$i.status"
+        fi
+    done
+    # Nekade inloggningar ur hostapd:s logg (bara till auth.log).
+    total=$(wc -l < "$d/hostapd.log")
+    if [ "$total" -gt "$seen" ]; then
+        sed -n "$((seen + 1)),${total}p" "$d/hostapd.log" |
+            sed -n "s/^\(eap[0-9][0-9]*\): CTRL-EVENT-EAP-FAILURE2* \([0-9a-f:]*\).*/\1 \2/p" |
+            while read -r i mac; do
+                mac_ok "$mac" || continue
+                read -r port table < "$d/$i.port" || continue
+                echo "port $port: inloggningen nekades ($mac)" >> "$d/auth.log"
+            done
+        seen=$total
+    fi
+    sleep 0.5
+done
+' natlabb-1x-loop "$d" </dev/null >>"$d/error.log" 2>&1 &
+i=0
+while [ ! -s "$d/watch.pid" ]; do
+    i=$((i + 1))
+    if [ "$i" -ge 100 ]; then
+        echo "Nätlabb: vaktslingan startade inte" >>"$d/error.log"
+        exit 1
+    fi
+    sleep 0.1
 done
 "#
 }
 
-/// Stoppar `hostapd_cli` och `hostapd` och väntar tills de har gått.
+/// Stoppar vaktslingan och `hostapd` och stänger portarna, även om slingan
+/// redan var död.
 pub fn stop_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: stoppar 802.1X på en switch.
 d="$1"
-for f in "$d"/cli-*.pid "$d"/hostapd.pid; do
-    [ -f "$f" ] || continue
-    pkill -F "$f" || continue
+stop() {
+    [ -s "$1" ] || return 0
+    pkill -F "$1" || return 0
     n=0
-    while pkill -0 -F "$f" 2>/dev/null && [ "$n" -lt 100 ]; do
+    while pkill -0 -F "$1" 2>/dev/null && [ "$n" -lt 200 ]; do
         n=$((n + 1))
         sleep 0.05
     done
+}
+stop "$d/watch.pid"
+for f in "$d"/*.port; do
+    [ -f "$f" ] || continue
+    read -r port table < "$f" || continue
+    nft "flush set bridge $table auth; flush set bridge $table open" 2>/dev/null
 done
+stop "$d/hostapd.pid"
 exit 0
 "#
 }
