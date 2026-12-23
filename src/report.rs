@@ -467,6 +467,7 @@ fn routing(o: &mut String, t: &Topology) {
                 );
             }
             if !n.ns.nat_iface.trim().is_empty() {
+                let six = if n.ns.nat66 { " och IPv6-maskering" } else { "" };
                 let std = if n.ns.firewall {
                     " med standardbrandvägg"
                 } else {
@@ -475,7 +476,7 @@ fn routing(o: &mut String, t: &Topology) {
                 nat.push(vec![
                     n.name.clone(),
                     format!(
-                        "källNAT ut genom {}{std}",
+                        "källNAT ut genom {}{six}{std}",
                         name(&n.ns.nat_iface).unwrap_or_default()
                     ),
                 ]);

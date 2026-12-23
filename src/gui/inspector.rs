@@ -896,6 +896,12 @@ fn node_view(
                         "Släpper igenom etablerade förbindelser och trafik inifrån, och nekar in \
                          från WAN utom de vidarebefordrade portarna.",
                     );
+                ui.checkbox(&mut n.ns.nat66, "Maskera IPv6 (NAT66)")
+                    .on_hover_text("Byter avsändarens IPv6-adress mot routerns WAN-adress.");
+                ui.weak(
+                    "IPv6 behöver normalt ingen NAT; slå på det bara i labbar, eller när \
+                     leverantören inte ger något prefix.",
+                );
                 if n.ns.nat_iface.trim().is_empty() {
                     ui.weak(
                         "Välj vilket gränssnitt som är WAN (ut mot internet). Utan det finns \
@@ -906,8 +912,8 @@ fn node_view(
                 ui.add_space(6.0);
                 ui.label(RichText::new("Portvidarebefordran").strong());
                 ui.weak(
-                    "En port på WAN-sidan skickas (DNAT) till en dator bakom routern. Port 0 som \
-                     intern port betyder samma port.",
+                    "En port på WAN-sidan skickas (DNAT) till en dator bakom routern, på en IPv4- \
+                     eller IPv6-adress. Port 0 som intern port betyder samma port.",
                 );
                 let mut fdel = None;
                 if !n.ns.forwards.is_empty() {
@@ -934,7 +940,8 @@ fn node_view(
                                 ui.add(
                                     egui::TextEdit::singleline(&mut f.to)
                                         .desired_width(105.0)
-                                        .hint_text("10.0.0.10"),
+                                        .hint_text("10.0.0.10")
+                                        .char_limit(45),
                                 );
                                 ui.add(egui::DragValue::new(&mut f.internal).range(0..=65535))
                                     .on_hover_text("0 = samma port som på WAN-sidan");

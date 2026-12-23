@@ -13,14 +13,19 @@
 //!   inifrån släpps igenom, och in från WAN släpps bara de vidarebefordrade
 //!   portarna. Allt annat nekas.
 //!
+//! IPv6 har en egen tabell (`table ip6 natlabb`) med samma brandvägg, med
+//! maskering (NAT66, `NsConfig::nat66`, avstängt från början) och med de
+//! portvidarebefordringar som pekar på en IPv6-adress. IPv6 behöver normalt
+//! ingen NAT.
+//!
 //! Adresser och gränssnittsnamn kontrolleras innan de skrivs. Det som inte är
 //! välformat lämnas bort, så en labbfil kan inte smyga in egna rader i
 //! skriptet. Nätlabb äger tabellen `natlabb`; nodens egen `nft`-text ligger i
 //! egna tabeller och rörs inte. Tabellen töms före den skrivs, så att en
 //! omstart eller ett ombygge inte dubblerar reglerna.
 //!
-//! Liveinfon läser av samma tabell med `nft list table ip natlabb` och de
-//! aktiva förbindelserna med `conntrack -L`. [`parse_table`] delar in
+//! Liveinfon läser av samma tabeller med `nft list table ip natlabb` (och
+//! `ip6`) och de aktiva förbindelserna med `conntrack -L` (och `-f ipv6`). [`parse_table`] delar in
 //! reglerna per kedja och [`parse_conntrack`] tar fram den privata adressen
 //! bakom routern och den maskerade adressen som andra sidan ser.
 
@@ -49,20 +54,66 @@ pub fn script(n: &Node) -> String {
     s
 }
 
-/// Standardbrandväggen för IPv6 (`table ip6 natlabb`). Adresser översätts inte
-/// i IPv6, så bara förbindelser inifrån släpps igenom. Tomt = ingen brandvägg.
+/// IPv6-tabellen (`table ip6 natlabb`) med `add` och `flush` före. Tomt = inget.
 pub fn script6(n: &Node) -> String {
-    let Some(wan) = wan_iface(n).filter(|_| n.ns.firewall) else {
+    let t = table6(n);
+    if t.is_empty() {
+        return String::new();
+    }
+    format!("add table ip6 {TABLE}\nflush table ip6 {TABLE}\n{t}")
+}
+
+/// Reglerna för IPv6: standardbrandväggen, portvidarebefordran till
+/// IPv6-adresser och NAT66. Tomt = inget av dem, eller inget WAN.
+pub fn table6(n: &Node) -> String {
+    let Some(wan) = wan_iface(n) else {
         return String::new();
     };
-    format!(
-        "add table ip6 {TABLE}\nflush table ip6 {TABLE}\ntable ip6 {TABLE} {{\n\
-         \x20 chain forward {{\n\
-         \x20   type filter hook forward priority 0; policy drop;\n\
-         \x20   ct state established,related accept\n\
-         \x20   iifname != \"{wan}\" accept\n\
-         \x20 }}\n}}\n"
-    )
+    let forwards = forwards6(n);
+    if !n.ns.firewall && forwards.is_empty() && !n.ns.nat66 {
+        return String::new();
+    }
+    let mut s = format!("table ip6 {TABLE} {{\n");
+
+    if n.ns.firewall {
+        s.push_str("  chain forward {\n");
+        s.push_str("    type filter hook forward priority 0; policy drop;\n");
+        // `related` släpper in ICMPv6 om för stora paket (path MTU). Grann-
+        // upptäckten (ND) går inte genom `forward`.
+        s.push_str("    ct state established,related accept\n");
+        s.push_str(&format!("    iifname != \"{wan}\" accept\n"));
+        if !forwards.is_empty() {
+            s.push_str(&format!("    iifname \"{wan}\" ct status dnat accept\n"));
+        }
+        s.push_str("  }\n");
+    }
+
+    if !forwards.is_empty() {
+        s.push_str("  chain prerouting {\n");
+        s.push_str("    type nat hook prerouting priority -100; policy accept;\n");
+        for f in &forwards {
+            if let Some(a) = f.addr6() {
+                // Bara paket till routerns egen adress: utan NAT har datorerna
+                // bakom routern egna adresser som nås utifrån.
+                s.push_str(&format!(
+                    "    iifname \"{wan}\" fib daddr type local {} dport {} dnat to [{a}]:{}\n",
+                    f.proto.program(),
+                    f.external,
+                    f.port()
+                ));
+            }
+        }
+        s.push_str("  }\n");
+    }
+
+    if n.ns.nat66 {
+        s.push_str("  chain postrouting {\n");
+        s.push_str("    type nat hook postrouting priority 100; policy accept;\n");
+        s.push_str(&format!("    oifname \"{wan}\" masquerade\n"));
+        s.push_str("  }\n");
+    }
+    s.push_str("}\n");
+    s
 }
 
 /// Reglerna i tabellen, utan nodens egen `nft`-text. Tomt = ingen NAT och
@@ -118,29 +169,34 @@ pub fn wan_iface(n: &Node) -> Option<&str> {
     if iface_ok(w) { Some(w) } else { None }
 }
 
-/// Portarna som skrivs i reglerna: en port, en välformad IPv4-adress och ett
-/// WAN-gränssnitt.
+/// Portarna som skrivs i IPv4-reglerna: en port, en välformad IPv4-adress och
+/// ett WAN-gränssnitt.
 fn forwards(n: &Node) -> Vec<&ForwardPort> {
-    if wan_iface(n).is_none() {
-        return Vec::new();
-    }
-    n.ns.forwards
-        .iter()
-        .filter(|f| f.external != 0 && f.addr().is_some())
-        .collect()
+    active(n).filter(|f| f.addr().is_some()).collect()
+}
+
+/// Detsamma för IPv6.
+fn forwards6(n: &Node) -> Vec<&ForwardPort> {
+    active(n).filter(|f| f.addr6().is_some()).collect()
+}
+
+fn active(n: &Node) -> impl Iterator<Item = &ForwardPort> {
+    let wan = wan_iface(n).is_some();
+    n.ns.forwards.iter().filter(move |f| wan && f.external != 0)
 }
 
 /// Tolkar en portvidarebefordran på formen
 /// `"WAN-port:protokoll:intern adress:intern port"`, t.ex.
-/// `"8080:tcp:10.0.0.10:80"`. `None` = fel form.
+/// `"8080:tcp:10.0.0.10:80"` eller `"8080:tcp:[fd00:10::10]:80"`. `None` = fel
+/// form.
 ///
-/// Adressen måste vara en IPv4-adress, eftersom DNAT-regeln bara gäller IPv4,
-/// och portarna 1-65535 (0 betyder ingen regel).
+/// En IPv6-adress skrivs inom hakparenteser, och portarna är 1-65535 (0
+/// betyder ingen regel).
 pub fn parse_forward(s: &str) -> Option<ForwardPort> {
-    let parts: Vec<&str> = s.trim().split(':').collect();
-    if parts.len() != 4 {
-        return None;
-    }
+    let mut head = s.trim().splitn(3, ':');
+    let (external, proto, rest) = (head.next()?, head.next()?, head.next()?);
+    let (to, internal) = rest.rsplit_once(':')?;
+    let parts = [external, proto, to, internal];
     let external = parse_port(parts[0])?;
     let proto = match parts[1].trim().to_ascii_lowercase().as_str() {
         "tcp" => ForwardProto::Tcp,
@@ -148,14 +204,19 @@ pub fn parse_forward(s: &str) -> Option<ForwardPort> {
         _ => return None,
     };
     let to = parts[2].trim();
-    to.parse::<std::net::Ipv4Addr>().ok()?;
     let internal = parse_port(parts[3])?;
-    Some(ForwardPort {
+    let mut f = ForwardPort {
         proto,
         external,
         to: to.to_string(),
         internal,
-    })
+    };
+    if to.starts_with('[') {
+        f.to = f.addr6()?.to_string();
+    } else {
+        f.addr()?;
+    }
+    Some(f)
 }
 
 /// En port 1-65535. 0 är ingen port.
@@ -188,6 +249,13 @@ pub fn problems(n: &Node) -> Vec<String> {
                 .into(),
         );
     }
+    if n.ns.nat66 && wan.is_empty() {
+        out.push(
+            "IPv6-maskering (NAT66) kräver ett WAN-gränssnitt. Välj vilket gränssnitt som är WAN, \
+             annars maskeras ingenting."
+                .into(),
+        );
+    }
     if wan.is_empty() && !n.ns.forwards.is_empty() {
         out.push(
             "Portvidarebefordran kräver ett WAN-gränssnitt. Välj vilket gränssnitt som är WAN, \
@@ -207,9 +275,10 @@ pub fn problems(n: &Node) -> Vec<String> {
         if f.external == 0 {
             out.push(format!("Portvidarebefordran {nr} saknar porten på WAN-sidan."));
         }
-        if f.addr().is_none() {
+        if f.addr().is_none() && f.addr6().is_none() {
             out.push(format!(
-                "\"{}\" i portvidarebefordran {nr} är inte en giltig IPv4-adress, så regeln lämnas bort.",
+                "\"{}\" i portvidarebefordran {nr} är inte en giltig IPv4-adress eller IPv6-adress \
+                 (länklokala går inte), så regeln lämnas bort.",
                 f.to.trim()
             ));
         }
@@ -219,10 +288,9 @@ pub fn problems(n: &Node) -> Vec<String> {
         if a.external == 0 {
             continue;
         }
-        if n.ns.forwards[..i]
-            .iter()
-            .any(|b| b.external == a.external && b.proto == a.proto)
-        {
+        if n.ns.forwards[..i].iter().any(|b| {
+            b.external == a.external && b.proto == a.proto && b.addr6().is_some() == a.addr6().is_some()
+        }) {
             out.push(format!(
                 "Port {} {} vidarebefordras mer än en gång; bara den första regeln kan gälla.",
                 a.external,
@@ -261,12 +329,31 @@ pub struct NatConn {
     pub masked: String,
 }
 
+impl NatConn {
+    /// Är det en IPv6-förbindelse? `conntrack -L` visar båda familjerna.
+    pub fn is_v6(&self) -> bool {
+        let src = self.original.split(" -> ").next().unwrap_or("");
+        src.starts_with('[') || src.parse::<std::net::Ipv6Addr>().is_ok()
+    }
+}
+
 /// argv för hela tabellen i `ns`: `nft list table ip natlabb`.
 pub fn rules_argv(ns: &str) -> Vec<String> {
     inside(ns, &["nft", "list", "table", "ip", TABLE])
 }
 
-/// argv för de aktiva förbindelserna i `ns`: `conntrack -L`.
+/// argv för IPv6-tabellen i `ns`: `nft list table ip6 natlabb`.
+pub fn rules6_argv(ns: &str) -> Vec<String> {
+    inside(ns, &["nft", "list", "table", "ip6", TABLE])
+}
+
+/// argv för de aktiva IPv6-förbindelserna i `ns`: `conntrack -L -f ipv6`.
+pub fn conntrack6_argv(ns: &str) -> Vec<String> {
+    inside(ns, &["conntrack", "-L", "-f", "ipv6"])
+}
+
+/// argv för de aktiva förbindelserna i `ns`: `conntrack -L` (som med nyare
+/// conntrack visar även IPv6).
 pub fn conntrack_argv(ns: &str) -> Vec<String> {
     inside(ns, &["conntrack", "-L"])
 }
@@ -379,9 +466,11 @@ fn values<'a>(tok: &[&'a str], key: &str) -> Vec<&'a str> {
     tok.iter().filter_map(|t| t.strip_prefix(key)).collect()
 }
 
-/// `adress:port`, eller bara adressen när porten saknas (t.ex. för ICMP).
+/// `adress:port` (`[adress]:port` för IPv6), eller bara adressen när porten
+/// saknas (t.ex. för ICMP).
 fn addr_port(a: &str, p: Option<&str>) -> String {
     match p {
+        Some(p) if !p.is_empty() && a.contains(':') => format!("[{a}]:{p}"),
         Some(p) if !p.is_empty() => format!("{a}:{p}"),
         _ => a.to_string(),
     }
@@ -521,6 +610,85 @@ mod tests {
         ] {
             assert!(parse_forward(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn nat66_maskerar_ipv6_ut_genom_wan() {
+        let mut n = node();
+        n.ns.nat_iface = "eth1".into();
+        assert_eq!(script6(&n), "", "avstängt från början");
+        n.ns.nat66 = true;
+        let s = script6(&n);
+        assert!(s.starts_with("add table ip6 natlabb\nflush table ip6 natlabb\ntable ip6 natlabb {\n"));
+        assert!(s.contains("type nat hook postrouting priority 100; policy accept;"));
+        assert!(s.contains("oifname \"eth1\" masquerade"));
+        assert!(!s.contains("policy drop") && !s.contains("dnat"));
+        // Utan WAN blir det inga regler, och det varnas för.
+        n.ns.nat_iface.clear();
+        assert_eq!(script6(&n), "");
+        assert!(problems(&n).iter().any(|p| p.contains("NAT66")));
+    }
+
+    #[test]
+    fn vidarebefordrar_port_till_ipv6_utan_maskering() {
+        let mut n = node();
+        n.ns.nat_iface = "eth1".into();
+        n.ns.firewall = true;
+        n.ns.forwards = vec![forward(8080, "10.0.0.10", 80), forward(8080, "fd00:10::10", 80)];
+        let t = table6(&n);
+        assert!(t.contains("iifname \"eth1\" fib daddr type local tcp dport 8080 dnat to [fd00:10::10]:80"));
+        assert!(t.contains("iifname \"eth1\" ct status dnat accept"));
+        assert!(!t.contains("10.0.0.10") && !t.contains("masquerade"));
+        assert!(!table(&n).contains("fd00"));
+        // Samma port för IPv4 och IPv6 är två olika regler.
+        assert!(problems(&n).is_empty(), "{:?}", problems(&n));
+        // Länklokala adresser går inte att vidarebefordra till.
+        n.ns.forwards = vec![forward(8080, "fe80::1", 80)];
+        assert!(!table6(&n).contains("dnat"));
+        assert!(problems(&n).iter().any(|p| p.contains("länklokala")));
+    }
+
+    #[test]
+    fn ipv6_brandvaggen_ar_oforandrad_utan_nat66() {
+        let mut n = node();
+        n.ns.nat_iface = "eth1".into();
+        n.ns.firewall = true;
+        assert_eq!(
+            table6(&n),
+            "table ip6 natlabb {\n  chain forward {\n    type filter hook forward priority 0; policy drop;\n    \
+             ct state established,related accept\n    iifname != \"eth1\" accept\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn tolkar_ipv6_portvidarebefordran() {
+        let f = parse_forward("8080:tcp:[fd00:10::10]:80").unwrap();
+        assert_eq!(f, forward(8080, "fd00:10::10", 80));
+        for bad in [
+            "8080:tcp:[10.0.0.1]:80",
+            "8080:tcp:[fe80::1]:80",
+            "8080:tcp:[::1]:80",
+            "8080:tcp:[fd00::1%eth0]:80",
+            "8080:tcp:[fd00::1]",
+            "8080:tcp:[fd00::1]:0",
+        ] {
+            assert!(parse_forward(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ipv6_forbindelser_har_hakparenteser() {
+        let line = "tcp      6 119 TIME_WAIT src=fd00:1::10 dst=fd00:2::10 sport=40132 dport=8000 \
+            src=fd00:2::10 dst=fd00:2::1 sport=8000 dport=40132 [ASSURED] mark=0 use=1\n";
+        let c = parse_conntrack(line);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].private, "[fd00:1::10]:40132");
+        assert_eq!(c[0].masked, "[fd00:2::1]:40132");
+        assert!(c[0].is_v6());
+        // ICMPv6 har ingen port, men räknas ändå som IPv6.
+        let c = parse_conntrack("icmpv6 58 29 src=fd00::2 dst=fd00::3 type=128 code=0 id=1\n");
+        assert!(c[0].is_v6());
+        assert!(!parse_conntrack(CONN_SNAT)[0].is_v6());
     }
 
     #[test]
@@ -679,5 +847,7 @@ mod tests {
             conntrack_argv("r1"),
             ["ip", "netns", "exec", "r1", "conntrack", "-L"]
         );
+        assert_eq!(rules6_argv("r1")[6..], ["table", "ip6", "natlabb"]);
+        assert_eq!(conntrack6_argv("r1")[4..], ["conntrack", "-L", "-f", "ipv6"]);
     }
 }

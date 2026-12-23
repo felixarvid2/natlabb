@@ -1445,6 +1445,9 @@ pub struct NsConfig {
     /// `nat_iface`. Se `crate::nat`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub firewall: bool,
+    /// Maskering även av IPv6 (NAT66) ut genom `nat_iface`. Se `crate::nat`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nat66: bool,
     /// Bara för `Host`: värden är datorn själv (värdens egen namnrymd), som
     /// Göteborg i Nordvik. Ingen namnrymd skapas, och gränssnitten hamnar
     /// direkt på datorn. Routning och vidarebefordran rörs inte.
@@ -1596,6 +1599,7 @@ impl Default for NsConfig {
             nat_iface: String::new(),
             forwards: Vec::new(),
             firewall: false,
+            nat66: false,
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
@@ -1636,7 +1640,7 @@ pub struct ForwardPort {
     /// Porten på WAN-sidan. 0 = ingen regel.
     #[serde(default)]
     pub external: u16,
-    /// Den interna adressen, t.ex. `10.0.0.10`.
+    /// Den interna adressen, t.ex. `10.0.0.10` eller `fd00:10::10`.
     #[serde(default)]
     pub to: String,
     /// Den interna porten. 0 = samma som `external`.
@@ -1657,6 +1661,17 @@ impl ForwardPort {
     /// Adressen, om den är en välformad IPv4-adress.
     pub fn addr(&self) -> Option<std::net::Ipv4Addr> {
         self.to.trim().parse().ok()
+    }
+
+    /// Adressen, om den är en IPv6-adress som går att skicka vidare till
+    /// (inte länklokal, loopback, multicast eller `::`). Får stå inom
+    /// hakparenteser.
+    pub fn addr6(&self) -> Option<std::net::Ipv6Addr> {
+        let s = self.to.trim();
+        let s = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
+        let a: std::net::Ipv6Addr = s.parse().ok()?;
+        let bad = a.is_unspecified() || a.is_loopback() || a.is_multicast() || a.is_unicast_link_local();
+        (!bad).then_some(a)
     }
 }
 
@@ -2269,6 +2284,8 @@ impl Topology {
             || n.ns.vrrp.iter().any(|v| is_v6(&v.address))
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)
+            || n.ns.nat66
+            || n.ns.forwards.iter().any(|f| f.addr6().is_some())
             || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
             || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {
                 !ep.iface.auto6.is_off()

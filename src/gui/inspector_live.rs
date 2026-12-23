@@ -321,106 +321,137 @@ pub(super) fn nat_section(
                  privata adressen ligger bakom routern och den maskerade är den andra sidan ser.",
             );
 
-            // Reglerna, per kedja.
-            ui.add_space(4.0);
-            ui.label(RichText::new("Regler per kedja").strong());
-            let key = format!("nat-rules:{id:?}");
-            want(actions, key.clone(), nat::rules_argv(ns), 2_000);
-            match info.reads.get(&key) {
-                Some(o) => match &o.error {
-                    Some(e) => {
-                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
-                    }
-                    None => {
-                        let chains = nat::parse_table(&o.text);
-                        if chains.is_empty() {
-                            ui.weak("Tabellen natlabb finns inte.");
-                        } else {
-                            egui::Grid::new(("nat_rules", id))
-                                .striped(true)
-                                .spacing([10.0, 2.0])
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("Kedja").weak().small());
-                                    ui.label(RichText::new("Regler").weak().small());
-                                    ui.end_row();
-                                    for c in &chains {
-                                        ui.vertical(|ui| {
-                                            ui.label(mono(&c.name));
-                                            if !c.kind.is_empty() {
-                                                ui.label(RichText::new(&c.kind).weak().small());
-                                            }
-                                        });
-                                        ui.vertical(|ui| {
-                                            if c.rules.is_empty() {
-                                                ui.weak("Inga regler.");
-                                            } else {
-                                                for r in &c.rules {
-                                                    ui.label(mono(r));
-                                                }
-                                            }
-                                        });
-                                        ui.end_row();
-                                    }
-                                });
-                        }
-                    }
-                },
-                None => {
-                    ui.spinner();
-                }
-            }
-
-            // Förbindelserna.
-            ui.add_space(6.0);
-            ui.label(RichText::new("Aktiva förbindelser").strong());
-            let key = format!("nat-conn:{id:?}");
-            want(actions, key.clone(), nat::conntrack_argv(ns), 2_000);
-            match info.reads.get(&key) {
-                Some(o) => match &o.error {
-                    Some(e) => {
-                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
-                    }
-                    None => {
-                        let conns = nat::parse_conntrack(&o.text);
-                        if conns.is_empty() {
-                            ui.weak("Inga aktiva förbindelser.");
-                        } else {
-                            let rows = conns
-                                .iter()
-                                .map(|c| {
-                                    vec![
-                                        mono(&c.proto),
-                                        mono(&c.state),
-                                        mono(&c.original),
-                                        mono(&c.private),
-                                        mono(&c.masked),
-                                    ]
-                                })
-                                .collect();
-                            table(
-                                ui,
-                                ("nat_conn", id),
-                                &[
-                                    "Protokoll",
-                                    "Tillstånd",
-                                    "Förbindelse",
-                                    "Privat adress",
-                                    "Maskerad adress",
-                                ],
-                                rows,
-                            );
-                        }
-                    }
-                },
-                None => {
-                    ui.spinner();
-                }
+            // IPv6 har en egen tabell och en egen lista över förbindelser.
+            let v6 = topo.ipv6_on(id) && !nat::script6(n).is_empty();
+            family(ui, id, info, actions, ns, false, v6);
+            if v6 {
+                family(ui, id, info, actions, ns, true, true);
             }
             ui.weak(
                 "Förbindelserna läses med conntrack. En tom maskerad adress betyder att \
                  förbindelsen inte är NAT:ad (än).",
             );
         });
+}
+
+/// NAT-reglerna och förbindelserna för IPv4 eller IPv6.
+fn family(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+    ns: &str,
+    v6: bool,
+    split: bool,
+) {
+    let (tag, label) = if v6 { ("6", " (IPv6)") } else { ("", "") };
+    // Reglerna, per kedja.
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("Regler per kedja{label}")).strong());
+    let key = format!("nat-rules{tag}:{id:?}");
+    let argv = if v6 {
+        nat::rules6_argv(ns)
+    } else {
+        nat::rules_argv(ns)
+    };
+    want(actions, key.clone(), argv, 2_000);
+    match info.reads.get(&key) {
+        Some(o) => match &o.error {
+            Some(e) => {
+                ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+            }
+            None => {
+                let chains = nat::parse_table(&o.text);
+                if chains.is_empty() {
+                    ui.weak("Tabellen natlabb finns inte.");
+                } else {
+                    egui::Grid::new(("nat_rules", id, v6))
+                        .striped(true)
+                        .spacing([10.0, 2.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Kedja").weak().small());
+                            ui.label(RichText::new("Regler").weak().small());
+                            ui.end_row();
+                            for c in &chains {
+                                ui.vertical(|ui| {
+                                    ui.label(mono(&c.name));
+                                    if !c.kind.is_empty() {
+                                        ui.label(RichText::new(&c.kind).weak().small());
+                                    }
+                                });
+                                ui.vertical(|ui| {
+                                    if c.rules.is_empty() {
+                                        ui.weak("Inga regler.");
+                                    } else {
+                                        for r in &c.rules {
+                                            ui.label(mono(r));
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+        },
+        None => {
+            ui.spinner();
+        }
+    }
+
+    // Förbindelserna.
+    ui.add_space(6.0);
+    ui.label(RichText::new(format!("Aktiva förbindelser{label}")).strong());
+    let key = format!("nat-conn{tag}:{id:?}");
+    let argv = if v6 {
+        nat::conntrack6_argv(ns)
+    } else {
+        nat::conntrack_argv(ns)
+    };
+    want(actions, key.clone(), argv, 2_000);
+    match info.reads.get(&key) {
+        Some(o) => match &o.error {
+            Some(e) => {
+                ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+            }
+            None => {
+                let mut conns = nat::parse_conntrack(&o.text);
+                // Har IPv6 en egen lista tas IPv6 inte med i den första.
+                conns.retain(|c| !split || c.is_v6() == v6);
+                if conns.is_empty() {
+                    ui.weak("Inga aktiva förbindelser.");
+                } else {
+                    let rows = conns
+                        .iter()
+                        .map(|c| {
+                            vec![
+                                mono(&c.proto),
+                                mono(&c.state),
+                                mono(&c.original),
+                                mono(&c.private),
+                                mono(&c.masked),
+                            ]
+                        })
+                        .collect();
+                    table(
+                        ui,
+                        ("nat_conn", id, v6),
+                        &[
+                            "Protokoll",
+                            "Tillstånd",
+                            "Förbindelse",
+                            "Privat adress",
+                            "Maskerad adress",
+                        ],
+                        rows,
+                    );
+                }
+            }
+        },
+        None => {
+            ui.spinner();
+        }
+    }
 }
 
 /// Brandväggens zoner och regler.

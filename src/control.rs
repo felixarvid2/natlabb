@@ -194,9 +194,13 @@ pub enum Edit {
         nat_iface: Option<String>,
         /// Bara för en nod med egen namnrymd: standardbrandväggen.
         firewall: Option<bool>,
+        /// Bara för en nod med egen namnrymd: maskering av IPv6 (NAT66) ut
+        /// genom `nat_iface`.
+        nat66: Option<bool>,
         /// Bara för en nod med egen namnrymd: portvidarebefordran, som
         /// `"WAN-port:protokoll:intern adress:intern port"` (t.ex.
-        /// `"8080:tcp:10.0.0.10:80"`). Ersätter listan.
+        /// `"8080:tcp:10.0.0.10:80"` eller `"8080:tcp:[fd00::10]:80"`).
+        /// Ersätter listan.
         forward_ports: Option<Vec<String>>,
         /// Bara för en nod med egen namnrymd: brandväggens zoner, som
         /// `"namn:gränssnitt:policy"` (t.ex. `"inside:eth0:neka"`; flera
@@ -1014,6 +1018,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             nft,
             nat_iface,
             firewall,
+            nat66,
             forward_ports,
             firewall_zones,
             firewall_rules,
@@ -1184,6 +1189,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || nft.is_some()
                 || nat_iface.is_some()
                 || firewall.is_some()
+                || nat66.is_some()
                 || forward_ports.is_some()
                 || firewall_zones.is_some()
                 || firewall_rules.is_some())
@@ -1936,7 +1942,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         let f = crate::nat::parse_forward(x).ok_or_else(|| {
                             anyhow!(
                                 "\"{x}\" är ingen portvidarebefordran (t.ex. \
-                                 \"8080:tcp:10.0.0.10:80\")."
+                                 \"8080:tcp:10.0.0.10:80\" eller \
+                                 \"8080:tcp:[fd00::10]:80\")."
                             )
                         })?;
                         out.push(f);
@@ -2045,6 +2052,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(f) = firewall {
                 n.ns.firewall = *f;
                 parts.push(format!("standardbrandvägg {}", if *f { "på" } else { "av" }));
+            }
+            if let Some(f) = nat66 {
+                n.ns.nat66 = *f;
+                parts.push(format!("IPv6-maskering {}", if *f { "på" } else { "av" }));
             }
             if let Some(list) = parsed_zones {
                 n.ns.firewall_zones = list;
@@ -4141,6 +4152,21 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("Okänd avbild"), "{e}");
+    }
+
+    #[test]
+    fn set_device_satter_nat66_och_ipv6_portar() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Router", "name": "r"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r", "nat_iface": "eth1", "nat66": true,
+                   "forward_ports": ["8080:tcp:[fd00::10]:80"]}),
+        )
+        .unwrap();
+        let r = node(&t, "r");
+        assert!(r.ns.nat66);
+        assert_eq!(r.ns.forwards[0].to, "fd00::10");
     }
 
     #[test]

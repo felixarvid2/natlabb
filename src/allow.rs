@@ -1704,11 +1704,12 @@ fn host_bridge_line(line: &str) -> bool {
     l == "counter drop"
 }
 
-/// `conntrack -L` läser de aktiva förbindelserna i en namnrymd.
+/// `conntrack -L` (och `-L -f ipv6`) läser de aktiva förbindelserna i en namnrymd.
 fn conntrack(ctx: Ctx, args: &[String]) -> R {
     need_ns(ctx, "conntrack (läsa förbindelserna)")?;
     match args {
         [a] if a == "-L" || a == "--dump" => Ok(()),
+        [a, f, v] if a == "-L" && f == "-f" && v == "ipv6" => Ok(()),
         _ => Err("conntrack får bara läsa förbindelserna med `conntrack -L` (den ändrar inget)".into()),
     }
 }
@@ -4537,6 +4538,12 @@ mod tests {
         ok("ip netns exec r1 nft list table ip natlabb");
         ok("ip netns exec r1 conntrack -L");
         ok("ip netns exec r1 conntrack --dump");
+        ok("ip netns exec r1 nft list table ip6 natlabb");
+        ok("ip netns exec r1 conntrack -L -f ipv6");
+        deny("conntrack -L -f ipv6");
+        deny("ip netns exec r1 conntrack -F -f ipv6");
+        deny("ip netns exec r1 conntrack -L -f inet");
+        deny("ip netns exec r1 conntrack -L -f ipv6 -F");
         deny("conntrack -L");
         deny("ip netns exec r1 conntrack -F");
         ok("ip netns exec pc1 iperf3 -c 10.0.0.2");

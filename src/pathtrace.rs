@@ -116,9 +116,9 @@ pub struct Finding {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Nat {
     /// Den nya källadressen, när routern maskerar (källNAT) ut genom WAN.
-    pub src: Option<Ipv4Addr>,
+    pub src: Option<IpAddr>,
     /// Den nya måladressen, när en vidarebefordrad port skriver om målet (DNAT).
-    pub dst: Option<Ipv4Addr>,
+    pub dst: Option<IpAddr>,
     /// Den vidarebefordrade porten på WAN-sidan. 0 = ingen port.
     pub port: u16,
 }
@@ -517,6 +517,7 @@ fn set_device(
         nft: None,
         nat_iface: None,
         firewall: None,
+        nat66: None,
         forward_ports: None,
         firewall_zones: None,
         firewall_rules: None,
@@ -1831,18 +1832,23 @@ impl<'a> Ctx<'a> {
     }
 
     /// Adressen som `e` maskerar till (källNAT), om gränssnittet är nodens WAN.
-    fn masquerade(&self, n: NodeId, e: usize) -> Option<Ipv4Addr> {
+    /// IPv6 maskeras bara när NAT66 är påslaget, och då till en adress som inte
+    /// är länklokal.
+    fn masquerade(&self, n: NodeId, e: usize, v6: bool) -> Option<IpAddr> {
         let node = self.t.node(n)?;
         let wan = crate::nat::wan_iface(node)?;
-        if self.ifs[e].name != wan {
+        if self.ifs[e].name != wan || (v6 && !node.ns.nat66) {
             return None;
         }
-        first_v4(&self.ifs[e].addrs)
+        self.ifs[e].addrs.iter().map(|a| a.0).find(|a| match a {
+            IpAddr::V4(_) => !v6,
+            IpAddr::V6(a) => v6 && !a.is_unicast_link_local(),
+        })
     }
 
     /// En vidarebefordrad port (DNAT) som gäller när paketet kommer in på
     /// `in_name` till adressen `dst`: (intern adress, WAN-port, intern port).
-    fn dnat(&self, n: NodeId, dst: Ipv4Addr, in_name: &str) -> Option<(Ipv4Addr, u16, u16)> {
+    fn dnat(&self, n: NodeId, dst: IpAddr, in_name: &str) -> Option<(IpAddr, u16, u16)> {
         let node = self.t.node(n)?;
         let wan = crate::nat::wan_iface(node)?;
         if in_name != wan {
@@ -1852,7 +1858,7 @@ impl<'a> Ctx<'a> {
         let on_wan = self
             .ifs
             .iter()
-            .any(|f| f.node == n && f.name == wan && f.addrs.iter().any(|a| a.0 == IpAddr::V4(dst)));
+            .any(|f| f.node == n && f.name == wan && f.addrs.iter().any(|a| a.0 == dst));
         if !on_wan {
             return None;
         }
@@ -1860,7 +1866,14 @@ impl<'a> Ctx<'a> {
             .forwards
             .iter()
             .filter(|f| f.external != 0)
-            .filter_map(|f| f.addr().map(|a| (a, f.external, f.port())))
+            .filter_map(|f| {
+                let a = if dst.is_ipv6() {
+                    f.addr6().map(IpAddr::V6)
+                } else {
+                    f.addr().map(IpAddr::V4)
+                };
+                a.map(|a| (a, f.external, f.port()))
+            })
             .find(|(a, _, _)| *a != dst)
     }
 
@@ -2064,17 +2077,23 @@ impl<'a> Ctx<'a> {
             let mut nat: Option<Nat> = None;
             let mut nat_note = String::new();
             if self.owns(cur, dst) {
+                // Ett svar (`ret`) går till den som frågade och vidarebefordras
+                // inte, även om det kommer in på WAN.
                 if !translated
-                    && let IpAddr::V4(to_wan) = dst
-                    && let Some((to, wan_port, int_port)) = self.dnat(cur, to_wan, &in_name)
+                    && !ret
+                    && let Some((to, wan_port, int_port)) = self.dnat(cur, dst, &in_name)
                 {
-                    nat_note = format!("DNAT {dst}:{wan_port} -> {to}:{int_port}");
+                    nat_note = if v6 {
+                        format!("DNAT [{dst}]:{wan_port} -> [{to}]:{int_port}")
+                    } else {
+                        format!("DNAT {dst}:{wan_port} -> {to}:{int_port}")
+                    };
                     nat = Some(Nat {
                         src: None,
                         dst: Some(to),
                         port: wan_port,
                     });
-                    dst = to.into();
+                    dst = to;
                     translated = true;
                 } else {
                     // WAN-adressen svarar routern själv när ingen port
@@ -2294,9 +2313,9 @@ impl<'a> Ctx<'a> {
                 }
             }
             // KällNAT (masquerade) ut genom WAN: källadressen blir WAN-adressen.
-            if !v6 && let Some(wan_ip) = self.masquerade(cur, e) {
-                let old = w.src_now.unwrap_or(wan_ip.into());
-                if old != IpAddr::V4(wan_ip) {
+            if let Some(wan_ip) = self.masquerade(cur, e, v6) {
+                let old = w.src_now.unwrap_or(wan_ip);
+                if old != wan_ip {
                     let text = format!("källNAT {old} -> {wan_ip}");
                     nat_note = if nat_note.is_empty() {
                         text
@@ -2307,7 +2326,7 @@ impl<'a> Ctx<'a> {
                         src: Some(wan_ip),
                         ..nat.clone().unwrap_or_default()
                     });
-                    w.src_now = Some(wan_ip.into());
+                    w.src_now = Some(wan_ip);
                 }
             }
             if let Some(f) = self.down_finding(e) {
@@ -4977,6 +4996,86 @@ mod tests {
         t2.node_mut(r).unwrap().ns.firewall = false;
         let tr = trace(&t2, id(&t2, "srv1"), "10.91.1.10", None).unwrap();
         assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t2, &tr));
+    }
+
+    /// `nat_net` med bara IPv6 och NAT66. Servern har ingen gateway.
+    fn nat6_net() -> Topology {
+        let mut t = nat_net();
+        for l in &mut t.links {
+            for i in [&mut l.a.iface, &mut l.b.iface] {
+                for a in &mut i.addrs {
+                    *a = match a.as_str() {
+                        "10.91.1.10/24" => "fd00:91:1::10/64",
+                        "10.91.1.1/24" => "fd00:91:1::1/64",
+                        "203.0.113.1/24" => "fd00:91:2::1/64",
+                        _ => "fd00:91:2::10/64",
+                    }
+                    .into();
+                }
+            }
+        }
+        for n in &mut t.nodes {
+            n.ns.disable_ipv6 = false;
+            n.ns.gateway.clear();
+        }
+        let (pc, r) = (id(&t, "pc1"), id(&t, "r1"));
+        t.node_mut(pc).unwrap().ns.gateway6 = "fd00:91:1::1".into();
+        t.node_mut(r).unwrap().ns.nat66 = true;
+        t
+    }
+
+    #[test]
+    fn nat66_maskerar_och_svaret_hittar_tillbaka() {
+        let mut t = nat6_net();
+        let (pc, srv, r) = (id(&t, "pc1"), id(&t, "srv1"), id(&t, "r1"));
+        let tr = trace(&t, pc, "fd00:91:2::10", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+        let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+        assert_eq!(
+            hop.nat.as_ref().expect("källNAT saknas").src,
+            Some("fd00:91:2::1".parse().unwrap())
+        );
+        assert!(hop.note.contains("källNAT fd00:91:1::10 -> fd00:91:2::1"));
+        // Utan NAT66 har servern ingen väg tillbaka.
+        t.node_mut(r).unwrap().ns.nat66 = false;
+        let tr = trace(&t, pc, "fd00:91:2::10", None).unwrap();
+        assert!(
+            matches!(tr.outcome, Outcome::Stopped { at } if at == srv),
+            "{:?}",
+            tr.outcome
+        );
+    }
+
+    #[test]
+    fn nat66_vidarebefordrar_port_till_intern_ipv6_adress() {
+        let mut t = nat6_net();
+        let (srv, r) = (id(&t, "srv1"), id(&t, "r1"));
+        t.node_mut(r).unwrap().ns.forwards = vec![ForwardPort {
+            proto: ForwardProto::Tcp,
+            external: 8080,
+            to: "fd00:91:1::10".into(),
+            internal: 80,
+        }];
+        for nat66 in [true, false] {
+            t.node_mut(r).unwrap().ns.nat66 = nat66;
+            // Utan NAT66 svarar datorn med sin egen adress; servern når den
+            // bara direkt, så svaret måste ha en rutt.
+            t.node_mut(srv).unwrap().ns.gateway6 = "fd00:91:2::1".into();
+            let tr = trace(&t, srv, "fd00:91:2::1", None).unwrap();
+            assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
+            assert_eq!(tr.hops.last().unwrap().node, id(&t, "pc1"));
+            let hop = tr.hops.iter().find(|h| h.node == r).unwrap();
+            assert_eq!(
+                hop.nat.as_ref().expect("DNAT saknas").dst,
+                Some("fd00:91:1::10".parse().unwrap())
+            );
+            assert!(
+                hop.note
+                    .contains("DNAT [fd00:91:2::1]:8080 -> [fd00:91:1::10]:80"),
+                "{}",
+                hop.note
+            );
+        }
     }
 
     // ---- brandväggens zoner och regler ----
