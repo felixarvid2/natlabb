@@ -37,6 +37,7 @@ Services: a computer, router or host with its own network namespace can run a we
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Bonding: with two or more cables between the same two devices, set_bond makes them one bond (LACP or active-backup); addresses and VLAN then belong to the bond interface (bond<id> in a namespace, nlbond<id>a/b on a switch), and new cables between the pair join it.
+Two switches (MLAG): set_mlag bonds all cables from one device (computer, router, switch) to two switches; the two switches need a cable directly between them. LACP needs Linux switches (kind switch) without STP, 802.1X or port security on those ports; active-backup also works with OvsSwitch. The template mlag shows it.
 Spanning tree: set_switch turns STP on or off per switch (RSTP only on OvsSwitch) with bridge priority (lowest becomes root) and forward delay; set_interface has stp_cost and stp_priority. A loop without STP is warned about, fails in natlabb_ping, and is throttled to 1 Mbit/s when built.\nCables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 
@@ -201,6 +202,10 @@ fn edit_schema() -> Value {
                 "a": name, "b": {"type": "string"},
                 "mode": {"type": "string", "enum": ["lacp", "active-backup", "off"], "description": "lacp (802.3ad, all cables carry traffic), active-backup (one at a time), or off"}
             }), &["a", "b", "mode"]),
+            op("set_mlag", "Link aggregation towards two switches (MLAG): all cables from device to switch_a and switch_b become one bond on the device. The switches must have a direct cable between them. lacp needs Linux switches.", json!({
+                "device": name, "switch_a": {"type": "string"}, "switch_b": {"type": "string"},
+                "mode": {"type": "string", "enum": ["lacp", "active-backup", "off"]}
+            }), &["device", "switch_a", "switch_b", "mode"]),
             op("set_cable", "Set link properties (Linux netem) on the cable(s) between two devices, the same in both directions (delay 20 ms gives a 40 ms round trip). Omitted fields are left alone, 0 removes a value. A built cable is changed without rebuilding it. Not applied to the user's own interfaces (External devices); towards a Vm only traffic to the VM is shaped.", json!({
                 "a": name, "b": {"type": "string"},
                 "a_iface": {"type": "string", "description": "Only the cable with this interface on a (when there are several)"},
@@ -979,7 +984,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 13);
+        assert_eq!(ops.len(), 14);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops

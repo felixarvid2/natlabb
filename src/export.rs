@@ -548,7 +548,14 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         let (Some(na), Some(nb)) = (t.node(g.a), t.node(g.b)) else {
             continue;
         };
-        let (a, b) = (pos(na), pos(nb));
+        // Mot två switchar: mitt mellan enheten och de två.
+        let (a, mut b) = (pos(na), pos(nb));
+        let mut label = g.mode.label().to_string();
+        if let Some(second) = g.second.and_then(|n| t.node(n)) {
+            let c = pos(second);
+            b = ((b.0 + c.0) / 2.0, (b.1 + c.1) / 2.0);
+            label.push_str(", två switchar");
+        }
         let _ = writeln!(
             labels,
             r#"<text x="{:.1}" y="{:.1}" font-size="10" font-weight="bold" text-anchor="middle" fill="{}" stroke="{}" stroke-width="3" paint-order="stroke">{}</text>"#,
@@ -556,7 +563,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
             (a.1 + b.1) / 2.0 + 4.0,
             p.text,
             p.bg,
-            g.mode.label()
+            label
         );
     }
     // VXLAN-tunnlar mellan värdar och switchar.

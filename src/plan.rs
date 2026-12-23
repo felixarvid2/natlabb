@@ -19,6 +19,7 @@ use crate::ids;
 use crate::ipsec;
 use crate::ldap;
 use crate::mail;
+use crate::mlag;
 use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
     VlanMode, Vxlan, is_v6,
@@ -660,7 +661,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .into_iter()
         .filter(|g| sel.link(g.primary()))
         .collect();
-    let bonded: HashSet<LinkId> = bonds.iter().flat_map(|g| g.links.iter().copied()).collect();
+    // Kabeländarna som går in i ett bond (switchens portar i aktiv/reserv mot
+    // två switchar gör det inte).
+    let bonded_ends: HashSet<(LinkId, NodeId)> = bonds
+        .iter()
+        .flat_map(|g| bond::parts(phys, g))
+        .flat_map(|p| p.links.into_iter().map(move |l| (l, p.node)))
+        .collect();
 
     // Containrar som Nätlabb skapar (befintliga kopplas bara in, se "Namnrymder").
     let mut c = Vec::new();
@@ -789,6 +796,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         steps.extend(step("802.1X-spärr", dot1x_guard(t, NodeKind::Switch)));
     }
 
+    // MLAG-filtret läggs också före kablarna, så att inget kommer fram dubbelt.
+    if sel.mlag {
+        steps.extend(step("MLAG-filter", mlag_filter(phys)));
+    }
+
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
     let mut c = Vec::new();
     let mut keys = Vec::new();
@@ -834,21 +846,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 c.push(cmd_v(argv));
                 // Ett bonds gränssnitt får sina inställningar på bondet.
-                if bonded.contains(&l.id) {
-                    continue;
+                for (p, e) in [(pa, a), (pb, b)] {
+                    if !bonded_ends.contains(&(l.id, e.node)) {
+                        ifaces.push(KIface {
+                            ns: p.ns,
+                            name: p.ifname,
+                            cfg: &e.iface,
+                            node: e.node,
+                        });
+                    }
                 }
-                ifaces.push(KIface {
-                    ns: pa.ns,
-                    name: pa.ifname,
-                    cfg: &a.iface,
-                    node: a.node,
-                });
-                ifaces.push(KIface {
-                    ns: pb.ns,
-                    name: pb.ifname,
-                    cfg: &b.iface,
-                    node: b.node,
-                });
             }
             LinkKind::Single { owner, single } => {
                 let Some(p) = t.placement(owner, single) else {
@@ -895,27 +902,26 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // läggs in medan de är nere.
     let mut c = Vec::new();
     for g in &bonds {
-        let Some(l) = t.link(g.primary()) else {
-            continue;
-        };
-        for node in [g.a, g.b] {
-            let (Some(n), Some((ep, peer))) = (t.node(node), l.ends_for(node)) else {
+        for part in bond::parts(phys, g) {
+            let node = part.node;
+            let Some((ep, _)) = phys.link(part.primary()).and_then(|l| l.ends_for(node)) else {
                 continue;
             };
-            let Some(p) = t.placement(ep, peer) else {
+            let Some(n) = t.node(node) else {
                 continue;
             };
-            let ns = p.ns.as_deref();
+            let name = bond::iface_name(phys, node, part.primary());
+            let ns = n.netns();
             let members = bond::members(phys, g, node);
             if n.kind == NodeKind::OvsSwitch {
-                c.push(cmd_v(ovs_add_bond(&n.name, &p.ifname, &members, g.mode, ep)));
+                c.push(cmd_v(ovs_add_bond(&n.name, &name, &members, g.mode, ep)));
                 if let Some(m) = ep.iface.mtu {
                     for (dev, _) in &members {
                         c.push(cmd(&["ip", "link", "set", dev, "mtu", &m.to_string()]));
                     }
                 }
             } else {
-                let mut a = vec!["ip", "link", "add", "name", &p.ifname, "type", "bond", "mode"];
+                let mut a = vec!["ip", "link", "add", "name", &name, "type", "bond", "mode"];
                 match g.mode {
                     BondMode::Lacp => a.extend([
                         "802.3ad",
@@ -928,16 +934,21 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     ]),
                     BondMode::ActiveBackup => a.extend(["active-backup", "miimon", "100"]),
                 }
+                // De två switcharna uppträder som en mot enheten.
+                let (mac, key) = (mlag::system_mac(g), mlag::port_key(g).to_string());
+                if g.second.is_some() && g.mode == BondMode::Lacp && node != g.a {
+                    a.extend(["ad_actor_system", &mac, "ad_user_port_key", &key]);
+                }
                 c.push(in_ns(ns, &a));
                 for (dev, _) in &members {
-                    c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &p.ifname]));
+                    c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &name]));
                 }
                 // Båda sidor måste välja samma kabel, annars kastar den ena
                 // det den andra skickar.
                 if let (BondMode::ActiveBackup, Some((first, _))) = (g.mode, members.first()) {
                     c.push(in_ns(
                         ns,
-                        &["ip", "link", "set", &p.ifname, "type", "bond", "primary", first],
+                        &["ip", "link", "set", &name, "type", "bond", "primary", first],
                     ));
                 }
             }
@@ -954,26 +965,32 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
     }
-    // Bondens gränssnitt ställs in som vilken kabelände som helst. I Open
-    // vSwitch finns ingen enhet i kärnan för bondet, bara porten ovan.
-    for l in t
-        .links
+    // Bondens gränssnitt ställs in som vilken kabelände som helst, med
+    // inställningarna på bondets första kabel. I Open vSwitch finns ingen enhet
+    // i kärnan för bondet, bara porten ovan.
+    let bond_ifaces: Vec<(NodeId, String, crate::model::Iface)> = bonds
         .iter()
-        .filter(|l| sel.link(l.id) && bonded.contains(&l.id))
-    {
-        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
-            if bond::is_ovs(t, ep.node) {
-                continue;
-            }
-            if let Some(p) = t.placement(ep, peer) {
-                ifaces.push(KIface {
-                    ns: p.ns,
-                    name: p.ifname,
-                    cfg: &ep.iface,
-                    node: ep.node,
-                });
-            }
-        }
+        .flat_map(|g| bond::parts(phys, g))
+        .filter(|p| !bond::is_ovs(t, p.node))
+        .filter_map(|p| {
+            let (ep, _) = phys.link(p.primary())?.ends_for(p.node)?;
+            let mut cfg = ep.iface.clone();
+            cfg.name = bond::iface_name(phys, p.node, p.primary());
+            // Bondet är uppe så länge någon av dess kablar är det.
+            cfg.up = p
+                .links
+                .iter()
+                .any(|id| phys.link(*id).is_some_and(|l| l.a.iface.up && l.b.iface.up));
+            Some((p.node, cfg.name.clone(), cfg))
+        })
+        .collect();
+    for (node, name, cfg) in &bond_ifaces {
+        ifaces.push(KIface {
+            ns: t.node(*node).and_then(|n| n.netns()).map(String::from),
+            name: name.clone(),
+            cfg,
+            node: *node,
+        });
     }
     steps.extend(step("Länkaggregering", c));
 
@@ -1188,6 +1205,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Port Security", c));
+
+    // Portarna mellan MLAG-switcharna slutar lära sig adresser, och vakten
+    // startar när bonden och bryggorna finns.
+    if sel.mlag {
+        steps.extend(step("MLAG (två switchar)", mlag_start(phys)));
+    }
 
     // VXLAN
     let mut c = Vec::new();
@@ -1742,6 +1765,69 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
     c
 }
 
+/// nftables-filtret i varje MLAG-switch.
+fn mlag_filter(t: &Topology) -> Vec<Cmd> {
+    mlag::guards(t)
+        .into_iter()
+        .map(|(id, pairs)| {
+            let pairs: Vec<_> = pairs.into_iter().map(|p| (p.peer, p.member)).collect();
+            cmd(&["nft", &mlag::script(id, &pairs)])
+        })
+        .collect()
+}
+
+/// Ingen inlärning på porten mot den andra switchen, och vakterna.
+fn mlag_start(t: &Topology) -> Vec<Cmd> {
+    let mut c: Vec<Cmd> = mlag::learning_ports(t)
+        .into_iter()
+        .map(|(_, port)| {
+            cmd(&[
+                "ip",
+                "link",
+                "set",
+                &port,
+                "type",
+                "bridge_slave",
+                "learning",
+                "off",
+                "fdb_flush",
+            ])
+        })
+        .collect();
+    for (id, pairs) in mlag::guards(t) {
+        c.push(cmd_v(mlag::watch_argv(id, &pairs)));
+    }
+    c
+}
+
+/// Vakterna stoppas, portarna lär sig igen och filtren tas bort.
+fn mlag_stop(t: &Topology) -> Vec<Cmd> {
+    let guards = mlag::guards(t);
+    let mut c: Vec<Cmd> = guards
+        .iter()
+        .map(|(id, _)| ign(cmd_v(mlag::stop_argv(*id))))
+        .collect();
+    c.extend(mlag::learning_ports(t).into_iter().map(|(_, port)| {
+        ign(cmd(&[
+            "ip",
+            "link",
+            "set",
+            &port,
+            "type",
+            "bridge_slave",
+            "learning",
+            "on",
+        ]))
+    }));
+    c.extend(guards.iter().map(|(id, _)| {
+        ign(cmd(&[
+            "nft",
+            &format!("delete table bridge {}", mlag::table_name(*id)),
+        ]))
+    }));
+    c
+}
+
 /// `ovs-vsctl add-bond`, med samma VLAN på bond-porten som på en vanlig port.
 fn ovs_add_bond(
     bridge: &str,
@@ -1849,6 +1935,8 @@ struct Sel {
     frr: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
+    /// Byggs MLAG-filtren och vakterna om?
+    mlag: bool,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
 }
@@ -1865,6 +1953,7 @@ impl Sel {
             ps: HashSet::new(),
             frr: HashSet::new(),
             dot1x: true,
+            mlag: true,
             vrrp: HashSet::new(),
         }
     }
@@ -2124,6 +2213,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 .any(|l| [l.a.node, l.b.node].iter().any(|id| involved(t, *id)))
         });
 
+    // MLAG-filtren och vakterna byggs om när något i dem ändrats eller när en
+    // av switcharna eller deras kablar byggs om.
+    let in_mlag = |t: &Topology, id: NodeId| mlag::guards(t).iter().any(|g| g.0 == id);
+    let mlag_changed = mlag::signature(old) != mlag::signature(new)
+        || dn.iter().any(|id| in_mlag(old, *id) || in_mlag(new, *id))
+        || [old, new].iter().any(|t| {
+            t.links
+                .iter()
+                .filter(|l| dl.contains(&l.id))
+                .any(|l| in_mlag(t, l.a.node) || in_mlag(t, l.b.node))
+        });
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -2136,6 +2237,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             dot1x: dot1x_changed,
+            mlag: mlag_changed,
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -2176,6 +2278,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             dot1x: dot1x_changed,
+            mlag: mlag_changed,
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -2209,6 +2312,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed,
             dot1x: dot1x_changed,
+            mlag: mlag_changed,
             vrrp: vrrp_changed,
         },
     )
@@ -2240,6 +2344,11 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let logical = bond::logical(phys);
     let t: &Topology = &logical;
     let dirty = |id: NodeId| sel.node(id);
+
+    // MLAG-vakterna innan något annat försvinner.
+    if sel.mlag {
+        steps.extend(step("MLAG (två switchar)", mlag_stop(phys)));
+    }
 
     // 802.1X först: datorerna loggar ut och portarna öppnas inte förrän allt
     // annat rivs eller byggs om.
@@ -2518,9 +2627,10 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // det av sig självt; en containers namnrymd lever kvar.
     let mut c = Vec::new();
     for g in bond::groups(phys).iter().filter(|g| sel.link(g.primary())) {
-        for node in [g.a, g.b] {
+        for part in bond::parts(phys, g) {
+            let node = part.node;
             let Some(n) = t.node(node) else { continue };
-            let name = bond::iface_name(t, node, g.primary());
+            let name = bond::iface_name(phys, node, part.primary());
             if n.kind == NodeKind::OvsSwitch {
                 if !dirty(node) {
                     c.push(ign(cmd(&[
@@ -4150,6 +4260,80 @@ mod tests {
         three.add_link(a, b);
         let v = lines(&diff_plan(&old, &three, &PlanOptions::default()));
         assert_eq!(v.iter().filter(|l| l.contains("type veth")).count(), 3, "{v:#?}");
+    }
+
+    /// Server mot sw1 och sw2, som har en kabel emellan.
+    fn mlag_topo(mode: BondMode) -> Topology {
+        let mut t = Topology::default();
+        let h = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let s1 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let s2 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.add_link(h, s1);
+        t.add_link(h, s2);
+        t.add_link(s1, s2);
+        t.links[0].a.iface.addrs = vec!["10.0.0.1/24".into()];
+        bond::set_dual(&mut t, h, s1, s2, Some(mode)).unwrap();
+        t
+    }
+
+    #[test]
+    fn mlag_byggs_rivs_och_andras() {
+        let t = mlag_topo(BondMode::Lacp);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let (one, two) = (t.links[0].id, t.links[1].id);
+        let has = |v: &[String], x: &str| v.iter().any(|l| l.contains(x));
+        // Ett bond med båda kablarna på servern, och ett på varje switch med
+        // samma identitet.
+        assert!(has(&v, &format!("ip link set eth0 master bond{one}")), "{v:#?}");
+        assert!(has(&v, &format!("ip link set eth1 master bond{one}")));
+        let ids: Vec<&String> = v.iter().filter(|l| l.contains("ad_actor_system")).collect();
+        assert_eq!(ids.len(), 2, "{v:#?}");
+        let tail = |l: &str| l[l.find("ad_actor_system").unwrap()..].to_string();
+        assert_eq!(tail(ids[0]), tail(ids[1]));
+        assert_eq!(
+            v.iter()
+                .filter(|l| l.ends_with("type bridge_slave learning off fdb_flush"))
+                .count(),
+            2,
+            "{v:#?}"
+        );
+        assert!(has(&v, "iifname . oifname @up counter drop"));
+        assert!(has(&v, "natlabb-mlag-watch"));
+        assert!(has(&v, &format!("ip link set nlbond{two}b master")));
+        assert_eq!(
+            v.iter()
+                .filter(|l| l.ends_with(&format!("10.0.0.1/24 dev bond{one}")))
+                .count(),
+            1
+        );
+        let down = lines(&teardown_plan(&t));
+        assert!(has(&down, "natlabb-mlag-stop"));
+        assert!(has(&down, "delete table bridge natlabb_mlag_"));
+        assert!(has(&down, &format!("ip link del nlbond{two}b")));
+
+        // Aktiv/reserv: bara servern har ett bond, switcharna vanliga portar.
+        let backup = mlag_topo(BondMode::ActiveBackup);
+        let v = lines(&build_plan(&backup, &PlanOptions::default()));
+        assert_eq!(v.iter().filter(|l| l.contains("type bond mode")).count(), 1);
+        assert!(!has(&v, "natlabb"), "{v:#?}");
+        // Båda switcharnas portar mot servern läggs i sina bryggor.
+        for l in &backup.links[..2] {
+            let sw = &backup.node(l.b.node).unwrap().name;
+            let port = backup.placement(&l.b, &l.a).unwrap().ifname;
+            assert!(v.contains(&format!("ip link set {port} master {sw}")), "{v:#?}");
+        }
+        // Byte av läge river filtret och vakterna.
+        let v = lines(&diff_plan(&t, &backup, &PlanOptions::default()));
+        assert!(
+            has(&v, "natlabb-mlag-stop") && !has(&v, "natlabb-mlag-watch"),
+            "{v:#?}"
+        );
+        // Ändras kabeln mellan switcharna byggs filtret om.
+        let mut moved = t.clone();
+        moved.links[2].netem = netem(5);
+        moved.links[2].a.iface.mtu = Some(1400);
+        let v = lines(&diff_plan(&t, &moved, &PlanOptions::default()));
+        assert!(has(&v, "natlabb-mlag-watch"), "{v:#?}");
     }
 
     #[test]

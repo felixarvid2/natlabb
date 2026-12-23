@@ -357,6 +357,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 && let Some(digits) = name
                     .strip_prefix(crate::portsecurity::TABLE_PREFIX)
                     .or_else(|| name.strip_prefix(crate::dot1x::TABLE_PREFIX))
+                    .or_else(|| name.strip_prefix(crate::mlag::TABLE_PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -483,6 +484,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             // Stoppskriptet tar bort pid-filen och avslutar vakten.
             let pid = a.get(4).copied().unwrap_or(crate::portsecurity::RUN_DIR);
             i.res = Some(Resource::new(ResKind::Process, &base(pid), None));
+            i.effect = Effect::Delete;
+        }
+        ["sh", "-c", script, _, dir, ..] if *script == crate::mlag::watch_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("MLAG-vakt {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::mlag::stop_script(),
+                crate::mlag::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::mlag::stop_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("MLAG-vakt {}", base(dir)),
+                None,
+            ));
             i.effect = Effect::Delete;
         }
         ["sh", "-c", script, ..] if *script == crate::services::setup_script() => {

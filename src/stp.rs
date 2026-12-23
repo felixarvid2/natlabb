@@ -342,8 +342,8 @@ pub fn parse_links(json: &str) -> BTreeMap<String, Bridge> {
 
 /// Portens namn på switchens ände av en kabel (ett bond heter som bondet).
 pub fn port_name(t: &Topology, link: LinkId, node: NodeId) -> Option<String> {
-    if let Some(g) = crate::bond::group_of(t, link) {
-        return Some(crate::bond::iface_name(t, node, g.primary()));
+    if let Some(p) = crate::bond::part_of(t, link, node) {
+        return Some(crate::bond::iface_name(t, node, p.primary()));
     }
     let l = t.link(link)?;
     let (own, peer) = l.ends_for(node)?;

@@ -896,9 +896,36 @@ pub fn show(
                 .filter(|(l, _)| g.links.contains(&l.id))
                 .filter_map(|(_, poly)| poly.as_ref().map(middle))
                 .collect();
+            let mut text = g.mode.label().to_string();
+            let mut at = at;
+            if g.second.is_some() {
+                // Mot två switchar: en båge över kablarna intill enheten visar
+                // att de hör ihop, och etiketten sitter där.
+                text.push_str(", två switchar");
+                at = topo
+                    .links
+                    .iter()
+                    .zip(&polys)
+                    .filter(|(l, _)| g.links.contains(&l.id))
+                    .filter_map(|(l, poly)| {
+                        let poly = poly.as_ref()?;
+                        let part = if l.a.node == g.a { 0.25 } else { 0.75 };
+                        Some(poly.at(poly.len() * part).0)
+                    })
+                    .collect();
+                at.sort_by(|a, b| {
+                    (a.x, a.y)
+                        .partial_cmp(&(b.x, b.y))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                painter.add(Shape::line(
+                    at.clone(),
+                    Stroke::new((2.0 * z).clamp(1.0, 3.0), ui.visuals().weak_text_color()),
+                ));
+            }
             if !at.is_empty() {
                 let sum = at.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2());
-                cable_labels.push(((sum / at.len() as f32).to_pos2(), g.mode.label().to_string()));
+                cable_labels.push(((sum / at.len() as f32).to_pos2(), text));
             }
         }
     }

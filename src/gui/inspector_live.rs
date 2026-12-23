@@ -86,9 +86,10 @@ pub(super) fn bond_status(
         return;
     }
     ui.label(RichText::new("Bondet just nu").italics());
-    for node in [g.a, g.b] {
+    for part in crate::bond::parts(topo, &g) {
+        let node = part.node;
         let Some(n) = topo.node(node) else { continue };
-        let name = crate::bond::iface_name(topo, node, g.primary());
+        let name = crate::bond::iface_name(topo, node, part.primary());
         let ovs = crate::bond::is_ovs(topo, node);
         let argv = if ovs {
             crate::bond::ovs_show_argv(&name)
@@ -118,6 +119,42 @@ pub(super) fn bond_status(
             }
         };
         ui.weak(format!("{} {name}: {text}", n.name));
+    }
+    if g.second.is_some() && g.mode == crate::bond::BondMode::ActiveBackup {
+        dual_ports(ui, topo, &g, info, actions);
+    }
+}
+
+/// Aktiv/reserv mot två switchar: switcharnas vanliga portar och deras länk.
+fn dual_ports(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    g: &crate::bond::Group,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let argv = crate::bond::links_argv(None);
+    let key = format!("bond:{}", argv.join(" "));
+    want(actions, key.clone(), argv, 2_000);
+    for switch in [Some(g.b), g.second].into_iter().flatten() {
+        let Some(n) = topo.node(switch) else { continue };
+        let names: Vec<String> = crate::bond::links_to(topo, g, switch)
+            .iter()
+            .filter_map(|id| {
+                let (me, peer) = topo.link(*id)?.ends_for(switch)?;
+                topo.placement(me, peer).map(|p| p.ifname)
+            })
+            .collect();
+        let text = match info.reads.get(&key) {
+            None => "läser ...".to_string(),
+            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
+            Some(o) => crate::bond::parse_ports(&o.text, &names)
+                .iter()
+                .map(|(p, up)| format!("{p} {}", if *up { "har länk" } else { "ingen länk" }))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        ui.weak(format!("{}: {text}", n.name));
     }
 }
 

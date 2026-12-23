@@ -304,11 +304,16 @@ fn addresses(o: &mut String, t: &Topology) {
         .iter()
         .filter_map(|g| {
             let l = t.link(g.primary())?;
-            Some(vec![
-                format!("{} - {}", node_name(t, l.a.node), node_name(t, l.b.node)),
-                g.links.len().to_string(),
-                g.mode.label().into(),
-            ])
+            let ends = match g.second {
+                Some(s2) => format!(
+                    "{} - {} och {}",
+                    node_name(t, g.a),
+                    node_name(t, g.b),
+                    node_name(t, s2)
+                ),
+                None => format!("{} - {}", node_name(t, l.a.node), node_name(t, l.b.node)),
+            };
+            Some(vec![ends, g.links.len().to_string(), g.mode.label().into()])
         })
         .collect();
     table(&mut b, &["Länkaggregering", "Antal kablar", "Läge"], &bonds);

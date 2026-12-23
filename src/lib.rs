@@ -37,6 +37,7 @@ pub mod layout;
 pub mod ldap;
 pub mod mail;
 pub mod mcp;
+pub mod mlag;
 pub mod model;
 pub mod monitor;
 pub mod nat;
