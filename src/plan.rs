@@ -4258,8 +4258,13 @@ mod tests {
         (t, r, pc)
     }
 
+    /// Stoppet av klienten i `dt-pc`, vilken klient den här datorn än har.
     fn is_client_stop(line: &str) -> bool {
-        line.contains(dhclient::STOP_NAME) && line.contains("/run/dhclient-natlabb-dt-pc.eth0.pid")
+        if client() == dhcp::Client::Dhclient {
+            line.contains(dhclient::STOP_NAME) && line.contains("/run/dhclient-natlabb-dt-pc.eth0.pid")
+        } else {
+            line == format!("pkill -F {}", dhcp::client_paths("dt-pc", "eth0").0)
+        }
     }
 
     fn client() -> dhcp::Client {
