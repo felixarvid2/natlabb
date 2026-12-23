@@ -189,6 +189,8 @@ pub struct App {
     pub(super) tx: TxState,
     /// Nätverksöversikten, temat och exporten av bild.
     pub(super) ov: overview::OvState,
+    /// Den inbyggda AI-assistenten (se `assistant.rs`).
+    pub(super) asst: assistant::AssistantState,
 }
 
 impl App {
@@ -293,12 +295,16 @@ impl App {
             keep_undo: None,
             tx: TxState::default(),
             ov: overview::OvState::default(),
+            asst: assistant::AssistantState::default(),
         };
         if auto_connect {
             app.connect = Some((Then::Nothing, 0));
         }
-        app.auto_update_check();
-        app.init_features();
+        // Testerna ska varken nå nätet eller ta styrsocketen.
+        if !cfg!(test) {
+            app.auto_update_check();
+            app.init_features();
+        }
         app
     }
 

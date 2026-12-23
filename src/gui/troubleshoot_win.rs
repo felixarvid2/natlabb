@@ -22,6 +22,8 @@ pub enum TroubleshootAction {
     /// Visa ändringarna för användaren och tillämpa dem först efter godkännande.
     /// Texten är förslaget i klartext.
     ApplyFix(Vec<Edit>, String),
+    /// Ta med rapporten till AI-assistenten (den skickas först när användaren trycker).
+    AskAi(String),
     /// Vägen som ska markeras i ritningen (`None` = ta bort markeringen).
     /// Skickas när resultatet ändras och när fönstret stängs.
     Highlight(Option<Trace>),
@@ -264,6 +266,7 @@ impl TroubleshootWindow {
         let mut want_all = false;
         let mut fix: Option<(Vec<Edit>, String)> = None;
         let mut copy = false;
+        let mut ask = false;
         egui::Window::new("Felsök nätet")
             .open(&mut open)
             .collapsible(false)
@@ -323,12 +326,17 @@ impl TroubleshootWindow {
                             ui.colored_label(Color32::from_rgb(235, 90, 90), e);
                         }
                         ui.separator();
-                        self.ui_result(ui, topo, &mut fix, &mut copy);
+                        self.ui_result(ui, topo, &mut fix, &mut copy, &mut ask);
                     },
                 );
             });
         self.open = open;
 
+        if ask && let Some(r) = self.report(topo) {
+            actions.push(TroubleshootAction::AskAi(format!(
+                "Felsökningen i Nätlabb gav det här. Förklara och föreslå hur det rättas.\n{r}"
+            )));
+        }
         if copy && let Some(r) = self.report(topo) {
             ctx.copy_text(r);
             self.copied = true;
@@ -377,6 +385,7 @@ impl TroubleshootWindow {
         topo: &Topology,
         fix: &mut Option<(Vec<Edit>, String)>,
         copy: &mut bool,
+        ask: &mut bool,
     ) {
         match &self.shown {
             Shown::Nothing => {
@@ -447,6 +456,13 @@ impl TroubleshootWindow {
             ui.horizontal(|ui| {
                 if ui.button("Kopiera rapporten").clicked() {
                     *copy = true;
+                }
+                if ui
+                    .button("Fråga AI:n")
+                    .on_hover_text("Fyller i assistentens textfält. Inget skickas förrän du trycker.")
+                    .clicked()
+                {
+                    *ask = true;
                 }
                 if self.copied {
                     ui.label(RichText::new("Kopierad.").weak());

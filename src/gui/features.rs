@@ -856,7 +856,7 @@ impl App {
             );
             ui.add_space(4.0);
             ui.weak(
-                "Nätlabb skickar inget till någon AI-tjänst. Det du ser här läses bara av den AI-assistent du själv kopplar in.",
+                "Med den här kopplingen skickar Nätlabb inget till någon AI-tjänst: bara den assistent du själv kopplar in läser uppgifterna. Den inbyggda assistenten (knappen AI) är en annan sak och har egna inställningar.",
             );
             if self.feat.control.is_none() {
                 ui.colored_label(Color32::from_rgb(230, 180, 80), "Lyssnaren startade inte (kanske kör ett annat Nätlabb redan).");
@@ -1013,6 +1013,12 @@ impl App {
             ));
             return;
         }
+        self.serve_request(p);
+    }
+
+    /// Utför en förfrågan som redan är tillåten: från en extern AI-klient, eller
+    /// från den inbyggda assistenten sedan panelen godkänt den.
+    pub(super) fn serve_request(&mut self, p: Pending) {
         let read = match &p.request {
             Request::GetNetwork => Some("ritningen".to_string()),
             Request::Check => Some("kontroll av ritningen".to_string()),

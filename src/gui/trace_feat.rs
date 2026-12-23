@@ -49,6 +49,7 @@ impl App {
         for a in actions {
             match a {
                 TroubleshootAction::Highlight(t) => self.tr.highlight = t,
+                TroubleshootAction::AskAi(text) => self.ask_ai(&text),
                 TroubleshootAction::ApplyFix(edits, reason) => self.propose_fix(edits, reason),
                 TroubleshootAction::TracePath { from, to, live } => self.start_trace(Some((from, to)), live),
                 TroubleshootAction::Troubleshoot { live } => self.start_trace(None, live),

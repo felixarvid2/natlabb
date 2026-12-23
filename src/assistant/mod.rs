@@ -180,6 +180,9 @@ pub enum QuestionKind {
     Edits,
     /// Bygga nätet.
     Build,
+    /// Bygga ändringarna i läget Bygg direkt. Ingen väntar på svaret, så
+    /// frågan står kvar när svaret är färdigt.
+    Offer,
     /// Riva, starta, Azure, återställa port.
     Action,
 }
@@ -490,7 +493,14 @@ impl Conversation {
     }
 
     fn turn_ended(&mut self) {
-        self.close_questions("Avbrutet");
+        for e in &mut self.entries {
+            if let Entry::Question(q) = e
+                && q.answer.is_none()
+                && q.kind != QuestionKind::Offer
+            {
+                q.answer = Some("Avbrutet".into());
+            }
+        }
         for e in &mut self.entries {
             if let Entry::Tool { state, .. } = e
                 && *state == ToolState::Running
@@ -609,5 +619,18 @@ mod tests {
         });
         assert!(matches!(c.stop(), Some(Command::Cancel)));
         assert!(c.close_question(q, "Bygg").is_none());
+    }
+
+    #[test]
+    fn erbjudandet_om_att_bygga_star_kvar() {
+        let mut c = Conversation {
+            status: Status::Working,
+            ..Conversation::default()
+        };
+        let other = c.push_question("Riva?".into(), Vec::new(), QuestionKind::Action);
+        let offer = c.push_question("Bygga?".into(), Vec::new(), QuestionKind::Offer);
+        c.on_event(Event::TurnEnded);
+        assert!(c.close_question(other, "Nej").is_none());
+        assert!(c.close_question(offer, "Ja").is_some());
     }
 }

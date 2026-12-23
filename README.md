@@ -25,7 +25,7 @@ Programmet söker efter nya versioner när det startar, högst en gång per dygn
 Installera Rust med [rustup](https://rustup.rs) och de paket som behövs:
 
 ```
-sudo apt install iproute2 openvswitch-switch tcpdump nftables curl
+sudo apt install iproute2 openvswitch-switch tcpdump nftables curl ca-certificates
 ```
 
 ```
@@ -1100,6 +1100,36 @@ Så här fungerar det:
 
 I terminalen finns samma sak: `natlabb azure status`, `natlabb azure login`, `natlabb azure list` och `natlabb azure connect FIL ENHET`.
 
+## AI-assistenten
+
+Nätlabb har en inbyggd assistent i en panel bredvid ritningen. Skriv till exempel "bygg ett nät med tre datorer, en switch och en router till ett annat nät", så ritar den nätet, kontrollerar det och bygger det om du säger ja. Den förklarar och felsöker också. Öppna panelen med knappen **AI** i verktygsfältet eller **Ctrl+J**. Enter skickar, Skift+Enter ger en ny rad. **Stopp** avbryter svaret och **Nytt samtal** börjar om. **Visa det som skickades** under en fråga visar exakt vad som gick iväg, och **Fråga AI:n** finns i en enhets högerklicksmeny, i **Felsök nätet** och i dialogen **Bygget misslyckades** (den fyller i textfältet, och inget skickas förrän du trycker).
+
+Välj vilken AI som svarar under panelens **Inställningar**:
+
+- **Systemagenten**: datorns egen agent (goose över ACP) på LFS-bygget. Den är förvald när `/etc/ai/agent.toml` finns. Agenten får verktygen från Nätlabb genom en MCP-server på `127.0.0.1` med en engångsnyckel, och frågar du efter något utanför Nätlabb visas agentens fråga i panelen (ett nej om du inte svarar).
+- **Lokal modell**: modellen på porten i `[local]` i `/etc/ai/agent.toml`. Ollama och LM Studio väljs som tjänster nedan.
+- **API-tjänst eller egen adress**: DeepSeek, OpenRouter, OpenAI, Anthropic, Google och fler, eller en egen OpenAI-kompatibel adress. Bara https, utom till den egna datorn och det egna nätet. Modellen måste kunna använda verktyg.
+
+Vad assistenten får göra med ritningen väljer du överst i panelen:
+
+- **Rita direkt** (förvalt): ändringarna görs genast, som ett ångra-steg, och visas som ett kort med en **Ångra**-knapp.
+- **Fråga först**: du ser ändringarna och säger **Gör det** eller **Nej**.
+- **Bara läsa**: assistenten får läsa och förklara men inte ändra.
+
+Att bygga, riva, starta VM:ar, ändra i Azure och återställa en port frågar alltid först. För bygge kan du kryssa i **Fråga inte mer i det här samtalet**. Ett bygge går sedan som vanligt, med förhandsgranskning och riskbedömning. I läget Bygg direkt byggs assistentens ändringar inte av sig själva. Under ett prov i Academy är assistenten avstängd. Inställningarna för externa assistenter (MCP, nedan) är oberoende av den här.
+
+**Det här skickas.** Din fråga, en rad om ritningen (antal enheter och kablar, läge, markerad enhet) och det verktygen läser går till den AI du valt: till din egen dator, till systemagenten eller till tjänsten på internet. Lösenord, delade nycklar och privata nycklar byts mot `[dold]` först, och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Ingenting skickas förrän du har valt en AI och skrivit en fråga. API-nycklar sparas i `~/.local/share/natlabb/keys.json` (bara du kan läsa filen); miljövariabler som `OPENROUTER_API_KEY` används om ingen nyckel är sparad.
+
+På kommandoraden:
+
+```
+natlabb ai --check ["FRÅGA"]          # provar anslutningen, ändrar inget
+natlabb ai FIL "FRÅGA" [--yes]        # ritar och felsöker i filen (bygger inte), frågar före sparande
+natlabb ai key TJÄNST [--remove]      # sparar (eller tar bort) en nyckel utan eko
+```
+
+`--provider` (`system`, `lokal`, `egen` eller en tjänst) och `--model` väljer annat än i inställningarna.
+
 ## Låt en AI bygga (MCP)
 
 En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context Protocol). Den ser ändringarna dyka upp i ritningen medan den arbetar.
@@ -1125,7 +1155,7 @@ Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`,
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
-Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv kopplar in läser uppgifterna.
+Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara assistenten du själv kopplar in läser uppgifterna. Vad [AI-assistenten](#ai-assistenten) i programmet skickar står ovan.
 
 ## Kommandoraden
 
@@ -1147,6 +1177,7 @@ natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
 natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
+natlabb ai FIL "FRÅGA"               # AI-assistenten på en topologifil (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
 natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
 sudo natlabb container list [--engine docker|podman]  # Docker- och Podman-containrar

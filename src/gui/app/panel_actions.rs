@@ -20,6 +20,13 @@ impl App {
                 CanvasAction::StartVm(n) => self.vm_start(n, None),
                 CanvasAction::FollowPath(n) => self.open_trace_from(n),
                 CanvasAction::AnimatePing(n) => self.open_flow_from(n),
+                CanvasAction::AskAi(n) => {
+                    if let Some(name) = self.topo.node(n).map(|n| n.name.clone()) {
+                        self.ask_ai(&format!(
+                            "Förklara enheten {name} och kontrollera att den är rätt inställd."
+                        ));
+                    }
+                }
                 CanvasAction::Ping(n) => {
                     self.ping = Some(PingDlg {
                         node: n,

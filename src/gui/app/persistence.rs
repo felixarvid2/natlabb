@@ -39,6 +39,17 @@ pub(super) struct Prefs {
     /// Behåll det som byggts om något går fel (annars ångras det).
     #[serde(default)]
     pub(super) keep_on_error: bool,
+    /// AI-assistentens panel: öppen, bredden och vad den får göra.
+    #[serde(default)]
+    pub(super) ai_panel: bool,
+    #[serde(default = "panel_width")]
+    pub(super) ai_panel_width: f32,
+    #[serde(default)]
+    pub(super) assistant_mode: EditMode,
+}
+
+pub(super) fn panel_width() -> f32 {
+    360.0
 }
 
 pub(super) fn yes() -> bool {
@@ -63,6 +74,9 @@ impl Default for Prefs {
             progress: Default::default(),
             skip_plain_preview: false,
             keep_on_error: false,
+            ai_panel: false,
+            ai_panel_width: panel_width(),
+            assistant_mode: EditMode::default(),
         }
     }
 }

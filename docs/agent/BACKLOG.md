@@ -951,6 +951,11 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - [ ] (claimed: claude) Filer och brev blir kvar när tjänsten byggs om.
   Filservern och e-postservern sparar sina data utanför `/run`, så att de finns kvar efter ombyggnad, rivning och
   omstart. Data tas bara bort när användaren ber om det.
-- [ ] (claimed: claude) AI-assistent i appen.
+- [x] AI-assistent i appen.
   En panel där man ber AI:n rita, bygga, förklara och felsöka. Den använder systemets agent i LFS-bygget (goose över
   ACP), en lokal modell eller en egen API-nyckel, och samma verktyg som MCP-kopplingen. Ändringar går att ångra.
+  Klart: motor i `src/assistant/` (goose över ACP med egen MCP-server, direkt mot OpenAI-kompatibla tjänster,
+  maskering, `natlabb ai`) och panelen (`src/gui/assistant_panel.rs`, `src/gui/app/assistant.rs`). Provat mot goose
+  1.62.0 med en låtsasmodell i lägena approve och smart_approve, mot en riktig modell via OpenScale på
+  kommandoraden och i panelen, och med skärmbilder under Xvfb. Inte provat: bygge från panelen på en riktig dator
+  (inget real_-test i VM), systemagenten i ett riktigt LFS-bygge, andra tjänster än OpenScale.
