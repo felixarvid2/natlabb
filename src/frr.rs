@@ -46,6 +46,8 @@ pub const SETUP_NAME: &str = "natlabb-frr";
 pub const START_NAME: &str = "natlabb-frr-start";
 /// `$0` i stoppskriptet.
 pub const STOP_NAME: &str = "natlabb-frr-stop";
+/// `$0` i skriptet som läser grannarna.
+pub const SHOW_NAME: &str = "natlabb-frr-show";
 /// Katalogerna där distributionerna lägger FRR:s demoner.
 pub const PROGRAM_DIRS: [&str; 2] = ["/usr/lib/frr", "/usr/libexec/frr"];
 
@@ -325,6 +327,14 @@ stop zebra
 "#
 }
 
+/// Skriptet som frågar nodens `ospfd` om grannarna: `$1` är katalogen.
+pub fn neighbors_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser OSPF-grannarna från nodens ospfd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ip ospf neighbor json"
+"#
+}
+
 fn script_argv(script: &str, name: &str, node: &str) -> Vec<String> {
     ["sh", "-c", script, name, &node_dir(node)]
         .map(String::from)
@@ -359,6 +369,72 @@ pub fn start_argv(t: &Topology, n: &Node) -> Vec<String> {
 /// argv som stoppar nodens demoner.
 pub fn stop_argv(node: &str) -> Vec<String> {
     script_argv(stop_script(), STOP_NAME, node)
+}
+
+/// argv som läser OSPF-grannarna. `vtysh` når demonen via socketen i nodens
+/// katalog, så kommandot behöver inte köras i namnrymden.
+pub fn neighbors_argv(node: &str) -> Vec<String> {
+    script_argv(neighbors_script(), SHOW_NAME, node)
+}
+
+/// En OSPF-granne enligt `show ip ospf neighbor json`.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Neighbor {
+    pub router_id: String,
+    /// T.ex. `Full/DR`.
+    pub state: String,
+    /// Grannens adress.
+    pub address: String,
+    /// Det egna gränssnittet.
+    pub iface: String,
+}
+
+/// Tolkar `show ip ospf neighbor json`. Text före JSON (varningar från
+/// `vtysh`) hoppas över.
+pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
+    let Some(start) = out.find('{') else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&out[start..]) else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for (router_id, entries) in v["neighbors"].as_object().into_iter().flatten() {
+        for e in entries.as_array().into_iter().flatten() {
+            // FRR 8 och 10 har olika namn på en del fält.
+            let get = |keys: [&str; 2]| {
+                keys.iter()
+                    .find_map(|k| e[k].as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let iface = get(["ifaceName", "interface"]);
+            list.push(Neighbor {
+                router_id: router_id.clone(),
+                state: get(["nbrState", "state"]),
+                address: get(["ifaceAddress", "address"]),
+                iface: iface.split(':').next().unwrap_or_default().to_string(),
+            });
+        }
+    }
+    list.sort_by(|a, b| (&a.iface, &a.router_id).cmp(&(&b.iface, &b.router_id)));
+    list
+}
+
+/// OSPF med alla nodens gränssnitt som har en adress, det OSPF får när det
+/// slås på.
+pub fn defaults(t: &Topology, n: &Node) -> Ospf {
+    Ospf {
+        ifaces: interfaces(t, n)
+            .into_iter()
+            .filter(|(name, addrs)| iface_name_ok(name) && addrs.iter().any(|a| !a.trim().is_empty()))
+            .map(|(iface, _)| OspfIface {
+                iface,
+                ..OspfIface::default()
+            })
+            .collect(),
+        ..Ospf::default()
+    }
 }
 
 /// Protokollen i demonlistan, för förhandsgranskningen.
@@ -612,6 +688,23 @@ mod tests {
         let (mut t, r1) = lab();
         t.node_mut(r1).unwrap().ns.routing.ospf = None;
         assert!(problems(&t).is_empty());
+    }
+
+    #[test]
+    fn grannarna_tolkas_for_frr_8_och_10() {
+        let out = r#"% varning
+        {"neighbors":{"2.2.2.2":[{"state":"Full\/Backup","address":"10.0.0.2","ifaceName":"e0:10.0.0.1"}],
+        "3.3.3.3":[{"nbrState":"Init\/DROther","ifaceAddress":"10.0.1.3","ifaceName":"e1:10.0.1.1"}]}}"#;
+        let n = parse_neighbors(out);
+        assert_eq!(
+            (n[0].router_id.as_str(), n[0].state.as_str(), n[0].iface.as_str()),
+            ("2.2.2.2", "Full/Backup", "e0")
+        );
+        assert_eq!(
+            (n[1].address.as_str(), n[1].state.as_str()),
+            ("10.0.1.3", "Init/DROther")
+        );
+        assert!(parse_neighbors("fel").is_empty());
     }
 
     #[test]

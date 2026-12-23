@@ -769,10 +769,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   OSPF-inställningar startar bara om demonerna. `tests/real_frr.rs` kördes i VM (FRR 8.4, inte hoppat
   över). Begränsningar: bara OSPFv2, inget lösenord på grannskapen, ingen omfördelning av statiska
   rutter utöver standardrutten; inte provat med FRR 10. Gränssnitt i ritningen kommer i nästa uppgift.
-- [ ] (claimed: claude) OSPF i gränssnittet, CLI/MCP och mall.
+- [x] OSPF i gränssnittet, CLI/MCP och mall.
   Inspektorn får fälten. Liveinfon visar grannar med tillstånd och de rutter som OSPF gett, och
   routingtabellen märker dem. `Edit::SetDevice` och MCP-schemat får samma fält. Mall "OSPF med tre
   routrar" och ett README-avsnitt.
+  Klart: inspektorns sektion **Dynamisk routing** och **OSPF-grannar** (`src/gui/inspector_routing.rs`),
+  rutter märkta OSPF i routingtabellen och `natlabb routes`, `Edit::SetDevice` och MCP-schemat
+  (`ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate`, `ospf_hello`), mallen `ospf`
+  och README. Riktigt test av mallen, grannskriptet och `inspect::collect` i `tests/real_frr.rs`
+  kördes i VM. Gränssnittet är inte provat för hand. Någon egen CLI-kommandorad för att ändra
+  OSPF finns inte (CLI:t ändrar inga enheter); felsökning och `pathtrace` hör till en senare uppgift.
 - [ ] (claimed: claude) BGP och RIP med FRR.
   BGP: eget AS-nummer, grannar (adress och AS) och annonserade nät. RIP version 2: vilka gränssnitt
   som deltar. Samma ramverk som OSPF. Validering, inspektor, liveinfo (sessionernas tillstånd),

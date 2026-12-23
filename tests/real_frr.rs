@@ -269,3 +269,52 @@ fn ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner() {
     );
     assert_eq!(host_frr(), before, "värdens /run/frr ändrades");
 }
+
+#[test]
+fn mallen_bygger_och_grannarna_lases_av() {
+    if !real("mallen_bygger_och_grannarna_lases_av") {
+        return;
+    }
+    if !frr::installed() {
+        eprintln!("SKIPPAR ospf-mallen: FRR (zebra och ospfd) saknas");
+        return;
+    }
+    let mut t = (natlabb::templates::all()
+        .into_iter()
+        .find(|x| x.id == "ospf")
+        .unwrap()
+        .build)();
+    for n in &mut t.nodes {
+        n.name = format!("frrm{}", n.name);
+    }
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    let run_checked = |argv: &[String]| -> anyhow::Result<String> {
+        // Samma kontroll som hjälpprocessen gör.
+        natlabb::allow::check(argv).map_err(anyhow::Error::msg)?;
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let o = run(&argv);
+        anyhow::ensure!(o.ok, "{}", o.text());
+        Ok(o.stdout)
+    };
+    let start = Instant::now();
+    loop {
+        let live = natlabb::inspect::collect(&t, &run_checked);
+        let full = live
+            .ospf
+            .get("frrmr1")
+            .is_some_and(|n| n.len() == 2 && n.iter().all(|x| x.state.starts_with("Full")));
+        let route = live.ns["frrmr1"]
+            .routes
+            .iter()
+            .any(|r| r.dst == "10.2.0.0/24" && r.source() == "OSPF" && r.via == "10.0.12.2");
+        if full && route {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "{live:?}");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let p = ping_ok("frrmpc1", "10.2.0.10");
+    assert!(p.ok, "{}", p.text());
+    lab.teardown();
+}

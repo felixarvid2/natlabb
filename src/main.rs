@@ -390,7 +390,7 @@ mod natlabb_cli {
                         r.via.clone()
                     },
                     r.dev.clone(),
-                    r.kind.label().to_string(),
+                    r.source().to_string(),
                     r.metric.map(|m| m.to_string()).unwrap_or_else(|| "-".into()),
                 ]
             })

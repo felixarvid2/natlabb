@@ -2182,6 +2182,7 @@ enum Script {
     FrrSetup,
     FrrStart,
     FrrStop,
+    FrrShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2316,6 +2317,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::setup_script(), Script::FrrSetup),
             (crate::frr::start_script(), Script::FrrStart),
             (crate::frr::stop_script(), Script::FrrStop),
+            (crate::frr::neighbors_script(), Script::FrrShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -2877,6 +2879,10 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             [n, dir] if n == crate::frr::STOP_NAME => frr_dir(dir),
             _ => Err("FRR:s stoppskript tar nodens katalog".into()),
         },
+        Script::FrrShow => match rest {
+            [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
+            _ => Err("FRR:s skript för grannarna tar nodens katalog".into()),
+        },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
                 return Err("port security-vaktens skript tar läge, brygga, gränssnitt och pid-fil".into());
@@ -3381,6 +3387,7 @@ mod tests {
                 sh(setup, &["natlabb-frr", dir, "zebra", "aGVq", "ospfd", "aGVq"]),
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "ospfd"])),
                 sh(stop, &["natlabb-frr-stop", dir]),
+                crate::frr::neighbors_argv("r1"),
                 v("rm -rf /run/natlabb/frr/r1"),
                 v("rm -rf /run/natlabb/frr"),
             ],
@@ -3392,6 +3399,11 @@ mod tests {
             sh(setup, &["natlabb-frr", dir, "zebra", "inte base64"]),
             sh(setup, &["natlabb-frr", dir]),
             sh(stop, &["natlabb-frr-stop", "/run/frr"]),
+            sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(
+                crate::frr::neighbors_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),
