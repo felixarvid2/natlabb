@@ -163,6 +163,30 @@ enum Command {
     /// natlabb_check, natlabb_build, natlabb_diagnose med flera.
     #[command(verbatim_doc_comment)]
     Mcp,
+    /// AI-assistenten från kommandoraden.
+    ///
+    ///   natlabb ai --check ["FRÅGA"]   prova den valda motorn
+    ///   natlabb ai FIL "FRÅGA"         låt AI:n arbeta på ritningen i FIL
+    ///   natlabb ai key TJÄNST          spara en API-nyckel (visas inte)
+    #[command(verbatim_doc_comment)]
+    Ai {
+        /// FIL "FRÅGA", key TJÄNST, eller med --check en fråga.
+        args: Vec<String>,
+        /// Prova anslutningen; inget får ändras och inga verktyg godkänns.
+        #[arg(long)]
+        check: bool,
+        /// Spara ändringarna utan att fråga.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// system, lokal, egen eller en tjänst (t.ex. openrouter).
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// Med key: ta bort nyckeln.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
@@ -228,6 +252,28 @@ mod natlabb_cli {
     use natlabb::plan::{self, Plan, PlanOptions};
     use natlabb::preview;
     use natlabb::validate::{self, Problem, Severity};
+
+    fn ai_cmd(
+        args: &[String],
+        check: bool,
+        yes: bool,
+        provider: Option<&str>,
+        model: Option<&str>,
+        remove: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::assistant::cli;
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        if !check && let ["key", p] = words.as_slice() {
+            return cli::key(p, remove);
+        }
+        let settings = cli::settings(provider, model)?;
+        match (check, words.as_slice()) {
+            (true, []) => cli::check(&settings, None),
+            (true, [q]) => cli::check(&settings, Some(q)),
+            (false, [file, q]) => cli::file(&settings, std::path::Path::new(file), q, yes),
+            _ => bail!("ange FIL och \"FRÅGA\", key TJÄNST eller --check [\"FRÅGA\"]"),
+        }
+    }
 
     fn update(check: bool) -> anyhow::Result<()> {
         use natlabb::update;
@@ -804,6 +850,14 @@ mod natlabb_cli {
                 Ok(())
             }
             Command::Mcp => natlabb::mcp::run(),
+            Command::Ai {
+                args,
+                check,
+                yes,
+                provider,
+                model,
+                remove,
+            } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
         }
     }

@@ -3304,13 +3304,31 @@ pub struct ControlServer {
     path: PathBuf,
 }
 
+/// Vem som frågar.
+#[derive(Clone, Debug, Default)]
+pub enum Origin {
+    /// `natlabb mcp` över socketen: reglerna under "Koppla en AI" gäller.
+    #[default]
+    External,
+    /// Assistenten i programmet. Programmet lägger ritningens hemligheter i
+    /// listan så att de kan strykas ur svaret.
+    Assistant(Arc<Mutex<Vec<String>>>),
+}
+
 /// En förfrågan som väntar på svar från programmet.
 pub struct Pending {
     pub request: Request,
+    pub origin: Origin,
     tx: Sender<Response>,
 }
 
 impl Pending {
+    /// En förfrågan inifrån programmet; svaret kommer på mottagaren.
+    pub fn new(request: Request, origin: Origin) -> (Pending, Receiver<Response>) {
+        let (tx, rx) = mpsc::channel();
+        (Pending { request, origin, tx }, rx)
+    }
+
     /// Skickar svaret till klienten. Kan anropas senare (t.ex. när ett bygge är klart).
     pub fn reply(self, r: Response) {
         let _ = self.tx.send(r);
@@ -3531,7 +3549,12 @@ fn serve_client(stream: UnixStream, tx: Sender<Pending>, max_request: usize) {
             Err(e) => error_reply(format!("Ogiltig förfrågan: {e}")),
             Ok(request) => {
                 let (rtx, rrx) = mpsc::channel();
-                if tx.send(Pending { request, tx: rtx }).is_err() {
+                let p = Pending {
+                    request,
+                    origin: Origin::External,
+                    tx: rtx,
+                };
+                if tx.send(p).is_err() {
                     error_reply("Nätlabb håller på att stängas.")
                 } else {
                     rrx.recv()
