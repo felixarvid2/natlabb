@@ -1167,6 +1167,9 @@ pub struct NsConfig {
     /// efter adresserna och rutterna, se `crate::services`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Service>,
+    /// Dynamisk routing (OSPF) med FRR, se `crate::frr`.
+    #[serde(default, skip_serializing_if = "crate::frr::Routing::is_empty")]
+    pub routing: crate::frr::Routing,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -1230,6 +1233,7 @@ impl Default for NsConfig {
             dhcp_relay: None,
             nameservers: Vec::new(),
             services: Vec::new(),
+            routing: Default::default(),
         }
     }
 }

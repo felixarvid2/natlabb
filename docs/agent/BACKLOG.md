@@ -756,13 +756,19 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - Finns redan, gör inte om: DHCP-relä (`NsConfig::dhcp_relay`), kryssrutan för STP på switchar
   (`switch.stp`) och export av ritningen till SVG och PNG (`src/export.rs`).
 
-- [ ] (claimed: claude) Dynamisk routing med FRR: OSPF i modellen och planen.
+- [x] Dynamisk routing med FRR: OSPF i modellen och planen.
   Fält i `NsConfig` för OSPF (router-id, och per gränssnitt area, kostnad och passivt läge).
   En ny fil, `src/frr.rs`, skriver konfigurationen och startar `zebra` och `ospfd` per router, med egna
   sockets, pid-filer och loggar per nod så att flera routrar och värdens egen FRR inte krockar.
   `validate` varnar för dubbla router-id, olika area på samma länk och gränssnitt som saknas.
   Riktigt test: tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen
   när en länk stängs av.
+  Klart: `NsConfig.routing.ospf`, `src/frr.rs` (zebra och ospfd per nod under `/run/natlabb/frr/<nod>/`,
+  i egen mountnamnrymd så att värdens `/run/frr` inte rörs), plan med undo, diff och nedrivning,
+  `allow.rs`, varningar, förhandsgranskning, `deps.rs`, `Suggests`, CI och README. Ändrade
+  OSPF-inställningar startar bara om demonerna. `tests/real_frr.rs` kördes i VM (FRR 8.4, inte hoppat
+  över). Begränsningar: bara OSPFv2, inget lösenord på grannskapen, ingen omfördelning av statiska
+  rutter utöver standardrutten; inte provat med FRR 10. Gränssnitt i ritningen kommer i nästa uppgift.
 - [ ] (claimed: claude) OSPF i gränssnittet, CLI/MCP och mall.
   Inspektorn får fälten. Liveinfon visar grannar med tillstånd och de rutter som OSPF gett, och
   routingtabellen märker dem. `Edit::SetDevice` och MCP-schemat får samma fält. Mall "OSPF med tre

@@ -1,0 +1,271 @@
+//! Riktiga tester av dynamisk routing med FRR (OSPF). Körs bara med
+//! `NATLABB_REAL=1` som root (se `common::real`), och bara när `zebra` och
+//! `ospfd` finns på datorn. Namnen har prefixet `frr`.
+//!
+//! ```text
+//!   frrpc1 -- frrr1 ---------- frrr2 -- frrpc2
+//!                \            /
+//!                 +-- frrr3 -+
+//! ```
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use natlabb::frr::{self, Ospf, OspfIface};
+use natlabb::model::{LinkId, NodeId, NodeKind, Topology};
+
+struct Triangle {
+    t: Topology,
+    r1: NodeId,
+    r2: NodeId,
+    r3: NodeId,
+    /// Den direkta länken mellan `frrr1` och `frrr2`.
+    r12: LinkId,
+}
+
+fn ospf(ifaces: &[(&str, bool)]) -> Ospf {
+    Ospf {
+        ifaces: ifaces
+            .iter()
+            .map(|(i, passive)| OspfIface {
+                iface: (*i).into(),
+                passive: *passive,
+                ..OspfIface::default()
+            })
+            .collect(),
+        hello: 1,
+        ..Ospf::default()
+    }
+}
+
+fn triangle() -> Triangle {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "frrr1");
+    let r2 = node(&mut t, NodeKind::Router, "frrr2");
+    let r3 = node(&mut t, NodeKind::Router, "frrr3");
+    let pc1 = node(&mut t, NodeKind::Pc, "frrpc1");
+    let pc2 = node(&mut t, NodeKind::Pc, "frrpc2");
+    cable(
+        &mut t,
+        (pc1, "eth0", Some("10.88.1.10/24")),
+        (r1, "eth0", Some("10.88.1.1/24")),
+    );
+    cable(
+        &mut t,
+        (pc2, "eth0", Some("10.88.2.10/24")),
+        (r2, "eth0", Some("10.88.2.1/24")),
+    );
+    let r12 = cable(
+        &mut t,
+        (r1, "eth1", Some("10.88.12.1/30")),
+        (r2, "eth1", Some("10.88.12.2/30")),
+    );
+    cable(
+        &mut t,
+        (r1, "eth2", Some("10.88.13.1/30")),
+        (r3, "eth1", Some("10.88.13.2/30")),
+    );
+    cable(
+        &mut t,
+        (r2, "eth2", Some("10.88.23.1/30")),
+        (r3, "eth2", Some("10.88.23.2/30")),
+    );
+    for (id, ifaces) in [
+        (r1, vec![("eth0", true), ("eth1", false), ("eth2", false)]),
+        (r2, vec![("eth0", true), ("eth1", false), ("eth2", false)]),
+        (r3, vec![("eth1", false), ("eth2", false)]),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(ospf(&ifaces));
+    }
+    // En standardrutt som r1 annonserar, och en statisk rutt som ska ligga kvar.
+    let n = t.node_mut(r1).unwrap();
+    n.ns.gateway = "10.88.1.10".into();
+    n.ns.routing.ospf.as_mut().unwrap().default_originate = true;
+    t.node_mut(r3).unwrap().ns.routes = vec![natlabb::model::Route {
+        dest: "10.88.99.0/24".into(),
+        via: "10.88.13.1".into(),
+        dev: String::new(),
+    }];
+    t.node_mut(pc1).unwrap().ns.gateway = "10.88.1.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.88.2.1".into();
+    Triangle { t, r1, r2, r3, r12 }
+}
+
+fn routes(node: &str) -> String {
+    ns(node, &["ip", "route"]).stdout
+}
+
+/// Raden i routingtabellen för `dest`.
+fn route(node: &str, dest: &str) -> String {
+    routes(node)
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(dest))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Rutter och FRR:s loggar, för felmeddelanden.
+fn diag() -> String {
+    let mut out = String::new();
+    for r in ["frrr1", "frrr2", "frrr3"] {
+        out.push_str(&format!("--- {r} ---\n{}", routes(r)));
+        for f in ["error.log", "zebra.log", "ospfd.log", "ospfd.conf"] {
+            let body = std::fs::read_to_string(format!("{}/{f}", frr::node_dir(r)))
+                .unwrap_or_else(|e| format!("({e})"));
+            out.push_str(&format!("-- {f} --\n{body}\n"));
+        }
+    }
+    out
+}
+
+/// Väntar tills rutten till `dest` i `node` innehåller `want`.
+fn wait_route(node: &str, dest: &str, want: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let r = route(node, dest);
+        if r.contains(want) {
+            return r;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "{node}: rutten till {dest} fick aldrig \"{want}\" (nu \"{r}\")\n{}",
+            diag()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Pid:erna i nodernas pid-filer.
+fn frr_pids() -> Vec<u32> {
+    let mut out = Vec::new();
+    for r in ["frrr1", "frrr2", "frrr3"] {
+        for d in frr::DAEMONS {
+            let f = format!("{}/{d}.pid", frr::node_dir(r));
+            if let Ok(s) = std::fs::read_to_string(f)
+                && let Ok(p) = s.trim().parse()
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Innehållet i värdens `/run/frr`, som labbet inte får röra.
+fn host_frr() -> Vec<(String, std::time::SystemTime)> {
+    let mut out: Vec<_> = std::fs::read_dir("/run/frr")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?.modified().ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), m))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner() {
+    if !real("ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner") {
+        return;
+    }
+    if !frr::installed() {
+        eprintln!("SKIPPAR ospf: FRR (zebra och ospfd) saknas");
+        return;
+    }
+    let tr = triangle();
+    let before = host_frr();
+    let mut lab = Lab::new();
+    lab.apply(&tr.t);
+
+    // r1 lär sig nätet bakom r2 direkt, och r3 lär sig båda och standardrutten.
+    let r = wait_route("frrr1", "10.88.2.0/24", "via 10.88.12.2");
+    assert!(r.contains("proto ospf"), "{r}");
+    wait_route("frrr2", "10.88.1.0/24", "via 10.88.12.1");
+    wait_route("frrr3", "10.88.1.0/24", "via 10.88.13.1");
+    wait_route("frrr3", "10.88.2.0/24", "via 10.88.23.1");
+    let d = wait_route("frrr3", "default", "via 10.88.13.1");
+    assert!(d.contains("proto ospf"), "{d}");
+    // Den statiska rutten ligger kvar bredvid OSPF-rutterna.
+    let s = route("frrr3", "10.88.99.0/24");
+    assert!(s.contains("proto static"), "{s}\n{}", diag());
+    let d = route("frrr1", "default");
+    assert!(d.contains("proto static"), "{d}");
+    let p = ping_ok("frrpc1", "10.88.2.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    let pids = frr_pids();
+    assert_eq!(pids.len(), 6, "{}", diag());
+
+    // Länken r1-r2 går ner: trafiken går via r3.
+    let down = ns("frrr1", &["ip", "link", "set", "eth1", "down"]);
+    assert!(down.ok, "{}", down.text());
+    wait_route("frrr1", "10.88.2.0/24", "via 10.88.13.2");
+    wait_route("frrr2", "10.88.1.0/24", "via 10.88.23.2");
+    let p = ping_ok("frrpc1", "10.88.2.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    // Och tillbaka när länken kommer upp igen.
+    let up = ns("frrr1", &["ip", "link", "set", "eth1", "up"]);
+    assert!(up.ok, "{}", up.text());
+    wait_route("frrr1", "10.88.2.0/24", "via 10.88.12.2");
+
+    // En ändrad kostnad startar bara om r1:s demoner och väljer vägen via r3.
+    // Länken ändras inte.
+    let mut dyr = tr.t.clone();
+    dyr.node_mut(tr.r1)
+        .unwrap()
+        .ns
+        .routing
+        .ospf
+        .as_mut()
+        .unwrap()
+        .ifaces[1]
+        .cost = 1000;
+    lab.apply_diff(&tr.t, &dyr);
+    wait_route("frrr1", "10.88.2.0/24", "via 10.88.13.2");
+    assert!(route("frrr3", "10.88.99.0/24").contains("proto static"));
+    let p = ping_ok("frrpc1", "10.88.2.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    // Kabeln tas bort ur ritningen: demonerna fortsätter och vägen går via r3.
+    let mut utan = tr.t.clone();
+    utan.remove_link(tr.r12);
+    for id in [tr.r1, tr.r2] {
+        let o = utan.node_mut(id).unwrap().ns.routing.ospf.as_mut().unwrap();
+        o.ifaces.retain(|i| i.iface != "eth1");
+    }
+    lab.apply_diff(&dyr, &utan);
+    wait_route("frrr1", "10.88.2.0/24", "via 10.88.13.2");
+    let p = ping_ok("frrpc1", "10.88.2.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    // OSPF av på r3: r1 tappar vägen dit och r3 har bara sina statiska rutter.
+    let mut av = utan.clone();
+    av.node_mut(tr.r3).unwrap().ns.routing = Default::default();
+    lab.apply_diff(&utan, &av);
+    assert!(!routes("frrr3").contains("proto ospf"), "{}", routes("frrr3"));
+    assert!(!std::path::Path::new(&frr::node_dir("frrr3")).exists());
+    let last = frr_pids();
+    lab.teardown();
+    for p in pids.iter().chain(&last) {
+        // En avslutad process kan ligga kvar som zombie tills den städas.
+        let state = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
+        assert!(
+            state.is_empty() || state.contains(") Z "),
+            "processen {p} lever kvar: {state}"
+        );
+    }
+    assert!(
+        !std::path::Path::new(frr::RUN_DIR).exists(),
+        "kvar: {}",
+        frr::RUN_DIR
+    );
+    assert_eq!(host_frr(), before, "värdens /run/frr ändrades");
+}

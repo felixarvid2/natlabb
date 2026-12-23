@@ -20,6 +20,7 @@ pub mod dns;
 pub mod exec;
 pub mod export;
 pub mod firewall;
+pub mod frr;
 pub mod helper;
 pub mod ids;
 pub mod inspect;

@@ -640,6 +640,30 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Dynamisk routing (OSPF med FRR)
+
+En router (eller en annan nod med egen namnrymd) kan köra OSPF så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra` och `ospfd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
+
+I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
+
+```json
+"routing": { "ospf": {
+  "router_id": "1.1.1.1",
+  "ifaces": [ { "iface": "eth0", "area": "0", "cost": 10 }, { "iface": "eth1", "passive": true } ],
+  "default_originate": false,
+  "hello": 1
+} }
+```
+
+- `ifaces` är gränssnitten som deltar. `area` är 0 om inget annat sägs, `cost` 0 betyder att OSPF räknar ut kostnaden och `passive` annonserar nätet utan att söka grannar.
+- `router_id` tomt betyder nodens högsta adress.
+- `default_originate` annonserar nodens egen standardrutt till grannarna.
+- `hello` är sekunder mellan hello-paketen (dead-tiden blir fyra gånger så lång). 0 är OSPF:s standard, 10 och 40 sekunder, och då tar det omkring 40 sekunder innan två routrar blir grannar.
+
+Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, med konfiguration, pid-filer, loggar och sockets under `/run/natlabb/frr/<nod>/`. Demonerna körs i en egen mountnamnrymd, så datorns `/etc/frr` och `/run/frr` rörs inte. Statiska rutter ligger kvar och går före OSPF-rutterna (`proto ospf`, metrik 20). Ändras bara OSPF-inställningarna startas demonerna om, inte routern. Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns och avstängd vidarebefordran.
+
+Riktigt test (`tests/real_frr.rs`): tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen när en länk stängs av.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
