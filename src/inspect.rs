@@ -32,6 +32,8 @@ impl RouteEntry {
     pub fn source(&self) -> &'static str {
         match self.proto.as_str() {
             "ospf" => "OSPF",
+            "bgp" => "BGP",
+            "rip" => "RIP",
             _ => self.kind.label(),
         }
     }
@@ -467,6 +469,10 @@ pub struct LiveState {
     /// Grannarna till noder med OSPF (tom lista om inga, eller om `ospfd`
     /// inte svarar): nyckel = nodens namn.
     pub ospf: BTreeMap<String, Vec<crate::frr::Neighbor>>,
+    /// BGP-sessionerna per nod, på samma sätt.
+    pub bgp: BTreeMap<String, Vec<crate::frr::BgpPeer>>,
+    /// Routrarna som RIP har hört av, per nod.
+    pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
 }
 
 /// Kör kommandon som root och returnerar stdout (eller ett fel).
@@ -567,15 +573,29 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         }
         live.ipsec.insert(n.name.clone(), v);
     }
-    for n in t.nodes.iter().filter(|n| n.ns.routing.ospf.is_some()) {
+    for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
         let Some(ns) = n.netns() else { continue };
         if live.missing_ns.iter().any(|m| m == ns) {
             continue;
         }
-        let neighbors = run(&crate::frr::neighbors_argv(&n.name))
-            .map(|o| crate::frr::parse_neighbors(&o))
-            .unwrap_or_default();
-        live.ospf.insert(n.name.clone(), neighbors);
+        if n.ns.routing.ospf.is_some() {
+            let neighbors = run(&crate::frr::neighbors_argv(&n.name))
+                .map(|o| crate::frr::parse_neighbors(&o))
+                .unwrap_or_default();
+            live.ospf.insert(n.name.clone(), neighbors);
+        }
+        if n.ns.routing.bgp.is_some() {
+            let peers = run(&crate::frr::bgp_summary_argv(&n.name))
+                .map(|o| crate::frr::parse_bgp_summary(&o))
+                .unwrap_or_default();
+            live.bgp.insert(n.name.clone(), peers);
+        }
+        if n.ns.routing.rip.is_some() {
+            let sources = run(&crate::frr::rip_status_argv(&n.name))
+                .map(|o| crate::frr::parse_rip_status(&o))
+                .unwrap_or_default();
+            live.rip.insert(n.name.clone(), sources);
+        }
     }
     for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
         if let Ok(out) = run(&fdb_argv(n))

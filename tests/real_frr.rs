@@ -1,4 +1,4 @@
-//! Riktiga tester av dynamisk routing med FRR (OSPF). Körs bara med
+//! Riktiga tester av dynamisk routing med FRR (OSPF, BGP och RIP). Körs bara med
 //! `NATLABB_REAL=1` som root (se `common::real`), och bara när `zebra` och
 //! `ospfd` finns på datorn. Namnen har prefixet `frr`.
 //!
@@ -13,7 +13,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use natlabb::frr::{self, Ospf, OspfIface};
+use natlabb::frr::{self, Bgp, BgpNeighbor, Ospf, OspfIface, Rip, RipIface};
 use natlabb::model::{LinkId, NodeId, NodeKind, Topology};
 
 struct Triangle {
@@ -113,7 +113,16 @@ fn diag() -> String {
     let mut out = String::new();
     for r in ["frrr1", "frrr2", "frrr3"] {
         out.push_str(&format!("--- {r} ---\n{}", routes(r)));
-        for f in ["error.log", "zebra.log", "ospfd.log", "ospfd.conf"] {
+        for f in [
+            "error.log",
+            "zebra.log",
+            "ospfd.log",
+            "ospfd.conf",
+            "bgpd.log",
+            "bgpd.conf",
+            "ripd.log",
+            "ripd.conf",
+        ] {
             let body = std::fs::read_to_string(format!("{}/{f}", frr::node_dir(r)))
                 .unwrap_or_else(|e| format!("({e})"));
             out.push_str(&format!("-- {f} --\n{body}\n"));
@@ -175,7 +184,7 @@ fn ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner() {
     if !real("ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner") {
         return;
     }
-    if !frr::installed() {
+    if !frr::installed(&["ospfd"]) {
         eprintln!("SKIPPAR ospf: FRR (zebra och ospfd) saknas");
         return;
     }
@@ -275,7 +284,7 @@ fn mallen_bygger_och_grannarna_lases_av() {
     if !real("mallen_bygger_och_grannarna_lases_av") {
         return;
     }
-    if !frr::installed() {
+    if !frr::installed(&["ospfd"]) {
         eprintln!("SKIPPAR ospf-mallen: FRR (zebra och ospfd) saknas");
         return;
     }
@@ -289,14 +298,6 @@ fn mallen_bygger_och_grannarna_lases_av() {
     }
     let mut lab = Lab::new();
     lab.apply(&t);
-    let run_checked = |argv: &[String]| -> anyhow::Result<String> {
-        // Samma kontroll som hjälpprocessen gör.
-        natlabb::allow::check(argv).map_err(anyhow::Error::msg)?;
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let o = run(&argv);
-        anyhow::ensure!(o.ok, "{}", o.text());
-        Ok(o.stdout)
-    };
     let start = Instant::now();
     loop {
         let live = natlabb::inspect::collect(&t, &run_checked);
@@ -315,6 +316,228 @@ fn mallen_bygger_och_grannarna_lases_av() {
         std::thread::sleep(Duration::from_secs(1));
     }
     let p = ping_ok("frrmpc1", "10.2.0.10");
+    assert!(p.ok, "{}", p.text());
+    lab.teardown();
+}
+
+/// Kör kommandon som hjälpprocessen gör: först kontrollen, sedan kommandot.
+fn run_checked(argv: &[String]) -> anyhow::Result<String> {
+    natlabb::allow::check(argv).map_err(anyhow::Error::msg)?;
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let o = run(&argv);
+    anyhow::ensure!(o.ok, "{}", o.text());
+    Ok(o.stdout)
+}
+
+/// Väntar tills `ok` säger ja om det avlästa nätet.
+fn wait_live(t: &Topology, ok: impl Fn(&natlabb::inspect::LiveState) -> bool) -> natlabb::inspect::LiveState {
+    let start = Instant::now();
+    loop {
+        let live = natlabb::inspect::collect(t, &run_checked);
+        if ok(&live) {
+            return live;
+        }
+        assert!(start.elapsed() < Duration::from_secs(180), "{live:?}\n{}", diag());
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// `frrpc1 -- frrr1 -(eBGP)- frrr2 -(iBGP)- frrr3 -- frrpc2`
+fn bgp_line() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "frrr1");
+    let r2 = node(&mut t, NodeKind::Router, "frrr2");
+    let r3 = node(&mut t, NodeKind::Router, "frrr3");
+    let pc1 = node(&mut t, NodeKind::Pc, "frrpc1");
+    let pc2 = node(&mut t, NodeKind::Pc, "frrpc2");
+    cable(
+        &mut t,
+        (pc1, "eth0", Some("10.89.1.10/24")),
+        (r1, "eth0", Some("10.89.1.1/24")),
+    );
+    cable(
+        &mut t,
+        (pc2, "eth0", Some("10.89.3.10/24")),
+        (r3, "eth0", Some("10.89.3.1/24")),
+    );
+    cable(
+        &mut t,
+        (r1, "eth1", Some("10.89.12.1/30")),
+        (r2, "eth1", Some("10.89.12.2/30")),
+    );
+    cable(
+        &mut t,
+        (r2, "eth2", Some("10.89.23.1/30")),
+        (r3, "eth1", Some("10.89.23.2/30")),
+    );
+    let neighbor = |address: &str, remote_as, next_hop_self| BgpNeighbor {
+        address: address.into(),
+        remote_as,
+        next_hop_self,
+    };
+    for (id, bgp) in [
+        (
+            r1,
+            Bgp {
+                asn: 65001,
+                neighbors: vec![neighbor("10.89.12.2", 65002, false)],
+                networks: vec!["10.89.1.0/24".into()],
+                ..Bgp::default()
+            },
+        ),
+        (
+            r2,
+            Bgp {
+                asn: 65002,
+                neighbors: vec![
+                    neighbor("10.89.12.1", 65001, false),
+                    neighbor("10.89.23.2", 65002, true),
+                ],
+                ..Bgp::default()
+            },
+        ),
+        (
+            r3,
+            Bgp {
+                asn: 65002,
+                neighbors: vec![neighbor("10.89.23.1", 65002, false)],
+                redistribute_connected: true,
+                ..Bgp::default()
+            },
+        ),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.bgp = Some(bgp);
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.89.1.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.89.3.1".into();
+    t
+}
+
+#[test]
+fn bgp_mellan_tva_as_med_ibgp() {
+    if !real("bgp_mellan_tva_as_med_ibgp") {
+        return;
+    }
+    if !frr::installed(&["bgpd"]) {
+        eprintln!("SKIPPAR bgp: FRR (zebra och bgpd) saknas");
+        return;
+    }
+    let t = bgp_line();
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    let r = wait_route("frrr1", "10.89.3.0/24", "via 10.89.12.2");
+    assert!(r.contains("proto bgp"), "{r}");
+    // iBGP med next-hop-self: nästa hopp är r2 och inte r1.
+    wait_route("frrr3", "10.89.1.0/24", "via 10.89.23.1");
+    let live = wait_live(&t, |l| {
+        l.bgp
+            .get("frrr2")
+            .is_some_and(|p| p.len() == 2 && p.iter().all(|x| x.state == "Established"))
+    });
+    assert!(
+        live.ns["frrr1"].routes.iter().any(|r| r.source() == "BGP"),
+        "{live:?}"
+    );
+    let p = ping_ok("frrpc1", "10.89.3.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    // Fel AS-nummer hos r1: sessionen går ner och rutten försvinner.
+    let mut fel = t.clone();
+    let r1 = fel.nodes.iter().find(|n| n.name == "frrr1").unwrap().id;
+    fel.node_mut(r1)
+        .unwrap()
+        .ns
+        .routing
+        .bgp
+        .as_mut()
+        .unwrap()
+        .neighbors[0]
+        .remote_as = 65009;
+    lab.apply_diff(&t, &fel);
+    wait_live(&fel, |l| {
+        l.bgp
+            .get("frrr1")
+            .is_some_and(|p| p.len() == 1 && p[0].state != "Established")
+    });
+    assert!(route("frrr1", "10.89.3.0/24").is_empty(), "{}", diag());
+    lab.teardown();
+    assert!(!std::path::Path::new(frr::RUN_DIR).exists());
+}
+
+#[test]
+fn rip_byter_vag_nar_en_lank_gar_ner() {
+    if !real("rip_byter_vag_nar_en_lank_gar_ner") {
+        return;
+    }
+    if !frr::installed(&["ripd"]) {
+        eprintln!("SKIPPAR rip: FRR (zebra och ripd) saknas");
+        return;
+    }
+    let mut tr = triangle();
+    for id in [tr.r1, tr.r2, tr.r3] {
+        let n = tr.t.node_mut(id).unwrap();
+        let o = n.ns.routing.ospf.take().unwrap();
+        n.ns.routing.rip = Some(Rip {
+            ifaces: o
+                .ifaces
+                .into_iter()
+                .map(|i| RipIface {
+                    iface: i.iface,
+                    passive: i.passive,
+                })
+                .collect(),
+            update: 5,
+        });
+    }
+    let mut lab = Lab::new();
+    lab.apply(&tr.t);
+    let r = wait_route("frrr1", "10.88.2.0/24", "via 10.88.12.2");
+    assert!(r.contains("proto rip"), "{r}");
+    wait_route("frrr3", "10.88.2.0/24", "via 10.88.23.1");
+    wait_live(&tr.t, |l| l.rip.get("frrr1").is_some_and(|s| s.len() == 2));
+    let p = ping_ok("frrpc1", "10.88.2.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    let down = ns("frrr1", &["ip", "link", "set", "eth1", "down"]);
+    assert!(down.ok, "{}", down.text());
+    wait_route("frrr1", "10.88.2.0/24", "via 10.88.13.2");
+    let p = ping_ok("frrpc1", "10.88.2.10");
+    assert!(p.ok, "{}\n{}", p.text(), diag());
+    lab.teardown();
+    assert!(!std::path::Path::new(frr::RUN_DIR).exists());
+}
+
+#[test]
+fn bgp_mallen_bygger() {
+    if !real("bgp_mallen_bygger") {
+        return;
+    }
+    if !frr::installed(&["bgpd"]) {
+        eprintln!("SKIPPAR bgp-mallen: FRR (zebra och bgpd) saknas");
+        return;
+    }
+    let mut t = (natlabb::templates::all()
+        .into_iter()
+        .find(|x| x.id == "bgp")
+        .unwrap()
+        .build)();
+    for n in &mut t.nodes {
+        n.name = format!("frrb{}", n.name);
+    }
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    wait_live(&t, |l| {
+        l.bgp
+            .get("frrbr1")
+            .is_some_and(|p| p.len() == 1 && p[0].state == "Established")
+            && l.ns["frrbr1"]
+                .routes
+                .iter()
+                .any(|r| r.dst == "10.2.0.0/24" && r.source() == "BGP")
+    });
+    let p = ping_ok("frrbpc1", "10.2.0.10");
     assert!(p.ok, "{}", p.text());
     lab.teardown();
 }

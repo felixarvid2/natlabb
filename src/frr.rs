@@ -1,13 +1,14 @@
-//! Dynamisk routing med FRR: OSPF på routrar (och andra noder med egen
-//! namnrymd).
+//! Dynamisk routing med FRR: OSPF, BGP och RIP på routrar (och andra noder med
+//! egen namnrymd).
 //!
-//! Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, inte via
+//! Nätlabb startar `zebra` och de demoner noden behöver (`ospfd`, `bgpd`,
+//! `ripd`) direkt i nodens namnrymd, inte via
 //! `frrinit.sh`. Varje nod får en egen katalog, så att flera routrar och
 //! värdens egen FRR inte krockar:
 //!
 //! ```text
 //! /run/natlabb/frr/<nod>/
-//!     zebra.conf, ospfd.conf   konfigurationen
+//!     zebra.conf, ospfd.conf   konfigurationen (även bgpd och ripd)
 //!     zebra.pid, ospfd.pid     pid-filerna som stoppet läser
 //!     zebra.log, ospfd.log     loggarna
 //!     zserv.api                zebras socket
@@ -20,13 +21,13 @@
 //! omstart) och i `/var/tmp/frr`. De körs därför i en egen mountnamnrymd där
 //! de katalogerna är bindningar mot `state/`, så att värdens FRR aldrig rörs.
 //!
-//! Rutterna från OSPF får `proto ospf` och metrik 20 i kärnan. Planens egna
+//! Rutterna får `proto ospf`, `bgp` eller `rip` och metrik 20 i kärnan. Planens egna
 //! statiska rutter (`proto static`, metrik 0) ligger därför kvar och går före.
 //! Planen tar aldrig bort rutter med `flush` eller `del`, och `zebra` tar bort
 //! sina egna rutter när den stoppas.
 //!
-//! [`Routing`] har en del per protokoll. BGP och RIP läggs till som egna fält
-//! där, med en konfigurationsfil och en demon till i [`DAEMONS`].
+//! [`Routing`] har en del per protokoll, med en konfigurationsfil och en demon
+//! var i [`DAEMONS`].
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -39,14 +40,14 @@ use crate::services::base64;
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 2] = ["zebra", "ospfd"];
+pub const DAEMONS: [&str; 4] = ["zebra", "ospfd", "bgpd", "ripd"];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
 /// `$0` i startskriptet.
 pub const START_NAME: &str = "natlabb-frr-start";
 /// `$0` i stoppskriptet.
 pub const STOP_NAME: &str = "natlabb-frr-stop";
-/// `$0` i skriptet som läser grannarna.
+/// `$0` i skripten som läser grannar och sessioner.
 pub const SHOW_NAME: &str = "natlabb-frr-show";
 /// Katalogerna där distributionerna lägger FRR:s demoner.
 pub const PROGRAM_DIRS: [&str; 2] = ["/usr/lib/frr", "/usr/libexec/frr"];
@@ -57,12 +58,31 @@ pub struct Routing {
     /// OSPF version 2. `None` = av.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ospf: Option<Ospf>,
+    /// BGP. `None` = av.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bgp: Option<Bgp>,
+    /// RIP version 2. `None` = av.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rip: Option<Rip>,
 }
 
 impl Routing {
     /// Är inget protokoll påslaget?
     pub fn is_empty(&self) -> bool {
-        self.ospf.is_none()
+        self.ospf.is_none() && self.bgp.is_none() && self.rip.is_none()
+    }
+
+    /// De påslagna protokollens namn, t.ex. `OSPF, BGP`.
+    pub fn labels(&self) -> String {
+        [
+            self.ospf.is_some().then_some("OSPF"),
+            self.bgp.is_some().then_some("BGP"),
+            self.rip.is_some().then_some("RIP"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
     }
 }
 
@@ -99,6 +119,71 @@ pub struct OspfIface {
     /// Nätet annonseras, men inga grannar söks på gränssnittet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passive: bool,
+}
+
+/// BGP-inställningarna för en nod.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Bgp {
+    /// Det egna AS-numret, 1 eller större.
+    #[serde(default)]
+    pub asn: u32,
+    /// Router-id. Tomt = nodens högsta adress.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub router_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub neighbors: Vec<BgpNeighbor>,
+    /// Nät som annonseras, t.ex. `10.1.0.0/24`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<String>,
+    /// Annonsera de anslutna näten.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redistribute_connected: bool,
+    /// Annonsera rutterna som OSPF gett.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redistribute_ospf: bool,
+}
+
+/// En BGP-granne. Samma AS som det egna ger iBGP, annars eBGP.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct BgpNeighbor {
+    /// Grannens IPv4-adress.
+    pub address: String,
+    /// Grannens AS-nummer.
+    pub remote_as: u32,
+    /// Sätt den egna adressen som nästa hopp i det som skickas hit (behövs
+    /// oftast mot iBGP-grannar).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub next_hop_self: bool,
+}
+
+/// RIP-inställningarna för en nod.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Rip {
+    /// Gränssnitten som deltar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ifaces: Vec<RipIface>,
+    /// Sekunder mellan uppdateringarna. En rutt förfaller efter sex gånger så
+    /// lång tid. 0 = RIP:s standard (30 s).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub update: u16,
+}
+
+/// Ett gränssnitt som deltar i RIP.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct RipIface {
+    pub iface: String,
+    /// Nätet annonseras, men inga uppdateringar skickas här.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passive: bool,
+}
+
+/// `a.b.c.d/len` som (nätadress, prefix). `None` om det inte går att tolka.
+pub fn prefix_of(s: &str) -> Option<(Ipv4Addr, u8)> {
+    let (ip, len) = s.trim().split_once('/')?;
+    let ip: Ipv4Addr = ip.parse().ok()?;
+    let len: u8 = len.parse().ok()?;
+    let mask = u32::MAX.checked_shl(32 - u32::from(len.min(32))).unwrap_or(0);
+    (len <= 32).then(|| (Ipv4Addr::from(u32::from(ip) & mask), len))
 }
 
 fn is_zero(v: &u16) -> bool {
@@ -147,15 +232,25 @@ fn highest_addr(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
         .max()
 }
 
-/// Router-id som skrivs i konfigurationen: det angivna, annars nodens högsta
-/// adress. `None` om noden varken har ett giltigt id eller någon adress.
-pub fn router_id(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
-    let id = n.ns.routing.ospf.as_ref()?.router_id.trim();
+/// Det angivna router-id:t, annars nodens högsta adress. `None` om noden
+/// varken har ett giltigt id eller någon adress.
+fn chosen_id(t: &Topology, n: &Node, id: &str) -> Option<Ipv4Addr> {
+    let id = id.trim();
     if id.is_empty() {
         highest_addr(t, n)
     } else {
         id.parse().ok()
     }
+}
+
+/// Router-id som skrivs i OSPF-konfigurationen.
+pub fn router_id(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
+    chosen_id(t, n, &n.ns.routing.ospf.as_ref()?.router_id)
+}
+
+/// Router-id som skrivs i BGP-konfigurationen.
+pub fn bgp_router_id(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
+    chosen_id(t, n, &n.ns.routing.bgp.as_ref()?.router_id)
 }
 
 /// Får gränssnittsnamnet stå i konfigurationen?
@@ -214,6 +309,77 @@ pub fn ospfd_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
     out
 }
 
+/// `bgpd.conf`. Policykravet för eBGP är avstängt, så att grannar utan
+/// route-map utbyter rutter, och `network` annonseras även utan egen rutt.
+pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
+    let mut out = format!(
+        "! Nätlabb: BGP på {name}.\nhostname {name}\n",
+        name = host_name(&n.name)
+    );
+    if b.asn == 0 {
+        return out;
+    }
+    out.push_str(&format!("router bgp {}\n", b.asn));
+    if let Some(id) = bgp_router_id(t, n) {
+        out.push_str(&format!(" bgp router-id {id}\n"));
+    }
+    out.push_str(" no bgp ebgp-requires-policy\n no bgp network import-check\n");
+    let neighbors: Vec<(Ipv4Addr, &BgpNeighbor)> = b
+        .neighbors
+        .iter()
+        .filter(|x| x.remote_as > 0)
+        .filter_map(|x| Some((x.address.trim().parse().ok()?, x)))
+        .collect();
+    for (a, x) in &neighbors {
+        // Standarden är två minuter mellan försöken.
+        out.push_str(&format!(
+            " neighbor {a} remote-as {}\n neighbor {a} timers connect 5\n",
+            x.remote_as
+        ));
+    }
+    out.push_str(" address-family ipv4 unicast\n");
+    for (net, len) in b.networks.iter().filter_map(|x| prefix_of(x)) {
+        out.push_str(&format!("  network {net}/{len}\n"));
+    }
+    if b.redistribute_connected {
+        out.push_str("  redistribute connected\n");
+    }
+    if b.redistribute_ospf {
+        out.push_str("  redistribute ospf\n");
+    }
+    for (a, x) in &neighbors {
+        if x.next_hop_self {
+            out.push_str(&format!("  neighbor {a} next-hop-self\n"));
+        }
+    }
+    out.push_str(" exit-address-family\nexit\n");
+    out
+}
+
+/// `ripd.conf`, RIP version 2 på de valda gränssnitten.
+pub fn ripd_conf(n: &Node, r: &Rip) -> String {
+    let mut out = format!(
+        "! Nätlabb: RIP på {name}.\nhostname {name}\nrouter rip\n version 2\n",
+        name = host_name(&n.name)
+    );
+    for i in &r.ifaces {
+        let name = i.iface.trim();
+        if !iface_name_ok(name) {
+            continue;
+        }
+        out.push_str(&format!(" network {name}\n"));
+        if i.passive {
+            out.push_str(&format!(" passive-interface {name}\n"));
+        }
+    }
+    if r.update > 0 {
+        let u = u32::from(r.update);
+        out.push_str(&format!(" timers basic {u} {} {}\n", u * 6, u * 4));
+    }
+    out.push_str("exit\n");
+    out
+}
+
 /// Demonerna som noden behöver, med sina konfigurationsfiler. Tom = ingen
 /// routing. `zebra` står först.
 pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
@@ -227,6 +393,12 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     let mut out = vec![("zebra", zebra)];
     if let Some(o) = &n.ns.routing.ospf {
         out.push(("ospfd", ospfd_conf(t, n, o)));
+    }
+    if let Some(b) = &n.ns.routing.bgp {
+        out.push(("bgpd", bgpd_conf(t, n, b)));
+    }
+    if let Some(r) = &n.ns.routing.rip {
+        out.push(("ripd", ripd_conf(n, r)));
     }
     out
 }
@@ -280,6 +452,13 @@ if [ ! -x "$bin/zebra" ]; then
     echo "Nätlabb: FRR är inte installerat, ingen dynamisk routing startas" | tee -a "$d/error.log" >&2
     exit 0
 fi
+# Saknas en demon startas inte heller de andra.
+for x in "$@"; do
+    if [ ! -x "$bin/$x" ]; then
+        echo "Nätlabb: $x saknas, ingen dynamisk routing startas" | tee -a "$d/error.log" >&2
+        exit 0
+    fi
+done
 # Egen mountnamnrymd: det demonerna skriver i /run/frr och /var/tmp/frr
 # hamnar i nodens katalog och inte hos värdens FRR.
 exec unshare -m --propagation private sh -c '
@@ -335,6 +514,22 @@ VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ip ospf neighbor json"
 "#
 }
 
+/// Skriptet som frågar nodens `bgpd` om sessionerna: `$1` är katalogen.
+pub fn bgp_summary_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser BGP-sessionerna från nodens bgpd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show bgp summary json"
+"#
+}
+
+/// Skriptet som frågar nodens `ripd` om läget: `$1` är katalogen.
+pub fn rip_status_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser RIP-läget från nodens ripd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ip rip status"
+"#
+}
+
 fn script_argv(script: &str, name: &str, node: &str) -> Vec<String> {
     ["sh", "-c", script, name, &node_dir(node)]
         .map(String::from)
@@ -377,6 +572,76 @@ pub fn neighbors_argv(node: &str) -> Vec<String> {
     script_argv(neighbors_script(), SHOW_NAME, node)
 }
 
+/// argv som läser BGP-sessionerna.
+pub fn bgp_summary_argv(node: &str) -> Vec<String> {
+    script_argv(bgp_summary_script(), SHOW_NAME, node)
+}
+
+/// argv som läser RIP-läget.
+pub fn rip_status_argv(node: &str) -> Vec<String> {
+    script_argv(rip_status_script(), SHOW_NAME, node)
+}
+
+/// En BGP-session enligt `show bgp summary json`.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct BgpPeer {
+    pub address: String,
+    pub remote_as: u64,
+    /// `Established` när sessionen är uppe, annars t.ex. `Active` eller `Idle`.
+    pub state: String,
+    pub uptime: String,
+    /// Antal mottagna nät.
+    pub prefixes: u64,
+}
+
+/// Tolkar `show bgp summary json`.
+pub fn parse_bgp_summary(out: &str) -> Vec<BgpPeer> {
+    let Some(v) = json_in(out) else {
+        return Vec::new();
+    };
+    let mut list: Vec<BgpPeer> = v["ipv4Unicast"]["peers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(address, e)| BgpPeer {
+            address: address.clone(),
+            remote_as: e["remoteAs"].as_u64().unwrap_or_default(),
+            state: e["state"].as_str().unwrap_or_default().to_string(),
+            uptime: e["peerUptime"].as_str().unwrap_or_default().to_string(),
+            prefixes: e["pfxRcd"].as_u64().unwrap_or_default(),
+        })
+        .collect();
+    list.sort_by(|a, b| a.address.cmp(&b.address));
+    list
+}
+
+/// En RIP-granne: en router vars uppdateringar har tagits emot.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct RipSource {
+    pub address: String,
+    /// Tid sedan den senaste uppdateringen.
+    pub last_update: String,
+}
+
+/// Grannarna under "Routing Information Sources" i `show ip rip status`.
+pub fn parse_rip_status(out: &str) -> Vec<RipSource> {
+    out.lines()
+        .skip_while(|l| !l.contains("Routing Information Sources"))
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.first()?.parse::<Ipv4Addr>().ok()?;
+            Some(RipSource {
+                address: f[0].to_string(),
+                last_update: f.last()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn json_in(out: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(&out[out.find('{')?..]).ok()
+}
+
 /// En OSPF-granne enligt `show ip ospf neighbor json`.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Neighbor {
@@ -392,10 +657,7 @@ pub struct Neighbor {
 /// Tolkar `show ip ospf neighbor json`. Text före JSON (varningar från
 /// `vtysh`) hoppas över.
 pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
-    let Some(start) = out.find('{') else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&out[start..]) else {
+    let Some(v) = json_in(out) else {
         return Vec::new();
     };
     let mut list = Vec::new();
@@ -437,12 +699,37 @@ pub fn defaults(t: &Topology, n: &Node) -> Ospf {
     }
 }
 
+/// Det BGP får när det slås på. Grannar och nät anger användaren själv.
+pub fn bgp_defaults() -> Bgp {
+    Bgp {
+        asn: 65001,
+        ..Bgp::default()
+    }
+}
+
+/// RIP med alla nodens gränssnitt som har en adress.
+pub fn rip_defaults(t: &Topology, n: &Node) -> Rip {
+    Rip {
+        ifaces: defaults(t, n)
+            .ifaces
+            .into_iter()
+            .map(|i| RipIface {
+                iface: i.iface,
+                passive: false,
+            })
+            .collect(),
+        ..Rip::default()
+    }
+}
+
 /// Protokollen i demonlistan, för förhandsgranskningen.
 fn protocols(daemons: &[&str]) -> String {
     daemons
         .iter()
         .filter_map(|d| match *d {
             "ospfd" => Some("OSPF"),
+            "bgpd" => Some("BGP"),
+            "ripd" => Some("RIP"),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -475,25 +762,30 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     // Aktiva OSPF-gränssnitt per nät.
     let mut nets: BTreeMap<(u32, u8), Vec<End>> = BTreeMap::new();
     for n in &t.nodes {
-        let Some(o) = &n.ns.routing.ospf else { continue };
+        if n.ns.routing.is_empty() {
+            continue;
+        }
         let name = &n.name;
+        let labels = n.ns.routing.labels();
         let mut warn = |m: String| out.push((n.id, m));
         if !n.creates_netns() {
             warn(format!(
-                "OSPF kan bara köras på en dator, router eller värd med egen namnrymd, inte på `{name}`."
+                "{labels} kan bara köras på en dator, router eller värd med egen namnrymd, inte på `{name}`."
             ));
             continue;
         }
-        if !installed() {
+        let used: Vec<&str> = configs(t, n).iter().map(|c| c.0).collect();
+        if !installed(&used) {
             warn(format!(
-                "FRR är inte installerat, så OSPF i {name} startas inte. Installera paketet frr."
+                "FRR är inte installerat, så {labels} i {name} startas inte. Installera paketet frr."
             ));
         }
         if !n.ns.forwarding {
             warn(format!(
-                "{name} kör OSPF men vidarebefordrar inte trafik. Slå på vidarebefordran."
+                "{name} kör {labels} men vidarebefordrar inte trafik. Slå på vidarebefordran."
             ));
         }
+        let Some(o) = &n.ns.routing.ospf else { continue };
         let id = o.router_id.trim();
         if !id.is_empty() && id.parse::<Ipv4Addr>().is_err() {
             warn(format!(
@@ -574,14 +866,135 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
             }
         }
     }
+    out.extend(bgp_problems(t));
+    out.extend(rip_problems(t));
     out
 }
 
-/// Finns demonerna på datorn?
-pub fn installed() -> bool {
-    PROGRAM_DIRS
-        .iter()
-        .any(|d| DAEMONS.iter().all(|p| std::path::Path::new(d).join(p).is_file()))
+/// Noden som har adressen, med gränssnittets namn.
+pub fn owner_of(t: &Topology, ip: Ipv4Addr) -> Option<(&Node, String)> {
+    t.nodes.iter().filter(|n| n.creates_netns()).find_map(|n| {
+        interfaces(t, n)
+            .into_iter()
+            .find(|(_, addrs)| {
+                addrs
+                    .iter()
+                    .any(|a| a.trim().split('/').next().and_then(|x| x.parse().ok()) == Some(ip))
+            })
+            .map(|(name, _)| (n, name))
+    })
+}
+
+fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
+    let mut out = Vec::new();
+    let mut ids: Vec<(Ipv4Addr, &str)> = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let Some(b) = &n.ns.routing.bgp else { continue };
+        let name = &n.name;
+        let mut warn = |m: String| out.push((n.id, m));
+        if b.asn == 0 {
+            warn(format!("BGP i {name} saknar AS-nummer."));
+        }
+        let id = b.router_id.trim();
+        if !id.is_empty() && id.parse::<Ipv4Addr>().is_err() {
+            warn(format!(
+                "Router-id \"{id}\" i {name} är ingen IPv4-adress, så FRR väljer ett själv."
+            ));
+        }
+        if let Some(id) = bgp_router_id(t, n) {
+            if let Some((_, other)) = ids.iter().find(|(x, _)| *x == id) {
+                warn(format!(
+                    "{name} och {other} har samma BGP router-id ({id}). Ge dem olika."
+                ));
+            }
+            ids.push((id, name));
+        }
+        if b.neighbors.is_empty() {
+            warn(format!("BGP i {name} har inga grannar."));
+        }
+        for net in &b.networks {
+            if prefix_of(net).is_none() {
+                warn(format!(
+                    "Nätet \"{}\" i {name} går inte att tolka (t.ex. 10.1.0.0/24), så det annonseras inte.",
+                    net.trim()
+                ));
+            }
+        }
+        for x in &b.neighbors {
+            let text = x.address.trim();
+            let Ok(ip) = text.parse::<Ipv4Addr>() else {
+                warn(format!("BGP-grannen \"{text}\" i {name} är ingen IPv4-adress."));
+                continue;
+            };
+            let Some((peer, _)) = owner_of(t, ip) else {
+                warn(format!(
+                    "Ingen enhet i ritningen har BGP-grannen {ip} som {name} pekar på."
+                ));
+                continue;
+            };
+            let Some(pb) = &peer.ns.routing.bgp else {
+                warn(format!(
+                    "{name} har {} ({ip}) som BGP-granne, men den kör inte BGP.",
+                    peer.name
+                ));
+                continue;
+            };
+            if pb.asn != x.remote_as {
+                warn(format!(
+                    "{name} väntar sig AS {} av {} ({ip}), men den har AS {}. Sessionen kommer inte upp.",
+                    x.remote_as, peer.name, pb.asn
+                ));
+            }
+            let mine = interfaces(t, n);
+            let back = pb.neighbors.iter().any(|y| {
+                mine.iter()
+                    .flat_map(|(_, a)| a)
+                    .any(|a| a.trim().split('/').next() == Some(y.address.trim()))
+            });
+            if !back {
+                warn(format!(
+                    "{} har inte {name} som BGP-granne, så sessionen kommer inte upp.",
+                    peer.name
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn rip_problems(t: &Topology) -> Vec<(NodeId, String)> {
+    let mut out = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let Some(r) = &n.ns.routing.rip else { continue };
+        let name = &n.name;
+        if r.ifaces.is_empty() {
+            out.push((
+                n.id,
+                format!("RIP i {name} har inga gränssnitt. Välj vilka som ska delta."),
+            ));
+        }
+        let have = interfaces(t, n);
+        for i in &r.ifaces {
+            let ifname = i.iface.trim();
+            if !have.iter().any(|(x, _)| x == ifname) {
+                out.push((
+                    n.id,
+                    format!("RIP i {name} pekar på gränssnittet \"{ifname}\", som inte finns."),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Finns zebra och demonerna i `daemons` på datorn?
+pub fn installed(daemons: &[&str]) -> bool {
+    PROGRAM_DIRS.iter().any(|d| {
+        ["zebra"]
+            .iter()
+            .chain(daemons)
+            .all(|p| std::path::Path::new(d).join(p).is_file())
+    })
 }
 
 #[cfg(test)]
@@ -705,6 +1118,140 @@ mod tests {
             ("10.0.1.3", "Init/DROther")
         );
         assert!(parse_neighbors("fel").is_empty());
+    }
+
+    #[test]
+    fn bgp_och_rip_konfigurationen() {
+        let (mut t, r1) = lab();
+        let n = t.node_mut(r1).unwrap();
+        n.ns.routing = Routing {
+            bgp: Some(Bgp {
+                asn: 65001,
+                neighbors: vec![
+                    BgpNeighbor {
+                        address: "10.0.12.2".into(),
+                        remote_as: 65002,
+                        next_hop_self: true,
+                    },
+                    BgpNeighbor {
+                        address: "x\n redistribute kernel".into(),
+                        remote_as: 1,
+                        next_hop_self: false,
+                    },
+                ],
+                networks: vec!["10.1.0.5/24".into(), "0.0.0.0/0\nline vty".into()],
+                redistribute_connected: true,
+                redistribute_ospf: true,
+                ..Bgp::default()
+            }),
+            rip: Some(Rip {
+                ifaces: vec![
+                    RipIface {
+                        iface: "eth0".into(),
+                        passive: true,
+                    },
+                    RipIface {
+                        iface: "e\nrouter".into(),
+                        passive: false,
+                    },
+                ],
+                update: 5,
+            }),
+            ..Routing::default()
+        };
+        let n = t.node(r1).unwrap();
+        let c = configs(&t, n);
+        assert_eq!(
+            c.iter().map(|x| x.0).collect::<Vec<_>>(),
+            ["zebra", "bgpd", "ripd"]
+        );
+        assert_eq!(
+            c[1].1,
+            "! Nätlabb: BGP på r1.\nhostname r1\nrouter bgp 65001\n bgp router-id 10.0.12.1\n \
+             no bgp ebgp-requires-policy\n no bgp network import-check\n \
+             neighbor 10.0.12.2 remote-as 65002\n neighbor 10.0.12.2 timers connect 5\n \
+             address-family ipv4 unicast\n  network 10.1.0.0/24\n  redistribute connected\n  \
+             redistribute ospf\n  neighbor 10.0.12.2 next-hop-self\n exit-address-family\nexit\n"
+        );
+        assert_eq!(
+            c[2].1,
+            "! Nätlabb: RIP på r1.\nhostname r1\nrouter rip\n version 2\n network eth0\n \
+             passive-interface eth0\n timers basic 5 30 20\nexit\n"
+        );
+        let s = serde_json::to_string(&t).unwrap();
+        assert_eq!(serde_json::from_str::<Topology>(&s).unwrap(), t);
+    }
+
+    #[test]
+    fn varningar_for_bgp_och_rip() {
+        let (mut t, r1) = lab();
+        let r2 = t.nodes[1].id;
+        let neighbor = |address: &str, remote_as| BgpNeighbor {
+            address: address.into(),
+            remote_as,
+            next_hop_self: false,
+        };
+        let n = t.node_mut(r1).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing = Routing {
+            bgp: Some(Bgp {
+                asn: 65001,
+                neighbors: vec![neighbor("10.0.12.2", 65009), neighbor("10.9.9.9", 1)],
+                networks: vec!["fel".into()],
+                ..Bgp::default()
+            }),
+            rip: Some(Rip {
+                ifaces: vec![RipIface {
+                    iface: "eth7".into(),
+                    passive: false,
+                }],
+                update: 0,
+            }),
+            ..Routing::default()
+        };
+        let n = t.node_mut(r2).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.bgp = Some(Bgp {
+            asn: 65002,
+            ..Bgp::default()
+        });
+        let all: String = problems(&t).into_iter().map(|p| p.1 + "\n").collect();
+        for text in [
+            "väntar sig AS 65009",
+            "har inte r1 som BGP-granne",
+            "Ingen enhet i ritningen har BGP-grannen 10.9.9.9",
+            "Nätet \"fel\"",
+            "har inga grannar",
+            "gränssnittet \"eth7\"",
+        ] {
+            assert!(all.contains(text), "{text}: {all}");
+        }
+    }
+
+    #[test]
+    fn bgp_sessioner_och_rip_grannar_tolkas() {
+        let p = parse_bgp_summary(
+            r#"{"ipv4Unicast":{"as":65001,"peers":{"10.0.0.2":{"remoteAs":65002,"state":"Established","peerUptime":"00:00:05","pfxRcd":2}}}}"#,
+        );
+        assert_eq!(
+            (
+                p[0].address.as_str(),
+                p[0].remote_as,
+                p[0].state.as_str(),
+                p[0].prefixes
+            ),
+            ("10.0.0.2", 65002, "Established", 2)
+        );
+        assert!(parse_bgp_summary("% BGP instance not found").is_empty());
+        let r = parse_rip_status(
+            "Routing Protocol is \"rip\"\n  Routing for Networks:\n    eth1\n  Routing Information Sources:\n    \
+             Gateway          BadPackets BadRoutes  Distance Last Update\n    10.0.12.2                 0         0       120   00:00:01\n  \
+             Distance: (default is 120)\n",
+        );
+        assert_eq!(
+            (r.len(), r[0].address.as_str(), r[0].last_update.as_str()),
+            (1, "10.0.12.2", "00:00:01")
+        );
     }
 
     #[test]

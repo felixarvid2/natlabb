@@ -686,12 +686,16 @@ fn node_view(
     };
     let kind = node.kind;
     let ifnames = node_ifnames(topo, id);
-    // Gränssnitten i kärnan och det OSPF får när det slås på.
+    // Gränssnitten i kärnan och det routingprotokollen får när de slås på.
     let ospf_ifaces: Vec<String> = crate::frr::interfaces(topo, node)
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    let ospf_defaults = crate::frr::defaults(topo, node);
+    let routing_defaults = crate::frr::Routing {
+        ospf: Some(crate::frr::defaults(topo, node)),
+        bgp: Some(crate::frr::bgp_defaults()),
+        rip: Some(crate::frr::rip_defaults(topo, node)),
+    };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
     let mut copy_qemu = false;
@@ -825,7 +829,7 @@ fn node_view(
                 n.ns.routes.push(Route::default());
             }
 
-            routing::settings(ui, n, id, &ospf_ifaces, &ospf_defaults);
+            routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");

@@ -779,10 +779,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   och README. Riktigt test av mallen, grannskriptet och `inspect::collect` i `tests/real_frr.rs`
   kördes i VM. Gränssnittet är inte provat för hand. Någon egen CLI-kommandorad för att ändra
   OSPF finns inte (CLI:t ändrar inga enheter); felsökning och `pathtrace` hör till en senare uppgift.
-- [ ] (claimed: claude) BGP och RIP med FRR.
+- [x] BGP och RIP med FRR.
   BGP: eget AS-nummer, grannar (adress och AS) och annonserade nät. RIP version 2: vilka gränssnitt
   som deltar. Samma ramverk som OSPF. Validering, inspektor, liveinfo (sessionernas tillstånd),
   CLI/MCP, mall "BGP mellan två AS" och README. Riktigt test för båda protokollen.
+  Klart: `routing.bgp` och `routing.rip` (`src/frr.rs`, bgpd och ripd bredvid zebra, bara de demoner
+  noden behöver startas), plan, `allow.rs`, varningar, inspektor, liveinfo (BGP-sessioner och
+  RIP-grannar), `Edit::SetDevice`, MCP, mallen `bgp` och README. `tests/real_frr.rs` kördes i VM
+  (FRR 8.4, inte hoppat över): eBGP och iBGP, fel AS-nummer, RIP med länkbortfall och mallen.
+  Begränsningar: inga route-maps, filter eller eBGP multihop, inget lösenord på grannar, RIP utan
+  omfördelning; gränssnittet är inte provat för hand och FRR 10 inte provat.
 - [ ] (claimed: claude) Dynamisk routing i felsökning, uppdrag och Academy.
   `pathtrace` räknar med rutter från OSPF, BGP och RIP i ritningen. Nya fel i `src/scenario.rs`: fel area,
   fel AS-nummer och passivt gränssnitt. Kursen "OSPF (kommer senare)" i `src/academy.rs` låses upp med

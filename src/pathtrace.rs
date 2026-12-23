@@ -526,6 +526,16 @@ fn set_device(
         ospf_ifaces: None,
         ospf_default_originate: None,
         ospf_hello: None,
+        bgp: None,
+        bgp_asn: None,
+        bgp_router_id: None,
+        bgp_neighbors: None,
+        bgp_networks: None,
+        bgp_redistribute_connected: None,
+        bgp_redistribute_ospf: None,
+        rip: None,
+        rip_ifaces: None,
+        rip_update: None,
         nameservers: None,
     }
 }
