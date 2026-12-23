@@ -133,6 +133,7 @@ fn route_matches(r: &RouteEntry, filter: &str) -> bool {
             .iter()
             .any(|s| contains_ci(s, f))
         || contains_ci(kind_text(r.kind), f)
+        || contains_ci(r.source(), f)
 }
 
 fn fdb_matches(e: &FdbEntry, vlan: &str, port: &str, mac: &str) -> bool {
@@ -239,7 +240,7 @@ impl RouteTable {
                             }
                             ui.label(if r.via.is_empty() { "\u{2013}" } else { &r.via });
                             ui.label(&r.dev);
-                            chip(ui, kind_text(r.kind), kind_color(r.kind));
+                            chip(ui, r.source(), kind_color(r.kind));
                             ui.label(r.metric.map(|m| m.to_string()).unwrap_or_default());
                             ui.end_row();
                         }

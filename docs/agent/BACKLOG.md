@@ -756,17 +756,29 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - Finns redan, gör inte om: DHCP-relä (`NsConfig::dhcp_relay`), kryssrutan för STP på switchar
   (`switch.stp`) och export av ritningen till SVG och PNG (`src/export.rs`).
 
-- [ ] (claimed: claude) Dynamisk routing med FRR: OSPF i modellen och planen.
+- [x] Dynamisk routing med FRR: OSPF i modellen och planen.
   Fält i `NsConfig` för OSPF (router-id, och per gränssnitt area, kostnad och passivt läge).
   En ny fil, `src/frr.rs`, skriver konfigurationen och startar `zebra` och `ospfd` per router, med egna
   sockets, pid-filer och loggar per nod så att flera routrar och värdens egen FRR inte krockar.
   `validate` varnar för dubbla router-id, olika area på samma länk och gränssnitt som saknas.
   Riktigt test: tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen
   när en länk stängs av.
-- [ ] (claimed: claude) OSPF i gränssnittet, CLI/MCP och mall.
+  Klart: `NsConfig.routing.ospf`, `src/frr.rs` (zebra och ospfd per nod under `/run/natlabb/frr/<nod>/`,
+  i egen mountnamnrymd så att värdens `/run/frr` inte rörs), plan med undo, diff och nedrivning,
+  `allow.rs`, varningar, förhandsgranskning, `deps.rs`, `Suggests`, CI och README. Ändrade
+  OSPF-inställningar startar bara om demonerna. `tests/real_frr.rs` kördes i VM (FRR 8.4, inte hoppat
+  över). Begränsningar: bara OSPFv2, inget lösenord på grannskapen, ingen omfördelning av statiska
+  rutter utöver standardrutten; inte provat med FRR 10. Gränssnitt i ritningen kommer i nästa uppgift.
+- [x] OSPF i gränssnittet, CLI/MCP och mall.
   Inspektorn får fälten. Liveinfon visar grannar med tillstånd och de rutter som OSPF gett, och
   routingtabellen märker dem. `Edit::SetDevice` och MCP-schemat får samma fält. Mall "OSPF med tre
   routrar" och ett README-avsnitt.
+  Klart: inspektorns sektion **Dynamisk routing** och **OSPF-grannar** (`src/gui/inspector_routing.rs`),
+  rutter märkta OSPF i routingtabellen och `natlabb routes`, `Edit::SetDevice` och MCP-schemat
+  (`ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate`, `ospf_hello`), mallen `ospf`
+  och README. Riktigt test av mallen, grannskriptet och `inspect::collect` i `tests/real_frr.rs`
+  kördes i VM. Gränssnittet är inte provat för hand. Någon egen CLI-kommandorad för att ändra
+  OSPF finns inte (CLI:t ändrar inga enheter); felsökning och `pathtrace` hör till en senare uppgift.
 - [ ] (claimed: claude) BGP och RIP med FRR.
   BGP: eget AS-nummer, grannar (adress och AS) och annonserade nät. RIP version 2: vilka gränssnitt
   som deltar. Samma ramverk som OSPF. Validering, inspektor, liveinfo (sessionernas tillstånd),
@@ -775,11 +787,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   `pathtrace` räknar med rutter från OSPF, BGP och RIP i ritningen. Nya fel i `src/scenario.rs`: fel area,
   fel AS-nummer och passivt gränssnitt. Kursen "OSPF (kommer senare)" i `src/academy.rs` låses upp med
   riktiga lektioner som rättas automatiskt.
-- [ ] (claimed: claude) Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
+- [x] Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
   Fält på `Link` (samma åt båda hållen). Planen sätter dem med `tc qdisc` på kabelns ändar och
   ändrar dem utan att bygga om kabeln. Kabelns inspektor får fälten, och ritytan en liten
   etikett. `allow.rs` tillåter bara de exakta `tc`-formerna på labbets egna gränssnitt. CLI/MCP och README.
   Riktigt test: en ping visar fördröjningen, och en överföring håller sig under bandbreddsgränsen.
+  Klart: `Link::netem` (`src/netem.rs`), planen och diffen (bara kön byts, med ångra), `allow.rs`, `validate`,
+  kabelns inspektor med läget just nu, etikett på ritytan, `set_cable` i CLI/MCP och README.
+  `tests/real_netem.rs` kördes i en VM med kärna 6.8 (Linuxbrygga och Open vSwitch), utan överhoppningar.
+  Gränser: VM och Azure bara i riktning mot maskinen, befintliga gränssnitt aldrig, och `pathtrace` och
+  paketflödet räknar inte med egenskaperna.
 - [x] IPv6 i adressering, plan och validering.
   IPv6-adresser, gateway och statiska rutter på datorer och routrar, och vidarebefordran av IPv6 i routrar.
   `disable_ipv6` är på som standard och ska förbli det för gamla labb; ett labb som
@@ -812,46 +829,79 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`
   varnar för en loop utan STP. Nytt felsökningsuppdrag med en loop; det riktiga testet får inte
   dränka datorn i trafik, så begränsa stormen och riv alltid nätet. CLI/MCP och README.
-- [ ] (claimed: claude) E-postserver (Postfix och Dovecot).
+- [x] E-postserver (Postfix och Dovecot).
   Tjänst och enhetstyp "E-postserver" med domän och brevlådor. Den samspelar med DNS-serverns
   MX-poster. Lösenord loggas aldrig och visas inte i förhandsgranskningen. Mall med två domäner, CLI/MCP
   och README. Riktigt test: ett brev skickas mellan domänerna och läses med IMAP. Servern får aldrig
   skicka post ut från labbet via datorns egen e-post.
-- [ ] (claimed: claude) Katalogtjänst (OpenLDAP).
+  Klart: `ServiceKind::Mail`, `src/mail.rs`, palettposten "E-postserver" och mallen `epost`.
+  Postfix och Dovecot körs i en egen mountnamnrymd (tjänstekatalogen över `/etc/postfix`,
+  `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`). Brev går
+  bara till e-postservrarnas domäner och adresser i ritningen. Begränsningar: SMTP 25 och IMAP
+  143 kan inte ändras, ingen TLS, högst 20 brevlådor, brevlådorna töms vid ombyggnad.
+  `tests/real_mail.rs` kördes i VM:en (Ubuntu 24.04) utan `SKIPPAR`.
+- [x] Katalogtjänst (OpenLDAP).
   Tjänst och enhetstyp "Katalogserver" med bas-DN, användare och grupper som redigeras i inspektorn.
   Lösenord hanteras som i databasservern. CLI/MCP, README och ett riktigt test som loggar in och söker
   från en annan dator.
+  Klart: `ServiceKind::Ldap`, `src/ldap.rs` och palettposten "Katalogserver". slapd körs i en egen
+  mountnamnrymd (tjänstens filer över `/var/lib/ldap`), så AppArmor-profilen gäller.
+  Begränsningar: ingen TLS, inget administratörskonto, högst 20 användare och 10 grupper,
+  katalogen byggs om från labbfilen vid varje start. `tests/real_ldap.rs` kördes i VM:en
+  (Ubuntu 24.04, slapd under AppArmor) utan `SKIPPAR`.
 - [ ] (claimed: claude) RADIUS och 802.1X på switchportar.
   Tjänst "RADIUS-server" (FreeRADIUS) med användare, och 802.1X på portar i en Linux-brygga
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
   godkänd inloggning. Ska fungera ihop med port security. Liveinfo, CLI/MCP, mall och README.
   Riktigt test: rätt lösenord släpps in och fel nekas.
-- [ ] (claimed: claude) Tidsserver (NTP med chrony).
+- [x] Tidsserver (NTP med chrony).
   Tjänst "Tidsserver", och en klientinställning på datorer. En namnrymd har inte en egen klocka, så
   varken server eller klient får ändra datorns tid (`chronyd -x`); liveinfon visar
   i stället källan och den uppmätta skillnaden. CLI/MCP, README och riktigt test.
-- [ ] (claimed: claude) Syslog-server.
+  Klart: `src/ntp.rs` (tjänsten Tidsserver, `ntp_servers` per nod, `chronyd -x` i egen mountnamnrymd,
+  källa och uppmätt skillnad i inspektorn). Bara IPv4-adresser till servrar. Riktiga testet
+  `tests/real_ntp.rs` körde och gick igenom (kärna 6.8 med AppArmor).
+- [x] Syslog-server.
   Tjänst "Loggserver" (rsyslog) som samlar loggar från noderna, och en inställning per nod för vart den
   skickar. Tjänsternas egna loggar kan skickas dit. Liveinfon visar raderna med filter på nod.
   CLI/MCP, README och riktigt test.
-- [ ] (claimed: claude) Övervakning med SNMP och larm.
+  Klart: `src/syslog.rs` (tjänsten Loggserver på UDP/TCP 514, `syslog_server`/`syslog_tcp` per nod,
+  tjänsteloggar och `ip monitor link` märkta med nodens namn, filter på nod, serverloggen högst 1 MB).
+  Bind9- och DHCP-loggar skickas inte. Riktiga testet `tests/real_syslog.rs` körde och gick igenom;
+  AppArmor nekar rsyslogd att lista kataloger (ofarliga rader i kärnloggen).
+- [x] Övervakning med SNMP och larm.
   Tjänst SNMP-agent (snmpd) på noder, och enhetstypen "Övervakning" som frågar dem och larmar när en
   nod slutar svara eller en länk går ner. Larmen visas i Nätverksöversikten och på ritytan. CLI/MCP, mall,
   README och riktigt test: en avstängd länk ger ett larm.
+  Klart: `src/monitor.rs` (SNMP-agent och Övervakning, v2c bara läsning, community dold i
+  förhandsgranskning, logg och rapport), enhetstypen och mallen `overvakning`, larm på ritytan och i
+  Nätverksöversikten. Larmar bara om just nu (ingen larmhistorik), bara IPv4-mål och en community per
+  övervakning. Riktiga testet `tests/real_monitor.rs` körde och gick igenom. Gränssnittet är inte
+  provat för hand.
 - [ ] (claimed: claude) Filserver (Samba och NFS).
   Tjänst och enhetstyp "Filserver" med utdelningar, användare och tillåtna nät. Kontrollera först om
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
   gör bara Samba och skriv varför. Bara kataloger under `/run/natlabb/svc/` delas ut. CLI/MCP, README
   och riktigt test som skriver och läser en fil från en annan dator.
-- [ ] (claimed: claude) Provläge i Academy.
+- [x] Provläge i Academy.
   Ett prov är flera felsökningsuppdrag i följd med tidsgräns, utan ledtrådar och lösning.
   Rättas automatiskt och ger poäng per uppgift och ett resultat som sparas och kan jämföras med tidigare
   försök. Val av ämnen, antal uppgifter och tid. Enhetstester för tid, poäng och sparning.
-- [ ] (claimed: claude) Steg-för-steg-scenarier: "Bygg företagsnätet".
+  Klart: `src/exam.rs` (val, frön, tid, poäng, historik i Academys framsteg) och knappen Gör ett prov i
+  Academy. Felsök, paketväg, mallar, filer och ångra är spärrade under provet; AI-kopplingen (MCP)
+  och CLI:t spärras inte. Ett avslutat programs prov står kvar som avbrutet. Enhetstester; inget
+  riktigt test behövs (inget i kärnan).
+- [x] Steg-för-steg-scenarier: "Bygg företagsnätet".
   En lektionstyp i flera steg där nästa steg öppnas när det förra är rätt och ritningen följer med
   mellan stegen: adressplan, router med NAT, brandvägg med DMZ, DNS och webb bakom lastbalanserare, VPN till
   filialen. Framsteget sparas. Enhetstest: lösningen för varje steg godkänns och leder till nästa.
-- [ ] (claimed: claude) Labbrapport.
+  Klart: kursen "Projekt: Bygg företagsnätet" (`src/company.rs`), fem steg på samma ritning, nya måltyper
+  i `src/academy.rs`, sparat nät i framstegen. Målen kontrolleras i modellen, inte i ett byggt nät;
+  lösningarna är enhetstestade men har inte byggts på riktigt.
+- [x] Labbrapport.
   "Arkiv → Exportera rapport…" och `natlabb report FIL` skriver en fristående HTML-fil som kan skrivas ut
   till PDF: bilden från `src/export.rs`, adressplan, VLAN, rutter, brandväggsregler, tjänster och
   resultatet från felsökningen. Lösenord och nycklar tas aldrig med. Enhetstester och README.
+  Klart: `src/report.rs`, `natlabb report FIL [--ut UTFIL]` och menyvalet. Tillåtlista av fält; nya
+  tjänsteslag visas med slag, program och port tills deras fält läggs till i `service_details`.
+  Felsökningen körs på ritningen, inte på ett byggt nät. Enhetstester; inget riktigt test behövs.

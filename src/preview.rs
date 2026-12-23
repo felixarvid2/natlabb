@@ -172,7 +172,9 @@ pub fn preview_with(
     let commands: Vec<Cmd> = plan.cmds().cloned().collect();
     let services: Vec<String> = commands
         .iter()
-        .filter_map(|c| crate::services::start_line(desired, &c.argv))
+        .filter_map(|c| {
+            crate::services::start_line(desired, &c.argv).or_else(|| crate::frr::start_line(&c.argv))
+        })
         .collect();
 
     // Resurser som planen skapar, för att inte räkna deras egna justeringar som ändringar.
@@ -416,7 +418,9 @@ fn command_risks(
                 resource: res,
             }),
             (ResKind::Link | ResKind::Bridge | ResKind::Tap, Effect::Change)
+                // Kabelegenskaperna byter bara kön på labbets egna gränssnitt.
                 if r.ns.is_none()
+                    && c.argv.first().is_none_or(|a| a != "tc")
                     && !created.contains(&key(r))
                     && !created_names.contains(&(None, r.name.clone())) =>
             {
@@ -933,6 +937,25 @@ mod tests {
                 "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw1",
                 "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw2"
             ]
+        );
+    }
+
+    #[test]
+    fn mail_server_is_listed_as_starting() {
+        if !crate::mail::installed() {
+            return;
+        }
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Pc, "post1");
+        t.node_mut(a).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Mail,
+            engine: crate::model::ServiceEngine::Postfix,
+            ..crate::model::Service::default()
+        }];
+        let p = pv(None, &t, None);
+        assert_eq!(
+            p.services,
+            ["startar e-postservern (Postfix och Dovecot) på post1"]
         );
     }
 

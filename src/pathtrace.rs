@@ -545,6 +545,10 @@ fn set_device(
         service_allowed_networks: None,
         service_blocked_domains: None,
         service_sql: None,
+        service_mail_domain: None,
+        service_accounts: None,
+        service_base_dn: None,
+        service_groups: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,
@@ -554,7 +558,17 @@ fn set_device(
         service_vpn_gateway: None,
         ipsec_psk: None,
         ipsec_proposal: None,
+        ospf: None,
+        ospf_router_id: None,
+        ospf_ifaces: None,
+        ospf_default_originate: None,
+        ospf_hello: None,
         nameservers: None,
+        ntp_servers: None,
+        syslog_server: None,
+        syslog_tcp: None,
+        service_community: None,
+        service_targets: None,
     }
 }
 

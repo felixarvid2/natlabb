@@ -72,6 +72,18 @@ Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, än
 
 **Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
 
+## Kabelegenskaper (netem)
+
+Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** och en **bandbreddsgräns**. Då går det att öva med lastbalanserare, VPN och felsökning på något som liknar en riktig förbindelse. En kabel med egenskaper får en liten etikett på ritytan, och i ett byggt nät visar panelen köerna som de ser ut just nu.
+
+- Värdena gäller **åt båda hållen**: samma kö sätts på kabelns båda ändar. 20 ms fördröjning ger alltså 40 ms tur och retur, och 5 % förlust drabbar varje riktning för sig.
+- Ändringar slår igenom utan att kabeln byggs om: bara kön byts (`tc qdisc replace dev X root netem ...`), och tas den bort körs `tc qdisc del`. En misslyckad uppdatering ger tillbaka det gamla värdet.
+- Nätlabb lägger aldrig en kö på datorns egna gränssnitt. En kabel till ett **befintligt gränssnitt** får därför inga egenskaper, och en kabel till en **VM** eller **Azure-VM** får dem bara i riktning mot den virtuella maskinen. Kontrollen varnar för båda.
+- Kräver kärnmodulen `sch_netem` (på vissa Ubuntu-kärnor i paketet `linux-modules-extra-...`). Saknas den byggs nätet utan egenskaperna och kontrollen varnar.
+- **Felsök nätet** och **Paketflöde** följer ritningen och räknar inte med egenskaperna, så 100 % förlust syns bara i riktiga försök (`ping`).
+
+För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
+
 ## Enhetstyper
 
 Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper med förinställda tjänster. Varje typ har ett eget avsnitt nedan:
@@ -86,10 +98,13 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | DNS-server | Bind9 eller dnsmasq med zoner och poster | [DNS-server](#dns-server) |
 | Webbserver | Nginx eller Apache | [Webbserver](#webbserver-tjänster) |
 | Databasserver | PostgreSQL | [Databasserver](#databasserver) |
+| E-postserver | Postfix och Dovecot | [E-postserver](#e-postserver) |
+| Katalogserver | OpenLDAP | [Katalogserver](#katalogserver) |
 | Proxyserver | Squid eller Tinyproxy | [Proxyserver](#proxyserver) |
 | VPN-gateway | WireGuard eller OpenVPN | [VPN-gateway](#vpn-gateway-wireguard-och-openvpn) |
 | IPsec | IKEv2 med strongSwan mellan två gateways | [IPsec](#ipsec-strongswan-ikev2) |
 | IDS/IPS | Suricata eller Snort, larm eller inline | [IDS/IPS](#idsips-suricata-och-snort) |
+| Övervakning | Frågar SNMP-agenter och larmar | [Övervakning](#övervakning-med-snmp-och-larm) |
 
 Mallen **foretagsnat** använder dem tillsammans, se [Mallar](#mallar).
 
@@ -291,6 +306,64 @@ Tjänsten har samma katalog, samma start och stopp och samma liveinfo som de and
 Inspektorn har en sektion för databasservern med **Motor**, **Port**, **Databas**, **Användare**, **Lösenord**, **Tillåtna nät** och **SQL vid start**, och liveinfon visar om servern kör, de senaste raderna ur `error.log` och knappen **Starta om**. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (`postgres`), `service_database`, `service_db_user`, `service_db_password`, `service_allowed_networks` och `service_sql`. Fälten gäller nodens första tjänst och gör den till en databasserver när ingen motor anges.
 
 PostgreSQL får inte köras som root, så Nätlabb startar servern med `setpriv --reuid=postgres`, och pid-filen pekar på själva serverprocessen. Databasnamn, användare och nät kontrolleras innan de skrivs, och ett lösenord skrivs som en SQL-sträng med `'` fördubblat. Valideringen före bygget varnar för felformade namn, lösenord och nät, för en nod utan adress och för en motor som inte passar. Riktigt test i `tests/real_services.rs` kör `SELECT 1` och en tabell från SQL:en med `psql` från en annan dator, kontrollerar att ett fel lösenord nekas och att nedrivningen stoppar servern och tar bort filerna.
+
+## E-postserver
+
+Palettposten **E-postserver** skapar en dator med en e-postserver: Postfix tar emot och skickar brev med SMTP (port 25) och Dovecot lämnar ut dem med IMAP (port 143). Inspektorn har fälten **Domän** (tom = `natlabb.lab`) och **Brevlådor** (namn och lösenord, högst 20; tomt lösenord = `natlabb`). I labbfilen:
+
+```json
+"services": [{
+  "kind": "mail",
+  "engine": "postfix",
+  "mail_domain": "norr.lab",
+  "accounts": [{ "name": "anna", "password": "hemlig" }]
+}]
+```
+
+För att två domäner ska nå varandra:
+
+1. Ge varje e-postserver en fast IPv4-adress.
+2. Lägg i labbets DNS-server en zon per domän med en MX-post för `@` (t.ex. `mail.norr.lab`) och en A-post för det namnet.
+3. Ange DNS-serverns adress som namnserver på e-postservrarna.
+
+Mallen **E-post mellan två domäner** (`epost`) har allt det förberett. Från klienten skickas och läses brev med till exempel curl:
+
+```sh
+curl smtp://10.45.0.25 --mail-from anna@norr.lab --mail-rcpt bo@syd.lab \
+     --user anna@norr.lab:natlabb -T brev.txt
+curl 'imap://10.45.0.26/INBOX;UID=1' --user bo@syd.lab:natlabb
+```
+
+Inloggningsnamnet är hela adressen. För att skicka till en annan domän måste klienten logga in; utan inloggning tar servern bara emot brev till sina egna brevlådor.
+
+**Ingen post lämnar labbet.** Postfix får bara skicka till de domäner som e-postservrarna i ritningen har, det finns ingen vidareskickande server (relayhost), och ur DNS-svaren används bara e-postservrarnas egna adresser. Allt annat nekas direkt.
+
+Programmen körs i nodens namnrymd och dessutom i en egen mountnamnrymd, där tjänstekatalogen ligger över `/etc/postfix`, `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`. Datorns egen e-postserver och dess filer rörs därför inte. Lösenorden skrivs bara som saltade hashar, och förbindelserna är okrypterade (ett labb, ingen TLS). Brevlådorna töms när e-postservern byggs om eller nätet rivs. En AI-assistent sätter fälten med `service_mail_domain` och `service_accounts`. Kräver paketen `postfix` och `dovecot-imapd`. Riktigt test i `tests/real_mail.rs`.
+
+## Katalogserver
+
+Palettposten **Katalogserver** skapar en dator med en katalogserver (OpenLDAP, `slapd`) på port 389. Inspektorn har fälten **Bas-DN** (bara `dc`-led, tom = `dc=natlabb,dc=lab`), **Användare** (namn, fullständigt namn och lösenord, högst 20) och **Grupper** (högst 10, med medlemmarna ikryssade). I labbfilen:
+
+```json
+"services": [{
+  "kind": "ldap",
+  "engine": "slapd",
+  "base_dn": "dc=skolan,dc=lab",
+  "accounts": [{ "name": "anna", "full_name": "Anna Andersson", "password": "hemlig" }],
+  "groups": [{ "name": "larare", "members": ["anna"] }]
+}]
+```
+
+Användarna ligger som `uid=anna,ou=users,<bas-DN>` och grupperna som `cn=larare,ou=groups,<bas-DN>`. Från en annan dator i labbet:
+
+```sh
+ldapsearch -x -H ldap://10.0.0.10 -D uid=anna,ou=users,dc=skolan,dc=lab -W \
+           -b dc=skolan,dc=lab "(objectClass=groupOfNames)"
+```
+
+Bara den som har loggat in får söka, och lösenorden kan aldrig läsas, bara användas för inloggning. De skrivs som saltade hashar. Katalogen byggs från labbfilen med `slapadd` vid varje start, så ändringar gjorda med `ldapadd` försvinner (det finns inget administratörskonto). Förbindelsen är okrypterad (ett labb, ingen TLS).
+
+slapd körs i en egen mountnamnrymd där tjänstens filer ligger över `/var/lib/ldap`, så att Ubuntus AppArmor-profil för slapd gäller utan ändringar. En AI-assistent sätter fälten med `service_base_dn`, `service_accounts` och `service_groups`. Kräver paketen `slapd` och `ldap-utils`. Riktigt test i `tests/real_ldap.rs`.
 
 ## Proxyserver
 
@@ -528,6 +601,47 @@ sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
 Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
 som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
 
+## Tidsserver och tidssynk (NTP)
+
+**+ Lägg till tjänst → Tidsserver** på en dator eller router startar en NTP-server med chrony
+(`"ntp"` med motorn `"chrony"` i labbfilen). **Tillåtna nät** begränsar vilka som får fråga den; utan
+nät får alla fråga. Under **Tidssynk** i inspektorn anger du på övriga datorer vilka tidsservrar de ska
+synka mot (`ntp_servers`). Liveinfon visar den valda källan, `chronyc sources` och den uppmätta
+skillnaden.
+
+En namnrymd har ingen egen klocka, så `chronyd` körs alltid med `-x`: **datorns tid ändras aldrig**,
+varken av servern eller klienten. Varje instans får egna filer under `/run/natlabb/svc/<nod>/` och körs
+i en egen mountnamnrymd, så att chronys AppArmor-profil gäller utan ändringar i `/etc`.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine: "chrony"`, `service_allowed_networks` och
+`ntp_servers`. Paketet heter `chrony`.
+
+## Loggserver (syslog)
+
+**+ Lägg till tjänst → Loggserver** startar rsyslog, som tar emot på UDP och TCP 514 (`"syslog"` med
+motorn `"rsyslog"`). Under **Loggar** i inspektorn anger du på de andra enheterna vart de ska skicka
+(`syslog_server`, `syslog_tcp`). Varje sådan enhet får en egen rsyslog som skickar nodens tjänsteloggar
+och gränssnittens händelser (`ip monitor link`), märkta med nodens namn. Serverns liveinfo visar
+raderna med filter på nod; texten rensas från styrtecken eftersom den kommer från andra enheter.
+
+Serverloggen ligger i `/run/natlabb/svc/<nod>/s<nummer>/log/natlabb.log` och kortas vid 1 MB. Loggar
+från Bind9 (som skriver under `/var/cache/bind`) och DHCP skickas inte. Paketet heter `rsyslog`.
+
+## Övervakning med SNMP och larm
+
+**SNMP-agent** (`+ Lägg till tjänst`) startar `snmpd` på en enhet, bara läsning med SNMP v2c.
+Enhetstypen **Övervakning** i paletten är en dator som frågar målen med några sekunders mellanrum.
+Ett larm visas i Nätverksöversikten och som ett märke på ritytan när ett mål inte svarar eller ett av
+dess kabelanslutna gränssnitt är nere, och försvinner när felet är borta. Mallen **overvakning** visar
+det: stäng av länken mellan routern och datorn.
+
+Communitysträngen (standard `natlabb`) är en hemlighet: den står bara i tjänstens konfigurationsfil,
+maskeras i förhandsgranskningen och loggen och kommer inte med i labbrapporten. Den skickas däremot i
+klartext över nätet, som alltid med SNMP v2c. Debians MIB-filer behövs inte.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine` (`snmpd` eller `netsnmp`),
+`service_community` och `service_targets`. Paketen heter `snmpd` och `snmp`.
+
 ## Linux-router (NAT och brandvägg)
 
 Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en
@@ -640,6 +754,34 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Dynamisk routing (OSPF med FRR)
+
+En router (eller en annan nod med egen namnrymd) kan köra OSPF så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra` och `ospfd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
+
+I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
+
+```json
+"routing": { "ospf": {
+  "router_id": "1.1.1.1",
+  "ifaces": [ { "iface": "eth0", "area": "0", "cost": 10 }, { "iface": "eth1", "passive": true } ],
+  "default_originate": false,
+  "hello": 1
+} }
+```
+
+- `ifaces` är gränssnitten som deltar. `area` är 0 om inget annat sägs, `cost` 0 betyder att OSPF räknar ut kostnaden och `passive` annonserar nätet utan att söka grannar.
+- `router_id` tomt betyder nodens högsta adress.
+- `default_originate` annonserar nodens egen standardrutt till grannarna.
+- `hello` är sekunder mellan hello-paketen (dead-tiden blir fyra gånger så lång). 0 är OSPF:s standard, 10 och 40 sekunder, och då tar det omkring 40 sekunder innan två routrar blir grannar.
+
+Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, med konfiguration, pid-filer, loggar och sockets under `/run/natlabb/frr/<nod>/`. Demonerna körs i en egen mountnamnrymd, så datorns `/etc/frr` och `/run/frr` rörs inte. Statiska rutter ligger kvar och går före OSPF-rutterna (`proto ospf`, metrik 20). Ändras bara OSPF-inställningarna startas demonerna om, inte routern. Mallen **OSPF med tre routrar** har tre routrar i en triangel och en dator bakom två av dem.
+
+I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då deltar alla gränssnitt med adress, och du kan ändra router-id, hello-tid, standardrutten och per gränssnitt area, kostnad och passivt läge. **OSPF-grannar** visar varje granne med tillstånd (`Full` betyder att de utbytt sina tabeller) och rutterna som OSPF gett. Routingtabellen märker dem med **OSPF**, även i `natlabb routes`. Med `natlabb mcp` sätts samma saker med `set_device`: `ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate` och `ospf_hello`.
+
+Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns och avstängd vidarebefordran.
+
+Riktigt test (`tests/real_frr.rs`): tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen när en länk stängs av.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
@@ -731,8 +873,32 @@ Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övning
 - **4. NAT och brandväggar:** uppgifter i nftables. Vissa kontrolleras med en riktig ping i det byggda nätet.
 - **5. Felsökning:** uppdrag med avsiktliga fel.
 - **6. OSPF:** kommer senare.
+- **Projekt: Bygg företagsnätet:** ett företagsnät i fem steg.
 
 Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
+
+### Bygg företagsnätet
+
+Ett scenario i fem steg där du bygger på samma ritning hela vägen: adressplan, router med NAT mot internet, brandvägg med DMZ, DNS och webbservrar bakom en lastbalanserare och till sist VPN till filialen. Nästa steg öppnas när det förra är klart, och ritningen följer med. Uppgifterna anger vilka namn enheterna ska ha, för det är så programmet hittar dem. Framsteget sparas, liksom nätet som det såg ut när du senast klarade en uppgift. **Ladda steget i ritningen** ger en färdig startpunkt om du vill börja mitt i.
+
+Kontrollen görs i modellen (adresser, rutter, brandväggens zoner, DNS-uppslag). Bygg nätet för att prova på riktigt.
+
+### Provläge
+
+Knappen **Gör ett prov…** i Academy startar ett prov: flera felsökningsuppdrag i följd med en gemensam tidsgräns. Välj ämnen (feltyper), antal uppdrag (1 till 10) och tid. Ritningen ersätts först efter den vanliga frågan, klockan startar när första uppdraget ligger i ritningen, och efteråt kan du få tillbaka din egen ritning.
+
+- Inga ledtrådar och inga lösningar. Felsök, paketvägen, rapporten, mallar, Öppna, Ny, Läs in nätet och ångra till ett tidigare uppdrag är avstängda så länge provet pågår.
+- Uppdragen rättas av sig själva. Ett löst uppdrag ger 10, 20 eller 30 poäng efter svårighet, och hälften till om det löses inom halva sin andel av tiden. Överhoppade uppdrag och de som inte hinns med ger 0.
+- Fönstret kan stängas under provet; tiden går vidare. Stängs programmet avbryts provet, och det som är löst finns kvar i historiken.
+- Historiken (de 50 senaste försöken) visar poäng, andel, tid och vilka försök som avbröts.
+
+Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-koppling (MCP) eller `natlabb troubleshoot` på en sparad fil.
+
+## Labbrapport
+
+**Arkiv → Exportera rapport…** eller `natlabb report lab.json --ut rapport.html` skriver en fristående HTML-fil om nätet: ritningen, enheterna, adressplanen, VLAN, rutter, NAT och tunnlar, DHCP, brandväggsregler, tjänster och resultatet av kontrollen och felsökningen (på ritningen, inte på ett byggt nät). Öppna filen i webbläsaren och skriv ut till PDF. Den har inga skript och hämtar inget utifrån.
+
+Lösenord och nycklar tas inte med. Rapporten visar bara uttryckligen valda fält; anteckningar, egna webbsidor, SQL, QEMU-argument, containerkommandon och IDS-mönster utelämnas, och nft-regler rensas på kommentarer och texter. Lägg ändå inte hemligheter i namn på enheter eller i adressfält, och titta igenom rapporten innan du delar den.
 
 ## Felsökningsuppdrag
 
@@ -761,10 +927,13 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | webbserver | En webbserver (Nginx) och en klient på en switch, nät 10.30.0.0/24 |
 | lastbalanserare | Två webbservrar bakom en lastbalanserare (HAProxy) och en klient på en switch, nät 10.40.0.0/24 |
 | proxyserver | En proxyserver (Squid), en webbserver (Nginx) och en klient på en switch, nät 10.55.0.0/24 |
+| epost | Två e-postservrar med var sin domän, en DNS-server med MX-poster och en klient på en switch, nät 10.45.0.0/24 |
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
+| overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
+| ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-med-frr) |
 
 ## Egna skript och nät som redan finns
 
@@ -830,7 +999,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 3. Be assistenten om ett nät, till exempel "två datorer på en switch och en router till ett annat nät, och pinga mellan dem".
 
-Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
+Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
 Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
@@ -841,8 +1010,9 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ## Kommandoraden
 
 ```
-natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, vpn, portsecurity, foretagsnat)
+natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
+natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
@@ -886,10 +1056,11 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
+- Kabelegenskaperna kräver kärnmodulen `sch_netem`.
 - Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.

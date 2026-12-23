@@ -33,9 +33,10 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), an IDS/IPS (service_engine suricata|snort, service_ids_mode ids|ips, service_ids_iface, service_ids_rules; IDS listens on an interface and writes alerts, IPS sits inline via NFQUEUE in a router or firewall and drops traffic that matches a drop rule), a VPN gateway (service_engine wireguard|openvpn, service_vpn_mode site-to-site|remote-access, service_vpn_address such as 10.99.0.1/24, service_vpn_networks = the networks behind it that are routed through the tunnel, service_vpn_gateway for remote access; a cable between two VPN gateways is the tunnel, and the keys are made when the network is built) or an IPsec gateway (service_engine strongswan, service_vpn_networks, ipsec_psk, ipsec_proposal: IKEv2 with strongSwan between two routers, firewalls or VPN gateways joined by a cable; the cable addresses are the tunnel endpoints, service_vpn_networks are the networks behind each gateway, and a capture on the cable shows ESP instead of ICMP), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch; the template vpn has two VPN gateways with a computer behind each and a tunnel between the gateways. The template foretagsnat is a whole company network: a Linux router with NAT towards an internet segment, an IDS, a firewall with a DMZ holding a load balancer and two web servers, DNS, a database, a proxy, and a WireGuard tunnel to a branch office. The palette entry IDS/IPS is a router with an IDS/IPS service (Suricata) and a few default rules (ICMP, telnet, an HTTP pattern). IPv6: interfaces take IPv6 addresses with prefix (fd00:10::5/64), set_device has gateway6, and static routes may be IPv6 (dest and via of the same family). IPv6 is off in every device by default: also set ipv6: true on each computer and router that uses it. Routers with forwarding on forward both families; NAT is IPv4 only. A router sends router advertisements and DHCPv6 with set_device router_advertisements, and a computer's interface asks for its address with set_interface auto6 (slaac or dhcp6); the template dualstack shows both.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), an IDS/IPS (service_engine suricata|snort, service_ids_mode ids|ips, service_ids_iface, service_ids_rules; IDS listens on an interface and writes alerts, IPS sits inline via NFQUEUE in a router or firewall and drops traffic that matches a drop rule), a VPN gateway (service_engine wireguard|openvpn, service_vpn_mode site-to-site|remote-access, service_vpn_address such as 10.99.0.1/24, service_vpn_networks = the networks behind it that are routed through the tunnel, service_vpn_gateway for remote access; a cable between two VPN gateways is the tunnel, and the keys are made when the network is built) or an IPsec gateway (service_engine strongswan, service_vpn_networks, ipsec_psk, ipsec_proposal: IKEv2 with strongSwan between two routers, firewalls or VPN gateways joined by a cable; the cable addresses are the tunnel endpoints, service_vpn_networks are the networks behind each gateway, and a capture on the cable shows ESP instead of ICMP), or a mail server (service_engine postfix: Postfix on SMTP 25 and Dovecot on IMAP 143, service_mail_domain, service_accounts; give it a static address, add an MX and an A record for the domain in the lab DNS server and set nameservers on the mail servers; clients must log in with SMTP AUTH to send to another domain, mail never leaves the lab, and a rebuild empties the mailboxes), or a directory server (service_engine slapd: OpenLDAP on port 389, service_base_dn, service_accounts, service_groups; users are uid=NAME,ou=users,BASE, groups cn=NAME,ou=groups,BASE; only a logged-in user may search and passwords can never be read), an NTP server (service_engine chrony, service_allowed_networks; devices sync to it with ntp_servers; chronyd never changes the clock, the live view shows the source and measured offset), a log server (service_engine rsyslog, UDP and TCP 514; devices send to it with syslog_server and syslog_tcp), an SNMP agent (service_engine snmpd, service_community, read-only v2c), monitoring (service_engine netsnmp, service_targets; raises an alarm on the canvas and in the network overview when a target stops answering or a cabled link of it is down; the template overvakning has a monitor, a router and a computer; the palette entry Övervakning is a computer with monitoring), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template epost has two mail domains, a DNS server and a computer on a switch. The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch; the template vpn has two VPN gateways with a computer behind each and a tunnel between the gateways. The template foretagsnat is a whole company network: a Linux router with NAT towards an internet segment, an IDS, a firewall with a DMZ holding a load balancer and two web servers, DNS, a database, a proxy, and a WireGuard tunnel to a branch office. Dynamic routing: set_device ospf, ospf_router_id, ospf_ifaces, ospf_default_originate and ospf_hello run OSPF with FRR (zebra and ospfd) on routers; learned routes show as source OSPF in natlabb_get_routes and static routes still win. The template ospf has three routers in a triangle with a computer behind two of them. The palette entry IDS/IPS is a router with an IDS/IPS service (Suricata) and a few default rules (ICMP, telnet, an HTTP pattern). IPv6: interfaces take IPv6 addresses with prefix (fd00:10::5/64), set_device has gateway6, and static routes may be IPv6 (dest and via of the same family). IPv6 is off in every device by default: also set ipv6: true on each computer and router that uses it. Routers with forwarding on forward both families; NAT is IPv4 only. A router sends router advertisements and DHCPv6 with set_device router_advertisements, and a computer's interface asks for its address with set_interface auto6 (slaac or dhcp6); the template dualstack shows both.
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
+Cables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
@@ -186,6 +187,14 @@ fn edit_schema() -> Value {
                 "b_iface": {"type": "string", "description": "Interface name on b (max 15 chars)"}
             }), &["a", "b"]),
             op("disconnect", "Remove the cable(s) between two devices.", json!({"a": name, "b": {"type": "string"}}), &["a", "b"]),
+            op("set_cable", "Set link properties (Linux netem) on the cable(s) between two devices, the same in both directions (delay 20 ms gives a 40 ms round trip). Omitted fields are left alone, 0 removes a value. A built cable is changed without rebuilding it. Not applied to the user's own interfaces (External devices); towards a Vm only traffic to the VM is shaped.", json!({
+                "a": name, "b": {"type": "string"},
+                "a_iface": {"type": "string", "description": "Only the cable with this interface on a (when there are several)"},
+                "delay_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+                "jitter_ms": {"type": "integer", "minimum": 0, "maximum": 60000},
+                "loss_percent": {"type": "number", "minimum": 0, "maximum": 100, "description": "Packet loss, at most two decimals"},
+                "rate_kbit": {"type": "integer", "minimum": 0, "maximum": 10000000, "description": "Bandwidth limit in kbit/s"}
+            }), &["a", "b"]),
             op("set_interface", "Change an interface on a device. Omitted fields are left alone. For Vm/External devices the settings are applied to the other end of their cable.", json!({
                 "device": name,
                 "iface": {"type": "string", "description": "Interface name on that device (see get_network)"},
@@ -242,7 +251,7 @@ fn edit_schema() -> Value {
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Container only: command that replaces the image's own (empty list = the image's)"},
                 "container_name": {"type": "string", "description": "Container only: name at Docker/Podman (empty = the device name)"},
                 "existing": {"type": "boolean", "description": "Container only: an already existing container that is only attached to the lab and never removed (see natlabb_list_containers)"},
-                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
+                "service_engine": {"type": "string", "enum": ["nginx", "apache", "bind9", "dnsmasq", "haproxy", "postgres", "squid", "tinyproxy", "suricata", "snort", "wireguard", "openvpn", "strongswan", "chrony", "rsyslog", "snmpd", "netsnmp", "postfix", "slapd"], "description": "Service only: engine for the device's first service (created if missing); the service kind follows the engine (web, DNS, balancer, database, proxy, IDS/IPS, VPN or IPsec gateway)"},
                 "service_port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Service only: port of the device's first service; 0 = the service's default port (80 for web, 53 for DNS, 3128 for proxy)"},
                 "service_page": {"type": "string", "description": "Service only: own HTML for the first service's start page; empty = a simple page with the device name and address (created if missing)"},
                 "service_zones": {
@@ -267,8 +276,12 @@ fn edit_schema() -> Value {
                 "service_database": {"type": "string", "description": "Database only: database name (empty = natlabb). Makes the first service a database server (postgres) if no engine is given"},
                 "service_db_user": {"type": "string", "description": "Database only: user the server creates (empty = natlabb; lowercase letters, digits and _)"},
                 "service_db_password": {"type": "string", "description": "Database only: password for the user (empty = natlabb)"},
-                "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database or proxy only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list. For a database, empty = only the device itself; for a proxy, empty = every network"},
+                "service_allowed_networks": {"type": "array", "items": {"type": "string"}, "description": "Database, proxy or NTP server only: networks (CIDR, e.g. 10.0.0.0/24) that may connect; replaces the list. For an NTP server, empty = every network. For a database, empty = only the device itself; for a proxy, empty = every network"},
                 "service_blocked_domains": {"type": "array", "items": {"type": "string"}, "description": "Proxy only: domains the proxy denies, e.g. exempel.se (also their subdomains); replaces the list"},
+                "service_mail_domain": {"type": "string", "description": "Mail server only: its domain, e.g. norr.lab (empty = natlabb.lab). Makes the first service a mail server (postfix) if no engine is given"},
+                "service_accounts": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "full_name": {"type": "string"}, "password": {"type": "string"}}, "required": ["name"]}, "description": "Mail server: the mailboxes (name@domain); directory server: the users (uid; full_name only used here). Lowercase letters, digits, . _ -; empty password = natlabb; replaces the list, at most 20"},
+                "service_base_dn": {"type": "string", "description": "Directory server only: base DN of dc= parts, e.g. dc=skolan,dc=lab (empty = dc=natlabb,dc=lab). Makes the first service a directory server (slapd) if no engine is given"},
+                "service_groups": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "members": {"type": "array", "items": {"type": "string"}}}, "required": ["name"]}, "description": "Directory server only: groups with the uids of their members; replaces the list, at most 10, a group needs a member"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
                 "service_ids_mode": {"type": "string", "enum": ["ids", "ips"], "description": "IDS/IPS only: ids = listen on an interface and write alerts; ips = inline via NFQUEUE (best in a router or firewall), drops traffic that matches a drop rule. Makes the first service an IDS/IPS (suricata) if no engine is given"},
                 "service_ids_iface": {"type": "string", "description": "IDS/IPS only: interface of the device the IDS listens on (empty = eth0)"},
@@ -283,6 +296,16 @@ fn edit_schema() -> Value {
                 "service_vpn_gateway": {"type": "string", "description": "VPN gateway, remote-access only: the gateway a computer connects to (address or name, e.g. 10.10.0.1; empty = none)"},
                 "ipsec_psk": {"type": "string", "description": "IPsec only (makes the first service an IPsec gateway, strongswan, with forwarding on if it is not one; the networks behind it are set with service_vpn_networks): pre-shared key (8-64 characters: letters, digits, . _ -); empty = a random key for every build. The key on the gateway with the lowest id is used on both sides"},
                 "ipsec_proposal": {"type": "string", "description": "IPsec only: encryption proposal for IKE and ESP, e.g. aes256-sha256-modp2048 (lowercase letters, digits, - and ,); empty = that default"},
+                "ntp_servers": {"type": "array", "items": {"type": "string"}, "description": "NTP servers (IPv4) the device syncs to with its own chronyd, which never changes the clock; replaces the list, empty = none"},
+                "syslog_server": {"type": "string", "description": "IPv4 address of the log server the device sends its service logs and interface events to (its own rsyslogd); empty = send nothing"},
+                "syslog_tcp": {"type": "boolean", "description": "Send the logs with TCP instead of UDP"},
+                "service_community": {"type": "string", "description": "SNMP agent or monitoring only: the SNMP v2c community string (secret; 1-32 letters, digits, . _ -; empty = natlabb)"},
+                "service_targets": {"type": "array", "items": {"type": "string"}, "description": "Monitoring only: IPv4 addresses of the SNMP agents to poll; replaces the list. Makes the first service a monitor (netsnmp)"},
+                "ospf": {"type": "boolean", "description": "Turn OSPF (FRR) on or off on a router (or another device with its own namespace). When turned on without ospf_ifaces every interface with an address takes part and forwarding is enabled. Any other ospf_ field also turns it on"},
+                "ospf_router_id": {"type": "string", "description": "OSPF router id as an IPv4 address, e.g. 1.1.1.1 (empty = the device's highest address)"},
+                "ospf_ifaces": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "area": {"type": "string", "description": "number or dotted, empty = 0"}, "cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "0 = automatic"}, "passive": {"type": "boolean", "description": "advertise the network but look for no neighbors"}}, "required": ["iface"], "additionalProperties": false}, "description": "Interfaces taking part in OSPF; replaces the list"},
+                "ospf_default_originate": {"type": "boolean", "description": "Advertise the device's default route to OSPF neighbors"},
+                "ospf_hello": {"type": "integer", "minimum": 0, "maximum": 16000, "description": "Seconds between hello packets, dead time is four times this; 0 = OSPF default (10 s, neighbors take about 40 s to form). Neighbors must agree"},
                 "nameservers": {"type": "array", "items": {"type": "string"}, "description": "Name servers (IP addresses) in the device's own /etc/netns/<device>/resolv.conf; replaces the list, empty removes the file. The host's /etc/resolv.conf is never touched"}
             }), &["name"]),
             op("auto_address", "Give every interface without an address one (a subnet per segment, routers get .1, computers get a gateway).", json!({}), &[]),
@@ -863,7 +886,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 10);
+        assert_eq!(ops.len(), 11);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -891,6 +914,10 @@ mod tests {
             "service_allowed_networks",
             "service_blocked_domains",
             "service_sql",
+            "service_mail_domain",
+            "service_accounts",
+            "service_base_dn",
+            "service_groups",
             "service_ids_mode",
             "service_ids_iface",
             "service_ids_rules",
@@ -900,7 +927,17 @@ mod tests {
             "service_vpn_gateway",
             "ipsec_psk",
             "ipsec_proposal",
+            "ospf",
+            "ospf_router_id",
+            "ospf_ifaces",
+            "ospf_default_originate",
+            "ospf_hello",
             "nameservers",
+            "ntp_servers",
+            "syslog_server",
+            "syslog_tcp",
+            "service_community",
+            "service_targets",
             "firewall_zones",
             "firewall_rules",
         ] {
@@ -921,6 +958,8 @@ mod tests {
             "wireguard",
             "openvpn",
             "strongswan",
+            "postfix",
+            "slapd",
         ] {
             assert!(se.iter().any(|x| x == e), "{e}");
         }

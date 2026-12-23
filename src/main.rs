@@ -77,6 +77,13 @@ enum Command {
         #[arg(long)]
         details: bool,
     },
+    /// Skriv en labbrapport som fristående HTML (utskriftsvänlig; lösenord och nycklar tas inte med).
+    Report {
+        file: PathBuf,
+        /// Skriv rapporten hit. Utan: bredvid FIL med ändelsen .html.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -390,7 +397,7 @@ mod natlabb_cli {
                         r.via.clone()
                     },
                     r.dev.clone(),
-                    r.kind.label().to_string(),
+                    r.source().to_string(),
                     r.metric.map(|m| m.to_string()).unwrap_or_else(|| "-".into()),
                 ]
             })
@@ -741,6 +748,7 @@ mod natlabb_cli {
             } => apply(&file, dry_run, keep_on_error, resume, from.as_deref(), yes),
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
+            Command::Report { file, out } => report(&file, out),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -798,6 +806,14 @@ mod natlabb_cli {
             Command::Mcp => natlabb::mcp::run(),
             Command::Helper => natlabb::helper::run_helper(),
         }
+    }
+
+    fn report(file: &std::path::Path, out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+        let t = Topology::load(file)?;
+        let out = out.unwrap_or_else(|| file.with_extension("html"));
+        natlabb::report::write(&t, &out, Some(file))?;
+        println!("Skrev {}.", out.display());
+        Ok(())
     }
 
     fn options() -> PlanOptions {
@@ -1109,6 +1125,19 @@ mod tests {
         assert!(parse(&["azure", "connect", "lab.json"]).is_err());
         assert!(parse(&["azure", "disconnect", "lab.json", "az1"]).is_ok());
         assert!(parse(&["mcp"]).is_ok());
+        for args in [
+            ["report", "lab.json", "--ut", "r.html"],
+            ["report", "lab.json", "-o", "r.html"],
+        ] {
+            match parse(&args).unwrap().cmd {
+                Some(Command::Report { file, out }) => {
+                    assert_eq!(file, PathBuf::from("lab.json"));
+                    assert_eq!(out, Some(PathBuf::from("r.html")));
+                }
+                _ => panic!(),
+            }
+        }
+        assert!(parse(&["report"]).is_err());
     }
 
     #[test]
