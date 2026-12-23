@@ -756,93 +756,93 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - Finns redan, gör inte om: DHCP-relä (`NsConfig::dhcp_relay`), kryssrutan för STP på switchar
   (`switch.stp`) och export av ritningen till SVG och PNG (`src/export.rs`).
 
-- [ ] Dynamisk routing med FRR: OSPF i modellen och planen.
+- [ ] (claimed: claude) Dynamisk routing med FRR: OSPF i modellen och planen.
   Fält i `NsConfig` för OSPF (router-id, och per gränssnitt area, kostnad och passivt läge).
   En ny fil, `src/frr.rs`, skriver konfigurationen och startar `zebra` och `ospfd` per router, med egna
   sockets, pid-filer och loggar per nod så att flera routrar och värdens egen FRR inte krockar.
   `validate` varnar för dubbla router-id, olika area på samma länk och gränssnitt som saknas.
   Riktigt test: tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen
   när en länk stängs av.
-- [ ] OSPF i gränssnittet, CLI/MCP och mall.
+- [ ] (claimed: claude) OSPF i gränssnittet, CLI/MCP och mall.
   Inspektorn får fälten. Liveinfon visar grannar med tillstånd och de rutter som OSPF gett, och
   routingtabellen märker dem. `Edit::SetDevice` och MCP-schemat får samma fält. Mall "OSPF med tre
   routrar" och ett README-avsnitt.
-- [ ] BGP och RIP med FRR.
+- [ ] (claimed: claude) BGP och RIP med FRR.
   BGP: eget AS-nummer, grannar (adress och AS) och annonserade nät. RIP version 2: vilka gränssnitt
   som deltar. Samma ramverk som OSPF. Validering, inspektor, liveinfo (sessionernas tillstånd),
   CLI/MCP, mall "BGP mellan två AS" och README. Riktigt test för båda protokollen.
-- [ ] Dynamisk routing i felsökning, uppdrag och Academy.
+- [ ] (claimed: claude) Dynamisk routing i felsökning, uppdrag och Academy.
   `pathtrace` räknar med rutter från OSPF, BGP och RIP i ritningen. Nya fel i `src/scenario.rs`: fel area,
   fel AS-nummer och passivt gränssnitt. Kursen "OSPF (kommer senare)" i `src/academy.rs` låses upp med
   riktiga lektioner som rättas automatiskt.
-- [ ] Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
+- [ ] (claimed: claude) Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
   Fält på `Link` (samma åt båda hållen). Planen sätter dem med `tc qdisc` på kabelns ändar och
   ändrar dem utan att bygga om kabeln. Kabelns inspektor får fälten, och ritytan en liten
   etikett. `allow.rs` tillåter bara de exakta `tc`-formerna på labbets egna gränssnitt. CLI/MCP och README.
   Riktigt test: en ping visar fördröjningen, och en överföring håller sig under bandbreddsgränsen.
-- [ ] IPv6 i adressering, plan och validering.
+- [ ] (claimed: claude) IPv6 i adressering, plan och validering.
   IPv6-adresser, gateway och statiska rutter på datorer och routrar, och vidarebefordran av IPv6 i routrar.
   `disable_ipv6` är på som standard och ska förbli det för gamla labb; ett labb som
   använder IPv6-adresser får en varning om den är på. Adressplanen, `pathtrace` och routingtabellen
   hanterar båda familjerna. Riktigt test: ping över två routrar med bara IPv6.
-- [ ] IPv6: SLAAC, router advertisements och DHCPv6.
+- [ ] (claimed: claude) IPv6: SLAAC, router advertisements och DHCPv6.
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som
   delats ut. Mall "Dual stack" (IPv4 och IPv6), CLI/MCP, README och ett riktigt test för båda sätten.
-- [ ] Redundant gateway med VRRP (keepalived).
+- [ ] (claimed: claude) Redundant gateway med VRRP (keepalived).
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
   Riktigt test: klienten når målet även efter att den aktiva routern stängts av.
-- [ ] Länkaggregering (bonding och LACP).
+- [ ] (claimed: claude) Länkaggregering (bonding och LACP).
   Flera kablar mellan två switchar, eller mellan en dator och en switch, slås ihop till ett bond-gränssnitt
   (lägena `802.3ad` och `active-backup`); för Open vSwitch används dess egna bond-portar. Validering,
   inspektor, liveinfo (vilka länkar som är aktiva), CLI/MCP, mall och README. Riktigt test: trafiken
   fortsätter när en av kablarna stängs av.
-- [ ] Spanning Tree: status, inställningar och loopuppdrag.
+- [ ] (claimed: claude) Spanning Tree: status, inställningar och loopuppdrag.
   Kryssrutan för STP finns redan. Lägg till bryggprioritet och portkostnad, RSTP för Open
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`
   varnar för en loop utan STP. Nytt felsökningsuppdrag med en loop; det riktiga testet får inte
   dränka datorn i trafik, så begränsa stormen och riv alltid nätet. CLI/MCP och README.
-- [ ] E-postserver (Postfix och Dovecot).
+- [ ] (claimed: claude) E-postserver (Postfix och Dovecot).
   Tjänst och enhetstyp "E-postserver" med domän och brevlådor. Den samspelar med DNS-serverns
   MX-poster. Lösenord loggas aldrig och visas inte i förhandsgranskningen. Mall med två domäner, CLI/MCP
   och README. Riktigt test: ett brev skickas mellan domänerna och läses med IMAP. Servern får aldrig
   skicka post ut från labbet via datorns egen e-post.
-- [ ] Katalogtjänst (OpenLDAP).
+- [ ] (claimed: claude) Katalogtjänst (OpenLDAP).
   Tjänst och enhetstyp "Katalogserver" med bas-DN, användare och grupper som redigeras i inspektorn.
   Lösenord hanteras som i databasservern. CLI/MCP, README och ett riktigt test som loggar in och söker
   från en annan dator.
-- [ ] RADIUS och 802.1X på switchportar.
+- [ ] (claimed: claude) RADIUS och 802.1X på switchportar.
   Tjänst "RADIUS-server" (FreeRADIUS) med användare, och 802.1X på portar i en Linux-brygga
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
   godkänd inloggning. Ska fungera ihop med port security. Liveinfo, CLI/MCP, mall och README.
   Riktigt test: rätt lösenord släpps in och fel nekas.
-- [ ] Tidsserver (NTP med chrony).
+- [ ] (claimed: claude) Tidsserver (NTP med chrony).
   Tjänst "Tidsserver", och en klientinställning på datorer. En namnrymd har inte en egen klocka, så
   varken server eller klient får ändra datorns tid (`chronyd -x`); liveinfon visar
   i stället källan och den uppmätta skillnaden. CLI/MCP, README och riktigt test.
-- [ ] Syslog-server.
+- [ ] (claimed: claude) Syslog-server.
   Tjänst "Loggserver" (rsyslog) som samlar loggar från noderna, och en inställning per nod för vart den
   skickar. Tjänsternas egna loggar kan skickas dit. Liveinfon visar raderna med filter på nod.
   CLI/MCP, README och riktigt test.
-- [ ] Övervakning med SNMP och larm.
+- [ ] (claimed: claude) Övervakning med SNMP och larm.
   Tjänst SNMP-agent (snmpd) på noder, och enhetstypen "Övervakning" som frågar dem och larmar när en
   nod slutar svara eller en länk går ner. Larmen visas i Nätverksöversikten och på ritytan. CLI/MCP, mall,
   README och riktigt test: en avstängd länk ger ett larm.
-- [ ] Filserver (Samba och NFS).
+- [ ] (claimed: claude) Filserver (Samba och NFS).
   Tjänst och enhetstyp "Filserver" med utdelningar, användare och tillåtna nät. Kontrollera först om
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
   gör bara Samba och skriv varför. Bara kataloger under `/run/natlabb/svc/` delas ut. CLI/MCP, README
   och riktigt test som skriver och läser en fil från en annan dator.
-- [ ] Provläge i Academy.
+- [ ] (claimed: claude) Provläge i Academy.
   Ett prov är flera felsökningsuppdrag i följd med tidsgräns, utan ledtrådar och lösning.
   Rättas automatiskt och ger poäng per uppgift och ett resultat som sparas och kan jämföras med tidigare
   försök. Val av ämnen, antal uppgifter och tid. Enhetstester för tid, poäng och sparning.
-- [ ] Steg-för-steg-scenarier: "Bygg företagsnätet".
+- [ ] (claimed: claude) Steg-för-steg-scenarier: "Bygg företagsnätet".
   En lektionstyp i flera steg där nästa steg öppnas när det förra är rätt och ritningen följer med
   mellan stegen: adressplan, router med NAT, brandvägg med DMZ, DNS och webb bakom lastbalanserare, VPN till
   filialen. Framsteget sparas. Enhetstest: lösningen för varje steg godkänns och leder till nästa.
-- [ ] Labbrapport.
+- [ ] (claimed: claude) Labbrapport.
   "Arkiv → Exportera rapport…" och `natlabb report FIL` skriver en fristående HTML-fil som kan skrivas ut
   till PDF: bilden från `src/export.rs`, adressplan, VLAN, rutter, brandväggsregler, tjänster och
   resultatet från felsökningen. Lösenord och nycklar tas aldrig med. Enhetstester och README.
