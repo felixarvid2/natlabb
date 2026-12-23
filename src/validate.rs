@@ -7,6 +7,7 @@ use crate::model::{
     Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode, Vxlan,
     mac_normalized,
 };
+use crate::netem::{self, Netem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -30,6 +31,14 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_node_names(t, &mut out);
     check_links(t, &mut out);
+    if t.links.iter().any(|l| l.netem_active().is_some()) && !netem::kernel_has_netem() {
+        warning(
+            &mut out,
+            None,
+            None,
+            "Kärnan saknar `sch_netem`: kabelegenskaperna sätts inte när nätet byggs. I Ubuntu finns modulen i paketet linux-modules-extra för kärnan.".into(),
+        );
+    }
     check_interface_names(t, &mut out);
     check_trunk_vlans(t, &mut out);
     check_nodes(t, &mut out);
@@ -161,6 +170,32 @@ fn check_node_names(t: &Topology, out: &mut Vec<Problem>) {
 
 // ---------- Länkar ----------
 
+/// Kabelegenskaperna: värdenas gränser och var de inte kan sättas.
+fn check_netem(out: &mut Vec<Problem>, link: LinkId, q: &Netem, a: &Node, b: &Node) {
+    let between = format!("Kabeln `{}` - `{}`", a.name, b.name);
+    if !q.in_range() {
+        error(
+            out,
+            Some(a.id),
+            Some(link),
+            format!(
+                "{between}: fördröjning och jitter får vara högst {} ms, förlusten högst 100 % och bandbredden högst {} kbit/s.",
+                netem::DELAY_MAX,
+                netem::RATE_MAX
+            ),
+        );
+    }
+    let has = |k: NodeKind| a.kind == k || b.kind == k;
+    let note = if has(NodeKind::External) {
+        "egenskaperna sätts inte, eftersom Nätlabb aldrig lägger en kö på datorns egna gränssnitt."
+    } else if has(NodeKind::Vm) || has(NodeKind::Azure) {
+        "egenskaperna gäller bara trafiken mot den virtuella maskinen, inte från den."
+    } else {
+        return;
+    };
+    warning(out, Some(a.id), Some(link), format!("{between}: {note}"));
+}
+
 fn check_links(t: &Topology, out: &mut Vec<Problem>) {
     // Adresser i hela topologin, för att hitta dubbletter.
     let mut all_addrs: BTreeMap<IpAddr, Vec<NodeId>> = BTreeMap::new();
@@ -208,6 +243,10 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
                     );
                 }
             }
+        }
+
+        if let Some(q) = l.netem_active() {
+            check_netem(out, l.id, &q, na, nb);
         }
 
         for (ep, peer, n, pn) in [(&l.a, &l.b, na, nb), (&l.b, &l.a, nb, na)] {

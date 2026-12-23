@@ -17,6 +17,7 @@ use crate::model::{
     PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
     mac_normalized,
 };
+use crate::netem;
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
 pub const SOCKET_ENV: &str = "NATLABB_CONTROL_SOCKET";
@@ -103,6 +104,19 @@ pub enum Edit {
     Disconnect {
         a: String,
         b: String,
+    },
+    /// Kabelegenskaper (netem) på kabeln/kablarna mellan två enheter, samma
+    /// åt båda hållen. Fält som saknas lämnas; 0 tar bort värdet.
+    SetCable {
+        a: String,
+        b: String,
+        /// Bara kabeln med det här gränssnittet på `a`.
+        a_iface: Option<String>,
+        delay_ms: Option<u32>,
+        jitter_ms: Option<u32>,
+        /// Procent, högst två decimaler.
+        loss_percent: Option<f64>,
+        rate_kbit: Option<u32>,
     },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
@@ -461,6 +475,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 "Tog bort {} kabel/kablar mellan \"{a}\" och \"{b}\".",
                 ids.len()
             ))
+        }
+        Edit::SetCable {
+            a,
+            b,
+            a_iface,
+            delay_ms,
+            jitter_ms,
+            loss_percent,
+            rate_kbit,
+        } => {
+            let ia = find_node(t, a)?;
+            let ib = find_node(t, b)?;
+            let want = a_iface.as_deref().map(str::trim);
+            let ids: Vec<LinkId> = t
+                .links
+                .iter()
+                .filter(|l| {
+                    l.ends_for(ia)
+                        .is_some_and(|(me, o)| o.node == ib && want.is_none_or(|w| me.iface.name == w))
+                })
+                .map(|l| l.id)
+                .collect();
+            if ids.is_empty() {
+                bail!("Det finns ingen sådan kabel mellan \"{a}\" och \"{b}\".");
+            }
+            for (v, max, what) in [
+                (delay_ms, netem::DELAY_MAX, "Fördröjningen (ms)"),
+                (jitter_ms, netem::DELAY_MAX, "Jittret (ms)"),
+                (rate_kbit, netem::RATE_MAX, "Bandbredden (kbit/s)"),
+            ] {
+                if v.is_some_and(|v| v > max) {
+                    bail!("{what} får vara högst {max}.");
+                }
+            }
+            let loss = match loss_percent {
+                Some(p) if !(0.0..=100.0).contains(p) => {
+                    bail!("Paketförlusten måste vara mellan 0 och 100 %.")
+                }
+                Some(p) => Some((p * 100.0).round() as u32),
+                None => None,
+            };
+            let mut text = String::new();
+            for id in &ids {
+                let l = t.link_mut(*id).unwrap();
+                let mut n = l.netem.unwrap_or_default();
+                n.delay_ms = delay_ms.unwrap_or(n.delay_ms);
+                n.jitter_ms = jitter_ms.unwrap_or(n.jitter_ms);
+                n.loss_hundredths = loss.unwrap_or(n.loss_hundredths);
+                n.rate_kbit = rate_kbit.unwrap_or(n.rate_kbit);
+                l.netem = (!n.is_empty()).then_some(n);
+                text = l.netem.map_or_else(|| "inga egenskaper".into(), |n| n.label());
+            }
+            Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
         Edit::SetInterface {
             device,
@@ -2614,6 +2681,35 @@ mod tests {
         apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).unwrap();
         assert!(apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).is_err());
         assert_eq!(t.links.len(), 3);
+    }
+
+    #[test]
+    fn set_cable_satter_och_tar_bort() {
+        let mut t = Topology::default();
+        for (k, n) in [("pc", "pc1"), ("pc", "pc2")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "pc2"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_cable", "a": "pc2", "b": "pc1", "delay_ms": 20, "loss_percent": 1.5}),
+        )
+        .unwrap();
+        let n = t.links[0].netem.unwrap();
+        assert_eq!((n.delay_ms, n.loss_hundredths, n.rate_kbit), (20, 150, 0));
+        for bad in [
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "loss_percent": 101}),
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "delay_ms": 70000}),
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "a_iface": "eth9", "delay_ms": 1}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        apply(
+            &mut t,
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "delay_ms": 0, "loss_percent": 0}),
+        )
+        .unwrap();
+        assert!(t.links[0].netem.is_none());
     }
 
     #[test]

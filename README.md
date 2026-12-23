@@ -72,6 +72,18 @@ Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, än
 
 **Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
 
+## Kabelegenskaper (netem)
+
+Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** och en **bandbreddsgräns**. Då går det att öva med lastbalanserare, VPN och felsökning på något som liknar en riktig förbindelse. En kabel med egenskaper får en liten etikett på ritytan, och i ett byggt nät visar panelen köerna som de ser ut just nu.
+
+- Värdena gäller **åt båda hållen**: samma kö sätts på kabelns båda ändar. 20 ms fördröjning ger alltså 40 ms tur och retur, och 5 % förlust drabbar varje riktning för sig.
+- Ändringar slår igenom utan att kabeln byggs om: bara kön byts (`tc qdisc replace dev X root netem ...`), och tas den bort körs `tc qdisc del`. En misslyckad uppdatering ger tillbaka det gamla värdet.
+- Nätlabb lägger aldrig en kö på datorns egna gränssnitt. En kabel till ett **befintligt gränssnitt** får därför inga egenskaper, och en kabel till en **VM** eller **Azure-VM** får dem bara i riktning mot den virtuella maskinen. Kontrollen varnar för båda.
+- Kräver kärnmodulen `sch_netem` (på vissa Ubuntu-kärnor i paketet `linux-modules-extra-...`). Saknas den byggs nätet utan egenskaperna och kontrollen varnar.
+- **Felsök nätet** och **Paketflöde** följer ritningen och räknar inte med egenskaperna, så 100 % förlust syns bara i riktiga försök (`ping`).
+
+För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
+
 ## Enhetstyper
 
 Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper med förinställda tjänster. Varje typ har ett eget avsnitt nedan:
@@ -879,6 +891,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
+- Kabelegenskaperna kräver kärnmodulen `sch_netem`.
 - Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.

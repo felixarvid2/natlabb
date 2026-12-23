@@ -416,7 +416,9 @@ fn command_risks(
                 resource: res,
             }),
             (ResKind::Link | ResKind::Bridge | ResKind::Tap, Effect::Change)
+                // Kabelegenskaperna byter bara kön på labbets egna gränssnitt.
                 if r.ns.is_none()
+                    && c.argv.first().is_none_or(|a| a != "tc")
                     && !created.contains(&key(r))
                     && !created_names.contains(&(None, r.name.clone())) =>
             {
