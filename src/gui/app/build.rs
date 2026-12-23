@@ -76,6 +76,7 @@ impl App {
         self.backend = next;
         self.last_change = None;
         self.status.clear();
+        self.stp.clear();
         self.activity.clear();
         self.prev_counters.clear();
     }

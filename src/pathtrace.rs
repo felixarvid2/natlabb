@@ -86,6 +86,8 @@ pub enum Problem {
     VpnDown,
     /// Två VPN-gateways har olika motorer, så nycklarna matchar inte.
     VpnKey,
+    /// En loop utan spanning tree: broadcaststorm i lager 2.
+    Loop,
     /// Annat.
     Other,
 }
@@ -585,7 +587,59 @@ fn edit_iface(
         port_security_allowed: None,
         port_security_sticky: None,
         port_security_action: None,
+        stp_cost: None,
+        stp_priority: None,
     }
+}
+
+fn edit_stp(device: &str) -> Edit {
+    Edit::SetSwitch {
+        name: device.into(),
+        stp: Some(true),
+        rstp: None,
+        priority: None,
+        forward_delay: None,
+    }
+}
+
+/// Fyndet om en oskyddad loop, med rättningen att slå på STP.
+fn loop_finding(t: &Topology) -> Finding {
+    let loops = crate::stp::unprotected_loops(t);
+    let switches: Vec<&Node> = crate::stp::switches_of(t, &loops)
+        .into_iter()
+        .filter_map(|n| t.node(n))
+        .filter(|n| n.kind.is_switch())
+        .collect();
+    let names = switches
+        .iter()
+        .map(|n| n.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    verified(
+        Problem::Loop,
+        switches.first().map(|n| n.id),
+        format!(
+            "Kablarna mellan {names} bildar en loop utan spanning tree: en broadcaststorm dränker nätet."
+        ),
+    )
+    .with(
+        switches
+            .iter()
+            .map(|n| {
+                format!(
+                    "{}: spanning tree är {}",
+                    n.name,
+                    if n.switch.stp { "på" } else { "av" }
+                )
+            })
+            .collect(),
+        "Slå på spanning tree (STP) på switcharna eller ta bort en av kablarna.",
+        switches
+            .iter()
+            .filter(|n| !n.switch.stp)
+            .map(|n| edit_stp(&n.name))
+            .collect(),
+    )
 }
 
 fn edit_up(device: &str, iface: &str) -> Edit {
@@ -613,6 +667,8 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         port_security_allowed: Some(allowed),
         port_security_sticky: None,
         port_security_action: None,
+        stp_cost: None,
+        stp_priority: None,
     }
 }
 
@@ -1393,12 +1449,26 @@ impl<'a> Ctx<'a> {
 
     /// Kablar från `from`s ände `e_link` genom switchar till `to`s länk `to_link`.
     fn l2_path(&self, from: NodeId, e_link: LinkId, to: NodeId, to_link: LinkId) -> Vec<LinkId> {
+        // Först förbi avstängda portar, så att en loop får gå den andra vägen.
+        self.l2_path_over(from, e_link, to, to_link, true)
+            .or_else(|| self.l2_path_over(from, e_link, to, to_link, false))
+            .unwrap_or_else(|| vec![e_link, to_link])
+    }
+
+    fn l2_path_over(
+        &self,
+        from: NodeId,
+        e_link: LinkId,
+        to: NodeId,
+        to_link: LinkId,
+        only_up: bool,
+    ) -> Option<Vec<LinkId>> {
         let Some(first) = self.t.link(e_link) else {
-            return vec![e_link];
+            return Some(vec![e_link]);
         };
         let start = first.other(from);
         if start == to {
-            return vec![e_link];
+            return Some(vec![e_link]);
         }
         let mut prev: HashMap<NodeId, (NodeId, LinkId)> = HashMap::new();
         let mut q = VecDeque::from([start]);
@@ -1412,6 +1482,9 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             for l in self.t.links_of(n) {
+                if only_up && !(l.a.iface.up && l.b.iface.up) {
+                    continue;
+                }
                 let o = l.other(n);
                 if o == to && l.id == to_link {
                     let mut path = vec![l.id];
@@ -1423,7 +1496,7 @@ impl<'a> Ctx<'a> {
                     }
                     path.push(e_link);
                     path.reverse();
-                    return path;
+                    return Some(path);
                 }
                 if seen.insert(o) {
                     prev.insert(o, (n, l.id));
@@ -1431,7 +1504,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        vec![e_link, to_link]
+        None
     }
 }
 
@@ -2077,6 +2150,9 @@ impl<'a> Ctx<'a> {
                         }
                     }
                 }
+            }
+            if blocked.is_none() && crate::stp::storm_reaches(self.t, &links) {
+                blocked = Some(loop_finding(self.t));
             }
             w.hops.push(Hop {
                 node: cur,
@@ -3183,6 +3259,9 @@ fn node_by_name(t: &Topology, name: &str) -> Option<NodeId> {
 /// VLAN-subgränssnitt), standardgateway, egna rutter och en antagen
 /// standardrutt från DHCP. Samma regler som [`trace`] använder.
 pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let c = Ctx::new(t, None);
     let (rts, bad) = c.routes(id);
     let mut out: Vec<RouteEntry> = rts
@@ -3244,6 +3323,9 @@ pub fn resolve_target_live(
     target: &str,
     live: Option<&LiveState>,
 ) -> Result<(String, Option<NodeId>)> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let target = target.trim();
     // Med DHCP-klienternas adresser (avlästa eller antagna), så att de också går att peka ut.
     let ifs = Ctx::new(t, live).ifs;
@@ -3287,6 +3369,9 @@ fn trace_with(
     live: Option<&LiveState>,
     established: bool,
 ) -> Result<Trace> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }
@@ -3400,8 +3485,14 @@ fn max_macs_text(n: u16) -> String {
 /// sitt nät, gränssnitt nere, olika nätmasker i ett segment, routrar utan
 /// vidarebefordran, VLAN som inte möts, modell och verklighet som skiljer sig.
 pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let ctx = Ctx::new(t, live);
     let mut out: Vec<Finding> = Vec::new();
+    if !crate::stp::unprotected_loops(t).is_empty() {
+        out.push(loop_finding(t));
+    }
 
     // Nätet är inte byggt.
     if let Some(l) = live {
@@ -5640,5 +5731,25 @@ mod tests {
                 "{engine:?}: {all:#?}"
             );
         }
+    }
+
+    #[test]
+    fn ett_bond_ar_en_kabel() {
+        let mut t = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "bond")
+            .unwrap()
+            .build)();
+        let pc = t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+        let ok = |t: &Topology| trace(t, pc, "10.0.0.10", None).unwrap().outcome == Outcome::Reached;
+        assert!(ok(&t));
+        assert!(troubleshoot(&t, None).is_empty(), "{:?}", troubleshoot(&t, None));
+        // En urdragen kabel märks inte, men utan någon går inget igenom.
+        let first = t.links[0].id;
+        t.link_mut(first).unwrap().a.iface.up = false;
+        assert!(ok(&t));
+        let second = t.links[1].id;
+        t.link_mut(second).unwrap().a.iface.up = false;
+        assert!(!ok(&t));
     }
 }
