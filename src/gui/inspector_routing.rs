@@ -1,33 +1,79 @@
-//! Dynamisk routing (OSPF) i egenskapspanelen: inställningarna och det byggda
-//! nätets grannar och rutter.
+//! Dynamisk routing (OSPF, BGP och RIP) i egenskapspanelen: inställningarna
+//! och det byggda nätets grannar, sessioner och rutter.
 
 use super::*;
-use crate::frr::{self, Ospf, OspfIface};
+use crate::frr::{self, BgpNeighbor, OspfIface, RipIface, Routing};
 use crate::inspect;
 use crate::model::Node;
 
 /// Sektionerna för en nod. `ifaces` är nodens gränssnitt och `defaults` det
-/// OSPF får när det slås på.
-pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String], defaults: &Ospf) {
+/// protokollen får när de slås på.
+pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String], defaults: &Routing) {
     let router = n.kind == NodeKind::Router;
-    if !n.creates_netns() || !(router || n.ns.forwarding || n.ns.routing.ospf.is_some()) {
+    if !n.creates_netns() || !(router || n.ns.forwarding || !n.ns.routing.is_empty()) {
         return;
     }
     heading(ui, "Dynamisk routing");
-    let mut on = n.ns.routing.ospf.is_some();
-    if ui
-        .checkbox(&mut on, "OSPF")
-        .on_hover_text("Routrarna lär sig varandras nät med FRR (zebra och ospfd).")
-        .changed()
-    {
-        if on {
-            n.ns.forwarding = true;
+    let mut on = [
+        n.ns.routing.ospf.is_some(),
+        n.ns.routing.bgp.is_some(),
+        n.ns.routing.rip.is_some(),
+    ];
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut on[0], "OSPF")
+            .on_hover_text("Routrarna lär sig varandras nät med FRR (zebra och ospfd).")
+            .changed()
+        {
+            n.ns.forwarding |= on[0];
+            n.ns.routing.ospf = defaults.ospf.clone().filter(|_| on[0]);
         }
-        n.ns.routing.ospf = on.then(|| defaults.clone());
+        if ui
+            .checkbox(&mut on[1], "BGP")
+            .on_hover_text("Utbyter nät med utvalda grannar, mellan eller inom autonoma system (bgpd).")
+            .changed()
+        {
+            n.ns.forwarding |= on[1];
+            n.ns.routing.bgp = defaults.bgp.clone().filter(|_| on[1]);
+        }
+        if ui
+            .checkbox(&mut on[2], "RIP")
+            .on_hover_text("RIP version 2: det enklaste protokollet, räknar antalet routrar (ripd).")
+            .changed()
+        {
+            n.ns.forwarding |= on[2];
+            n.ns.routing.rip = defaults.rip.clone().filter(|_| on[2]);
+        }
+    });
+    ospf_settings(ui, n, id, ifaces);
+    bgp_settings(ui, n, id);
+    rip_settings(ui, n, id, ifaces);
+}
+
+/// Nodens gränssnitt, och de i listan som inte längre finns.
+fn with_listed(ifaces: &[String], listed: impl Iterator<Item = String>) -> Vec<String> {
+    let mut names = ifaces.to_vec();
+    for i in listed {
+        if !names.contains(&i) {
+            names.push(i);
+        }
     }
+    names
+}
+
+fn iface_label(ifaces: &[String], name: &String) -> String {
+    if ifaces.contains(name) {
+        name.clone()
+    } else {
+        format!("{name} (saknas)")
+    }
+}
+
+fn ospf_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     let Some(o) = &mut n.ns.routing.ospf else {
         return;
     };
+    ui.label(RichText::new("OSPF").strong());
     egui::Grid::new(("ospf_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
@@ -47,13 +93,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
     ui.checkbox(&mut o.default_originate, "Annonsera standardrutten")
         .on_hover_text("Grannarna får en standardrutt hit om noden själv har en.");
 
-    // Nodens gränssnitt, och de i listan som inte längre finns.
-    let mut names: Vec<String> = ifaces.to_vec();
-    for i in &o.ifaces {
-        if !names.contains(&i.iface) {
-            names.push(i.iface.clone());
-        }
-    }
+    let names = with_listed(ifaces, o.ifaces.iter().map(|i| i.iface.clone()));
     egui::Grid::new(("ospf_ifaces", id))
         .num_columns(4)
         .spacing([6.0, 4.0])
@@ -66,12 +106,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
             for name in &names {
                 let at = o.ifaces.iter().position(|i| &i.iface == name);
                 let mut takes_part = at.is_some();
-                let label = if ifaces.contains(name) {
-                    name.clone()
-                } else {
-                    format!("{name} (saknas)")
-                };
-                if ui.checkbox(&mut takes_part, label).changed() {
+                if ui.checkbox(&mut takes_part, iface_label(ifaces, name)).changed() {
                     match at {
                         Some(i) => {
                             o.ifaces.remove(i);
@@ -100,7 +135,131 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         });
 }
 
-/// Grannarna och de inlärda rutterna i det byggda nätet.
+fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
+    let Some(b) = &mut n.ns.routing.bgp else {
+        return;
+    };
+    ui.add_space(6.0);
+    ui.label(RichText::new("BGP").strong());
+    egui::Grid::new(("bgp_grid", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Eget AS-nummer");
+            ui.add(egui::DragValue::new(&mut b.asn).range(1..=u32::MAX - 1));
+            ui.end_row();
+            ui.label("Router-id");
+            ui.add(
+                egui::TextEdit::singleline(&mut b.router_id)
+                    .desired_width(190.0)
+                    .hint_text("automatiskt"),
+            );
+            ui.end_row();
+        });
+    let mut del = None;
+    if !b.neighbors.is_empty() {
+        egui::Grid::new(("bgp_neighbors", id))
+            .num_columns(4)
+            .spacing([4.0, 4.0])
+            .show(ui, |ui| {
+                ui.weak("Grannens adress");
+                ui.weak("Dess AS");
+                ui.weak("Nästa hopp själv");
+                ui.end_row();
+                for (i, x) in b.neighbors.iter_mut().enumerate() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut x.address)
+                            .desired_width(110.0)
+                            .hint_text("10.0.0.2"),
+                    );
+                    ui.add(egui::DragValue::new(&mut x.remote_as).range(1..=u32::MAX - 1));
+                    ui.checkbox(&mut x.next_hop_self, "")
+                        .on_hover_text("Den här noden blir nästa hopp. Behövs oftast mot iBGP-grannar.");
+                    if ui.small_button("×").on_hover_text("Ta bort grannen").clicked() {
+                        del = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    if let Some(i) = del {
+        b.neighbors.remove(i);
+    }
+    if ui.button("+ Lägg till granne").clicked() {
+        b.neighbors.push(BgpNeighbor {
+            remote_as: b.asn,
+            ..BgpNeighbor::default()
+        });
+    }
+    let mut del = None;
+    for (i, net) in b.networks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label("Annonsera");
+            ui.add(
+                egui::TextEdit::singleline(net)
+                    .desired_width(130.0)
+                    .hint_text("10.1.0.0/24"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+                del = Some(i);
+            }
+        });
+    }
+    if let Some(i) = del {
+        b.networks.remove(i);
+    }
+    if ui.button("+ Lägg till nät").clicked() {
+        b.networks.push(String::new());
+    }
+    ui.checkbox(&mut b.redistribute_connected, "Annonsera alla anslutna nät");
+    ui.checkbox(&mut b.redistribute_ospf, "Annonsera rutterna från OSPF");
+}
+
+fn rip_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
+    let Some(r) = &mut n.ns.routing.rip else {
+        return;
+    };
+    ui.add_space(6.0);
+    ui.label(RichText::new("RIP").strong());
+    ui.horizontal(|ui| {
+        ui.label("Uppdateringstid (s)");
+        ui.add(egui::DragValue::new(&mut r.update).range(0..=3600))
+            .on_hover_text("0 = standard (30 s). En rutt förfaller efter sex gånger så lång tid.");
+    });
+    let names = with_listed(ifaces, r.ifaces.iter().map(|i| i.iface.clone()));
+    egui::Grid::new(("rip_ifaces", id))
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            ui.weak("Gränssnitt");
+            ui.weak("Passivt");
+            ui.end_row();
+            for name in &names {
+                let at = r.ifaces.iter().position(|i| &i.iface == name);
+                let mut takes_part = at.is_some();
+                if ui.checkbox(&mut takes_part, iface_label(ifaces, name)).changed() {
+                    match at {
+                        Some(i) => {
+                            r.ifaces.remove(i);
+                        }
+                        None => r.ifaces.push(RipIface {
+                            iface: name.clone(),
+                            passive: false,
+                        }),
+                    }
+                    ui.end_row();
+                    continue;
+                }
+                if let Some(i) = at {
+                    ui.checkbox(&mut r.ifaces[i].passive, "")
+                        .on_hover_text("Nätet annonseras, men inga uppdateringar skickas här.");
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// Grannar, sessioner och inlärda rutter i det byggda nätet.
 pub(super) fn live_section(
     ui: &mut egui::Ui,
     topo: &Topology,
@@ -110,77 +269,163 @@ pub(super) fn live_section(
 ) {
     let Some(n) = topo.node(id) else { return };
     let Some(ns) = n.netns() else { return };
-    if n.ns.routing.ospf.is_none() {
-        return;
+    let r = &n.ns.routing;
+    type Show = fn(&mut egui::Ui, NodeId, &str);
+    // (påslaget, namn, rubrik, demon, kommando, tabell)
+    type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
+    let protocols: [Protocol; 3] = [
+        (
+            r.ospf.is_some(),
+            "OSPF",
+            "OSPF-grannar",
+            "ospfd",
+            frr::neighbors_argv(&n.name),
+            ospf_neighbors,
+        ),
+        (
+            r.bgp.is_some(),
+            "BGP",
+            "BGP-sessioner",
+            "bgpd",
+            frr::bgp_summary_argv(&n.name),
+            bgp_peers,
+        ),
+        (
+            r.rip.is_some(),
+            "RIP",
+            "RIP-grannar",
+            "ripd",
+            frr::rip_status_argv(&n.name),
+            rip_sources,
+        ),
+    ];
+    for (on, label, title, daemon, argv, show) in protocols {
+        if !on {
+            continue;
+        }
+        egui::CollapsingHeader::new(RichText::new(title).strong())
+            .id_salt((title, id))
+            .default_open(true)
+            .show(ui, |ui| {
+                if !info.applied {
+                    ui.weak("Bygg nätet för att se grannarna och de inlärda rutterna.");
+                    return;
+                }
+                let key = format!("{daemon}-state:{id:?}");
+                let routes_key = format!("routing-routes:{id:?}");
+                for (key, argv) in [
+                    (key.clone(), argv),
+                    (routes_key.clone(), inspect::routes_argv(Some(ns))),
+                ] {
+                    actions.push(InspectorAction::Read {
+                        key,
+                        argv,
+                        every_ms: 2_000,
+                    });
+                }
+                match info.reads.get(&key) {
+                    Some(o) if o.error.is_none() => show(ui, id, &o.text),
+                    Some(_) => {
+                        ui.colored_label(
+                            yellow(ui),
+                            format!("{daemon} svarar inte. Är paketet frr installerat?"),
+                        );
+                    }
+                    None => {
+                        ui.weak("Läser av...");
+                    }
+                }
+                let Some(Ok(routes)) = info
+                    .reads
+                    .get(&routes_key)
+                    .map(|o| inspect::parse_routes(&o.text))
+                else {
+                    return;
+                };
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Rutter från {label}")).strong());
+                let proto = label.to_ascii_lowercase();
+                let learned: Vec<_> = routes.iter().filter(|r| r.proto == proto).collect();
+                if learned.is_empty() {
+                    ui.weak("Inga än.");
+                }
+                for r in learned {
+                    ui.label(RichText::new(format!("{} via {} på {}", r.dst, r.via, r.dev)).monospace());
+                }
+            });
     }
-    egui::CollapsingHeader::new(RichText::new("OSPF-grannar").strong())
-        .id_salt(("ospf_live", id))
-        .default_open(true)
+}
+
+fn table(ui: &mut egui::Ui, id: (&str, NodeId), head: &[&str], rows: Vec<Vec<String>>) {
+    egui::Grid::new(id)
+        .num_columns(head.len())
+        .striped(true)
+        .spacing([10.0, 4.0])
         .show(ui, |ui| {
-            if !info.applied {
-                ui.weak("Bygg nätet för att se grannarna och de inlärda rutterna.");
-                return;
+            for h in head {
+                ui.label(RichText::new(*h).strong());
             }
-            let key = format!("ospf-neighbors:{id:?}");
-            let routes_key = format!("ospf-routes:{id:?}");
-            for (key, argv) in [
-                (key.clone(), frr::neighbors_argv(&n.name)),
-                (routes_key.clone(), inspect::routes_argv(Some(ns))),
-            ] {
-                actions.push(InspectorAction::Read {
-                    key,
-                    argv,
-                    every_ms: 2_000,
-                });
-            }
-            match info.reads.get(&key) {
-                Some(o) if o.error.is_none() => neighbors(ui, id, &frr::parse_neighbors(&o.text)),
-                Some(_) => {
-                    ui.colored_label(yellow(ui), "ospfd svarar inte. Är paketet frr installerat?");
+            ui.end_row();
+            for row in rows {
+                for cell in row {
+                    ui.label(cell);
                 }
-                None => {
-                    ui.weak("Läser av...");
-                }
-            }
-            let Some(Ok(routes)) = info
-                .reads
-                .get(&routes_key)
-                .map(|o| inspect::parse_routes(&o.text))
-            else {
-                return;
-            };
-            ui.add_space(4.0);
-            ui.label(RichText::new("Rutter från OSPF").strong());
-            let learned: Vec<_> = routes.iter().filter(|r| r.proto == "ospf").collect();
-            if learned.is_empty() {
-                ui.weak("Inga än.");
-            }
-            for r in learned {
-                ui.label(RichText::new(format!("{} via {} på {}", r.dst, r.via, r.dev)).monospace());
+                ui.end_row();
             }
         });
 }
 
-fn neighbors(ui: &mut egui::Ui, id: NodeId, list: &[frr::Neighbor]) {
+fn ospf_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
+    let list = frr::parse_neighbors(text);
     if list.is_empty() {
         ui.weak("Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.");
         return;
     }
-    egui::Grid::new(("ospf_neighbors", id))
-        .num_columns(4)
-        .striped(true)
-        .spacing([10.0, 4.0])
-        .show(ui, |ui| {
-            for h in ["Router-id", "Tillstånd", "Adress", "Gränssnitt"] {
-                ui.label(RichText::new(h).strong());
-            }
-            ui.end_row();
-            for x in list {
-                ui.label(&x.router_id);
-                ui.label(&x.state);
-                ui.label(&x.address);
-                ui.label(&x.iface);
-                ui.end_row();
-            }
-        });
+    let rows = list
+        .into_iter()
+        .map(|x| vec![x.router_id, x.state, x.address, x.iface])
+        .collect();
+    table(
+        ui,
+        ("ospf_neighbors", id),
+        &["Router-id", "Tillstånd", "Adress", "Gränssnitt"],
+        rows,
+    );
+}
+
+fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str) {
+    let list = frr::parse_bgp_summary(text);
+    if list.is_empty() {
+        ui.weak("Inga sessioner. Lägg till grannar.");
+        return;
+    }
+    let rows = list
+        .into_iter()
+        .map(|x| {
+            vec![
+                x.address,
+                x.remote_as.to_string(),
+                x.state,
+                x.uptime,
+                x.prefixes.to_string(),
+            ]
+        })
+        .collect();
+    table(
+        ui,
+        ("bgp_peers", id),
+        &["Granne", "AS", "Tillstånd", "Uppe", "Nät"],
+        rows,
+    );
+    ui.weak("Established betyder att sessionen är uppe.");
+}
+
+fn rip_sources(ui: &mut egui::Ui, id: NodeId, text: &str) {
+    let list = frr::parse_rip_status(text);
+    if list.is_empty() {
+        ui.weak("Inga grannar än. Uppdateringarna kommer var 30:e sekund med standardtiden.");
+        return;
+    }
+    let rows = list.into_iter().map(|x| vec![x.address, x.last_update]).collect();
+    table(ui, ("rip_sources", id), &["Adress", "Senast hörd"], rows);
 }

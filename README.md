@@ -104,6 +104,7 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | VPN-gateway | WireGuard eller OpenVPN | [VPN-gateway](#vpn-gateway-wireguard-och-openvpn) |
 | IPsec | IKEv2 med strongSwan mellan två gateways | [IPsec](#ipsec-strongswan-ikev2) |
 | IDS/IPS | Suricata eller Snort, larm eller inline | [IDS/IPS](#idsips-suricata-och-snort) |
+| Övervakning | Frågar SNMP-agenter och larmar | [Övervakning](#övervakning-med-snmp-och-larm) |
 
 Mallen **foretagsnat** använder dem tillsammans, se [Mallar](#mallar).
 
@@ -618,6 +619,47 @@ sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
 Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
 som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
 
+## Tidsserver och tidssynk (NTP)
+
+**+ Lägg till tjänst → Tidsserver** på en dator eller router startar en NTP-server med chrony
+(`"ntp"` med motorn `"chrony"` i labbfilen). **Tillåtna nät** begränsar vilka som får fråga den; utan
+nät får alla fråga. Under **Tidssynk** i inspektorn anger du på övriga datorer vilka tidsservrar de ska
+synka mot (`ntp_servers`). Liveinfon visar den valda källan, `chronyc sources` och den uppmätta
+skillnaden.
+
+En namnrymd har ingen egen klocka, så `chronyd` körs alltid med `-x`: **datorns tid ändras aldrig**,
+varken av servern eller klienten. Varje instans får egna filer under `/run/natlabb/svc/<nod>/` och körs
+i en egen mountnamnrymd, så att chronys AppArmor-profil gäller utan ändringar i `/etc`.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine: "chrony"`, `service_allowed_networks` och
+`ntp_servers`. Paketet heter `chrony`.
+
+## Loggserver (syslog)
+
+**+ Lägg till tjänst → Loggserver** startar rsyslog, som tar emot på UDP och TCP 514 (`"syslog"` med
+motorn `"rsyslog"`). Under **Loggar** i inspektorn anger du på de andra enheterna vart de ska skicka
+(`syslog_server`, `syslog_tcp`). Varje sådan enhet får en egen rsyslog som skickar nodens tjänsteloggar
+och gränssnittens händelser (`ip monitor link`), märkta med nodens namn. Serverns liveinfo visar
+raderna med filter på nod; texten rensas från styrtecken eftersom den kommer från andra enheter.
+
+Serverloggen ligger i `/run/natlabb/svc/<nod>/s<nummer>/log/natlabb.log` och kortas vid 1 MB. Loggar
+från Bind9 (som skriver under `/var/cache/bind`) och DHCP skickas inte. Paketet heter `rsyslog`.
+
+## Övervakning med SNMP och larm
+
+**SNMP-agent** (`+ Lägg till tjänst`) startar `snmpd` på en enhet, bara läsning med SNMP v2c.
+Enhetstypen **Övervakning** i paletten är en dator som frågar målen med några sekunders mellanrum.
+Ett larm visas i Nätverksöversikten och som ett märke på ritytan när ett mål inte svarar eller ett av
+dess kabelanslutna gränssnitt är nere, och försvinner när felet är borta. Mallen **overvakning** visar
+det: stäng av länken mellan routern och datorn.
+
+Communitysträngen (standard `natlabb`) är en hemlighet: den står bara i tjänstens konfigurationsfil,
+maskeras i förhandsgranskningen och loggen och kommer inte med i labbrapporten. Den skickas däremot i
+klartext över nätet, som alltid med SNMP v2c. Debians MIB-filer behövs inte.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine` (`snmpd` eller `netsnmp`),
+`service_community` och `service_targets`. Paketen heter `snmpd` och `snmp`.
+
 ## Linux-router (NAT och brandvägg)
 
 Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en
@@ -730,9 +772,9 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
-## Dynamisk routing (OSPF med FRR)
+## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
-En router (eller en annan nod med egen namnrymd) kan köra OSPF så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra` och `ospfd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
+En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
 
 I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
 
@@ -754,9 +796,55 @@ Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, med konfiguration
 
 I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då deltar alla gränssnitt med adress, och du kan ändra router-id, hello-tid, standardrutten och per gränssnitt area, kostnad och passivt läge. **OSPF-grannar** visar varje granne med tillstånd (`Full` betyder att de utbytt sina tabeller) och rutterna som OSPF gett. Routingtabellen märker dem med **OSPF**, även i `natlabb routes`. Med `natlabb mcp` sätts samma saker med `set_device`: `ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate` och `ospf_hello`.
 
-Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns och avstängd vidarebefordran.
+### BGP
 
-Riktigt test (`tests/real_frr.rs`): tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen när en länk stängs av.
+```json
+"routing": { "bgp": {
+  "asn": 65001,
+  "router_id": "1.1.1.1",
+  "neighbors": [ { "address": "10.0.12.2", "remote_as": 65002, "next_hop_self": false } ],
+  "networks": [ "10.1.0.0/24" ],
+  "redistribute_connected": false,
+  "redistribute_ospf": false
+} }
+```
+
+Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som det egna ger iBGP, annars eBGP mellan direkt anslutna routrar. eBGP kräver ingen route-map i labbet (`no bgp ebgp-requires-policy`), och näten under `networks` annonseras även utan egen rutt (`no bgp network import-check`). Mot iBGP-grannar behöver du oftast `next_hop_self`, annars pekar de inlärda rutterna på en adress de inte når.
+
+### RIP
+
+```json
+"routing": { "rip": {
+  "ifaces": [ { "iface": "eth0", "passive": true }, { "iface": "eth1" } ],
+  "update": 5
+} }
+```
+
+RIP version 2 räknar antalet routrar (högst 15). `update` är sekunder mellan uppdateringarna; 0 är standarden 30 s.
+
+Varje nod startar bara de demoner den behöver, och protokollen kan köras bredvid varandra. Vid samma nät vinner statiska rutter, sedan eBGP, OSPF, RIP och iBGP. I inspektorn visar **BGP-sessioner** tillstånd (`Established` är uppe) och **RIP-grannar** vilka routrar som hörts av. Med `natlabb mcp` sätts fälten med `bgp`, `bgp_asn`, `bgp_router_id`, `bgp_neighbors`, `bgp_networks`, `bgp_redistribute_connected`, `bgp_redistribute_ospf`, `rip`, `rip_ifaces` och `rip_update`. Mallen **BGP mellan två AS** har två routrar i var sitt AS.
+
+Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns, avstängd vidarebefordran och BGP-grannar som inte kan komma upp.
+
+**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar. Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
+
+Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen.
+
+## Redundant gateway (VRRP med keepalived)
+
+Två eller fler routrar kan dela en virtuell IP-adress. Datorerna har den som gateway, routern med högst prioritet svarar på den (MASTER), och går den ner tar nästa (BACKUP) över inom några sekunder. Det kräver paketet `keepalived`.
+
+Varje virtuell adress har ett gränssnitt (även ett VLAN-undergränssnitt som `eth0.10`), ett VRRP-id (1-255, samma i hela gruppen), en prioritet (1-254), adressen med prefix, och valfritt:
+
+- **Ta tillbaka rollen** (på som förval, `nopreempt` i filen): routern med högst prioritet blir MASTER igen när den kommer tillbaka.
+- **Annonsering**: sekunder mellan VRRP-paketen (1 om inget anges). Samma i hela gruppen.
+- **Bevaka**: ett annat gränssnitt, oftast upplänken. Går det ner blir routern FAULT och lämnar ifrån sig adressen. Utan bevakning stannar gatewayen kvar hos en router som inte längre når ut.
+
+Nätlabb startar `keepalived` i routerns namnrymd, bara med VRRP-delen och utan skript, syslog eller mejl. Konfiguration, pid-filer och logg ligger i `/run/natlabb/vrrp/<nod>/`, och datorns egen keepalived rörs inte. Ändras bara VRRP-inställningarna startas keepalived om, inte routern.
+
+I inspektorn lägger du till adresser under **Redundant gateway (VRRP)**, och **VRRP-status** visar MASTER, BACKUP eller FAULT och de sista loggraderna. Ritningen visar inte vem som är MASTER. Vägspårning och felsökning skickar paket till den virtuella adressen till den MASTER som ritningen (eller det byggda nätet) ger. Med `natlabb mcp` sätts adresserna med `set_device` och `vrrp`, en lista med `iface`, `vrid`, `priority`, `address`, `nopreempt`, `advert` och `track`.
+
+Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
 ## Routingstabell, ARP och MAC-tabell
 
@@ -837,7 +925,7 @@ Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övning
 - **3. Routing och default gateway.**
 - **4. NAT och brandväggar:** uppgifter i nftables. Vissa kontrolleras med en riktig ping i det byggda nätet.
 - **5. Felsökning:** uppdrag med avsiktliga fel.
-- **6. OSPF:** kommer senare.
+- **6. Dynamisk routing:** OSPF (grannar, areor och kostnad), BGP mellan två AS och RIP mot OSPF. Uppgifterna kräver att rutten kommer från protokollet, inte läggs för hand.
 - **Projekt: Bygg företagsnätet:** ett företagsnät i fem steg.
 
 Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
@@ -869,7 +957,7 @@ Lösenord och nycklar tas inte med. Rapporten visar bara uttryckligen valda fäl
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
 
-Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt, att vidarebefordran är av, fel NAT och fel DNS.
+Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt, att vidarebefordran är av, fel NAT och fel DNS. I labb med dynamisk routing finns också fel OSPF-area, fel AS-nummer och passivt gränssnitt.
 
 - **Fel NAT:** Linux-routern maskerar ut genom fel gränssnitt, eller har ingen NAT alls, så svaren från det yttre nätet hittar inte tillbaka. Målet är en dator i internet-nätet.
 - **Brandvägg blockerar:** förutom en fri nft-regel kan en zonbrandvägg ha en tillåt-regel borttagen eller en nekande regel först i listan.
@@ -914,10 +1002,13 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | epost | Två e-postservrar med var sin domän, en DNS-server med MX-poster och en klient på en switch, nät 10.45.0.0/24 |
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
+| overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
-| ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-med-frr) |
+| ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
+| vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
+| bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 
 ## Egna skript och nät som redan finns
 

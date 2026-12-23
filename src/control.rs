@@ -296,10 +296,47 @@ pub enum Edit {
         ospf_default_originate: Option<bool>,
         /// Sekunder mellan hello-paketen (0 = standard 10 s).
         ospf_hello: Option<u16>,
+        /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
+        /// tom lista = av. När den sätts slås vidarebefordran på.
+        vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// BGP (FRR) på eller av. Något av de andra `bgp_`-fälten slår också
+        /// på BGP. Utan `bgp_asn` blir AS-numret 65001.
+        bgp: Option<bool>,
+        /// Det egna AS-numret.
+        bgp_asn: Option<u32>,
+        /// Router-id för BGP (tom = nodens högsta adress).
+        bgp_router_id: Option<String>,
+        /// Grannarna. Ersätter listan.
+        bgp_neighbors: Option<Vec<crate::frr::BgpNeighbor>>,
+        /// Näten som annonseras. Ersätter listan.
+        bgp_networks: Option<Vec<String>>,
+        bgp_redistribute_connected: Option<bool>,
+        bgp_redistribute_ospf: Option<bool>,
+        /// RIP version 2 på eller av. `rip_ifaces` och `rip_update` slår också på RIP.
+        rip: Option<bool>,
+        /// Gränssnitten som deltar i RIP. Ersätter listan.
+        rip_ifaces: Option<Vec<crate::frr::RipIface>>,
+        /// Sekunder mellan uppdateringarna (0 = standard 30 s).
+        rip_update: Option<u16>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
         nameservers: Option<Vec<String>>,
+        /// Bara för en nod med namnrymd: tidsservrarna (IPv4) noden synkar mot.
+        /// Ersätter listan; tom lista = ingen tidssynk.
+        ntp_servers: Option<Vec<String>>,
+        /// Bara för en nod med namnrymd: loggservern (IPv4) noden skickar sina
+        /// loggar till. Tom = skicka inget.
+        syslog_server: Option<String>,
+        /// Bara för en nod med namnrymd: skicka loggarna med TCP i stället för UDP.
+        syslog_tcp: Option<bool>,
+        /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
+        /// tecken; tom = `natlabb`).
+        service_community: Option<String>,
+        /// Bara för en övervakare: adresserna (IPv4) till SNMP-agenterna.
+        /// Ersätter listan. Gör nodens första tjänst till en övervakare om
+        /// ingen motor angavs.
+        service_targets: Option<Vec<String>>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -849,7 +886,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_ifaces,
             ospf_default_originate,
             ospf_hello,
+            vrrp,
+            bgp,
+            bgp_asn,
+            bgp_router_id,
+            bgp_neighbors,
+            bgp_networks,
+            bgp_redistribute_connected,
+            bgp_redistribute_ospf,
+            rip,
+            rip_ifaces,
+            rip_update,
             nameservers,
+            ntp_servers,
+            syslog_server,
+            syslog_tcp,
+            service_community,
+            service_targets,
         } => {
             let id = find_node(t, name)?;
             let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
@@ -892,12 +945,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || dot1x_server.is_some()
                 || dot1x_secret.is_some()
                 || dot1x_vlan.is_some();
+            // En tidsserver har också tillåtna nät.
+            let ntp_nets = service_allowed_networks.is_some()
+                && match service_engine {
+                    Some(e) => e.kind() == ServiceKind::Ntp,
+                    None => existing_kind == Some(ServiceKind::Ntp),
+                };
             let ids_fields =
                 service_ids_mode.is_some() || service_ids_iface.is_some() || service_ids_rules.is_some();
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields && !files_fields)
+                || (service_allowed_networks.is_some() && !proxy_fields && !files_fields && !ntp_nets)
                 || service_sql.is_some();
             // `service_accounts` gäller både e-post och katalog: motorn eller den
             // befintliga tjänsten avgör vilket.
@@ -1272,11 +1331,131 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     );
                 }
             }
+            if let Some(list) = &vrrp {
+                if !list.is_empty() && !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "VRRP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                for v in list {
+                    if let Err(e) = crate::vrrp::check(v) {
+                        bail!("{e}");
+                    }
+                }
+            }
+            let bgp_fields = bgp_asn.is_some()
+                || bgp_router_id.is_some()
+                || bgp_neighbors.is_some()
+                || bgp_networks.is_some()
+                || bgp_redistribute_connected.is_some()
+                || bgp_redistribute_ospf.is_some();
+            let rip_fields = rip_ifaces.is_some() || rip_update.is_some();
+            if (bgp.is_some() || bgp_fields || rip.is_some() || rip_fields)
+                && !t.node(id).unwrap().creates_netns()
+            {
+                bail!(
+                    "BGP och RIP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            let rip_defaults = crate::frr::rip_defaults(t, t.node(id).unwrap());
+            if *bgp == Some(false) && bgp_fields {
+                bail!("bgp = false stänger av BGP och kan inte kombineras med andra bgp-fält.");
+            }
+            if *rip == Some(false) && rip_fields {
+                bail!("rip = false stänger av RIP och kan inte kombineras med andra rip-fält.");
+            }
+            if *bgp_asn == Some(0) {
+                bail!("AS-numret måste vara 1 eller större.");
+            }
+            if let Some(r) = bgp_router_id
+                && !r.trim().is_empty()
+                && r.trim().parse::<std::net::Ipv4Addr>().is_err()
+            {
+                bail!("Router-id \"{}\" är ingen IPv4-adress, t.ex. 1.1.1.1.", r.trim());
+            }
+            for x in bgp_neighbors.iter().flatten() {
+                if x.address.trim().parse::<std::net::Ipv4Addr>().is_err() || x.remote_as == 0 {
+                    bail!(
+                        "BGP-grannen \"{}\" behöver en IPv4-adress och ett AS-nummer från 1.",
+                        x.address.trim()
+                    );
+                }
+            }
+            for net in bgp_networks.iter().flatten() {
+                if crate::frr::prefix_of(net).is_none() {
+                    bail!("Nätet \"{}\" går inte att tolka (t.ex. 10.1.0.0/24).", net.trim());
+                }
+            }
+            for i in rip_ifaces.iter().flatten() {
+                if !crate::frr::iface_name_ok(i.iface.trim()) {
+                    bail!(
+                        "\"{}\" är inget giltigt gränssnittsnamn (t.ex. eth0).",
+                        i.iface.trim()
+                    );
+                }
+            }
             if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
                 bail!(
                     "nameservers gäller en nod med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(list) = &ntp_servers {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "ntp_servers gäller en nod med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                for a in list {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::Ipv4Addr>().is_err() {
+                        bail!("Tidsservern \"{a}\" är ingen IPv4-adress.");
+                    }
+                }
+            }
+            if (syslog_server.is_some() || syslog_tcp.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "syslog_server gäller en nod med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(a) = &syslog_server
+                && !a.trim().is_empty()
+                && a.trim().parse::<std::net::Ipv4Addr>().is_err()
+            {
+                bail!("Loggservern \"{}\" är ingen IPv4-adress.", a.trim());
+            }
+            if let Some(c) = &service_community {
+                let kind = service_engine.map(|e| e.kind()).or(existing_kind);
+                if !matches!(kind, Some(ServiceKind::Snmp | ServiceKind::Monitor))
+                    && service_targets.is_none()
+                {
+                    bail!("service_community gäller en SNMP-agent eller en övervakning.");
+                }
+                if !c.trim().is_empty() && !crate::monitor::community_ok(c.trim()) {
+                    bail!(
+                        "Communitysträngen får bara ha 1-32 bokstäver, siffror, punkt, understreck och bindestreck."
+                    );
+                }
+            }
+            if let Some(list) = &service_targets {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Monitor
+                {
+                    bail!(
+                        "service_targets gäller en övervakning, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                for a in list {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::Ipv4Addr>().is_err() {
+                        bail!("Målet \"{a}\" är ingen IPv4-adress.");
+                    }
+                }
             }
             if let Some(e) = service_engine
                 && dns_fields
@@ -1760,6 +1939,89 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("OSPF:s hello-tid {h} s"));
                 }
             }
+            if let Some(list) = vrrp {
+                n.ns.vrrp = list
+                    .iter()
+                    .map(|v| crate::vrrp::VrrpInstance {
+                        iface: v.iface.trim().to_string(),
+                        address: v.address.trim().to_string(),
+                        track: v.track.trim().to_string(),
+                        ..v.clone()
+                    })
+                    .collect();
+                if n.ns.vrrp.is_empty() {
+                    parts.push("VRRP av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    parts.push("VRRP".into());
+                }
+            }
+            if *bgp == Some(false) {
+                n.ns.routing.bgp = None;
+                parts.push("BGP av".into());
+            }
+            if *bgp == Some(true) || bgp_fields {
+                if n.ns.routing.bgp.is_none() {
+                    n.ns.forwarding = true;
+                    parts.push("BGP på".into());
+                }
+                let b = n.ns.routing.bgp.get_or_insert_with(crate::frr::bgp_defaults);
+                if let Some(a) = bgp_asn {
+                    b.asn = *a;
+                    parts.push(format!("AS {a}"));
+                }
+                if let Some(r) = bgp_router_id {
+                    b.router_id = r.trim().to_string();
+                    parts.push("BGP router-id".into());
+                }
+                if let Some(list) = bgp_neighbors {
+                    b.neighbors = list
+                        .iter()
+                        .map(|x| crate::frr::BgpNeighbor {
+                            address: x.address.trim().to_string(),
+                            ..x.clone()
+                        })
+                        .collect();
+                    parts.push("BGP-grannar".into());
+                }
+                if let Some(list) = bgp_networks {
+                    b.networks = list.iter().map(|x| x.trim().to_string()).collect();
+                    parts.push("BGP-nät".into());
+                }
+                if let Some(v) = bgp_redistribute_connected {
+                    b.redistribute_connected = *v;
+                    parts.push("omfördelning av anslutna nät".into());
+                }
+                if let Some(v) = bgp_redistribute_ospf {
+                    b.redistribute_ospf = *v;
+                    parts.push("omfördelning av OSPF".into());
+                }
+            }
+            if *rip == Some(false) {
+                n.ns.routing.rip = None;
+                parts.push("RIP av".into());
+            }
+            if *rip == Some(true) || rip_fields {
+                if n.ns.routing.rip.is_none() {
+                    n.ns.forwarding = true;
+                    parts.push("RIP på".into());
+                }
+                let r = n.ns.routing.rip.get_or_insert_with(|| rip_defaults.clone());
+                if let Some(list) = rip_ifaces {
+                    r.ifaces = list
+                        .iter()
+                        .map(|i| crate::frr::RipIface {
+                            iface: i.iface.trim().to_string(),
+                            passive: i.passive,
+                        })
+                        .collect();
+                    parts.push("RIP-gränssnitt".into());
+                }
+                if let Some(u) = rip_update {
+                    r.update = *u;
+                    parts.push(format!("RIP:s uppdateringstid {u} s"));
+                }
+            }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
                     .iter()
@@ -1772,7 +2034,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "namnservrar".into()
                 });
             }
-            if service_engine.is_some()
+            if let Some(list) = ntp_servers {
+                n.ns.ntp_servers = list
+                    .iter()
+                    .map(|a| a.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                parts.push("tidsservrar".into());
+            }
+            if let Some(a) = syslog_server {
+                n.ns.syslog_server = a.trim().to_string();
+                parts.push("loggserver".into());
+            }
+            if let Some(tcp) = syslog_tcp {
+                n.ns.syslog_tcp = *tcp;
+                parts.push(if *tcp { "loggar med TCP" } else { "loggar med UDP" }.into());
+            }
+            if ntp_nets
+                || service_community.is_some()
+                || service_targets.is_some()
+                || service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
                 || dns_fields
@@ -1884,6 +2165,31 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 {
                     s.ids_rules = crate::ids::default_rules();
                     parts.push("standardreglerna".into());
+                }
+                if ntp_nets && let Some(nets) = service_allowed_networks {
+                    s.allowed_networks = nets
+                        .iter()
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect();
+                    parts.push("tidsserverns tillåtna nät".into());
+                }
+                if let Some(list) = service_targets {
+                    if s.kind != ServiceKind::Monitor {
+                        s.kind = ServiceKind::Monitor;
+                        s.engine = ServiceEngine::Netsnmp;
+                        parts.push("tjänsten blir en övervakning".into());
+                    }
+                    s.targets = list
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("övervakningens mål".into());
+                }
+                if let Some(c) = service_community {
+                    s.community = c.trim().to_string();
+                    parts.push("communitysträngen".into());
                 }
                 if let Some(p) = service_port {
                     s.port = *p;
@@ -3686,6 +3992,77 @@ mod tests {
     }
 
     #[test]
+    fn set_device_tidsserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "tid"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "service_engine": "chrony"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "service_allowed_networks": ["10.0.0.0/24"],
+                   "ntp_servers": ["10.9.0.1", " "]}),
+        )
+        .unwrap();
+        let n = node(&t, "tid");
+        assert_eq!(n.ns.services[0].kind, ServiceKind::Ntp);
+        assert_eq!(n.ns.services[0].allowed_networks, ["10.0.0.0/24"]);
+        assert_eq!(n.ns.ntp_servers, ["10.9.0.1"]);
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "ntp_servers": ["ntp.se"]}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
+    fn set_device_loggserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "logg"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "logg", "service_engine": "rsyslog",
+                   "syslog_server": "10.9.0.1", "syslog_tcp": true}),
+        )
+        .unwrap();
+        let n = node(&t, "logg");
+        assert_eq!(n.ns.services[0].kind, ServiceKind::Syslog);
+        assert_eq!((n.ns.syslog_server.as_str(), n.ns.syslog_tcp), ("10.9.0.1", true));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "logg", "syslog_server": "logg.se"}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
+    fn set_device_overvakning() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "mon"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_targets": ["10.0.0.2"],
+                   "service_community": "hemlig1"}),
+        )
+        .unwrap();
+        let s = &node(&t, "mon").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Monitor, ServiceEngine::Netsnmp));
+        assert_eq!((s.targets.len(), s.community.as_str()), (1, "hemlig1"));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_community": "a b"}),
+        );
+        assert!(e.unwrap_err().to_string().contains("Communitysträngen"));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_targets": ["mon.se"]}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
     fn set_device_dns() {
         let mut t = Topology::default();
         apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "dns1"})).unwrap();
@@ -4555,6 +4932,38 @@ mod tests {
     }
 
     #[test]
+    fn set_device_vrrp() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "r1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r1",
+                   "vrrp": [{"iface": "eth0", "vrid": 10, "priority": 150,
+                             "address": "10.0.0.254/24", "track": "eth1"}]}),
+        )
+        .unwrap();
+        let r = &t.nodes[0];
+        assert!(r.ns.forwarding);
+        let v = &r.ns.vrrp[0];
+        assert_eq!((v.vrid, v.priority, v.advert, v.nopreempt), (10, 150, 0, false));
+        for bad in [
+            json!([{"address": "10.0.0.254"}]),
+            json!([{"address": "10.0.0.254/24", "vrid": 0}]),
+            json!([{"address": "10.0.0.254/24", "priority": 255}]),
+            json!([{"address": "10.0.0.254/24", "iface": "eth0\nx"}]),
+        ] {
+            let op = json!({"op": "set_device", "name": "r1", "vrrp": bad});
+            assert!(apply(&mut t, op.clone()).is_err(), "{op}");
+        }
+        apply(&mut t, json!({"op": "set_device", "name": "r1", "vrrp": []})).unwrap();
+        assert!(t.nodes[0].ns.vrrp.is_empty());
+    }
+
+    #[test]
     fn set_device_ospf() {
         let mut t = (crate::templates::all()
             .into_iter()
@@ -4594,6 +5003,50 @@ mod tests {
         let br = json!({"op": "set_device", "name": "br0", "ospf": true});
         assert!(apply(&mut t, br).is_err());
         apply(&mut t, json!({"op": "set_device", "name": "a", "ospf": false})).unwrap();
+        assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
+    }
+
+    #[test]
+    fn set_device_bgp_och_rip() {
+        let mut t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "01a")
+            .unwrap()
+            .build)();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "a", "bgp_asn": 65010, "bgp_networks": ["10.1.0.0/24"],
+                   "bgp_neighbors": [{"address": " 10.0.0.2 ", "remote_as": 65020}],
+                   "bgp_redistribute_connected": true, "rip": true}),
+        )
+        .unwrap();
+        let a = t.nodes.iter().find(|n| n.name == "a").unwrap();
+        let b = a.ns.routing.bgp.as_ref().unwrap();
+        assert!(a.ns.forwarding && b.asn == 65010 && b.redistribute_connected);
+        assert_eq!(b.neighbors[0].address, "10.0.0.2");
+        assert_eq!(a.ns.routing.rip.as_ref().unwrap().ifaces[0].iface, "eth0");
+        for bad in [
+            json!({"bgp_asn": 0}),
+            json!({"bgp_router_id": "x"}),
+            json!({"bgp_neighbors": [{"address": "x", "remote_as": 1}]}),
+            json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 0}]}),
+            json!({"bgp_networks": ["10.0.0.0/33"]}),
+            json!({"rip_ifaces": [{"iface": "eth0\nx"}]}),
+            json!({"bgp": false, "bgp_asn": 2}),
+            json!({"rip": false, "rip_update": 5}),
+        ] {
+            let mut v = json!({"op": "set_device", "name": "a"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(apply(&mut t, v.clone()).is_err(), "{v}");
+        }
+        assert!(apply(&mut t, json!({"op": "set_device", "name": "br0", "rip": true})).is_err());
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "a", "bgp": false, "rip": false}),
+        )
+        .unwrap();
         assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
     }
 

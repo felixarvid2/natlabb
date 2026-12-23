@@ -314,7 +314,10 @@ impl Journal {
             return;
         };
         s.push('\n');
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        // Bara ägaren får läsa: argumenten kan innehålla labbets lösenord.
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = std::fs::OpenOptions::new();
+        if let Ok(mut f) = opts.create(true).append(true).mode(0o600).open(p) {
             let _ = f.write_all(s.as_bytes());
         }
     }

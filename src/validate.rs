@@ -51,6 +51,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     out.extend(
         crate::frr::problems(t)
             .into_iter()
+            .chain(crate::vrrp::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,
                 message,
@@ -1386,6 +1387,35 @@ struct DIf {
 /// Tjänster (t.ex. en webbserver) på en nod.
 fn check_services(t: &Topology, out: &mut Vec<Problem>) {
     for n in &t.nodes {
+        for message in crate::syslog::problems(n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if !n.ns.syslog_server.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Rsyslog)
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "rsyslog är inte installerat, så loggarna från {} skickas inte. Installera paketet rsyslog.",
+                    n.name
+                ),
+            );
+        }
+        for message in crate::ntp::problems(n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if !n.ns.ntp_servers.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Chrony) {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "chrony är inte installerat, så tidssynken på {} startar inte. Installera paketet chrony.",
+                    n.name
+                ),
+            );
+        }
         if n.ns.services.is_empty() {
             continue;
         }
@@ -1408,7 +1438,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             let port = crate::services::port(s);
             let who = format!("{} ({}) i {}", s.kind.label(), s.engine.label(), n.name);
             // IDS/IPS lyssnar inte på någon port, så den delar inte port med de andra.
-            if s.kind != crate::model::ServiceKind::Ids && ports.contains(&port) {
+            // Övervakaren lyssnar inte heller på någon port.
+            let listens = !matches!(
+                s.kind,
+                crate::model::ServiceKind::Ids | crate::model::ServiceKind::Monitor
+            );
+            if listens && ports.contains(&port) {
                 error(
                     out,
                     Some(n.id),
@@ -1419,7 +1454,7 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
-            if s.kind != crate::model::ServiceKind::Ids {
+            if listens {
                 ports.push(port);
             }
             // Nginx passar både webbservern och lastbalanseraren; de andra
@@ -1495,6 +1530,11 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             // IDS/IPS:ens regler, gränssnitt och läge.
             if s.kind == crate::model::ServiceKind::Ids {
                 for message in crate::ids::problems(t, n, s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+                for message in crate::monitor::problems(n, s) {
                     warning(out, Some(n.id), None, message);
                 }
             }

@@ -83,8 +83,8 @@ jobs:
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
-            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius openssl hostapd wpasupplicant iperf3 \
-            frr
+            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius openssl hostapd wpasupplicant iperf3 chrony rsyslog snmpd snmp \
+            frr keepalived
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard nfs nfsv4 || true

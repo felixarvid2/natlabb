@@ -416,6 +416,38 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, ..] if *script == crate::vrrp::setup_script() => {
+            // Skriptet skriver nodens keepalived-konfiguration.
+            let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::vrrp::start_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("keepalived {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::vrrp::stop_script(),
+                crate::vrrp::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::vrrp::stop_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("keepalived {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, ..] if *script == crate::portsecurity::guard_script() => {
             // Vakten skriver pid-filen och stängs av med stoppskriptet.
             let pid = a.get(7).copied().unwrap_or(crate::portsecurity::RUN_DIR);
@@ -598,6 +630,33 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["sh", "-c", script, ..] if *script == crate::ipsec::start_script() => {
             // Startskriptet startar charon och skriver pid-filen i katalogen.
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
+        ["sh", "-c", script, ..]
+            if *script == crate::ntp::setup_script()
+                || *script == crate::syslog::setup_script()
+                || *script == crate::monitor::setup_script()
+                || *script == crate::monitor::agent_setup_script() =>
+        {
+            // Skriptet skriver chronyds eller rsyslogs konfiguration.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..]
+            if *script == crate::ntp::start_script()
+                || *script == crate::syslog::start_script()
+                || *script == crate::monitor::start_script()
+                || *script == crate::monitor::agent_start_script() =>
+        {
+            // Startskriptet startar chronyd eller rsyslogd och skriver pid-filen.
             let pid = a
                 .get(4)
                 .map(|d| format!("{d}/service.pid"))

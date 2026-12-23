@@ -349,6 +349,59 @@ fn ospf(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per virtuell gatewayadress (VRRP).
+fn vrrp(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .flat_map(|n| {
+            n.ns.vrrp.iter().map(|v| {
+                vec![
+                    n.name.clone(),
+                    name(&v.iface).unwrap_or_default(),
+                    v.vrid.to_string(),
+                    v.priority.to_string(),
+                    addr(&v.address).unwrap_or_default(),
+                    name(&v.track).unwrap_or_default(),
+                ]
+            })
+        })
+        .collect()
+}
+
+/// BGP-grannarna per router.
+fn bgp(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        let Some(bgp) = &n.ns.routing.bgp else { continue };
+        for p in &bgp.neighbors {
+            rows.push(vec![
+                n.name.clone(),
+                bgp.asn.to_string(),
+                addr(&p.address).unwrap_or_default(),
+                p.remote_as.to_string(),
+                addrs(&bgp.networks),
+            ]);
+        }
+    }
+    rows
+}
+
+/// Gränssnitten som deltar i RIP.
+fn rip(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        for i in n.ns.routing.rip.iter().flat_map(|r| &r.ifaces) {
+            rows.push(vec![
+                n.name.clone(),
+                name(&i.iface).unwrap_or_default(),
+                if i.passive { "passivt" } else { "aktivt" }.into(),
+            ]);
+        }
+    }
+    rows
+}
+
 fn routing(o: &mut String, t: &Topology) {
     let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
     for n in &t.nodes {
@@ -426,11 +479,50 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &["Enhet", "Namnservrar"], &resolvers);
+    let clocks: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.ntp_servers.is_empty())
+        .map(|n| vec![n.name.clone(), addrs(&n.ns.ntp_servers)])
+        .collect();
+    table(&mut b, &["Enhet", "Tidsservrar"], &clocks);
+    let logs: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.syslog_server.is_empty())
+        .map(|n| {
+            let protocol = if n.ns.syslog_tcp { "TCP" } else { "UDP" };
+            vec![
+                n.name.clone(),
+                addrs(std::slice::from_ref(&n.ns.syslog_server)),
+                protocol.to_string(),
+            ]
+        })
+        .collect();
+    table(&mut b, &["Enhet", "Loggserver", "Protokoll"], &logs);
     table(
         &mut b,
         &["Enhet", "OSPF router-id", "Gränssnitt", "Area", "Kostnad", "Läge"],
         &ospf(t),
     );
+    table(
+        &mut b,
+        &[
+            "Enhet",
+            "Gränssnitt",
+            "VRRP-id",
+            "Prioritet",
+            "Virtuell adress",
+            "Bevakar",
+        ],
+        &vrrp(t),
+    );
+    table(
+        &mut b,
+        &["Enhet", "AS", "BGP-granne", "Grannens AS", "Annonserade nät"],
+        &bgp(t),
+    );
+    table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -644,6 +736,9 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push("regler", rules.join(", "));
         }
+        ServiceKind::Ntp => push("tillåtna nät", addrs(&s.allowed_networks)),
+        // Communitysträngen är hemlig och visas inte.
+        ServiceKind::Monitor => push("mål", addrs(&s.targets)),
         // Lösenorden skrivs aldrig ut, bara namnen.
         ServiceKind::Mail => {
             push("domän", name(&s.mail_domain).unwrap_or_default());
@@ -718,6 +813,7 @@ fn secrets(t: &Topology) -> Vec<String> {
         for s in &n.ns.services {
             v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
             v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
+            v.push(s.community.clone());
             v.extend(s.accounts.iter().map(|a| a.password.clone()));
             v.push(s.radius_secret.clone());
         }
@@ -869,6 +965,23 @@ mod tests {
     }
 
     #[test]
+    fn bgp_and_rip_are_listed() {
+        let mut t = (templates::all().iter().find(|x| x.id == "bgp").unwrap().build)();
+        let r = t.nodes.iter_mut().find(|n| n.ns.routing.bgp.is_some()).unwrap();
+        let asn = r.ns.routing.bgp.as_ref().unwrap().asn.to_string();
+        r.ns.routing.rip = Some(crate::frr::Rip {
+            ifaces: vec![crate::frr::RipIface {
+                iface: "eth7".into(),
+                passive: true,
+            }],
+            update: 0,
+        });
+        let h = html(&t, "nu");
+        assert!(h.contains("BGP-granne") && h.contains(&asn));
+        assert!(h.contains("RIP-gränssnitt") && h.contains("eth7") && h.contains("passivt"));
+    }
+
+    #[test]
     fn the_lab_file_is_never_overwritten() {
         let dir = std::env::temp_dir().join(format!("natlabb-rapport-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -976,6 +1089,7 @@ mod tests {
             plant(&mut s.ipsec_psk, key);
             plant(&mut s.ipsec_proposal, secret());
         }
+        plant(&mut t.node_mut(web).unwrap().ns.services[0].community, secret());
         let mut pattern = String::new();
         plant(&mut pattern, secret());
         t.node_mut(ids).unwrap().ns.services[0].ids_rules.push(IdsRule {

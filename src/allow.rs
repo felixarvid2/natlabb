@@ -496,6 +496,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::RUN_PARENT
                     || d == crate::services::BIND_DIR
                     || d == crate::frr::RUN_DIR
+                    || d == crate::vrrp::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || d == crate::dot1x::RUN_DIR
@@ -1955,6 +1956,8 @@ fn rm(args: &[String]) -> R {
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::frr::RUN_DIR
                     || crate::frr::dir_ok(d)
+                    || d == crate::vrrp::RUN_DIR
+                    || crate::vrrp::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2289,6 +2292,15 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    NtpSetup,
+    NtpStart,
+    NtpShow,
+    SyslogSetup,
+    SyslogStart,
+    SnmpSetup,
+    SnmpStart,
+    MonitorSetup,
+    MonitorStart,
     MailSetup,
     MailStart,
     LdapSetup,
@@ -2305,6 +2317,10 @@ enum Script {
     FrrStart,
     FrrStop,
     FrrShow,
+    VrrpSetup,
+    VrrpStart,
+    VrrpStop,
+    VrrpShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2436,6 +2452,58 @@ fn scripts() -> &'static [(String, Script)] {
             Script::IpsecSas,
         );
         add(
+            ["sh", "-c", crate::ntp::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpSetup,
+        );
+        add(
+            ["sh", "-c", crate::ntp::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpStart,
+        );
+        add(
+            ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
+            Script::NtpShow,
+        );
+        add(
+            ["sh", "-c", crate::syslog::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogSetup,
+        );
+        add(
+            ["sh", "-c", crate::syslog::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorStart,
+        );
+        add(
             ["sh", "-c", crate::mail::setup_script()]
                 .map(String::from)
                 .to_vec(),
@@ -2513,6 +2581,12 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::start_script(), Script::FrrStart),
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
+            (crate::vrrp::setup_script(), Script::VrrpSetup),
+            (crate::vrrp::start_script(), Script::VrrpStart),
+            (crate::vrrp::stop_script(), Script::VrrpStop),
+            (crate::vrrp::show_script(), Script::VrrpShow),
+            (crate::frr::bgp_summary_script(), Script::FrrShow),
+            (crate::frr::rip_status_script(), Script::FrrShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -2612,6 +2686,18 @@ fn frr_dir(d: &str) -> R {
             "FRR-katalogen {} ligger inte under {}",
             short(d),
             crate::frr::RUN_DIR
+        ))
+    }
+}
+
+fn vrrp_dir(d: &str) -> R {
+    if crate::vrrp::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "keepalived-katalogen {} ligger inte under {}",
+            short(d),
+            crate::vrrp::RUN_DIR
         ))
     }
 }
@@ -3190,6 +3276,68 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
         },
+        Script::NtpSetup => match rest {
+            [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("chrony-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::NtpStart => match rest {
+            [n, dir] if n == crate::ntp::START_NAME && crate::ntp::dir_ok(dir) => Ok(()),
+            _ => Err("chronys startskript tar en tjänstekatalog".into()),
+        },
+        Script::NtpShow => match rest {
+            [n, dir, q]
+                if n == crate::ntp::SHOW_NAME
+                    && crate::ntp::dir_ok(dir)
+                    && crate::ntp::QUERIES.contains(&q.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
+        },
+        Script::SyslogSetup => match rest {
+            [n, dir, conf] if n == crate::syslog::SETUP_NAME && crate::syslog::node_of(dir).is_some() => {
+                base64_ok(conf)
+            }
+            _ => Err("rsyslog-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::SyslogStart => match rest {
+            [n, dir, node_dir, role]
+                if n == crate::syslog::START_NAME
+                    && crate::syslog::node_of(dir) == Some(node_dir.as_str())
+                    && (role == "server" || role == "sender") =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "rsyslogs startskript tar tjänstekatalogen, nodens katalog och server eller sender".into(),
+            ),
+        },
+        Script::SnmpSetup | Script::MonitorSetup => {
+            let name = if matches!(kind, Script::SnmpSetup) {
+                crate::monitor::AGENT_SETUP_NAME
+            } else {
+                crate::monitor::SETUP_NAME
+            };
+            match rest {
+                [n, dir, conf] if n == name && crate::services::dir_ok(dir) => base64_ok(conf),
+                _ => Err("SNMP-skriptet tar en tjänstekatalog och konfigurationen".into()),
+            }
+        }
+        Script::SnmpStart => match rest {
+            [n, dir] if n == crate::monitor::AGENT_START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("snmpd:s startskript tar en tjänstekatalog".into()),
+        },
+        Script::MonitorStart => match rest {
+            [n, dir, targets @ ..]
+                if n == crate::monitor::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && !targets.is_empty()
+                    && targets.iter().all(|t| t.parse::<std::net::Ipv4Addr>().is_ok()) =>
+            {
+                Ok(())
+            }
+            _ => Err("övervakningens startskript tar en tjänstekatalog och IPv4-adresser".into()),
+        },
         Script::FrrSetup => {
             let [n, dir, pairs @ ..] = rest else {
                 return Err("FRR-skriptet tar katalog och par av demon och konfiguration".into());
@@ -3228,8 +3376,34 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
         },
         Script::FrrShow => match rest {
             [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
-            _ => Err("FRR:s skript för grannarna tar nodens katalog".into()),
+            _ => Err("FRR:s skript för grannar och sessioner tar nodens katalog".into()),
         },
+        Script::VrrpSetup => match rest {
+            [n, dir, conf] if n == crate::vrrp::SETUP_NAME => {
+                vrrp_dir(dir)?;
+                base64_ok(conf)
+            }
+            _ => Err("keepalived-skriptet tar nodens katalog och konfigurationen".into()),
+        },
+        Script::VrrpStart => {
+            // Startar en demon i en namnrymd, aldrig på datorn själv.
+            need_ns(ctx, "keepaliveds startskript")?;
+            match rest {
+                [n, dir] if n == crate::vrrp::START_NAME => vrrp_dir(dir),
+                _ => Err("keepaliveds startskript tar nodens katalog".into()),
+            }
+        }
+        Script::VrrpStop => match rest {
+            [n, dir] if n == crate::vrrp::STOP_NAME => vrrp_dir(dir),
+            _ => Err("keepaliveds stoppskript tar nodens katalog".into()),
+        },
+        Script::VrrpShow => {
+            need_ns(ctx, "keepaliveds skript för tillståndet")?;
+            match rest {
+                [n, dir] if n == crate::vrrp::SHOW_NAME => vrrp_dir(dir),
+                _ => Err("keepaliveds skript för tillståndet tar nodens katalog".into()),
+            }
+        }
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
                 return Err("port security-vaktens skript tar läge, brygga, gränssnitt och pid-fil".into());
@@ -3778,6 +3952,50 @@ mod tests {
     }
 
     #[test]
+    fn vrrp_skripten_tillats_bara_i_sina_former() {
+        let dir = "/run/natlabb/vrrp/r1";
+        let sh = |script: &str, rest: &[&str]| {
+            let mut a = vec!["sh".to_string(), "-c".into(), script.into()];
+            a.extend(rest.iter().map(|x| x.to_string()));
+            a
+        };
+        let s = |a: Vec<String>| {
+            let mut x: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+            x.extend(a);
+            x
+        };
+        let setup = crate::vrrp::setup_script();
+        let start = crate::vrrp::start_script();
+        let stop = crate::vrrp::stop_script();
+        let show = crate::vrrp::show_script();
+        for ok in [
+            sh(setup, &["natlabb-vrrp", dir, "aGVq"]),
+            s(sh(start, &["natlabb-vrrp-start", dir])),
+            sh(stop, &["natlabb-vrrp-stop", dir]),
+            crate::vrrp::show_argv("r1"),
+            v("rm -rf /run/natlabb/vrrp/r1"),
+            v("rm -rf /run/natlabb/vrrp"),
+        ] {
+            assert!(check(&ok).is_ok(), "{ok:?}: {:?}", check(&ok));
+        }
+        for no in [
+            sh(setup, &["natlabb-vrrp", "/etc/keepalived", "aGVq"]),
+            sh(setup, &["natlabb-vrrp", "/run/natlabb/vrrp/..", "aGVq"]),
+            sh(setup, &["natlabb-vrrp", dir, "inte base64"]),
+            sh(setup, &["natlabb-vrrp", dir]),
+            sh(start, &["natlabb-vrrp-start", dir]),
+            s(sh(start, &["natlabb-vrrp-start", "/tmp/x"])),
+            s(sh(start, &["natlabb-vrrp-start", dir, "-x"])),
+            sh(stop, &["natlabb-vrrp-stop", "/run"]),
+            sh(show, &["natlabb-vrrp-show", dir]),
+            s(sh(show, &["natlabb-vrrp-show", "/etc"])),
+            v("rm -rf /run/natlabb/vrrp/r1/../.."),
+        ] {
+            assert!(check(&no).is_err(), "{no:?}");
+        }
+    }
+
+    #[test]
     fn frr_skripten_tillats_bara_i_sina_former() {
         let dir = "/run/natlabb/frr/r1";
         let sh = |script: &str, rest: &[&str]| -> Vec<String> {
@@ -3798,6 +4016,9 @@ mod tests {
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "ospfd"])),
                 sh(stop, &["natlabb-frr-stop", dir]),
                 crate::frr::neighbors_argv("r1"),
+                crate::frr::bgp_summary_argv("r1"),
+                crate::frr::rip_status_argv("r1"),
+                s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
                 v("rm -rf /run/natlabb/frr/r1"),
                 v("rm -rf /run/natlabb/frr"),
             ],
@@ -3814,6 +4035,15 @@ mod tests {
                 crate::frr::neighbors_script(),
                 &["natlabb-frr-show", dir, "show run"],
             ),
+            sh(
+                crate::frr::bgp_summary_script(),
+                &["natlabb-frr-show", "/etc/frr"],
+            ),
+            sh(
+                crate::frr::rip_status_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),

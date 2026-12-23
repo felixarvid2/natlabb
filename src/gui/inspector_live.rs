@@ -22,6 +22,10 @@ use crate::nat;
 use crate::portsecurity;
 use crate::services;
 
+#[path = "inspector_mon.rs"]
+mod mon;
+pub(super) use mon::client_section;
+
 /// Utdata från en avläsning.
 #[derive(Clone, Debug, Default)]
 pub struct ReadOut {
@@ -1020,6 +1024,10 @@ pub(super) fn services_section(
                 ServiceKind::Proxy => proxy_fields(ui, s),
                 ServiceKind::Vpn => vpn_fields(ui, s, id, i),
                 ServiceKind::Ids => ids_fields(ui, s, id, i),
+                ServiceKind::Ntp => mon::ntp_fields(ui, s),
+                ServiceKind::Syslog => mon::syslog_fields(ui),
+                ServiceKind::Snmp => mon::community_field(ui, s),
+                ServiceKind::Monitor => mon::monitor_fields(ui, s),
                 ServiceKind::Mail => mail_fields(ui, s, id, i),
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
@@ -1099,6 +1107,16 @@ pub(super) fn services_section(
             // räknarna, med `swanctl --list-sas` mot nodens vici-socket.
             if crate::ipsec::is_ipsec(s) {
                 ipsec_live(ui, s, id, i, &node, info, actions);
+            }
+
+            if crate::ntp::is_ntp(s) {
+                mon::ntp_live(ui, &node, i, info, actions);
+            }
+            if crate::syslog::is_syslog(s) {
+                mon::syslog_live(ui, &node, i, info, actions);
+            }
+            if crate::monitor::is_monitor(s) {
+                mon::monitor_live(ui, &node, i, info, actions);
             }
 
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
@@ -1226,6 +1244,54 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Proxy,
                     engine: ServiceEngine::Squid,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Tidsserver")
+                .on_hover_text("NTP med chrony. Datorns klocka ändras aldrig.")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Ntp,
+                    engine: ServiceEngine::Chrony,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Loggserver")
+                .on_hover_text("Syslog med rsyslog på UDP och TCP 514")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Syslog,
+                    engine: ServiceEngine::Rsyslog,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("SNMP-agent")
+                .on_hover_text("snmpd, bara läsning")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Snmp,
+                    engine: ServiceEngine::Snmpd,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Övervakning")
+                .on_hover_text("Frågar SNMP-agenter och larmar")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Monitor,
+                    engine: ServiceEngine::Netsnmp,
                     ..Service::default()
                 });
             }
