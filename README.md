@@ -100,10 +100,33 @@ Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den f
 - I ett byggt nät visar kabelns panel vilka kablar som bär trafik just nu.
 - Stäng av en kabel (kryssrutan på ett av gränssnitten, eller `ip link set <port> down`) så fortsätter trafiken på de andra. Att ändra bondet eller en av dess kablar bygger om hela bondet.
 - CLI och MCP: `{"op":"set_bond","a":"sw1","b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
-- Begränsningar: virtuella maskiner, Azure-VM:ar och befintliga gränssnitt kan inte ingå, inte heller switchportar med port security, och ett bond kan inte gå mot två olika switchar (ingen MLAG).
+- Begränsningar: virtuella maskiner, Azure-VM:ar och befintliga gränssnitt kan inte ingå, inte heller switchportar med port security. Mot två olika enheter går bondet bara när de två är switchar, se nedan.
 - Kräver kärnmodulen `bonding` (på vissa Ubuntu-kärnor i `linux-modules-extra-...`) utom mellan två Open vSwitch.
 
 Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en server i aktiv/reserv. Riktigt test i `tests/real_bond.rs` bygger båda lägena i Linux-bryggor och Open vSwitch, drar ur kablarna en i taget och kontrollerar att pingen går fram.
+
+### Mot två switchar (MLAG)
+
+En dator, router eller switch kan bonda kablar till **två** switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. Markera en av kablarna och välj i **Mot två switchar** vilken kabel den ska slås ihop med. De två switcharna behöver en kabel (eller ett bond) direkt mellan sig. Mallen **Länkaggregering mot två switchar** har en server med LACP och en dator på varje switch.
+
+- **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går bara med Linux-switchar utan STP.
+- **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln.
+- Panelen för en av kablarna visar vilka kablar som bär trafik på enheten och på switcharna.
+- CLI och MCP: `{"op":"set_mlag","device":"srv1","switch_a":"sw1","switch_b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
+
+Vid fel väljer filtret hellre att släppa fram: dör vaktslingan går posterna ut efter tio sekunder. Då, och under bråkdelen av en sekund när en kabel just kommit tillbaka, kan enheten få dubbla ramar. En loop kan det aldrig bli, eftersom enheten inte skickar vidare mellan sina egna bondkablar.
+
+Stöds inte:
+
+- Fler än två switchar i en grupp, eller två switchpar mot varandra.
+- LACP med Open vSwitch som en av de två switcharna.
+- STP eller RSTP på de två switcharna tillsammans med LACP.
+- 802.1X och port security på switcharnas portar i gruppen eller mellan dem.
+- Går kabeln mellan switcharna sönder når deras datorer inte varandra, och en del av enhetens trafik kan hamna på fel switch.
+- En switch räknas som nere när dess länk eller bond går ner. Stängs bara bryggan av (`ip link set sw1 down`) med länkarna kvar märker enheten ingenting.
+- Mellan datorer på var sin switch flödas trafiken (porten mellan switcharna lär sig inget).
+
+Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere och en död vaktslinga.
 
 ## Spanning tree
 
@@ -1105,6 +1128,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
+| mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |

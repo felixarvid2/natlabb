@@ -1588,6 +1588,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
         if let Some((_, ports)) = crate::dot1x::parse_script(script) {
             return ports.iter().try_for_each(|p| protect(ctx, p, "802.1X-spärren"));
         }
+        // MLAG-filtret: exakt det regelverk planen skriver.
+        if crate::mlag::parse_script(script).is_some()
+            || script
+                .strip_prefix("delete table bridge ")
+                .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
+                .is_some_and(is_num)
+        {
+            return Ok(());
+        }
         return host_bridge_table(script);
     }
     Ok(())
@@ -2415,6 +2424,8 @@ enum Script {
     CtRm,
     PsGuard,
     PsStop,
+    MlagWatch,
+    MlagStop,
     Data,
 }
 
@@ -2683,6 +2694,12 @@ fn scripts() -> &'static [(String, Script)] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
         add(crate::azure::install_argv(), Script::AzInstall);
+        for (script, kind) in [
+            (crate::mlag::watch_script(), Script::MlagWatch),
+            (crate::mlag::stop_script(), Script::MlagStop),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::portsecurity::guard_script()]
                 .map(String::from)
@@ -3598,6 +3615,29 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("port security-vaktens stoppskript tar en pid-fil".into()),
         },
+        Script::MlagWatch => {
+            let [n, dir, table, pairs @ ..] = rest else {
+                return Err("MLAG-vakten tar katalog, tabell och portpar".into());
+            };
+            if n != crate::mlag::WATCH_NAME
+                || !crate::mlag::dir_ok(dir)
+                || !table.strip_prefix(crate::mlag::TABLE_PREFIX).is_some_and(is_num)
+                || pairs.is_empty()
+            {
+                return Err("MLAG-vakten har fel namn, katalog eller tabell".into());
+            }
+            for p in pairs {
+                let names: Vec<&str> = p.split(',').collect();
+                if names.len() != 4 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
+                    return Err(format!("MLAG-vaktens portpar {} är ogiltigt", short(p)));
+                }
+            }
+            Ok(())
+        }
+        Script::MlagStop => match rest {
+            [n, dir] if n == crate::mlag::STOP_NAME && crate::mlag::dir_ok(dir) => Ok(()),
+            _ => Err("MLAG-vaktens stoppskript tar dess katalog".into()),
+        },
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
                 need_engine(e)?;
@@ -4131,6 +4171,68 @@ mod tests {
         ] {
             deny(bad);
         }
+    }
+
+    #[test]
+    fn mlag_planen_klarar_sakerhetsreglerna() {
+        let t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "mlag")
+            .map(|x| (x.build)())
+            .unwrap();
+        let empty = Topology::default();
+        let opts = PlanOptions::default();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&empty, &t, &opts),
+            plan::diff_plan(&t, &empty, &opts),
+        ] {
+            for c in p.cmds() {
+                for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                    check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                }
+            }
+        }
+        let watch = |dir: &str, table: &str, pair: &str| {
+            [
+                "sh",
+                "-c",
+                crate::mlag::watch_script(),
+                crate::mlag::WATCH_NAME,
+                dir,
+                table,
+                pair,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let (dir, table) = ("/run/natlabb/mlag/s3", "natlabb_mlag_3");
+        assert!(check_with(&watch(dir, table, "p,m,b,br"), &fake()).is_ok());
+        for bad in [
+            watch("/tmp/x", table, "p,m,b,br"),
+            watch(dir, "inet filter", "p,m,b,br"),
+            watch(dir, table, "p,m,b"),
+            watch(dir, table, "p,m,b,br;reboot"),
+            watch(dir, table, "p,m,b,../x"),
+            [
+                "sh",
+                "-c",
+                crate::mlag::stop_script(),
+                crate::mlag::STOP_NAME,
+                "/etc",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "{bad:?}");
+        }
+        let nft = |s: &str| check_with(&["nft".to_string(), s.to_string()], &fake());
+        let script = crate::mlag::script(3, &[("a".into(), "b".into())]);
+        assert!(nft(&script).is_ok());
+        assert!(nft(&format!("{script}flush ruleset\n")).is_err());
+        assert!(nft("delete table bridge natlabb_mlag_3").is_ok());
+        assert!(nft("delete table bridge natlabb_mlag_x").is_err());
     }
 
     #[test]

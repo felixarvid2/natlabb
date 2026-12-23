@@ -1131,6 +1131,73 @@ fn link_view(
 
 /// Länkaggregering: alla kablar mellan samma två enheter blir ett bond.
 fn bond_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    if let Some(g) = bond::group_of(topo, id)
+        && let Some(second) = g.second
+    {
+        dual_fields(ui, topo, id, &g, second);
+        return;
+    }
+    pair_fields(ui, topo, id);
+    dual_choice(ui, topo, id);
+}
+
+/// En grupp mot två switchar: byt läge eller lös upp den.
+fn dual_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId, g: &bond::Group, second: NodeId) {
+    let name = |n: NodeId| topo.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let (h, one, two) = (name(g.a), name(g.b), name(second));
+    let mut mode = Some(g.mode);
+    heading(ui, "Länkaggregering");
+    let text = |m: Option<BondMode>| m.map_or("av", BondMode::label);
+    egui::ComboBox::from_id_salt(("bond", id))
+        .selected_text(text(mode))
+        .show_ui(ui, |ui| {
+            for m in std::iter::once(None).chain(BondMode::ALL.map(Some)) {
+                ui.selectable_value(&mut mode, m, text(m));
+            }
+        });
+    ui.weak(format!(
+        "{h} mot två switchar, {one} och {two}. Adresser och VLAN på {h} ligger på bondet."
+    ));
+    if g.mode == BondMode::Lacp {
+        ui.weak(format!("{one} och {two} behöver en kabel direkt mellan sig."));
+    }
+    if mode != Some(g.mode) {
+        let _ = bond::set_dual(topo, g.a, g.b, second, mode);
+    }
+}
+
+/// Erbjuder att bonda kabeln tillsammans med en kabel till en annan switch.
+fn dual_choice(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    let choices = bond::dual_choices(topo, id);
+    if choices.is_empty() {
+        return;
+    }
+    let name = |n: NodeId| topo.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(("mlag", id))
+        .selected_text("Mot två switchar")
+        .show_ui(ui, |ui| {
+            for (h, s1, s2) in &choices {
+                for m in BondMode::ALL {
+                    let label = format!(
+                        "{}: {} tillsammans med kabeln till {}",
+                        name(*h),
+                        m.label(),
+                        name(*s2)
+                    );
+                    if ui.selectable_label(false, label).clicked() {
+                        pick = Some((*h, *s1, *s2, m));
+                    }
+                }
+            }
+        });
+    if let Some((h, s1, s2, m)) = pick {
+        // Valen kommer från kablar som finns, så det går alltid.
+        let _ = bond::set_dual(topo, h, s1, s2, Some(m));
+    }
+}
+
+fn pair_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
     let Some(l) = topo.link(id) else { return };
     let (a, b, mut mode) = (l.a.node, l.b.node, l.bond);
     let cables = topo.links_of(a).filter(|l| l.other(a) == b).count();
@@ -1288,7 +1355,7 @@ fn end_editor(
     delegate: bool,
     actions: &mut Vec<InspectorAction>,
 ) {
-    if bond::group_of(topo, lid).is_some_and(|g| g.primary() != lid) {
+    if bond::part_of(topo, lid, node).is_some_and(|p| p.primary() != lid) {
         member_editor(ui, topo, lid, node, title);
         return;
     }

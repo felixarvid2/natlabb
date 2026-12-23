@@ -987,9 +987,13 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - [ ] (claimed: claude) 802.1X på ett bond i Open vSwitch.
   Alla kablar i bondet är spärrade tills datorn har loggat in, och öppnas och stängs tillsammans. LACP måste gå fram
   före inloggningen. Riktigt test med rätt och fel lösenord och en kabel som dras ur efter inloggningen.
-- [ ] (claimed: claude) Länkaggregering mot två switchar (MLAG).
+- [x] Länkaggregering mot två switchar (MLAG).
   En enhet kopplas med LACP eller aktiv/reserv till två switchar som uppträder som en. Trafiken fortsätter när en kabel
   eller en hel switch går ner, utan loop och utan dubbla ramar. Riktigt test av båda fallen.
+  Klart: en enhet mot två switchar med LACP (Linux-switchar) eller aktiv/reserv, via `Link::mlag`, `src/mlag.rs`,
+  inspektorn, MCP `set_mlag`, mallen `mlag` och rapporten. `tests/real_mlag.rs` har körts i VM (6.8 och 7.3.10). Gränser: inte
+  LACP mot Open vSwitch, inte STP/RSTP, 802.1X eller port security på de portarna, ingen split-brain-hantering, en
+  brygga som stängs av med länkarna kvar märks inte, och dubbla ramar kan komma när en kabel just kopplats in.
 - [x] RSTP på Linuxbryggor.
   Kärnan har bara STP. En egen RSTP-tjänst i Nätlabb styr portarna, samarbetar med RSTP i Open vSwitch och låter
   spärrade portar vara stängda även om tjänsten dör. Riktigt test där en länk dras ur och trafiken är tillbaka inom

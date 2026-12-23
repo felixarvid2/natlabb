@@ -126,6 +126,14 @@ pub enum Edit {
         b: String,
         mode: String,
     },
+    /// Länkaggregering mot två switchar (MLAG): alla kablar från `device` till
+    /// de två switcharna (`lacp`, `active-backup` eller `off`).
+    SetMlag {
+        device: String,
+        switch_a: String,
+        switch_b: String,
+        mode: String,
+    },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
         device: String,
@@ -695,12 +703,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         }
         Edit::SetBond { a, b, mode } => {
             let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
-            let mode = match mode.trim() {
-                "lacp" => Some(BondMode::Lacp),
-                "active-backup" => Some(BondMode::ActiveBackup),
-                "off" => None,
-                other => bail!("Okänt läge \"{other}\": välj lacp, active-backup eller off."),
-            };
+            let mode = bond_mode(mode)?;
             let n = bond::set(t, ia, ib, mode)?;
             Ok(match mode {
                 Some(m) => format!(
@@ -708,6 +711,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     m.label()
                 ),
                 None => format!("Kablarna mellan \"{a}\" och \"{b}\" är inte längre ett bond."),
+            })
+        }
+        Edit::SetMlag {
+            device,
+            switch_a,
+            switch_b,
+            mode,
+        } => {
+            let h = find_node(t, device)?;
+            let (s1, s2) = (find_node(t, switch_a)?, find_node(t, switch_b)?);
+            let mode = bond_mode(mode)?;
+            let n = bond::set_dual(t, h, s1, s2, mode)?;
+            Ok(match mode {
+                Some(m) => format!(
+                    "{n} kablar från \"{device}\" till \"{switch_a}\" och \"{switch_b}\" är nu en grupp mot två switchar, {}.",
+                    m.label()
+                ),
+                None => format!(
+                    "Kablarna från \"{device}\" till \"{switch_a}\" och \"{switch_b}\" är inte längre ett bond."
+                ),
             })
         }
         Edit::SetInterface {
@@ -733,14 +756,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let id = find_node(t, device)?;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
             // första kabeln.
-            let whole = bond::groups(t)
+            let whole = bond::all_parts(t)
                 .into_iter()
-                .find(|g| (g.a == id || g.b == id) && bond::iface_name(t, id, g.primary()) == iface.trim());
+                .map(|x| x.1)
+                .find(|p| p.node == id && bond::iface_name(t, id, p.primary()) == iface.trim());
             let (lid, is_a) = match &whole {
-                Some(g) => (g.primary(), t.link(g.primary()).unwrap().a.node == id),
+                Some(p) => (p.primary(), t.link(p.primary()).unwrap().a.node == id),
                 None => find_end(t, id, iface)?,
             };
-            let member_of = bond::group_of(t, lid);
+            let member_of = bond::part_of(t, lid, id);
             if let Some(g) = &member_of
                 && g.primary() != lid
                 && (addrs.is_some()
@@ -885,8 +909,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Lösenordet får inte innehålla styrtecken (högst 128 tecken).");
             }
             // Av och på för bondet självt gäller alla dess kablar.
-            if let (Some(g), Some(u)) = (&whole, up) {
-                for other in &g.links[1..] {
+            if let (Some(p), Some(u)) = (&whole, up) {
+                for other in &p.links[1..] {
                     if let Some(l) = t.link_mut(*other) {
                         let ep = if l.a.node == id { &mut l.a } else { &mut l.b };
                         ep.iface.up = *u;
@@ -3697,6 +3721,15 @@ pub fn call(req: &Request, timeout: Duration) -> anyhow::Result<Response> {
 pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
     static ENV: Mutex<()> = Mutex::new(());
     ENV.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn bond_mode(mode: &str) -> anyhow::Result<Option<BondMode>> {
+    Ok(match mode.trim() {
+        "lacp" => Some(BondMode::Lacp),
+        "active-backup" => Some(BondMode::ActiveBackup),
+        "off" => None,
+        other => anyhow::bail!("Okänt läge \"{other}\": välj lacp, active-backup eller off."),
+    })
 }
 
 #[cfg(test)]

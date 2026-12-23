@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use crate::bond;
+use crate::bond::{self, BondMode};
 use crate::model::{
-    Auto6, Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode,
-    Vxlan, is_v6, mac_normalized,
+    Auto6, Endpoint, Link, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology,
+    VlanMode, Vxlan, is_v6, mac_normalized,
 };
 use crate::netem::{self, Netem};
 use crate::stp;
@@ -234,6 +234,26 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
     }
     let name = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
     let groups = bond::groups(t);
+    for g in groups.iter().filter(|g| g.second.is_some()) {
+        check_dual(t, g, out);
+    }
+    for l in t.links.iter().filter(|l| l.mlag.is_some() && l.bond.is_some()) {
+        if groups
+            .iter()
+            .any(|g| g.second.is_none() && g.links.contains(&l.id))
+        {
+            warning(
+                out,
+                None,
+                Some(l.id),
+                format!(
+                    "Gruppen mot två switchar har bara kvar kablarna mellan `{}` och `{}`, så den byggs som ett vanligt bond.",
+                    name(l.a.node),
+                    name(l.b.node)
+                ),
+            );
+        }
+    }
     for l in t.links.iter().filter(|l| l.bond.is_some()) {
         if t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
             continue;
@@ -269,7 +289,10 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
         }
     }
     for g in &groups {
-        let between = format!("`{}` och `{}`", name(g.a), name(g.b));
+        let between = match g.second {
+            Some(s2) => format!("`{}`, `{}` och `{}`", name(g.a), name(g.b), name(s2)),
+            None => format!("`{}` och `{}`", name(g.a), name(g.b)),
+        };
         let links: Vec<_> = g.links.iter().filter_map(|id| t.link(*id)).collect();
         if links.iter().any(|l| l.bond != Some(g.mode)) {
             error(
@@ -280,7 +303,11 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
         if t.links.iter().any(|l| {
-            l.bond.is_none() && ((l.a.node, l.b.node) == (g.a, g.b) || (l.b.node, l.a.node) == (g.a, g.b))
+            l.bond.is_none()
+                && [Some(g.b), g.second]
+                    .into_iter()
+                    .flatten()
+                    .any(|b| l.ends_for(g.a).is_some() && l.other(g.a) == b)
         }) {
             warning(
                 out,
@@ -289,9 +316,10 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
                 format!("Mellan {between} finns en kabel utanför bondet, som blir en loop bredvid det."),
             );
         }
-        for node in [g.a, g.b] {
+        for part in bond::parts(t, g) {
+            let node = part.node;
             let ns = t.node(node).and_then(|n| n.netns().map(String::from));
-            let own = bond::iface_name(t, node, g.primary());
+            let own = bond::iface_name(t, node, part.primary());
             if used.contains_key(&(ns.clone(), own.clone())) {
                 error(
                     out,
@@ -303,11 +331,16 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
+        }
+        for node in g.nodes() {
             for l in &links {
                 let Some((ep, peer)) = l.ends_for(node) else {
                     continue;
                 };
-                if ep.iface.port_security.is_some() && t.node(node).is_some_and(|n| n.kind.is_switch()) {
+                if g.second.is_none()
+                    && ep.iface.port_security.is_some()
+                    && t.node(node).is_some_and(|n| n.kind.is_switch())
+                {
                     error(
                         out,
                         Some(node),
@@ -357,7 +390,7 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
     // Open vSwitch har egna bond-portar; annars behövs kärnans modul.
     if groups
         .iter()
-        .any(|g| !bond::is_ovs(t, g.a) || !bond::is_ovs(t, g.b))
+        .any(|g| bond::parts(t, g).iter().any(|p| !bond::is_ovs(t, p.node)))
         && !bond::kernel_has_bonding()
     {
         warning(
@@ -365,6 +398,91 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
             None,
             None,
             "Kärnan saknar modulen `bonding`, så länkaggregeringen går inte att bygga. I Ubuntu finns den i paketet linux-modules-extra för kärnan.".into(),
+        );
+    }
+}
+
+/// Kraven på en grupp mot två switchar.
+fn check_dual(t: &Topology, g: &bond::Group, out: &mut Vec<Problem>) {
+    let Some(s2) = g.second else { return };
+    let name = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let (h, one, two) = (name(g.a), name(g.b), name(s2));
+    let peers: Vec<&Link> = t
+        .links
+        .iter()
+        .filter(|l| l.ends_for(g.b).is_some() && l.other(g.b) == s2)
+        .collect();
+    if peers.is_empty() {
+        error(
+            out,
+            Some(g.b),
+            Some(g.primary()),
+            format!(
+                "`{h}` är kopplad till två switchar, så `{one}` och `{two}` behöver en kabel (eller ett bond) direkt mellan sig."
+            ),
+        );
+    }
+    if g.mode == BondMode::Lacp {
+        for s in [g.b, s2] {
+            let Some(n) = t.node(s) else { continue };
+            if n.kind == NodeKind::OvsSwitch {
+                error(
+                    out,
+                    Some(s),
+                    Some(g.primary()),
+                    format!(
+                        "LACP mot två switchar går bara med Linux-switchar. `{}` är en Open vSwitch: välj aktiv/reserv eller byt switch.",
+                        n.name
+                    ),
+                );
+            }
+            if n.switch.stp || n.switch.rstp {
+                error(
+                    out,
+                    Some(s),
+                    Some(g.primary()),
+                    format!(
+                        "Spanning tree går inte att ha på `{}`, som delar ett LACP-bond med en annan switch. Stäng av STP och RSTP.",
+                        n.name
+                    ),
+                );
+            }
+        }
+    }
+    // 802.1X och port security på switcharnas portar i gruppen och mellan dem.
+    let ports = g
+        .links
+        .iter()
+        .filter_map(|id| t.link(*id))
+        .chain(peers.iter().copied());
+    for l in ports {
+        for ep in [&l.a, &l.b] {
+            if (ep.node == g.b || ep.node == s2) && (ep.iface.dot1x || ep.iface.port_security.is_some()) {
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!(
+                        "802.1X och port security går inte att ha på en port i en grupp mot två switchar, eller mellan dem (`{}`).",
+                        name(ep.node)
+                    ),
+                );
+            }
+        }
+    }
+    // Trafiken kan gå via vilken switch som helst, så portarna ska vara lika.
+    let port = |s: NodeId| {
+        bond::links_to(t, g, s)
+            .first()
+            .and_then(|id| t.link(*id)?.ends_for(s))
+            .map(|e| (e.0.iface.vlan.clone(), e.0.iface.native_vlan))
+    };
+    if port(g.b) != port(s2) {
+        warning(
+            out,
+            Some(g.b),
+            Some(g.primary()),
+            format!("VLAN skiljer sig mellan portarna mot `{h}` på `{one}` och `{two}`."),
         );
     }
 }
@@ -2814,6 +2932,31 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grupp_mot_tva_switchar() {
+        let mut t = Topology::default();
+        let h = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let s1 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let s2 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.add_link(h, s1);
+        t.add_link(h, s2);
+        bond::set_dual(&mut t, h, s1, s2, Some(BondMode::Lacp)).unwrap();
+        let has = |t: &Topology, w: &str| validate(t).iter().any(|p| p.message.contains(w));
+        assert!(has(&t, "direkt mellan sig"));
+        t.add_link(s1, s2);
+        assert!(!validate(&t).iter().any(|p| p.severity == Severity::Error));
+        t.node_mut(s2).unwrap().switch.stp = true;
+        assert!(has(&t, "Spanning tree går inte"));
+        t.node_mut(s2).unwrap().switch.stp = false;
+        t.links[0].b.iface.dot1x = true;
+        assert!(has(&t, "i en grupp mot två switchar"));
+        t.links[0].b.iface.dot1x = false;
+        t.node_mut(s2).unwrap().kind = NodeKind::OvsSwitch;
+        assert!(has(&t, "går bara med Linux-switchar"));
+        bond::set_dual(&mut t, h, s1, s2, Some(BondMode::ActiveBackup)).unwrap();
+        assert!(!has(&t, "går bara med Linux-switchar"));
+    }
     use crate::model::{ForwardPort, NodeKind::*, Route, Vxlan};
 
     fn has(ps: &[Problem], sev: Severity, text: &str) -> bool {

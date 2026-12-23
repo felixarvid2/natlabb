@@ -2032,6 +2032,9 @@ pub struct Link {
     /// `crate::bond`. `None` = en egen kabel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bond: Option<BondMode>,
+    /// Gruppen mot två switchar (MLAG) som kabeln ingår i, se `crate::bond`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlag: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2395,11 +2398,12 @@ impl Topology {
         };
         let a_bridged = bridged(self, a, b);
         let b_bridged = bridged(self, b, a);
-        let bond = crate::bond::inherited(self, a, b);
+        let (bond, mlag) = crate::bond::inherited(self, a, b);
         self.links.push(Link {
             id,
             netem: None,
             bond,
+            mlag,
             a: Endpoint {
                 node: a,
                 iface: Iface {
