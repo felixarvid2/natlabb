@@ -3375,7 +3375,16 @@ mod tests {
                 assert!(!line.contains(last.as_str()), "{line}");
             }
         }
-        assert!(hidden >= 5, "{hidden}");
+        // Övriga skript finns bara i planen när programmen är installerade.
+        assert!(hidden >= 1, "{hidden}");
+        for name in SECRET_SCRIPTS {
+            let argv = ["ip", "netns", "exec", "n", "sh", "-c", "skript", name];
+            let mut argv: Vec<String> = argv.map(String::from).to_vec();
+            argv.extend(["/run/natlabb/svc/n", "aGVtbGln", "bnlja2Vs"].map(String::from));
+            let line = cmd_line(&argv);
+            assert!(line.ends_with("/run/natlabb/svc/n '<dolt>'"), "{line}");
+            assert!(!line.contains("aGVtbGln"), "{line}");
+        }
     }
 
     #[test]

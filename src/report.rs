@@ -369,6 +369,39 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// BGP-grannarna per router.
+fn bgp(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        let Some(bgp) = &n.ns.routing.bgp else { continue };
+        for p in &bgp.neighbors {
+            rows.push(vec![
+                n.name.clone(),
+                bgp.asn.to_string(),
+                addr(&p.address).unwrap_or_default(),
+                p.remote_as.to_string(),
+                addrs(&bgp.networks),
+            ]);
+        }
+    }
+    rows
+}
+
+/// Gränssnitten som deltar i RIP.
+fn rip(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        for i in n.ns.routing.rip.iter().flat_map(|r| &r.ifaces) {
+            rows.push(vec![
+                n.name.clone(),
+                name(&i.iface).unwrap_or_default(),
+                if i.passive { "passivt" } else { "aktivt" }.into(),
+            ]);
+        }
+    }
+    rows
+}
+
 fn routing(o: &mut String, t: &Topology) {
     let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
     for n in &t.nodes {
@@ -484,6 +517,12 @@ fn routing(o: &mut String, t: &Topology) {
         ],
         &vrrp(t),
     );
+    table(
+        &mut b,
+        &["Enhet", "AS", "BGP-granne", "Grannens AS", "Annonserade nät"],
+        &bgp(t),
+    );
+    table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -902,6 +941,23 @@ mod tests {
         // Utan dem finns inga tomma tabeller.
         let h = html(&Topology::default(), "nu");
         assert!(!h.contains("OSPF") && !h.contains("Egenskaper"));
+    }
+
+    #[test]
+    fn bgp_and_rip_are_listed() {
+        let mut t = (templates::all().iter().find(|x| x.id == "bgp").unwrap().build)();
+        let r = t.nodes.iter_mut().find(|n| n.ns.routing.bgp.is_some()).unwrap();
+        let asn = r.ns.routing.bgp.as_ref().unwrap().asn.to_string();
+        r.ns.routing.rip = Some(crate::frr::Rip {
+            ifaces: vec![crate::frr::RipIface {
+                iface: "eth7".into(),
+                passive: true,
+            }],
+            update: 0,
+        });
+        let h = html(&t, "nu");
+        assert!(h.contains("BGP-granne") && h.contains(&asn));
+        assert!(h.contains("RIP-gränssnitt") && h.contains("eth7") && h.contains("passivt"));
     }
 
     #[test]

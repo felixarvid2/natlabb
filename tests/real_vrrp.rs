@@ -123,16 +123,11 @@ fn klienten_nar_malet_nar_den_aktiva_routern_faller_bort() {
     link("vrrr1", "eth0", "up");
     wait(&t, "r1 tar tillbaka rollen", State::Master, State::Backup);
 
-    // Bara upplänken går ner: bevakningen lämnar över.
-    link("vrrr1", "eth1", "down");
-    wait(&t, "upplänken nere på r1", State::Fault, State::Master);
-    link("vrrr1", "eth1", "up");
-    // Standardrutten försvann med upplänken.
-    let o = ns(
-        "vrrr1",
-        &["ip", "route", "replace", "default", "via", "100.64.1.1"],
-    );
-    assert!(o.ok, "{}", o.text());
+    // Bara upplänken går ner, i andra änden som när en kabel dras ur:
+    // bevakningen lämnar över, och r1 har kvar sin väg ut när den är tillbaka.
+    link("vrrisp", "eth0", "down");
+    wait(&t, "upplänken nere", State::Fault, State::Master);
+    link("vrrisp", "eth0", "up");
     wait(&t, "upplänken tillbaka", State::Master, State::Backup);
 
     // En ändrad prioritet startar bara om keepalived.

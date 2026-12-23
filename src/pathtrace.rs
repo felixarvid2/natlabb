@@ -41,6 +41,7 @@ use crate::model::{
     ServiceEngine, Topology, VlanMode, mac_normalized,
 };
 use crate::portsecurity;
+use crate::routing;
 use crate::vpn;
 
 /// Hur säkert ett fynd är.
@@ -531,6 +532,16 @@ fn set_device(
         ospf_default_originate: None,
         ospf_hello: None,
         vrrp: None,
+        bgp: None,
+        bgp_asn: None,
+        bgp_router_id: None,
+        bgp_neighbors: None,
+        bgp_networks: None,
+        bgp_redistribute_connected: None,
+        bgp_redistribute_ospf: None,
+        rip: None,
+        rip_ifaces: None,
+        rip_update: None,
         nameservers: None,
         ntp_servers: None,
         syslog_server: None,
@@ -625,6 +636,8 @@ struct Rt {
     connected: bool,
     /// Tunneln rutten går genom, om det är en VPN-tunnel.
     tunnel: Option<VpnLink>,
+    /// Protokollet (`ospf`, `rip`, `bgp`) för en rutt som ritningens routing ger.
+    learned: Option<&'static str>,
 }
 
 /// En VPN-tunnel mellan två gateways, med kabeln som bär den.
@@ -659,6 +672,8 @@ struct Ctx<'a> {
     dhcp_gw: HashMap<usize, Ipv4Addr>,
     /// VPN-tunnlar mellan gateways, en per riktning och kabel.
     vpns: Vec<VpnLink>,
+    /// Rutter som OSPF, RIP och BGP ger i ritningen, per nod.
+    learned: HashMap<NodeId, Vec<routing::Learned>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -682,11 +697,60 @@ impl<'a> Ctx<'a> {
             extra: Vec::new(),
             dhcp_gw: HashMap::new(),
             vpns,
+            learned: HashMap::new(),
         };
         let live_vips = c.apply_live();
         c.assume_dhcp();
         c.elect_vrrp(&live_vips);
+        c.assume_routing();
         c
+    }
+
+    /// Räknar ut vad routingprotokollen ger, när något av dem är påslaget.
+    fn assume_routing(&mut self) {
+        if self.t.nodes.iter().all(|n| n.ns.routing.is_empty()) {
+            return;
+        }
+        let ports: Vec<routing::Port> = self
+            .ifs
+            .iter()
+            .map(|f| {
+                let peer_up = self
+                    .t
+                    .link(f.link)
+                    .and_then(|l| l.ends_for(f.node))
+                    .is_none_or(|(_, peer)| peer.iface.up);
+                routing::Port {
+                    node: f.node,
+                    name: f.name.clone(),
+                    addrs: f.addrs.clone(),
+                    up: f.up && f.live_down.is_none() && peer_up,
+                    seg: self.seg_of.get(&f.key()).copied(),
+                }
+            })
+            .collect();
+        let base = self
+            .t
+            .nodes
+            .iter()
+            .filter(|n| n.creates_netns())
+            .map(|n| {
+                let routes = self
+                    .model_table(n.id)
+                    .0
+                    .into_iter()
+                    .filter(|r| r.tunnel.is_none() && ports[r.egress].up)
+                    .map(|r| routing::Base {
+                        net: r.net,
+                        len: r.len,
+                        via: r.via,
+                        port: r.egress,
+                    })
+                    .collect();
+                (n.id, routes)
+            })
+            .collect();
+        self.learned = routing::learned(self.t, &ports, &base);
     }
 
     fn name(&self, n: NodeId) -> String {
@@ -1020,7 +1084,7 @@ impl<'a> Ctx<'a> {
                 })
         };
         let mut rts = Vec::new();
-        let mut bad = Vec::new();
+        let bad = Vec::new();
         if let Some(ns) = self.live_ns(n) {
             for r in ns
                 .routes
@@ -1058,6 +1122,7 @@ impl<'a> Ctx<'a> {
                         label: format!("rutt {} via {}", r.dst, self.vpn_text(v)),
                         connected: false,
                         tunnel: Some(v.clone()),
+                        learned: None,
                     });
                     continue;
                 }
@@ -1083,10 +1148,48 @@ impl<'a> Ctx<'a> {
                     label,
                     connected,
                     tunnel: None,
+                    learned: None,
                 });
             }
             return (rts, bad);
         }
+        let (mut rts, bad) = self.model_table(n);
+        for l in self.learned.get(&n).into_iter().flatten() {
+            let dst = if l.len == 0 {
+                "default".to_string()
+            } else {
+                net_str(l.net, l.len)
+            };
+            rts.push(Rt {
+                net: l.net,
+                len: l.len,
+                via: Some(l.via),
+                egress: l.port,
+                label: format!("rutt {dst} via {} ({})", l.via, l.proto.to_ascii_uppercase()),
+                connected: false,
+                tunnel: None,
+                learned: Some(l.proto),
+            });
+        }
+        (rts, bad)
+    }
+
+    /// Anslutna och statiska rutter (och tunnlarnas) enligt ritningen.
+    fn model_table(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, Ipv4Addr)>) {
+        let mine = self.node_ifs(n);
+        let on_link = |via: Ipv4Addr, dev: Option<&str>| -> Option<usize> {
+            mine.iter()
+                .copied()
+                .filter(|i| dev.is_none_or(|d| self.ifs[*i].name == d))
+                .find(|i| {
+                    self.ifs[*i]
+                        .addrs
+                        .iter()
+                        .any(|a| contains(net_of(a.0, a.1), a.1, via))
+                })
+        };
+        let mut rts = Vec::new();
+        let mut bad = Vec::new();
         let Some(node) = self.t.node(n) else {
             return (rts, bad);
         };
@@ -1104,6 +1207,7 @@ impl<'a> Ctx<'a> {
                     ),
                     connected: true,
                     tunnel: None,
+                    learned: None,
                 });
             }
         }
@@ -1137,6 +1241,7 @@ impl<'a> Ctx<'a> {
                         label,
                         connected: via.is_none(),
                         tunnel: None,
+                        learned: None,
                     });
                 }
                 (None, Some(v)) => bad.push((dst.to_string(), v)),
@@ -1198,6 +1303,7 @@ impl<'a> Ctx<'a> {
                     label: format!("rutt {} via {}", net_str(net, len), self.vpn_text(v)),
                     connected: false,
                     tunnel: Some(v.clone()),
+                    learned: None,
                 });
             }
         }
@@ -2926,7 +3032,16 @@ impl<'a> Ctx<'a> {
         );
         let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
         let mut fix = vec![];
-        for &i in &mine {
+        // Kör noden routing ska rutten komma därifrån, inte läggas för hand.
+        let routed = self.t.node(cur).filter(|n| !n.ns.routing.is_empty());
+        if let Some(n) = routed {
+            ev.extend(routing_warnings(self.t).map(|(_, m)| m));
+            text = format!(
+                "{nm} ska lära sig vägen med {}. Kontrollera grannarna, areorna, AS-numren och passiva gränssnitt.",
+                n.ns.routing.labels()
+            );
+        }
+        for &i in mine.iter().filter(|_| routed.is_none()) {
             if let Some((rn, ra)) = self.router_gateway_for(i) {
                 text = format!("Sätt {} ({ra}) som standardgateway i {nm}.", self.name(rn));
                 if let Some(n) = self.t.node(cur) {
@@ -3049,6 +3164,13 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Validatorns varningar om routingen, utom att FRR saknas på den här datorn.
+fn routing_warnings(t: &Topology) -> impl Iterator<Item = (NodeId, String)> {
+    crate::frr::problems(t)
+        .into_iter()
+        .filter(|(_, m)| !m.starts_with("FRR är inte installerat"))
+}
+
 // ---------------------------------------------------------------- publikt
 
 fn node_by_name(t: &Topology, name: &str) -> Option<NodeId> {
@@ -3073,7 +3195,7 @@ pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
             };
             let kind = if r.connected && r.via.is_none() {
                 RouteKind::Connected
-            } else if r.label.contains("DHCP") {
+            } else if r.learned.is_some() || r.label.contains("DHCP") {
                 RouteKind::Dynamic
             } else {
                 RouteKind::Static
@@ -3083,6 +3205,7 @@ pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
                 via: r.via.map(|v| v.to_string()).unwrap_or_default(),
                 dev: c.ifs[r.egress].name.clone(),
                 proto: match kind {
+                    _ if r.learned.is_some() => r.learned.unwrap_or_default(),
                     RouteKind::Connected => "kernel",
                     RouteKind::Dynamic => "dhcp",
                     _ => "static",
@@ -3304,6 +3427,14 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 );
             }
         }
+    }
+
+    for (node, message) in routing_warnings(t) {
+        out.push(verified(Problem::Other, Some(node), message).with(
+            vec![],
+            "Rätta routinginställningarna (Dynamisk routing i panelen till höger).",
+            vec![],
+        ));
     }
 
     // Gränssnitt utan adress och nere.

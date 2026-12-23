@@ -60,6 +60,7 @@ fn klienten_valjer_servern_utan_att_rora_klockan() {
 
     // Klockan jämfört med den monotona klockan, före och efter.
     let (wall, mono) = (SystemTime::now(), Instant::now());
+    let before = pids("chronyd");
     let mut lab = Lab::new();
     lab.apply(&t);
 
@@ -94,6 +95,5 @@ fn klienten_valjer_servern_utan_att_rora_klockan() {
         let ps = run(&["pgrep", "-f", &format!("/run/natlabb/svc/{n}/")]);
         assert!(!ps.ok, "processen körs kvar: {}", ps.text());
     }
-    let ps = run(&["pgrep", "-x", "chronyd"]);
-    assert!(!ps.ok, "chronyd körs kvar: {}", ps.text());
+    assert_eq!(pids("chronyd"), before, "bara datorns egen chronyd ska köra");
 }

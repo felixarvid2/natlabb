@@ -2472,6 +2472,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
             (crate::vrrp::show_script(), Script::VrrpShow),
+            (crate::frr::bgp_summary_script(), Script::FrrShow),
+            (crate::frr::rip_status_script(), Script::FrrShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -3169,7 +3171,7 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
         },
         Script::FrrShow => match rest {
             [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
-            _ => Err("FRR:s skript för grannarna tar nodens katalog".into()),
+            _ => Err("FRR:s skript för grannar och sessioner tar nodens katalog".into()),
         },
         Script::VrrpSetup => match rest {
             [n, dir, conf] if n == crate::vrrp::SETUP_NAME => {
@@ -3809,6 +3811,9 @@ mod tests {
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "ospfd"])),
                 sh(stop, &["natlabb-frr-stop", dir]),
                 crate::frr::neighbors_argv("r1"),
+                crate::frr::bgp_summary_argv("r1"),
+                crate::frr::rip_status_argv("r1"),
+                s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
                 v("rm -rf /run/natlabb/frr/r1"),
                 v("rm -rf /run/natlabb/frr"),
             ],
@@ -3825,6 +3830,15 @@ mod tests {
                 crate::frr::neighbors_script(),
                 &["natlabb-frr-show", dir, "show run"],
             ),
+            sh(
+                crate::frr::bgp_summary_script(),
+                &["natlabb-frr-show", "/etc/frr"],
+            ),
+            sh(
+                crate::frr::rip_status_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),

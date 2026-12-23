@@ -124,6 +124,12 @@ pub fn all() -> Vec<Template> {
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
             build: vrrp,
         },
+        Template {
+            id: "bgp",
+            title: "BGP mellan två AS",
+            description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
+            build: bgp,
+        },
     ]
 }
 
@@ -245,8 +251,54 @@ fn vrrp() -> Topology {
     t.notes = "r1 och r2 delar gatewayen 10.50.0.254 med VRRP (keepalived). r1 har högst prioritet och är \
                MASTER. Starta nätet, vänta några sekunder och kör ping 203.0.113.10 från pc1. Stäng sedan av \
                eth0 på r1: r2 tar över och pingen fortsätter. Slå på det igen, så tar r1 tillbaka rollen. Båda \
-               bevakar sin upplänk eth1, så r2 tar över även när bara upplänken på r1 går ner. Liveinfon \
+               bevakar sin upplänk eth1, så r2 tar över även när bara upplänken går ner: prova att stänga av \
+               eth0 på isp, som när en kabel dras ur. Liveinfon \
                visar vem som är MASTER. Kräver paketet keepalived."
+        .into();
+    t
+}
+
+/// Två routrar i AS 65001 och 65002 med en dator bakom varje.
+fn bgp() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [260.0, 200.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [540.0, 200.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [140.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 380.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (id, asn, peer, peer_as, net, rid) in [
+        (r1, 65001, "10.0.12.2", 65002, "10.1.0.0/24", "1.1.1.1"),
+        (r2, 65002, "10.0.12.1", 65001, "10.2.0.0/24", "2.2.2.2"),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.bgp = Some(crate::frr::Bgp {
+            asn,
+            router_id: rid.into(),
+            neighbors: vec![crate::frr::BgpNeighbor {
+                address: peer.into(),
+                remote_as: peer_as,
+                next_hop_self: false,
+            }],
+            networks: vec![net.into()],
+            ..Default::default()
+        });
+    }
+    t.name = "BGP mellan två AS".into();
+    t.notes = "r1 (AS 65001) och r2 (AS 65002) är eBGP-grannar och annonserar var sitt nät. Starta \
+               nätet, vänta tills sessionen är Established (se BGP-sessioner för r1) och kör ping \
+               10.2.0.10 från pc1. Kräver paketet frr."
         .into();
     t
 }
@@ -1142,7 +1194,8 @@ mod tests {
                 "portsecurity",
                 "foretagsnat",
                 "ospf",
-                "vrrp"
+                "vrrp",
+                "bgp"
             ]
         );
     }
