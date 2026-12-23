@@ -1,5 +1,21 @@
 # Ändringslogg
 
+## 0.8.0
+
+- AI-assistent i appen: skriv vad du vill ha, så ritar, bygger, förklarar och felsöker AI:n. Den frågar innan den bygger eller river, och ändringar i ritningen går att ångra. Den använder systemets agent (goose), en lokal modell eller en egen API-nyckel. Lösenord och nycklar i ritningen döljs innan något skickas. Finns också som `natlabb ai`.
+- Dynamisk routing med FRR: OSPF, BGP och RIP, för både IPv4 och IPv6. **Följ vägen** räknar med rutterna redan innan nätet är byggt.
+- Redundant gateway med VRRP (keepalived), för IPv4 och IPv6.
+- IPv6 i adresser, gateway och statiska rutter, med SLAAC, router advertisements och DHCPv6.
+- Länkaggregering med LACP eller aktiv/reserv, och Spanning Tree med bryggprioritet, portkostnad och RSTP för Open vSwitch. Nätlabb varnar för loopar.
+- Kabelegenskaper: fördröjning, jitter, paketförlust och bandbredd per kabel.
+- 802.1X med RADIUS på portar i Linux-bryggor och Open vSwitch.
+- Nya tjänster: e-post (Postfix och Dovecot), katalog (OpenLDAP), filserver (Samba eller NFS), tidsserver (chrony), loggserver (rsyslog) och övervakning med SNMP och larm.
+- Filer på filservern och brev i e-postservern finns kvar när nätet byggs om eller rivs. Töm dem i inspektorn eller med `natlabb data clear`.
+- Academy: provläge med tid och poäng, Bygg företagsnätet i fem steg och kursen Dynamisk routing. Nya felsökningsuppdrag om routing och loopar.
+- Labbrapport som HTML med ritning, adressplan och konfiguration, utan lösenord: Arkiv → Exportera rapport… eller `natlabb report`.
+- Nio nya mallar: OSPF, BGP, VRRP, e-post, övervakning, länkaggregering, Spanning Tree, 802.1X och dual stack.
+- Rättat: DHCP-klienten får sin adress på Ubuntu med AppArmor. Nätlabb märker när datorn har startats om och bygger nätet på nytt i stället för att misslyckas. Lösenord och nycklar visas inte längre i bygglogg och förhandsgranskning.
+
 ## 0.7.0
 
 - Välkomstfönstret samlar guiden, labbmallarna och en tom ritning. Nätlabb frågar om du vill spara en ändrad ritning innan du börjar på en ny.
