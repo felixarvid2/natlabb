@@ -661,9 +661,6 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if forward_delay.is_some_and(|d| d != 0 && !crate::stp::FORWARD_DELAY.contains(&d)) {
                 bail!("Forward delay måste vara 4-30 sekunder (0 = standard).");
             }
-            if *rstp == Some(true) && n.kind != NodeKind::OvsSwitch {
-                bail!("RSTP finns bara i Open vSwitch; en Linuxbrygga har bara STP.");
-            }
             let s = &mut n.switch;
             let mut parts = Vec::new();
             if let Some(v) = *rstp {
@@ -3881,7 +3878,7 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes[0].switch.stp && t.nodes[0].switch.rstp);
-        assert!(apply(&mut t, json!({"op": "set_switch", "name": "br1", "rstp": true})).is_err());
+        apply(&mut t, json!({"op": "set_switch", "name": "br1", "rstp": true})).unwrap();
         assert!(
             apply(
                 &mut t,

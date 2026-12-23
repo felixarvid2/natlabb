@@ -143,7 +143,9 @@ impl App {
                     if error.is_none() && code == Some(0) {
                         match bridge {
                             Some(name) => {
-                                r.stp.insert(name, crate::stp::parse_ovs(&buf));
+                                let b = crate::rstpd::parse_state(&buf)
+                                    .unwrap_or_else(|| crate::stp::parse_ovs(&buf));
+                                r.stp.insert(name, b);
                             }
                             None => r.stp.extend(crate::stp::parse_links(&buf)),
                         }
@@ -272,6 +274,8 @@ impl App {
             if n.kind == crate::model::NodeKind::OvsSwitch {
                 let argv = crate::stp::ovs_show_argv(n.switch.rstp, &n.name);
                 queries.push((Some(n.name.clone()), argv));
+            } else if n.switch.rstp {
+                queries.push((Some(n.name.clone()), crate::rstpd::show_argv(n.id)));
             } else {
                 kernel = true;
             }

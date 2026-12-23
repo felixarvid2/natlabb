@@ -986,10 +986,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - [ ] (claimed: claude) Länkaggregering mot två switchar (MLAG).
   En enhet kopplas med LACP eller aktiv/reserv till två switchar som uppträder som en. Trafiken fortsätter när en kabel
   eller en hel switch går ner, utan loop och utan dubbla ramar. Riktigt test av båda fallen.
-- [ ] (claimed: claude) RSTP på Linuxbryggor.
+- [x] RSTP på Linuxbryggor.
   Kärnan har bara STP. En egen RSTP-tjänst i Nätlabb styr portarna, samarbetar med RSTP i Open vSwitch och låter
   spärrade portar vara stängda även om tjänsten dör. Riktigt test där en länk dras ur och trafiken är tillbaka inom
   några sekunder.
+  Klart: tillståndsmaskinen i `src/rstp.rs` (802.1D-2004, simulerade nät) och tjänsten `natlabb rstpd` i
+  `src/rstpd.rs`, spärr i nftables, övergång till STP mot STP-grannar, liveinfo, CLI/MCP, README.
+  Avsteg: öppna portar har 3 s livstid, så att en död tjänst stänger bryggan mot andra switchar i stället
+  för att bli en loop. Begränsningar: ingen inställbar kantport, kort loop möjlig om roten helt försvinner
+  (som i RSTP i allmänhet), ingen MSTP/PVST. `tests/real_rstp.rs` (4 test, även mot Open vSwitch och kärnans
+  STP) kördes i VM utan `SKIPPAR`; avbrottet efter en urdragen kabel var 1 till 1,5 s. GUI inte sett i ett fönster.
 - [ ] (claimed: claude) Lösenord och route-maps för BGP.
   Ett lösenord per granne (TCP MD5) och route-maps med prefixlistor in och ut per granne: tillåt eller neka, sätt local
   preference, MED, AS-path prepend och community. Modellen i `src/routing.rs` räknar med dem. Riktigt test mot FRR.

@@ -1878,7 +1878,7 @@ pub struct SwitchConfig {
     /// Spanning tree på Linuxbryggan eller i Open vSwitch.
     #[serde(default)]
     pub stp: bool,
-    /// RSTP i stället för STP (bara Open vSwitch).
+    /// RSTP i stället för STP. På en Linuxbrygga sköts det av `crate::rstpd`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rstp: bool,
     /// Bryggprioritet (0 till 61440 i steg om 4096; lägst blir rot).

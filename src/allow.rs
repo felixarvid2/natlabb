@@ -443,6 +443,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
+    // Det här programmet självt, bara som RSTP-tjänsten och bara på datorn.
+    if *first == crate::rstpd::exe() {
+        return match argv.get(1) {
+            Some(c) if c == crate::rstpd::COMMAND && !ctx.in_ns && crate::rstpd::args_ok(&argv[2..]) => {
+                Ok(())
+            }
+            _ => Err("natlabb får bara köras som RSTP-tjänsten med planens argument".into()),
+        };
+    }
     let prog = prog_name(first)?;
     let args = &argv[1..];
     match prog {
@@ -1588,6 +1597,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
 /// (`bridge natlabb_ps_N`). Raderna kontrolleras en för en, så att skriptet
 /// inte kan ändra datorns egen brandvägg eller någon annan tabell.
 fn host_bridge_table(script: &str) -> R {
+    // RSTP: antingen exakt det regelverk planen skriver, eller att det tas bort.
+    if crate::rstpd::script_ok(script)
+        || script
+            .strip_prefix("delete table bridge ")
+            .and_then(|t| t.strip_prefix(crate::rstpd::TABLE_PREFIX))
+            .is_some_and(is_num)
+    {
+        return Ok(());
+    }
     // 802.1X: antingen exakt det regelverk planen skriver, eller att det tas bort.
     if ["delete table bridge ", "delete table netdev "]
         .iter()
@@ -4797,6 +4815,43 @@ mod tests {
         deny("dpkg -i /tmp/../etc/x.deb");
         deny("dpkg --purge natlabb");
         deny("sh -c 'curl -sL https://aka.ms/x | bash'");
+    }
+
+    #[test]
+    fn rstp_bara_planens_former() {
+        let exe = crate::rstpd::exe();
+        let run = |args: &[&str]| {
+            let mut a = vec![exe.clone()];
+            a.extend(args.iter().map(|x| x.to_string()));
+            check_with(&a, &fake())
+        };
+        assert_eq!(run(&["rstpd", "start", "1", "sw1", "32768", "15"]), Ok(()));
+        assert_eq!(run(&["rstpd", "stop", "1"]), Ok(()));
+        assert_eq!(run(&["rstpd", "show", "1"]), Ok(()));
+        for bad in [
+            &["helper"][..],
+            &["mcp"],
+            &["rstpd", "run", "1", "sw1", "32768", "15"],
+            &["rstpd", "start", "1", "sw1;id", "32768", "15"],
+            &["rstpd", "stop", "1", "2"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
+        deny("/tmp/natlabb rstpd stop 1");
+        deny("ip netns exec pc1 /tmp/x rstpd stop 1");
+        assert!(
+            check_with(
+                &["ip", "netns", "exec", "pc1", &exe, "rstpd", "stop", "1"].map(String::from),
+                &fake()
+            )
+            .is_err()
+        );
+        let table = crate::rstpd::script(4, "sw1");
+        assert_eq!(check_with(&["nft".into(), table.clone()], &fake()), Ok(()));
+        ok("nft 'delete table bridge natlabb_rstp_4'");
+        deny("nft 'delete table ip natlabb_rstp_4'");
+        let changed = table.replace("priority -400", "priority -500");
+        assert!(check_with(&["nft".into(), changed], &fake()).is_err());
     }
 
     #[test]

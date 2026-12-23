@@ -1,7 +1,8 @@
 //! Spanning tree: inställningar, loopar och det avlästa läget.
 //!
 //! Inställningarna sitter på switchen (`SwitchConfig`) och porten (`Iface`).
-//! Linuxbryggan har bara STP; Open vSwitch har också RSTP.
+//! Kärnans Linuxbrygga har bara STP; RSTP gör Nätlabb själv där
+//! (`crate::rstpd`). Open vSwitch har båda.
 //!
 //! En loop utan spanning tree ger en broadcaststorm på den riktiga datorn.
 //! [`unprotected_loops`] hittar kablarna i sådana loopar: `validate` varnar,
@@ -37,7 +38,8 @@ fn max_age(forward_delay: u8) -> u32 {
 /// Tilläggen till `ip link add ... type bridge`.
 pub fn bridge_args(s: &SwitchConfig) -> Vec<String> {
     let mut a = Vec::new();
-    if !s.stp {
+    // Med RSTP körs bryggan utan kärnans STP; se `crate::rstpd`.
+    if !s.stp || s.rstp {
         return a;
     }
     a.extend(["stp_state".to_string(), "1".to_string()]);
