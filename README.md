@@ -726,18 +726,29 @@ utanför ser då routerns WAN-adress i stället för datorernas privata adresser
 tillbaka. Utan NAT syns de privata adresserna utåt, och ett nät som saknar rutt tillbaka kan
 inte svara.
 
+**IPv6** har en egen tabell (`table ip6 natlabb`). IPv6 behöver normalt ingen NAT; maskeringen är
+till för labbar och för när leverantören inte ger något prefix. Kryssrutan **Maskera IPv6 (NAT66)**
+är avstängd från början och maskerar IPv6 ut genom samma WAN-gränssnitt, så att servrarna utanför
+ser routerns IPv6-adress. Den fungerar också i ett nät med bara IPv6. Routern behöver en IPv6-adress
+på WAN-gränssnittet, och IPv6 ska vara på i routern.
+
 **Standardbrandväggen** släpper igenom etablerade förbindelser och trafik inifrån och nekar allt
 annat in från WAN. Vill du nå en dator bakom routern utifrån lägger du till en
 **portvidarebefordran**: en port på WAN-sidan skickas (DNAT) till en intern adress och port.
 Bara trafik som portvidarebefordran har skrivit om släpps in från WAN; en direkt anslutning till
-den interna adressen nekas.
+den interna adressen nekas. Adressen får vara IPv6 (inte länklokal). Då skrivs regeln i
+`ip6`-tabellen, gäller bara paket till routerns egen adress och fungerar även utan NAT66. ICMPv6
+om för stora paket (path MTU) släpps igenom som relaterad trafik, och grannupptäckten påverkas inte.
+Samma port kan vidarebefordras en gång för IPv4 och en gång för IPv6. Varken IPv4 eller IPv6 har
+hairpin (en dator bakom routern når inte tjänsten genom routerns WAN-adress).
 
 Felsökningen (**Följ vägen**) och **Paketflöde** räknar med NAT. När en dator bakom routern
 pingar utåt visar stegen att källadressen byts mot WAN-adressen (masquerade), och svaret hittar
 tillbaka till datorns privata adress. När någon utifrån pingar en vidarebefordrad port skrivs
 måladressen om (DNAT) innan paketet går vidare till den interna adressen. En ping till
 routerns WAN-adress utan portvidarebefordran får ett fynd om att ingen port vidarebefordras, och en
-direkt anslutning till en intern adress från WAN stannar vid standardbrandväggen.
+direkt anslutning till en intern adress från WAN stannar vid standardbrandväggen. Detsamma gäller
+IPv6 med NAT66 och IPv6-portvidarebefordran.
 
 Panelen har **WAN-gränssnitt**, kryssrutan **Standardbrandvägg** och en tabell
 **Portvidarebefordran** med protokoll (TCP eller UDP), WAN-port, adressen bakom routern och
@@ -756,10 +767,11 @@ exempel se ut så här:
 ```
 
 En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `nat_iface`
-(WAN-gränssnittet; en tom sträng tar bort det), `firewall` (standardbrandväggen) och
-`forward_ports` (portvidarebefordran, som ersätter listan). En portvidarebefordran skrivs som
-`"WAN-port:protokoll:intern adress:intern port"`, t.ex. `"8080:tcp:10.0.0.10:80"`. Formen
-kontrolleras innan något ändras: protokollet är `tcp` eller `udp`, adressen en IPv4-adress och
+(WAN-gränssnittet; en tom sträng tar bort det), `firewall` (standardbrandväggen),
+`nat66` (maskering av IPv6) och `forward_ports` (portvidarebefordran, som ersätter listan). En portvidarebefordran skrivs som
+`"WAN-port:protokoll:intern adress:intern port"`, t.ex. `"8080:tcp:10.0.0.10:80"` eller
+`"8080:tcp:[fd00:10::10]:80"` (IPv6 inom hakparenteser). Formen
+kontrolleras innan något ändras: protokollet är `tcp` eller `udp`, adressen en IPv4- eller IPv6-adress och
 portarna 1-65535, så att en felformad rad lämnar ändringen orörd. Fälten gäller en nod med egen
 namnrymd, som Linux-routern.
 
@@ -767,9 +779,12 @@ Reglerna skrivs med nftables i routerns namnrymd, i tabellen `natlabb`, och läs
 byggs. Tabellen töms före den skrivs, så en omstart inte dubblerar reglerna. Nodens egen
 **Brandvägg (nftables)**-text ligger kvar i egna tabeller och rörs inte. Valideringen före
 bygget varnar för ett WAN-gränssnitt som inte finns på noden, för en brandvägg utan WAN, för en
-port utan WAN-port och för ett mål som inte är en giltig IPv4-adress. Riktigt test i
+port utan WAN-port, för ett mål som inte är en giltig IPv4- eller IPv6-adress, för NAT66 utan
+IPv6-adress på WAN och för en IPv6-vidarebefordran till ett nät som inte ligger bakom routern.
+Riktigt test i
 `tests/real_nat.rs`: en dator bakom NAT når en server utanför, servern ser routerns WAN-adress,
 portvidarebefordran når webbservern bakom routern och brandväggen nekar annan trafik in från WAN.
+`tests/real_nat6.rs` gör detsamma för IPv6, i dual stack och med bara IPv6.
 
 Den virtuella brandväggens zoner och regler (nodens `firewall_zones` och `firewall_rules`) skrivs
 i en egen tabell `natlabb_fw` i samma namnrymd. Etablerade och relaterade förbindelser släpps
@@ -783,7 +798,8 @@ stoppas, och räknarna för båda reglerna ökar.
 Liveinfon för en Linux-router har **NAT-tabell** med reglerna per kedja, lästa ur
 `nft list table ip natlabb`, och **Aktiva förbindelser**, lästa ur `conntrack -L` i routerns
 namnrymd. Förbindelserna visar den privata adressen bakom routern och den maskerade adressen som
-andra sidan ser. Förbindelserna kräver paketet `conntrack`; utan det visar liveinfon att
+andra sidan ser. Har routern en `ip6`-tabell visas även den (`nft list table ip6 natlabb`) och
+IPv6-förbindelserna (`conntrack -L -f ipv6`). Förbindelserna kräver paketet `conntrack`; utan det visar liveinfon att
 avläsningen inte gick.
 
 ## Brandvägg
@@ -921,7 +937,7 @@ I terminalen: `sudo natlabb mac FIL SWITCH` och `natlabb routes FIL ENHET`. Som 
 Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir rena. Ta bort **Stäng av IPv6** i inspektorn för varje dator och router som ska använda IPv6. Skriv sedan adresserna med prefix på gränssnitten (`fd00:10::5/64`), eventuellt tillsammans med en IPv4-adress (dual stack), och routerns adress i fältet **IPv6-gateway**. Statiska rutter skrivs som för IPv4; mål och nästa hopp ska vara av samma slag.
 
 - Routrar med vidarebefordran på skickar vidare båda familjerna. Adresserna går att använda direkt efter bygget (grannkontrollen DAD är avstängd i labbet).
-- Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. NAT och portvidarebefordran finns bara i IPv4; standardbrandväggen nekar IPv6 in från WAN.
+- Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. Standardbrandväggen nekar IPv6 in från WAN utom vidarebefordrade portar. Portvidarebefordran kan gå till en IPv6-adress, och IPv6 kan maskeras (NAT66) om du slår på det, se [Linux-router](#linux-router-nat-och-brandvägg).
 - **Följ vägen**, **Sök fel** och paketflödet hanterar båda familjerna. För IPv6 visas grannupptäckten (ND) i stället för ARP. Har en enhet IPv6-inställningar medan IPv6 är avstängt varnar Nätlabb, med en knapp som slår på det.
 - **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
 - DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.

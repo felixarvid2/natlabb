@@ -977,9 +977,13 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   1.62.0 med en låtsasmodell i lägena approve och smart_approve, mot en riktig modell via OpenScale på
   kommandoraden och i panelen: ritade, byggde efter godkännande och testade ett riktigt nät under Xvfb. Inte
   provat: systemagenten i ett riktigt LFS-bygge, andra tjänster än OpenScale.
-- [ ] (claimed: claude) NAT för IPv6 i Linux-routern.
+- [x] NAT för IPv6 i Linux-routern.
   Maskering av IPv6 ut genom WAN och portvidarebefordran till en intern IPv6-adress. Avstängt från början. Spårningen,
   paketvyn, standardbrandväggen och liveinfon räknar med översättningen. Riktigt test där servern ser routerns adress.
+  Klart: `NsConfig::nat66` och IPv6-adresser i `forwards` (`src/nat.rs`, tabellen `ip6 natlabb`), inspektor, CLI/MCP
+  (`nat66`, `[adress]:port`), validering, spårning, paketflöde, liveinfo och rapport. Gränser: ingen hairpin (som för
+  IPv4), IPv6-vidarebefordran gäller bara paket till routerns egen adress, länklokala mål går inte, path MTU genom
+  routern är inte provat. `tests/real_nat6.rs` körde och gick igenom i VM.
 - [ ] (claimed: claude) 802.1X på ett bond i Open vSwitch.
   Alla kablar i bondet är spärrade tills datorn har loggat in, och öppnas och stängs tillsammans. LACP måste gå fram
   före inloggningen. Riktigt test med rätt och fel lösenord och en kabel som dras ur efter inloggningen.

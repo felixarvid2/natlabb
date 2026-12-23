@@ -1356,12 +1356,23 @@ impl<'a> Sim<'a> {
             if let Some(nat) = &hop.nat {
                 let (old_src, old_dst) = (pkt.src, pkt.dst);
                 if let Some(s) = nat.src {
-                    pkt.src = s.into();
+                    pkt.src = s;
                 }
                 if let Some(d) = nat.dst {
-                    pkt.dst = d.into();
+                    pkt.dst = d;
                 }
-                if pkt.src != old_src {
+                if pkt.src != old_src && !pkt.req && nat.port != 0 {
+                    self.push(Step::new(
+                        StepKind::Nat,
+                        Location::Node(cur),
+                        Layer::L3,
+                        self.icmp_headers(pkt, None),
+                        format!(
+                            "{cname} skriver tillbaka källadressen på svaret från den vidarebefordrade porten {}: IP {old_src} -> {}.",
+                            nat.port, pkt.src
+                        ),
+                    ));
+                } else if pkt.src != old_src {
                     self.push(Step::new(
                         StepKind::Nat,
                         Location::Node(cur),
@@ -1903,13 +1914,26 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                         last.links = first.links.clone();
                         last.note = format!("{} (conntrack till {orig_src})", first.note);
                         last.nat = Some(pathtrace::Nat {
-                            dst: match orig_src {
-                                IpAddr::V4(a) => Some(a),
-                                IpAddr::V6(_) => None,
-                            },
+                            dst: Some(orig_src),
                             ..pathtrace::Nat::default()
                         });
                         bt.hops.extend(more.hops.into_iter().skip(1));
+                    }
+                    // DNAT utan maskering (IPv6): conntrack skriver tillbaka
+                    // den adress som frågan gick till på svarets källa.
+                    if let Some(h) = fwd
+                        .hops
+                        .iter()
+                        .find(|h| h.nat.as_ref().is_some_and(|n| n.dst.is_some()))
+                        && let Some(port) = h.nat.as_ref().map(|n| n.port)
+                        && let Some(back) = bt.hops.iter_mut().find(|b| b.node == h.node)
+                        && back.nat.as_ref().is_none_or(|n| n.src.is_none())
+                    {
+                        back.nat = Some(pathtrace::Nat {
+                            src: Some(dst_ip),
+                            port,
+                            ..back.nat.clone().unwrap_or_default()
+                        });
                     }
                     sim.run_path(&bt, &mut rep) == PathEnd::Arrived
                 }
@@ -2710,6 +2734,68 @@ mod tests {
             "10.91.1.10"
         );
         let _ = srv;
+    }
+
+    #[test]
+    fn nat66_och_ipv6_vidarebefordran_skriver_om_bada_vagarna() {
+        let (mut t, pc, r, srv, l1, l2) = nat_net();
+        for (l, a, b) in [
+            (l1, "fd00:91:1::10/64", "fd00:91:1::1/64"),
+            (l2, "fd00:91:2::1/64", "fd00:91:2::10/64"),
+        ] {
+            let l = t.link_mut(l).unwrap();
+            l.a.iface.addrs = vec![a.into()];
+            l.b.iface.addrs = vec![b.into()];
+        }
+        for n in &mut t.nodes {
+            n.ns.disable_ipv6 = false;
+            n.ns.gateway.clear();
+        }
+        t.node_mut(pc).unwrap().ns.gateway6 = "fd00:91:1::1".into();
+        t.node_mut(r).unwrap().ns.nat66 = true;
+        let f = simulate_ping(&t, pc, "fd00:91:2::10", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        assert!(
+            f.steps
+                .iter()
+                .any(|s| s.kind == StepKind::Nat && s.text.contains("källNAT"))
+        );
+        assert_eq!(
+            f.steps
+                .last()
+                .unwrap()
+                .headers
+                .ip
+                .as_ref()
+                .unwrap()
+                .dst
+                .to_string(),
+            "fd00:91:1::10"
+        );
+
+        // Portvidarebefordran utan NAT66: svarets källa skrivs tillbaka.
+        t.node_mut(srv).unwrap().ns.gateway6 = "fd00:91:2::1".into();
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.nat66 = false;
+        rn.ns.forwards = vec![crate::model::ForwardPort {
+            proto: crate::model::ForwardProto::Tcp,
+            external: 8080,
+            to: "fd00:91:1::10".into(),
+            internal: 80,
+        }];
+        let f = simulate_ping(&t, srv, "fd00:91:2::1", None).unwrap();
+        assert!(f.delivered, "{}", f.summary);
+        let nat: Vec<_> = f
+            .steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Nat && s.at == Location::Node(r))
+            .collect();
+        assert_eq!(nat.len(), 2, "{nat:?}");
+        assert!(nat[1].text.contains("skriver tillbaka"), "{}", nat[1].text);
+        assert_eq!(
+            nat[1].headers.ip.as_ref().unwrap().src.to_string(),
+            "fd00:91:2::1"
+        );
     }
 
     #[test]

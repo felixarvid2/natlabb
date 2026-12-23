@@ -2498,6 +2498,58 @@ fn check_vm_image(out: &mut Vec<Problem>, n: &Node) {
     }
 }
 
+/// NAT66 kräver en IPv6-adress på WAN, och en vidarebefordrad IPv6-adress ska
+/// ligga på ett nät bakom routern.
+fn check_nat6(out: &mut Vec<Problem>, n: &Node, wan: &str, nets6: &[(String, IpAddr, u8)], auto6: &[String]) {
+    let global = |a: &IpAddr| matches!(a, IpAddr::V6(a) if !a.is_unicast_link_local());
+    if n.ns.nat66 && !auto6.iter().any(|i| i == wan) && !nets6.iter().any(|x| x.0 == wan && global(&x.1)) {
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "IPv6-maskering (NAT66) i `{}` kräver en IPv6-adress på WAN-gränssnittet `{wan}`, annars har routern inget att maskera till.",
+                n.name
+            ),
+        );
+    }
+    // Med dynamisk routing kan de inre näten läras in, så de går inte att veta här.
+    if !n.ns.routing.is_empty() {
+        return;
+    }
+    for f in &n.ns.forwards {
+        let Some(to) = f.addr6() else { continue };
+        let to = IpAddr::V6(to);
+        let connected = nets6
+            .iter()
+            .any(|(i, a, len)| i != wan && prefix_has(*a, *len, to));
+        let routed = n.ns.routes.iter().any(|r| {
+            r.dev.trim() != wan
+                && parse_cidr(&r.dest).is_some_and(|(a, len)| len > 0 && prefix_has(a, len, to))
+        });
+        if !connected && !routed {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Portvidarebefordran i `{}` går till {to}, som inte ligger på något nät bakom routern.",
+                    n.name
+                ),
+            );
+        }
+    }
+}
+
+/// Ligger `ip` i nätet `net/len` (IPv6)?
+fn prefix_has(net: IpAddr, len: u8, ip: IpAddr) -> bool {
+    let (IpAddr::V6(net), IpAddr::V6(ip)) = (net, ip) else {
+        return false;
+    };
+    let mask = u128::MAX.checked_shl(128 - u32::from(len.min(128))).unwrap_or(0);
+    u128::from(net) & mask == u128::from(ip) & mask
+}
+
 fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let Some(n) = t.node(id) else { return };
 
@@ -2506,13 +2558,27 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let mut addrs: Vec<(IpAddr, u8)> = Vec::new();
     let mut subnames: Vec<String> = Vec::new();
     let mut has_dhcp = false;
+    // IPv6-näten per gränssnitt, och gränssnitten som får adressen av sig själva.
+    let mut nets6: Vec<(String, IpAddr, u8)> = Vec::new();
+    let mut auto6: Vec<String> = Vec::new();
     for l in t.links_of(id).filter(|l| l.a.node != l.b.node) {
         if let Some((ep, peer)) = l.ends_for(id) {
             has_dhcp |= ep.iface.dhcp;
             let pname = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
             addrs.extend(ep.iface.addrs.iter().filter_map(|a| parse_cidr(a)));
+            let v6 = |name: &str, a: &String| {
+                parse_cidr(a)
+                    .filter(|x| x.0.is_ipv6())
+                    .map(|x| (name.to_string(), x.0, x.1))
+            };
+            nets6.extend(ep.iface.addrs.iter().filter_map(|a| v6(&pname, a)));
+            if !ep.iface.auto6.is_off() {
+                auto6.push(pname.clone());
+            }
             for s in &ep.iface.vlans {
-                subnames.push(s.name(&pname));
+                let sub = s.name(&pname);
+                nets6.extend(s.addrs.iter().filter_map(|a| v6(&sub, a)));
+                subnames.push(sub);
                 addrs.extend(s.addrs.iter().filter_map(|a| parse_cidr(a)));
             }
             ifnames.push(pname);
@@ -2528,6 +2594,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
             || !n.ns.nft.trim().is_empty()
             || !n.ns.nat_iface.trim().is_empty()
             || n.ns.firewall
+            || n.ns.nat66
             || !n.ns.forwards.is_empty())
     {
         warning(
@@ -2598,6 +2665,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 n.name
             ),
         );
+    }
+
+    if n.creates_netns() && !wan.is_empty() && !n.ns.disable_ipv6 {
+        check_nat6(out, n, wan, &nets6, &auto6);
     }
 
     if n.creates_netns() && n.ns.disable_ipv6 && t.uses_ipv6(id) {
@@ -3454,6 +3525,45 @@ mod tests {
         assert!(has(&validate(&t), Severity::Error, "Brandväggsreglerna"));
         t.node_mut(r).unwrap().ns.nft = "table inet x { }".into();
         assert!(!has_errors(&validate(&t)));
+    }
+
+    #[test]
+    fn nat66_och_ipv6_vidarebefordran_varnas() {
+        use crate::model::ForwardPort;
+        let mut t = Topology::default();
+        let pc = t.add_node(Pc, [0.0, 0.0]);
+        let r = t.add_node(Router, [1.0, 0.0]);
+        let out = t.add_node(Pc, [2.0, 0.0]);
+        let inner = t.add_link(pc, r);
+        let outer = t.add_link(r, out);
+        t.link_mut(inner).unwrap().b.iface.addrs = vec!["fd00:1::1/64".into()];
+        t.link_mut(outer).unwrap().a.iface.name = "eth1".into();
+        for n in &mut t.nodes {
+            n.ns.disable_ipv6 = false;
+        }
+        let n = t.node_mut(r).unwrap();
+        n.ns.nat_iface = "eth1".into();
+        n.ns.nat66 = true;
+        let fwd = |to: &str| ForwardPort {
+            external: 80,
+            to: to.into(),
+            ..ForwardPort::default()
+        };
+        n.ns.forwards = vec![fwd("fd00:9::5")];
+        let ps = validate(&t);
+        assert!(
+            has(&ps, Severity::Warning, "kräver en IPv6-adress på WAN"),
+            "{ps:?}"
+        );
+        assert!(has(&ps, Severity::Warning, "inte ligger på något nät"), "{ps:?}");
+        t.link_mut(outer).unwrap().a.iface.addrs = vec!["fd00:2::1/64".into()];
+        t.node_mut(r).unwrap().ns.forwards = vec![fwd("fd00:1::10")];
+        let ps = validate(&t);
+        assert!(!has(&ps, Severity::Warning, "NAT66"), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "inte ligger på något nät"), "{ps:?}");
+        // IPv6 avstängt i routern: inget av det används.
+        t.node_mut(r).unwrap().ns.disable_ipv6 = true;
+        assert!(has(&validate(&t), Severity::Warning, "IPv6 är avstängt"));
     }
 
     #[test]
