@@ -33,12 +33,37 @@ pub enum AcademyAction {
     LoadLesson(Topology, String),
     StartScenario(Scenario),
     CheckNow,
-    RunLivePing { from: String, to: String },
+    RunLivePing {
+        from: String,
+        to: String,
+    },
     ShowSolution(String, String),
+    /// Provets första uppdrag: ersätt ritningen efter den vanliga frågan.
+    StartExam(Topology),
+    /// Nästa uppdrag i provet: ritningen är redan provets, så ingen fråga.
+    ExamTask(Topology),
+    /// Lägg tillbaka ritningen som fanns före provet (efter den vanliga frågan).
+    RestoreDrawing(Topology),
 }
 
 /// Id för ett uppdrag som användaren skapat själv (inte en lektion).
 pub const FREE: &str = "~free";
+
+mod exam_ui;
+use exam_ui::ExamUi;
+
+impl AcademyWindow {
+    /// Pågår ett prov? Då ska felsökningshjälp, filer och mallar vara stängda.
+    pub fn exam_active(&self) -> bool {
+        self.exam.active()
+    }
+
+    /// Sant en gång när ett nytt provuppdrag har kommit in i ritningen (appen tömmer då
+    /// ångra-listan, så att den inte går att backa till ett annat nät).
+    pub fn take_exam_loaded(&mut self) -> bool {
+        self.exam.take_loaded()
+    }
+}
 
 const GREEN: Color32 = Color32::from_rgb(60, 170, 90);
 
@@ -66,6 +91,7 @@ pub struct AcademyWindow {
     free_msg: Option<String>,
     last_topo: Option<Topology>,
     dirty_at: Option<f64>,
+    exam: ExamUi,
 }
 
 impl Default for AcademyWindow {
@@ -111,6 +137,7 @@ impl AcademyWindow {
             free_msg: None,
             last_topo: None,
             dirty_at: None,
+            exam: ExamUi::default(),
         }
     }
 
@@ -147,12 +174,14 @@ impl AcademyWindow {
     pub fn cancel_load(&mut self) {
         self.loaded = None;
         self.scen = None;
+        self.exam.cancel();
     }
 
     /// Öppnar fönstret på en viss lektion.
     pub fn select_lesson(&mut self, id: &str) {
         self.selected = Some(id.to_string());
         self.open = true;
+        self.exam.leave();
     }
 
     fn lesson(&self, id: &str) -> Option<&Lesson> {
@@ -184,6 +213,8 @@ impl AcademyWindow {
         progress: &mut Progress,
         live: Option<&LiveState>,
     ) -> Option<AcademyAction> {
+        // Provet rättas och tiden går även när fönstret är stängt.
+        self.exam.tick(ctx, topo, progress, unix_now());
         if !self.open {
             return None;
         }
@@ -211,6 +242,22 @@ impl AcademyWindow {
             .collapsible(false)
             .default_size([860.0, 560.0])
             .show(ctx, |ui| {
+                // Under provet finns varken lektioner, ledtrådar eller lösningar att nå.
+                if self.exam.visible() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("acad_exam")
+                        .auto_shrink([false, false])
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            action = self.exam.ui(ui, topo, progress, unix_now());
+                        });
+                    // Lektionens ritning ligger inte kvar när provet har tagit över.
+                    if matches!(action, Some(AcademyAction::StartExam(_))) {
+                        self.loaded = None;
+                        self.scen = None;
+                    }
+                    return;
+                }
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(240.0);
@@ -218,6 +265,10 @@ impl AcademyWindow {
                             .id_salt("acad_left")
                             .max_height(max_h)
                             .show(ui, |ui| {
+                                if ui.button("Gör ett prov…").clicked() {
+                                    self.exam.open_setup();
+                                }
+                                ui.add_space(6.0);
                                 self.left(ui, &courses, progress);
                                 if let Some(a) = self.free_panel(ui) {
                                     action = Some(a);
@@ -573,6 +624,13 @@ impl AcademyWindow {
         });
         action
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

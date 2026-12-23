@@ -178,6 +178,9 @@ pub struct Progress {
     /// Id för lektioner som är upplåsta (utöver den första i varje kurs).
     #[serde(default)]
     pub unlocked: BTreeSet<String>,
+    /// Tidigare provförsök, äldst först.
+    #[serde(default)]
+    pub exams: Vec<crate::exam::ExamResult>,
 }
 
 impl Progress {

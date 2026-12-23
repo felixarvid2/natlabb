@@ -834,10 +834,14 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
   gör bara Samba och skriv varför. Bara kataloger under `/run/natlabb/svc/` delas ut. CLI/MCP, README
   och riktigt test som skriver och läser en fil från en annan dator.
-- [ ] (claimed: claude) Provläge i Academy.
+- [x] Provläge i Academy.
   Ett prov är flera felsökningsuppdrag i följd med tidsgräns, utan ledtrådar och lösning.
   Rättas automatiskt och ger poäng per uppgift och ett resultat som sparas och kan jämföras med tidigare
   försök. Val av ämnen, antal uppgifter och tid. Enhetstester för tid, poäng och sparning.
+  Klart: `src/exam.rs` (val, frön, tid, poäng, historik i Academys framsteg) och knappen Gör ett prov i
+  Academy. Felsök, paketväg, mallar, filer och ångra är spärrade under provet; AI-kopplingen (MCP)
+  och CLI:t spärras inte. Ett avslutat programs prov står kvar som avbrutet. Enhetstester; inget
+  riktigt test behövs (inget i kärnan).
 - [ ] (claimed: claude) Steg-för-steg-scenarier: "Bygg företagsnätet".
   En lektionstyp i flera steg där nästa steg öppnas när det förra är rätt och ritningen följer med
   mellan stegen: adressplan, router med NAT, brandvägg med DMZ, DNS och webb bakom lastbalanserare, VPN till

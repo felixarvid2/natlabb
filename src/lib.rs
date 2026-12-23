@@ -17,6 +17,7 @@ pub mod deps;
 pub mod dhcp;
 pub mod discover;
 pub mod dns;
+pub mod exam;
 pub mod exec;
 pub mod export;
 pub mod firewall;

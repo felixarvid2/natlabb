@@ -220,6 +220,7 @@ impl eframe::App for App {
         self.live_tick(&ctx);
         self.capture_windows(&ctx);
         self.ai_windows(&ctx);
+        self.exam_guard();
         self.trace_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
