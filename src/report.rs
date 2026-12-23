@@ -279,6 +279,20 @@ fn addresses(o: &mut String, t: &Topology) {
         &["Enhet", "Gränssnitt", "Adresser", "VLAN", "Ansluten till", "Läge"],
         &rows,
     );
+    let cables: Vec<Vec<String>> = t
+        .links
+        .iter()
+        .filter_map(|l| {
+            let n = l.netem_active()?;
+            let end = |a, b: &crate::model::Endpoint| format!("{} {}", node_name(t, b.node), ifname(t, b, a));
+            Some(vec![end(&l.b, &l.a), end(&l.a, &l.b), n.label()])
+        })
+        .collect();
+    table(
+        &mut b,
+        &["Kabel från", "Till", "Egenskaper åt varje håll"],
+        &cables,
+    );
     section(o, "Adressplan", b);
 }
 
@@ -308,6 +322,31 @@ fn vlans(o: &mut String, t: &Topology) {
     let mut b = String::new();
     table(&mut b, &["VLAN", "Portar"], &rows);
     section(o, "VLAN", b);
+}
+
+/// En rad per gränssnitt som deltar i OSPF.
+fn ospf(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        let Some(ospf) = &n.ns.routing.ospf else { continue };
+        for i in &ospf.ifaces {
+            rows.push(vec![
+                n.name.clone(),
+                addr(&ospf.router_id).unwrap_or_else(|| "automatiskt".into()),
+                name(&i.iface).unwrap_or_default(),
+                crate::frr::area_of(&i.area)
+                    .map(|a| a.to_string())
+                    .unwrap_or_default(),
+                if i.cost == 0 {
+                    "automatisk".into()
+                } else {
+                    i.cost.to_string()
+                },
+                if i.passive { "passivt" } else { "aktivt" }.into(),
+            ]);
+        }
+    }
+    rows
 }
 
 fn routing(o: &mut String, t: &Topology) {
@@ -408,6 +447,11 @@ fn routing(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Enhet", "Loggserver", "Protokoll"], &logs);
+    table(
+        &mut b,
+        &["Enhet", "OSPF router-id", "Gränssnitt", "Area", "Kostnad", "Läge"],
+        &ospf(t),
+    );
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -541,6 +585,11 @@ fn firewalls(o: &mut String, t: &Topology) {
 }
 
 /// Uppgifterna om en tjänst som får visas, per slag.
+fn accounts(s: &Service) -> String {
+    let v: Vec<String> = s.accounts.iter().filter_map(|a| name(&a.name)).collect();
+    v.join(", ")
+}
+
 fn service_details(s: &Service) -> Vec<String> {
     let mut d = Vec::new();
     let mut push = |label: &str, value: String| {
@@ -619,6 +668,26 @@ fn service_details(s: &Service) -> Vec<String> {
         ServiceKind::Ntp => push("tillåtna nät", addrs(&s.allowed_networks)),
         // Communitysträngen är hemlig och visas inte.
         ServiceKind::Monitor => push("mål", addrs(&s.targets)),
+        // Lösenorden skrivs aldrig ut, bara namnen.
+        ServiceKind::Mail => {
+            push("domän", name(&s.mail_domain).unwrap_or_default());
+            push("brevlådor", accounts(s));
+        }
+        ServiceKind::Ldap => {
+            let base: Vec<String> = s
+                .base_dn
+                .split(',')
+                .filter_map(|p| Some(format!("dc={}", name(p.trim().strip_prefix("dc=")?)?)))
+                .collect();
+            push("bas-DN", base.join(","));
+            push("användare", accounts(s));
+            let groups: Vec<String> = s
+                .groups
+                .iter()
+                .filter_map(|g| Some(format!("{} ({})", name(&g.name)?, names(&g.members))))
+                .collect();
+            push("grupper", groups.join(", "));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -660,6 +729,7 @@ fn secrets(t: &Topology) -> Vec<String> {
             v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
             v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
             v.push(s.community.clone());
+            v.extend(s.accounts.iter().map(|a| a.password.clone()));
         }
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
@@ -788,6 +858,21 @@ mod tests {
     }
 
     #[test]
+    fn ospf_and_cable_properties_are_listed() {
+        let mut t = (templates::all().iter().find(|x| x.id == "ospf").unwrap().build)();
+        t.links[0].netem = Some(crate::netem::Netem {
+            delay_ms: 20,
+            ..Default::default()
+        });
+        let h = html(&t, "nu");
+        assert!(h.contains("OSPF router-id") && h.contains("0.0.0.0"));
+        assert!(h.contains("20 ms"));
+        // Utan dem finns inga tomma tabeller.
+        let h = html(&Topology::default(), "nu");
+        assert!(!h.contains("OSPF") && !h.contains("Egenskaper"));
+    }
+
+    #[test]
     fn the_lab_file_is_never_overwritten() {
         let dir = std::env::temp_dir().join(format!("natlabb-rapport-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -845,6 +930,12 @@ mod tests {
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
         let gw2 = t.add_appliance(Appliance::Vpn, [300.0, 100.0]);
         let ids = t.add_appliance(Appliance::Ids, [400.0, 0.0]);
+        let mail = t.add_appliance(Appliance::Epostserver, [400.0, 100.0]);
+        let ldap = t.add_appliance(Appliance::Katalogserver, [400.0, 200.0]);
+        for id in [mail, ldap] {
+            let a = &mut t.node_mut(id).unwrap().ns.services[0].accounts[0];
+            plant(&mut a.password, secret());
+        }
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         let ct = t.add_node(NodeKind::Container, [600.0, 0.0]);
         let az = t.add_node(NodeKind::Azure, [700.0, 0.0]);

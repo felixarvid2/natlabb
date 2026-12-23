@@ -33,8 +33,6 @@ pub const AGENT_START_NAME: &str = "natlabb-snmp-start";
 pub const SETUP_NAME: &str = "natlabb-monitor";
 /// `$0` i övervakarens startskript.
 pub const START_NAME: &str = "natlabb-monitor-start";
-/// Skripten vars sista argument innehåller communitysträngen.
-pub const SECRET_SCRIPTS: [&str; 2] = [AGENT_SETUP_NAME, SETUP_NAME];
 /// Communitysträngen när ingen har angetts.
 pub const DEFAULT_COMMUNITY: &str = "natlabb";
 /// Hur gammal en statusfil får vara (sekunder) innan den inte räknas.

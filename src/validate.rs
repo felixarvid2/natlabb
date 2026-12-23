@@ -45,6 +45,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
     check_dns(t, &mut out);
+    out.extend(
+        crate::frr::problems(t)
+            .into_iter()
+            .map(|(node, message)| Problem {
+                severity: Severity::Warning,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     out.sort_by_key(|p| p.severity);
     out
 }
@@ -1483,6 +1493,18 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // E-postserverns domän och brevlådor.
+            if s.kind == crate::model::ServiceKind::Mail {
+                for message in crate::mail::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            // Katalogserverns bas-DN, användare och grupper.
+            if s.kind == crate::model::ServiceKind::Ldap {
+                for message in crate::ldap::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {
@@ -1508,6 +1530,36 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 {
                     warning(out, Some(n.id), None, message);
                 }
+            }
+        }
+        // Brev levereras till e-postservrarnas fasta adresser, en per domän.
+        if let Some(mail) = n.ns.services.iter().find(|s| crate::mail::is_mail(s)) {
+            if crate::services::node_addr(t, n).is_none() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "E-postservern i {} har ingen fast IPv4-adress, så andra kan inte skicka brev \
+                         till den. Ge enheten en adress.",
+                        n.name
+                    ),
+                );
+            }
+            let domain = crate::mail::domain(mail);
+            if t.nodes.iter().any(|o| {
+                o.id < n.id
+                    && o.ns
+                        .services
+                        .iter()
+                        .any(|s| crate::mail::is_mail(s) && crate::mail::domain(s) == domain)
+            }) {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!("Två e-postservrar har domänen {domain}. Ge dem olika domäner."),
+                );
             }
         }
         // En databasserver kan bara frågas på en adress.
@@ -3466,6 +3518,27 @@ mod tests {
         }];
         let ps = validate(&t);
         assert!(!has(&ps, Severity::Warning, "backend"), "{ps:?}");
+    }
+
+    #[test]
+    fn mail_problems_warn_but_do_not_stop_the_build() {
+        let mut t = Topology::default();
+        for name in ["post1", "post2"] {
+            let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+            let n = t.node_mut(id).unwrap();
+            n.name = name.into();
+            n.ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Mail,
+                engine: crate::model::ServiceEngine::Postfix,
+                mail_domain: "a.lab".into(),
+                ..crate::model::Service::default()
+            }];
+        }
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "Två e-postservrar"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen brevlåda"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen fast IPv4-adress"), "{ps:?}");
+        assert!(!has_errors(&ps), "{ps:?}");
     }
 
     #[test]

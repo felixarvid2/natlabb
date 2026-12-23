@@ -165,6 +165,10 @@ pub enum Appliance {
     Databasserver,
     /// En dator med en proxyserver (Squid som standard).
     Proxyserver,
+    /// En dator med en e-postserver (Postfix och Dovecot).
+    Epostserver,
+    /// En dator med en katalogserver (OpenLDAP).
+    Katalogserver,
     /// En router med vidarebefordran, källNAT och standardbrandvägg.
     Linuxrouter,
     /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
@@ -179,12 +183,14 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 10] = [
+    pub const ALL: [Appliance; 12] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
         Appliance::Databasserver,
         Appliance::Proxyserver,
+        Appliance::Epostserver,
+        Appliance::Katalogserver,
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
         Appliance::Vpn,
@@ -201,6 +207,8 @@ impl Appliance {
             Appliance::Lastbalanserare => "Lastbalanserare",
             Appliance::Databasserver => "Databasserver",
             Appliance::Proxyserver => "Proxyserver",
+            Appliance::Epostserver => "E-postserver",
+            Appliance::Katalogserver => "Katalogserver",
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
@@ -237,6 +245,16 @@ impl Appliance {
                 "dator som förmedlar trafik",
                 "En dator med en proxyserver (Squid eller Tinyproxy) som andra datorer hämtar sidor \
                  genom. Koppla den till en switch och ange nät och blockerade domäner",
+            ),
+            Appliance::Epostserver => (
+                "dator med e-post",
+                "En dator med en e-postserver (Postfix för SMTP och Dovecot för IMAP). Ange domänen \
+                 och brevlådorna i panelen, och lägg en MX-post för domänen i labbets DNS-server",
+            ),
+            Appliance::Katalogserver => (
+                "dator med katalog",
+                "En dator med en katalogserver (OpenLDAP) med användare och grupper. Ange bas-DN och \
+                 konton i panelen, och logga in och sök med ldapsearch från en annan dator",
             ),
             Appliance::Linuxrouter => (
                 "router med NAT och brandvägg",
@@ -277,7 +295,9 @@ impl Appliance {
             | Appliance::Lastbalanserare
             | Appliance::Databasserver
             | Appliance::Proxyserver
-            | Appliance::Overvakning => NodeKind::Pc,
+            | Appliance::Overvakning
+            | Appliance::Epostserver
+            | Appliance::Katalogserver => NodeKind::Pc,
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
@@ -323,6 +343,32 @@ impl Appliance {
             Appliance::Overvakning => n.ns.services.push(Service {
                 kind: ServiceKind::Monitor,
                 engine: ServiceEngine::Netsnmp,
+                ..Service::default()
+            }),
+            Appliance::Epostserver => n.ns.services.push(Service {
+                kind: ServiceKind::Mail,
+                engine: ServiceEngine::Postfix,
+                mail_domain: "natlabb.lab".into(),
+                accounts: vec![Account {
+                    name: "anna".into(),
+                    password: "natlabb".into(),
+                    ..Account::default()
+                }],
+                ..Service::default()
+            }),
+            Appliance::Katalogserver => n.ns.services.push(Service {
+                kind: ServiceKind::Ldap,
+                engine: ServiceEngine::Slapd,
+                base_dn: crate::ldap::DEFAULT_BASE_DN.into(),
+                accounts: vec![Account {
+                    name: "anna".into(),
+                    full_name: "Anna Andersson".into(),
+                    password: "natlabb".into(),
+                }],
+                groups: vec![LdapGroup {
+                    name: "personal".into(),
+                    members: vec!["anna".into()],
+                }],
                 ..Service::default()
             }),
             // LAN på eth0 och WAN på eth1, som i academy-labbet om NAT.
@@ -413,10 +459,14 @@ pub enum ServiceKind {
     Snmp,
     /// En övervakare som frågar SNMP-agenter.
     Monitor,
+    /// En e-postserver: Postfix (SMTP) och Dovecot (IMAP).
+    Mail,
+    /// En katalogserver med OpenLDAP.
+    Ldap,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 11] = [
+    pub const ALL: [ServiceKind; 13] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -428,6 +478,8 @@ impl ServiceKind {
         ServiceKind::Syslog,
         ServiceKind::Snmp,
         ServiceKind::Monitor,
+        ServiceKind::Mail,
+        ServiceKind::Ldap,
     ];
 
     pub fn label(self) -> &'static str {
@@ -443,6 +495,8 @@ impl ServiceKind {
             ServiceKind::Syslog => "loggservern",
             ServiceKind::Snmp => "SNMP-agenten",
             ServiceKind::Monitor => "övervakningen",
+            ServiceKind::Mail => "e-postservern",
+            ServiceKind::Ldap => "katalogservern",
         }
     }
 
@@ -462,6 +516,8 @@ impl ServiceKind {
             ServiceKind::Snmp => 161,
             // Övervakaren lyssnar inte på någon port.
             ServiceKind::Monitor => 0,
+            ServiceKind::Mail => 25,
+            ServiceKind::Ldap => 389,
         }
     }
 }
@@ -501,10 +557,14 @@ pub enum ServiceEngine {
     Snmpd,
     /// Net-SNMP:s frågeverktyg (`snmpget` och `snmpwalk`).
     Netsnmp,
+    /// E-postservern Postfix (med Dovecot för IMAP).
+    Postfix,
+    /// Katalogservern OpenLDAP.
+    Slapd,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 17] = [
+    pub const ALL: [ServiceEngine; 19] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -522,6 +582,8 @@ impl ServiceEngine {
         ServiceEngine::Rsyslog,
         ServiceEngine::Snmpd,
         ServiceEngine::Netsnmp,
+        ServiceEngine::Postfix,
+        ServiceEngine::Slapd,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -545,6 +607,8 @@ impl ServiceEngine {
             ServiceEngine::Rsyslog => "rsyslogd",
             ServiceEngine::Snmpd => "snmpd",
             ServiceEngine::Netsnmp => "snmpget",
+            ServiceEngine::Postfix => "postfix",
+            ServiceEngine::Slapd => "slapd",
         }
     }
 
@@ -568,6 +632,8 @@ impl ServiceEngine {
             ServiceEngine::Rsyslog => "rsyslog",
             ServiceEngine::Snmpd => "snmpd",
             ServiceEngine::Netsnmp => "snmp",
+            ServiceEngine::Postfix => "postfix dovecot-imapd",
+            ServiceEngine::Slapd => "slapd",
         }
     }
 
@@ -590,6 +656,8 @@ impl ServiceEngine {
             ServiceEngine::Rsyslog => "rsyslog",
             ServiceEngine::Snmpd => "snmpd",
             ServiceEngine::Netsnmp => "Net-SNMP",
+            ServiceEngine::Postfix => "Postfix och Dovecot",
+            ServiceEngine::Slapd => "OpenLDAP",
         }
     }
 
@@ -618,6 +686,8 @@ impl ServiceEngine {
             ServiceEngine::Rsyslog => ServiceKind::Syslog,
             ServiceEngine::Snmpd => ServiceKind::Snmp,
             ServiceEngine::Netsnmp => ServiceKind::Monitor,
+            ServiceEngine::Postfix => ServiceKind::Mail,
+            ServiceEngine::Slapd => ServiceKind::Ldap,
         }
     }
 
@@ -639,6 +709,8 @@ impl ServiceEngine {
             ServiceEngine::Rsyslog => kind == ServiceKind::Syslog,
             ServiceEngine::Snmpd => kind == ServiceKind::Snmp,
             ServiceEngine::Netsnmp => kind == ServiceKind::Monitor,
+            ServiceEngine::Postfix => kind == ServiceKind::Mail,
+            ServiceEngine::Slapd => kind == ServiceKind::Ldap,
         }
     }
 
@@ -1006,6 +1078,18 @@ pub struct Service {
     /// Adresserna (IPv4) en övervakare frågar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<String>,
+    /// E-postserverns domän, t.ex. `norr.lab`. Tom = `natlabb.lab`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mail_domain: String,
+    /// E-postserverns brevlådor och katalogserverns användare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Account>,
+    /// Katalogserverns bas-DN. Tom = `dc=natlabb,dc=lab`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_dn: String,
+    /// Katalogserverns grupper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<LdapGroup>,
 }
 
 impl Default for Service {
@@ -1038,8 +1122,35 @@ impl Default for Service {
             ids_rules: Vec::new(),
             community: String::new(),
             targets: Vec::new(),
+            mail_domain: String::new(),
+            accounts: Vec::new(),
+            base_dn: String::new(),
+            groups: Vec::new(),
         }
     }
+}
+
+/// Ett konto i en tjänst: en brevlåda på e-postservern eller en användare i
+/// katalogservern.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Account {
+    /// Inloggningsnamnet, t.ex. `anna`.
+    pub name: String,
+    /// Fullständigt namn. Tomt = inloggningsnamnet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub full_name: String,
+    /// Lösenordet. Tomt = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
+}
+
+/// En grupp i katalogservern.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct LdapGroup {
+    pub name: String,
+    /// Användarnamnen som ingår.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1256,6 +1367,9 @@ pub struct NsConfig {
     /// efter adresserna och rutterna, se `crate::services`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Service>,
+    /// Dynamisk routing (OSPF) med FRR, se `crate::frr`.
+    #[serde(default, skip_serializing_if = "crate::frr::Routing::is_empty")]
+    pub routing: crate::frr::Routing,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -1322,6 +1436,7 @@ impl Default for NsConfig {
             syslog_server: String::new(),
             syslog_tcp: false,
             services: Vec::new(),
+            routing: Default::default(),
         }
     }
 }
