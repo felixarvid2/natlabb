@@ -2,12 +2,14 @@
 //! `NATLABB_REAL=1` som root (se `common::real`).
 
 mod common;
+#[path = "common/procs.rs"]
+mod procs;
 
 use std::time::Duration;
 
 use common::*;
 use natlabb::model::{Auto6, NodeKind, RaServer, Route, Topology};
-use natlabb::{deps, dhcp, inspect, pathtrace, templates};
+use natlabb::{deps, dhclient, dhcp, inspect, pathtrace, templates};
 
 /// Finns IPv6 i kärnan och programmen som behövs? Annars skrivs en notis.
 fn have(test: &str, programs: &[&str]) -> bool {
@@ -166,10 +168,6 @@ fn dualstack_template_with_slaac() {
 }
 
 /// DHCPv6: klienten får en adress ur poolen och når ett annat nät.
-///
-/// Misslyckas på en dator där AppArmor-profilen för `dhclient` är påslagen
-/// (Ubuntu): klienten får då varken köra Nätlabbs skript eller skriva sina
-/// filer. Det gäller även IPv4-klienten.
 #[test]
 fn dhcp6_client_gets_an_address() {
     let test = "dhcp6_client_gets_an_address";
@@ -195,6 +193,8 @@ fn dhcp6_client_gets_an_address() {
     let a1 = address_in("pc1", "eth0", "fd00:1:");
     let a2 = address_in("pc2", "eth0", "fd00:2::1");
     default_route6("pc2");
+    let (pid, leases_file) = dhclient::paths("pc2", "eth0", true);
+    procs::check_dhclient_profile(&pid);
     let o = ping_ok("pc2", &a1);
     assert!(o.ok, "DHCPv6-klienten nådde inte pc1: {}", o.text());
 
@@ -208,6 +208,14 @@ fn dhcp6_client_gets_an_address() {
 
     lab.teardown();
     assert!(!netns_exists("pc2"));
+    assert!(procs::with_arg(&pid).is_empty(), "dhclient lever kvar");
+    let helper = dhclient::apply_pid("pc2", "eth0", true);
+    wait_for("att hjälpslingan slutar", || {
+        procs::with_arg(&helper).is_empty().then_some(())
+    });
+    for f in [&pid, &leases_file, &helper] {
+        assert!(!std::path::Path::new(f).exists(), "{f} finns kvar");
+    }
 }
 
 /// Annonser på ett VLAN-gränssnitt, och en router som själv är SLAAC-klient

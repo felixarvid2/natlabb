@@ -15,6 +15,7 @@ pub mod company;
 pub mod container;
 pub mod control;
 pub mod deps;
+pub mod dhclient;
 pub mod dhcp;
 pub mod discover;
 pub mod dns;

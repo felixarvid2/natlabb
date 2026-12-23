@@ -173,7 +173,7 @@ fn pidfile(a: &[&str]) -> Option<String> {
         if let Some(p) = t.strip_prefix("--pid-file=") {
             return Some(p.to_string());
         }
-        if t.starts_with(dhcp::RUN_DIR) && t.ends_with(".pid") {
+        if (t.starts_with(dhcp::RUN_DIR) || t.starts_with(crate::dhclient::PREFIX)) && t.ends_with(".pid") {
             return Some(t.to_string());
         }
     }
@@ -382,6 +382,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        ["sh", "-c", _, crate::dhclient::APPLY_NAME, fam, iface, _, pid] => {
+            // Hjälpslingan stoppas, tillsammans med klienten, utanför namnrymden.
+            i.res = Some(Resource::new(ResKind::Process, &base(pid), ns));
+            i.effect = Effect::Create;
+            let node = ns.unwrap_or_default();
+            i.undo = Some(crate::dhclient::stop_argv(node, iface, *fam == "6"));
+        }
         [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
         ["sh", "-c", script, ..] if *script == crate::frr::setup_script() => {
             // Skriptet skriver nodens FRR-konfiguration.

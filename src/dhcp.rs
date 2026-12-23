@@ -8,10 +8,11 @@
 //! - **IPv6:** `NsConfig::ra` byggs som en egen `dnsmasq` som skickar router
 //!   advertisements (SLAAC) och vid behov delar ut adresser med DHCPv6.
 //!   Gränssnitt med `Iface::auto6` tar emot dem: SLAAC i kärnan, DHCPv6 med
-//!   `dhclient -6`.
+//!   `dhclient -6` (se `crate::dhclient`).
 //! - **Relä:** `NsConfig::dhcp_relay` byggs som en egen `dnsmasq --dhcp-relay`.
 //! - **Klient:** ett gränssnitt med `Iface::dhcp` får en DHCP-klient i
 //!   namnrymden (`dhclient`, annars `udhcpc` eller `dhcpcd`, se `client_argv`).
+//!   `dhclient` körs utan skript och med en hjälpslinga, se `crate::dhclient`.
 //!
 //! Lånen och DORA-stegen (Discover, Offer, Request, Ack) läses ur dnsmasqs
 //! lånefil och logg med `parse_leases` och `parse_log`, så att GUI:t kan visa
@@ -51,7 +52,7 @@ pub fn installed_client() -> Option<Client> {
     .map(|(c, _)| c)
 }
 
-/// Skriptet klienterna kör när de fått (eller tappat) ett lån. Det sätter
+/// Skriptet `udhcpc` och `dhcpcd` kör när de fått (eller tappat) ett lån. Det sätter
 /// bara adress och standardrutt i klientens egen namnrymd och rör aldrig
 /// `/etc/resolv.conf` (som är gemensam för hela datorn, till skillnad från
 /// nätverksnamnrymderna).
@@ -117,7 +118,8 @@ pub fn relay_paths(node: &str) -> (String, String) {
     )
 }
 
-/// Sökvägar för en DHCP-klient på `iface` i `node`: (pid-fil, lånefil/logg).
+/// Sökvägar för `udhcpc` eller `dhcpcd` på `iface` i `node`: (pid-fil,
+/// lånefil/logg). `dhclient`s filer finns i `crate::dhclient`.
 pub fn client_paths(node: &str, iface: &str) -> (String, String) {
     (
         format!("{RUN_DIR}/{node}.{iface}.client.pid"),
@@ -285,23 +287,11 @@ pub fn relay_argv_with(node: &Node, addr_of: &dyn Fn(&str) -> Option<String>) ->
 
 /// argv som startar en DHCP-klient på `iface` (i bakgrunden, med pid-fil).
 pub fn client_argv(client: Client, node: &str, iface: &str) -> Vec<String> {
-    let (pid, leases) = client_paths(node, iface);
+    let (pid, _) = client_paths(node, iface);
     let script = client_script_path();
     let v: Vec<&str> = match client {
-        Client::Dhclient => vec![
-            "dhclient",
-            "-4",
-            "-nw",
-            "-pf",
-            &pid,
-            "-lf",
-            &leases,
-            "-cf",
-            "/dev/null",
-            "-sf",
-            &script,
-            iface,
-        ],
+        // Håller sig inom AppArmor-profilen, se `crate::dhclient`.
+        Client::Dhclient => return crate::dhclient::client_argv(node, iface, false),
         Client::Udhcpc => vec!["udhcpc", "-b", "-p", &pid, "-i", iface, "-s", &script],
         // dhcpcd saknar flagga för pid-fil (en enda `/run/dhcpcd/pid`), så pid:en kopieras.
         Client::Dhcpcd => {
@@ -323,14 +313,6 @@ pub fn ra_paths(node: &str) -> (String, String, String) {
         format!("{RUN_DIR}/{node}.ra.pid"),
         format!("{RUN_DIR}/{node}.ra.leases"),
         format!("{RUN_DIR}/{node}.ra.log"),
-    )
-}
-
-/// Sökvägar för en DHCPv6-klient på `iface` i `node`: (pid-fil, lånefil).
-pub fn client6_paths(node: &str, iface: &str) -> (String, String) {
-    (
-        format!("{RUN_DIR}/{node}.{iface}.client6.pid"),
-        format!("{RUN_DIR}/{node}.{iface}.client6.leases"),
     )
 }
 
@@ -418,69 +400,6 @@ fn ra_lease(s: &RaServer) -> u32 {
     } else {
         s.lease_secs
     }
-}
-
-/// Skriptet `dhclient -6` kör. Rutten kommer från routerns router
-/// advertisements, så bara adressen sätts här.
-pub const CLIENT6_SCRIPT: &str = r#"#!/bin/sh
-# Nätlabb: DHCPv6-klientens skript (dhclient -6). Sätter adressen i
-# namnrymden, men skriver aldrig /etc/resolv.conf.
-ifc="$interface"
-case "$reason" in
-  PREINIT6)
-    ip link set "$ifc" up
-    ;;
-  BOUND6|REBOOT6|RENEW6|REBIND6)
-    if [ -n "$new_ip6_address" ]; then
-      ip -6 addr replace "$new_ip6_address/${new_ip6_prefixlen:-128}" dev "$ifc" nodad
-    fi
-    ;;
-  EXPIRE6|RELEASE6|STOP6)
-    if [ -n "$old_ip6_address" ]; then
-      ip -6 addr del "$old_ip6_address/${old_ip6_prefixlen:-128}" dev "$ifc" 2>/dev/null
-    fi
-    ;;
-esac
-exit 0
-"#;
-
-/// Där `CLIENT6_SCRIPT` läggs av planen.
-pub fn client6_script_path() -> String {
-    format!("{RUN_DIR}/client6-script.sh")
-}
-
-/// argv som skapar katalogen och skriver DHCPv6-klientens skript.
-pub fn setup6_argv() -> Vec<String> {
-    vec![
-        "sh".into(),
-        "-c".into(),
-        format!(
-            "mkdir -p {RUN_DIR} && cat > {path} <<'NATLABB_EOF'\n{CLIENT6_SCRIPT}NATLABB_EOF\nchmod 755 {path}",
-            path = client6_script_path()
-        ),
-    ]
-}
-
-/// argv som startar en DHCPv6-klient på `iface` (i bakgrunden, med pid-fil).
-/// Bara `dhclient` stöds.
-pub fn client6_argv(node: &str, iface: &str) -> Vec<String> {
-    let (pid, leases) = client6_paths(node, iface);
-    [
-        "dhclient",
-        "-6",
-        "-nw",
-        "-pf",
-        &pid,
-        "-lf",
-        &leases,
-        "-cf",
-        "/dev/null",
-        "-sf",
-        &client6_script_path(),
-        iface,
-    ]
-    .map(String::from)
-    .to_vec()
 }
 
 /// sysctl som får `iface` att ta emot router advertisements. `autoconf` är
@@ -824,13 +743,10 @@ mod tests {
         assert_eq!(&d[..2], ["dhclient", "-4"]);
         assert!(
             d.windows(2)
-                .any(|w| w == ["-pf", "/run/natlabb/dhcp/pc1.eth0.client.pid"])
+                .any(|w| w == ["-pf", "/run/dhclient-natlabb-pc1.eth0.pid"])
         );
         assert!(d.contains(&"-nw".to_string()) && d.last().unwrap() == "eth0");
-        assert!(
-            d.windows(2)
-                .any(|w| w == ["-sf", "/run/natlabb/dhcp/client-script.sh"])
-        );
+        assert!(d.windows(2).any(|w| w == ["-sf", "/bin/true"]));
         let u = client_argv(Client::Udhcpc, "pc1", "eth0");
         assert_eq!(u[0], "udhcpc");
         assert!(u.windows(2).any(|w| w == ["-i", "eth0"]) && u.contains(&"-b".to_string()));

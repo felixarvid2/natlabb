@@ -359,9 +359,18 @@ fn run_path_ok(p: &str) -> bool {
         .is_some_and(|r| !r.is_empty() && path_clean(p) && !p.contains(' '))
 }
 
+/// Pid-filen för DHCP-hjälpslingan.
+fn apply_pid_ok(p: &str) -> bool {
+    run_path_ok(p) && p.ends_with(".apply.pid")
+}
+
 /// En pid-fil som `pkill -F` och tjänsterna får röra.
 fn pid_path_ok(p: &str) -> bool {
-    (run_path_ok(p) || crate::services::path_ok(p) || crate::services::bind_path_ok(p)) && p.ends_with(".pid")
+    (run_path_ok(p)
+        || crate::dhclient::path_ok(p, ".pid")
+        || crate::services::path_ok(p)
+        || crate::services::bind_path_ok(p))
+        && p.ends_with(".pid")
 }
 
 /// `.deb` som får installeras: under `/tmp`, `/var/tmp` eller i en katalog som
@@ -1771,27 +1780,24 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
     Ok(())
 }
 
+/// `dhclient` får bara köras inom sin AppArmor-profil: utan eget skript och
+/// med filer som profilen tillåter (se `crate::dhclient`).
 fn dhclient(args: &[String]) -> R {
-    // DHCPv6 har ett eget skript.
-    let script = if args.iter().any(|a| a == "-6") {
-        crate::dhcp::client6_script_path()
-    } else {
-        crate::dhcp::client_script_path()
-    };
     let mut i = 0;
     let mut ifaces = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-4" | "-6" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
-            "-pf" | "-lf" => {
+            flag @ ("-pf" | "-lf") => {
                 let v = args.get(i + 1).ok_or("saknar fil")?;
-                if !run_path_ok(v) {
-                    return Err("dhclient-filer måste ligga under /run/natlabb/dhcp".into());
+                let ext = if flag == "-pf" { ".pid" } else { ".leases" };
+                if !crate::dhclient::path_ok(v, ext) {
+                    return Err("dhclient-filer måste heta /run/dhclient-natlabb-...".into());
                 }
                 i += 1;
             }
             "-cf" if args.get(i + 1).map(String::as_str) == Some("/dev/null") => i += 1,
-            "-sf" if args.get(i + 1) == Some(&script) => i += 1,
+            "-sf" if args.get(i + 1).map(String::as_str) == Some(crate::dhclient::NO_SCRIPT) => i += 1,
             "-cf" | "-sf" => return Err("dhclient -cf/-sf har ett värde som inte är tillåtet".into()),
             a if a.starts_with('-') => return Err(format!("dhclient-flaggan {} är inte tillåten", short(a))),
             a => {
@@ -2232,6 +2238,8 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     DhcpSetup,
+    DhcpApply,
+    DhcpStop,
     ServiceSetup,
     ServiceStop,
     DnsSetup,
@@ -2289,7 +2297,8 @@ fn scripts() -> &'static [(String, Script)] {
             }
         };
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
-        add(crate::dhcp::setup6_argv(), Script::DhcpSetup);
+        add(crate::dhclient::apply_argv("n", "eth0", false), Script::DhcpApply);
+        add(crate::dhclient::stop_argv("n", "eth0", false), Script::DhcpStop);
         add(
             ["sh", "-c", crate::services::setup_script()]
                 .map(String::from)
@@ -2599,6 +2608,33 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Err("skriptet tar inga argument".into())
             }
         }
+        // Hjälpslingan ändrar adresser, så den får bara köras i en namnrymd.
+        Script::DhcpApply => match rest {
+            [n, fam, iface, leases, pid] if n == crate::dhclient::APPLY_NAME => {
+                need_ns(ctx, "DHCP-hjälpen")?;
+                need_name("Gränssnittet", iface)?;
+                if matches!(fam.as_str(), "4" | "6")
+                    && crate::dhclient::path_ok(leases, ".leases")
+                    && apply_pid_ok(pid)
+                {
+                    Ok(())
+                } else {
+                    Err("DHCP-hjälpen har fel familj eller filnamn".into())
+                }
+            }
+            _ => Err("DHCP-hjälpen tar familj, gränssnitt, lånefil och pid-fil".into()),
+        },
+        Script::DhcpStop => match rest {
+            [n, apply, pid, leases]
+                if n == crate::dhclient::STOP_NAME
+                    && apply_pid_ok(apply)
+                    && crate::dhclient::path_ok(pid, ".pid")
+                    && crate::dhclient::path_ok(leases, ".leases") =>
+            {
+                Ok(())
+            }
+            _ => Err("DHCP-stoppet tar bara Nätlabbs egna klientfiler".into()),
+        },
         Script::ServiceSetup => {
             let [n, dir, conf, page] = rest else {
                 return Err("tjänsteskriptet tar katalog, konfiguration och startsida".into());
@@ -4691,6 +4727,48 @@ mod tests {
         deny("dhclient -sf /tmp/x.sh eth0");
         deny("dhclient -pf /etc/x eth0");
         deny("udhcpc -s /tmp/x -i eth0");
+        // dhclient: bara filer inom AppArmor-profilen och inget eget skript.
+        let ns = "ip netns exec pc1 dhclient -4 -nw";
+        let pid = "-pf /run/dhclient-natlabb-pc1.eth0.pid";
+        let lf = "-lf /run/dhclient-natlabb-pc1.eth0.leases";
+        ok(&format!("{ns} {pid} {lf} -cf /dev/null -sf /bin/true eth0"));
+        deny(&format!("{ns} {pid} {lf} -sf /bin/sh eth0"));
+        deny(&format!(
+            "{ns} {pid} {lf} -sf /run/natlabb/dhcp/client-script.sh eth0"
+        ));
+        deny(&format!("{ns} -pf /run/dhclient.pid {lf} eth0"));
+        deny(&format!("{ns} -pf /run/natlabb/dhcp/a.pid {lf} eth0"));
+        deny(&format!(
+            "{ns} {pid} -lf /run/dhclient-natlabb-a/../../etc/x.leases eth0"
+        ));
+        deny(&format!("{ns} {pid} -lf /run/dhclient-natlabb-x.pid eth0"));
+        // Hjälpslingan och stoppet: exakt skript, exakta filnamn.
+        for v6 in [false, true] {
+            let a = in_ns("pc1", crate::dhclient::apply_argv("pc1", "eth0", v6));
+            let d = crate::dhclient::stop_argv("pc1", "eth0", v6);
+            all_ok("dhclient", &[a.clone(), d.clone()]);
+            assert!(check(&crate::dhclient::apply_argv("pc1", "eth0", v6)).is_err());
+            let mut bad = a.clone();
+            let n = bad.len();
+            bad[n - 2] = "/etc/shadow".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a.clone();
+            bad[n - 1] = "/run/natlabb/dhcp/pc1.pid".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a.clone();
+            bad[n - 4] = "5".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a;
+            bad[n - 6].push_str("\nreboot");
+            assert!(check(&bad).is_err());
+            let mut bad = d.clone();
+            let n = bad.len();
+            bad[n - 1] = "/etc/passwd".into();
+            assert!(check(&bad).is_err());
+            let mut bad = d;
+            bad[n - 3] = "/run/natlabb/dhcp/x.pid".into();
+            assert!(check(&bad).is_err());
+        }
     }
 
     #[test]

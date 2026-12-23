@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use crate::azure::{self, Overlay};
 use crate::container;
+use crate::dhclient;
 use crate::dhcp;
 use crate::dns;
 use crate::frr;
@@ -1179,6 +1180,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             c.push(in_ns_v(ns, a));
         }
         for i in dhcp_client_ifaces(t, n) {
+            // `dhclient` sätter inget själv: hjälpslingan startas först.
+            if client == dhcp::Client::Dhclient {
+                c.push(in_ns_v(ns, dhclient::apply_argv(&n.name, &i, false)));
+            }
             c.push(in_ns_v(ns, dhcp::client_argv(client, &n.name, &i)));
         }
         if t.ipv6_on(n.id)
@@ -1186,15 +1191,12 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         {
             c.push(in_ns_v(ns, a));
         }
-        let auto = auto6_ifaces(t, n);
-        if auto.iter().any(|(_, a)| *a == Auto6::Dhcp6) {
-            c.push(cmd_v(dhcp::setup6_argv()));
-        }
-        for (i, mode) in auto {
+        for (i, mode) in auto6_ifaces(t, n) {
             let autoconf = mode == Auto6::Slaac;
             c.push(in_ns_v(ns, dhcp::accept_ra_argv(&i, autoconf, n.ns.forwarding)));
             if mode == Auto6::Dhcp6 {
-                c.push(in_ns_v(ns, dhcp::client6_argv(&n.name, &i)));
+                c.push(in_ns_v(ns, dhclient::apply_argv(&n.name, &i, true)));
+                c.push(in_ns_v(ns, dhclient::client_argv(&n.name, &i, true)));
             }
         }
     }
@@ -1727,6 +1729,7 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     let dirty = |id: NodeId| sel.node(id);
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
+    let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
     let mut c = Vec::new();
     let mut files: Vec<String> = Vec::new();
     let (mut any, mut all) = (false, true);
@@ -1749,18 +1752,26 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
             let (pid, log) = dhcp::relay_paths(&n.name);
             stop(pid, &[log]);
         }
-        for i in dhcp_client_ifaces(t, n) {
-            let (pid, leases) = dhcp::client_paths(&n.name, &i);
-            stop(pid, &[leases]);
+        if client != dhcp::Client::Dhclient {
+            for i in dhcp_client_ifaces(t, n) {
+                let (pid, leases) = dhcp::client_paths(&n.name, &i);
+                stop(pid, &[leases]);
+            }
         }
         if !n.ns.ra.is_empty() {
             let (pid, leases, log) = dhcp::ra_paths(&n.name);
             stop(pid, &[leases, log]);
         }
+        // `dhclient` och hjälpslingan stoppas av ett eget skript, som också
+        // tar bort deras filer.
+        if client == dhcp::Client::Dhclient {
+            for i in dhcp_client_ifaces(t, n) {
+                c.push(ign(cmd_v(dhclient::stop_argv(&n.name, &i, false))));
+            }
+        }
         for (i, mode) in auto6_ifaces(t, n) {
             if mode == Auto6::Dhcp6 {
-                let (pid, leases) = dhcp::client6_paths(&n.name, &i);
-                stop(pid, &[leases]);
+                c.push(ign(cmd_v(dhclient::stop_argv(&n.name, &i, true))));
             }
         }
     }
@@ -3697,6 +3708,10 @@ mod tests {
         (t, r, pc)
     }
 
+    fn is_client_stop(line: &str) -> bool {
+        line.contains(dhclient::STOP_NAME) && line.contains("/run/dhclient-natlabb-dt-pc.eth0.pid")
+    }
+
     fn client() -> dhcp::Client {
         dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient)
     }
@@ -3720,8 +3735,12 @@ mod tests {
         assert!(l[1].contains("--dhcp-range=set:n0,192.168.10.100,192.168.10.110,255.255.255.0,3600s"));
         assert!(l[1].contains("--dhcp-option=tag:n0,3,192.168.10.1"));
         let c = cmd_line(&dhcp::client_argv(client(), "dt-pc", "eth0"));
-        assert_eq!(l[2], format!("ip netns exec dt-pc {c}"));
-        assert_eq!(l.len(), 3);
+        assert_eq!(l.last().unwrap(), &format!("ip netns exec dt-pc {c}"));
+        // Med dhclient startas hjälpslingan först.
+        if client() == dhcp::Client::Dhclient {
+            assert!(l[2].contains(dhclient::APPLY_NAME), "{l:?}");
+            assert_eq!(l.len(), 4);
+        }
         // Skriptet visas som en heredoc, inte som en lång citerad sträng.
         let sh = to_shell_script(
             &Plan {
@@ -3790,10 +3809,7 @@ mod tests {
             .iter()
             .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-r.pid")
             .unwrap();
-        let stop_cli = v
-            .iter()
-            .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid")
-            .unwrap();
+        let stop_cli = v.iter().position(|x| is_client_stop(x)).unwrap();
         assert!(stop_srv < first_ns && stop_cli < first_ns);
         assert!(v.contains(&"rm -rf /run/natlabb/dhcp".to_string()));
         assert!(v.contains(&"rmdir /run/natlabb".to_string()));
@@ -3837,7 +3853,7 @@ mod tests {
         let mut new2 = old.clone();
         new2.links[1].b.iface.mtu = Some(1400);
         let v = dp(&old, &new2);
-        assert!(v.contains(&"pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid".to_string()));
+        assert!(v.iter().any(|x| is_client_stop(x)));
         assert!(!v.iter().any(|x| x.contains("dt-r.pid")));
         let c = cmd_line(&dhcp::client_argv(client(), "dt-pc", "eth0"));
         assert!(v.contains(&format!("ip netns exec dt-pc {c}")));

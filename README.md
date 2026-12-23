@@ -149,7 +149,7 @@ Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett 
 - **Gateway** och **DNS**, som följer med svaret till klienten. En tom DNS-lista betyder labbets DNS-server, om labbet har någon (se [DNS-server](#dns-server)).
 - **Lease-tid:** hur länge en klient får behålla adressen.
 
-Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
+Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. dhclient körs utan skript (`-sf /bin/true`) och med filer under `/run/dhclient-natlabb-*`, så att Ubuntus AppArmor-profil gäller utan ändringar; adressen och standardrutten sätts av en liten hjälpprocess i samma namnrymd som läser lånefilen. `udhcpc` och `dhcpcd` använder i stället ett skript under `/run`, som inte går att köra om `/run` är `noexec` (inte provat). Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
 
 Ligger servern på ett annat nät sätter du en **DHCP-relä** på routern. Ange vilka gränssnitt som ska vidarebefordra och serverns IP-adress.
 
@@ -798,7 +798,7 @@ Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir r
 - Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. NAT och portvidarebefordran finns bara i IPv4; standardbrandväggen nekar IPv6 in från WAN.
 - **Följ vägen**, **Sök fel** och paketflödet hanterar båda familjerna. För IPv6 visas grannupptäckten (ND) i stället för ARP. Har en enhet IPv6-inställningar medan IPv6 är avstängt varnar Nätlabb, med en knapp som slår på det.
 - **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
-- **DHCPv6-klienten fungerar inte när AppArmor skyddar `dhclient`** (som i Ubuntu): profilen låter den inte köra Nätlabbs skript eller skriva sina filer, så datorn får ingen adress. Det gäller även IPv4-klienten. Använd SLAAC där.
+- DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.
 - Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), automatisk adressering ger bara IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
 
 ## Felsök nätet

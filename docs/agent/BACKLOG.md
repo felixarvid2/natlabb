@@ -806,15 +806,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   väg/felsökning/paketflöde (ND), avläsning, översikt, inspektor och MCP. Gränser: ingen NAT66,
   automatiska adresser bara IPv4, liveinfons regelräknare bara IPv4, fångstavläsningen tolkar inte IPv6.
   Det riktiga testet (tests/real_ipv6.rs) kördes i VM:en.
-- [ ] (claimed: claude) IPv6: SLAAC, router advertisements och DHCPv6.
+- [x] IPv6: SLAAC, router advertisements och DHCPv6.
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som
   delats ut. Mall "Dual stack" (IPv4 och IPv6), CLI/MCP, README och ett riktigt test för båda sätten.
-  Delvis klart: annonser, SLAAC, DHCPv6-servern, `auto6` per gränssnitt, liveinfo, mallen Dual stack
-  (SLAAC), CLI/MCP och README. SLAAC-testet i tests/real_ra.rs går igenom i VM:en.
-  Kvar: DHCPv6-klienten. Ubuntus AppArmor-profil för `dhclient` låter den inte köra Nätlabbs skript
-  eller skriva sina filer under /run/natlabb/dhcp, så `dhcp6_client_gets_an_address` misslyckas.
-  IPv4-klienten nekas på samma sätt (fel som fanns redan). Kräver ett beslut om hur klienten ska få köras.
+  Klart: annonser, SLAAC, DHCPv6, `auto6` per gränssnitt, liveinfo, mallen Dual stack (SLAAC),
+  CLI/MCP, rapport och README. `dhclient` (v4 och v6) körs inom Ubuntus AppArmor-profil utan skript,
+  och en hjälpslinga sätter adressen. Gränser: ett lån som tas tillbaka i förtid ligger kvar tills det
+  går ut; `udhcpc`/`dhcpcd` kör fortfarande ett skript under /run (inte provat på `noexec`).
+  De riktiga testerna (tests/real_ra.rs, tests/real_dhcp.rs) kördes i VM:en med profilen tvingande.
 - [ ] (claimed: claude) Redundant gateway med VRRP (keepalived).
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
