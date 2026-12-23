@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 45] = [
+static TOOLS: [Tool; 46] = [
     tool(
         "ip",
         "iproute2",
@@ -122,7 +122,12 @@ static TOOLS: [Tool; 45] = [
         "kör DNS-server-tjänster med Bind9 i labben",
         false,
     ),
-    tool("dhclient", "isc-dhcp-client", "DHCP-klient i datorerna", false),
+    tool(
+        "dhclient",
+        "isc-dhcp-client",
+        "DHCP-klient i datorerna (krävs för DHCPv6 och där /run är noexec)",
+        false,
+    ),
     tool("wireshark", "wireshark", "Wireshark för paketfångst", false),
     tool(
         "ethtool",
@@ -176,7 +181,13 @@ static TOOLS: [Tool; 45] = [
     tool(
         "zebra",
         "frr",
-        "dynamisk routing (OSPF) på labbets routrar, med FRR",
+        "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
+        false,
+    ),
+    tool(
+        "keepalived",
+        "keepalived",
+        "redundant gateway (VRRP) på labbets routrar",
         false,
     ),
     tool(

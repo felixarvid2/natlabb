@@ -1,7 +1,7 @@
 //! Nätlabb: bygg riktiga virtuella nät i Linux från en ritad topologi.
 
 // MCP-schemats `json!` är djupt nästlat (alla fält i `set_device`).
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 pub mod academy;
 pub mod addressing;
@@ -47,6 +47,7 @@ pub mod postgres;
 pub mod preview;
 pub mod proxy;
 pub mod report;
+pub mod routing;
 pub mod scenario;
 pub mod services;
 pub mod stats;
@@ -57,6 +58,7 @@ pub mod update;
 pub mod validate;
 pub mod vm;
 pub mod vpn;
+pub mod vrrp;
 
 #[cfg(feature = "gui")]
 pub mod gui;

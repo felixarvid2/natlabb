@@ -1481,7 +1481,19 @@ impl<'a> Sim<'a> {
             let next_hint = hops.get(i + 1).map(|h| h.in_iface.clone()).unwrap_or_default();
             let me = self.make_end(cur, hop.links[0], &hop.out_iface);
             let nx = self.make_end(end_node, last_link, &next_hint);
-            // Adresser: ett par i samma nät; helst målet i nästa ände.
+            // Adresser: ett par i samma nät; helst målet i nästa ände, sedan
+            // gatewayen (som kan vara en virtuell adress med VRRP).
+            let gw = self
+                .t
+                .node(cur)
+                .and_then(|n| n.ns.gateway.trim().parse::<IpAddr>().ok());
+            let vips: Vec<(IpAddr, u8)> = self.t.node(end_node).map_or_else(Vec::new, |n| {
+                n.ns.vrrp
+                    .iter()
+                    .filter_map(|v| crate::vrrp::parse_address(&v.address))
+                    .map(|(ip, len)| (ip.into(), len))
+                    .collect()
+            });
             let v6 = pkt.dst.is_ipv6();
             let pair = me
                 .addrs
@@ -1491,6 +1503,7 @@ impl<'a> Sim<'a> {
                     nx.addrs
                         .iter()
                         .find(|b| b.0 == pkt.dst && same_net(*a, b.0))
+                        .or_else(|| vips.iter().find(|b| Some(b.0) == gw && same_net(*a, b.0)))
                         .or_else(|| nx.addrs.iter().find(|b| same_net(*a, b.0)))
                         .map(|b| (a.0, b.0))
                 })

@@ -44,11 +44,13 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_ra(t, &mut out);
+    check_dhcp_client(t, crate::dhcp::installed_client(), &mut out);
     check_services(t, &mut out);
     check_dns(t, &mut out);
     out.extend(
         crate::frr::problems(t)
             .into_iter()
+            .chain(crate::vrrp::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,
                 message,
@@ -1841,6 +1843,41 @@ fn check_ra(t: &Topology, out: &mut Vec<Problem>) {
     }
 }
 
+/// Säger till när datorn saknar en DHCP-klient som labbets gränssnitt kan
+/// använda. `client` är den som finns installerad.
+fn check_dhcp_client(t: &Topology, client: Option<crate::dhcp::Client>, out: &mut Vec<Problem>) {
+    use crate::dhcp::Client;
+    if client == Some(Client::Dhclient) {
+        return;
+    }
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let ends = t.links_of(n.id).filter_map(|l| l.ends_for(n.id));
+        let (mut v4, mut v6) = (false, false);
+        for (ep, _) in ends {
+            v4 |= ep.iface.dhcp;
+            v6 |= ep.iface.auto6 == Auto6::Dhcp6 && !n.ns.disable_ipv6;
+        }
+        let why = if v6 {
+            "DHCPv6 fungerar bara med dhclient"
+        } else if !v4 {
+            continue;
+        } else if client.is_some() {
+            "udhcpc och dhcpcd kör ett skript under /run, som oftast är monterad noexec"
+        } else {
+            "ingen annan DHCP-klient finns heller"
+        };
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "dhclient är inte installerat, så `{}` kan bli utan adress: {why}. Installera paketet isc-dhcp-client.",
+                n.name
+            ),
+        );
+    }
+}
+
 fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
     // DHCP på ändar som inte kan ha det.
     for l in &t.links {
@@ -3465,7 +3502,12 @@ mod tests {
     #[test]
     fn dhcp_good_setup_is_clean() {
         let (t, ..) = dhcp_net();
-        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        // Att dhclient saknas på just den här datorn är ingen brist i nätet.
+        let found: Vec<_> = validate(&t)
+            .into_iter()
+            .filter(|p| !p.message.contains("är inte installerat"))
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -4003,5 +4045,29 @@ mod tests {
             !has(&ps, Severity::Warning, "passar inte till tjänsteslaget"),
             "{ps:?}"
         );
+    }
+
+    #[test]
+    fn missing_dhclient_is_reported() {
+        use crate::dhcp::Client;
+        let mut t = Topology::default();
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let l = t.add_link(pc, r);
+        let check = |t: &Topology, c: Option<Client>| {
+            let mut out = Vec::new();
+            check_dhcp_client(t, c, &mut out);
+            out.into_iter().map(|p| p.message).collect::<Vec<_>>()
+        };
+        assert!(check(&t, None).is_empty());
+        t.link_mut(l).unwrap().a.iface.dhcp = true;
+        assert!(check(&t, Some(Client::Dhclient)).is_empty());
+        assert!(check(&t, Some(Client::Udhcpc))[0].contains("noexec"));
+        assert!(check(&t, None)[0].contains("isc-dhcp-client"));
+        let iface = &mut t.link_mut(l).unwrap().a.iface;
+        iface.dhcp = false;
+        iface.auto6 = Auto6::Dhcp6;
+        t.node_mut(pc).unwrap().ns.disable_ipv6 = false;
+        assert!(check(&t, Some(Client::Dhcpcd))[0].contains("DHCPv6"));
     }
 }

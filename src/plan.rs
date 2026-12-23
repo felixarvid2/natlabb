@@ -26,6 +26,7 @@ use crate::portsecurity;
 use crate::services;
 use crate::syslog;
 use crate::vpn;
+use crate::vrrp;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -1130,6 +1131,18 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Dynamisk routing", c));
 
+    // Virtuella gatewayadresser: keepalived lägger dem själv.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| vrrp::enabled(n) && (sel.node(n.id) || sel.vrrp.contains(&n.id)))
+    {
+        c.push(cmd_v(vrrp::setup_argv(n)));
+        c.push(in_ns_v(n.netns(), vrrp::start_argv(&n.name)));
+    }
+    steps.extend(step("Redundant gateway", c));
+
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
@@ -1419,6 +1432,8 @@ struct Sel {
     ps: HashSet<NodeId>,
     /// Orörda noder vars routingdemoner ska startas om.
     frr: HashSet<NodeId>,
+    /// Orörda noder vars keepalived ska startas om.
+    vrrp: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -1432,6 +1447,7 @@ impl Sel {
             svc: HashSet::new(),
             ps: HashSet::new(),
             frr: HashSet::new(),
+            vrrp: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -1450,6 +1466,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
+    let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
             None => {
@@ -1487,6 +1504,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // sättas om, så noden byggs om.
                 // Routingen startas om nedan om konfigurationen ändras, inte noden.
                 o2.ns.routing = n.ns.routing.clone();
+                // keepalived startas om för sig, inte noden.
+                o2.ns.vrrp = n.ns.vrrp.clone();
+                if o.ns.vrrp != n.ns.vrrp {
+                    vrrp_changed.insert(o.id);
+                }
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n
                     || old.ipv6_on(o.id) != new.ipv6_on(n.id)
@@ -1570,6 +1592,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 dhcp_changed.insert(id);
                 // Tjänsternas startsida visar adressen, så den skrivs om.
                 svc_changed.insert(id);
+                // keepalived följer inte med när kortet byts.
+                vrrp_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
@@ -1654,6 +1678,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            vrrp: vrrp_changed.clone(),
         },
     );
     let up = build_sel(
@@ -1668,6 +1693,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            vrrp: vrrp_changed.clone(),
         },
     );
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
@@ -1699,6 +1725,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed,
             ps: ps.clone(),
             frr: frr_changed,
+            vrrp: vrrp_changed,
         },
     )
     .steps;
@@ -1828,6 +1855,26 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::BIND_DIR])));
     }
     steps.extend(step("Tjänster", c));
+
+    // keepalived stoppas medan kablarna finns kvar, så att den hinner lämna
+    // över till nästa router.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| vrrp::enabled(n)) {
+        any = true;
+        if !(dirty(n.id) || sel.vrrp.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(vrrp::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &vrrp::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", vrrp::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Redundant gateway", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();
@@ -3264,6 +3311,42 @@ mod tests {
 
     fn dp(old: &Topology, new: &Topology) -> Vec<String> {
         lines(&diff_plan(old, new, &PlanOptions::default()))
+    }
+
+    #[test]
+    fn vrrp_startas_efter_rutterna_och_stoppas_fore_namnrymden() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "vrrp")
+            .unwrap()
+            .build)();
+        let opts = PlanOptions::default();
+        let lines = |p: &Plan| -> Vec<String> { p.cmds().map(|c| c.argv.join(" ")).collect() };
+        let up = lines(&build_plan(&t, &opts));
+        let pos = |v: &[String], x: &str| v.iter().position(|l| l.contains(x)).unwrap();
+        assert!(
+            pos(&up, "ip route add default via 100.64.1.1")
+                < pos(&up, "natlabb-vrrp-start /run/natlabb/vrrp/r1")
+        );
+        let down = lines(&teardown_plan(&t));
+        assert!(pos(&down, "natlabb-vrrp-stop /run/natlabb/vrrp/r1") < pos(&down, "ip netns del r1"));
+        assert!(pos(&down, "rm -rf /run/natlabb/vrrp") < pos(&down, "ip netns del r1"));
+        // En ändrad prioritet rör bara keepalived på den noden.
+        let mut new = t.clone();
+        let r2 = new.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.vrrp[0].priority = 200;
+        let d = lines(&diff_plan(&t, &new, &opts));
+        assert!(
+            pos(&d, "natlabb-vrrp-stop /run/natlabb/vrrp/r2")
+                < pos(&d, "natlabb-vrrp-start /run/natlabb/vrrp/r2")
+        );
+        assert!(
+            !d.iter().any(|l| l.contains("vrrp/r1")
+                || l.contains("ip link")
+                || l.contains("ip route")
+                || l.contains("nft")),
+            "{d:?}"
+        );
     }
 
     /// Två routrar med OSPF över en kabel och en statisk rutt på den ena.

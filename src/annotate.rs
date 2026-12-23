@@ -423,6 +423,38 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, ..] if *script == crate::vrrp::setup_script() => {
+            // Skriptet skriver nodens keepalived-konfiguration.
+            let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::vrrp::start_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("keepalived {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::vrrp::stop_script(),
+                crate::vrrp::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::vrrp::stop_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("keepalived {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, ..] if *script == crate::portsecurity::guard_script() => {
             // Vakten skriver pid-filen och stängs av med stoppskriptet.
             let pid = a.get(7).copied().unwrap_or(crate::portsecurity::RUN_DIR);
