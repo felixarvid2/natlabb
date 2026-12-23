@@ -63,6 +63,20 @@ fn wait_active(t: &Topology, node: &str, want: usize) -> Vec<Member> {
     panic!("{node}: väntade på {want} aktiva kablar: {last:?}");
 }
 
+/// Väntar tills en annan kabel än den urdragna är den enda aktiva. Bara antalet
+/// räcker inte: i aktiv/reserv är det ett både före och efter bytet.
+fn wait_only(t: &Topology, node: &str, pulled: &str) {
+    let mut last = Vec::new();
+    for _ in 0..80 {
+        last = members(t, node);
+        if last.iter().all(|m| m.active == (m.name != pulled)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("{node}: {pulled} är urdragen men den andra tog inte över: {last:?}");
+}
+
 fn ping_soon(from: &str, ip: &str) {
     for _ in 0..40 {
         if ns(from, &["ping", "-c", "1", "-W", "1", ip]).ok {
@@ -112,8 +126,7 @@ fn pull_cables(t: &Topology, p: &str, both_active: usize) {
     let second = m.iter().find(|m| m.name != first).unwrap().name.clone();
     for pull in [&first, &second] {
         assert!(run(&["ip", "link", "set", pull, "down"]).ok);
-        let m = wait_active(t, &s1, 1);
-        assert!(m.iter().any(|x| &x.name != pull && x.active), "{m:?}");
+        wait_only(t, &s1, pull);
         ping_soon(&a, "10.74.1.2");
         assert!(run(&["ip", "link", "set", pull, "up"]).ok);
         wait_active(t, &s1, both_active);

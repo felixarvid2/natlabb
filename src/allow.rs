@@ -3752,6 +3752,10 @@ mod tests {
         ok("ovs-appctl rstp/show sw1");
         ok("ovs-appctl bond/show nlbond3a");
         ok("ovs-vsctl --may-exist add-bond sw1 nlbond3a v-a v-b bond_mode=balance-tcp lacp=active");
+        ok(
+            "ovs-vsctl --may-exist add-bond sw1 nlbond3a v-a v-b bond_mode=active-backup other_config:bond-primary=v-a",
+        );
+        ok("ip link set nlbond3a type bond primary v-a");
         for bad in [
             "bridge link set dev eth0 cost 10",
             "bridge link set dev v-pc1 cost 10 guard on",

@@ -89,7 +89,7 @@ För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
 
 - **LACP (802.3ad)**: båda ändarna förhandlar och trafiken delas mellan kablarna (på adresser och portar, `xmit_hash_policy layer3+4`).
-- **aktiv/reserv**: en kabel i taget, nästa tar över när den går ner.
+- **aktiv/reserv**: en kabel i taget, nästa tar över när den går ner. Båda sidor föredrar den första kabeln.
 
 Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den första kabeln). I en namnrymd heter det `bond<n>`, på en switch `nlbond<n>a` och `nlbond<n>b`. Linux-bryggor och datorer får kärnans bond (`ip link add ... type bond`), Open vSwitch sina egna bond-portar (`ovs-vsctl add-bond`, `balance-tcp` med LACP). En ny kabel mellan två enheter med bond går med i det. Spårning, validering och automatisk adressering ser bondet som en enda kabel.
 

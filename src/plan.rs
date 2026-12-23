@@ -834,6 +834,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 for (dev, _) in &members {
                     c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &p.ifname]));
                 }
+                // Båda sidor måste välja samma kabel, annars kastar den ena
+                // det den andra skickar.
+                if let (BondMode::ActiveBackup, Some((first, _))) = (g.mode, members.first()) {
+                    c.push(in_ns(
+                        ns,
+                        &["ip", "link", "set", &p.ifname, "type", "bond", "primary", first],
+                    ));
+                }
             }
             for (dev, up) in &members {
                 if opts.ovs_userspace
@@ -1400,7 +1408,13 @@ fn ovs_add_bond(
             ]
             .map(String::from),
         ),
-        BondMode::ActiveBackup => a.push("bond_mode=active-backup".into()),
+        BondMode::ActiveBackup => {
+            a.push("bond_mode=active-backup".into());
+            // Samma kabel som den andra sidan väljer (se `primary` ovan).
+            if let Some((first, _)) = members.first() {
+                a.push(format!("other_config:bond-primary={first}"));
+            }
+        }
     }
     a.extend(vlan_arg(&ep.iface.vlan));
     a
@@ -3673,6 +3687,16 @@ mod tests {
         let v = lines(&diff_plan(&old, &new, &PlanOptions::default()));
         assert_eq!(v.iter().filter(|l| l.contains("type veth")).count(), 2, "{v:#?}");
         assert!(v.iter().any(|l| l.contains("mode active-backup")));
+        // Båda sidor föredrar samma kabel.
+        let g = &bond::groups(&new)[0];
+        for node in [a, b] {
+            let name = bond::iface_name(&new, node, g.primary());
+            let first = &bond::members(&new, g, node)[0].0;
+            assert!(
+                v.contains(&format!("ip link set {name} type bond primary {first}")),
+                "{v:#?}"
+            );
+        }
         // En tredje kabel går med i bondet, och allt byggs om.
         let mut three = old.clone();
         three.add_link(a, b);
