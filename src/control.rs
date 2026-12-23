@@ -12,10 +12,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::bond::{self, BondMode};
 use crate::model::{
-    Account, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule, LdapGroup,
-    LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Share,
-    Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
+    LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
+    ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::netem;
 
@@ -118,6 +119,13 @@ pub enum Edit {
         loss_percent: Option<f64>,
         rate_kbit: Option<u32>,
     },
+    /// Länkaggregering: alla kablar mellan två enheter blir ett bond
+    /// (`lacp` eller `active-backup`), eller vanliga kablar igen (`off`).
+    SetBond {
+        a: String,
+        b: String,
+        mode: String,
+    },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
         device: String,
@@ -127,6 +135,8 @@ pub enum Edit {
         up: Option<bool>,
         vlan: Option<VlanMode>,
         bridged: Option<bool>,
+        /// IPv6 av sig självt: `off`, `slaac` eller `dhcp6`.
+        auto6: Option<Auto6>,
         /// Bara för en port i en switch: port security på (sant) eller av
         /// (falskt). De andra port security-fälten slår också på den.
         port_security: Option<bool>,
@@ -147,11 +157,36 @@ pub enum Edit {
         dot1x_identity: Option<String>,
         /// Lösenordet för 802.1X-inloggningen (tomt = `natlabb`).
         dot1x_password: Option<String>,
+        /// Bara för en port i en switch: kostnaden i spanning tree
+        /// (1-65535, 0 = standard).
+        #[serde(default)]
+        stp_cost: Option<u32>,
+        /// Bara för en port i en switch: prioriteten i spanning tree
+        /// (0-240 i steg om 16).
+        #[serde(default)]
+        stp_priority: Option<u8>,
+    },
+    /// Spanning tree på en switch (fält som är `None` lämnas).
+    SetSwitch {
+        name: String,
+        stp: Option<bool>,
+        rstp: Option<bool>,
+        /// 0-61440 i steg om 4096.
+        priority: Option<u16>,
+        /// Sekunder, 4-30. 0 = standard (15).
+        forward_delay: Option<u8>,
     },
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
         name: String,
         gateway: Option<String>,
+        /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
+        gateway6: Option<String>,
+        /// IPv6 på (sant) eller avstängt (falskt) i enheten.
+        ipv6: Option<bool>,
+        /// Bara för en router: router advertisements och DHCPv6 per
+        /// gränssnitt. Ersätter listan; en tom lista tar bort den.
+        router_advertisements: Option<Vec<RaServer>>,
         forwarding: Option<bool>,
         nft: Option<String>,
         /// Bara för en nod med egen namnrymd: WAN-gränssnittet för NAT
@@ -607,6 +642,72 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
+        Edit::SetSwitch {
+            name,
+            stp,
+            rstp,
+            priority,
+            forward_delay,
+        } => {
+            let id = find_node(t, name)?;
+            let n = t.node_mut(id).unwrap();
+            if !n.kind.is_switch() {
+                bail!("{name} är inte en switch.");
+            }
+            if priority.is_some_and(|p| p % crate::stp::PRIORITY_STEP != 0 || p > crate::stp::PRIORITY_MAX) {
+                bail!("Bryggprioriteten måste vara 0-61440 i steg om 4096.");
+            }
+            if forward_delay.is_some_and(|d| d != 0 && !crate::stp::FORWARD_DELAY.contains(&d)) {
+                bail!("Forward delay måste vara 4-30 sekunder (0 = standard).");
+            }
+            if *rstp == Some(true) && n.kind != NodeKind::OvsSwitch {
+                bail!("RSTP finns bara i Open vSwitch; en Linuxbrygga har bara STP.");
+            }
+            let s = &mut n.switch;
+            let mut parts = Vec::new();
+            if let Some(v) = *rstp {
+                s.rstp = v;
+                s.stp |= v;
+                parts.push(if v { "RSTP".to_string() } else { "inte RSTP".into() });
+            }
+            if let Some(v) = *stp {
+                s.stp = v;
+                parts.push(if v { "STP på".to_string() } else { "STP av".into() });
+            }
+            if let Some(p) = *priority {
+                s.priority = Some(p);
+                parts.push(format!("prioritet {p}"));
+            }
+            if let Some(d) = *forward_delay {
+                s.forward_delay = (d > 0).then_some(d);
+                parts.push(format!("forward delay {d} s"));
+            }
+            Ok(format!(
+                "Ändrade {name}: {}.",
+                if parts.is_empty() {
+                    "inget".into()
+                } else {
+                    parts.join(", ")
+                }
+            ))
+        }
+        Edit::SetBond { a, b, mode } => {
+            let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
+            let mode = match mode.trim() {
+                "lacp" => Some(BondMode::Lacp),
+                "active-backup" => Some(BondMode::ActiveBackup),
+                "off" => None,
+                other => bail!("Okänt läge \"{other}\": välj lacp, active-backup eller off."),
+            };
+            let n = bond::set(t, ia, ib, mode)?;
+            Ok(match mode {
+                Some(m) => format!(
+                    "{n} kablar mellan \"{a}\" och \"{b}\" är nu ett bond, {}.",
+                    m.label()
+                ),
+                None => format!("Kablarna mellan \"{a}\" och \"{b}\" är inte längre ett bond."),
+            })
+        }
         Edit::SetInterface {
             device,
             iface,
@@ -615,6 +716,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             up,
             vlan,
             bridged,
+            auto6,
             port_security,
             port_security_max_macs,
             port_security_allowed,
@@ -623,9 +725,37 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x,
             dot1x_identity,
             dot1x_password,
+            stp_cost,
+            stp_priority,
         } => {
             let id = find_node(t, device)?;
-            let (lid, is_a) = find_end(t, id, iface)?;
+            // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
+            // första kabeln.
+            let whole = bond::groups(t)
+                .into_iter()
+                .find(|g| (g.a == id || g.b == id) && bond::iface_name(t, id, g.primary()) == iface.trim());
+            let (lid, is_a) = match &whole {
+                Some(g) => (g.primary(), t.link(g.primary()).unwrap().a.node == id),
+                None => find_end(t, id, iface)?,
+            };
+            let member_of = bond::group_of(t, lid);
+            if let Some(g) = &member_of
+                && g.primary() != lid
+                && (addrs.is_some()
+                    || mtu.is_some()
+                    || vlan.is_some()
+                    || bridged.is_some()
+                    || port_security.is_some()
+                    || port_security_max_macs.is_some()
+                    || port_security_allowed.is_some()
+                    || port_security_sticky.is_some()
+                    || port_security_action.is_some())
+            {
+                bail!(
+                    "{device} {iface} ingår i ett bond. Ställ in det på bondet ({}); bara av och på gäller en enskild kabel.",
+                    bond::iface_name(t, id, g.primary())
+                );
+            }
             let target_node = {
                 let l = t.link(lid).unwrap();
                 if is_a { l.a.node } else { l.b.node }
@@ -669,6 +799,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && vs.iter().any(|v| !(1..=4094).contains(v))
             {
                 bail!("VLAN-id i trunken måste vara 1-4094.");
+            }
+            if auto6.is_some_and(|a| !a.is_off())
+                && !matches!(tkind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+            {
+                bail!(
+                    "SLAAC och DHCPv6 går bara att slå på på en dator, router eller värd, inte på {}.",
+                    tkind.label()
+                );
+            }
+            if (stp_cost.is_some() || stp_priority.is_some()) && !tkind.is_switch() {
+                bail!("Portkostnad och portprioritet sätts på en port i en switch.");
+            }
+            if stp_cost.is_some_and(|c| c > 65535) {
+                bail!("Portkostnaden måste vara 1-65535 (0 = standard).");
+            }
+            if stp_priority.is_some_and(|p| p % 16 != 0 || p > 240) {
+                bail!("Portprioriteten måste vara 0-240 i steg om 16.");
             }
             let ps_fields = port_security.is_some()
                 || port_security_max_macs.is_some()
@@ -735,6 +882,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Lösenordet får inte innehålla styrtecken (högst 128 tecken).");
             }
+            // Av och på för bondet självt gäller alla dess kablar.
+            if let (Some(g), Some(u)) = (&whole, up) {
+                for other in &g.links[1..] {
+                    if let Some(l) = t.link_mut(*other) {
+                        let ep = if l.a.node == id { &mut l.a } else { &mut l.b };
+                        ep.iface.up = *u;
+                    }
+                }
+            }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
             if let Some(on) = dot1x {
@@ -767,6 +923,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(m) = mtu {
                 ep.iface.mtu = Some(*m);
             }
+            if let Some(a) = auto6 {
+                ep.iface.auto6 = *a;
+                parts.push(format!("IPv6 automatiskt: {}", a.label()));
+            }
             if let Some(u) = up {
                 ep.iface.up = *u;
                 parts.push(if *u { "upp".into() } else { "nere".into() });
@@ -782,6 +942,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     "inte kopplat till bryggan".into()
                 });
+            }
+            if let Some(c) = *stp_cost {
+                ep.iface.stp_cost = (c > 0).then_some(c);
+                parts.push(format!("portkostnad {c}"));
+            }
+            if let Some(p) = *stp_priority {
+                ep.iface.stp_priority = Some(p);
+                parts.push(format!("portprioritet {p}"));
             }
             if *port_security == Some(false) {
                 ep.iface.port_security = None;
@@ -815,8 +983,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("vid överträdelse {}", a.label()));
                 }
             }
+            // Stäng aldrig av eller på IPv6 i tysthet; säg hur man gör.
+            let wants_v6 =
+                addrs.iter().flatten().any(|a| crate::model::is_v6(a)) || auto6.is_some_and(|a| !a.is_off());
+            let v6_note = if wants_v6
+                && t.node(target_node)
+                    .is_some_and(|n| n.creates_netns() && n.ns.disable_ipv6)
+            {
+                " Obs: IPv6 är avstängt i enheten, så adressen används inte förrän du slår på det (set_device med ipv6: true).".to_string()
+            } else {
+                String::new()
+            };
             Ok(format!(
-                "Ändrade {device} {iface}: {}.",
+                "Ändrade {device} {iface}: {}.{v6_note}",
                 if parts.is_empty() {
                     "inget".into()
                 } else {
@@ -827,6 +1006,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetDevice {
             name,
             gateway,
+            gateway6,
+            ipv6,
+            router_advertisements,
             forwarding,
             nft,
             nat_iface,
@@ -994,6 +1176,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Avbilden \"{i}\" är inget giltigt avbildsnamn (t.ex. alpine:latest).");
             }
             if (gateway.is_some()
+                || gateway6.is_some()
+                || ipv6.is_some()
+                || router_advertisements.is_some()
                 || forwarding.is_some()
                 || nft.is_some()
                 || nat_iface.is_some()
@@ -1004,7 +1189,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && !kind.has_netns()
             {
                 bail!(
-                    "Gateway, vidarebefordran, brandvägg, WAN-gränssnitt, \
+                    "Gateway, IPv6, vidarebefordran, brandvägg, WAN-gränssnitt, \
                      portvidarebefordran och brandväggens zoner och regler gäller Pc, Router och \
                      Host, inte {}.",
                     kind.label()
@@ -1689,6 +1874,34 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Gatewayen \"{g}\" är ingen IP-adress.");
             }
+            if let Some(g) = gateway6
+                && !g.trim().is_empty()
+                && g.trim().parse::<std::net::Ipv6Addr>().is_err()
+            {
+                bail!("IPv6-gatewayen \"{g}\" är ingen IPv6-adress.");
+            }
+            if let Some(list) = router_advertisements {
+                if !list.is_empty() && kind != NodeKind::Router {
+                    bail!("Router advertisements går bara att skicka från en router.");
+                }
+                for r in list {
+                    if r.iface.trim().is_empty() {
+                        bail!("Ange vilket gränssnitt routern ska annonsera på (iface).");
+                    }
+                    if r.dhcp6
+                        && let Err(e) = crate::dhcp::pool6_size(r)
+                    {
+                        bail!("{e}");
+                    }
+                    if let Some(d) = r
+                        .dns
+                        .iter()
+                        .find(|d| d.trim().parse::<std::net::Ipv6Addr>().is_err())
+                    {
+                        bail!("DNS-servern \"{d}\" är ingen IPv6-adress.");
+                    }
+                }
+            }
             if let Some(g) = vm_gateway
                 && !g.trim().is_empty()
                 && g.trim().parse::<std::net::IpAddr>().is_err()
@@ -1792,6 +2005,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(g) = gateway6 {
+                n.ns.gateway6 = g.trim().to_string();
+                parts.push(format!("IPv6-gateway \"{}\"", g.trim()));
+            }
+            if let Some(on) = ipv6 {
+                n.ns.disable_ipv6 = !*on;
+                parts.push(format!("IPv6 {}", if *on { "på" } else { "avstängt" }));
+            }
+            if let Some(list) = router_advertisements {
+                n.ns.ra = list.clone();
+                parts.push(format!("IPv6-annonser ({})", list.len()));
             }
             if let Some(f) = forwarding {
                 n.ns.forwarding = *f;
@@ -2601,7 +2826,8 @@ fn check_azure_route(s: &str) -> anyhow::Result<()> {
 
 fn check_cidr(s: &str) -> anyhow::Result<()> {
     let s = s.trim();
-    let bad = || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24).");
+    let bad =
+        || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24 eller fd00:10::5/64).");
     let (ip, len) = s.split_once('/').ok_or_else(bad)?;
     let ip: std::net::IpAddr = ip.parse().map_err(|_| bad())?;
     let len: u8 = len.parse().map_err(|_| bad())?;
@@ -3499,6 +3725,75 @@ mod tests {
         apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).unwrap();
         assert!(apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).is_err());
         assert_eq!(t.links.len(), 3);
+    }
+
+    #[test]
+    fn set_bond_och_bondets_granssnitt() {
+        let mut t = Topology::default();
+        for (k, n) in [("switch", "s1"), ("pc", "pc1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "s1"})).unwrap();
+        let bad = json!({"op": "set_bond", "a": "pc1", "b": "s1", "mode": "lacp"});
+        assert!(apply(&mut t, bad.clone()).is_err());
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "s1"})).unwrap();
+        apply(&mut t, bad).unwrap();
+        let bond_name = format!("bond{}", t.links[0].id);
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": bond_name, "addrs": ["10.0.0.1/24"], "up": false}),
+        )
+        .unwrap();
+        assert_eq!(t.links[0].a.iface.addrs, ["10.0.0.1/24"]);
+        assert!(t.links.iter().all(|l| !l.a.iface.up));
+        // Adresser på en av de andra kablarna nekas, men den går att stänga av.
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_interface", "device": "pc1", "iface": "eth1", "addrs": []})
+            )
+            .is_err()
+        );
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": "eth1", "up": true}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_bond", "a": "s1", "b": "pc1", "mode": "off"}),
+        )
+        .unwrap();
+        assert!(t.links.iter().all(|l| l.bond.is_none()));
+    }
+
+    #[test]
+    fn set_switch_och_portfalt() {
+        let mut t = Topology::default();
+        for (k, n) in [("ovsswitch", "sw1"), ("switch", "br1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "sw1", "b": "br1"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_switch", "name": "sw1", "rstp": true, "priority": 4096, "forward_delay": 4}),
+        )
+        .unwrap();
+        assert!(t.nodes[0].switch.stp && t.nodes[0].switch.rstp);
+        assert!(apply(&mut t, json!({"op": "set_switch", "name": "br1", "rstp": true})).is_err());
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_switch", "name": "br1", "priority": 100})
+            )
+            .is_err()
+        );
+        let port = t.links[0].b.iface.name.clone();
+        apply(&mut t, json!({"op": "set_interface", "device": "br1", "iface": port, "stp_cost": 50, "stp_priority": 16})).unwrap();
+        assert_eq!(
+            (t.links[0].b.iface.stp_cost, t.links[0].b.iface.stp_priority),
+            (Some(50), Some(16))
+        );
     }
 
     #[test]

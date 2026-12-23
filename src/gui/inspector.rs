@@ -11,13 +11,14 @@ use crate::balance;
 
 #[path = "inspector_live.rs"]
 mod live;
+use crate::bond::{self, BondMode};
 #[path = "inspector_routing.rs"]
 mod routing;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
 use crate::model::{
-    Appliance, Dot1x, EapLogin, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, Node,
-    NodeId, NodeKind, Placement, Route, SubIface, Topology, VlanMode, Vxlan,
+    Appliance, Auto6, Dot1x, EapLogin, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME,
+    Node, NodeId, NodeKind, Placement, Route, SubIface, SwitchConfig, Topology, VlanMode, Vxlan,
 };
 use crate::netem;
 use crate::plan;
@@ -31,6 +32,8 @@ pub struct InspectorInfo<'a> {
     /// Har nätet byggts?
     pub applied: bool,
     pub status: &'a StatusMap,
+    /// Spanning tree-läget per switch (avläst i ett byggt nät).
+    pub stp: &'a std::collections::BTreeMap<String, crate::stp::Bridge>,
     pub problems: &'a [Problem],
     pub vm: VmUi<'a>,
     pub az: AzureUi<'a>,
@@ -521,6 +524,7 @@ fn yellow(ui: &egui::Ui) -> Color32 {
 
 /// Gränssnittsnamnen i noden (för listrutor).
 fn node_ifnames(topo: &Topology, id: NodeId) -> Vec<String> {
+    let topo = bond::logical(topo);
     let mut v = Vec::new();
     for l in topo.links_of(id) {
         if let Some((own, peer)) = l.ends_for(id)
@@ -655,7 +659,8 @@ fn nothing_view(
             ui.colored_label(color, "Inga problem hittades");
         });
     } else {
-        ui.label(format!("{errors} fel, {warnings} varningar"));
+        let word = if warnings == 1 { "varning" } else { "varningar" };
+        ui.label(format!("{errors} fel, {warnings} {word}"));
         for p in info.problems.iter().take(6) {
             let (icon, c) = match p.severity {
                 Severity::Error => ("Fel", red(ui)),
@@ -701,6 +706,7 @@ fn node_view(
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
+    let uses_v6 = topo.uses_ipv6(id);
     let mut copy_qemu = false;
     let mut copy_xml = false;
     let mut start_vm = false;
@@ -773,7 +779,18 @@ fn node_view(
                 }
             }
             ui.checkbox(&mut n.ns.disable_ipv6, "Stäng av IPv6")
-                .on_hover_text("Ger renare fångster utan IPv6-grannupptäckt.");
+                .on_hover_text(
+                    "Ger renare fångster utan IPv6-grannupptäckt. Ta bort krysset för att använda IPv6.",
+                );
+            if uses_v6 && n.ns.disable_ipv6 {
+                ui.colored_label(
+                    yellow(ui),
+                    "Enheten har IPv6-inställningar, men IPv6 är avstängt.",
+                );
+                if ui.button("Slå på IPv6").clicked() {
+                    n.ns.disable_ipv6 = false;
+                }
+            }
             egui::Grid::new(("gw_grid", id))
                 .num_columns(2)
                 .spacing([8.0, 4.0])
@@ -783,6 +800,13 @@ fn node_view(
                         egui::TextEdit::singleline(&mut n.ns.gateway)
                             .desired_width(190.0)
                             .hint_text("t.ex. 10.10.110.1"),
+                    );
+                    ui.end_row();
+                    ui.label("IPv6-gateway");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.ns.gateway6)
+                            .desired_width(190.0)
+                            .hint_text("t.ex. fd00:10::1"),
                     );
                     ui.end_row();
                     if kind == NodeKind::Host {
@@ -809,18 +833,21 @@ fn node_view(
                         ui.weak("Via");
                         ui.weak("Gränssnitt");
                         ui.end_row();
+                        // Utan minsta bredd blir fälten bara så breda som rubrikerna.
                         for (i, r) in n.ns.routes.iter_mut().enumerate() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.dest)
-                                    .desired_width(95.0)
+                                    .desired_width(96.0)
+                                    .min_size(egui::vec2(96.0, 0.0))
                                     .hint_text("10.0.1.0/24"),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.via)
-                                    .desired_width(80.0)
+                                    .desired_width(78.0)
+                                    .min_size(egui::vec2(78.0, 0.0))
                                     .hint_text("10.0.0.1"),
                             );
-                            dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 60.0);
+                            dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 52.0);
                             if ui.small_button("×").on_hover_text("Ta bort rutten").clicked() {
                                 del = Some(i);
                             }
@@ -940,8 +967,7 @@ fn node_view(
 
         if kind.is_switch() {
             heading(ui, "Switch");
-            ui.checkbox(&mut n.switch.stp, "Spanning tree (STP)")
-                .on_hover_text("Förhindrar slingor om kablarna bildar en ring.");
+            stp_switch_fields(ui, id, kind, &mut n.switch);
             if kind == NodeKind::Switch {
                 ui.weak("En Linuxbrygga i värdens namnrymd. VLAN ställs in på varje port nedan.");
             } else {
@@ -1008,6 +1034,7 @@ fn node_view(
     vrrp::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
+    live::stp_section(ui, topo, id, info);
     live::mac_section(ui, topo, id, info, actions);
 
     // Gränssnitt.
@@ -1074,6 +1101,8 @@ fn link_view(
         return;
     };
     title(ui, "Kabel");
+    bond_fields(ui, topo, id);
+    live::bond_status(ui, topo, id, info, actions);
     for node in [a, b] {
         let title = end_title(topo, id, node, false);
         end_editor(ui, topo, id, node, info, &title, false, actions);
@@ -1083,6 +1112,44 @@ fn link_view(
     ui.add_space(10.0);
     if ui.button("Ta bort kabeln").clicked() {
         actions.push(InspectorAction::RemoveLink(id));
+    }
+}
+
+/// Länkaggregering: alla kablar mellan samma två enheter blir ett bond.
+fn bond_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    let Some(l) = topo.link(id) else { return };
+    let (a, b, mut mode) = (l.a.node, l.b.node, l.bond);
+    let cables = topo.links_of(a).filter(|l| l.other(a) == b).count();
+    if mode.is_none() && (cables < 2 || !bond::can_bond(topo, a, b)) {
+        return;
+    }
+    let before = mode;
+    heading(ui, "Länkaggregering");
+    let text = |m: Option<BondMode>| m.map_or("av", BondMode::label);
+    egui::ComboBox::from_id_salt(("bond", id))
+        .selected_text(text(mode))
+        .show_ui(ui, |ui| {
+            for m in std::iter::once(None).chain(BondMode::ALL.map(Some)) {
+                ui.selectable_value(&mut mode, m, text(m));
+            }
+        });
+    ui.weak(format!(
+        "Gäller alla {cables} kablar mellan enheterna. Adresser och VLAN ligger på bondet."
+    ));
+    if mode != before {
+        // Går bara att slå på med minst två kablar; valet visas inte annars.
+        let _ = bond::set(topo, a, b, mode);
+    }
+}
+
+/// En av de andra kablarna i ett bond: bara av och på, resten hör till bondet.
+fn member_editor(ui: &mut egui::Ui, topo: &mut Topology, lid: LinkId, node: NodeId, title: &str) {
+    let name = topo.node(node).map(|n| n.name.clone()).unwrap_or_default();
+    ui.label(RichText::new(title).strong());
+    ui.weak("Ingår i ett bond. Adresser och VLAN ställs in på bondets första kabel.");
+    if let Some(l) = topo.link_mut(lid) {
+        let ep = if l.a.node == node { &mut l.a } else { &mut l.b };
+        ui.checkbox(&mut ep.iface.up, format!("{} på {name} är på", ep.iface.name));
     }
 }
 
@@ -1207,6 +1274,10 @@ fn end_editor(
     delegate: bool,
     actions: &mut Vec<InspectorAction>,
 ) {
+    if bond::group_of(topo, lid).is_some_and(|g| g.primary() != lid) {
+        member_editor(ui, topo, lid, node, title);
+        return;
+    }
     let Some(l) = topo.link(lid) else { return };
     let Some((own, peer)) = l.ends_for(node) else {
         return;
@@ -1227,6 +1298,8 @@ fn end_editor(
         .unwrap_or_else(|| peer.iface.name.clone());
     let own_br = topo.node(node).map(|n| n.name.clone()).unwrap_or_default();
     let peer_br = topo.node(peer_node).map(|n| n.name.clone()).unwrap_or_default();
+    let stp_on = |n: NodeId| topo.node(n).is_some_and(|n| n.kind.is_switch() && n.switch.stp);
+    let (own_stp, peer_stp) = (stp_on(node), stp_on(peer_node));
     let own_ps_index = ps_index(topo, node, own_kind, &own_ifname);
     let dot1x_index = |id: NodeId, ifname: &str| {
         topo.node(id)
@@ -1293,6 +1366,9 @@ fn end_editor(
                         .unwrap_or_else(|| peer.iface.name.clone());
                     iface_fields(ui, (lid, peer_node), &mut peer.iface, peer_kind, false, &parent);
                     status_block(ui, info, peer_place.as_ref());
+                    if peer_stp {
+                        stp_port_fields(ui, (lid, peer_node), &mut peer.iface);
+                    }
                     if peer_kind.is_switch() {
                         live::port_security_section(
                             ui,
@@ -1334,6 +1410,9 @@ fn end_editor(
                     &parent,
                 );
                 status_block(ui, info, own_place.as_ref());
+                if own_stp {
+                    stp_port_fields(ui, (lid, node), &mut own.iface);
+                }
                 if own_kind.is_switch() {
                     live::port_security_section(
                         ui,
@@ -1415,6 +1494,81 @@ fn dot1x_fields(ui: &mut egui::Ui, n: &mut Node) {
         });
 }
 
+/// Spanning tree på en switch.
+fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut SwitchConfig) {
+    ui.checkbox(&mut s.stp, "Spanning tree (STP)")
+        .on_hover_text("Förhindrar slingor om kablarna bildar en ring.");
+    if !s.stp {
+        return;
+    }
+    if kind == NodeKind::OvsSwitch {
+        ui.checkbox(&mut s.rstp, "Rapid spanning tree (RSTP)")
+            .on_hover_text("Byter väg på några sekunder i stället för en halv minut.");
+    }
+    egui::Grid::new(("stp_fields", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Bryggprioritet");
+            let label = |p: Option<u16>| p.map_or("standard (32768)".into(), |p| p.to_string());
+            egui::ComboBox::from_id_salt(("stp_priority", id))
+                .selected_text(label(s.priority))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.priority, None, label(None));
+                    for p in (0..=crate::stp::PRIORITY_MAX).step_by(crate::stp::PRIORITY_STEP.into()) {
+                        ui.selectable_value(&mut s.priority, Some(p), label(Some(p)));
+                    }
+                })
+                .response
+                .on_hover_text("Switchen med lägst prioritet blir rot.");
+            ui.end_row();
+            ui.label("Forward delay (s)");
+            let mut d = s.forward_delay.unwrap_or(15);
+            if ui
+                .add(egui::DragValue::new(&mut d).range(crate::stp::FORWARD_DELAY))
+                .on_hover_text("Hur länge en port lyssnar och lär sig innan den öppnas. Standard 15.")
+                .changed()
+            {
+                s.forward_delay = (d != 15).then_some(d);
+            }
+            ui.end_row();
+        });
+}
+
+/// Portens kostnad och prioritet i spanning tree.
+fn stp_port_fields(ui: &mut egui::Ui, key: (LinkId, NodeId), iface: &mut Iface) {
+    egui::Grid::new(("stp_port", key))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("STP-kostnad");
+            let mut c = iface.stp_cost.unwrap_or(0);
+            if ui
+                .add(routing::auto(&mut c, 65535, "auto"))
+                .on_hover_text("Vägen med lägst kostnad till roten används. Auto: efter hastigheten.")
+                .changed()
+            {
+                iface.stp_cost = (c > 0).then_some(c);
+            }
+            ui.end_row();
+            ui.label("STP-prioritet");
+            let mut p = iface.stp_priority.unwrap_or(128);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut p)
+                        .range(0..=crate::stp::PORT_PRIORITY_MAX)
+                        .speed(1.0),
+                )
+                .on_hover_text("Avgör mellan två kablar till samma switch. Steg om 16, standard 128.")
+                .changed()
+            {
+                let p = p - p % crate::stp::PORT_PRIORITY_STEP;
+                iface.stp_priority = (p != 128).then_some(p);
+            }
+            ui.end_row();
+        });
+}
+
 fn iface_fields(
     ui: &mut egui::Ui,
     key: (LinkId, NodeId),
@@ -1442,6 +1596,18 @@ fn iface_fields(
                 ui.label("");
                 ui.checkbox(&mut iface.dhcp, "Hämta adress med DHCP")
                     .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
+                ui.end_row();
+
+                ui.label("IPv6 automatiskt");
+                egui::ComboBox::from_id_salt(("auto6", key))
+                    .selected_text(iface.auto6.label())
+                    .show_ui(ui, |ui| {
+                        for a in [Auto6::Off, Auto6::Slaac, Auto6::Dhcp6] {
+                            ui.selectable_value(&mut iface.auto6, a, a.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("SLAAC: enheten bildar sin adress av routerns annonser. DHCPv6: adressen hämtas från routern. IPv6 måste vara påslaget i enheten");
                 ui.end_row();
             }
 

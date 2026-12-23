@@ -641,7 +641,7 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                     "{node} har inte ett gränssnitt i näten för {src} och {dst} än."
                 ));
             };
-            match firewall::decide(n, &i, &o, s, d, *proto, *port) {
+            match firewall::decide(n, &i, &o, s.into(), d.into(), *proto, *port) {
                 None => GoalStatus::NotYet(format!("{node} har ingen brandvägg med zoner än.")),
                 Some(v) if (v.action == FirewallAction::Allow) == *allow => GoalStatus::Done,
                 Some(v) => GoalStatus::NotYet(format!(

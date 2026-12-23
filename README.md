@@ -84,6 +84,40 @@ Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** 
 
 För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
 
+## Länkaggregering (bonding och LACP)
+
+Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
+
+- **LACP (802.3ad)**: båda ändarna förhandlar och trafiken delas mellan kablarna (på adresser och portar, `xmit_hash_policy layer3+4`).
+- **aktiv/reserv**: en kabel i taget, nästa tar över när den går ner. Båda sidor föredrar den första kabeln.
+
+Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den första kabeln). I en namnrymd heter det `bond<n>`, på en switch `nlbond<n>a` och `nlbond<n>b`. Linux-bryggor och datorer får kärnans bond (`ip link add ... type bond`), Open vSwitch sina egna bond-portar (`ovs-vsctl add-bond`, `balance-tcp` med LACP). En ny kabel mellan två enheter med bond går med i det. Spårning, validering och automatisk adressering ser bondet som en enda kabel.
+
+- I ett byggt nät visar kabelns panel vilka kablar som bär trafik just nu.
+- Stäng av en kabel (kryssrutan på ett av gränssnitten, eller `ip link set <port> down`) så fortsätter trafiken på de andra. Att ändra bondet eller en av dess kablar bygger om hela bondet.
+- CLI och MCP: `{"op":"set_bond","a":"sw1","b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
+- Begränsningar: virtuella maskiner, Azure-VM:ar och befintliga gränssnitt kan inte ingå, inte heller switchportar med port security, och ett bond kan inte gå mot två olika switchar (ingen MLAG).
+- Kräver kärnmodulen `bonding` (på vissa Ubuntu-kärnor i `linux-modules-extra-...`) utom mellan två Open vSwitch.
+
+Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en server i aktiv/reserv. Riktigt test i `tests/real_bond.rs` bygger båda lägena i Linux-bryggor och Open vSwitch, drar ur kablarna en i taget och kontrollerar att pingen går fram.
+
+## Spanning tree
+
+Kryssa i **Spanning tree (STP)** på en switch. Då går det också att sätta:
+
+- **Bryggprioritet** (0 till 61440 i steg om 4096). Switchen med lägst prioritet blir rot.
+- **Forward delay** (4 till 30 sekunder, standard 15). Med 4 sekunder öppnar portarna snabbt i ett labb.
+- **Rapid spanning tree (RSTP)**, bara i Open vSwitch. Linuxbryggan har bara STP.
+- Per port: **STP-kostnad** och **STP-prioritet**.
+
+I ett byggt nät visar switchens panel rotbryggan och varje ports tillstånd, och spärrade portar markeras på ritytan.
+
+En ring av switchar utan spanning tree ger en broadcaststorm på din egen dator. Nätlabb varnar för den, spårningen säger att inget kommer fram och kablarna i ringen stryps till 1 Mbit/s när nätet byggs (kräver kärnmodulen `sch_netem`). En Open vSwitch utan STP skickar inte vidare de andras BPDU:er, så en ring med en sådan i räknas också som oskyddad.
+
+CLI och MCP: `{"op":"set_switch","name":"sw1","stp":true,"priority":4096,"forward_delay":4}` (och `rstp`), samt `stp_cost` och `stp_priority` i `set_interface`.
+
+Mallen **Spanning tree i en triangel** visar det, och felsökningsuppdraget **Loop utan STP** stänger av STP eller kopplar in en kabel för mycket. Riktigt test i `tests/real_stp.rs`.
+
 ## Enhetstyper
 
 Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper med förinställda tjänster. Varje typ har ett eget avsnitt nedan:
@@ -149,7 +183,7 @@ Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett 
 - **Gateway** och **DNS**, som följer med svaret till klienten. En tom DNS-lista betyder labbets DNS-server, om labbet har någon (se [DNS-server](#dns-server)).
 - **Lease-tid:** hur länge en klient får behålla adressen.
 
-Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
+Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. dhclient körs utan skript (`-sf /bin/true`) och med filer under `/run/dhclient-natlabb-*`, så att Ubuntus AppArmor-profil gäller utan ändringar; adressen och standardrutten sätts av en liten hjälpprocess i samma namnrymd som läser lånefilen. Finns inte dhclient används `udhcpc` eller `dhcpcd`, men de kör ett skript under `/run`, som på de flesta system är `noexec`. Installera därför `isc-dhcp-client`; Nätlabb varnar annars. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
 
 Ligger servern på ett annat nät sätter du en **DHCP-relä** på routern. Ange vilka gränssnitt som ska vidarebefordra och serverns IP-adress.
 
@@ -854,6 +888,17 @@ Inspektorn för en switch visar **MAC-tabellen**: MAC-adress, VLAN, port, typ (d
 
 I terminalen: `sudo natlabb mac FIL SWITCH` och `natlabb routes FIL ENHET`. Som root visar `routes` den riktiga tabellen om nätet är byggt.
 
+## IPv6
+
+Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir rena. Ta bort **Stäng av IPv6** i inspektorn för varje dator och router som ska använda IPv6. Skriv sedan adresserna med prefix på gränssnitten (`fd00:10::5/64`), eventuellt tillsammans med en IPv4-adress (dual stack), och routerns adress i fältet **IPv6-gateway**. Statiska rutter skrivs som för IPv4; mål och nästa hopp ska vara av samma slag.
+
+- Routrar med vidarebefordran på skickar vidare båda familjerna. Adresserna går att använda direkt efter bygget (grannkontrollen DAD är avstängd i labbet).
+- Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. NAT och portvidarebefordran finns bara i IPv4; standardbrandväggen nekar IPv6 in från WAN.
+- **Följ vägen**, **Sök fel** och paketflödet hanterar båda familjerna. För IPv6 visas grannupptäckten (ND) i stället för ARP. Har en enhet IPv6-inställningar medan IPv6 är avstängt varnar Nätlabb, med en knapp som slår på det.
+- **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
+- DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.
+- Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), automatisk adressering ger bara IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
+
 ## Felsök nätet
 
 Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj **Följ vägen härifrån…**.
@@ -1136,6 +1181,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
 - Kabelegenskaperna kräver kärnmodulen `sch_netem`.
+- Länkaggregeringen kräver kärnmodulen `bonding`.
 - Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.

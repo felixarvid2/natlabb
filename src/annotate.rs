@@ -173,15 +173,22 @@ fn pidfile(a: &[&str]) -> Option<String> {
         if let Some(p) = t.strip_prefix("--pid-file=") {
             return Some(p.to_string());
         }
-        if t.starts_with(dhcp::RUN_DIR) && t.ends_with(".pid") {
+        if (t.starts_with(dhcp::RUN_DIR) || t.starts_with(crate::dhclient::PREFIX)) && t.ends_with(".pid") {
             return Some(t.to_string());
         }
     }
     None
 }
 
+/// Namnet på processen bakom en pid-fil. Tjänsternas filer heter alla
+/// `service.pid`, så där får enheten och tjänstens nummer (`web1/s0`) vara med.
 fn base(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_string()
+    let mut parts = p.rsplit('/');
+    let file = parts.next().unwrap_or(p);
+    match (file, parts.next(), parts.next()) {
+        ("service.pid", Some(service), Some(node)) => format!("{node}/{service}"),
+        _ => file.to_string(),
+    }
 }
 
 fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
@@ -335,9 +342,11 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             };
             // Brandväggens tabell går att ta bort för sig, så att en
             // återställning kan städa den utan att röra nodens andra tabeller.
-            if script.starts_with(&format!("add table ip {}", crate::firewall::TABLE)) {
-                let undo = format!("delete table ip {}", crate::firewall::TABLE);
-                i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+            for family in ["ip", "ip6"] {
+                if script.starts_with(&format!("add table {family} {}", crate::firewall::TABLE)) {
+                    let undo = format!("delete table {family} {}", crate::firewall::TABLE);
+                    i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+                }
             }
             // Port security-tabellen ligger i värdens namnrymd och går att ta
             // bort för sig när en uppbyggnad misslyckas.
@@ -382,6 +391,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        ["sh", "-c", _, crate::dhclient::APPLY_NAME, fam, iface, _, pid] => {
+            // Hjälpslingan stoppas, tillsammans med klienten, utanför namnrymden.
+            i.res = Some(Resource::new(ResKind::Process, &base(pid), ns));
+            i.effect = Effect::Create;
+            let node = ns.unwrap_or_default();
+            i.undo = Some(crate::dhclient::stop_argv(node, iface, *fam == "6"));
+        }
         [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
         ["sh", "-c", script, ..] if *script == crate::frr::setup_script() => {
             // Skriptet skriver nodens FRR-konfiguration.
@@ -875,6 +891,22 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
             }
         }
         ("add-port", [br, p, ..]) => {
+            i.res = Some(Resource::new(ResKind::OvsPort, p, None));
+            i.effect = Effect::Create;
+            if !st.covered(None, br) {
+                i.undo = Some(s(&["ovs-vsctl", "--if-exists", "del-port", br, p]));
+            }
+            if let Some(m) = mark {
+                c.argv.extend(s(&[
+                    "--",
+                    "set",
+                    "port",
+                    p,
+                    &format!("external_ids:natlabb={}", ovs_value(m)),
+                ]));
+            }
+        }
+        ("add-bond", [br, p, ..]) => {
             i.res = Some(Resource::new(ResKind::OvsPort, p, None));
             i.effect = Effect::Create;
             if !st.covered(None, br) {

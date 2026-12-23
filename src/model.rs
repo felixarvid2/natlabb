@@ -13,6 +13,7 @@
 //!   men placeringen och inställningarna (adresser, brygga, VLAN) tas från
 //!   den andra ändens `Iface`.
 
+use crate::bond::BondMode;
 use crate::netem::Netem;
 use serde::{Deserialize, Serialize};
 
@@ -1401,6 +1402,9 @@ pub struct NsConfig {
     /// Standardgateway, t.ex. `10.10.110.1`. Tom = ingen.
     #[serde(default)]
     pub gateway: String,
+    /// Standardgateway för IPv6, t.ex. `fd00:10::1`. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gateway6: String,
     #[serde(default)]
     pub routes: Vec<Route>,
     /// Bryggans namn i en `Host`. Tom = `br0`.
@@ -1446,6 +1450,9 @@ pub struct NsConfig {
     /// DHCP-relä (ip helper-address): vidarebefordrar DHCP från `ifaces` till `server`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_relay: Option<DhcpRelay>,
+    /// Router advertisements och DHCPv6 per gränssnitt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ra: Vec<RaServer>,
     /// Namnservrarna i nodens egen `resolv.conf`. Planen skriver dem till
     /// `/etc/netns/<nod>/resolv.conf`, som `ip netns exec` använder i nodens
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
@@ -1494,6 +1501,57 @@ pub struct DhcpServer {
     pub lease_secs: u32,
 }
 
+/// Router advertisements (och vid behov DHCPv6) på ett gränssnitt. Prefixet
+/// tas ur gränssnittets egen IPv6-adress, som måste vara ett /64.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct RaServer {
+    /// Gränssnittet routern annonserar på, t.ex. `eth0` eller `eth0.10`.
+    pub iface: String,
+    /// Sant: adresserna delas ut med DHCPv6 ur poolen. Falskt: klienterna
+    /// väljer själva sin adress (SLAAC).
+    #[serde(default)]
+    pub dhcp6: bool,
+    /// Första och sista adressen som delas ut med DHCPv6, t.ex. `fd00:10::100`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool_start: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool_end: String,
+    /// DNS-servrar (IPv6) till klienterna. Tom = ingen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<String>,
+    /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
+    #[serde(default)]
+    pub lease_secs: u32,
+}
+
+/// Hur ett gränssnitt får sin IPv6-adress av sig självt.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Auto6 {
+    /// Bara de fasta adresserna.
+    #[default]
+    Off,
+    /// Adressen bildas av routerns router advertisements.
+    Slaac,
+    /// Adressen hämtas med DHCPv6.
+    Dhcp6,
+}
+
+impl Auto6 {
+    pub fn is_off(&self) -> bool {
+        *self == Auto6::Off
+    }
+
+    /// Namnet i gränssnittet och i felmeddelanden.
+    pub fn label(self) -> &'static str {
+        match self {
+            Auto6::Off => "Av",
+            Auto6::Slaac => "SLAAC",
+            Auto6::Dhcp6 => "DHCPv6",
+        }
+    }
+}
+
 /// DHCP-relä (som `ip helper-address` i Cisco).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct DhcpRelay {
@@ -1521,6 +1579,7 @@ impl Default for NsConfig {
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),
+            gateway6: String::new(),
             routes: Vec::new(),
             bridge: String::new(),
             vxlans: Vec::new(),
@@ -1533,6 +1592,7 @@ impl Default for NsConfig {
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
+            ra: Vec::new(),
             nameservers: Vec::new(),
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
@@ -1542,6 +1602,12 @@ impl Default for NsConfig {
             vrrp: Vec::new(),
         }
     }
+}
+
+/// Är texten en IPv6-adress, med eller utan prefix?
+pub fn is_v6(s: &str) -> bool {
+    let ip = s.trim().split('/').next().unwrap_or("").trim();
+    ip.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 impl NsConfig {
@@ -1805,6 +1871,17 @@ pub struct SwitchConfig {
     /// Spanning tree på Linuxbryggan eller i Open vSwitch.
     #[serde(default)]
     pub stp: bool,
+    /// RSTP i stället för STP (bara Open vSwitch).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rstp: bool,
+    /// Bryggprioritet (0 till 61440 i steg om 4096; lägst blir rot).
+    /// `None` = kärnans standard (32768).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u16>,
+    /// Forward delay i sekunder (4 till 30). `None` = 15. Kort tid gör att
+    /// portarna öppnar fortare i ett labb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_delay: Option<u8>,
     /// VXLAN-tunnlar som är portar i switchen (switchen ligger i värdens
     /// namnrymd, så `local` och `dev` hör till datorn själv). I Open vSwitch
     /// blir de `type=vxlan`-portar, som `vx-bos` i Nordvik.
@@ -1929,6 +2006,10 @@ pub struct Link {
     /// `None` = en vanlig kabel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netem: Option<Netem>,
+    /// Kabeln ingår i ett bond med de andra kablarna mellan samma enheter, se
+    /// `crate::bond`. `None` = en egen kabel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<BondMode>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1970,6 +2051,9 @@ pub struct Iface {
     /// nätet byggs). `addrs` används inte då.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dhcp: bool,
+    /// Få en IPv6-adress av routern (SLAAC eller DHCPv6).
+    #[serde(default, skip_serializing_if = "Auto6::is_off")]
+    pub auto6: Auto6,
     /// Port security på en port i en switch. `None` = av: porten lär sig
     /// alla MAC-adresser som vanligt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1980,6 +2064,12 @@ pub struct Iface {
     /// Logga in med 802.1X på det här gränssnittet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eap: Option<EapLogin>,
+    /// Portens kostnad i spanning tree. `None` = efter hastigheten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stp_cost: Option<u32>,
+    /// Portens prioritet i spanning tree (0 till 240 i steg om 16). `None` = 128.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stp_priority: Option<u8>,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten
@@ -2164,6 +2254,29 @@ impl Topology {
         id
     }
 
+    /// Har noden en egen IPv6-inställning: en adress på något gränssnitt
+    /// eller subgränssnitt, en IPv6-gateway eller en IPv6-rutt?
+    pub fn uses_ipv6(&self, id: NodeId) -> bool {
+        let Some(n) = self.node(id) else { return false };
+        !n.ns.ra.is_empty()
+            || is_v6(&n.ns.gateway6)
+            || is_v6(&n.ns.gateway)
+            || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
+            || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {
+                !ep.iface.auto6.is_off()
+                    || ep.iface.addrs.iter().any(|a| is_v6(a))
+                    || ep.iface.vlans.iter().any(|v| v.addrs.iter().any(|a| is_v6(a)))
+            })
+    }
+
+    /// Ska planen ställa in IPv6 i noden: den använder IPv6, har en egen
+    /// namnrymd och IPv6 är inte avstängt.
+    pub fn ipv6_on(&self, id: NodeId) -> bool {
+        self.node(id)
+            .is_some_and(|n| n.creates_netns() && !n.ns.disable_ipv6)
+            && self.uses_ipv6(id)
+    }
+
     /// Länkar som går till en nod.
     pub fn links_of(&self, id: NodeId) -> impl Iterator<Item = &Link> {
         self.links
@@ -2229,6 +2342,7 @@ impl Topology {
     }
 
     pub fn remove_link(&mut self, id: LinkId) {
+        crate::bond::before_remove(self, id);
         self.links.retain(|l| l.id != id);
     }
 
@@ -2256,9 +2370,11 @@ impl Topology {
         };
         let a_bridged = bridged(self, a, b);
         let b_bridged = bridged(self, b, a);
+        let bond = crate::bond::inherited(self, a, b);
         self.links.push(Link {
             id,
             netem: None,
+            bond,
             a: Endpoint {
                 node: a,
                 iface: Iface {

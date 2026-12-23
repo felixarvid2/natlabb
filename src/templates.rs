@@ -1,10 +1,11 @@
 //! Färdiga topologier som motsvarar labbarna.
 
+use crate::bond::{self, BondMode};
 use crate::model::{
-    Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin, FirewallAction,
-    FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
-    PortSecurityAction, Route, Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan,
-    Zone,
+    Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind,
+    PortSecurity, PortSecurityAction, RaServer, Route, Service, ServiceEngine, ServiceKind, SubIface,
+    Topology, VlanMode, Vxlan, Zone,
 };
 
 pub struct Template {
@@ -113,10 +114,28 @@ pub fn all() -> Vec<Template> {
             build: dot1x,
         },
         Template {
+            id: "bond",
+            title: "Länkaggregering med LACP",
+            description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
+            build: lankaggregering,
+        },
+        Template {
+            id: "stp",
+            title: "Spanning tree i en triangel",
+            description: "Tre switchar i en ring med STP: en port spärras, och går en kabel sönder öppnas den igen.",
+            build: spanning_tree,
+        },
+        Template {
             id: "foretagsnat",
             title: "Företagsnät",
             description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
             build: foretagsnat,
+        },
+        Template {
+            id: "dualstack",
+            title: "Dual stack",
+            description: "Två routrar med IPv4 och IPv6, där datorerna får sina IPv6-adresser med SLAAC.",
+            build: dualstack,
         },
         Template {
             id: "ospf",
@@ -159,6 +178,84 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     let i = end(t, link, node);
     i.name = name.into();
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+/// Två switchar med LACP emellan, en dator på ena sidan och en server med två
+/// kablar (aktiv/reserv) på den andra.
+fn lankaggregering() -> Topology {
+    let mut t = Topology {
+        name: "Länkaggregering med LACP".into(),
+        notes: "Kablarna mellan sw1 och sw2 är ett LACP-bond, och servern sitter med två kablar \
+                i aktiv/reserv. Bygg nätet, pinga 10.0.0.10 från pc1 och stäng av en av \
+                kablarna: trafiken fortsätter."
+            .into(),
+        ..Topology::default()
+    };
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [250.0, 200.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [500.0, 200.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [100.0, 380.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv1", [650.0, 380.0]);
+    for (name_a, name_b) in [("s1-s2a", "s2-s1a"), ("s1-s2b", "s2-s1b")] {
+        let l = t.add_link(sw1, sw2);
+        set(&mut t, l, sw1, name_a, None);
+        set(&mut t, l, sw2, name_b, None);
+    }
+    let l = t.add_link(sw1, pc);
+    set(&mut t, l, sw1, "s1-pc1", None);
+    set(&mut t, l, pc, "eth0", Some("10.0.0.1/24"));
+    for (port, eth, addr) in [
+        ("s2-srva", "eth0", Some("10.0.0.10/24")),
+        ("s2-srvb", "eth1", None),
+    ] {
+        let l = t.add_link(sw2, srv);
+        set(&mut t, l, sw2, port, None);
+        set(&mut t, l, srv, eth, addr);
+    }
+    let _ = bond::set(&mut t, sw1, sw2, Some(BondMode::Lacp));
+    let _ = bond::set(&mut t, sw2, srv, Some(BondMode::ActiveBackup));
+    t
+}
+
+/// Tre switchar i en ring. `sw1` har lägst prioritet och blir rot, så porten
+/// mellan `sw2` och `sw3` spärras.
+fn spanning_tree() -> Topology {
+    let mut t = Topology {
+        name: "Spanning tree i en triangel".into(),
+        notes: "Tre switchar i en ring med spanning tree. sw1 blir rot. Bygg nätet, vänta \
+                tio sekunder, markera en switch och se vilken port som är spärrad. Pinga \
+                10.0.0.2 från pc1 och stäng av kabeln som används."
+            .into(),
+        ..Topology::default()
+    };
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [380.0, 80.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [220.0, 260.0]);
+    let sw3 = node(&mut t, NodeKind::Switch, "sw3", [540.0, 260.0]);
+    for (id, priority) in [(sw1, 4096), (sw2, 32768), (sw3, 32768)] {
+        let s = &mut t.node_mut(id).expect("switchen finns").switch;
+        s.stp = true;
+        s.priority = Some(priority);
+        s.forward_delay = Some(4);
+    }
+    for (a, name_a, b, name_b) in [
+        (sw1, "s1-s2", sw2, "s2-s1"),
+        (sw1, "s1-s3", sw3, "s3-s1"),
+        (sw2, "s2-s3", sw3, "s3-s2"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, name_a, None);
+        set(&mut t, l, b, name_b, None);
+    }
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [100.0, 400.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 400.0]);
+    for (sw, port, pc, addr) in [
+        (sw2, "s2-pc1", pc1, "10.0.0.1/24"),
+        (sw3, "s3-pc2", pc2, "10.0.0.2/24"),
+    ] {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    t
 }
 
 /// Tre routrar i en triangel med OSPF och en dator bakom r1 och r2.
@@ -1213,6 +1310,71 @@ fn lab_dhcp() -> Topology {
     t
 }
 
+fn dualstack() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [90.0, 340.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [260.0, 150.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [540.0, 150.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [710.0, 340.0]);
+    let dual = |t: &mut Topology, l: LinkId, n: NodeId, name: &str, addrs: &[&str]| {
+        let i = end(t, l, n);
+        i.name = name.into();
+        i.addrs = addrs.iter().map(|a| a.to_string()).collect();
+    };
+
+    let l1 = t.add_link(r1, pc1);
+    dual(&mut t, l1, r1, "eth0", &["192.168.1.1/24", "fd00:1::1/64"]);
+    dual(&mut t, l1, pc1, "eth0", &["192.168.1.10/24"]);
+    end(&mut t, l1, pc1).auto6 = Auto6::Slaac;
+    let l2 = t.add_link(r1, r2);
+    dual(&mut t, l2, r1, "eth1", &["10.0.0.1/30", "fd00:12::1/64"]);
+    dual(&mut t, l2, r2, "eth0", &["10.0.0.2/30", "fd00:12::2/64"]);
+    let l3 = t.add_link(r2, pc2);
+    dual(&mut t, l3, r2, "eth1", &["192.168.2.1/24", "fd00:2::1/64"]);
+    dual(&mut t, l3, pc2, "eth0", &["192.168.2.10/24"]);
+    end(&mut t, l3, pc2).auto6 = Auto6::Slaac;
+
+    for id in [pc1, r1, r2, pc2] {
+        t.node_mut(id).unwrap().ns.disable_ipv6 = false;
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "192.168.1.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "192.168.2.1".into();
+    let route = |dest: &str, via: &str| Route {
+        dest: dest.into(),
+        via: via.into(),
+        dev: String::new(),
+    };
+    let n = t.node_mut(r1).unwrap();
+    n.ns.forwarding = true;
+    n.ns.routes = vec![
+        route("192.168.2.0/24", "10.0.0.2"),
+        route("fd00:2::/64", "fd00:12::2"),
+    ];
+    n.ns.ra = vec![RaServer {
+        iface: "eth0".into(),
+        ..Default::default()
+    }];
+    let n = t.node_mut(r2).unwrap();
+    n.ns.forwarding = true;
+    n.ns.routes = vec![
+        route("192.168.1.0/24", "10.0.0.1"),
+        route("fd00:1::/64", "fd00:12::1"),
+    ];
+    n.ns.ra = vec![RaServer {
+        iface: "eth1".into(),
+        ..Default::default()
+    }];
+
+    t.name = "Dual stack".into();
+    t.notes = "Varje nät har både IPv4 och IPv6. Datorerna har fasta IPv4-adresser och bildar sina \
+               IPv6-adresser själva av routerns router advertisements (SLAAC). \
+               Att prova: bygg nätet och läs av adresserna (ip addr). Pinga mellan pc1 och pc2 med båda \
+               familjerna och följ vägen. Fånga trafik på kabeln vid pc1 och se router advertisements och \
+               grannupptäckten (ICMPv6). Ta bort annonsen i r1 och bygg om, så blir pc1 utan IPv6."
+        .into();
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1240,7 +1402,10 @@ mod tests {
                 "overvakning",
                 "portsecurity",
                 "dot1x",
+                "bond",
+                "stp",
                 "foretagsnat",
+                "dualstack",
                 "ospf",
                 "vrrp",
                 "bgp"
@@ -1267,6 +1432,8 @@ mod tests {
             let ps: Vec<_> = validate(&(tpl.build)())
                 .into_iter()
                 .filter(|p| !p.message.contains("är inte installerat"))
+                // Detsamma för en kärna som saknar modulen eller IPv6.
+                .filter(|p| !p.message.contains("Kärnan saknar"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }

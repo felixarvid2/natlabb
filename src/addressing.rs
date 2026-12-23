@@ -163,6 +163,9 @@ type End3 = (LinkId, NodeId, Option<u16>);
 /// Segmenten och, för varje, punkten de hör till. Med `subifs` ingår också
 /// VLAN-subgränssnitt (router på en pinne), var och ett i sitt VLAN.
 fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
+    // Ett bond är en enda kabel: dess andra kablar får inga egna nät.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let vids = all_vlan_ids(t);
     let mut dsu = Dsu::default();
     let mut ends: Vec<(End3, V)> = Vec::new();
@@ -377,6 +380,8 @@ pub struct L2Segment {
     /// (länk, nod, subgränssnittets VLAN-id; `None` = själva gränssnittet).
     pub ends: Vec<(LinkId, NodeId, Option<u16>)>,
     pub subnet: Option<String>,
+    /// Segmentets IPv6-nät (från en befintlig adress), t.ex. `fd00:10::/64`.
+    pub subnet6: Option<String>,
 }
 
 pub fn l2_segments(t: &Topology) -> Vec<L2Segment> {
@@ -384,7 +389,12 @@ pub fn l2_segments(t: &Topology) -> Vec<L2Segment> {
         .into_iter()
         .map(|(ends, _)| {
             let subnet = subnet_of(t, ends.iter().copied());
-            L2Segment { ends, subnet }
+            let subnet6 = subnet6_of(t, &ends);
+            L2Segment {
+                ends,
+                subnet,
+                subnet6,
+            }
         })
         .collect()
 }
@@ -393,6 +403,18 @@ fn subnet_of(t: &Topology, ends: impl Iterator<Item = End3>) -> Option<String> {
     ends.flat_map(|(l, n, v)| end_addrs_vid(t, l, n, v))
         .find_map(|a| parse_v4(&a))
         .map(|(ip, len)| format!("{}/{len}", Ipv4Addr::from(u32::from(ip) & mask(len))))
+}
+
+fn subnet6_of(t: &Topology, ends: &[End3]) -> Option<String> {
+    ends.iter()
+        .flat_map(|&(l, n, v)| end_addrs_vid(t, l, n, v))
+        .find_map(|a| {
+            let (ip, len) = a.trim().split_once('/')?;
+            let ip: std::net::Ipv6Addr = ip.trim().parse().ok()?;
+            let len: u8 = len.trim().parse().ok().filter(|l| *l <= 128)?;
+            let m = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+            Some(format!("{}/{len}", std::net::Ipv6Addr::from(u128::from(ip) & m)))
+        })
 }
 
 /// Adresserna på en kabelände eller (med `vid`) på dess VLAN-subgränssnitt.

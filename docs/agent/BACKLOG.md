@@ -811,15 +811,24 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   `tests/real_netem.rs` kördes i en VM med kärna 6.8 (Linuxbrygga och Open vSwitch), utan överhoppningar.
   Gränser: VM och Azure bara i riktning mot maskinen, befintliga gränssnitt aldrig, och `pathtrace` och
   paketflödet räknar inte med egenskaperna.
-- [ ] (claimed: claude) IPv6 i adressering, plan och validering.
+- [x] IPv6 i adressering, plan och validering.
   IPv6-adresser, gateway och statiska rutter på datorer och routrar, och vidarebefordran av IPv6 i routrar.
   `disable_ipv6` är på som standard och ska förbli det för gamla labb; ett labb som
   använder IPv6-adresser får en varning om den är på. Adressplanen, `pathtrace` och routingtabellen
   hanterar båda familjerna. Riktigt test: ping över två routrar med bara IPv6.
-- [ ] (claimed: claude) IPv6: SLAAC, router advertisements och DHCPv6.
+  Klart: `gateway6`, IPv6-adresser och rutter i planen, forwarding och `ip6`-brandvägg, validering,
+  väg/felsökning/paketflöde (ND), avläsning, översikt, inspektor och MCP. Gränser: ingen NAT66,
+  automatiska adresser bara IPv4, liveinfons regelräknare bara IPv4, fångstavläsningen tolkar inte IPv6.
+  Det riktiga testet (tests/real_ipv6.rs) kördes i VM:en.
+- [x] IPv6: SLAAC, router advertisements och DHCPv6.
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som
   delats ut. Mall "Dual stack" (IPv4 och IPv6), CLI/MCP, README och ett riktigt test för båda sätten.
+  Klart: annonser, SLAAC, DHCPv6, `auto6` per gränssnitt, liveinfo, mallen Dual stack (SLAAC),
+  CLI/MCP, rapport och README. `dhclient` (v4 och v6) körs inom Ubuntus AppArmor-profil utan skript,
+  och en hjälpslinga sätter adressen. Gränser: ett lån som tas tillbaka i förtid ligger kvar tills det
+  går ut; `udhcpc`/`dhcpcd` kör fortfarande ett skript under /run (inte provat på `noexec`).
+  De riktiga testerna (tests/real_ra.rs, tests/real_dhcp.rs) kördes i VM:en med profilen tvingande.
 - [x] Redundant gateway med VRRP (keepalived).
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
@@ -830,16 +839,21 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   (keepalived 2.2.8, inte hoppat över). Begränsningar: bara IPv4 och VRRPv2 utan lösenord, inga
   synkgrupper eller delade NAT-tabeller, ritningen visar inte vem som är MASTER. Gränssnittet är inte
   provat för hand.
-- [ ] (claimed: claude) Länkaggregering (bonding och LACP).
+- [x] Länkaggregering (bonding och LACP).
   Flera kablar mellan två switchar, eller mellan en dator och en switch, slås ihop till ett bond-gränssnitt
   (lägena `802.3ad` och `active-backup`); för Open vSwitch används dess egna bond-portar. Validering,
   inspektor, liveinfo (vilka länkar som är aktiva), CLI/MCP, mall och README. Riktigt test: trafiken
   fortsätter när en av kablarna stängs av.
-- [ ] (claimed: claude) Spanning Tree: status, inställningar och loopuppdrag.
+  Klart: bond per par av enheter (`Link::bond`, src/bond.rs) med LACP eller aktiv/reserv, kärnans bond och Open vSwitchs
+  bond-portar, inspektor, liveinfo, CLI/MCP (`set_bond`), mall och README. Begränsningar: ett bond går bara mellan två
+  enheter (ingen MLAG), inga VM:ar, befintliga gränssnitt eller port security på bondets portar. Riktiga testet
+  (tests/real_bond.rs) kördes och gick igenom på Ubuntus 6.8-kärna i en VM; inte i CI ännu.
+- [x] Spanning Tree: status, inställningar och loopuppdrag.
   Kryssrutan för STP finns redan. Lägg till bryggprioritet och portkostnad, RSTP för Open
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`
   varnar för en loop utan STP. Nytt felsökningsuppdrag med en loop; det riktiga testet får inte
   dränka datorn i trafik, så begränsa stormen och riv alltid nätet. CLI/MCP och README.
+  Klart: bryggprioritet, forward delay, portkostnad och portprioritet, RSTP för Open vSwitch, rotbrygga och porttillstånd i inspektorn, spärrade portar på ritytan, varning och spårningsfynd för oskyddad loop, felsökningsuppdraget Loop utan STP, mallen stp, `set_switch` i CLI/MCP. Kablar i en oskyddad loop stryps till 1 Mbit/s vid bygge (kräver sch_netem). Gränser: Linuxbryggor har bara STP (ingen mstpd), ingen PVST per VLAN, liveinfon är bara i programfönstret. `tests/real_stp.rs` har körts i VM (Ubuntu 6.8), inte i CI ännu; panelen och ritytan är inte sedda i ett fönster.
 - [x] E-postserver (Postfix och Dovecot).
   Tjänst och enhetstyp "E-postserver" med domän och brevlådor. Den samspelar med DNS-serverns
   MX-poster. Lösenord loggas aldrig och visas inte i förhandsgranskningen. Mall med två domäner, CLI/MCP

@@ -231,6 +231,13 @@ fn addresses(o: &mut String, t: &Topology) {
                 if ep.iface.dhcp {
                     address = "hämtas med DHCP".into();
                 }
+                if !ep.iface.auto6.is_off() {
+                    let auto = format!("IPv6 med {}", ep.iface.auto6.label());
+                    if !address.is_empty() {
+                        address.push_str(", ");
+                    }
+                    address.push_str(&auto);
+                }
                 let state = if ep.iface.up { "" } else { "avstängt" };
                 let vlan = vlan_text(&ep.iface.vlan, ep.iface.native_vlan);
                 // En switchport utan VLAN syns redan från den andra änden.
@@ -293,6 +300,33 @@ fn addresses(o: &mut String, t: &Topology) {
         &["Kabel från", "Till", "Egenskaper åt varje håll"],
         &cables,
     );
+    let bonds: Vec<Vec<String>> = crate::bond::groups(t)
+        .iter()
+        .filter_map(|g| {
+            let l = t.link(g.primary())?;
+            Some(vec![
+                format!("{} - {}", node_name(t, l.a.node), node_name(t, l.b.node)),
+                g.links.len().to_string(),
+                g.mode.label().into(),
+            ])
+        })
+        .collect();
+    table(&mut b, &["Länkaggregering", "Antal kablar", "Läge"], &bonds);
+    let trees: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch() && (n.switch.stp || n.switch.rstp))
+        .map(|n| {
+            vec![
+                n.name.clone(),
+                if n.switch.rstp { "RSTP" } else { "STP" }.into(),
+                n.switch
+                    .priority
+                    .map_or_else(|| "standard".into(), |p| p.to_string()),
+            ]
+        })
+        .collect();
+    table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
     section(o, "Adressplan", b);
 }
 
@@ -409,8 +443,10 @@ fn routing(o: &mut String, t: &Topology) {
             routes.push(vec![n.name.clone(), dest, via, dev]);
         };
         if n.is_l3() {
-            if let Some(g) = addr(&n.ns.gateway) {
-                add("default".into(), g, String::new());
+            for g in [&n.ns.gateway, &n.ns.gateway6] {
+                if let Some(g) = addr(g) {
+                    add("default".into(), g, String::new());
+                }
             }
             for r in &n.ns.routes {
                 add(
@@ -558,11 +594,31 @@ fn dhcp(o: &mut String, t: &Topology) {
             ]);
         }
     }
-    if rows.is_empty() {
+    let mut adverts = Vec::new();
+    for n in &t.nodes {
+        for r in &n.ns.ra {
+            adverts.push(vec![
+                n.name.clone(),
+                name(&r.iface).unwrap_or_default(),
+                if r.dhcp6 {
+                    format!(
+                        "DHCPv6 {} till {}",
+                        addr(&r.pool_start).unwrap_or_default(),
+                        addr(&r.pool_end).unwrap_or_default()
+                    )
+                } else {
+                    "SLAAC".into()
+                },
+                addrs(&r.dns),
+            ]);
+        }
+    }
+    if rows.is_empty() && adverts.is_empty() {
         return;
     }
     let mut b = String::new();
     table(&mut b, &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS"], &rows);
+    table(&mut b, &["Enhet", "Gränssnitt", "IPv6-annonser", "DNS"], &adverts);
     section(o, "DHCP", b);
 }
 
@@ -962,6 +1018,37 @@ mod tests {
         // Utan dem finns inga tomma tabeller.
         let h = html(&Topology::default(), "nu");
         assert!(!h.contains("OSPF") && !h.contains("Egenskaper"));
+    }
+
+    #[test]
+    fn ipv6_settings_are_listed() {
+        let mut t = (templates::all()
+            .iter()
+            .find(|x| x.id == "dualstack")
+            .unwrap()
+            .build)();
+        let page = html(&t, "nu");
+        for s in ["IPv6 med SLAAC", "IPv6-annonser", "fd00:12::2"] {
+            assert!(page.contains(s), "{s}");
+        }
+        let r2 = t.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.ra[0].dhcp6 = true;
+        r2.ns.ra[0].pool_start = "fd00:2::100".into();
+        r2.ns.ra[0].pool_end = "fd00:2::1ff".into();
+        assert!(html(&t, "nu").contains("DHCPv6 fd00:2::100 till fd00:2::1ff"));
+        let pc = t.nodes.iter_mut().find(|n| n.name == "pc1").unwrap();
+        pc.ns.gateway6 = "fd00:1::99".into();
+        assert!(html(&t, "nu").contains("fd00:1::99"));
+    }
+
+    #[test]
+    fn bonds_and_spanning_tree_are_listed() {
+        let of = |id: &str| (templates::all().iter().find(|x| x.id == id).unwrap().build)();
+        let h = html(&of("bond"), "nu");
+        assert!(h.contains("sw1 - sw2") && h.contains(crate::bond::BondMode::Lacp.label()));
+        assert!(html(&of("stp"), "nu").contains("Bryggprioritet"));
+        let h = html(&of("ospf"), "nu");
+        assert!(!h.contains("Länkaggregering") && !h.contains("Bryggprioritet"));
     }
 
     #[test]

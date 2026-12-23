@@ -122,7 +122,12 @@ static TOOLS: [Tool; 53] = [
         "kör DNS-server-tjänster med Bind9 i labben",
         false,
     ),
-    tool("dhclient", "isc-dhcp-client", "DHCP-klient i datorerna", false),
+    tool(
+        "dhclient",
+        "isc-dhcp-client",
+        "DHCP-klient i datorerna (krävs för DHCPv6 och där /run är noexec)",
+        false,
+    ),
     tool("wireshark", "wireshark", "Wireshark för paketfångst", false),
     tool(
         "ethtool",

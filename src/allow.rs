@@ -359,9 +359,18 @@ fn run_path_ok(p: &str) -> bool {
         .is_some_and(|r| !r.is_empty() && path_clean(p) && !p.contains(' '))
 }
 
+/// Pid-filen för DHCP-hjälpslingan.
+fn apply_pid_ok(p: &str) -> bool {
+    run_path_ok(p) && p.ends_with(".apply.pid")
+}
+
 /// En pid-fil som `pkill -F` och tjänsterna får röra.
 fn pid_path_ok(p: &str) -> bool {
-    (run_path_ok(p) || crate::services::path_ok(p) || crate::services::bind_path_ok(p)) && p.ends_with(".pid")
+    (run_path_ok(p)
+        || crate::dhclient::path_ok(p, ".pid")
+        || crate::services::path_ok(p)
+        || crate::services::bind_path_ok(p))
+        && p.ends_with(".pid")
 }
 
 /// `.deb` som får installeras: under `/tmp`, `/var/tmp` eller i en katalog som
@@ -443,7 +452,9 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ovs-ofctl" => ovs_ofctl(ctx, args),
         "ovs-appctl" => match args {
             [c, br] if c == "fdb/show" => need_name("Bryggan", br),
-            _ => Err("ovs-appctl får bara köras som `fdb/show BRYGGA`".into()),
+            [c, port] if c == "bond/show" => need_name("Porten", port),
+            [c, br] if c == "stp/show" || c == "rstp/show" => need_name("Bryggan", br),
+            _ => Err("ovs-appctl får bara visa fdb, bond, stp eller rstp".into()),
         },
         "wireguard-go" => match args {
             [n] => need_name("Gränssnittet", n),
@@ -962,6 +973,9 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
         _ => return Err("bridge får bara visa fdb, link, vlan eller mdb".into()),
     };
     i += 1;
+    if obj == "link" && args.get(i).map(String::as_str) == Some("set") {
+        return bridge_link_set(ctx, &args[i + 1..]);
+    }
     if matches!(args.get(i).map(String::as_str), Some("show" | "list")) {
         i += 1;
     } else if obj == "vlan" {
@@ -975,6 +989,19 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
         }
     }
     Ok(())
+}
+
+/// `bridge link set dev PORT cost|priority N`: spanning tree på en port.
+fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["dev", dev, "cost" | "priority", n] => {
+            need_name("Gränssnittet", dev)?;
+            need_num("Värdet", n)?;
+            protect(ctx, dev, "bridge link set")
+        }
+        _ => Err("bridge link set får bara sätta cost eller priority på en port".into()),
+    }
 }
 
 /// `bridge vlan add|del dev PORT vid N [pvid] [untagged]`: VLAN på en port i
@@ -1080,6 +1107,22 @@ fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
                 need_name("Porten", port)?;
                 protect_attach(ctx, port, "ovs-vsctl add-port")?;
                 opts.iter().try_for_each(|a| need_tok(a))?;
+            }
+            "add-bond" => {
+                let [br, bond, opts @ ..] = rest else {
+                    return Err("add-bond tar brygga, port och gränssnitt".into());
+                };
+                need_name("Bryggan", br)?;
+                need_name("Porten", bond)?;
+                let members: Vec<&String> = opts.iter().take_while(|a| !a.contains('=')).collect();
+                if members.len() < 2 {
+                    return Err("add-bond behöver minst två gränssnitt".into());
+                }
+                for m in &members {
+                    need_name("Gränssnittet", m)?;
+                    protect_attach(ctx, m, "ovs-vsctl add-bond")?;
+                }
+                opts[members.len()..].iter().try_for_each(|a| need_tok(a))?;
             }
             "del-port" => {
                 let (br, port) = match rest {
@@ -1452,6 +1495,14 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
     for w in writes {
         let (k, v) = w.split_once('=').unwrap_or((w, ""));
         need_num("Värdet", v)?;
+        // Router advertisements per gränssnitt, bara i en namnrymd och bara
+        // de två nycklarna.
+        if let Some(rest) = k.strip_prefix("net/ipv6/conf/") {
+            match rest.split_once('/') {
+                Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
+                _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
+            }
+        }
         if !k
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -1710,6 +1761,7 @@ const DNSMASQ_FLAGS: &[&str] = &[
     "no-resolv",
     "dhcp-authoritative",
     "log-dhcp",
+    "enable-ra",
     "user",
     "group",
     "pid-file",
@@ -1763,7 +1815,10 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
             _ => {}
         }
         if v.chars().any(|c| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-'))
+            // Hakparenteser skriver IPv6-adresser i ett DHCP-alternativ.
+            !(c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-')
+                || (k == "dhcp-option" && matches!(c, '[' | ']')))
         }) {
             return Err(format!("dnsmasq --{k} innehåller ogiltiga tecken"));
         }
@@ -1771,22 +1826,24 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
     Ok(())
 }
 
+/// `dhclient` får bara köras inom sin AppArmor-profil: utan eget skript och
+/// med filer som profilen tillåter (se `crate::dhclient`).
 fn dhclient(args: &[String]) -> R {
-    let script = crate::dhcp::client_script_path();
     let mut i = 0;
     let mut ifaces = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-4" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
-            "-pf" | "-lf" => {
+            "-4" | "-6" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
+            flag @ ("-pf" | "-lf") => {
                 let v = args.get(i + 1).ok_or("saknar fil")?;
-                if !run_path_ok(v) {
-                    return Err("dhclient-filer måste ligga under /run/natlabb/dhcp".into());
+                let ext = if flag == "-pf" { ".pid" } else { ".leases" };
+                if !crate::dhclient::path_ok(v, ext) {
+                    return Err("dhclient-filer måste heta /run/dhclient-natlabb-...".into());
                 }
                 i += 1;
             }
             "-cf" if args.get(i + 1).map(String::as_str) == Some("/dev/null") => i += 1,
-            "-sf" if args.get(i + 1) == Some(&script) => i += 1,
+            "-sf" if args.get(i + 1).map(String::as_str) == Some(crate::dhclient::NO_SCRIPT) => i += 1,
             "-cf" | "-sf" => return Err("dhclient -cf/-sf har ett värde som inte är tillåtet".into()),
             a if a.starts_with('-') => return Err(format!("dhclient-flaggan {} är inte tillåten", short(a))),
             a => {
@@ -2274,6 +2331,8 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     DhcpSetup,
+    DhcpApply,
+    DhcpStop,
     ServiceSetup,
     ServiceStop,
     DnsSetup,
@@ -2343,6 +2402,8 @@ fn scripts() -> &'static [(String, Script)] {
             }
         };
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
+        add(crate::dhclient::apply_argv("n", "eth0", false), Script::DhcpApply);
+        add(crate::dhclient::stop_argv("n", "eth0", false), Script::DhcpStop);
         add(
             ["sh", "-c", crate::services::setup_script()]
                 .map(String::from)
@@ -2719,6 +2780,33 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Err("skriptet tar inga argument".into())
             }
         }
+        // Hjälpslingan ändrar adresser, så den får bara köras i en namnrymd.
+        Script::DhcpApply => match rest {
+            [n, fam, iface, leases, pid] if n == crate::dhclient::APPLY_NAME => {
+                need_ns(ctx, "DHCP-hjälpen")?;
+                need_name("Gränssnittet", iface)?;
+                if matches!(fam.as_str(), "4" | "6")
+                    && crate::dhclient::path_ok(leases, ".leases")
+                    && apply_pid_ok(pid)
+                {
+                    Ok(())
+                } else {
+                    Err("DHCP-hjälpen har fel familj eller filnamn".into())
+                }
+            }
+            _ => Err("DHCP-hjälpen tar familj, gränssnitt, lånefil och pid-fil".into()),
+        },
+        Script::DhcpStop => match rest {
+            [n, apply, pid, leases]
+                if n == crate::dhclient::STOP_NAME
+                    && apply_pid_ok(apply)
+                    && crate::dhclient::path_ok(pid, ".pid")
+                    && crate::dhclient::path_ok(leases, ".leases") =>
+            {
+                Ok(())
+            }
+            _ => Err("DHCP-stoppet tar bara Nätlabbs egna klientfiler".into()),
+        },
         Script::ServiceSetup => {
             let [n, dir, conf, page] = rest else {
                 return Err("tjänsteskriptet tar katalog, konfiguration och startsida".into());
@@ -3889,6 +3977,58 @@ mod tests {
     }
 
     #[test]
+    fn spanning_tree_planen_godkanns() {
+        use crate::model::{NodeKind, Topology};
+        for (kind, rstp) in [
+            (NodeKind::Switch, false),
+            (NodeKind::OvsSwitch, false),
+            (NodeKind::OvsSwitch, true),
+        ] {
+            let mut t = Topology::default();
+            let ids: Vec<_> = (0..3).map(|i| t.add_node(kind, [i as f32, 0.0])).collect();
+            for i in 0..3 {
+                let s = &mut t.node_mut(ids[i]).unwrap().switch;
+                (s.stp, s.rstp) = (true, rstp);
+                (s.priority, s.forward_delay) = (Some(4096), Some(4));
+                t.add_link(ids[i], ids[(i + 1) % 3]);
+            }
+            t.links[0].a.iface.stp_cost = Some(100);
+            t.links[0].a.iface.stp_priority = Some(64);
+            let p = crate::plan::build_plan(&t, &crate::plan::PlanOptions::default());
+            let all: Vec<String> = p.cmds().map(|c| c.argv.join(" ")).collect();
+            assert!(all.iter().any(|c| c.contains("cost")), "{all:?}");
+            for c in p.cmds() {
+                check_with(&c.argv, &fake()).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            }
+        }
+    }
+
+    #[test]
+    fn spanning_tree_och_bond() {
+        ok("bridge link set dev v-pc1 cost 10");
+        ok("bridge link set dev v-pc1 priority 16");
+        ok("ovs-appctl stp/show sw1");
+        ok("ovs-appctl rstp/show sw1");
+        ok("ovs-appctl bond/show nlbond3a");
+        ok("ovs-vsctl --may-exist add-bond sw1 nlbond3a v-a v-b bond_mode=balance-tcp lacp=active");
+        ok(
+            "ovs-vsctl --may-exist add-bond sw1 nlbond3a v-a v-b bond_mode=active-backup other_config:bond-primary=v-a",
+        );
+        ok("ip link set nlbond3a type bond primary v-a");
+        for bad in [
+            "bridge link set dev eth0 cost 10",
+            "bridge link set dev v-pc1 cost 10 guard on",
+            "bridge link set dev v-pc1 state 3",
+            "ovs-appctl stp/tcn sw1",
+            "ovs-appctl exit",
+            "ovs-vsctl add-bond sw1 b0 eth0 v-b",
+            "ovs-vsctl add-bond sw1 b0 v-a",
+        ] {
+            deny(bad);
+        }
+    }
+
+    #[test]
     fn tc_bara_planens_former() {
         ok("tc qdisc replace dev v-pc1 root netem delay 20ms");
         ok("tc qdisc replace dev v-pc1 root netem delay 20ms 5ms loss 1.5% rate 2000kbit");
@@ -4985,6 +5125,48 @@ mod tests {
         deny("dhclient -sf /tmp/x.sh eth0");
         deny("dhclient -pf /etc/x eth0");
         deny("udhcpc -s /tmp/x -i eth0");
+        // dhclient: bara filer inom AppArmor-profilen och inget eget skript.
+        let ns = "ip netns exec pc1 dhclient -4 -nw";
+        let pid = "-pf /run/dhclient-natlabb-pc1.eth0.pid";
+        let lf = "-lf /run/dhclient-natlabb-pc1.eth0.leases";
+        ok(&format!("{ns} {pid} {lf} -cf /dev/null -sf /bin/true eth0"));
+        deny(&format!("{ns} {pid} {lf} -sf /bin/sh eth0"));
+        deny(&format!(
+            "{ns} {pid} {lf} -sf /run/natlabb/dhcp/client-script.sh eth0"
+        ));
+        deny(&format!("{ns} -pf /run/dhclient.pid {lf} eth0"));
+        deny(&format!("{ns} -pf /run/natlabb/dhcp/a.pid {lf} eth0"));
+        deny(&format!(
+            "{ns} {pid} -lf /run/dhclient-natlabb-a/../../etc/x.leases eth0"
+        ));
+        deny(&format!("{ns} {pid} -lf /run/dhclient-natlabb-x.pid eth0"));
+        // Hjälpslingan och stoppet: exakt skript, exakta filnamn.
+        for v6 in [false, true] {
+            let a = in_ns("pc1", crate::dhclient::apply_argv("pc1", "eth0", v6));
+            let d = crate::dhclient::stop_argv("pc1", "eth0", v6);
+            all_ok("dhclient", &[a.clone(), d.clone()]);
+            assert!(check(&crate::dhclient::apply_argv("pc1", "eth0", v6)).is_err());
+            let mut bad = a.clone();
+            let n = bad.len();
+            bad[n - 2] = "/etc/shadow".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a.clone();
+            bad[n - 1] = "/run/natlabb/dhcp/pc1.pid".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a.clone();
+            bad[n - 4] = "5".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a;
+            bad[n - 6].push_str("\nreboot");
+            assert!(check(&bad).is_err());
+            let mut bad = d.clone();
+            let n = bad.len();
+            bad[n - 1] = "/etc/passwd".into();
+            assert!(check(&bad).is_err());
+            let mut bad = d;
+            bad[n - 3] = "/run/natlabb/dhcp/x.pid".into();
+            assert!(check(&bad).is_err());
+        }
     }
 
     #[test]

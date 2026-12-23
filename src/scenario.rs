@@ -41,6 +41,8 @@ pub enum FaultKind {
     ForwardingOff,
     /// Ett DNS-fel: en post som pekar fel, saknas eller fel namnserver hos klienten.
     DnsWrong,
+    /// En loop utan spanning tree: STP avslaget, eller en kabel för mycket.
+    Loop,
     /// Ett OSPF-gränssnitt i fel area.
     OspfArea,
     /// Fel AS-nummer i BGP, det egna eller grannens.
@@ -50,7 +52,7 @@ pub enum FaultKind {
 }
 
 impl FaultKind {
-    pub const ALL: [FaultKind; 13] = [
+    pub const ALL: [FaultKind; 14] = [
         FaultKind::VlanWrong,
         FaultKind::MaskWrong,
         FaultKind::MissingDefaultRoute,
@@ -61,6 +63,7 @@ impl FaultKind {
         FaultKind::IfaceDown,
         FaultKind::ForwardingOff,
         FaultKind::DnsWrong,
+        FaultKind::Loop,
         FaultKind::OspfArea,
         FaultKind::BgpAs,
         FaultKind::PassiveIface,
@@ -78,6 +81,7 @@ impl FaultKind {
             FaultKind::IfaceDown => "Gränssnitt avstängt",
             FaultKind::ForwardingOff => "Vidarebefordran av",
             FaultKind::DnsWrong => "Fel DNS",
+            FaultKind::Loop => "Loop utan STP",
             FaultKind::OspfArea => "Fel OSPF-area",
             FaultKind::BgpAs => "Fel AS-nummer",
             FaultKind::PassiveIface => "Passivt gränssnitt",
@@ -92,6 +96,7 @@ impl FaultKind {
             | FaultKind::WrongGateway
             | FaultKind::VlanWrong
             | FaultKind::DnsWrong
+            | FaultKind::Loop
             | FaultKind::BgpAs => 2,
             FaultKind::FirewallBlock
             | FaultKind::VxlanWrong
@@ -1123,6 +1128,82 @@ fn forwarding_cands(t: &Topology) -> Vec<Cand> {
         .collect()
 }
 
+/// En loop utan spanning tree: antingen stängs STP av i en ring som har det,
+/// eller så kopplas en kabel för mycket mellan två switchar utan STP.
+fn loop_cands(t: &Topology) -> Vec<Cand> {
+    if !crate::stp::unprotected_loops(t).is_empty() {
+        return Vec::new();
+    }
+    let cand = |broken: Topology, h3: String, solution: String| Cand {
+        broken,
+        h2: "Titta på hur switcharna är kopplade till varandra, och om de kör spanning tree.".into(),
+        h3,
+        solution,
+        pair: None,
+        target: None,
+    };
+    let mut out = Vec::new();
+
+    // Ringar som finns redan, och hålls ihop av STP.
+    let mut off = t.clone();
+    for n in off.nodes.iter_mut().filter(|n| n.kind.is_switch()) {
+        n.switch.stp = false;
+    }
+    let ring = crate::stp::unprotected_loops(&off);
+    if !ring.is_empty() {
+        let names: Vec<String> = crate::stp::switches_of(&off, &ring)
+            .into_iter()
+            .map(|n| node_name(t, n))
+            .collect();
+        let names = names.join(", ");
+        let mut b = t.clone();
+        for n in b.nodes.iter_mut() {
+            if crate::stp::switches_of(&off, &ring).contains(&n.id) {
+                n.switch.stp = false;
+            }
+        }
+        out.push(cand(
+            b,
+            format!("Spanning tree är avstängt på {names}, som sitter i en ring."),
+            format!("Slå på spanning tree på switcharna {names} (eller ta bort en av kablarna i ringen)."),
+        ));
+    }
+
+    // En extra kabel mellan två switchar.
+    for l in &t.links {
+        let (Some(a), Some(b)) = (t.node(l.a.node), t.node(l.b.node)) else {
+            continue;
+        };
+        if !a.kind.is_switch() || !b.kind.is_switch() || a.id == b.id || l.bond.is_some() {
+            continue;
+        }
+        let mut broken = t.clone();
+        for id in [a.id, b.id] {
+            broken.node_mut(id).unwrap().switch.stp = false;
+        }
+        let new = broken.add_link(a.id, b.id);
+        if let Some(x) = broken.link_mut(new) {
+            x.a.iface.vlan = l.a.iface.vlan.clone();
+            x.b.iface.vlan = l.b.iface.vlan.clone();
+            x.a.iface.native_vlan = l.a.iface.native_vlan;
+            x.b.iface.native_vlan = l.b.iface.native_vlan;
+        }
+        let ports = broken
+            .link(new)
+            .map(|x| format!("{} och {}", x.a.iface.name, x.b.iface.name))
+            .unwrap_or_default();
+        out.push(cand(
+            broken,
+            format!("Det går två kablar mellan {} och {}.", a.name, b.name),
+            format!(
+                "Ta bort den extra kabeln mellan {} och {} ({ports}), eller slå på spanning tree på dem.",
+                a.name, b.name
+            ),
+        ));
+    }
+    out
+}
+
 /// Fel NAT: routern maskerar ut genom fel gränssnitt, eller inte alls.
 fn nat_cands(t: &Topology) -> Vec<Cand> {
     let addrs = all_addrs(t);
@@ -1578,6 +1659,7 @@ fn candidates(t: &Topology, kind: FaultKind, pairs: &[(NodeId, NodeId)], rng: &m
         FaultKind::IfaceDown => down_cands(t),
         FaultKind::ForwardingOff => forwarding_cands(t),
         FaultKind::DnsWrong => dns_cands(t),
+        FaultKind::Loop => loop_cands(t),
         FaultKind::OspfArea => area_cands(t),
         FaultKind::BgpAs => as_cands(t),
         FaultKind::PassiveIface => passive_cands(t),
@@ -1612,6 +1694,9 @@ fn first_hint(kind: FaultKind, from: &str, to: &str) -> String {
         ),
         FaultKind::ForwardingOff => format!(
             "{from} når sin router men inte {to}. Vad krävs av en router för att skicka paket vidare mellan nät?"
+        ),
+        FaultKind::Loop => format!(
+            "Allt mellan {from} och {to} ser rätt ut, men switcharnas lampor blinkar oavbrutet och ingenting kommer fram. Vad händer med en broadcast om kablarna går runt i en ring?"
         ),
         FaultKind::DnsWrong => format!(
             "Pinga {to} med dess adress: går det? Då är nätet helt, och felet sitter i hur {from} översätter namnet till en adress."
@@ -2141,6 +2226,50 @@ mod tests {
         .name = "r".into(); // dubblett: validate klagar
         let r = check_solved(&s, &cur);
         assert!(!r.solved, "{}", r.message);
+    }
+
+    #[test]
+    fn loop_faults_break_and_fix() {
+        let base = (templates::all()
+            .into_iter()
+            .find(|t| t.id == "stp")
+            .unwrap()
+            .build)();
+        let mut kinds = BTreeSet::new();
+        for seed in 0..12 {
+            let s = generate(&base, Some(FaultKind::Loop), seed).unwrap();
+            assert!(!check_solved(&s, &s.broken).solved);
+            // Rätta: slå på STP ...
+            let mut stp = s.broken.clone();
+            for n in stp.nodes.iter_mut().filter(|n| n.kind.is_switch()) {
+                n.switch.stp = true;
+            }
+            assert!(
+                check_solved(&s, &stp).solved,
+                "{}",
+                check_solved(&s, &stp).message
+            );
+            // ... eller ta bort en kabel i ringen.
+            let loops = crate::stp::unprotected_loops(&s.broken);
+            let extra = s
+                .broken
+                .links
+                .iter()
+                .filter(|l| base.link(l.id).is_none())
+                .map(|l| l.id)
+                .next();
+            kinds.insert(extra.is_some());
+            let mut cut = s.broken.clone();
+            cut.remove_link(extra.unwrap_or_else(|| *loops.last().unwrap()));
+            if extra.is_some() {
+                assert!(
+                    check_solved(&s, &cut).solved,
+                    "{}",
+                    check_solved(&s, &cut).message
+                );
+            }
+        }
+        assert_eq!(kinds.len(), 2, "båda sorternas loop ska förekomma");
     }
 
     #[test]

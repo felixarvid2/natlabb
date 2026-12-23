@@ -75,6 +75,8 @@ pub struct LiveView<'a> {
     /// Har topologin byggts (och inte rivits)?
     pub applied: bool,
     pub status: &'a StatusMap,
+    /// Spanning tree-läget per switch (avläst i ett byggt nät).
+    pub stp: &'a std::collections::BTreeMap<String, crate::stp::Bridge>,
     /// Trafik per länk, 0.0–1.0, som tonar ut. Ritas som ett sken längs kabeln.
     pub activity: &'a HashMap<LinkId, f32>,
     pub problems: &'a [Problem],
@@ -394,6 +396,9 @@ fn pill(painter: &Painter, theme: Theme, centre: Pos2, text: String, font: FontI
     painter.galley(centre - g.size() / 2.0, g, fg);
     rect
 }
+
+/// En port som spanning tree har spärrat.
+const BLOCKED: Color32 = Color32::from_rgb(240, 160, 40);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Oper {
@@ -868,17 +873,30 @@ pub fn show(
         }
     }
 
-    // Kabelegenskaper som en liten etikett mitt på kabeln.
-    let netem_labels: Vec<(Pos2, String)> = topo
-        .links
-        .iter()
-        .zip(&polys)
-        .filter(|_| z >= 0.45)
-        .filter_map(|(l, poly)| {
-            let (poly, n) = (poly.as_ref()?, l.netem_active()?);
-            Some((poly.at(poly.len() / 2.0).0, n.label()))
-        })
-        .collect();
+    // Kabelegenskaper som en liten etikett mitt på kabeln, och bondets läge
+    // mitt emellan kablarna som ingår i det.
+    let middle = |poly: &Poly| poly.at(poly.len() / 2.0).0;
+    let mut cable_labels: Vec<(Pos2, String)> = Vec::new();
+    if z >= 0.45 {
+        for (l, poly) in topo.links.iter().zip(&polys) {
+            if let (Some(poly), Some(n)) = (poly, l.netem_active()) {
+                cable_labels.push((middle(poly), n.label()));
+            }
+        }
+        for g in crate::bond::groups(topo) {
+            let at: Vec<Pos2> = topo
+                .links
+                .iter()
+                .zip(&polys)
+                .filter(|(l, _)| g.links.contains(&l.id))
+                .filter_map(|(_, poly)| poly.as_ref().map(middle))
+                .collect();
+            if !at.is_empty() {
+                let sum = at.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2());
+                cable_labels.push(((sum / at.len() as f32).to_pos2(), g.mode.label().to_string()));
+            }
+        }
+    }
 
     // VXLAN-tunnlar under enheterna.
     let (vx_pairs, vx_rest) = vxlan_pairs(topo);
@@ -1189,7 +1207,7 @@ pub fn show(
             k += 1.0;
         }
     }
-    for (pos, text) in netem_labels {
+    for (pos, text) in cable_labels {
         pill(
             &painter,
             theme,
@@ -1267,7 +1285,26 @@ pub fn show(
                 }
             }
             let (c, _) = poly.end_point(from_a, dot_distance);
-            painter.circle(c, radius, oper_color(o), Stroke::new(1.0, Color32::from_gray(20)));
+            let blocked = live.applied
+                && crate::stp::port_state(topo, live.stp, l.id, ep.node)
+                    .is_some_and(|p| crate::stp::is_blocked(&p.state));
+            let color = if blocked { BLOCKED } else { oper_color(o) };
+            painter.circle(c, radius, color, Stroke::new(1.0, Color32::from_gray(20)));
+            if blocked {
+                // Ett streck tvärs över kabeln och en förklaring.
+                let (_, dir) = poly.end_point(from_a, dot_distance);
+                let across = vec2(-dir.y, dir.x) * radius * 2.2;
+                painter.line_segment([c - across, c + across], Stroke::new(2.0 * z, BLOCKED));
+                if z >= 0.6 {
+                    painter.text(
+                        c + across * 1.6,
+                        egui::Align2::CENTER_CENTER,
+                        "spärrad",
+                        FontId::proportional((11.0 * z).clamp(9.0, 13.0)),
+                        BLOCKED,
+                    );
+                }
+            }
             if state.show_labels
                 && z >= 0.6
                 && len > 170.0 * z
