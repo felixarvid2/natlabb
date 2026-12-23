@@ -1565,6 +1565,31 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             ];
             painter.add(Shape::closed_line(pts, st));
         }
+        Appliance::Epostserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // Ett kuvert på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let env = Rect::from_center_size(c, vec2(s * 0.3, s * 0.2));
+            painter.rect_stroke(env, CornerRadius::same(1), st, StrokeKind::Middle);
+            painter.line_segment([env.left_top(), c + vec2(0.0, s * 0.02)], st);
+            painter.line_segment([env.right_top(), c + vec2(0.0, s * 0.02)], st);
+        }
+        Appliance::Katalogserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // Ett träd på skärmen: en rot med två poster under.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let top = c - vec2(0.0, s * 0.08);
+            for dx in [-s * 0.11, s * 0.11] {
+                let leaf = c + vec2(dx, s * 0.07);
+                painter.line_segment([top, leaf], st);
+                painter.circle_stroke(leaf, s * 0.035, st);
+            }
+            painter.circle_stroke(top, s * 0.035, st);
+        }
         Appliance::Linuxrouter => {
             // En router med en sköld: routing, NAT och brandvägg i en enhet.
             paint_icon(painter, rect, NodeKind::Router, color);

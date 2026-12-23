@@ -14,9 +14,9 @@ use crate::firewall;
 use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
 use crate::model::{
-    Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction,
-    FirewallProto, FirewallRule, FirewallZone, Node, PortSecurity, PortSecurityAction, Service,
-    ServiceEngine, ServiceKind, VpnMode, Zone, mac_normalized,
+    Account, Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, LdapGroup, Node, PortSecurity,
+    PortSecurityAction, Service, ServiceEngine, ServiceKind, VpnMode, Zone, mac_normalized,
 };
 use crate::nat;
 use crate::portsecurity;
@@ -975,6 +975,12 @@ pub(super) fn services_section(
                         });
                     ui.end_row();
 
+                    if s.kind == ServiceKind::Mail {
+                        ui.label("Portar");
+                        ui.label("SMTP 25, IMAP 143");
+                        ui.end_row();
+                        return;
+                    }
                     ui.label(if s.kind == ServiceKind::Balancer {
                         "Frontend-port"
                     } else {
@@ -1008,6 +1014,8 @@ pub(super) fn services_section(
                 ServiceKind::Proxy => proxy_fields(ui, s),
                 ServiceKind::Vpn => vpn_fields(ui, s, id, i),
                 ServiceKind::Ids => ids_fields(ui, s, id, i),
+                ServiceKind::Mail => mail_fields(ui, s, id, i),
+                ServiceKind::Ldap => ldap_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1173,6 +1181,22 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
+            if ui.button("E-postserver").clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Mail,
+                    engine: ServiceEngine::Postfix,
+                    ..Service::default()
+                });
+            }
+            if ui.button("Katalogserver").clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Ldap,
+                    engine: ServiceEngine::Slapd,
+                    ..Service::default()
+                });
+            }
             if ui.button("Proxyserver").clicked() {
                 ui.close();
                 n.ns.services.push(Service {
@@ -1263,6 +1287,127 @@ fn database_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
             .hint_text("CREATE TABLE ..."),
     );
     ui.weak("Körs mot databasen varje gång servern startar, som användaren.");
+}
+
+/// Domänen och brevlådorna för en e-postserver.
+fn mail_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Domän");
+        ui.add(
+            egui::TextEdit::singleline(&mut s.mail_domain)
+                .desired_width(150.0)
+                .hint_text(crate::mail::DEFAULT_DOMAIN),
+        )
+        .on_hover_text("Adresserna blir brevlåda@domän. Lägg en MX-post för domänen i DNS-servern");
+    });
+    ui.add_space(4.0);
+    ui.label(RichText::new("Brevlådor").strong());
+    account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till brevlåda");
+    ui.weak("Tomt lösenord = natlabb. Brevlådorna töms när nätet byggs om.");
+}
+
+/// En rad per konto: namn, eventuellt fullständigt namn och lösenord.
+fn account_fields(
+    ui: &mut egui::Ui,
+    accounts: &mut Vec<Account>,
+    id: NodeId,
+    i: usize,
+    full_name: bool,
+    add: &str,
+) {
+    let mut del = None;
+    for (ai, a) in accounts.iter_mut().enumerate() {
+        ui.push_id(("account", id, i, ai), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut a.name)
+                        .desired_width(90.0)
+                        .hint_text("namn"),
+                );
+                if full_name {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut a.full_name)
+                            .desired_width(130.0)
+                            .hint_text("fullständigt namn"),
+                    );
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut a.password)
+                        .desired_width(90.0)
+                        .password(true)
+                        .hint_text("lösenord"),
+                );
+                if ui.small_button("×").on_hover_text("Ta bort").clicked() {
+                    del = Some(ai);
+                }
+            });
+        });
+    }
+    if let Some(ai) = del {
+        accounts.remove(ai);
+    }
+    if ui.button(add).clicked() {
+        accounts.push(Account::default());
+    }
+}
+
+/// Bas-DN, användare och grupper för en katalogserver.
+fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Bas-DN");
+        ui.add(
+            egui::TextEdit::singleline(&mut s.base_dn)
+                .desired_width(180.0)
+                .hint_text(crate::ldap::DEFAULT_BASE_DN),
+        )
+        .on_hover_text("Roten i katalogen. Bara dc-led, t.ex. dc=skolan,dc=lab");
+    });
+    ui.add_space(4.0);
+    ui.label(RichText::new("Användare").strong());
+    account_fields(ui, &mut s.accounts, id, i, true, "+ Lägg till användare");
+    ui.weak("Inloggning: uid=namn,ou=users och bas-DN. Tomt lösenord = natlabb.");
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Grupper").strong());
+    let users: Vec<String> = s
+        .accounts
+        .iter()
+        .map(|a| a.name.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let mut del = None;
+    for (gi, g) in s.groups.iter_mut().enumerate() {
+        ui.push_id(("group", id, i, gi), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut g.name)
+                        .desired_width(90.0)
+                        .hint_text("gruppnamn"),
+                );
+                for u in &users {
+                    let mut member = g.members.contains(u);
+                    if ui.checkbox(&mut member, u).changed() {
+                        if member {
+                            g.members.push(u.clone());
+                        } else {
+                            g.members.retain(|m| m != u);
+                        }
+                    }
+                }
+                if ui.small_button("×").on_hover_text("Ta bort gruppen").clicked() {
+                    del = Some(gi);
+                }
+            });
+        });
+    }
+    if let Some(gi) = del {
+        s.groups.remove(gi);
+    }
+    if ui.button("+ Lägg till grupp").clicked() {
+        s.groups.push(LdapGroup::default());
+    }
 }
 
 /// Näten som får använda proxyn och domänerna den nekar. Tomma fält betyder

@@ -76,6 +76,12 @@ pub fn all() -> Vec<Template> {
             build: proxyserver,
         },
         Template {
+            id: "epost",
+            title: "E-post mellan två domäner",
+            description: "Två e-postservrar, en DNS-server med MX-poster och en klient på samma switch, nät 10.45.0.0/24.",
+            build: epost,
+        },
+        Template {
             id: "brandvagg",
             title: "Brandvägg med DMZ",
             description: "En brandvägg med ett innernät och en DMZ, en webbserver i DMZ och en klient.",
@@ -98,6 +104,12 @@ pub fn all() -> Vec<Template> {
             title: "Företagsnät",
             description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
             build: foretagsnat,
+        },
+        Template {
+            id: "ospf",
+            title: "OSPF med tre routrar",
+            description: "Tre routrar i en triangel som lär sig varandras nät med OSPF, och en dator bakom två av dem.",
+            build: ospf,
         },
     ]
 }
@@ -122,6 +134,49 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     let i = end(t, link, node);
     i.name = name.into();
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+/// Tre routrar i en triangel med OSPF och en dator bakom r1 och r2.
+fn ospf() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [220.0, 260.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [580.0, 260.0]);
+    let r3 = node(&mut t, NodeKind::Router, "r3", [400.0, 90.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [120.0, 420.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [680.0, 420.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+        (r1, "eth2", "10.0.13.1/30", r3, "eth1", "10.0.13.2/30"),
+        (r2, "eth2", "10.0.23.1/30", r3, "eth2", "10.0.23.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (i, id) in [r1, r2, r3].into_iter().enumerate() {
+        let mut o = crate::frr::defaults(&t, t.node(id).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        // Nätet med datorn annonseras, men där söks inga grannar.
+        for x in o.ifaces.iter_mut().filter(|x| x.iface == "eth0") {
+            x.passive = true;
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(o);
+    }
+    t.name = "OSPF med tre routrar".into();
+    t.notes = "r1, r2 och r3 kör OSPF och lär sig varandras nät utan statiska rutter. Starta nätet, \
+               vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
+               (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
+               att trafiken går via r3. Kräver paketet frr."
+        .into();
+    t
 }
 
 fn lab_01a() -> Topology {
@@ -229,6 +284,66 @@ fn lastbalanserare() -> Topology {
                svaren kommer i tur och ordning från web1 och web2. Byt algoritm, backends och \
                hälsokontroll i inspektorn för lb1, eller med natlabb_edit set_device \
                service_backends, service_algorithm och service_health_check."
+        .into();
+    t
+}
+
+fn epost() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let dns = t.add_appliance(Appliance::Dns, [160.0, 360.0]);
+    t.node_mut(dns).unwrap().name = "dns1".into();
+    let mail1 = t.add_appliance(Appliance::Epostserver, [320.0, 360.0]);
+    t.node_mut(mail1).unwrap().name = "mail1".into();
+    let mail2 = t.add_appliance(Appliance::Epostserver, [480.0, 360.0]);
+    t.node_mut(mail2).unwrap().name = "mail2".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [640.0, 360.0]);
+    for (n, addr) in [
+        (dns, "10.45.0.53/24"),
+        (mail1, "10.45.0.25/24"),
+        (mail2, "10.45.0.26/24"),
+        (pc, "10.45.0.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        if n != dns {
+            t.node_mut(n).unwrap().ns.nameservers = vec!["10.45.0.53".into()];
+        }
+    }
+    let record = |kind, name: &str, value: &str| DnsRecord {
+        kind,
+        name: name.into(),
+        value: value.into(),
+        priority: if kind == DnsRecordKind::Mx { 10 } else { 0 },
+    };
+    let mut zones = Vec::new();
+    for (mail, domain, addr, user) in [
+        (mail1, "norr.lab", "10.45.0.25", "anna"),
+        (mail2, "syd.lab", "10.45.0.26", "bo"),
+    ] {
+        let s = &mut t.node_mut(mail).unwrap().ns.services[0];
+        s.mail_domain = domain.into();
+        s.accounts[0].name = user.into();
+        zones.push(Zone {
+            name: domain.into(),
+            records: vec![
+                record(DnsRecordKind::Mx, "@", &format!("mail.{domain}")),
+                record(DnsRecordKind::A, "mail", addr),
+            ],
+            ..Zone::default()
+        });
+    }
+    t.node_mut(dns).unwrap().ns.services[0].zones = zones;
+    t.name = "E-post mellan två domäner".into();
+    t.notes = "mail1 har domänen norr.lab (brevlådan anna) och mail2 syd.lab (brevlådan bo), båda \
+               med lösenordet natlabb. dns1 har en MX-post för varje domän. Skicka ett brev från pc1 \
+               med curl smtp://10.45.0.25 --mail-from anna@norr.lab --mail-rcpt bo@syd.lab \
+               --user anna@norr.lab:natlabb -T brev.txt och läs det med \
+               curl 'imap://10.45.0.26/INBOX;UID=1' --user bo@syd.lab:natlabb. Byt domän, brevlådor \
+               och lösenord i inspektorn, eller med natlabb_edit set_device service_mail_domain och \
+               service_accounts."
         .into();
     t
 }
@@ -915,10 +1030,12 @@ mod tests {
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
+                "epost",
                 "brandvagg",
                 "vpn",
                 "portsecurity",
-                "foretagsnat"
+                "foretagsnat",
+                "ospf"
             ]
         );
     }
