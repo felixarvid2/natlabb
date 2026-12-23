@@ -779,14 +779,28 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   och README. Riktigt test av mallen, grannskriptet och `inspect::collect` i `tests/real_frr.rs`
   kördes i VM. Gränssnittet är inte provat för hand. Någon egen CLI-kommandorad för att ändra
   OSPF finns inte (CLI:t ändrar inga enheter); felsökning och `pathtrace` hör till en senare uppgift.
-- [ ] (claimed: claude) BGP och RIP med FRR.
+- [x] BGP och RIP med FRR.
   BGP: eget AS-nummer, grannar (adress och AS) och annonserade nät. RIP version 2: vilka gränssnitt
   som deltar. Samma ramverk som OSPF. Validering, inspektor, liveinfo (sessionernas tillstånd),
   CLI/MCP, mall "BGP mellan två AS" och README. Riktigt test för båda protokollen.
-- [ ] (claimed: claude) Dynamisk routing i felsökning, uppdrag och Academy.
+  Klart: `routing.bgp` och `routing.rip` (`src/frr.rs`, bgpd och ripd bredvid zebra, bara de demoner
+  noden behöver startas), plan, `allow.rs`, varningar, inspektor, liveinfo (BGP-sessioner och
+  RIP-grannar), `Edit::SetDevice`, MCP, mallen `bgp` och README. `tests/real_frr.rs` kördes i VM
+  (FRR 8.4, inte hoppat över): eBGP och iBGP, fel AS-nummer, RIP med länkbortfall och mallen.
+  Begränsningar: inga route-maps, filter eller eBGP multihop, inget lösenord på grannar, RIP utan
+  omfördelning; gränssnittet är inte provat för hand och FRR 10 inte provat.
+- [x] Dynamisk routing i felsökning, uppdrag och Academy.
   `pathtrace` räknar med rutter från OSPF, BGP och RIP i ritningen. Nya fel i `src/scenario.rs`: fel area,
   fel AS-nummer och passivt gränssnitt. Kursen "OSPF (kommer senare)" i `src/academy.rs` låses upp med
   riktiga lektioner som rättas automatiskt.
+  Klart: `src/routing.rs` (SPF per area med ECMP och vägar mellan areor, RIP, BGP) som `pathtrace`
+  använder när nätet inte är avläst; felsökningen visar routingens varningar (ny: passivt gränssnitt
+  mot en granne). Uppdragen `OspfArea`, `BgpAs` och `PassiveIface`, bara i nät med routing. Academy-
+  kursen "6. Dynamisk routing" med fem lektioner och målet `Goal::Learns`. `tests/real_frr.rs`
+  jämför modellens nästa hopp med FRR i VM (OSPF, BGP, RIP, även med en länk nere), kört och inte
+  hoppat över. Begränsningar: kärnan hade i testet ibland bara en av två lika bra OSPF-vägar fast
+  FRR:s tabell hade båda (modellen följer FRR:s tabell); brandvägg, filter och timers modelleras
+  inte; Academy-lektionerna är provade i modellen, inte för hand i gränssnittet.
 - [x] Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
   Fält på `Link` (samma åt båda hållen). Planen sätter dem med `tc qdisc` på kabelns ändar och
   ändrar dem utan att bygga om kabeln. Kabelns inspektor får fälten, och ritytan en liten
@@ -806,10 +820,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som
   delats ut. Mall "Dual stack" (IPv4 och IPv6), CLI/MCP, README och ett riktigt test för båda sätten.
-- [ ] (claimed: claude) Redundant gateway med VRRP (keepalived).
+- [x] Redundant gateway med VRRP (keepalived).
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
   Riktigt test: klienten når målet även efter att den aktiva routern stängts av.
+  Klart: `NsConfig.vrrp` och `src/vrrp.rs` (keepalived per nod under `/run/natlabb/vrrp/<nod>/`), plan med
+  undo, diff och nedrivning, `allow.rs`, varningar, inspektor med MASTER/BACKUP/FAULT, vägspårning och
+  paketflöde, CLI/MCP (`set_device vrrp`), mallen `vrrp`, rapport och README. `tests/real_vrrp.rs` kördes i VM
+  (keepalived 2.2.8, inte hoppat över). Begränsningar: bara IPv4 och VRRPv2 utan lösenord, inga
+  synkgrupper eller delade NAT-tabeller, ritningen visar inte vem som är MASTER. Gränssnittet är inte
+  provat för hand.
 - [ ] (claimed: claude) Länkaggregering (bonding och LACP).
   Flera kablar mellan två switchar, eller mellan en dator och en switch, slås ihop till ett bond-gränssnitt
   (lägena `802.3ad` och `active-backup`); för Open vSwitch används dess egna bond-portar. Validering,

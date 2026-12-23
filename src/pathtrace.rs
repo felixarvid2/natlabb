@@ -26,7 +26,7 @@
 //! ha ett förslag på åtgärd som ändringar (`control::Edit`), som användaren
 //! godkänner innan de görs.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 
 use anyhow::{Result, bail};
@@ -41,6 +41,7 @@ use crate::model::{
     ServiceEngine, Topology, VlanMode, mac_normalized,
 };
 use crate::portsecurity;
+use crate::routing;
 use crate::vpn;
 
 /// Hur säkert ett fynd är.
@@ -530,6 +531,17 @@ fn set_device(
         ospf_ifaces: None,
         ospf_default_originate: None,
         ospf_hello: None,
+        vrrp: None,
+        bgp: None,
+        bgp_asn: None,
+        bgp_router_id: None,
+        bgp_neighbors: None,
+        bgp_networks: None,
+        bgp_redistribute_connected: None,
+        bgp_redistribute_ospf: None,
+        rip: None,
+        rip_ifaces: None,
+        rip_update: None,
         nameservers: None,
         ntp_servers: None,
         syslog_server: None,
@@ -624,6 +636,8 @@ struct Rt {
     connected: bool,
     /// Tunneln rutten går genom, om det är en VPN-tunnel.
     tunnel: Option<VpnLink>,
+    /// Protokollet (`ospf`, `rip`, `bgp`) för en rutt som ritningens routing ger.
+    learned: Option<&'static str>,
 }
 
 /// En VPN-tunnel mellan två gateways, med kabeln som bär den.
@@ -658,6 +672,8 @@ struct Ctx<'a> {
     dhcp_gw: HashMap<usize, Ipv4Addr>,
     /// VPN-tunnlar mellan gateways, en per riktning och kabel.
     vpns: Vec<VpnLink>,
+    /// Rutter som OSPF, RIP och BGP ger i ritningen, per nod.
+    learned: HashMap<NodeId, Vec<routing::Learned>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -681,10 +697,60 @@ impl<'a> Ctx<'a> {
             extra: Vec::new(),
             dhcp_gw: HashMap::new(),
             vpns,
+            learned: HashMap::new(),
         };
-        c.apply_live();
+        let live_vips = c.apply_live();
         c.assume_dhcp();
+        c.elect_vrrp(&live_vips);
+        c.assume_routing();
         c
+    }
+
+    /// Räknar ut vad routingprotokollen ger, när något av dem är påslaget.
+    fn assume_routing(&mut self) {
+        if self.t.nodes.iter().all(|n| n.ns.routing.is_empty()) {
+            return;
+        }
+        let ports: Vec<routing::Port> = self
+            .ifs
+            .iter()
+            .map(|f| {
+                let peer_up = self
+                    .t
+                    .link(f.link)
+                    .and_then(|l| l.ends_for(f.node))
+                    .is_none_or(|(_, peer)| peer.iface.up);
+                routing::Port {
+                    node: f.node,
+                    name: f.name.clone(),
+                    addrs: f.addrs.clone(),
+                    up: f.up && f.live_down.is_none() && peer_up,
+                    seg: self.seg_of.get(&f.key()).copied(),
+                }
+            })
+            .collect();
+        let base = self
+            .t
+            .nodes
+            .iter()
+            .filter(|n| n.creates_netns())
+            .map(|n| {
+                let routes = self
+                    .model_table(n.id)
+                    .0
+                    .into_iter()
+                    .filter(|r| r.tunnel.is_none() && ports[r.egress].up)
+                    .map(|r| routing::Base {
+                        net: r.net,
+                        len: r.len,
+                        via: r.via,
+                        port: r.egress,
+                    })
+                    .collect();
+                (n.id, routes)
+            })
+            .collect();
+        self.learned = routing::learned(self.t, &ports, &base);
     }
 
     fn name(&self, n: NodeId) -> String {
@@ -715,7 +781,57 @@ impl<'a> Ctx<'a> {
         self.ns_state(n).filter(|s| !s.links.is_empty())
     }
 
-    fn apply_live(&mut self) {
+    /// Väljer vem som svarar på varje virtuell adress (VRRP) och lägger
+    /// adressen på dess gränssnitt. Bara routrar vars gränssnitt (och bevakade
+    /// gränssnitt) är uppe kan vinna. Har nätet byggts vinner den som har
+    /// adressen i kärnan, annars högst prioritet och sedan högst adress.
+    fn elect_vrrp(&mut self, live: &HashSet<(usize, Ipv4Addr)>) {
+        let up = |f: &If3| f.up && f.live_down.is_none();
+        // (segment, VRRP-id) -> (kärnans adress, prioritet, egen adress, gränssnitt, adressen)
+        type Best = (bool, u8, Ipv4Addr, usize, (Ipv4Addr, u8));
+        let mut groups: BTreeMap<(usize, u8), Best> = BTreeMap::new();
+        for node in self.t.nodes.iter().filter(|n| crate::vrrp::enabled(n)) {
+            if self.ns_missing(node.id) {
+                continue;
+            }
+            for v in node.ns.vrrp.iter().filter(|v| crate::vrrp::check(v).is_ok()) {
+                let Some(vip) = crate::vrrp::parse_address(&v.address) else {
+                    continue;
+                };
+                let find = |name: &str| {
+                    (0..self.ifs.len()).find(|&i| self.ifs[i].node == node.id && self.ifs[i].name == name)
+                };
+                let Some(i) = find(v.iface.trim()) else { continue };
+                let track = v.track.trim();
+                let tracked_up = track.is_empty() || find(track).is_some_and(|t| up(&self.ifs[t]));
+                if !up(&self.ifs[i]) || !tracked_up {
+                    continue;
+                }
+                let Some(&seg) = self.seg_of.get(&self.ifs[i].key()) else {
+                    continue;
+                };
+                let own = self.ifs[i].addrs.first().map_or(Ipv4Addr::UNSPECIFIED, |a| a.0);
+                let cand = (live.contains(&(i, vip.0)), v.priority, own, i, vip);
+                groups
+                    .entry((seg, v.vrid))
+                    .and_modify(|best| {
+                        if (cand.0, cand.1, cand.2) > (best.0, best.1, best.2) {
+                            *best = cand;
+                        }
+                    })
+                    .or_insert(cand);
+            }
+        }
+        for (_, _, _, i, vip) in groups.into_values() {
+            if !self.ifs[i].addrs.iter().any(|a| a.0 == vip.0) {
+                self.ifs[i].addrs.push(vip);
+            }
+        }
+    }
+
+    /// Ger de virtuella adresser som fanns i kärnan, per gränssnitt.
+    fn apply_live(&mut self) -> HashSet<(usize, Ipv4Addr)> {
+        let mut vips = HashSet::new();
         let mut extra = Vec::new();
         for i in 0..self.ifs.len() {
             let f = self.ifs[i].clone();
@@ -735,7 +851,20 @@ impl<'a> Ctx<'a> {
                 );
                 continue;
             };
-            let live_addrs = parse_addrs(&li.addrs);
+            let mut live_addrs = parse_addrs(&li.addrs);
+            // En virtuell adress (VRRP) är ingen främmande adress.
+            let virtual_addrs = self
+                .t
+                .node(f.node)
+                .map(|n| crate::vrrp::virtual_addrs(n, &f.name))
+                .unwrap_or_default();
+            live_addrs.retain(|a| {
+                let is_vip = virtual_addrs.contains(a) && !f.addrs.contains(a);
+                if is_vip {
+                    vips.insert((i, a.0));
+                }
+                !is_vip
+            });
             let me = &mut self.ifs[i];
             if !(li.admin_up && li.oper_up) {
                 me.live_down = Some(if li.admin_up {
@@ -780,6 +909,7 @@ impl<'a> Ctx<'a> {
             }
         }
         self.extra.extend(extra);
+        vips
     }
 
     /// DHCP-server som svarar en klient: (servernod, server, prefix, via relä).
@@ -954,7 +1084,7 @@ impl<'a> Ctx<'a> {
                 })
         };
         let mut rts = Vec::new();
-        let mut bad = Vec::new();
+        let bad = Vec::new();
         if let Some(ns) = self.live_ns(n) {
             for r in ns
                 .routes
@@ -992,6 +1122,7 @@ impl<'a> Ctx<'a> {
                         label: format!("rutt {} via {}", r.dst, self.vpn_text(v)),
                         connected: false,
                         tunnel: Some(v.clone()),
+                        learned: None,
                     });
                     continue;
                 }
@@ -1017,10 +1148,48 @@ impl<'a> Ctx<'a> {
                     label,
                     connected,
                     tunnel: None,
+                    learned: None,
                 });
             }
             return (rts, bad);
         }
+        let (mut rts, bad) = self.model_table(n);
+        for l in self.learned.get(&n).into_iter().flatten() {
+            let dst = if l.len == 0 {
+                "default".to_string()
+            } else {
+                net_str(l.net, l.len)
+            };
+            rts.push(Rt {
+                net: l.net,
+                len: l.len,
+                via: Some(l.via),
+                egress: l.port,
+                label: format!("rutt {dst} via {} ({})", l.via, l.proto.to_ascii_uppercase()),
+                connected: false,
+                tunnel: None,
+                learned: Some(l.proto),
+            });
+        }
+        (rts, bad)
+    }
+
+    /// Anslutna och statiska rutter (och tunnlarnas) enligt ritningen.
+    fn model_table(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, Ipv4Addr)>) {
+        let mine = self.node_ifs(n);
+        let on_link = |via: Ipv4Addr, dev: Option<&str>| -> Option<usize> {
+            mine.iter()
+                .copied()
+                .filter(|i| dev.is_none_or(|d| self.ifs[*i].name == d))
+                .find(|i| {
+                    self.ifs[*i]
+                        .addrs
+                        .iter()
+                        .any(|a| contains(net_of(a.0, a.1), a.1, via))
+                })
+        };
+        let mut rts = Vec::new();
+        let mut bad = Vec::new();
         let Some(node) = self.t.node(n) else {
             return (rts, bad);
         };
@@ -1038,6 +1207,7 @@ impl<'a> Ctx<'a> {
                     ),
                     connected: true,
                     tunnel: None,
+                    learned: None,
                 });
             }
         }
@@ -1071,6 +1241,7 @@ impl<'a> Ctx<'a> {
                         label,
                         connected: via.is_none(),
                         tunnel: None,
+                        learned: None,
                     });
                 }
                 (None, Some(v)) => bad.push((dst.to_string(), v)),
@@ -1132,6 +1303,7 @@ impl<'a> Ctx<'a> {
                     label: format!("rutt {} via {}", net_str(net, len), self.vpn_text(v)),
                     connected: false,
                     tunnel: Some(v.clone()),
+                    learned: None,
                 });
             }
         }
@@ -2860,7 +3032,16 @@ impl<'a> Ctx<'a> {
         );
         let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
         let mut fix = vec![];
-        for &i in &mine {
+        // Kör noden routing ska rutten komma därifrån, inte läggas för hand.
+        let routed = self.t.node(cur).filter(|n| !n.ns.routing.is_empty());
+        if let Some(n) = routed {
+            ev.extend(routing_warnings(self.t).map(|(_, m)| m));
+            text = format!(
+                "{nm} ska lära sig vägen med {}. Kontrollera grannarna, areorna, AS-numren och passiva gränssnitt.",
+                n.ns.routing.labels()
+            );
+        }
+        for &i in mine.iter().filter(|_| routed.is_none()) {
             if let Some((rn, ra)) = self.router_gateway_for(i) {
                 text = format!("Sätt {} ({ra}) som standardgateway i {nm}.", self.name(rn));
                 if let Some(n) = self.t.node(cur) {
@@ -2983,6 +3164,13 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Validatorns varningar om routingen, utom att FRR saknas på den här datorn.
+fn routing_warnings(t: &Topology) -> impl Iterator<Item = (NodeId, String)> {
+    crate::frr::problems(t)
+        .into_iter()
+        .filter(|(_, m)| !m.starts_with("FRR är inte installerat"))
+}
+
 // ---------------------------------------------------------------- publikt
 
 fn node_by_name(t: &Topology, name: &str) -> Option<NodeId> {
@@ -3007,7 +3195,7 @@ pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
             };
             let kind = if r.connected && r.via.is_none() {
                 RouteKind::Connected
-            } else if r.label.contains("DHCP") {
+            } else if r.learned.is_some() || r.label.contains("DHCP") {
                 RouteKind::Dynamic
             } else {
                 RouteKind::Static
@@ -3017,6 +3205,7 @@ pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
                 via: r.via.map(|v| v.to_string()).unwrap_or_default(),
                 dev: c.ifs[r.egress].name.clone(),
                 proto: match kind {
+                    _ if r.learned.is_some() => r.learned.unwrap_or_default(),
                     RouteKind::Connected => "kernel",
                     RouteKind::Dynamic => "dhcp",
                     _ => "static",
@@ -3238,6 +3427,14 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 );
             }
         }
+    }
+
+    for (node, message) in routing_warnings(t) {
+        out.push(verified(Problem::Other, Some(node), message).with(
+            vec![],
+            "Rätta routinginställningarna (Dynamisk routing i panelen till höger).",
+            vec![],
+        ));
     }
 
     // Gränssnitt utan adress och nere.
@@ -3944,6 +4141,64 @@ mod tests {
     }
 
     // ---- mallarna ----
+
+    fn hops(t: &Topology) -> Vec<String> {
+        let tr = trace(t, id(t, "pc1"), "203.0.113.10", None).unwrap();
+        tr.hops
+            .iter()
+            .map(|h| t.node(h.node).unwrap().name.clone())
+            .collect()
+    }
+
+    /// Stänger av gränssnittet `iface` i noden `name`.
+    fn down(t: &mut Topology, name: &str, iface: &str) {
+        let n = id(t, name);
+        for l in &mut t.links {
+            for ep in [&mut l.a, &mut l.b] {
+                if ep.node == n && ep.iface.name == iface {
+                    ep.iface.up = false;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vrrp_adressen_svarar_hos_den_med_hogst_prioritet_som_ar_uppe() {
+        let t = tpl("vrrp");
+        assert_eq!(hops(&t), ["pc1", "r1", "isp", "srv"]);
+        for iface in ["eth0", "eth1"] {
+            let mut t = tpl("vrrp");
+            down(&mut t, "r1", iface);
+            assert_eq!(hops(&t), ["pc1", "r2", "isp", "srv"], "{iface} nere på r1");
+        }
+        let mut t = tpl("vrrp");
+        down(&mut t, "r1", "eth0");
+        down(&mut t, "r2", "eth0");
+        let tr = trace(&t, id(&t, "pc1"), "203.0.113.10", None).unwrap();
+        assert!(tr.hops.len() == 1, "{tr:?}");
+    }
+
+    #[test]
+    fn vrrp_adressen_i_karnan_ar_ingen_avvikelse_och_avgor_master() {
+        let t = tpl("vrrp");
+        let mut live = live_of(&t);
+        // r2 har adressen i kärnan, t.ex. för att r1 inte tar tillbaka rollen.
+        let eth0 = live
+            .ns
+            .get_mut("r2")
+            .unwrap()
+            .links
+            .iter_mut()
+            .find(|l| l.name == "eth0")
+            .unwrap();
+        eth0.addrs.push("10.50.0.254/24".into());
+        let tr = trace(&t, id(&t, "pc1"), "203.0.113.10", Some(&live)).unwrap();
+        assert_eq!(t.node(tr.hops[1].node).unwrap().name, "r2", "{tr:?}");
+        assert!(
+            !tr.findings.iter().any(|f| f.message.contains("skiljer sig")),
+            "{tr:?}"
+        );
+    }
 
     #[test]
     fn templates_route_end_to_end() {

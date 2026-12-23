@@ -48,6 +48,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     out.extend(
         crate::frr::problems(t)
             .into_iter()
+            .chain(crate::vrrp::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,
                 message,
