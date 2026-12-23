@@ -1645,7 +1645,12 @@ mod tests {
         );
         // Misslyckas klienten efter att dnsmasq startat stoppas processen innan namnrymderna tas bort.
         let mut b = TestBackend::new();
-        b.fail_on("pc2.eth0.pid", "x");
+        // Pid-filen heter olika för `dhclient` och de andra klienterna.
+        let start = match crate::dhcp::installed_client() {
+            None | Some(crate::dhcp::Client::Dhclient) => "pc2.eth0.pid",
+            Some(_) => "pc2.eth0.client.pid",
+        };
+        b.fail_on(start, "x");
         let r = b.apply(&plan, ApplyMode::StopAndRollback);
         assert!(!r.ok);
         let lines = b.lines();
