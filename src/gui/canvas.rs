@@ -1590,6 +1590,22 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             }
             painter.circle_stroke(top, s * 0.035, st);
         }
+        Appliance::Filserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // En mapp på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let body = Rect::from_center_size(c + vec2(0.0, s * 0.015), vec2(s * 0.26, s * 0.15));
+            painter.rect_stroke(body, 1.0, st, egui::StrokeKind::Middle);
+            let tab = body.left_top();
+            painter.line_segment([tab, tab + vec2(s * 0.03, -s * 0.04)], st);
+            painter.line_segment(
+                [tab + vec2(s * 0.03, -s * 0.04), tab + vec2(s * 0.11, -s * 0.04)],
+                st,
+            );
+            painter.line_segment([tab + vec2(s * 0.11, -s * 0.04), tab + vec2(s * 0.14, 0.0)], st);
+        }
         Appliance::Linuxrouter => {
             // En router med en sköld: routing, NAT och brandvägg i en enhet.
             paint_icon(painter, rect, NodeKind::Router, color);

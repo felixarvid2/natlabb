@@ -169,6 +169,8 @@ pub enum Appliance {
     Epostserver,
     /// En dator med en katalogserver (OpenLDAP).
     Katalogserver,
+    /// En dator med en filserver (Samba).
+    Filserver,
     /// En router med vidarebefordran, källNAT och standardbrandvägg.
     Linuxrouter,
     /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
@@ -181,7 +183,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 11] = [
+    pub const ALL: [Appliance; 12] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -189,6 +191,7 @@ impl Appliance {
         Appliance::Proxyserver,
         Appliance::Epostserver,
         Appliance::Katalogserver,
+        Appliance::Filserver,
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
         Appliance::Vpn,
@@ -206,6 +209,7 @@ impl Appliance {
             Appliance::Proxyserver => "Proxyserver",
             Appliance::Epostserver => "E-postserver",
             Appliance::Katalogserver => "Katalogserver",
+            Appliance::Filserver => "Filserver",
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
@@ -252,6 +256,11 @@ impl Appliance {
                 "En dator med en katalogserver (OpenLDAP) med användare och grupper. Ange bas-DN och \
                  konton i panelen, och logga in och sök med ldapsearch från en annan dator",
             ),
+            Appliance::Filserver => (
+                "dator med filserver",
+                "En dator med en filserver (Samba) med utdelningar och användare. Kom åt filerna med \
+                 smbclient från en annan dator; NFS går att välja som motor i panelen",
+            ),
             Appliance::Linuxrouter => (
                 "router med NAT och brandvägg",
                 "En router med vidarebefordran, källNAT (masquerade) ut genom WAN-gränssnittet och en \
@@ -287,7 +296,8 @@ impl Appliance {
             | Appliance::Databasserver
             | Appliance::Proxyserver
             | Appliance::Epostserver
-            | Appliance::Katalogserver => NodeKind::Pc,
+            | Appliance::Katalogserver
+            | Appliance::Filserver => NodeKind::Pc,
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
@@ -353,6 +363,21 @@ impl Appliance {
                 groups: vec![LdapGroup {
                     name: "personal".into(),
                     members: vec!["anna".into()],
+                }],
+                ..Service::default()
+            }),
+            Appliance::Filserver => n.ns.services.push(Service {
+                kind: ServiceKind::Fileserver,
+                engine: ServiceEngine::Samba,
+                accounts: vec![Account {
+                    name: "anna".into(),
+                    full_name: String::new(),
+                    password: "natlabb".into(),
+                }],
+                shares: vec![Share {
+                    name: "delad".into(),
+                    read_only: false,
+                    users: vec!["anna".into()],
                 }],
                 ..Service::default()
             }),
@@ -440,10 +465,12 @@ pub enum ServiceKind {
     Mail,
     /// En katalogserver med OpenLDAP.
     Ldap,
+    /// En filserver med Samba (SMB) eller NFS-Ganesha (NFS).
+    Fileserver,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 9] = [
+    pub const ALL: [ServiceKind; 10] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -453,6 +480,7 @@ impl ServiceKind {
         ServiceKind::Ids,
         ServiceKind::Mail,
         ServiceKind::Ldap,
+        ServiceKind::Fileserver,
     ];
 
     pub fn label(self) -> &'static str {
@@ -466,6 +494,7 @@ impl ServiceKind {
             ServiceKind::Ids => "IDS/IPS-tjänsten",
             ServiceKind::Mail => "e-postservern",
             ServiceKind::Ldap => "katalogservern",
+            ServiceKind::Fileserver => "filservern",
         }
     }
 
@@ -482,6 +511,7 @@ impl ServiceKind {
             ServiceKind::Ids => 0,
             ServiceKind::Mail => 25,
             ServiceKind::Ldap => 389,
+            ServiceKind::Fileserver => 445,
         }
     }
 }
@@ -517,10 +547,14 @@ pub enum ServiceEngine {
     Postfix,
     /// Katalogservern OpenLDAP.
     Slapd,
+    /// Filservern Samba (SMB).
+    Samba,
+    /// Filservern NFS-Ganesha (NFS version 4).
+    Ganesha,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 15] = [
+    pub const ALL: [ServiceEngine; 17] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -536,6 +570,8 @@ impl ServiceEngine {
         ServiceEngine::Snort,
         ServiceEngine::Postfix,
         ServiceEngine::Slapd,
+        ServiceEngine::Samba,
+        ServiceEngine::Ganesha,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -557,6 +593,8 @@ impl ServiceEngine {
             ServiceEngine::Snort => "snort",
             ServiceEngine::Postfix => "postfix",
             ServiceEngine::Slapd => "slapd",
+            ServiceEngine::Samba => "smbd",
+            ServiceEngine::Ganesha => "ganesha.nfsd",
         }
     }
 
@@ -578,6 +616,8 @@ impl ServiceEngine {
             ServiceEngine::Snort => "snort",
             ServiceEngine::Postfix => "postfix dovecot-imapd",
             ServiceEngine::Slapd => "slapd",
+            ServiceEngine::Samba => "samba",
+            ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
         }
     }
 
@@ -598,6 +638,8 @@ impl ServiceEngine {
             ServiceEngine::Snort => "Snort",
             ServiceEngine::Postfix => "Postfix och Dovecot",
             ServiceEngine::Slapd => "OpenLDAP",
+            ServiceEngine::Samba => "Samba (SMB)",
+            ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
         }
     }
 
@@ -608,6 +650,7 @@ impl ServiceEngine {
             ServiceEngine::Wireguard => 51820,
             ServiceEngine::Openvpn => 1194,
             ServiceEngine::Strongswan => 500,
+            ServiceEngine::Ganesha => 2049,
             _ => self.kind().port(),
         }
     }
@@ -624,6 +667,7 @@ impl ServiceEngine {
             ServiceEngine::Suricata | ServiceEngine::Snort => ServiceKind::Ids,
             ServiceEngine::Postfix => ServiceKind::Mail,
             ServiceEngine::Slapd => ServiceKind::Ldap,
+            ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
         }
     }
 
@@ -643,6 +687,7 @@ impl ServiceEngine {
             ServiceEngine::Suricata | ServiceEngine::Snort => kind == ServiceKind::Ids,
             ServiceEngine::Postfix => kind == ServiceKind::Mail,
             ServiceEngine::Slapd => kind == ServiceKind::Ldap,
+            ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
         }
     }
 
@@ -1006,7 +1051,7 @@ pub struct Service {
     /// E-postserverns domän, t.ex. `norr.lab`. Tom = `natlabb.lab`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mail_domain: String,
-    /// E-postserverns brevlådor och katalogserverns användare.
+    /// E-postserverns brevlådor och katalog- och filserverns användare.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<Account>,
     /// Katalogserverns bas-DN. Tom = `dc=natlabb,dc=lab`.
@@ -1015,6 +1060,9 @@ pub struct Service {
     /// Katalogserverns grupper.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<LdapGroup>,
+    /// Filserverns utdelningar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<Share>,
 }
 
 impl Default for Service {
@@ -1049,6 +1097,7 @@ impl Default for Service {
             accounts: Vec::new(),
             base_dn: String::new(),
             groups: Vec::new(),
+            shares: Vec::new(),
         }
     }
 }
@@ -1065,6 +1114,19 @@ pub struct Account {
     /// Lösenordet. Tomt = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub password: String,
+}
+
+/// En utdelning på filservern.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Share {
+    /// Namnet, t.ex. `delad`.
+    pub name: String,
+    /// Bara läsning.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+    /// Användarna som får använda den (tom = alla). Gäller inte NFS.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
 }
 
 /// En grupp i katalogservern.

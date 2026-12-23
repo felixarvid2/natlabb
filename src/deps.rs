@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 41] = [
+static TOOLS: [Tool; 44] = [
     tool(
         "ip",
         "iproute2",
@@ -206,6 +206,24 @@ static TOOLS: [Tool; 41] = [
         "ldapsearch",
         "ldap-utils",
         "loggar in och söker i katalogservern",
+        false,
+    ),
+    tool(
+        "smbd",
+        "samba",
+        "kör filserver-tjänsten med Samba (SMB) i labben",
+        false,
+    ),
+    tool(
+        "smbclient",
+        "smbclient",
+        "hämtar och lämnar filer på en Samba-server",
+        false,
+    ),
+    tool(
+        "ganesha.nfsd",
+        "nfs-ganesha nfs-ganesha-vfs",
+        "kör filserver-tjänsten med NFS i labben",
         false,
     ),
     tool(

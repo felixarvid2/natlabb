@@ -21,6 +21,7 @@ pub mod dns;
 pub mod exam;
 pub mod exec;
 pub mod export;
+pub mod fileserver;
 pub mod firewall;
 pub mod frr;
 pub mod helper;

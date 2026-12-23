@@ -664,6 +664,19 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push("grupper", groups.join(", "));
         }
+        ServiceKind::Fileserver => {
+            let shares: Vec<String> = s
+                .shares
+                .iter()
+                .filter_map(|sh| {
+                    let ro = if sh.read_only { " (bara läsning)" } else { "" };
+                    Some(format!("{}{ro}", name(&sh.name)?))
+                })
+                .collect();
+            push("utdelningar", shares.join(", "));
+            push("användare", accounts(s));
+            push("tillåtna nät", crate::postgres::networks(s).join(", "));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }

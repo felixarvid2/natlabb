@@ -516,6 +516,7 @@ fn set_device(
         service_accounts: None,
         service_base_dn: None,
         service_groups: None,
+        service_shares: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,

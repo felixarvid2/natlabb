@@ -857,11 +857,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Tjänst SNMP-agent (snmpd) på noder, och enhetstypen "Övervakning" som frågar dem och larmar när en
   nod slutar svara eller en länk går ner. Larmen visas i Nätverksöversikten och på ritytan. CLI/MCP, mall,
   README och riktigt test: en avstängd länk ger ett larm.
-- [ ] (claimed: claude) Filserver (Samba och NFS).
+- [x] Filserver (Samba och NFS).
   Tjänst och enhetstyp "Filserver" med utdelningar, användare och tillåtna nät. Kontrollera först om
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
   gör bara Samba och skriv varför. Bara kataloger under `/run/natlabb/svc/` delas ut. CLI/MCP, README
   och riktigt test som skriver och läser en fil från en annan dator.
+  Klart: `src/fileserver.rs` med motorerna Samba (SMB) och NFS-Ganesha (NFSv4 i användarläge, eftersom
+  kärnans nfsd inte går att hålla inne i en namnrymd), egen mountnamnrymd (för Samba även
+  pid-namnrymd), inspektor, ikon, CLI/MCP, rapport och README. `tests/real_fileserver.rs` kördes i VM
+  (Samba 4.19, Ganesha 4.3, båda protokollen, inget `SKIPPAR`). Begränsningar: filerna försvinner när
+  tjänsten byggs om, NFS har ingen inloggning, ingen mall, gränssnittet inte provat för hand.
 - [x] Provläge i Academy.
   Ett prov är flera felsökningsuppdrag i följd med tidsgräns, utan ledtrådar och lösning.
   Rättas automatiskt och ger poäng per uppgift och ett resultat som sparas och kan jämföras med tidigare

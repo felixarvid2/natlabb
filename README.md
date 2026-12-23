@@ -364,6 +364,24 @@ Bara den som har loggat in får söka, och lösenorden kan aldrig läsas, bara a
 
 slapd körs i en egen mountnamnrymd där tjänstens filer ligger över `/var/lib/ldap`, så att Ubuntus AppArmor-profil för slapd gäller utan ändringar. En AI-assistent sätter fälten med `service_base_dn`, `service_accounts` och `service_groups`. Kräver paketen `slapd` och `ldap-utils`. Riktigt test i `tests/real_ldap.rs`.
 
+## Filserver (Samba och NFS)
+
+Palettposten **Filserver** skapar en dator med Samba (`smbd`) på port 445, en utdelning (`delad`) och användaren `anna`. Inspektorn har **Användare** (högst 20), **Utdelningar** (högst 10, med namn, bara läsning och vilka användare som får komma in; ingen ikryssad betyder alla) och **Tillåtna nät** (tomt = alla). I labbfilen:
+
+```json
+{
+  "kind": "fileserver",
+  "engine": "samba",
+  "accounts": [{"name": "anna", "password": "natlabb"}],
+  "shares": [{"name": "delad", "users": ["anna"]}, {"name": "arkiv", "read_only": true}],
+  "allowed_networks": ["10.0.0.0/24"]
+}
+```
+
+Från en annan dator: `smbclient //10.0.0.1/delad -U anna`. Det finns ingen gäståtkomst, och utskrift och NetBIOS är avstängda. Med motorn **NFS-Ganesha** (`ganesha`, port 2049, bara NFS version 4) delas samma utdelningar ut utan inloggning: `mount -t nfs4 10.0.0.1:/delad /mnt`. Där gäller bara tillåtna nät och bara läsning, och alla skriver som `nobody`.
+
+Programmen körs i en egen mountnamnrymd. Labbets användare finns bara i en egen `passwd` för `smbd`, så inga användare skapas på datorn och datorns Samba, D-Bus och `rpcbind` rörs inte. Filerna ligger under `/run/natlabb/svc/<enhet>/` och **försvinner** när nätet rivs eller tjänsten byggs om (t.ex. när en inställning eller kabel ändras). Lösenorden skrivs som NT-hashar. En AI-assistent sätter fälten med `service_shares`, `service_accounts` och `service_allowed_networks`. Kräver `samba` och `smbclient`, eller `nfs-ganesha` och `nfs-ganesha-vfs`. Riktigt test i `tests/real_fileserver.rs`.
+
 ## Proxyserver
 
 Palettposten **Proxyserver** skapar en dator med en proxyserver (Squid). Koppla den till en switch, ge den en adress och bygg nätet. Sedan kan en annan dator i labbet hämta en sida genom den med `curl -x`:
@@ -1002,7 +1020,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, filservern `samba` och `smbclient` (NFS: `nfs-ganesha` och `nfs-ganesha-vfs`), IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.

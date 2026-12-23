@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use crate::model::{
     Account, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LdapGroup, LinkId, MAX_IFNAME,
-    NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode,
-    Zone, mac_normalized,
+    NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode,
+    VpnMode, Zone, mac_normalized,
 };
 use crate::netem;
 
@@ -233,6 +233,8 @@ pub enum Edit {
         service_base_dn: Option<String>,
         /// Bara för en katalogserver: grupperna med medlemmar. Ersätter listan.
         service_groups: Option<Vec<LdapGroup>>,
+        /// Bara för en filserver: utdelningarna. Ersätter listan.
+        service_shares: Option<Vec<Share>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -758,6 +760,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_accounts,
             service_base_dn,
             service_groups,
+            service_shares,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -797,12 +800,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let proxy_fields =
                 service_blocked_domains.is_some() || (service_allowed_networks.is_some() && proxy_engine);
+            // Filserverns fält delar `service_accounts` och
+            // `service_allowed_networks` med andra tjänster.
+            let files_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::Fileserver,
+                None => existing_kind == Some(ServiceKind::Fileserver),
+            };
+            let files_fields = service_shares.is_some()
+                || (files_service && (service_accounts.is_some() || service_allowed_networks.is_some()));
             let ids_fields =
                 service_ids_mode.is_some() || service_ids_iface.is_some() || service_ids_rules.is_some();
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields)
+                || (service_allowed_networks.is_some() && !proxy_fields && !files_fields)
                 || service_sql.is_some();
             // `service_accounts` gäller både e-post och katalog: motorn eller den
             // befintliga tjänsten avgör vilket.
@@ -813,7 +824,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let ldap_fields = service_base_dn.is_some()
                 || service_groups.is_some()
                 || (service_accounts.is_some() && ldap_service);
-            let mail_fields = service_mail_domain.is_some() || (service_accounts.is_some() && !ldap_fields);
+            let mail_fields = service_mail_domain.is_some()
+                || (service_accounts.is_some() && !ldap_fields && !files_fields);
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -866,12 +878,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || vpn_fields
                 || ipsec_fields
                 || mail_fields
-                || ldap_fields)
+                || ldap_fields
+                || files_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten och katalogfälten gäller en \
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten, katalogfälten och filserverns fält gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
@@ -953,6 +966,48 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         bail!(
                             "\"{}\" är inget giltigt gruppnamn (gemener, siffror och . _ -).",
                             g.name.trim()
+                        );
+                    }
+                }
+            }
+            if files_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Fileserver
+                {
+                    bail!(
+                        "service_shares gäller en filserver, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if ldap_fields
+                    || mail_fields
+                    || dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "Filserverns fält kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
+                if let Some(shares) = &service_shares {
+                    if shares.len() > crate::fileserver::MAX_SHARES {
+                        bail!("Högst {} utdelningar.", crate::fileserver::MAX_SHARES);
+                    }
+                    if let Some(sh) = shares
+                        .iter()
+                        .find(|sh| !crate::fileserver::share_ok(sh.name.trim()))
+                    {
+                        bail!(
+                            "\"{}\" är inget giltigt utdelningsnamn (gemener, siffror, - och _).",
+                            sh.name.trim()
                         );
                     }
                 }
@@ -1563,6 +1618,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ipsec_fields
                 || mail_fields
                 || ldap_fields
+                || files_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -1752,7 +1808,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         parts.push("VPN-gatewayn".into());
                     }
                 }
-                if ldap_fields {
+                if files_fields {
+                    if s.kind != ServiceKind::Fileserver {
+                        s.kind = ServiceKind::Fileserver;
+                        s.engine = ServiceEngine::Samba;
+                        parts.push("tjänsten blir en filserver".into());
+                    }
+                    if let Some(v) = service_shares {
+                        s.shares = v.clone();
+                        parts.push("utdelningarna".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                    if let Some(nets) = service_allowed_networks {
+                        s.allowed_networks = nets
+                            .iter()
+                            .map(|n| n.trim().to_string())
+                            .filter(|n| !n.is_empty())
+                            .collect();
+                        parts.push("tillåtna nät".into());
+                    }
+                } else if ldap_fields {
                     if s.kind != ServiceKind::Ldap {
                         s.kind = ServiceKind::Ldap;
                         s.engine = ServiceEngine::Slapd;
@@ -4121,6 +4199,48 @@ mod tests {
             ),
         ] {
             let mut change = json!({"op": "set_device", "name": "post1"});
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+    }
+
+    #[test]
+    fn set_device_fileserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "fil1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "fil1",
+                   "service_shares": [{"name": "delad", "users": ["anna"]}]}),
+        )
+        .unwrap();
+        assert!(msg.contains("filserver"), "{msg}");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "fil1",
+                   "service_accounts": [{"name": "anna", "password": "hemlig"}],
+                   "service_allowed_networks": ["10.0.0.0/24"]}),
+        )
+        .unwrap();
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine),
+            (ServiceKind::Fileserver, ServiceEngine::Samba)
+        );
+        assert_eq!(s.accounts[0].name, "anna");
+        assert_eq!(s.allowed_networks, ["10.0.0.0/24"]);
+        for (fields, expected) in [
+            (json!({"service_shares": [{"name": "A b"}]}), "utdelningsnamn"),
+            (
+                json!({"service_shares": [], "service_base_dn": "dc=a"}),
+                "kan inte sättas",
+            ),
+        ] {
+            let mut change = json!({"op": "set_device", "name": "fil1"});
             change
                 .as_object_mut()
                 .unwrap()

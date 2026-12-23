@@ -16,7 +16,7 @@ use crate::inspect;
 use crate::model::{
     Account, Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind,
     FirewallAction, FirewallProto, FirewallRule, FirewallZone, LdapGroup, Node, PortSecurity,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, VpnMode, Zone, mac_normalized,
+    PortSecurityAction, Service, ServiceEngine, ServiceKind, Share, VpnMode, Zone, mac_normalized,
 };
 use crate::nat;
 use crate::portsecurity;
@@ -981,6 +981,12 @@ pub(super) fn services_section(
                         ui.end_row();
                         return;
                     }
+                    if s.kind == ServiceKind::Fileserver {
+                        ui.label("Port");
+                        ui.label(s.engine.port().to_string());
+                        ui.end_row();
+                        return;
+                    }
                     ui.label(if s.kind == ServiceKind::Balancer {
                         "Frontend-port"
                     } else {
@@ -1016,6 +1022,7 @@ pub(super) fn services_section(
                 ServiceKind::Ids => ids_fields(ui, s, id, i),
                 ServiceKind::Mail => mail_fields(ui, s, id, i),
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
+                ServiceKind::Fileserver => share_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1194,6 +1201,14 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Ldap,
                     engine: ServiceEngine::Slapd,
+                    ..Service::default()
+                });
+            }
+            if ui.button("Filserver").clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Fileserver,
+                    engine: ServiceEngine::Samba,
                     ..Service::default()
                 });
             }
@@ -1407,6 +1422,92 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     }
     if ui.button("+ Lägg till grupp").clicked() {
         s.groups.push(LdapGroup::default());
+    }
+}
+
+/// Utdelningar, användare och tillåtna nät för en filserver.
+fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    let samba = s.engine == ServiceEngine::Samba;
+    if samba {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Användare").strong());
+        account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till användare");
+        ui.weak("Tomt lösenord = natlabb.");
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Utdelningar").strong());
+    let users: Vec<String> = s
+        .accounts
+        .iter()
+        .map(|a| a.name.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let mut del = None;
+    for (si, sh) in s.shares.iter_mut().enumerate() {
+        ui.push_id(("share", id, i, si), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut sh.name)
+                        .desired_width(90.0)
+                        .hint_text("namn"),
+                );
+                ui.checkbox(&mut sh.read_only, "bara läsning");
+                if samba {
+                    for u in &users {
+                        let mut on = sh.users.contains(u);
+                        if ui.checkbox(&mut on, u).changed() {
+                            if on {
+                                sh.users.push(u.clone());
+                            } else {
+                                sh.users.retain(|m| m != u);
+                            }
+                        }
+                    }
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Ta bort utdelningen")
+                    .clicked()
+                {
+                    del = Some(si);
+                }
+            });
+        });
+    }
+    if let Some(si) = del {
+        s.shares.remove(si);
+    }
+    if ui.button("+ Lägg till utdelning").clicked() {
+        s.shares.push(Share::default());
+    }
+    ui.weak(if samba {
+        "Ingen ikryssad användare = alla. Filerna försvinner när nätet byggs om."
+    } else {
+        "NFS har ingen inloggning. Montera med mount -t nfs4 adress:/namn. Filerna försvinner vid ombyggnad."
+    });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Tillåtna nät").strong());
+    ui.weak("Nät som får ansluta, t.ex. 10.0.0.0/24. Utan nät får alla nät ansluta.");
+    let mut del = None;
+    for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(net)
+                    .desired_width(150.0)
+                    .hint_text("10.0.0.0/24"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+                del = Some(ni);
+            }
+        });
+    }
+    if let Some(ni) = del {
+        s.allowed_networks.remove(ni);
+    }
+    if ui.button("+ Lägg till nät").clicked() {
+        s.allowed_networks.push(String::new());
     }
 }
 

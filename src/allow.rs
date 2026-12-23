@@ -2237,6 +2237,8 @@ enum Script {
     MailStart,
     LdapSetup,
     LdapStart,
+    FilesSetup,
+    FilesStart(&'static str),
     FrrSetup,
     FrrStart,
     FrrStop,
@@ -2395,6 +2397,27 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::LdapStart,
         );
+        add(
+            ["sh", "-c", crate::fileserver::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::FilesSetup,
+        );
+        for (script, name) in [
+            (
+                crate::fileserver::samba_start_script(),
+                crate::fileserver::SAMBA_START_NAME,
+            ),
+            (
+                crate::fileserver::nfs_start_script(),
+                crate::fileserver::NFS_START_NAME,
+            ),
+        ] {
+            add(
+                ["sh", "-c", script].map(String::from).to_vec(),
+                Script::FilesStart(name),
+            );
+        }
         for (script, kind) in [
             (crate::frr::setup_script(), Script::FrrSetup),
             (crate::frr::start_script(), Script::FrrStart),
@@ -2934,6 +2957,35 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 need_num("Porten", port)
             }
             _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
+        },
+        Script::FilesSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("filserverskriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::fileserver::SETUP_NAME {
+                return Err("filserverskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "filserverskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("filserverskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::fileserver::file_ok(&pair[0]) {
+                    return Err(format!("filserverskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::FilesStart(start) => match rest {
+            [n, dir] if n == start && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("filserverns startskript tar en tjänstekatalog".into()),
         },
         Script::IpsecSetup => {
             let [n, dir, strongswan, swanctl] = rest else {
@@ -4974,6 +5026,40 @@ mod tests {
         let mut bad = start;
         *bad.last_mut().unwrap() = "/var/spool/postfix".into();
         assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn fileserver_commands_are_allowed() {
+        use crate::model::{Service, ServiceEngine, ServiceKind, Share};
+        let t = postgres_lab();
+        let mut n = t.nodes.iter().find(|n| n.name == "db1").unwrap().clone();
+        for engine in [ServiceEngine::Samba, ServiceEngine::Ganesha] {
+            n.ns.services = vec![Service {
+                kind: ServiceKind::Fileserver,
+                engine,
+                shares: vec![Share {
+                    name: "delad".into(),
+                    ..Share::default()
+                }],
+                ..Service::default()
+            }];
+            let setup = crate::fileserver::setup_argv(&n, 0);
+            let start = in_ns("db1", crate::fileserver::start_argv(&n, 0));
+            all_ok("filserver", &[setup.clone(), start.clone()]);
+            for (i, value) in [
+                (4, "/srv"),
+                (5, "../smb.conf"),
+                (5, "share.../x"),
+                (2, "rm -rf /"),
+            ] {
+                let mut bad = setup.clone();
+                bad[i] = value.into();
+                assert!(check(&bad).is_err(), "{i} {value}");
+            }
+            let mut bad = start;
+            *bad.last_mut().unwrap() = "/etc".into();
+            assert!(check(&bad).is_err());
+        }
     }
 
     #[test]

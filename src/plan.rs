@@ -10,6 +10,7 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
+use crate::fileserver;
 use crate::frr;
 use crate::ids;
 use crate::ipsec;
@@ -1188,6 +1189,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             // Katalogservern hoppas över när slapd saknas (validate varnar).
             if ldap::is_ldap(&n.ns.services[i]) && !ldap::installed() {
+                continue;
+            }
+            // Filservern hoppas över när programmet saknas (validate varnar).
+            if fileserver::is_files(&n.ns.services[i]) && !fileserver::installed(n.ns.services[i].engine) {
                 continue;
             }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).

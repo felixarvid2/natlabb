@@ -1471,6 +1471,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // Filserverns utdelningar, användare och nät.
+            if s.kind == crate::model::ServiceKind::Fileserver {
+                for message in crate::fileserver::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {

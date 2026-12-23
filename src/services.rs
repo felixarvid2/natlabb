@@ -69,6 +69,10 @@ pub fn port(s: &Service) -> u16 {
     if s.kind == ServiceKind::Vpn {
         return crate::vpn::port(s);
     }
+    // Filserverns portar är fasta: klienterna frågar standardporten.
+    if s.kind == ServiceKind::Fileserver {
+        return s.engine.port();
+    }
     if s.port == 0 { s.kind.port() } else { s.port }
 }
 
@@ -344,7 +348,7 @@ pub fn config(n: &Node, index: usize) -> String {
         return crate::ids::config(n, index);
     }
     // Mailserverns filer behöver ritningen; planen anropar `crate::mail`.
-    if crate::mail::is_mail(s) || crate::ldap::is_ldap(s) {
+    if crate::mail::is_mail(s) || crate::ldap::is_ldap(s) || crate::fileserver::is_files(s) {
         return String::new();
     }
     let p = paths_of(&n.name, s, index);
@@ -419,6 +423,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::ldap::is_ldap(s) {
         return crate::ldap::setup_argv(n, index);
     }
+    if crate::fileserver::is_files(s) {
+        return crate::fileserver::setup_argv(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);
     [
@@ -458,6 +465,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::mail::installed()
     } else if e == ServiceEngine::Slapd {
         crate::ldap::installed()
+    } else if matches!(e, ServiceEngine::Samba | ServiceEngine::Ganesha) {
+        crate::fileserver::installed(e)
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -490,6 +499,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::ldap::is_ldap(s) {
         return crate::ldap::start_argv(n, index);
+    }
+    if crate::fileserver::is_files(s) {
+        return crate::fileserver::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -600,6 +612,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::ldap::is_ldap(s) {
         return crate::ldap::log_paths(&p.dir);
     }
+    if crate::fileserver::is_files(s) {
+        return crate::fileserver::log_paths(s.engine, &p.dir);
+    }
     // WireGuard skriver ingen loggfil; `wg-quick` skriver i byggloggen.
     if crate::vpn::is_wireguard(s) {
         return Vec::new();
@@ -675,6 +690,13 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::ldap::start_script()
         && *name == crate::ldap::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Filserverns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && crate::fileserver::start_engine(script, name).is_some()
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -760,6 +782,13 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     {
         let kind = ServiceKind::Ldap;
         let e = ServiceEngine::Slapd;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // Filservern startar med ett fast skript per motor.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && let Some(e) = crate::fileserver::start_engine(script, name)
+    {
+        let kind = ServiceKind::Fileserver;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     // IDS/IPS startar också med ett fast skript, som tar programmet och läget.
