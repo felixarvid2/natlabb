@@ -1802,6 +1802,9 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 }
             }
         }
+        for message in crate::svcdata::problems(t, n) {
+            warning(out, Some(n.id), None, message);
+        }
         // Brev levereras till e-postservrarnas fasta adresser, en per domän.
         if let Some(mail) = n.ns.services.iter().find(|s| crate::mail::is_mail(s)) {
             if crate::services::node_addr(t, n).is_none() {

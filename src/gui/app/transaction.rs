@@ -127,10 +127,12 @@ impl App {
 
     /// Alternativ för planer, med märket för det här labbet.
     pub(super) fn plan_opts(&self) -> PlanOptions {
-        PlanOptions::detect(tap_owner()).with_lab(&self.lab_name())
+        PlanOptions::detect(tap_owner())
+            .with_lab(&self.lab_name())
+            .with_data_lab(&self.journal_key())
     }
 
-    fn journal_key(&self) -> String {
+    pub(super) fn journal_key(&self) -> String {
         match &self.path {
             Some(p) => journal::lab_key(p),
             None => journal::lab_key(Path::new(&self.lab_name())),
@@ -184,6 +186,7 @@ impl App {
     }
 
     fn on_preview(&mut self, r: PreviewReady) {
+        let approved = self.asst.approved_build.take().is_some_and(|t| t == r.desired);
         if r.preview.is_empty() {
             // Inget att köra: det byggda är ändå som ritningen.
             let changed = r
@@ -208,7 +211,9 @@ impl App {
         let show = match r.purpose {
             TxPurpose::Direct => risky,
             TxPurpose::Build => {
-                risky || r.preview.needs_confirmation || r.current.is_some() || !self.prefs.skip_plain_preview
+                risky
+                    || r.preview.needs_confirmation
+                    || (!approved && (r.current.is_some() || !self.prefs.skip_plain_preview))
             }
         };
         if show {
@@ -582,8 +587,14 @@ impl App {
                 armed: false,
             });
         } else {
+            let kept = topo
+                .nodes
+                .iter()
+                .any(|n| n.ns.services.iter().any(|s| crate::svcdata::kind(s).is_some()));
             self.toast(if self.backend == Backend::DryRun {
                 "Det simulerade nätet är borttaget."
+            } else if kept {
+                "Nätet är rivet. Filer och brev ligger kvar och kommer tillbaka när nätet byggs."
             } else {
                 "Nätet är rivet."
             });

@@ -25,7 +25,7 @@ Programmet söker efter nya versioner när det startar, högst en gång per dygn
 Installera Rust med [rustup](https://rustup.rs) och de paket som behövs:
 
 ```
-sudo apt install iproute2 openvswitch-switch tcpdump nftables curl
+sudo apt install iproute2 openvswitch-switch tcpdump nftables curl ca-certificates
 ```
 
 ```
@@ -372,7 +372,7 @@ Inloggningsnamnet är hela adressen. För att skicka till en annan domän måste
 
 **Ingen post lämnar labbet.** Postfix får bara skicka till de domäner som e-postservrarna i ritningen har, det finns ingen vidareskickande server (relayhost), och ur DNS-svaren används bara e-postservrarnas egna adresser. Allt annat nekas direkt.
 
-Programmen körs i nodens namnrymd och dessutom i en egen mountnamnrymd, där tjänstekatalogen ligger över `/etc/postfix`, `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`. Datorns egen e-postserver och dess filer rörs därför inte. Lösenorden skrivs bara som saltade hashar, och förbindelserna är okrypterade (ett labb, ingen TLS). Brevlådorna töms när e-postservern byggs om eller nätet rivs. En AI-assistent sätter fälten med `service_mail_domain` och `service_accounts`. Kräver paketen `postfix` och `dovecot-imapd`. Riktigt test i `tests/real_mail.rs`.
+Programmen körs i nodens namnrymd och dessutom i en egen mountnamnrymd, där tjänstekatalogen ligger över `/etc/postfix`, `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`. Datorns egen e-postserver och dess filer rörs därför inte. Lösenorden skrivs bara som saltade hashar, och förbindelserna är okrypterade (ett labb, ingen TLS). Breven och Dovecots index, och brev som väntar i Postfix kö, finns kvar när e-postservern byggs om, när nätet rivs och efter omstart (se [Sparade filer och brev](#sparade-filer-och-brev)). En AI-assistent sätter fälten med `service_mail_domain` och `service_accounts`. Kräver paketen `postfix` och `dovecot-imapd`. Riktigt test i `tests/real_mail.rs`.
 
 ## Katalogserver
 
@@ -415,7 +415,23 @@ Palettposten **Filserver** skapar en dator med Samba (`smbd`) på port 445, en u
 
 Från en annan dator: `smbclient //10.0.0.1/delad -U anna`. Det finns ingen gäståtkomst, och utskrift och NetBIOS är avstängda. Med motorn **NFS-Ganesha** (`ganesha`, port 2049, bara NFS version 4) delas samma utdelningar ut utan inloggning: `mount -t nfs4 10.0.0.1:/delad /mnt`. Där gäller bara tillåtna nät och bara läsning, och alla skriver som `nobody`.
 
-Programmen körs i en egen mountnamnrymd. Labbets användare finns bara i en egen `passwd` för `smbd`, så inga användare skapas på datorn och datorns Samba, D-Bus och `rpcbind` rörs inte. Filerna ligger under `/run/natlabb/svc/<enhet>/` och **försvinner** när nätet rivs eller tjänsten byggs om (t.ex. när en inställning eller kabel ändras). Lösenorden skrivs som NT-hashar. En AI-assistent sätter fälten med `service_shares`, `service_accounts` och `service_allowed_networks`. Kräver `samba` och `smbclient`, eller `nfs-ganesha` och `nfs-ganesha-vfs`. Riktigt test i `tests/real_fileserver.rs`.
+Programmen körs i en egen mountnamnrymd. Labbets användare finns bara i en egen `passwd` för `smbd`, så inga användare skapas på datorn och datorns Samba, D-Bus och `rpcbind` rörs inte. Filerna finns kvar när tjänsten byggs om, när nätet rivs och efter omstart (se [Sparade filer och brev](#sparade-filer-och-brev)). Lösenorden skrivs som NT-hashar. En AI-assistent sätter fälten med `service_shares`, `service_accounts` och `service_allowed_networks`. Kräver `samba` och `smbclient`, eller `nfs-ganesha` och `nfs-ganesha-vfs`. Riktigt test i `tests/real_fileserver.rs`.
+
+## Sparade filer och brev
+
+Filserverns utdelningar och e-postserverns brevlådor och kö ligger under `/var/lib/natlabb/data/<data-id>/` (bara läsbart för root), inte under `/run`. Bara konfiguration, loggar och pid-filer tas bort när tjänsten byggs om eller nätet rivs.
+
+- Varje ny filserver och e-postserver får ett slumpmässigt `data_id` i labbfilen, så datan följer med när labbet sparas under ett annat namn eller enheten döps om, och två labb med likadana enhetsnamn ser inte varandras filer. En **kopia av labbfilen** har samma `data_id` och delar därför data med originalet. En tjänst utan `data_id` (äldre fil) får mappen efter labbets fil och enhetens namn; programmet skriver in det när filen sparas. Flyttar eller döper du om en sådan fil utanför programmet hittas datan inte, men den ligger kvar och syns i listan.
+- En borttagen utdelning eller brevlåda ligger kvar på disken utan att delas ut, och kommer tillbaka om du lägger till den igen. Byte mellan Samba och NFS behåller filerna. Byter e-postservern domän visas den nya domänens brevlådor; de gamla ligger kvar.
+- Data tas bara bort när du ber om det: **Töm filerna…** eller **Töm brevlådorna…** på tjänsten i inspektorn (som också visar sökväg och storlek), eller i terminalen. AI-kopplingen (MCP) kan inte ta bort data.
+
+```
+sudo natlabb data list                    # labb/enhet, data-id, slag och storlek
+sudo natlabb data clear LABB/ENHET [...]  # frågar först; --yes hoppar över frågan
+```
+
+- Avinstalleras paketet ligger `/var/lib/natlabb` kvar (även efter `apt purge`); töm först, eller ta bort mappen själv.
+- NFS-servern kräver att `/var/lib` ligger på ett filsystem med filhandtag (ext4, btrfs, xfs, tmpfs). På ett överlagrat filsystem, som i ett live-system, fungerar den troligen inte (inte provat).
 
 ## Proxyserver
 
@@ -808,7 +824,7 @@ visar liveinfon att inga paket har loggats, och du slår på det med
 
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
-En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
+En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`, för IPv6 även `ospf6d` och `ripngd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
 
 I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
 
@@ -822,13 +838,15 @@ I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
 ```
 
 - `ifaces` är gränssnitten som deltar. `area` är 0 om inget annat sägs, `cost` 0 betyder att OSPF räknar ut kostnaden och `passive` annonserar nätet utan att söka grannar.
-- `router_id` tomt betyder nodens högsta adress.
+- `router_id` tomt betyder nodens högsta IPv4-adress. Har noden bara IPv6 härleds `10.255.x.y` ur nodens nummer i ritningen; inspektorn och rapporten visar det.
 - `default_originate` annonserar nodens egen standardrutt till grannarna.
 - `hello` är sekunder mellan hello-paketen (dead-tiden blir fyra gånger så lång). 0 är OSPF:s standard, 10 och 40 sekunder, och då tar det omkring 40 sekunder innan två routrar blir grannar.
 
 Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, med konfiguration, pid-filer, loggar och sockets under `/run/natlabb/frr/<nod>/`. Demonerna körs i en egen mountnamnrymd, så datorns `/etc/frr` och `/run/frr` rörs inte. Statiska rutter ligger kvar och går före OSPF-rutterna (`proto ospf`, metrik 20). Ändras bara OSPF-inställningarna startas demonerna om, inte routern. Mallen **OSPF med tre routrar** har tre routrar i en triangel och en dator bakom två av dem.
 
 I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då deltar alla gränssnitt med adress, och du kan ändra router-id, hello-tid, standardrutten och per gränssnitt area, kostnad och passivt läge. **OSPF-grannar** visar varje granne med tillstånd (`Full` betyder att de utbytt sina tabeller) och rutterna som OSPF gett. Routingtabellen märker dem med **OSPF**, även i `natlabb routes`. Med `natlabb mcp` sätts samma saker med `set_device`: `ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate` och `ospf_hello`.
+
+Har ett deltagande gränssnitt en IPv6-adress (inte länklokal) körs också **OSPFv3** (`ospf6d`) för det, med samma area, kostnad, hello-tid, passiva läge och standardrutt. Det behövs inga egna fält, och en labb med bara IPv4 byggs exakt som förut. **OSPFv3-grannar (IPv6)** visar grannarna.
 
 ### BGP
 
@@ -845,6 +863,8 @@ I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då
 
 Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som det egna ger iBGP, annars eBGP mellan direkt anslutna routrar. eBGP kräver ingen route-map i labbet (`no bgp ebgp-requires-policy`), och näten under `networks` annonseras även utan egen rutt (`no bgp network import-check`). Mot iBGP-grannar behöver du oftast `next_hop_self`, annars pekar de inlärda rutterna på en adress de inte når.
 
+Grannens adress får vara IPv6 (inte länklokal). En IPv4-granne bär bara IPv4-nät och en IPv6-granne bara IPv6-nät, så för dual stack anger du en granne av varje sort. IPv6-nät under `networks` (`fd00:1::/64`) och omfördelningen av anslutna nät och OSPF(v3) gäller då i IPv6-familjen.
+
 ### RIP
 
 ```json
@@ -854,15 +874,17 @@ Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som de
 } }
 ```
 
-RIP version 2 räknar antalet routrar (högst 15). `update` är sekunder mellan uppdateringarna; 0 är standarden 30 s.
+RIP version 2 räknar antalet routrar (högst 15). `update` är sekunder mellan uppdateringarna; 0 är standarden 30 s. Gränssnitt med IPv6 kör dessutom **RIPng** (`ripngd`) med samma passiva läge och tider.
 
 Varje nod startar bara de demoner den behöver, och protokollen kan köras bredvid varandra. Vid samma nät vinner statiska rutter, sedan eBGP, OSPF, RIP och iBGP. I inspektorn visar **BGP-sessioner** tillstånd (`Established` är uppe) och **RIP-grannar** vilka routrar som hörts av. Med `natlabb mcp` sätts fälten med `bgp`, `bgp_asn`, `bgp_router_id`, `bgp_neighbors`, `bgp_networks`, `bgp_redistribute_connected`, `bgp_redistribute_ospf`, `rip`, `rip_ifaces` och `rip_update`. Mallen **BGP mellan två AS** har två routrar i var sitt AS.
 
 Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns, avstängd vidarebefordran och BGP-grannar som inte kan komma upp.
 
-**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar. Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
+**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar, för IPv4 och IPv6 var för sig (nästa hopp visas som grannens vanliga adress, medan kärnan använder den länklokala). Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
 
-Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen.
+Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen. `tests/real_routing6.rs` gör motsvarande för OSPFv3, RIPng och BGP över IPv6, i dual stack och med bara IPv6.
+
+Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 
 ## Redundant gateway (VRRP med keepalived)
 
@@ -877,6 +899,8 @@ Varje virtuell adress har ett gränssnitt (även ett VLAN-undergränssnitt som `
 Nätlabb startar `keepalived` i routerns namnrymd, bara med VRRP-delen och utan skript, syslog eller mejl. Konfiguration, pid-filer och logg ligger i `/run/natlabb/vrrp/<nod>/`, och datorns egen keepalived rörs inte. Ändras bara VRRP-inställningarna startas keepalived om, inte routern.
 
 I inspektorn lägger du till adresser under **Redundant gateway (VRRP)**, och **VRRP-status** visar MASTER, BACKUP eller FAULT och de sista loggraderna. Ritningen visar inte vem som är MASTER. Vägspårning och felsökning skickar paket till den virtuella adressen till den MASTER som ritningen (eller det byggda nätet) ger. Med `natlabb mcp` sätts adresserna med `set_device` och `vrrp`, en lista med `iface`, `vrid`, `priority`, `address`, `nopreempt`, `advert` och `track`.
+
+Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VRRPv3, och den länklokala adressen `fe80::200:5eff:fe00:2<vrid>` (samma på alla i gruppen) läggs först, som VRRPv3 kräver. Datorerna anger den vanliga virtuella adressen som **IPv6-gateway**. keepalived lägger adresserna utan grannkontroll (DAD) och annonserar dem direkt vid ett byte. IPv4 och IPv6 är egna instanser (med samma VRRP-id om du vill), så dual stack har två poster. Slå på IPv6 i routrarna och datorerna. Riktigt test i `tests/real_vrrp.rs`.
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
@@ -1100,6 +1124,36 @@ Så här fungerar det:
 
 I terminalen finns samma sak: `natlabb azure status`, `natlabb azure login`, `natlabb azure list` och `natlabb azure connect FIL ENHET`.
 
+## AI-assistenten
+
+Nätlabb har en inbyggd assistent i en panel bredvid ritningen. Skriv till exempel "bygg ett nät med tre datorer, en switch och en router till ett annat nät", så ritar den nätet, kontrollerar det och bygger det om du säger ja. Den förklarar och felsöker också. Öppna panelen med knappen **AI** i verktygsfältet eller **Ctrl+J**. Enter skickar, Skift+Enter ger en ny rad. **Stopp** avbryter svaret och **Nytt samtal** börjar om. **Visa det som skickades** under en fråga visar exakt vad som gick iväg, och **Fråga AI:n** finns i en enhets högerklicksmeny, i **Felsök nätet** och i dialogen **Bygget misslyckades** (den fyller i textfältet, och inget skickas förrän du trycker).
+
+Välj vilken AI som svarar under panelens **Inställningar**:
+
+- **Systemagenten**: datorns egen agent (goose över ACP) på LFS-bygget. Den är förvald när `/etc/ai/agent.toml` finns. Agenten får verktygen från Nätlabb genom en MCP-server på `127.0.0.1` med en engångsnyckel, och frågar du efter något utanför Nätlabb visas agentens fråga i panelen (ett nej om du inte svarar).
+- **Lokal modell**: modellen på porten i `[local]` i `/etc/ai/agent.toml`. Ollama och LM Studio väljs som tjänster nedan.
+- **API-tjänst eller egen adress**: DeepSeek, OpenRouter, OpenAI, Anthropic, Google och fler, eller en egen OpenAI-kompatibel adress. Bara https, utom till den egna datorn och det egna nätet. Modellen måste kunna använda verktyg.
+
+Vad assistenten får göra med ritningen väljer du överst i panelen:
+
+- **Rita direkt** (förvalt): ändringarna görs genast, som ett ångra-steg, och visas som ett kort med en **Ångra**-knapp.
+- **Fråga först**: du ser ändringarna och säger **Gör det** eller **Nej**.
+- **Bara läsa**: assistenten får läsa och förklara men inte ändra.
+
+Att bygga, riva, starta VM:ar, ändra i Azure och återställa en port frågar alltid först. För bygge kan du kryssa i **Fråga inte mer i det här samtalet**. Ett bygge går sedan som vanligt, med förhandsgranskning och riskbedömning. I läget Bygg direkt byggs assistentens ändringar inte av sig själva. Under ett prov i Academy är assistenten avstängd. Inställningarna för externa assistenter (MCP, nedan) är oberoende av den här.
+
+**Det här skickas.** Din fråga, en rad om ritningen (antal enheter och kablar, läge, markerad enhet) och det verktygen läser går till den AI du valt: till din egen dator, till systemagenten eller till tjänsten på internet. Lösenord, delade nycklar och privata nycklar byts mot `[dold]` först, och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Ingenting skickas förrän du har valt en AI och skrivit en fråga. API-nycklar sparas i `~/.local/share/natlabb/keys.json` (bara du kan läsa filen); miljövariabler som `OPENROUTER_API_KEY` används om ingen nyckel är sparad.
+
+På kommandoraden:
+
+```
+natlabb ai --check ["FRÅGA"]          # provar anslutningen, ändrar inget
+natlabb ai FIL "FRÅGA" [--yes]        # ritar och felsöker i filen (bygger inte), frågar före sparande
+natlabb ai key TJÄNST [--remove]      # sparar (eller tar bort) en nyckel utan eko
+```
+
+`--provider` (`system`, `lokal`, `egen` eller en tjänst) och `--model` väljer annat än i inställningarna.
+
 ## Låt en AI bygga (MCP)
 
 En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context Protocol). Den ser ändringarna dyka upp i ritningen medan den arbetar.
@@ -1125,7 +1179,7 @@ Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`,
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
-Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv kopplar in läser uppgifterna.
+Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara assistenten du själv kopplar in läser uppgifterna. Vad [AI-assistenten](#ai-assistenten) i programmet skickar står ovan.
 
 ## Kommandoraden
 
@@ -1133,6 +1187,8 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
+sudo natlabb data list               # sparade filer och brev
+sudo natlabb data clear LABB/ENHET   # ta bort dem (frågar först)
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
@@ -1147,6 +1203,7 @@ natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
 natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
+natlabb ai FIL "FRÅGA"               # AI-assistenten på en topologifil (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar
 natlabb azure connect FIL ENHET      # förbereder Azure-VM:en för tunneln
 sudo natlabb container list [--engine docker|podman]  # Docker- och Podman-containrar

@@ -84,6 +84,11 @@ enum Command {
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
     },
+    /// Filer och brev som filservrar och e-postservrar har sparat (kräver root).
+    Data {
+        #[command(subcommand)]
+        cmd: DataCmd,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -163,6 +168,30 @@ enum Command {
     /// natlabb_check, natlabb_build, natlabb_diagnose med flera.
     #[command(verbatim_doc_comment)]
     Mcp,
+    /// AI-assistenten från kommandoraden.
+    ///
+    ///   natlabb ai --check ["FRÅGA"]   prova den valda motorn
+    ///   natlabb ai FIL "FRÅGA"         låt AI:n arbeta på ritningen i FIL
+    ///   natlabb ai key TJÄNST          spara en API-nyckel (visas inte)
+    #[command(verbatim_doc_comment)]
+    Ai {
+        /// FIL "FRÅGA", key TJÄNST, eller med --check en fråga.
+        args: Vec<String>,
+        /// Prova anslutningen; inget får ändras och inga verktyg godkänns.
+        #[arg(long)]
+        check: bool,
+        /// Spara ändringarna utan att fråga.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// system, lokal, egen eller en tjänst (t.ex. openrouter).
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// Med key: ta bort nyckeln.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
@@ -186,6 +215,22 @@ enum AzureCmd {
     Connect { file: PathBuf, device: String },
     /// Ta bort tunneln för enheten DEVICE i FIL, i Azure och i filen.
     Disconnect { file: PathBuf, device: String },
+}
+
+/// Kommandon för sparade data.
+#[derive(Subcommand)]
+enum DataCmd {
+    /// Visa vad som är sparat: labb/enhet, data-id, slag och storlek.
+    List,
+    /// Ta bort sparade filer och brev för en eller flera enheter.
+    Clear {
+        /// `labb/enhet` eller data-id, som `natlabb data list` visar.
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// Ta bort utan att fråga.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 /// Kommandon för containrar (Docker och Podman).
@@ -221,13 +266,35 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
     use natlabb::plan::{self, Plan, PlanOptions};
     use natlabb::preview;
     use natlabb::validate::{self, Problem, Severity};
+
+    fn ai_cmd(
+        args: &[String],
+        check: bool,
+        yes: bool,
+        provider: Option<&str>,
+        model: Option<&str>,
+        remove: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::assistant::cli;
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        if !check && let ["key", p] = words.as_slice() {
+            return cli::key(p, remove);
+        }
+        let settings = cli::settings(provider, model)?;
+        match (check, words.as_slice()) {
+            (true, []) => cli::check(&settings, None),
+            (true, [q]) => cli::check(&settings, Some(q)),
+            (false, [file, q]) => cli::file(&settings, std::path::Path::new(file), q, yes),
+            _ => bail!("ange FIL och \"FRÅGA\", key TJÄNST eller --check [\"FRÅGA\"]"),
+        }
+    }
 
     fn update(check: bool) -> anyhow::Result<()> {
         use natlabb::update;
@@ -699,11 +766,52 @@ mod natlabb_cli {
         }
     }
 
+    fn data(cmd: DataCmd) -> anyhow::Result<()> {
+        use natlabb::svcdata;
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb data ...");
+        }
+        let exec = |argv: Vec<String>| -> anyhow::Result<String> {
+            let o = std::process::Command::new(&argv[0]).args(&argv[1..]).output()?;
+            if !o.status.success() {
+                bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
+            }
+            Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let all = svcdata::parse(&exec(svcdata::list_argv())?);
+        match cmd {
+            DataCmd::List => {
+                if all.is_empty() {
+                    println!("Inga sparade filer eller brev.");
+                }
+                for e in &all {
+                    println!("{}  [{}]  {}  {}  {}", e.name, e.id(), e.kind(), e.size(), e.dir);
+                }
+            }
+            DataCmd::Clear { names, yes } => {
+                let mut dirs: Vec<&str> = Vec::new();
+                for name in &names {
+                    for e in svcdata::select(&all, name).map_err(anyhow::Error::msg)? {
+                        println!("Tas bort: {} {} ({})  {}", e.name, e.kind(), e.size(), e.dir);
+                        dirs.push(&e.dir);
+                    }
+                }
+                if !yes && !confirm("Ta bort? Det går inte att ångra.") {
+                    bail!("Inget togs bort. Kör med --yes för att ta bort utan att fråga.");
+                }
+                exec(svcdata::clear_argv(&dirs))?;
+                println!("Borttaget.");
+            }
+        }
+        Ok(())
+    }
+
     pub fn run(c: Command) -> anyhow::Result<()> {
         match c {
             Command::Update { check } => update(check),
             Command::Azure { cmd } => azure(cmd),
             Command::Container { cmd } => container(cmd),
+            Command::Data { cmd } => data(cmd),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
@@ -714,7 +822,7 @@ mod natlabb_cli {
                 let p = if teardown {
                     plan::teardown_plan(&t)
                 } else {
-                    plan::build_plan(&t, &options())
+                    plan::build_plan(&t, &options().with_data_lab(&natlabb::journal::lab_key(&file)))
                 };
                 print!("{}", plan::to_shell_script(&p, sudo));
                 Ok(())
@@ -804,6 +912,14 @@ mod natlabb_cli {
                 Ok(())
             }
             Command::Mcp => natlabb::mcp::run(),
+            Command::Ai {
+                args,
+                check,
+                yes,
+                provider,
+                model,
+                remove,
+            } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
         }
     }
@@ -844,7 +960,9 @@ mod natlabb_cli {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        options().with_lab(&lab)
+        options()
+            .with_lab(&lab)
+            .with_data_lab(&natlabb::journal::lab_key(file))
     }
 
     /// Journalen för topologifilen `file` (i användarens tillståndskatalog, se `natlabb::journal`).
@@ -1031,6 +1149,15 @@ mod natlabb_cli {
         if !r.skipped.is_empty() {
             println!(
                 "Allt som saknar märke lämnades kvar. Byggdes nätet av Nätlabb 0.4.0 (utan märken)? Kör då om med --force."
+            );
+        }
+        if t.nodes
+            .iter()
+            .any(|n| n.ns.services.iter().any(|s| natlabb::svcdata::kind(s).is_some()))
+        {
+            println!(
+                "Filer och brev ligger kvar i {} (se `natlabb data list`).",
+                natlabb::svcdata::ROOT
             );
         }
         if !r.ok {

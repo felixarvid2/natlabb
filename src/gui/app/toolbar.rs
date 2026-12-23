@@ -106,6 +106,16 @@ impl App {
                     ui.label("Rättigheter");
                 }
                 ui.separator();
+                let exam = self.acad.win.exam_active();
+                let open = self.prefs.ai_panel;
+                if ui
+                    .add_enabled(!exam, egui::Button::selectable(open, "AI"))
+                    .on_hover_text("AI-assistenten (Ctrl+J)")
+                    .on_disabled_hover_text("Avstängd under provet")
+                    .clicked()
+                {
+                    self.asst_toggle();
+                }
                 if ui
                     .button(RichText::new("Azure").color(kind_color(NodeKind::Azure, self.theme())))
                     .on_hover_text("Logga in i Azure och koppla in dina VM:ar i nätet")

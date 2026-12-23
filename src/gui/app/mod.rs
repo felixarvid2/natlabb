@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, RichText, Sense, Vec2};
 use serde::{Deserialize, Serialize};
 
+use super::assistant_panel::EditMode;
 use super::bottom::{self, BottomAction, BottomCtx, BottomState, Capture, LogStatus, Tab};
 use super::canvas::{self, CanvasAction, CanvasState, LiveView, Selection, Tool};
 use super::inspector::{self, InspectorAction, InspectorInfo};
@@ -46,6 +47,7 @@ mod trace_feat;
 mod updater;
 
 mod actions;
+mod assistant;
 mod build;
 mod dialogs;
 mod events;
@@ -121,33 +123,42 @@ impl eframe::App for App {
             .frame(panel.inner_margin(egui::Margin::symmetric(10, 10)))
             .exact_size(222.0)
             .show(ui, |ui| self.tools_panel(ui));
+        self.assistant_panel(ui, panel);
         let mut ins_actions = Vec::new();
         let missing_wg = self.wg_missing();
-        egui::Panel::right("inspector")
-            .resizable(true)
-            .frame(panel.inner_margin(egui::Margin::symmetric(14, 8)))
-            .default_size(320.0)
-            .min_size(270.0)
-            .max_size((ui.available_width() - 320.0).max(270.0))
-            .show(ui, |ui| {
-                self.feat.rects.retain(|(h, _)| *h != Highlight::Inspector);
-                self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
-                let info = InspectorInfo {
-                    applied: self.applied.is_some(),
-                    status: &self.status,
-                    stp: &self.stp,
-                    problems: &self.problems,
-                    reads: &self.live.out,
-                    az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
-                    vm: inspector::VmUi {
-                        downloads: &self.feat.dl_view,
-                        running: &self.feat.run_set,
-                        starting: &self.feat.start_set,
-                        missing_qemu: self.feat.qemu_missing,
-                    },
-                };
-                ins_actions = inspector::show(ui, &mut self.topo, self.canvas.selection, &info);
-            });
+        // Utan plats för båda viker inspektören för assistenten tills något markeras.
+        let hide_inspector = self.prefs.ai_panel
+            && self.canvas.selection == Selection::None
+            && ui.available_width() < 320.0 + 640.0;
+        if !hide_inspector {
+            egui::Panel::right("inspector")
+                .resizable(true)
+                .frame(panel.inner_margin(egui::Margin::symmetric(14, 8)))
+                .default_size(320.0)
+                .min_size(270.0)
+                .max_size((ui.available_width() - 320.0).max(270.0))
+                .show(ui, |ui| {
+                    self.feat.rects.retain(|(h, _)| *h != Highlight::Inspector);
+                    self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
+                    let data_lab = self.journal_key();
+                    let info = InspectorInfo {
+                        data_lab: &data_lab,
+                        applied: self.applied.is_some(),
+                        status: &self.status,
+                        stp: &self.stp,
+                        problems: &self.problems,
+                        reads: &self.live.out,
+                        az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
+                        vm: inspector::VmUi {
+                            downloads: &self.feat.dl_view,
+                            running: &self.feat.run_set,
+                            starting: &self.feat.start_set,
+                            missing_qemu: self.feat.qemu_missing,
+                        },
+                    };
+                    ins_actions = inspector::show(ui, &mut self.topo, self.canvas.selection, &info);
+                });
+        }
         let mut bottom_actions = Vec::new();
         egui::Panel::bottom("bottom")
             .resizable(true)
@@ -227,6 +238,7 @@ impl eframe::App for App {
         self.live_tick(&ctx);
         self.capture_windows(&ctx);
         self.ai_windows(&ctx);
+        self.assistant_tick(&ctx);
         self.exam_guard();
         self.trace_windows(&ctx);
         self.az_help_window(&ctx);
@@ -271,6 +283,10 @@ impl eframe::App for App {
             self.skip = Skip::None;
         }
 
+        // Assistentens ändringar byggs inte utan att användaren har sagt ja.
+        if std::mem::take(&mut self.asst.hold_build) {
+            self.pending_since = None;
+        }
         self.direct_tick(&ctx);
         let title = self.title();
         if title != self.last_title {

@@ -203,6 +203,9 @@ pub struct PlanOptions {
     /// `external_ids:natlabb=...` i Open vSwitch) så att nedrivningen bara rör
     /// Nätlabbs egna saker. `None` märker inget (tester, äldre labb).
     pub mark: Option<String>,
+    /// Labbets nyckel (`journal::lab_key`), som namnger mappen för sparade data
+    /// när en tjänst saknar `data_id` (se `crate::svcdata`).
+    pub data_lab: String,
 }
 
 impl PlanOptions {
@@ -215,7 +218,13 @@ impl PlanOptions {
             wg_userspace: wg_needs_userspace(),
             no_netem: !netem::kernel_has_netem(),
             mark: Some(crate::annotate::MARK.to_string()),
+            data_lab: String::new(),
         }
+    }
+
+    pub fn with_data_lab(mut self, key: &str) -> PlanOptions {
+        self.data_lab = key.to_string();
+        self
     }
 
     /// Märk med labbets namn (`natlabb:NAMN`) i stället för bara `natlabb`.
@@ -1449,7 +1458,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             // E-postservern behöver ritningen: de andra domänerna och adresserna.
             if mail::is_mail(&n.ns.services[i]) {
                 if services::installed(n.ns.services[i].engine) {
-                    c.push(cmd_v(mail::setup_argv(t, n, i)));
+                    c.push(cmd_v(mail::setup_argv(t, n, i, &opts.data_lab)));
                     c.push(in_ns_v(n.netns(), mail::start_argv(n, i)));
                 }
                 continue;
@@ -1467,7 +1476,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 continue;
             }
             // Filservern hoppas över när programmet saknas (validate varnar).
-            if fileserver::is_files(&n.ns.services[i]) && !fileserver::installed(n.ns.services[i].engine) {
+            if fileserver::is_files(&n.ns.services[i]) {
+                if fileserver::installed(n.ns.services[i].engine) {
+                    c.push(cmd_v(fileserver::setup_argv(n, i, &opts.data_lab)));
+                    c.push(in_ns_v(n.netns(), fileserver::start_argv(n, i)));
+                }
                 continue;
             }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).

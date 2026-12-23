@@ -39,6 +39,8 @@ pub struct InspectorInfo<'a> {
     pub az: AzureUi<'a>,
     /// Avläsningar som appen gjort (nyckel från `InspectorAction::Read`).
     pub reads: &'a HashMap<String, ReadOut>,
+    /// Labbets nyckel, som namnger sparade data utan `data_id`.
+    pub data_lab: &'a str,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -105,6 +107,11 @@ pub enum InspectorAction {
     ContainerLogs(NodeId),
     ContainerConsole(NodeId),
     ContainerWindow,
+    /// Fråga om filerna eller breven för tjänsten `index` på noden ska tas bort.
+    DataClear {
+        node: NodeId,
+        index: usize,
+    },
     /// Starta om tjänsten `index` på noden.
     ServiceRestart {
         node: NodeId,
@@ -699,6 +706,8 @@ fn node_view(
         .into_iter()
         .map(|(name, _)| name)
         .collect();
+    // Utan IPv4 härleds router-id:t; visas i fältet.
+    let auto_router_id = crate::frr::router_id_hint(topo, node);
     let routing_defaults = crate::frr::Routing {
         ospf: Some(crate::frr::defaults(topo, node)),
         bgp: Some(crate::frr::bgp_defaults()),
@@ -862,7 +871,7 @@ fn node_view(
                 n.ns.routes.push(Route::default());
             }
 
-            routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults);
+            routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults, auto_router_id);
             vrrp::settings(ui, n, id, &ospf_ifaces);
 
             if kind == NodeKind::Host {

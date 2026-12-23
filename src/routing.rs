@@ -1,6 +1,10 @@
 //! Vad OSPF, RIP och BGP ger för rutter i ritningen, utan att nätet är byggt.
 //! `pathtrace` lägger till dem efter de anslutna och statiska rutterna.
 //!
+//! IPv4 och IPv6 räknas var för sig med samma regler, som OSPFv2/OSPFv3 och
+//! RIP/RIPng i FRR. Nästa hopp är grannens vanliga adress i nätet; kärnan
+//! använder dess länklokala.
+//!
 //! Modellen är en förenkling av FRR:
 //!
 //! - Grannar finns bara mellan gränssnitt i samma L2-segment och subnät, med
@@ -16,7 +20,7 @@
 //!   (110), RIP (120) och iBGP (200).
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::frr::{self, BgpNeighbor};
 use crate::model::{NodeId, Topology};
@@ -25,7 +29,8 @@ use crate::model::{NodeId, Topology};
 pub(crate) struct Port {
     pub node: NodeId,
     pub name: String,
-    pub addrs: Vec<(Ipv4Addr, u8)>,
+    /// Adresserna, utan länklokala.
+    pub addrs: Vec<(IpAddr, u8)>,
     /// Påslaget i båda ändar av kabeln.
     pub up: bool,
     /// L2-segmentet.
@@ -34,10 +39,10 @@ pub(crate) struct Port {
 
 /// En ansluten eller statisk rutt.
 pub(crate) struct Base {
-    pub net: u32,
+    pub net: IpAddr,
     pub len: u8,
     /// `None` för ett anslutet nät.
-    pub via: Option<Ipv4Addr>,
+    pub via: Option<IpAddr>,
     /// Index i gränssnittslistan.
     pub port: usize,
 }
@@ -45,35 +50,59 @@ pub(crate) struct Base {
 /// En rutt från ett routingprotokoll.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Learned {
-    pub net: u32,
+    pub net: IpAddr,
     pub len: u8,
-    pub via: Ipv4Addr,
+    pub via: IpAddr,
     pub port: usize,
     /// `ospf`, `rip` eller `bgp`, som i kärnan.
     pub proto: &'static str,
 }
 
-type Prefix = (u32, u8);
+type Prefix = (IpAddr, u8);
 /// Nästa hopp: (adress, gränssnitt).
-type Hops = Vec<(Ipv4Addr, usize)>;
+type Hops = Vec<(IpAddr, usize)>;
 /// Bästa kostnaden och nästa hopp per nät.
 type Table = BTreeMap<Prefix, (u32, Hops)>;
 type Tables = HashMap<NodeId, Table>;
 /// Per area och nod: (granne, kostnad, dess adress, eget gränssnitt).
-type Edges = HashMap<(Ipv4Addr, NodeId), Vec<(NodeId, u32, Ipv4Addr, usize)>>;
+type Edges = HashMap<(Ipv4Addr, NodeId), Vec<(NodeId, u32, IpAddr, usize)>>;
 
 const DEFAULT_COST: u32 = 10;
 
-fn mask(len: u8) -> u32 {
-    u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0)
+/// `ip` med bara nätdelen.
+fn masked(ip: IpAddr, len: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(a) => {
+            let m = u32::MAX
+                .checked_shl(32u32.saturating_sub(u32::from(len)))
+                .unwrap_or(0);
+            Ipv4Addr::from(u32::from(a) & m).into()
+        }
+        IpAddr::V6(a) => {
+            let m = u128::MAX
+                .checked_shl(128u32.saturating_sub(u32::from(len)))
+                .unwrap_or(0);
+            Ipv6Addr::from(u128::from(a) & m).into()
+        }
+    }
 }
 
-fn net_of(a: (Ipv4Addr, u8)) -> Prefix {
-    (u32::from(a.0) & mask(a.1), a.1)
+fn net_of(a: (IpAddr, u8)) -> Prefix {
+    (masked(a.0, a.1), a.1)
+}
+
+/// Familjens standardrutt (`0.0.0.0/0` eller `::/0`).
+fn default_net(v6: bool) -> Prefix {
+    let ip = if v6 {
+        Ipv6Addr::UNSPECIFIED.into()
+    } else {
+        Ipv4Addr::UNSPECIFIED.into()
+    };
+    (ip, 0)
 }
 
 /// Behåller den billigaste vägen; lika billiga ger flera nästa hopp.
-fn offer(table: &mut Table, p: Prefix, cost: u32, hops: &[(Ipv4Addr, usize)]) {
+fn offer(table: &mut Table, p: Prefix, cost: u32, hops: &[(IpAddr, usize)]) {
     let e = table.entry(p).or_insert((u32::MAX, Vec::new()));
     if cost < e.0 {
         *e = (cost, hops.to_vec());
@@ -87,7 +116,7 @@ fn offer(table: &mut Table, p: Prefix, cost: u32, hops: &[(Ipv4Addr, usize)]) {
 }
 
 /// Har gränssnitten ett gemensamt nät? Ger då den andras adress.
-fn peer_addr(a: &Port, b: &Port) -> Option<Ipv4Addr> {
+fn peer_addr(a: &Port, b: &Port) -> Option<IpAddr> {
     if a.node == b.node || !a.up || !b.up || a.seg.is_none() || a.seg != b.seg {
         return None;
     }
@@ -140,7 +169,7 @@ fn spf(area: Ipv4Addr, from: NodeId, edges: &Edges) -> HashMap<NodeId, (u32, Hop
     dist
 }
 
-fn ospf(t: &Topology, ports: &[Port], base: &HashMap<NodeId, Vec<Base>>) -> Tables {
+fn ospf(t: &Topology, ports: &[Port], base: &HashMap<NodeId, Vec<Base>>, v6: bool) -> Tables {
     let mut active = Vec::new();
     let mut ids: HashMap<NodeId, Option<Ipv4Addr>> = HashMap::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns()) {
@@ -202,9 +231,11 @@ fn ospf(t: &Topology, ports: &[Port], base: &HashMap<NodeId, Vec<Base>>) -> Tabl
             let originates = t
                 .node(a.node)
                 .is_some_and(|n| n.ns.routing.ospf.as_ref().is_some_and(|o| o.default_originate))
-                && base.get(&a.node).is_some_and(|b| b.iter().any(|r| r.len == 0));
+                && base
+                    .get(&a.node)
+                    .is_some_and(|b| b.iter().any(|r| r.len == 0 && r.net.is_ipv6() == v6));
             if originates {
-                list.push(((0, 0), 0));
+                list.push((default_net(v6), 0));
             }
         }
     }
@@ -336,9 +367,9 @@ fn rip(t: &Topology, ports: &[Port]) -> Tables {
 
 /// Vägen till `ip` genom anslutna, statiska, OSPF- och RIP-rutter. Standardrutten
 /// räknas inte, som i FRR.
-fn resolve(ip: Ipv4Addr, base: Option<&Vec<Base>>, igp: &[Option<&Table>]) -> Option<(Ipv4Addr, usize)> {
-    let hit = |net: u32, len: u8| len > 0 && u32::from(ip) & mask(len) == net;
-    let mut best: Option<(u8, (Ipv4Addr, usize))> = None;
+fn resolve(ip: IpAddr, base: Option<&Vec<Base>>, igp: &[Option<&Table>]) -> Option<(IpAddr, usize)> {
+    let hit = |net: IpAddr, len: u8| len > 0 && net.is_ipv4() == ip.is_ipv4() && masked(ip, len) == net;
+    let mut best: Option<(u8, (IpAddr, usize))> = None;
     for r in base.into_iter().flatten().filter(|r| hit(r.net, r.len)) {
         if best.is_none_or(|b| r.len > b.0) {
             best = Some((r.len, (r.via.unwrap_or(ip), r.port)));
@@ -361,7 +392,7 @@ struct Session {
     from: NodeId,
     to: NodeId,
     /// Avsändarens adress i sessionen.
-    addr: Ipv4Addr,
+    addr: IpAddr,
     ebgp: bool,
     next_hop_self: bool,
 }
@@ -371,13 +402,13 @@ struct Path {
     as_path: Vec<u32>,
     local: bool,
     ibgp: bool,
-    next_hop: Ipv4Addr,
+    next_hop: IpAddr,
     router_id: Ipv4Addr,
 }
 
 impl Path {
     /// Lägre är bättre.
-    fn rank(&self) -> (bool, usize, bool, Ipv4Addr, Ipv4Addr) {
+    fn rank(&self) -> (bool, usize, bool, Ipv4Addr, IpAddr) {
         (
             !self.local,
             self.as_path.len(),
@@ -394,6 +425,7 @@ fn bgp(
     base: &HashMap<NodeId, Vec<Base>>,
     ospf: &Tables,
     rip: &Tables,
+    v6: bool,
 ) -> HashMap<NodeId, BTreeMap<Prefix, Path>> {
     let speakers: Vec<_> = t
         .nodes
@@ -401,11 +433,12 @@ fn bgp(
         .filter(|n| n.creates_netns())
         .filter_map(|n| Some((n, n.ns.routing.bgp.as_ref().filter(|b| b.asn > 0)?)))
         .collect();
-    let reach = |node: NodeId, ip: Ipv4Addr| resolve(ip, base.get(&node), &[ospf.get(&node), rip.get(&node)]);
+    let reach = |node: NodeId, ip: IpAddr| resolve(ip, base.get(&node), &[ospf.get(&node), rip.get(&node)]);
     // Grannraden i `list` som pekar på ett av `node`s gränssnitt.
     let entry = |list: &[BgpNeighbor], node: NodeId, asn: u32| {
         list.iter().find_map(|x| {
-            let ip: Ipv4Addr = x.address.trim().parse().ok()?;
+            // En IPv4-granne bär bara IPv4, en IPv6-granne bara IPv6.
+            let ip = frr::bgp_address(&x.address).filter(|a| a.is_ipv6() == v6)?;
             let port = ports
                 .iter()
                 .position(|p| p.node == node && p.up && p.addrs.iter().any(|a| a.0 == ip))?;
@@ -437,7 +470,7 @@ fn bgp(
             } else {
                 // Avsändaradressen är den på utgående gränssnitt; den ena
                 // sidan måste ringa upp från adressen den andra väntar sig.
-                let calls = |from: NodeId, to: Ipv4Addr, src: Ipv4Addr| {
+                let calls = |from: NodeId, to: IpAddr, src: IpAddr| {
                     reach(from, to).is_some_and(|(_, p)| ports[p].addrs.iter().any(|x| x.0 == src))
                 };
                 reach(a.id, to_b).is_some()
@@ -458,18 +491,25 @@ fn bgp(
     // Det varje nod själv annonserar.
     let mut local: HashMap<NodeId, BTreeMap<Prefix, Path>> = HashMap::new();
     for (n, b) in &speakers {
-        let mut nets: Vec<Prefix> = b
-            .networks
-            .iter()
-            .filter_map(|s| frr::prefix_of(s))
-            .map(|(ip, len)| (u32::from(ip), len))
-            .collect();
+        let mut nets: Vec<Prefix> = if v6 {
+            b.networks
+                .iter()
+                .filter_map(|s| frr::prefix6_of(s))
+                .map(|(ip, len)| (ip.into(), len))
+                .collect()
+        } else {
+            b.networks
+                .iter()
+                .filter_map(|s| frr::prefix_of(s))
+                .map(|(ip, len)| (ip.into(), len))
+                .collect()
+        };
         if b.redistribute_connected {
             nets.extend(
                 base.get(&n.id)
                     .into_iter()
                     .flatten()
-                    .filter(|r| r.via.is_none())
+                    .filter(|r| r.via.is_none() && r.net.is_ipv6() == v6)
                     .map(|r| (r.net, r.len)),
             );
         }
@@ -480,7 +520,7 @@ fn bgp(
             as_path: Vec::new(),
             local: true,
             ibgp: false,
-            next_hop: Ipv4Addr::UNSPECIFIED,
+            next_hop: default_net(v6).0,
             router_id: Ipv4Addr::UNSPECIFIED,
         };
         local.insert(n.id, nets.into_iter().map(|p| (p, path.clone())).collect());
@@ -547,9 +587,39 @@ pub(crate) fn learned(
     ports: &[Port],
     base: &HashMap<NodeId, Vec<Base>>,
 ) -> HashMap<NodeId, Vec<Learned>> {
-    let ospf = ospf(t, ports, base);
+    let mut out: HashMap<NodeId, Vec<Learned>> = HashMap::new();
+    for v6 in [false, true] {
+        if v6 && !ports.iter().any(|p| p.addrs.iter().any(|a| a.0.is_ipv6())) {
+            continue;
+        }
+        for (node, routes) in learned_family(t, ports, base, v6) {
+            out.entry(node).or_default().extend(routes);
+        }
+    }
+    out
+}
+
+/// [`learned`] för en adressfamilj.
+fn learned_family(
+    t: &Topology,
+    ports: &[Port],
+    base: &HashMap<NodeId, Vec<Base>>,
+    v6: bool,
+) -> HashMap<NodeId, Vec<Learned>> {
+    let ports: Vec<Port> = ports
+        .iter()
+        .map(|p| Port {
+            node: p.node,
+            name: p.name.clone(),
+            addrs: p.addrs.iter().copied().filter(|a| a.0.is_ipv6() == v6).collect(),
+            up: p.up,
+            seg: p.seg,
+        })
+        .collect();
+    let ports = &ports[..];
+    let ospf = ospf(t, ports, base, v6);
     let rip = rip(t, ports);
-    let bgp = bgp(t, ports, base, &ospf, &rip);
+    let bgp = bgp(t, ports, base, &ospf, &rip, v6);
     let mut out = HashMap::new();
     for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
         // (avstånd, protokoll, nästa hopp) per nät.
@@ -827,5 +897,102 @@ mod tests {
         assert!(learned(&t, "r2").iter().any(|r| r.starts_with("10.1.0.0/24")));
         assert!(!learned(&t, "r1").iter().any(|r| r.starts_with("10.2.0.0/24")));
         assert!(!reaches(&t));
+    }
+
+    /// Ger varje adress `10.a.b.c` en syskonadress `fd00:a:b::c/64`.
+    fn dual_stack(t: &mut Topology) {
+        for l in &mut t.links {
+            for ep in [&mut l.a, &mut l.b] {
+                let extra: Vec<String> = ep
+                    .iface
+                    .addrs
+                    .iter()
+                    .filter_map(|a| {
+                        let o: Vec<&str> = a.split('/').next()?.split('.').collect();
+                        Some(format!("fd00:{}:{}::{}/64", o.get(1)?, o.get(2)?, o.get(3)?))
+                    })
+                    .collect();
+                ep.iface.addrs.extend(extra);
+            }
+        }
+        for n in &mut t.nodes {
+            n.ns.disable_ipv6 = false;
+            let gw: Vec<&str> = n.ns.gateway.split('.').collect();
+            if let [_, a, b, c] = gw[..] {
+                n.ns.gateway6 = format!("fd00:{a}:{b}::{c}");
+            }
+        }
+    }
+
+    fn reaches6(t: &Topology) -> bool {
+        pathtrace::trace(t, id(t, "pc1"), "fd00:2::10", None)
+            .is_ok_and(|tr| tr.outcome == pathtrace::Outcome::Reached)
+    }
+
+    #[test]
+    fn ospfv3_i_triangeln() {
+        let mut t = template("ospf");
+        dual_stack(&mut t);
+        let all = learned(&t, "r1");
+        assert!(
+            all.contains(&"10.2.0.0/24 via 10.0.12.2 ospf".to_string())
+                && all.contains(&"fd00:2::/64 via fd00:0:12::2 ospf".to_string()),
+            "{all:?}"
+        );
+        assert!(reaches6(&t) && reaches(&t));
+        set_up(&mut t, "r1", "eth1", false);
+        assert!(learned(&t, "r1").contains(&"fd00:2::/64 via fd00:0:13::2 ospf".to_string()));
+        assert!(reaches6(&t));
+    }
+
+    #[test]
+    fn ripng_och_bgp_over_ipv6() {
+        let mut t = template("ospf");
+        dual_stack(&mut t);
+        for name in ["r1", "r2", "r3"] {
+            let n = id(&t, name);
+            let rip = crate::frr::rip_defaults(&t, t.node(n).unwrap());
+            let r = &mut t.node_mut(n).unwrap().ns.routing;
+            r.ospf = None;
+            r.rip = Some(rip);
+        }
+        assert!(learned(&t, "r1").contains(&"fd00:2::/64 via fd00:0:12::2 rip".to_string()));
+        assert!(reaches6(&t));
+
+        let mut t = template("bgp");
+        dual_stack(&mut t);
+        // Bara IPv4-grannarna: ingen IPv6-rutt.
+        assert!(!reaches6(&t));
+        for n in &mut t.nodes {
+            let Some(b) = &mut n.ns.routing.bgp else { continue };
+            let extra: Vec<BgpNeighbor> = b
+                .neighbors
+                .iter()
+                .map(|x| {
+                    let o: Vec<&str> = x.address.split('.').collect();
+                    BgpNeighbor {
+                        address: format!("fd00:{}:{}::{}", o[1], o[2], o[3]),
+                        ..x.clone()
+                    }
+                })
+                .collect();
+            b.neighbors.extend(extra);
+            let nets: Vec<String> = b
+                .networks
+                .iter()
+                .map(|x| {
+                    let o: Vec<&str> = x.split('.').collect();
+                    format!("fd00:{}:{}::/64", o[1], o[2])
+                })
+                .collect();
+            b.networks.extend(nets);
+        }
+        let all = learned(&t, "r1");
+        assert!(
+            all.iter()
+                .any(|r| r.starts_with("fd00:2::/64 via fd00:0:12::2 bgp")),
+            "{all:?}"
+        );
+        assert!(reaches6(&t) && reaches(&t));
     }
 }

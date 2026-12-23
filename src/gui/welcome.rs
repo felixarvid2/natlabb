@@ -19,6 +19,8 @@ pub enum WelcomeAction {
     Empty,
     /// Öppna Nätlabb Academy.
     OpenAcademy,
+    /// Öppna AI-assistenten på en tom ritning.
+    AskAi,
     /// Installera paketen (körs som root av appen).
     InstallPackages(Vec<String>),
     /// Stäng fönstret utan att välja.
@@ -226,9 +228,15 @@ pub fn show(ctx: &egui::Context, missing: &[&Tool], has_kvm: bool, theme: Theme)
                 };
                 if wide { ui.horizontal(options); } else { options(ui); }
                 ui.add_space(6.0);
-                if ui.link("Öppna övningarna i Nätlabb Academy").clicked() {
-                    action = Some(WelcomeAction::OpenAcademy);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 20.0;
+                    if ui.link("Öppna övningarna i Nätlabb Academy").clicked() {
+                        action = Some(WelcomeAction::OpenAcademy);
+                    }
+                    if ui.link("Be AI:n rita ett nät").clicked() {
+                        action = Some(WelcomeAction::AskAi);
+                    }
+                });
                 ui.add_space(9.0);
                 let warn = ui.visuals().warn_fg_color;
                 egui::Frame::new().fill(warn.gamma_multiply(0.08)).corner_radius(8).inner_margin(12).show(ui, |ui| {

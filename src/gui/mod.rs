@@ -2,6 +2,7 @@
 
 mod academy_win;
 mod app;
+mod assistant_panel;
 mod azure_win;
 mod bottom;
 mod canvas;

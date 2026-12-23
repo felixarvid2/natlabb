@@ -1483,15 +1483,18 @@ impl<'a> Sim<'a> {
             let nx = self.make_end(end_node, last_link, &next_hint);
             // Adresser: ett par i samma nät; helst målet i nästa ände, sedan
             // gatewayen (som kan vara en virtuell adress med VRRP).
-            let gw = self
-                .t
-                .node(cur)
-                .and_then(|n| n.ns.gateway.trim().parse::<IpAddr>().ok());
+            let gw = self.t.node(cur).and_then(|n| {
+                let gw = if pkt.dst.is_ipv6() {
+                    &n.ns.gateway6
+                } else {
+                    &n.ns.gateway
+                };
+                gw.trim().parse::<IpAddr>().ok()
+            });
             let vips: Vec<(IpAddr, u8)> = self.t.node(end_node).map_or_else(Vec::new, |n| {
                 n.ns.vrrp
                     .iter()
                     .filter_map(|v| crate::vrrp::parse_address(&v.address))
-                    .map(|(ip, len)| (ip.into(), len))
                     .collect()
             });
             let v6 = pkt.dst.is_ipv6();
@@ -2943,6 +2946,7 @@ mod tests {
                 name.into(),
                 NsState {
                     links: vec![LinkInfo {
+                        link_local: Vec::new(),
                         name: "eth0".into(),
                         admin_up: true,
                         oper_up: true,

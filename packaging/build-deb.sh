@@ -54,7 +54,7 @@ chmod 644 "$ROOT/usr/share/doc/natlabb/changelog.Debian.gz"
 # Högsta glibc-version som binären kräver (även svagt länkade symboler räknas).
 GLIBC=$(readelf -V "$ROOT/usr/bin/natlabb" | grep -o 'Name: GLIBC_[0-9.]*' | sed 's/Name: GLIBC_//' | sort -uV | tail -1)
 # X11/Wayland/OpenGL laddas med dlopen och syns inte i ELF-filen, så de listas här.
-DEPENDS="libc6 (>= $GLIBC), libgcc-s1, libgl1, libegl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, iproute2, curl"
+DEPENDS="libc6 (>= $GLIBC), libgcc-s1, libgl1, libegl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, iproute2, curl, ca-certificates"
 SIZE=$(du -sk "$ROOT" | cut -f1)
 
 install -d -m755 "$ROOT/DEBIAN"
