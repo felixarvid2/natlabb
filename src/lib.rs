@@ -11,6 +11,7 @@ pub mod azure;
 pub mod backend;
 pub mod balance;
 pub mod capture;
+pub mod company;
 pub mod container;
 pub mod control;
 pub mod deps;

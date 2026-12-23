@@ -22,6 +22,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, vec2};
 
 use crate::academy::{self, Course, Goal, GoalStatus, Lesson, Progress, Task};
+use crate::company;
 use crate::inspect::LiveState;
 use crate::model::Topology;
 use crate::scenario::{self, FaultKind, Scenario, Solved};
@@ -188,14 +189,30 @@ impl AcademyWindow {
         self.courses.iter().flat_map(|c| &c.lessons).find(|l| l.id == id)
     }
 
+    /// Gäller lektionens uppgifter ritningen i appen? I scenariot "Bygg företagsnätet" följer
+    /// ritningen med mellan stegen.
+    fn applies(&self, lesson_id: &str) -> bool {
+        self.loaded
+            .as_deref()
+            .is_some_and(|l| l == lesson_id || (company::is_step(l) && company::is_step(lesson_id)))
+    }
+
     /// Kontrollerar vald lektion (om dess ritning är den som ligger i appen) och uppdraget.
     fn recheck(&mut self, topo: &Topology, progress: &mut Progress, live: Option<&LiveState>) {
         if let Some(sel) = self.selected.clone() {
-            let applies = self.loaded.as_deref() == Some(sel.as_str());
+            let applies = self.applies(&sel);
             if let Some(l) = self.lesson(&sel) {
                 let quiz_only = l.tasks.iter().all(|t| matches!(t.goal, Goal::SubnetQuiz { .. }));
                 if applies || quiz_only {
+                    let before = progress.lesson_counts(l).0;
                     let st = academy::check_lesson(l, topo, live, &self.pings, progress);
+                    // Steg för steg: kom ihåg nätet när det går framåt.
+                    if company::is_step(&sel)
+                        && progress.lesson_counts(l).0 > before
+                        && let Ok(json) = topo.to_json()
+                    {
+                        progress.network = json;
+                    }
                     self.statuses.extend(st);
                 }
             }
@@ -432,8 +449,14 @@ impl AcademyWindow {
         ui.label(&lesson.intro);
         ui.add_space(6.0);
         let scen = lesson.scenario();
-        let is_loaded = self.loaded.as_deref() == Some(lesson.id.as_str());
-        ui.horizontal(|ui| {
+        let is_loaded = self.applies(&lesson.id);
+        let step = company::is_step(&lesson.id);
+        let load_text = match (step, is_loaded) {
+            (false, _) => "Ladda övningen i ritningen",
+            (true, false) => "Ladda steget i ritningen",
+            (true, true) => "Börja om från det här steget",
+        };
+        ui.horizontal_wrapped(|ui| {
             if let Some(s) = &scen {
                 if ui
                     .button("Starta uppdraget")
@@ -447,7 +470,7 @@ impl AcademyWindow {
                 .tasks
                 .iter()
                 .all(|t| matches!(t.goal, Goal::SubnetQuiz { .. }))
-                && ui.button("Ladda övningen i ritningen").clicked()
+                && ui.button(load_text).clicked()
             {
                 self.loaded = Some(lesson.id.clone());
                 self.scen = None;
@@ -456,6 +479,30 @@ impl AcademyWindow {
                     lesson.start_topology(),
                     lesson.id.clone(),
                 ));
+            }
+            if step && !is_loaded {
+                if !topo.nodes.is_empty()
+                    && ui
+                        .button("Fortsätt med ritningen som finns")
+                        .on_hover_text("Kontrollerar stegen mot ritningen, utan att ersätta den.")
+                        .clicked()
+                {
+                    self.loaded = Some(lesson.id.clone());
+                    self.scen = None;
+                    self.dirty_at = Some(0.0);
+                }
+                if !progress.network.is_empty()
+                    && ui
+                        .button("Hämta det sparade företagsnätet")
+                        .on_hover_text("Nätet som det såg ut när du senast klarade en uppgift.")
+                        .clicked()
+                    && let Ok(t) = Topology::from_json(&progress.network)
+                {
+                    self.loaded = Some(lesson.id.clone());
+                    self.scen = None;
+                    self.dirty_at = Some(0.0);
+                    action = Some(AcademyAction::LoadLesson(t, lesson.id.clone()));
+                }
             }
             if ui.button("Kontrollera").clicked() {
                 self.recheck(topo, progress, live);
@@ -498,6 +545,24 @@ impl AcademyWindow {
             }
             ui.add_space(4.0);
         }
+        if step && progress.lesson_complete(lesson) {
+            let next = courses
+                .iter()
+                .find(|c| c.id == company::ID)
+                .and_then(|c| c.lessons.iter().skip_while(|l| l.id != lesson.id).nth(1));
+            match next {
+                Some(n) => {
+                    ui.label(RichText::new("Steget är klart. Bygg vidare på samma ritning.").color(GREEN));
+                    if ui.button("Gå till nästa steg").clicked() {
+                        self.selected = Some(n.id.clone());
+                        self.dirty_at = Some(0.0);
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Företagsnätet är klart.").color(GREEN));
+                }
+            }
+        }
         action
     }
 
@@ -517,7 +582,7 @@ impl AcademyWindow {
                 if !done
                     && !matches!(t.goal, Goal::SubnetQuiz { .. })
                     && let Some(GoalStatus::NotYet(why)) = self.statuses.get(&t.id)
-                    && self.loaded.as_deref() == Some(lesson.id.as_str())
+                    && self.applies(&lesson.id)
                 {
                     ui.label(RichText::new(why).small().weak());
                 }
@@ -682,6 +747,32 @@ mod tests {
         }
         w.select_lesson(FREE);
         frame(&mut w, &ctx, &t, &mut p, time + 1.0);
+    }
+
+    #[test]
+    fn the_drawing_carries_over_between_steps() {
+        let ctx = egui::Context::default();
+        let mut w = AcademyWindow::new();
+        w.open = true;
+        let mut p = Progress::default();
+        let cs = courses();
+        let steps = &cs.iter().find(|c| c.id == company::ID).unwrap().lessons;
+        let mut t = steps[0].start_topology();
+        w.select_lesson("bygg-1");
+        w.loaded = Some("bygg-1".into());
+        let mut time = 0.0;
+        for l in steps {
+            // Ingen omladdning: nästa steg kontrolleras mot samma ritning.
+            w.select_lesson(&l.id);
+            assert!(w.applies(&l.id));
+            assert!(academy::apply_solution(&mut t, &l.tasks[0]));
+            for _ in 0..2 {
+                time += 1.0;
+                frame(&mut w, &ctx, &t, &mut p, time);
+            }
+            assert!(p.lesson_complete(l), "{}", l.id);
+            assert_eq!(Topology::from_json(&p.network).unwrap(), t);
+        }
     }
 
     #[test]

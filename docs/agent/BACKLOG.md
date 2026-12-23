@@ -842,10 +842,13 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Academy. Felsök, paketväg, mallar, filer och ångra är spärrade under provet; AI-kopplingen (MCP)
   och CLI:t spärras inte. Ett avslutat programs prov står kvar som avbrutet. Enhetstester; inget
   riktigt test behövs (inget i kärnan).
-- [ ] (claimed: claude) Steg-för-steg-scenarier: "Bygg företagsnätet".
+- [x] Steg-för-steg-scenarier: "Bygg företagsnätet".
   En lektionstyp i flera steg där nästa steg öppnas när det förra är rätt och ritningen följer med
   mellan stegen: adressplan, router med NAT, brandvägg med DMZ, DNS och webb bakom lastbalanserare, VPN till
   filialen. Framsteget sparas. Enhetstest: lösningen för varje steg godkänns och leder till nästa.
+  Klart: kursen "Projekt: Bygg företagsnätet" (`src/company.rs`), fem steg på samma ritning, nya måltyper
+  i `src/academy.rs`, sparat nät i framstegen. Målen kontrolleras i modellen, inte i ett byggt nät;
+  lösningarna är enhetstestade men har inte byggts på riktigt.
 - [ ] (claimed: claude) Labbrapport.
   "Arkiv → Exportera rapport…" och `natlabb report FIL` skriver en fristående HTML-fil som kan skrivas ut
   till PDF: bilden från `src/export.rs`, adressplan, VLAN, rutter, brandväggsregler, tjänster och
