@@ -39,6 +39,7 @@ pub mod portsecurity;
 pub mod postgres;
 pub mod preview;
 pub mod proxy;
+pub mod report;
 pub mod scenario;
 pub mod services;
 pub mod stats;

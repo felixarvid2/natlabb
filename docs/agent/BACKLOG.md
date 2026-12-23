@@ -849,7 +849,10 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Klart: kursen "Projekt: Bygg företagsnätet" (`src/company.rs`), fem steg på samma ritning, nya måltyper
   i `src/academy.rs`, sparat nät i framstegen. Målen kontrolleras i modellen, inte i ett byggt nät;
   lösningarna är enhetstestade men har inte byggts på riktigt.
-- [ ] (claimed: claude) Labbrapport.
+- [x] Labbrapport.
   "Arkiv → Exportera rapport…" och `natlabb report FIL` skriver en fristående HTML-fil som kan skrivas ut
   till PDF: bilden från `src/export.rs`, adressplan, VLAN, rutter, brandväggsregler, tjänster och
   resultatet från felsökningen. Lösenord och nycklar tas aldrig med. Enhetstester och README.
+  Klart: `src/report.rs`, `natlabb report FIL [--ut UTFIL]` och menyvalet. Tillåtlista av fält; nya
+  tjänsteslag visas med slag, program och port tills deras fält läggs till i `service_details`.
+  Felsökningen körs på ritningen, inte på ett byggt nät. Enhetstester; inget riktigt test behövs.
