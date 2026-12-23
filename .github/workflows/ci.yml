@@ -62,8 +62,15 @@ jobs:
       - name: Kommandoraden utan gränssnitt
         run: cargo build --locked --no-default-features
 
+  # Delat på flera maskiner: det går fortare, och hänger sig ett test syns det i vilken del.
   integration:
+    name: integration (${{ matrix.del }} av 4)
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        del: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -99,7 +106,8 @@ jobs:
       - name: Bygg testerna
         run: |
           cargo test --locked --no-default-features --test '*' --no-run --message-format=json \
-            | jq -r 'select(.executable != null and .profile.test == true) | .executable' > "$RUNNER_TEMP/real-tests.txt"
+            | jq -r 'select(.executable != null and .profile.test == true) | .executable' \
+            | sort | awk -v del=${{ matrix.del }} 'NR % 4 == del % 4' > "$RUNNER_TEMP/real-tests.txt"
           cat "$RUNNER_TEMP/real-tests.txt"
           test -s "$RUNNER_TEMP/real-tests.txt"
       - name: Riktiga nättester (root)
@@ -107,7 +115,13 @@ jobs:
           status=0
           while read -r exe; do
             echo "::group::$(basename "$exe")"
-            sudo env NATLABB_REAL=1 "$exe" --test-threads=1 --nocapture || status=1
+            date
+            # Ett test som hänger sig avbryts, så att loggen går att läsa.
+            sudo timeout -k 30 900 env NATLABB_REAL=1 "$exe" --test-threads=1 --nocapture || {
+              kod=$?
+              echo "::error::$(basename "$exe") gick inte igenom (kod $kod, 124 och 137 är tidsgränsen)"
+              status=1
+            }
             echo "::endgroup::"
           done < "$RUNNER_TEMP/real-tests.txt"
           exit $status
@@ -116,3 +130,4 @@ jobs:
         run: |
           ip netns list
           sudo ovs-vsctl list-br
+          sudo dmesg | tail -40
