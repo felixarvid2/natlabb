@@ -1519,6 +1519,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             frr: frr_changed.clone(),
         },
     );
+    // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
+    // upp till en minut, så deras ARP-tabeller töms.
+    let rebuilt = dl
+        .iter()
+        .any(|id| old.link(*id).is_some() && new.link(*id).is_some());
+    let stale_neighbours: Vec<Cmd> = new
+        .nodes
+        .iter()
+        .filter(|n| rebuilt && n.creates_netns() && !dn.contains(&n.id))
+        .map(|n| ign(in_ns(Some(&n.name), &["ip", "neigh", "flush", "all"])))
+        .collect();
     let changes = if opts.no_netem {
         Vec::new()
     } else {
@@ -1547,6 +1558,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     }
     let mut steps = down.steps;
     steps.extend(up.steps);
+    steps.extend(step("ARP-tabeller", stale_neighbours));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
     // Läggs till efter märkningen: ångra-kommandot kräver det gamla värdet.
@@ -1806,9 +1818,11 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
                 ovs_port(&mut c, a, &pa.ifname);
                 ovs_port(&mut c, b, &pb.ifname);
                 if gone(a) || gone(b) {
-                    // Datorns egen "värd" har ingen namnrymd att ta bort.
-                    for (p, e) in [(&pa, a), (&pb, b)] {
-                        if p.ns.is_none() && t.node(e.node).is_some_and(is_root_host) {
+                    // Kärnan städar en borttagen namnrymd i efterhand. Änden i datorns
+                    // namnrymd tas därför bort här, annars kan namnet vara upptaget när
+                    // kabeln byggs om direkt.
+                    for p in [&pa, &pb] {
+                        if p.ns.is_none() {
                             c.push(ign(cmd(&["ip", "link", "del", &p.ifname])));
                         }
                     }
@@ -3180,13 +3194,29 @@ mod tests {
         assert!(v.contains(
             &"ip netns exec dt-a ip route replace default via 10.77.0.254 proto static".to_string()
         ));
-        assert!(!v.iter().any(|x| x.contains("dt-b")
-            || x.contains("netns add")
+        // Den orörda datorn glömmer bara den gamla MAC-adressen.
+        let b: Vec<&String> = v.iter().filter(|x| x.contains("dt-b")).collect();
+        assert_eq!(b, ["ip netns exec dt-b ip neigh flush all"]);
+        assert!(!v.iter().any(|x| x.contains("netns add")
             || x.contains("netns del")
             || x.contains("add-br")
             || x.contains("ip_forward")));
         let plan = diff_plan(&old, &new, &PlanOptions::default());
         assert!(plan.cmds().take(2).all(|c| c.ignore_error));
+    }
+
+    #[test]
+    fn ombyggd_dator_tar_bort_kabeln_innan_den_skapas_igen() {
+        // Kärnan städar en borttagen namnrymd i efterhand; kabelns namn i datorns
+        // namnrymd får inte vara upptaget när kabeln byggs om.
+        let (old, _, a, _) = dt_base();
+        let mut new = old.clone();
+        new.node_mut(a).unwrap().ns.forwarding ^= true;
+        let v = dp(&old, &new);
+        let del = pos(&v, "ip link del v-dt-a");
+        assert!(del > pos(&v, "ip netns del dt-a"));
+        assert!(del < pos(&v, "ip link add name v-dt-a type veth peer name eth0 netns dt-a"));
+        assert_eq!(v.last().unwrap(), "ip netns exec dt-b ip neigh flush all");
     }
 
     fn netem(delay_ms: u32) -> Option<netem::Netem> {
