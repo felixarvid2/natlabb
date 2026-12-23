@@ -53,6 +53,10 @@
 //!   `/run/user`, `/run/natlabb`, `/mnt` och `/media`.
 //! - **Conntrack.** `conntrack -L` bara inuti en namnrymd; den läser
 //!   förbindelserna (liveinfon visar dem) och ändrar inget.
+//! - **Kabelegenskaper.** `tc qdisc show dev X`, `tc qdisc del dev X root` och
+//!   `tc qdisc replace dev X root netem [delay Nms [Nms]] [loss P%]
+//!   [rate Nkbit]`; inget annat av `tc`, och inte på datorns skyddade
+//!   gränssnitt.
 //! - **Brandvägg.** `nft` får läsa (`nft [-a -n -s -j] list ...`) var som
 //!   helst, och i en namnrymd bara läsa in ett helt regelverk som en enda
 //!   text (`nft REGELVERK`) eller på stdin (`nft -f -`). Inga lösa kommandon
@@ -572,6 +576,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             plain_all(args)
         }
         "ethtool" => ethtool(ctx, args),
+        "tc" => tc(ctx, args),
         "curl" => curl(args),
         "wget" => wget(args),
         "nc" | "ncat" | "netcat" => {
@@ -1973,6 +1978,55 @@ fn ping(args: &[String]) -> R {
     Ok(())
 }
 
+/// Kabelegenskaperna: exakt planens former av `tc`, och aldrig på datorns
+/// egna kort.
+fn tc(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["qdisc", "show", "dev", dev] => need_name("Gränssnittet", dev),
+        ["qdisc", "del", "dev", dev, "root"] => {
+            need_name("Gränssnittet", dev)?;
+            protect(ctx, dev, "tc qdisc del")
+        }
+        ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
+            need_name("Gränssnittet", dev)?;
+            netem_args(rest)?;
+            protect(ctx, dev, "tc qdisc replace")
+        }
+        _ => Err("tc får bara visa, sätta (netem) eller ta bort kön på ett gränssnitt".into()),
+    }
+}
+
+/// `[delay Nms [Nms]] [loss P%] [rate Nkbit]`, minst ett av dem. Argumenten
+/// måste vara precis de som `netem::Netem::args` skriver.
+fn netem_args(mut a: &[&str]) -> R {
+    use crate::netem::{Netem, parse_percent};
+    let bad = || "tc netem får bara delay, loss och rate inom gränserna".to_string();
+    let num = |s: &str, unit: &str| s.strip_suffix(unit).and_then(|v| v.parse::<u32>().ok());
+    let given: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+    let mut n = Netem::default();
+    if let ["delay", d, rest @ ..] = a {
+        n.delay_ms = num(d, "ms").ok_or_else(bad)?;
+        a = rest;
+        if let Some(j) = a.first().and_then(|j| num(j, "ms")) {
+            n.jitter_ms = j;
+            a = &a[1..];
+        }
+    }
+    if let ["loss", p, rest @ ..] = a {
+        n.loss_hundredths = p.strip_suffix('%').and_then(parse_percent).ok_or_else(bad)?;
+        a = rest;
+    }
+    if let ["rate", r, rest @ ..] = a {
+        n.rate_kbit = num(r, "kbit").ok_or_else(bad)?;
+        a = rest;
+    }
+    if !a.is_empty() || n.is_empty() || !n.in_range() || n.args() != given {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 fn ethtool(ctx: Ctx, args: &[String]) -> R {
     // Stäng av checksumme-avlastning i en labbnamnrymd (Open vSwitch i
     // användarläge räknar annars inte om UDP-checksumman och DHCP-svar kastas).
@@ -3293,6 +3347,69 @@ mod tests {
     }
 
     #[test]
+    fn tc_bara_planens_former() {
+        ok("tc qdisc replace dev v-pc1 root netem delay 20ms");
+        ok("tc qdisc replace dev v-pc1 root netem delay 20ms 5ms loss 1.5% rate 2000kbit");
+        ok("tc qdisc replace dev v-pc1 root netem loss 100%");
+        ok("ip netns exec pc1 tc qdisc replace dev eth0 root netem rate 2000kbit");
+        ok("ip netns exec pc1 tc qdisc del dev eth0 root");
+        ok("tc qdisc del dev tap-vm1 root");
+        ok("tc qdisc show dev eth0");
+        ok("ip netns exec pc1 tc qdisc show dev eth0");
+        for bad in [
+            "tc qdisc replace dev eth0 root netem delay 20ms",
+            "tc qdisc del dev eth0 root",
+            "tc qdisc del dev lo root",
+            "tc qdisc replace dev enp3s0 root netem loss 1%",
+            "tc qdisc add dev v-pc1 root netem delay 1ms",
+            "tc qdisc replace dev v-pc1 root netem",
+            "tc qdisc replace dev v-pc1 root netem delay 90000ms",
+            "tc qdisc replace dev v-pc1 root netem loss 101%",
+            "tc qdisc replace dev v-pc1 root netem loss 1.50%",
+            "tc qdisc replace dev v-pc1 root netem delay 1s",
+            "tc qdisc replace dev v-pc1 root netem rate 1kbit delay 1ms",
+            "tc qdisc replace dev v-pc1 root netem delay 1ms corrupt 1%",
+            "tc qdisc replace dev v-pc1 root netem slot distribution /etc/passwd",
+            "tc qdisc replace dev v-pc1 root tbf rate 1mbit burst 1k latency 1ms",
+            "tc qdisc del dev v-pc1 ingress",
+            "tc filter add dev v-pc1 root bpf obj x.o",
+            "tc -batch /tmp/x",
+            "ip netns exec pc1 tc exec bpf",
+        ] {
+            deny(bad);
+        }
+    }
+
+    #[test]
+    fn netem_planen_klarar_sakerhetsreglerna() {
+        let mut t = (crate::templates::all()[0].build)();
+        t.links[0].netem = Some(crate::netem::Netem {
+            delay_ms: 20,
+            jitter_ms: 2,
+            loss_hundredths: 5,
+            rate_kbit: 1500,
+        });
+        let opts = PlanOptions::default();
+        let plain = {
+            let mut t = t.clone();
+            t.links[0].netem = None;
+            t
+        };
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::diff_plan(&t, &plain, &opts),
+            plan::diff_plan(&plain, &t, &opts),
+        ] {
+            assert!(p.cmds().any(|c| c.argv.iter().any(|a| a == "tc")));
+            for c in p.cmds() {
+                for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                    check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_template_plan_teardown_and_diff_pass() {
         let mut n = 0;
         for tpl in crate::templates::all() {
@@ -3304,6 +3421,7 @@ mod tests {
                             tap_owner_uid: Some(1000),
                             ovs_userspace: ovs,
                             wg_userspace: wg,
+                            no_netem: false,
                             mark,
                         };
                         let build = plan::build_plan(&t, &opts);
