@@ -555,6 +555,17 @@ i en egen mountnamnrymd, så att chronys AppArmor-profil gäller utan ändringar
 Via CLI och MCP sätter `set_device` fälten `service_engine: "chrony"`, `service_allowed_networks` och
 `ntp_servers`. Paketet heter `chrony`.
 
+## Loggserver (syslog)
+
+**+ Lägg till tjänst → Loggserver** startar rsyslog, som tar emot på UDP och TCP 514 (`"syslog"` med
+motorn `"rsyslog"`). Under **Loggar** i inspektorn anger du på de andra enheterna vart de ska skicka
+(`syslog_server`, `syslog_tcp`). Varje sådan enhet får en egen rsyslog som skickar nodens tjänsteloggar
+och gränssnittens händelser (`ip monitor link`), märkta med nodens namn. Serverns liveinfo visar
+raderna med filter på nod; texten rensas från styrtecken eftersom den kommer från andra enheter.
+
+Serverloggen ligger i `/run/natlabb/svc/<nod>/s<nummer>/log/natlabb.log` och kortas vid 1 MB. Loggar
+från Bind9 (som skriver under `/var/cache/bind`) och DHCP skickas inte. Paketet heter `rsyslog`.
+
 ## Linux-router (NAT och brandvägg)
 
 Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en

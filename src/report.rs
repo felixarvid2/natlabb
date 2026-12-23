@@ -394,6 +394,20 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.ntp_servers)])
         .collect();
     table(&mut b, &["Enhet", "Tidsservrar"], &clocks);
+    let logs: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.syslog_server.is_empty())
+        .map(|n| {
+            let protocol = if n.ns.syslog_tcp { "TCP" } else { "UDP" };
+            vec![
+                n.name.clone(),
+                addrs(std::slice::from_ref(&n.ns.syslog_server)),
+                protocol.to_string(),
+            ]
+        })
+        .collect();
+    table(&mut b, &["Enhet", "Loggserver", "Protokoll"], &logs);
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,

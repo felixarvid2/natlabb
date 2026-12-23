@@ -1373,6 +1373,21 @@ struct DIf {
 /// Tjänster (t.ex. en webbserver) på en nod.
 fn check_services(t: &Topology, out: &mut Vec<Problem>) {
     for n in &t.nodes {
+        for message in crate::syslog::problems(n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if !n.ns.syslog_server.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Rsyslog)
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "rsyslog är inte installerat, så loggarna från {} skickas inte. Installera paketet rsyslog.",
+                    n.name
+                ),
+            );
+        }
         for message in crate::ntp::problems(n) {
             warning(out, Some(n.id), None, message);
         }

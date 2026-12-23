@@ -346,6 +346,9 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::ntp::is_ntp(s) {
         return crate::ntp::server_config(n, index);
     }
+    if crate::syslog::is_syslog(s) {
+        return crate::syslog::server_config(n);
+    }
     let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s)),
@@ -411,6 +414,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::ntp::is_ntp(s) {
         return crate::ntp::setup_argv(n, index);
     }
+    if crate::syslog::is_syslog(s) {
+        return crate::syslog::setup_argv(n, index);
+    }
     let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);
     [
@@ -469,6 +475,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::ntp::is_ntp(s) {
         return crate::ntp::start_argv(n, index);
+    }
+    if crate::syslog::is_syslog(s) {
+        return crate::syslog::start_argv(n, index);
     }
     if crate::vpn::is_openvpn(s) {
         return crate::vpn::openvpn_start_argv(n, index);
@@ -597,6 +606,10 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             ("error.log", p.error),
         ];
     }
+    // Den samlade loggen visas i egen ruta med filter på nod.
+    if crate::syslog::is_syslog(s) {
+        return vec![("error.log", p.error)];
+    }
     // IDS/IPS skriver larm (Suricatas `eve.json`, Snorts `alert`) och motorns
     // egna meddelanden.
     if s.kind == ServiceKind::Ids {
@@ -661,6 +674,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
         && *script == crate::ntp::start_script()
         && *name == crate::ntp::START_NAME
         && crate::ntp::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Loggserverns och loggsändarens startskript skriver pid-filen i katalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::syslog::start_script()
+        && *name == crate::syslog::START_NAME
+        && crate::syslog::node_of(dir).is_some()
     {
         return Some(format!("{dir}/service.pid"));
     }
@@ -752,6 +773,21 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         return Some(format!(
             "startar {} ({}) på {ns}",
             ServiceKind::Ntp.label(),
+            e.label()
+        ));
+    }
+    // rsyslogd startas med ett fast skript, både som server och sändare.
+    if let ["sh", "-c", script, name, _, _, role] = &a[4..]
+        && *script == crate::syslog::start_script()
+        && *name == crate::syslog::START_NAME
+    {
+        if *role == "sender" {
+            return Some(format!("startar loggsändaren (rsyslog) på {ns}"));
+        }
+        let e = ServiceEngine::Rsyslog;
+        return Some(format!(
+            "startar {} ({}) på {ns}",
+            ServiceKind::Syslog.label(),
             e.label()
         ));
     }

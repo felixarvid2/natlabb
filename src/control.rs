@@ -262,6 +262,11 @@ pub enum Edit {
         /// Bara för en nod med namnrymd: tidsservrarna (IPv4) noden synkar mot.
         /// Ersätter listan; tom lista = ingen tidssynk.
         ntp_servers: Option<Vec<String>>,
+        /// Bara för en nod med namnrymd: loggservern (IPv4) noden skickar sina
+        /// loggar till. Tom = skicka inget.
+        syslog_server: Option<String>,
+        /// Bara för en nod med namnrymd: skicka loggarna med TCP i stället för UDP.
+        syslog_tcp: Option<bool>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -747,6 +752,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ipsec_proposal,
             nameservers,
             ntp_servers,
+            syslog_server,
+            syslog_tcp,
         } => {
             let id = find_node(t, name)?;
             let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
@@ -944,6 +951,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         bail!("Tidsservern \"{a}\" är ingen IPv4-adress.");
                     }
                 }
+            }
+            if (syslog_server.is_some() || syslog_tcp.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "syslog_server gäller en nod med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(a) = &syslog_server
+                && !a.trim().is_empty()
+                && a.trim().parse::<std::net::Ipv4Addr>().is_err()
+            {
+                bail!("Loggservern \"{}\" är ingen IPv4-adress.", a.trim());
             }
             if let Some(e) = service_engine
                 && dns_fields
@@ -1387,6 +1406,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     .filter(|a| !a.is_empty())
                     .collect();
                 parts.push("tidsservrar".into());
+            }
+            if let Some(a) = syslog_server {
+                n.ns.syslog_server = a.trim().to_string();
+                parts.push("loggserver".into());
+            }
+            if let Some(tcp) = syslog_tcp {
+                n.ns.syslog_tcp = *tcp;
+                parts.push(if *tcp { "loggar med TCP" } else { "loggar med UDP" }.into());
             }
             if ntp_nets
                 || service_engine.is_some()
@@ -3236,6 +3263,26 @@ mod tests {
         let e = apply(
             &mut t,
             json!({"op": "set_device", "name": "tid", "ntp_servers": ["ntp.se"]}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
+    fn set_device_loggserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "logg"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "logg", "service_engine": "rsyslog",
+                   "syslog_server": "10.9.0.1", "syslog_tcp": true}),
+        )
+        .unwrap();
+        let n = node(&t, "logg");
+        assert_eq!(n.ns.services[0].kind, ServiceKind::Syslog);
+        assert_eq!((n.ns.syslog_server.as_str(), n.ns.syslog_tcp), ("10.9.0.1", true));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "logg", "syslog_server": "logg.se"}),
         );
         assert!(e.unwrap_err().to_string().contains("IPv4"));
     }

@@ -1013,6 +1013,7 @@ pub(super) fn services_section(
                 ServiceKind::Vpn => vpn_fields(ui, s, id, i),
                 ServiceKind::Ids => ids_fields(ui, s, id, i),
                 ServiceKind::Ntp => mon::ntp_fields(ui, s),
+                ServiceKind::Syslog => mon::syslog_fields(ui),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1092,6 +1093,9 @@ pub(super) fn services_section(
 
             if crate::ntp::is_ntp(s) {
                 mon::ntp_live(ui, &node, i, info, actions);
+            }
+            if crate::syslog::is_syslog(s) {
+                mon::syslog_live(ui, &node, i, info, actions);
             }
 
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
@@ -1199,6 +1203,18 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Ntp,
                     engine: ServiceEngine::Chrony,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Loggserver")
+                .on_hover_text("Syslog med rsyslog på UDP och TCP 514")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Syslog,
+                    engine: ServiceEngine::Rsyslog,
                     ..Service::default()
                 });
             }

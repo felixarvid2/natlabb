@@ -392,10 +392,12 @@ pub enum ServiceKind {
     Ids,
     /// En tidsserver (NTP) med chrony.
     Ntp,
+    /// En loggserver (syslog) med rsyslog.
+    Syslog,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 8] = [
+    pub const ALL: [ServiceKind; 9] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -404,6 +406,7 @@ impl ServiceKind {
         ServiceKind::Vpn,
         ServiceKind::Ids,
         ServiceKind::Ntp,
+        ServiceKind::Syslog,
     ];
 
     pub fn label(self) -> &'static str {
@@ -416,6 +419,7 @@ impl ServiceKind {
             ServiceKind::Vpn => "VPN-gatewayn",
             ServiceKind::Ids => "IDS/IPS-tjänsten",
             ServiceKind::Ntp => "tidsservern",
+            ServiceKind::Syslog => "loggservern",
         }
     }
 
@@ -431,6 +435,7 @@ impl ServiceKind {
             // IDS/IPS lyssnar inte på någon port.
             ServiceKind::Ids => 0,
             ServiceKind::Ntp => 123,
+            ServiceKind::Syslog => 514,
         }
     }
 }
@@ -464,10 +469,12 @@ pub enum ServiceEngine {
     Snort,
     /// Tidsservern chrony (`chronyd`).
     Chrony,
+    /// Loggservern rsyslog (`rsyslogd`).
+    Rsyslog,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 14] = [
+    pub const ALL: [ServiceEngine; 15] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -482,6 +489,7 @@ impl ServiceEngine {
         ServiceEngine::Suricata,
         ServiceEngine::Snort,
         ServiceEngine::Chrony,
+        ServiceEngine::Rsyslog,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -502,6 +510,7 @@ impl ServiceEngine {
             ServiceEngine::Suricata => "suricata",
             ServiceEngine::Snort => "snort",
             ServiceEngine::Chrony => "chronyd",
+            ServiceEngine::Rsyslog => "rsyslogd",
         }
     }
 
@@ -522,6 +531,7 @@ impl ServiceEngine {
             ServiceEngine::Suricata => "suricata",
             ServiceEngine::Snort => "snort",
             ServiceEngine::Chrony => "chrony",
+            ServiceEngine::Rsyslog => "rsyslog",
         }
     }
 
@@ -541,6 +551,7 @@ impl ServiceEngine {
             ServiceEngine::Suricata => "Suricata",
             ServiceEngine::Snort => "Snort",
             ServiceEngine::Chrony => "chrony",
+            ServiceEngine::Rsyslog => "rsyslog",
         }
     }
 
@@ -566,6 +577,7 @@ impl ServiceEngine {
             ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => ServiceKind::Vpn,
             ServiceEngine::Suricata | ServiceEngine::Snort => ServiceKind::Ids,
             ServiceEngine::Chrony => ServiceKind::Ntp,
+            ServiceEngine::Rsyslog => ServiceKind::Syslog,
         }
     }
 
@@ -584,6 +596,7 @@ impl ServiceEngine {
             }
             ServiceEngine::Suricata | ServiceEngine::Snort => kind == ServiceKind::Ids,
             ServiceEngine::Chrony => kind == ServiceKind::Ntp,
+            ServiceEngine::Rsyslog => kind == ServiceKind::Syslog,
         }
     }
 
@@ -1181,6 +1194,13 @@ pub struct NsConfig {
     /// ändrar klockan. Se `crate::ntp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ntp_servers: Vec<String>,
+    /// Loggservern (IPv4) noden skickar tjänsteloggarna och
+    /// gränssnittshändelserna till. Tom = inga loggar skickas. Se `crate::syslog`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syslog_server: String,
+    /// Skicka loggarna med TCP i stället för UDP.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub syslog_tcp: bool,
     /// Tjänster som körs i nodens namnrymd (t.ex. en webbserver). De startas
     /// efter adresserna och rutterna, se `crate::services`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1248,6 +1268,8 @@ impl Default for NsConfig {
             dhcp_relay: None,
             nameservers: Vec::new(),
             ntp_servers: Vec::new(),
+            syslog_server: String::new(),
+            syslog_tcp: false,
             services: Vec::new(),
         }
     }

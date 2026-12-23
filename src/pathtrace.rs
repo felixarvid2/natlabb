@@ -523,6 +523,8 @@ fn set_device(
         ipsec_proposal: None,
         nameservers: None,
         ntp_servers: None,
+        syslog_server: None,
+        syslog_tcp: None,
     }
 }
 

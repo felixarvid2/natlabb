@@ -20,6 +20,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::services;
+use crate::syslog;
 use crate::vpn;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -309,9 +310,10 @@ fn has_dhcp(t: &Topology, n: &Node) -> bool {
             || !dhcp_client_ifaces(t, n).is_empty())
 }
 
-/// Kör noden några tjänster (t.ex. en webbserver) eller en tidssynk?
+/// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
-    n.creates_netns() && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty())
+    n.creates_netns()
+        && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty() || !n.ns.syslog_server.is_empty())
 }
 
 /// Första adressen (med prefix) på gränssnittet `ifname` i noden, även för
@@ -1194,6 +1196,19 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Tidssynk", c));
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        let setup = syslog::client_setup_argv(n);
+        if !setup.is_empty() {
+            c.push(cmd_v(setup));
+            c.push(in_ns_v(n.netns(), syslog::client_start_argv(n)));
+        }
+    }
+    steps.extend(step("Loggsändare", c));
 
     Plan {
         steps,
@@ -1319,7 +1334,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
-                if o.ns.services != n.ns.services || o.ns.ntp_servers != n.ns.ntp_servers {
+                o2.ns.syslog_server = n.ns.syslog_server.clone();
+                o2.ns.syslog_tcp = n.ns.syslog_tcp;
+                if o.ns.services != n.ns.services
+                    || o.ns.ntp_servers != n.ns.ntp_servers
+                    || o.ns.syslog_server != n.ns.syslog_server
+                    || o.ns.syslog_tcp != n.ns.syslog_tcp
+                {
                     svc_changed.insert(o.id);
                 }
                 // Bryggan i en värd finns bara om något kopplas till den.
@@ -1587,6 +1608,9 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         }
         if ntp::has_client(n) {
             c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
+        }
+        if syslog::target(n).is_some() {
+            c.push(ign(cmd_v(syslog::client_stop_argv(&n.name))));
         }
         c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
         // Bind9 skriver under /var/cache/bind i stället för /run/natlabb/svc.

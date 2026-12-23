@@ -2233,6 +2233,8 @@ enum Script {
     NtpSetup,
     NtpStart,
     NtpShow,
+    SyslogSetup,
+    SyslogStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -2378,6 +2380,18 @@ fn scripts() -> &'static [(String, Script)] {
         add(
             ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
             Script::NtpShow,
+        );
+        add(
+            ["sh", "-c", crate::syslog::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogSetup,
+        );
+        add(
+            ["sh", "-c", crate::syslog::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2898,6 +2912,24 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
+        },
+        Script::SyslogSetup => match rest {
+            [n, dir, conf] if n == crate::syslog::SETUP_NAME && crate::syslog::node_of(dir).is_some() => {
+                base64_ok(conf)
+            }
+            _ => Err("rsyslog-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::SyslogStart => match rest {
+            [n, dir, node_dir, role]
+                if n == crate::syslog::START_NAME
+                    && crate::syslog::node_of(dir) == Some(node_dir.as_str())
+                    && (role == "server" || role == "sender") =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "rsyslogs startskript tar tjänstekatalogen, nodens katalog och server eller sender".into(),
+            ),
         },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {

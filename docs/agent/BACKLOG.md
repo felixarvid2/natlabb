@@ -829,10 +829,14 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Klart: `src/ntp.rs` (tjänsten Tidsserver, `ntp_servers` per nod, `chronyd -x` i egen mountnamnrymd,
   källa och uppmätt skillnad i inspektorn). Bara IPv4-adresser till servrar. Riktiga testet
   `tests/real_ntp.rs` körde och gick igenom (kärna 6.8 med AppArmor).
-- [ ] (claimed: claude) Syslog-server.
+- [x] Syslog-server.
   Tjänst "Loggserver" (rsyslog) som samlar loggar från noderna, och en inställning per nod för vart den
   skickar. Tjänsternas egna loggar kan skickas dit. Liveinfon visar raderna med filter på nod.
   CLI/MCP, README och riktigt test.
+  Klart: `src/syslog.rs` (tjänsten Loggserver på UDP/TCP 514, `syslog_server`/`syslog_tcp` per nod,
+  tjänsteloggar och `ip monitor link` märkta med nodens namn, filter på nod, serverloggen högst 1 MB).
+  Bind9- och DHCP-loggar skickas inte. Riktiga testet `tests/real_syslog.rs` körde och gick igenom;
+  AppArmor nekar rsyslogd att lista kataloger (ofarliga rader i kärnloggen).
 - [ ] (claimed: claude) Övervakning med SNMP och larm.
   Tjänst SNMP-agent (snmpd) på noder, och enhetstypen "Övervakning" som frågar dem och larmar när en
   nod slutar svara eller en länk går ner. Larmen visas i Nätverksöversikten och på ritytan. CLI/MCP, mall,

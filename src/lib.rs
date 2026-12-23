@@ -46,6 +46,7 @@ pub mod scenario;
 pub mod services;
 pub mod stats;
 pub mod status;
+pub mod syslog;
 pub mod templates;
 pub mod update;
 pub mod validate;
