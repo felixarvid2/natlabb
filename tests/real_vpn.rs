@@ -338,16 +338,10 @@ fn openvpn_tunnel_between_two_gateways() {
     );
     // Trafiken gick genom tunneln, inte förbi den: på kabeln syns UDP mot
     // OpenVPN:s port, inte ICMP-paketet.
-    let dump = capture_tunnel("vpn1gw1", "eth1", 1194);
-    std::thread::sleep(std::time::Duration::from_millis(400));
+    let dump = listening(capture_tunnel("vpn1gw1", "eth1", 1194));
     let p = ping_ok("vpn1pc1", "10.86.2.10");
     assert!(p.ok, "pc1 når inte pc2 genom tunneln: {}", p.text());
-    let o = dump.wait_with_output().unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
+    let text = dump.text();
     assert!(
         text.to_lowercase().contains("udp") && text.contains("1194"),
         "kabeln visade ingen UDP mot port 1194: {text}"

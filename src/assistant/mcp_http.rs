@@ -18,6 +18,8 @@ const MAX_HEADER: usize = 16 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
 /// Längsta tystnad mellan förfrågningar, och för en förfrågan som läses.
 const IDLE: Duration = Duration::from_secs(30);
+/// Så länge läses resten av en nekad förfrågan innan anslutningen stängs.
+const LINGER: Duration = Duration::from_secs(2);
 
 pub struct McpHttp {
     port: u16,
@@ -216,6 +218,28 @@ fn refuse(head: &Head, port: u16, token: &str) -> Option<&'static str> {
     None
 }
 
+/// Nekar en förfrågan och stänger. Resten av förfrågan läses och kastas först:
+/// stängs en anslutning med oläst data skickar kärnan RST, och då kan klienten
+/// få "Connection reset" i stället för svaret.
+fn reject(reader: &mut BufReader<TcpStream>, out: &mut TcpStream, status: &str) {
+    if !respond(out, status, None, true) || out.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + LINGER;
+    let mut left = MAX_BODY;
+    let mut buf = [0; 4096];
+    loop {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() || out.set_read_timeout(Some(wait)).is_err() {
+            return;
+        }
+        match reader.read(&mut buf) {
+            Ok(n) if n > 0 && n <= left => left -= n,
+            _ => return,
+        }
+    }
+}
+
 fn serve(stream: TcpStream, port: u16, token: &str, tools: &Tools, stop: &AtomicBool) {
     let _ = stream.set_read_timeout(Some(IDLE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -228,19 +252,19 @@ fn serve(stream: TcpStream, port: u16, token: &str, tools: &Tools, stop: &Atomic
             return;
         };
         if let Some(status) = refuse(&head, port, token) {
-            respond(&mut out, status, None, true);
+            reject(&mut reader, &mut out, status);
             return;
         }
         if head.get("transfer-encoding").next().is_some() {
-            respond(&mut out, "411 Length Required", None, true);
+            reject(&mut reader, &mut out, "411 Length Required");
             return;
         }
         let Some(len) = head.one("content-length").and_then(|v| v.parse::<usize>().ok()) else {
-            respond(&mut out, "411 Length Required", None, true);
+            reject(&mut reader, &mut out, "411 Length Required");
             return;
         };
         if len > MAX_BODY {
-            respond(&mut out, "413 Content Too Large", None, true);
+            reject(&mut reader, &mut out, "413 Content Too Large");
             return;
         }
         let mut body = vec![0; len];
@@ -364,6 +388,25 @@ mod tests {
             ),
         );
         assert!(huge.starts_with("HTTP/1.1 413"), "{huge}");
+    }
+
+    #[test]
+    fn nekad_forfragan_far_sitt_svar_aven_om_kroppen_kommer_senare() {
+        let s = server();
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer nej\r\nContent-Length: 20\r\n\r\n",
+            s.port
+        );
+        c.write_all(head.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        c.write_all(&[b'x'; 10]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        c.write_all(&[b'x'; 10]).unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 401"), "{out}");
     }
 
     #[test]

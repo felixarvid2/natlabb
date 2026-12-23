@@ -483,7 +483,7 @@ if [ "$a" = down ]; then
 fi
 rules="table ip natlabb_ids {"
 for c in $hooks; do
-    rules="$rules chain $c { type filter hook $c priority 10; policy accept; queue num $q bypass; }"
+    rules="$rules chain $c { type filter hook $c priority 10; policy accept; queue num $q bypass; };"
 done
 rules="$rules }"
 if printf '%s\n' "$rules" | nft -f - 2>/dev/null; then
@@ -838,7 +838,9 @@ mod tests {
         assert!(!s.contains("cp "));
         let q = queue_script();
         assert!(q.contains("table ip natlabb_ids"));
-        assert!(q.contains("queue num $q bypass"));
+        // Kedjorna ligger på samma rad, och då kräver nft ett semikolon efter
+        // varje. Utan det misslyckas läsningen och bara iptables återstår.
+        assert!(q.contains("queue num $q bypass; };\""));
         assert!(q.contains("hook $c priority 10"));
         assert!(q.contains("NATLABB_IDS"));
         assert!(setup_script().contains("base64 -d"));
