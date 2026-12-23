@@ -517,6 +517,11 @@ fn set_device(
         service_base_dn: None,
         service_groups: None,
         service_shares: None,
+        service_radius_secret: None,
+        dot1x_address: None,
+        dot1x_server: None,
+        dot1x_secret: None,
+        dot1x_vlan: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,
@@ -569,6 +574,9 @@ fn edit_iface(
         port_security_allowed: None,
         port_security_sticky: None,
         port_security_action: None,
+        dot1x: None,
+        dot1x_identity: None,
+        dot1x_password: None,
     }
 }
 
@@ -597,6 +605,9 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         port_security_allowed: Some(allowed),
         port_security_sticky: None,
         port_security_action: None,
+        dot1x: None,
+        dot1x_identity: None,
+        dot1x_password: None,
     }
 }
 

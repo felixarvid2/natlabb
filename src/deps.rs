@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 44] = [
+static TOOLS: [Tool; 48] = [
     tool(
         "ip",
         "iproute2",
@@ -224,6 +224,25 @@ static TOOLS: [Tool; 44] = [
         "ganesha.nfsd",
         "nfs-ganesha nfs-ganesha-vfs",
         "kör filserver-tjänsten med NFS i labben",
+        false,
+    ),
+    tool(
+        "freeradius",
+        "freeradius",
+        "kör RADIUS-server-tjänsten (FreeRADIUS) i labben",
+        false,
+    ),
+    tool("openssl", "openssl", "gör RADIUS-serverns certifikat", false),
+    tool(
+        "hostapd",
+        "hostapd",
+        "kontrollerar 802.1X-inloggningen på switchportar",
+        false,
+    ),
+    tool(
+        "wpa_supplicant",
+        "wpasupplicant",
+        "loggar in datorer med 802.1X",
         false,
     ),
     tool(

@@ -840,11 +840,18 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Begränsningar: ingen TLS, inget administratörskonto, högst 20 användare och 10 grupper,
   katalogen byggs om från labbfilen vid varje start. `tests/real_ldap.rs` kördes i VM:en
   (Ubuntu 24.04, slapd under AppArmor) utan `SKIPPAR`.
-- [ ] (claimed: claude) RADIUS och 802.1X på switchportar.
+- [x] RADIUS och 802.1X på switchportar.
   Tjänst "RADIUS-server" (FreeRADIUS) med användare, och 802.1X på portar i en Linux-brygga
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
   godkänd inloggning. Ska fungera ihop med port security. Liveinfo, CLI/MCP, mall och README.
   Riktigt test: rätt lösenord släpps in och fel nekas.
+  Klart: tjänsten RADIUS-server (FreeRADIUS, PEAP med MSCHAPv2), 802.1X på portar i en
+  Linuxbrygga (hostapd i en egen managementnamnrymd, nftables-spärr per port), inloggning med
+  wpa_supplicant, mall, palett, inspektor, liveinfo, CLI/MCP och README. Fungerar med port
+  security. Gränser: inte Open vSwitch; en ändring av 802.1X bygger om hela 802.1X-delen (alla
+  loggar in igen); certifikatet kontrolleras inte; bara MAC-adresser som själva har loggat in
+  släpps igenom; grafiska gränssnittet är inte provat för hand. Det riktiga
+  testet (`tests/real_dot1x.rs`) är kört i VM:en utan SKIPPAR.
 - [ ] (claimed: claude) Tidsserver (NTP med chrony).
   Tjänst "Tidsserver", och en klientinställning på datorer. En namnrymd har inte en egen klocka, så
   varken server eller klient får ändra datorns tid (`chronyd -x`); liveinfon visar

@@ -1,8 +1,8 @@
 //! Färdiga topologier som motsvarar labbarna.
 
 use crate::model::{
-    Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction, FirewallProto,
-    FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
+    Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin, FirewallAction,
+    FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
     PortSecurityAction, Route, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
 
@@ -98,6 +98,12 @@ pub fn all() -> Vec<Template> {
             title: "Port security på en switch",
             description: "Två datorer på en switch där varje port bara får använda en MAC-adress.",
             build: portsecurity,
+        },
+        Template {
+            id: "dot1x",
+            title: "802.1X med RADIUS",
+            description: "En switch där portarna kräver inloggning: en RADIUS-server, en dator med rätt lösenord och en med fel.",
+            build: dot1x,
         },
         Template {
             id: "foretagsnat",
@@ -693,6 +699,47 @@ fn foretagsnat() -> Topology {
 
 /// Två datorer på en switch där varje port har port security: bara en
 /// MAC-adress per port, sticky, och porten stängs av vid en överträdelse.
+fn dot1x() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [160.0, 360.0]);
+    t.node_mut(radius).unwrap().name = "radius1".into();
+    let a = node(&mut t, NodeKind::Pc, "pc1", [400.0, 360.0]);
+    let b = node(&mut t, NodeKind::Pc, "pc2", [640.0, 360.0]);
+    for (n, addr, password) in [
+        (radius, "10.60.0.10/24", None),
+        (a, "10.60.0.11/24", Some("")),
+        (b, "10.60.0.12/24", Some("fel")),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        if let Some(password) = password {
+            end(&mut t, l, sw).dot1x = true;
+            end(&mut t, l, n).eap = Some(EapLogin {
+                identity: "anna".into(),
+                password: password.into(),
+            });
+        }
+    }
+    t.node_mut(sw).unwrap().switch.dot1x = Some(Dot1x {
+        address: "10.60.0.250/24".into(),
+        server: "10.60.0.10".into(),
+        secret: String::new(),
+        vlan: None,
+    });
+    t.name = "802.1X med RADIUS".into();
+    t.notes = "Portarna till pc1 och pc2 släpper ingen trafik förrän datorn loggat in. br0 har \
+               managementadressen 10.60.0.250 och frågar radius1 (10.60.0.10), som har användaren \
+               anna med lösenordet natlabb. pc1 loggar in med rätt lösenord och når radius1; pc2 \
+               har fel lösenord och når ingenting. Rätta lösenordet i inspektorn (välj kabeln) \
+               eller med natlabb_edit set_interface dot1x_password, så öppnas porten. Portens \
+               läge syns när kabeln är vald, och RADIUS-loggen under tjänsten på radius1."
+        .into();
+    t
+}
+
 fn portsecurity() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
@@ -1034,6 +1081,7 @@ mod tests {
                 "brandvagg",
                 "vpn",
                 "portsecurity",
+                "dot1x",
                 "foretagsnat",
                 "ospf"
             ]

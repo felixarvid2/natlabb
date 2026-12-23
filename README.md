@@ -877,6 +877,25 @@ Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gate
 
 Mallen **foretagsnat** är den enda som har både NAT, en zonbrandvägg och en DNS-server, så alla tre uppdragen finns där.
 
+## 802.1X med RADIUS
+
+En port i en **Switch (brygga)** kan kräva att datorn loggar in innan den släpps in. Palettposten **RADIUS-server** skapar en dator med FreeRADIUS på port 1812 och användaren `anna`. Inställningarna:
+
+1. **Servern:** användare (högst 20) och en **delad hemlighet** (tom = `natlabb`).
+2. **Switchen:** slå på **802.1X mot en RADIUS-server** och ange en **managementadress** (t.ex. `10.60.0.250/24`, i samma nät som servern), serverns adress, hemligheten och vid behov management-VLAN.
+3. **Porten:** markera kabeln och kryssa i **Kräv 802.1X-inloggning** på switchens ände.
+4. **Datorn:** kryssa i **Logga in med 802.1X** på datorns ände och ange användarnamn och lösenord.
+
+Så här fungerar det:
+
+- Switchens management får en egen namnrymd (`nl-1x-<id>`) med ett ben in i bryggan, så att frågorna till RADIUS går genom labbets nät. Datorns egna nät används aldrig.
+- `hostapd` körs där, och `tc` flyttar bara portens EAPOL-ramar dit. En nftables-tabell (`bridge natlabb_1x_<id>`) kastar allt annat till och från porten tills inloggningen är godkänd, och öppnar den då för datorns MAC-adress. Utan adress, server eller `hostapd` förblir porten spärrad.
+- Datorn loggar in med `wpa_supplicant` (PEAP med MSCHAPv2). Serverns certifikat är nytt för varje bygge och kontrolleras inte.
+- Port security kan vara på samtidigt. Spärren ligger före, så en dator som inte loggat in lärs inte in.
+- När kabeln är markerad visas portens läge och datorns inloggningslogg. RADIUS-loggen visas under tjänsten.
+
+En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. Open vSwitch stöds inte. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktigt test i `tests/real_dot1x.rs`.
+
 ## Mallar
 
 Under **Arkiv → Mallar** finns färdiga nät:
@@ -896,6 +915,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
+| dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-med-frr) |
 
@@ -1020,7 +1040,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, filservern `samba` och `smbclient` (NFS: `nfs-ganesha` och `nfs-ganesha-vfs`), IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, filservern `samba` och `smbclient` (NFS: `nfs-ganesha` och `nfs-ganesha-vfs`), 802.1X kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.

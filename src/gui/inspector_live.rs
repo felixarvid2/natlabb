@@ -981,7 +981,7 @@ pub(super) fn services_section(
                         ui.end_row();
                         return;
                     }
-                    if s.kind == ServiceKind::Fileserver {
+                    if matches!(s.kind, ServiceKind::Fileserver | ServiceKind::Radius) {
                         ui.label("Port");
                         ui.label(s.engine.port().to_string());
                         ui.end_row();
@@ -1023,6 +1023,7 @@ pub(super) fn services_section(
                 ServiceKind::Mail => mail_fields(ui, s, id, i),
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
                 ServiceKind::Fileserver => share_fields(ui, s, id, i),
+                ServiceKind::Radius => radius_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1209,6 +1210,14 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Fileserver,
                     engine: ServiceEngine::Samba,
+                    ..Service::default()
+                });
+            }
+            if ui.button("RADIUS-server").clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Radius,
+                    engine: ServiceEngine::Freeradius,
                     ..Service::default()
                 });
             }
@@ -1423,6 +1432,70 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if ui.button("+ Lägg till grupp").clicked() {
         s.groups.push(LdapGroup::default());
     }
+}
+
+/// Användare och delad hemlighet för en RADIUS-server.
+fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Användare").strong());
+    account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till användare");
+    ui.weak("Tomt lösenord = natlabb.");
+    ui.horizontal(|ui| {
+        ui.label("Delad hemlighet");
+        ui.add(
+            egui::TextEdit::singleline(&mut s.radius_secret)
+                .desired_width(130.0)
+                .password(true)
+                .hint_text(crate::radius::DEFAULT_SECRET),
+        )
+        .on_hover_text("Ska vara densamma på switcharna. Bara bokstäver, siffror och . _ -");
+    });
+    ui.weak("Slå på 802.1X på switchens portar och logga in på datorns ände av kabeln.");
+}
+
+/// Lägesraderna för 802.1X på en kabelände: portens läge på switchen, eller
+/// datorns inloggningslogg.
+pub(super) fn dot1x_status(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    ifname: &str,
+    index: Option<usize>,
+    is_port: bool,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    if !info.applied {
+        ui.weak("Bygg nätet för att se läget för 802.1X.");
+        return;
+    }
+    let (key, path, lines) = match (is_port, index) {
+        (true, Some(i)) => (
+            format!("dot1x-port:{id:?}:{ifname}"),
+            format!("{}/eap{i}.status", crate::dot1x::switch_dir(id)),
+            "1",
+        ),
+        (true, None) => {
+            ui.weak("Porten spärras när nätet byggs om.");
+            return;
+        }
+        (false, _) => (
+            format!("dot1x-login:{id:?}:{ifname}"),
+            format!("{}/{ifname}.log", crate::dot1x::client_dir(id)),
+            "8",
+        ),
+    };
+    want(
+        actions,
+        key.clone(),
+        vec!["tail".into(), "-n".into(), lines.into(), path],
+        2_000,
+    );
+    ui.label(RichText::new(if is_port { "802.1X-läge" } else { "802.1X-logg" }).strong());
+    match info.reads.get(&key) {
+        Some(o) if o.error.is_none() => ui.label(mono(o.text.trim().to_string())),
+        Some(_) => ui.weak("Ingen inloggning är igång."),
+        None => ui.weak("Läser av..."),
+    };
 }
 
 /// Utdelningar, användare och tillåtna nät för en filserver.

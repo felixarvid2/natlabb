@@ -348,7 +348,11 @@ pub fn config(n: &Node, index: usize) -> String {
         return crate::ids::config(n, index);
     }
     // Mailserverns filer behöver ritningen; planen anropar `crate::mail`.
-    if crate::mail::is_mail(s) || crate::ldap::is_ldap(s) || crate::fileserver::is_files(s) {
+    if crate::mail::is_mail(s)
+        || crate::ldap::is_ldap(s)
+        || crate::fileserver::is_files(s)
+        || crate::radius::is_radius(s)
+    {
         return String::new();
     }
     let p = paths_of(&n.name, s, index);
@@ -417,7 +421,7 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::ids::is_ids(s) {
         return crate::ids::setup_argv(n, index);
     }
-    if crate::mail::is_mail(s) {
+    if crate::mail::is_mail(s) || crate::radius::is_radius(s) {
         return Vec::new();
     }
     if crate::ldap::is_ldap(s) {
@@ -467,6 +471,8 @@ pub fn installed(e: ServiceEngine) -> bool {
         crate::ldap::installed()
     } else if matches!(e, ServiceEngine::Samba | ServiceEngine::Ganesha) {
         crate::fileserver::installed(e)
+    } else if e == ServiceEngine::Freeradius {
+        crate::radius::installed()
     } else {
         crate::deps::find_in_path(e.program()).is_some()
     }
@@ -502,6 +508,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::fileserver::is_files(s) {
         return crate::fileserver::start_argv(n, index);
+    }
+    if crate::radius::is_radius(s) {
+        return crate::radius::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -615,6 +624,9 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
     if crate::fileserver::is_files(s) {
         return crate::fileserver::log_paths(s.engine, &p.dir);
     }
+    if crate::radius::is_radius(s) {
+        return crate::radius::log_paths(&p.dir);
+    }
     // WireGuard skriver ingen loggfil; `wg-quick` skriver i byggloggen.
     if crate::vpn::is_wireguard(s) {
         return Vec::new();
@@ -690,6 +702,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::ldap::start_script()
         && *name == crate::ldap::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // RADIUS-serverns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::radius::start_script()
+        && *name == crate::radius::START_NAME
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -782,6 +802,15 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     {
         let kind = ServiceKind::Ldap;
         let e = ServiceEngine::Slapd;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    // RADIUS-servern startar med ett fast skript.
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::radius::start_script()
+        && *name == crate::radius::START_NAME
+    {
+        let kind = ServiceKind::Radius;
+        let e = ServiceEngine::Freeradius;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     // Filservern startar med ett fast skript per motor.

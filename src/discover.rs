@@ -120,6 +120,8 @@ fn jstr(v: &Value, k: &str) -> String {
 fn parse_netns_list(s: &str) -> Vec<String> {
     s.lines()
         .filter_map(|l| l.split_whitespace().next())
+        // Nätlabbs egna namnrymder för 802.1X är inga enheter.
+        .filter(|n| !n.starts_with(crate::dot1x::NS_PREFIX))
         .map(String::from)
         .collect()
 }
@@ -396,7 +398,11 @@ fn gather_ns(run: &dyn Fn(&[String]) -> Output, name: Option<&str>) -> Result<Ns
     let nft = inside(&["nft", "list", "ruleset"]);
     Ok(NsData {
         name: name.map(String::from),
-        ifs: parse_ifs(&links.stdout),
+        // 802.1X:s veth-ändar hör till en switchport och är inga kablar.
+        ifs: parse_ifs(&links.stdout)
+            .into_iter()
+            .filter(|i| !i.name.starts_with(crate::dot1x::LINK_PREFIX))
+            .collect(),
         routes: if routes.ok() {
             parse_routes(&routes.stdout)
         } else {
@@ -509,6 +515,8 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         vlans: Vec::new(),
         dhcp: false,
         port_security: None,
+        dot1x: false,
+        eap: None,
     }
 }
 

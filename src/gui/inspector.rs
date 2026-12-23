@@ -14,8 +14,8 @@ mod live;
 #[path = "inspector_routing.rs"]
 mod routing;
 use crate::model::{
-    Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
-    Placement, Route, SubIface, Topology, VlanMode, Vxlan,
+    Appliance, Dot1x, EapLogin, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, Node,
+    NodeId, NodeKind, Placement, Route, SubIface, Topology, VlanMode, Vxlan,
 };
 use crate::netem;
 use crate::plan;
@@ -937,6 +937,9 @@ fn node_view(
             } else {
                 ui.weak("En Open vSwitch-brygga. VLAN ställs in på varje port nedan.");
             }
+            if kind == NodeKind::Switch {
+                dot1x_fields(ui, n);
+            }
             ui.add_space(6.0);
             ui.label(RichText::new("VXLAN-tunnlar").strong());
             vxlan_list(
@@ -1214,6 +1217,12 @@ fn end_editor(
     let own_br = topo.node(node).map(|n| n.name.clone()).unwrap_or_default();
     let peer_br = topo.node(peer_node).map(|n| n.name.clone()).unwrap_or_default();
     let own_ps_index = ps_index(topo, node, own_kind, &own_ifname);
+    let dot1x_index = |id: NodeId, ifname: &str| {
+        topo.node(id)
+            .and_then(|n| crate::dot1x::ports(topo, n).iter().position(|p| p == ifname))
+    };
+    let own_dot1x_index = dot1x_index(node, &own_ifname);
+    let peer_dot1x_index = dot1x_index(peer_node, &peer_ifname);
     let peer_ps_index = ps_index(topo, peer_node, peer_kind, &peer_ifname);
 
     egui::CollapsingHeader::new(RichText::new(title).strong())
@@ -1286,6 +1295,17 @@ fn end_editor(
                             actions,
                         );
                     }
+                    if peer.iface.dot1x || peer.iface.eap.is_some() {
+                        live::dot1x_status(
+                            ui,
+                            peer_node,
+                            &peer_ifname,
+                            peer_dot1x_index,
+                            peer.iface.dot1x,
+                            info,
+                            actions,
+                        );
+                    }
                 } else {
                     ui.weak("Adresser, brygga och VLAN ställs in på andra änden av kabeln.");
                 }
@@ -1316,7 +1336,71 @@ fn end_editor(
                         actions,
                     );
                 }
+                if own.iface.dot1x || own.iface.eap.is_some() {
+                    live::dot1x_status(
+                        ui,
+                        node,
+                        &own_ifname,
+                        own_dot1x_index,
+                        own.iface.dot1x,
+                        info,
+                        actions,
+                    );
+                }
             }
+        });
+}
+
+/// Switchens management för 802.1X.
+fn dot1x_fields(ui: &mut egui::Ui, n: &mut Node) {
+    ui.add_space(6.0);
+    let mut on = n.switch.dot1x.is_some();
+    if ui
+        .checkbox(&mut on, "802.1X mot en RADIUS-server")
+        .on_hover_text("Switchens management får en egen adress i nätet. Slå sedan på 802.1X på portarna")
+        .changed()
+    {
+        n.switch.dot1x = on.then(Dot1x::default);
+    }
+    let Some(d) = n.switch.dot1x.as_mut() else {
+        return;
+    };
+    egui::Grid::new(("dot1x_grid", n.id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Managementadress");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.address)
+                    .desired_width(150.0)
+                    .hint_text("10.0.0.250/24"),
+            );
+            ui.end_row();
+            ui.label("RADIUS-server");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.server)
+                    .desired_width(150.0)
+                    .hint_text("10.0.0.10"),
+            );
+            ui.end_row();
+            ui.label("Delad hemlighet");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.secret)
+                    .desired_width(150.0)
+                    .password(true)
+                    .hint_text(crate::radius::DEFAULT_SECRET),
+            );
+            ui.end_row();
+            ui.label("Management-VLAN");
+            let mut vlan = d.vlan.unwrap_or(0);
+            if ui
+                .add(egui::DragValue::new(&mut vlan).range(0..=4094))
+                .on_hover_text("0 = bryggans vanliga VLAN")
+                .changed()
+            {
+                d.vlan = (vlan != 0).then_some(vlan);
+            }
+            ui.end_row();
         });
 }
 
@@ -1348,6 +1432,36 @@ fn iface_fields(
                 ui.checkbox(&mut iface.dhcp, "Hämta adress med DHCP")
                     .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
                 ui.end_row();
+            }
+
+            if owner == NodeKind::Switch {
+                ui.label("");
+                ui.checkbox(&mut iface.dot1x, "Kräv 802.1X-inloggning").on_hover_text(
+                    "Porten släpper ingen trafik förrän datorn loggat in. Ange switchens \
+                     managementadress och RADIUS-server under Switch",
+                );
+                ui.end_row();
+            }
+            if matches!(owner, NodeKind::Pc | NodeKind::Router) {
+                ui.label("");
+                let mut on = iface.eap.is_some();
+                if ui.checkbox(&mut on, "Logga in med 802.1X").changed() {
+                    iface.eap = on.then(EapLogin::default);
+                }
+                ui.end_row();
+                if let Some(login) = iface.eap.as_mut() {
+                    ui.label("Användarnamn");
+                    ui.add(egui::TextEdit::singleline(&mut login.identity).desired_width(190.0));
+                    ui.end_row();
+                    ui.label("Lösenord");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut login.password)
+                            .desired_width(190.0)
+                            .password(true)
+                            .hint_text("natlabb"),
+                    );
+                    ui.end_row();
+                }
             }
 
             ui.label("Adresser");

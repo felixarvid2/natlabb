@@ -677,6 +677,7 @@ fn service_details(s: &Service) -> Vec<String> {
             push("användare", accounts(s));
             push("tillåtna nät", crate::postgres::networks(s).join(", "));
         }
+        ServiceKind::Radius => push("användare", accounts(s)),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -718,9 +719,16 @@ fn secrets(t: &Topology) -> Vec<String> {
             v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
             v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
             v.extend(s.accounts.iter().map(|a| a.password.clone()));
+            v.push(s.radius_secret.clone());
         }
+        v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
+    }
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            v.extend(ep.iface.eap.iter().map(|e| e.password.clone()));
+        }
     }
     v.push(t.notes.clone());
     // Standardlösenordet är ingen hemlighet, och mycket korta värden träffar vanlig text.
@@ -924,6 +932,29 @@ mod tests {
             let a = &mut t.node_mut(id).unwrap().ns.services[0].accounts[0];
             plant(&mut a.password, secret());
         }
+        // RADIUS-servern, switchens 802.1X och datorns inloggning.
+        let radius = t.add_appliance(Appliance::Radiusserver, [400.0, 300.0]);
+        {
+            let s = &mut t.node_mut(radius).unwrap().ns.services[0];
+            plant(&mut s.accounts[0].password, secret());
+            plant(&mut s.radius_secret, secret());
+        }
+        let mut dot1x = crate::model::Dot1x {
+            address: "10.0.0.250/24".into(),
+            server: "10.0.0.99".into(),
+            ..Default::default()
+        };
+        plant(&mut dot1x.secret, secret());
+        t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        let l = t.add_link(sw, radius);
+        let mut login = crate::model::EapLogin {
+            identity: "anna".into(),
+            ..Default::default()
+        };
+        plant(&mut login.password, secret());
+        let l = t.link_mut(l).unwrap();
+        l.a.iface.dot1x = true;
+        l.b.iface.eap = Some(login);
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         let ct = t.add_node(NodeKind::Container, [600.0, 0.0]);
         let az = t.add_node(NodeKind::Azure, [700.0, 0.0]);

@@ -44,6 +44,9 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
+    for (id, message) in crate::dot1x::problems(t) {
+        warning(&mut out, Some(id), None, message);
+    }
     check_dns(t, &mut out);
     out.extend(
         crate::frr::problems(t)
@@ -1474,6 +1477,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             // Filserverns utdelningar, användare och nät.
             if s.kind == crate::model::ServiceKind::Fileserver {
                 for message in crate::fileserver::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            // RADIUS-serverns användare och delade hemlighet.
+            if s.kind == crate::model::ServiceKind::Radius {
+                for message in crate::radius::problems(s) {
                     warning(out, Some(n.id), None, message);
                 }
             }

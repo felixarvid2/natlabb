@@ -629,6 +629,8 @@ mod tests {
                 .creates
                 .iter()
                 .filter(|c| c.res.kind == ResKind::Namespace)
+                // 802.1X ger varje switch en egen namnrymd utöver enheterna.
+                .filter(|c| !c.res.name.starts_with(crate::dot1x::NS_PREFIX))
                 .count();
             assert_eq!(got, nsn, "{}", tpl.id);
             assert!(p.deletes.is_empty(), "{}", tpl.id);

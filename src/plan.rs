@@ -10,6 +10,7 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
+use crate::dot1x;
 use crate::fileserver;
 use crate::frr;
 use crate::ids;
@@ -22,6 +23,7 @@ use crate::model::{
 };
 use crate::netem;
 use crate::portsecurity;
+use crate::radius;
 use crate::services;
 use crate::vpn;
 
@@ -675,6 +677,20 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Switchar och bryggor", c));
 
+    // 802.1X-portarna spärras innan kablarna kopplas in, även om inloggningen
+    // inte kan startas.
+    if sel.dot1x {
+        let c = t
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                let script = dot1x::script(n.id, &dot1x::ports(t, n));
+                (!script.is_empty()).then(|| cmd(&["nft", &script]))
+            })
+            .collect();
+        steps.extend(step("802.1X-spärr", c));
+    }
+
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
     let mut c = Vec::new();
     let mut keys = Vec::new();
@@ -1191,6 +1207,14 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             if ldap::is_ldap(&n.ns.services[i]) && !ldap::installed() {
                 continue;
             }
+            // RADIUS-servern behöver ritningen: switcharna som får fråga.
+            if radius::is_radius(&n.ns.services[i]) {
+                if radius::installed() {
+                    c.push(cmd_v(radius::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), radius::start_argv(n, i)));
+                }
+                continue;
+            }
             // Filservern hoppas över när programmet saknas (validate varnar).
             if fileserver::is_files(&n.ns.services[i]) && !fileserver::installed(n.ns.services[i].engine) {
                 continue;
@@ -1213,10 +1237,129 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Tjänster", c));
 
+    // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
+    // loggar in. Portarna spärrades redan efter port security.
+    if sel.dot1x {
+        let (switches, clients) = dot1x_up(t);
+        steps.extend(step("802.1X på switchar", switches));
+        steps.extend(step("802.1X-inloggning", clients));
+    }
+
     Plan {
         steps,
         restore: Vec::new(),
     }
+}
+
+/// Managementnamnrymden, veth-paren och `hostapd` för varje switch med 802.1X,
+/// och `wpa_supplicant` för varje inloggning.
+fn dot1x_up(t: &Topology) -> (Vec<Cmd>, Vec<Cmd>) {
+    let (mut c, mut clients) = (Vec::new(), Vec::new());
+    if !dot1x::installed() {
+        return (c, clients);
+    }
+    for n in &t.nodes {
+        let ports = dot1x::ports(t, n);
+        let Some(cfg) = dot1x::config(n).filter(|_| !ports.is_empty()) else {
+            continue;
+        };
+        let ns = dot1x::ns_name(n.id);
+        let ns = ns.as_str();
+        c.push(cmd(&["ip", "netns", "add", ns]));
+        c.push(in_ns(Some(ns), &["ip", "link", "set", "lo", "up"]));
+        c.push(ign(in_ns(
+            Some(ns),
+            &[
+                "sysctl",
+                "-w",
+                "net.ipv6.conf.all.disable_ipv6=1",
+                "net.ipv6.conf.default.disable_ipv6=1",
+            ],
+        )));
+        let mgmt = dot1x::mgmt_link(n.id);
+        c.push(cmd(&[
+            "ip", "link", "add", "name", &mgmt, "type", "veth", "peer", "name", "mgmt0", "netns", ns,
+        ]));
+        c.push(cmd(&["ip", "link", "set", &mgmt, "master", &n.name]));
+        if let Some(v) = cfg.vlan {
+            let v = v.to_string();
+            c.push(cmd(&[
+                "bridge", "vlan", "add", "dev", &mgmt, "vid", &v, "pvid", "untagged",
+            ]));
+        }
+        c.push(cmd(&["ip", "link", "set", &mgmt, "up"]));
+        let addr = format!("{}/{}", cfg.address.0, cfg.address.1);
+        c.push(in_ns(Some(ns), &["ip", "addr", "add", &addr, "dev", "mgmt0"]));
+        c.push(in_ns(Some(ns), &["ip", "link", "set", "mgmt0", "up"]));
+        for (i, port) in ports.iter().enumerate() {
+            let (root, inner) = (dot1x::eap_link(n.id, i), format!("eap{i}"));
+            c.push(cmd(&[
+                "ip", "link", "add", "name", &root, "type", "veth", "peer", "name", &inner, "netns", ns,
+            ]));
+            // Ingen egen IPv6-adress på änden i datorns namnrymd.
+            c.push(ign(cmd(&["ip", "link", "set", &root, "addrgenmode", "none"])));
+            c.push(cmd(&["ip", "link", "set", &root, "up"]));
+            c.push(in_ns(Some(ns), &["ip", "link", "set", &inner, "up"]));
+            for dev in [port.as_str(), root.as_str()] {
+                c.push(cmd(&["tc", "qdisc", "add", "dev", dev, "clsact"]));
+            }
+            for (from, to) in [(port.as_str(), root.as_str()), (root.as_str(), port.as_str())] {
+                c.push(cmd(&[
+                    "tc", "filter", "add", "dev", from, "ingress", "protocol", "0x888e", "matchall",
+                    "action", "mirred", "egress", "redirect", "dev", to,
+                ]));
+            }
+        }
+        c.push(cmd_v(dot1x::switch_setup_argv(n, &cfg, &ports)));
+        c.push(in_ns_v(Some(ns), dot1x::hostapd_argv(n.id)));
+        c.push(cmd_v(dot1x::watch_argv(n.id)));
+    }
+    for n in &t.nodes {
+        for (iface, login) in dot1x::logins(t, n) {
+            clients.push(cmd_v(dot1x::client_setup_argv(n, &iface, login)));
+            clients.push(in_ns_v(n.netns(), dot1x::client_start_argv(n.id, &iface)));
+        }
+    }
+    (c, clients)
+}
+
+/// Utloggning och nedrivning av 802.1X. Körs före tjänsterna och kablarna.
+fn dot1x_down(t: &Topology) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    let mut any = false;
+    for n in &t.nodes {
+        for (iface, _) in dot1x::logins(t, n) {
+            any = true;
+            c.push(ign(in_ns_v(n.netns(), dot1x::client_stop_argv(n.id, &iface))));
+            c.push(ign(cmd(&["rm", "-rf", &dot1x::client_dir(n.id)])));
+        }
+    }
+    for n in &t.nodes {
+        let ports = dot1x::ports(t, n);
+        if ports.is_empty() {
+            continue;
+        }
+        any = true;
+        if dot1x::config(n).is_some() {
+            c.push(ign(cmd_v(dot1x::stop_argv(n.id))));
+            for (i, port) in ports.iter().enumerate() {
+                c.push(ign(cmd(&["tc", "qdisc", "del", "dev", port, "clsact"])));
+                c.push(ign(cmd(&["ip", "link", "del", &dot1x::eap_link(n.id, i)])));
+            }
+            c.push(ign(cmd(&["ip", "link", "del", &dot1x::mgmt_link(n.id)])));
+            c.push(ign(cmd(&["ip", "netns", "del", &dot1x::ns_name(n.id)])));
+        }
+        c.push(ign(cmd(&[
+            "nft",
+            &format!("delete table bridge {}", dot1x::table_name(n.id)),
+        ])));
+        c.push(ign(cmd(&["rm", "-rf", &dot1x::switch_dir(n.id)])));
+    }
+    if any {
+        c.push(ign(cmd(&["rmdir", dot1x::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    c
 }
 
 const NETEM_STEP: &str = "Kabelegenskaper";
@@ -1289,6 +1432,8 @@ struct Sel {
     ps: HashSet<NodeId>,
     /// Orörda noder vars routingdemoner ska startas om.
     frr: HashSet<NodeId>,
+    /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
+    dot1x: bool,
 }
 
 impl Sel {
@@ -1302,6 +1447,7 @@ impl Sel {
             svc: HashSet::new(),
             ps: HashSet::new(),
             frr: HashSet::new(),
+            dot1x: true,
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -1342,6 +1488,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.services != n.ns.services {
                     svc_changed.insert(o.id);
                 }
+                // 802.1X byggs om för sig nedan, inte switchen.
+                o2.switch.dot1x = n.switch.dot1x.clone();
                 // Routingen startas om nedan om konfigurationen ändras, inte noden.
                 o2.ns.routing = n.ns.routing.clone();
                 // Bryggan i en värd finns bara om något kopplas till den.
@@ -1362,6 +1510,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         a.is_some_and(|a| {
             let mut a = a.clone();
             a.netem = b.netem;
+            // 802.1X byggs om för sig nedan.
+            a.a.iface.dot1x = b.a.iface.dot1x;
+            a.b.iface.dot1x = b.b.iface.dot1x;
+            a.a.iface.eap = b.a.iface.eap.clone();
+            a.b.iface.eap = b.b.iface.eap.clone();
             a == *b
         })
     };
@@ -1497,7 +1650,19 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
-    let down = teardown_sel(
+    // 802.1X byggs om när något i det ändrats eller när en av dess kablar
+    // eller noder byggs om.
+    let involved = |t: &Topology, id: NodeId| t.node(id).is_some_and(|n| dot1x::involved(t, n));
+    let dot1x_changed = dot1x::signature(old) != dot1x::signature(new)
+        || dn.iter().any(|id| involved(old, *id) || involved(new, *id))
+        || [old, new].iter().any(|t| {
+            t.links
+                .iter()
+                .filter(|l| dl.contains(&l.id))
+                .any(|l| [l.a.node, l.b.node].iter().any(|id| involved(t, *id)))
+        });
+
+    let mut down = teardown_sel(
         old,
         &Sel {
             nodes: Some(dn.clone()),
@@ -1508,8 +1673,21 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            dot1x: dot1x_changed,
         },
     );
+    // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
+    // byggets regelverk ersätter den i ett svep, så porten är aldrig öppen.
+    let kept: Vec<String> = new
+        .nodes
+        .iter()
+        .filter(|n| !dot1x::ports(new, n).is_empty())
+        .map(|n| format!("delete table bridge {}", dot1x::table_name(n.id)))
+        .collect();
+    for s in &mut down.steps {
+        s.cmds
+            .retain(|c| !(c.argv.len() == 2 && c.argv[0] == "nft" && kept.contains(&c.argv[1])));
+    }
     let up = build_sel(
         new,
         opts,
@@ -1522,6 +1700,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            dot1x: dot1x_changed,
         },
     );
     let changes = if opts.no_netem {
@@ -1542,6 +1721,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed,
             ps: ps.clone(),
             frr: frr_changed,
+            dot1x: dot1x_changed,
         },
     )
     .steps;
@@ -1569,6 +1749,12 @@ pub fn teardown_plan(t: &Topology) -> Plan {
 fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     let mut steps = Vec::new();
     let dirty = |id: NodeId| sel.node(id);
+
+    // 802.1X först: datorerna loggar ut och portarna öppnas inte förrän allt
+    // annat rivs eller byggs om.
+    if sel.dot1x {
+        steps.extend(step("802.1X", dot1x_down(t)));
+    }
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
     let mut c = Vec::new();
