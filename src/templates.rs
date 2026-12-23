@@ -1384,8 +1384,8 @@ mod tests {
             let ps: Vec<_> = validate(&(tpl.build)())
                 .into_iter()
                 .filter(|p| !p.message.contains("är inte installerat"))
-                // Detsamma för en kärna som saknar modulen.
-                .filter(|p| !p.message.contains("Kärnan saknar modulen"))
+                // Detsamma för en kärna som saknar modulen eller IPv6.
+                .filter(|p| !p.message.contains("Kärnan saknar"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }

@@ -833,18 +833,21 @@ fn node_view(
                         ui.weak("Via");
                         ui.weak("Gränssnitt");
                         ui.end_row();
+                        // Utan minsta bredd blir fälten bara så breda som rubrikerna.
                         for (i, r) in n.ns.routes.iter_mut().enumerate() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.dest)
-                                    .desired_width(95.0)
+                                    .desired_width(96.0)
+                                    .min_size(egui::vec2(96.0, 0.0))
                                     .hint_text("10.0.1.0/24"),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.via)
-                                    .desired_width(80.0)
+                                    .desired_width(78.0)
+                                    .min_size(egui::vec2(78.0, 0.0))
                                     .hint_text("10.0.0.1"),
                             );
-                            dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 60.0);
+                            dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 52.0);
                             if ui.small_button("×").on_hover_text("Ta bort rutten").clicked() {
                                 del = Some(i);
                             }

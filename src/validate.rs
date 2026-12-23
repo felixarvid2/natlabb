@@ -45,6 +45,14 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
             "Kärnan saknar `sch_netem`: kabelegenskaperna sätts inte när nätet byggs. I Ubuntu finns modulen i paketet linux-modules-extra för kärnan.".into(),
         );
     }
+    if t.nodes.iter().any(|n| t.ipv6_on(n.id)) && !std::path::Path::new("/proc/sys/net/ipv6/conf").exists() {
+        warning(
+            &mut out,
+            None,
+            None,
+            "Kärnan saknar IPv6, så enheterna med IPv6-adresser går inte att bygga. Ta bort `ipv6.disable=1` ur startparametrarna om det står där.".into(),
+        );
+    }
     check_interface_names(t, &mut out);
     check_trunk_vlans(t, &mut out);
     check_stp(t, &mut out);
