@@ -426,6 +426,8 @@ fn bgp(t: &Topology) -> Vec<Vec<String>> {
                 addr(&p.address).unwrap_or_default(),
                 p.remote_as.to_string(),
                 addrs(&bgp.networks),
+                if p.password.is_empty() { "nej" } else { "ja" }.into(),
+                format!("in {}, ut {}", p.rules_in.len(), p.rules_out.len()),
             ]);
         }
     }
@@ -566,7 +568,15 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(
         &mut b,
-        &["Enhet", "AS", "BGP-granne", "Grannens AS", "Annonserade nät"],
+        &[
+            "Enhet",
+            "AS",
+            "BGP-granne",
+            "Grannens AS",
+            "Annonserade nät",
+            "Lösenord",
+            "Regler",
+        ],
         &bgp(t),
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
@@ -884,6 +894,8 @@ fn secrets(t: &Topology) -> Vec<String> {
             v.extend(s.accounts.iter().map(|a| a.password.clone()));
             v.push(s.radius_secret.clone());
         }
+        let neighbors = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
+        v.extend(neighbors.map(|x| x.password.clone()));
         v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
@@ -1188,6 +1200,17 @@ mod tests {
             plant(&mut s.ipsec_proposal, secret());
         }
         plant(&mut t.node_mut(web).unwrap().ns.services[0].community, secret());
+        let mut neighbor = crate::frr::BgpNeighbor {
+            address: "10.0.0.2".into(),
+            remote_as: 65002,
+            ..Default::default()
+        };
+        plant(&mut neighbor.password, secret());
+        t.node_mut(gw).unwrap().ns.routing.bgp = Some(crate::frr::Bgp {
+            asn: 65001,
+            neighbors: vec![neighbor],
+            ..Default::default()
+        });
         let mut pattern = String::new();
         plant(&mut pattern, secret());
         t.node_mut(ids).unwrap().ns.services[0].ids_rules.push(IdsRule {

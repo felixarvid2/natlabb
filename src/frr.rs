@@ -41,6 +41,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bgppol;
 use crate::model::{Node, NodeId, Topology};
 use crate::services::base64;
 
@@ -50,6 +51,8 @@ pub const RUN_DIR: &str = "/run/natlabb/frr";
 pub const DAEMONS: [&str; 6] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd"];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
+/// Samma skript när konfigurationen har lösenord, så att den inte visas.
+pub const SECRET_SETUP_NAME: &str = "natlabb-frr-hemlig";
 /// `$0` i startskriptet.
 pub const START_NAME: &str = "natlabb-frr-start";
 /// `$0` i stoppskriptet.
@@ -161,6 +164,16 @@ pub struct BgpNeighbor {
     /// oftast mot iBGP-grannar).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub next_hop_self: bool,
+    /// Lösenord för sessionen (TCP MD5). Tomt = inget. Båda sidor måste ha
+    /// samma, se [`crate::bgppol`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
+    /// Regler för det som tas emot av grannen. Tom = allt släpps igenom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_in: Vec<bgppol::Rule>,
+    /// Regler för det som skickas till grannen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_out: Vec<bgppol::Rule>,
 }
 
 /// RIP-inställningarna för en nod.
@@ -441,18 +454,38 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
         out.push_str(&format!(" bgp router-id {id}\n"));
     }
     out.push_str(" no bgp ebgp-requires-policy\n no bgp network import-check\n");
-    let neighbors: Vec<(IpAddr, &BgpNeighbor)> = b
+    // Grannens plats i listan ger namnet på dess route-maps.
+    let listed: Vec<(usize, IpAddr, &BgpNeighbor)> = b
         .neighbors
         .iter()
-        .filter(|x| x.remote_as > 0)
-        .filter_map(|x| Some((bgp_address(&x.address)?, x)))
+        .enumerate()
+        .filter(|(_, x)| x.remote_as > 0)
+        .filter_map(|(i, x)| Some((i, bgp_address(&x.address)?, x)))
         .collect();
+    let neighbors: Vec<(IpAddr, &BgpNeighbor)> = listed.iter().map(|x| (x.1, x.2)).collect();
+    // `neighbor … route-map` för grannarna i en familj.
+    let maps = |v6: bool| -> String {
+        let mut out = String::new();
+        for (i, a, x) in listed.iter().filter(|x| x.1.is_ipv6() == v6) {
+            for (rules, outward, way) in [(&x.rules_in, false, "in"), (&x.rules_out, true, "out")] {
+                if !rules.is_empty() {
+                    let name = bgppol::map_name(*i, outward);
+                    out.push_str(&format!("  neighbor {a} route-map {name} {way}\n"));
+                }
+            }
+        }
+        out
+    };
     for (a, x) in &neighbors {
         // Standarden är två minuter mellan försöken.
         out.push_str(&format!(
             " neighbor {a} remote-as {}\n neighbor {a} timers connect 5\n",
             x.remote_as
         ));
+        let password = bgppol::password(x);
+        if !password.is_empty() {
+            out.push_str(&format!(" neighbor {a} password {password}\n"));
+        }
     }
     out.push_str(" address-family ipv4 unicast\n");
     for (net, len) in b.networks.iter().filter_map(|x| prefix_of(x)) {
@@ -472,6 +505,7 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
             out.push_str(&format!("  neighbor {a} next-hop-self\n"));
         }
     }
+    out.push_str(&maps(false));
     out.push_str(" exit-address-family\n");
     let nets6: Vec<(Ipv6Addr, u8)> = b.networks.iter().filter_map(|x| prefix6_of(x)).collect();
     if !nets6.is_empty() || neighbors.iter().any(|x| x.0.is_ipv6()) {
@@ -491,9 +525,16 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
                 out.push_str(&format!("  neighbor {a} next-hop-self\n"));
             }
         }
+        out.push_str(&maps(true));
         out.push_str(" exit-address-family\n");
     }
     out.push_str("exit\n");
+    for (i, a, x) in &listed {
+        for (rules, outward) in [(&x.rules_in, false), (&x.rules_out, true)] {
+            let name = bgppol::map_name(*i, outward);
+            out.push_str(&bgppol::config(&name, rules, a.is_ipv6(), b.asn));
+        }
+    }
     out
 }
 
@@ -614,13 +655,14 @@ shift
 mkdir -p "$d/state"
 chmod 755 "${d%/*/*}" "${d%/*}" "$d"
 while [ "$#" -ge 2 ]; do
-    printf '%s' "$2" | base64 -d > "$d/$1.conf"
-    chmod 644 "$d/$1.conf"
+    # Konfigurationen kan ha lösenord: bara root och frr får läsa den.
+    (umask 077; printf '%s' "$2" | base64 -d > "$d/$1.conf")
+    chmod 640 "$d/$1.conf"
     shift 2
 done
 # FRR byter till användaren frr och måste få skriva sina filer här.
 if id frr >/dev/null 2>&1; then
-    chown frr:frr "$d" "$d/state"
+    chown frr:frr "$d" "$d/state" "$d"/*.conf
 fi
 "#
 }
@@ -746,7 +788,14 @@ pub fn setup_argv(t: &Topology, n: &Node) -> Vec<String> {
     if files.is_empty() {
         return Vec::new();
     }
-    let mut a = script_argv(setup_script(), SETUP_NAME, &n.name);
+    let secret =
+        n.ns.routing
+            .bgp
+            .iter()
+            .flat_map(|b| &b.neighbors)
+            .any(|x| !x.password.is_empty());
+    let script_name = if secret { SECRET_SETUP_NAME } else { SETUP_NAME };
+    let mut a = script_argv(setup_script(), script_name, &n.name);
     for (daemon, conf) in files {
         a.push(daemon.to_string());
         a.push(base64(&conf));
@@ -806,6 +855,24 @@ pub struct BgpPeer {
     pub uptime: String,
     /// Antal mottagna nät.
     pub prefixes: u64,
+    /// Har grannen ett lösenord i ritningen? Värdet visas aldrig.
+    pub password: bool,
+    /// Antal regler i ritningen för det som tas emot.
+    pub rules_in: usize,
+    /// Antal regler i ritningen för det som skickas.
+    pub rules_out: usize,
+}
+
+/// Lägger ritningens lösenord (ja eller nej) och regler på sessionerna.
+pub fn annotate_peers(peers: &mut [BgpPeer], b: &Bgp) {
+    for p in peers {
+        let ip = bgp_address(&p.address);
+        if let Some(x) = b.neighbors.iter().find(|x| bgp_address(&x.address) == ip) {
+            p.password = !bgppol::password(x).is_empty();
+            p.rules_in = x.rules_in.len();
+            p.rules_out = x.rules_out.len();
+        }
+    }
 }
 
 /// Tolkar `show bgp summary json`.
@@ -823,6 +890,9 @@ pub fn parse_bgp_summary(out: &str) -> Vec<BgpPeer> {
             state: e["state"].as_str().unwrap_or_default().to_string(),
             uptime: e["peerUptime"].as_str().unwrap_or_default().to_string(),
             prefixes: e["pfxRcd"].as_u64().unwrap_or_default(),
+            password: false,
+            rules_in: 0,
+            rules_out: 0,
         })
         .collect();
     list.sort_by(|a, b| a.address.cmp(&b.address));
@@ -1227,6 +1297,9 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
                 });
                 continue;
             };
+            for p in bgppol::problems(x) {
+                warn(format!("BGP-grannen {ip} i {name}: {p}."));
+            }
             // eBGP går bara mellan direkt anslutna.
             let connected = |a: &String| match ip {
                 IpAddr::V4(v) => a.trim().split_once('/').is_some_and(|(_, len)| {
@@ -1265,7 +1338,7 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
                 ));
             }
             let mine = interfaces(t, n);
-            let back = pb.neighbors.iter().any(|y| {
+            let back = pb.neighbors.iter().find(|y| {
                 let theirs = bgp_address(&y.address);
                 theirs.is_some_and(|y| y.is_ipv6() == ip.is_ipv6())
                     && mine
@@ -1273,11 +1346,17 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
                         .flat_map(|(_, a)| a)
                         .any(|a| a.trim().split('/').next().and_then(|a| a.parse().ok()) == theirs)
             });
-            if !back {
-                warn(format!(
+            match back {
+                None => warn(format!(
                     "{} har inte {name} som BGP-granne, så sessionen kommer inte upp.",
                     peer.name
-                ));
+                )),
+                // Lösenorden nämns aldrig i texten.
+                Some(y) if bgppol::password(x) != bgppol::password(y) => warn(format!(
+                    "{name} och {} har olika BGP-lösenord för sessionen mellan dem, så den kommer inte upp.",
+                    peer.name
+                )),
+                Some(_) => {}
             }
         }
     }
@@ -1454,11 +1533,13 @@ mod tests {
                         address: "10.0.12.2".into(),
                         remote_as: 65002,
                         next_hop_self: true,
+                        ..BgpNeighbor::default()
                     },
                     BgpNeighbor {
                         address: "x\n redistribute kernel".into(),
                         remote_as: 1,
                         next_hop_self: false,
+                        ..BgpNeighbor::default()
                     },
                 ],
                 networks: vec!["10.1.0.5/24".into(), "0.0.0.0/0\nline vty".into()],
@@ -1505,6 +1586,57 @@ mod tests {
     }
 
     #[test]
+    fn bgp_losenord_och_regler_i_konfigurationen() {
+        let (mut t, r1) = lab();
+        let n = t.node_mut(r1).unwrap();
+        n.ns.routing = Routing {
+            bgp: Some(Bgp {
+                asn: 65001,
+                neighbors: vec![BgpNeighbor {
+                    address: "10.0.12.2".into(),
+                    remote_as: 65002,
+                    password: "Hemlig!1".into(),
+                    rules_out: vec![bgppol::Rule {
+                        prepend: 1,
+                        ..bgppol::Rule::default()
+                    }],
+                    ..BgpNeighbor::default()
+                }],
+                ..Bgp::default()
+            }),
+            ..Routing::default()
+        };
+        let n = t.node(r1).unwrap();
+        let c = configs(&t, n)[1].1.clone();
+        assert!(c.contains(" neighbor 10.0.12.2 password Hemlig!1\n"), "{c}");
+        assert!(
+            c.ends_with(
+                "  neighbor 10.0.12.2 route-map NL-1-OUT out\n exit-address-family\nexit\n\
+                 route-map NL-1-OUT permit 10\n set as-path prepend 65001\nexit\n"
+            ),
+            "{c}"
+        );
+        // Konfigurationen visas varken i förhandsgranskningen eller journalen.
+        let argv = setup_argv(&t, n);
+        assert_eq!(argv[3], SECRET_SETUP_NAME);
+        crate::allow::check(&argv).unwrap();
+        for hidden in [
+            crate::plan::cmd_line(&argv),
+            crate::plan::journal_argv(&argv).join(" "),
+        ] {
+            assert!(hidden.contains("<dolt>") && !hidden.contains(argv.last().unwrap().as_str()));
+        }
+        // Lösenord som inte får skrivas utelämnas, med en varning utan värdet.
+        let x = &mut t.node_mut(r1).unwrap().ns.routing.bgp.as_mut().unwrap().neighbors[0];
+        x.password = "a\nline vty".into();
+        let n = t.node(r1).unwrap();
+        let c = configs(&t, n)[1].1.clone();
+        assert!(!c.contains("password") && !c.contains("vty"), "{c}");
+        let all: String = problems(&t).into_iter().map(|p| p.1 + "\n").collect();
+        assert!(all.contains("lösenordet får ha") && !all.contains("vty"), "{all}");
+    }
+
+    #[test]
     fn varningar_for_bgp_och_rip() {
         let (mut t, r1) = lab();
         let r2 = t.nodes[1].id;
@@ -1512,6 +1644,7 @@ mod tests {
             address: address.into(),
             remote_as,
             next_hop_self: false,
+            ..BgpNeighbor::default()
         };
         let n = t.node_mut(r1).unwrap();
         n.ns.forwarding = true;
@@ -1680,6 +1813,7 @@ mod tests {
             address: address.into(),
             remote_as: 65002,
             next_hop_self: false,
+            ..BgpNeighbor::default()
         };
         let n = t.node_mut(r1).unwrap();
         n.ns.routing = Routing {
@@ -1730,6 +1864,7 @@ mod tests {
             address: address.into(),
             remote_as,
             next_hop_self: false,
+            ..BgpNeighbor::default()
         };
         t.node_mut(r1).unwrap().ns.routing = Routing {
             bgp: Some(Bgp {

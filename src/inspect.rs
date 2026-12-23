@@ -616,9 +616,12 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             live.ospf.insert(n.name.clone(), neighbors);
         }
         if n.ns.routing.bgp.is_some() {
-            let peers = run(&crate::frr::bgp_summary_argv(&n.name))
+            let mut peers = run(&crate::frr::bgp_summary_argv(&n.name))
                 .map(|o| crate::frr::parse_bgp_summary(&o))
                 .unwrap_or_default();
+            if let Some(b) = &n.ns.routing.bgp {
+                crate::frr::annotate_peers(&mut peers, b);
+            }
             live.bgp.insert(n.name.clone(), peers);
         }
         if n.ns.routing.rip.is_some() {

@@ -990,6 +990,12 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Kärnan har bara STP. En egen RSTP-tjänst i Nätlabb styr portarna, samarbetar med RSTP i Open vSwitch och låter
   spärrade portar vara stängda även om tjänsten dör. Riktigt test där en länk dras ur och trafiken är tillbaka inom
   några sekunder.
-- [ ] (claimed: claude) Lösenord och route-maps för BGP.
+- [x] Lösenord och route-maps för BGP.
   Ett lösenord per granne (TCP MD5) och route-maps med prefixlistor in och ut per granne: tillåt eller neka, sätt local
   preference, MED, AS-path prepend och community. Modellen i `src/routing.rs` räknar med dem. Riktigt test mot FRR.
+  Klart: `src/bgppol.rs` (lösenord, regler med prefix/ge/le, community, local preference, MED, prepend),
+  `src/frr.rs`, modellen i `src/routing.rs`, inspektor, liveinfo (lösenord ja/nej och antal regler),
+  CLI/MCP, maskering, rapport och journal, README och `tests/real_bgp_policy.rs` (kördes i VM).
+  Begränsningar: live-vyn har ingen BGP-tabell, så communities, local preference och MED visas inte där;
+  liveinfons lösenord och regler kommer ur ritningen. Lösenordet står i labbfilen och det exporterade
+  skriptet. Gränssnittet är inte provat för hand och FRR 10 inte provat.
