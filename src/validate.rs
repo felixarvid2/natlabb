@@ -45,6 +45,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
     check_dns(t, &mut out);
+    out.extend(
+        crate::frr::problems(t)
+            .into_iter()
+            .map(|(node, message)| Problem {
+                severity: Severity::Warning,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     out.sort_by_key(|p| p.severity);
     out
 }

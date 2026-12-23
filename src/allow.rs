@@ -495,6 +495,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::RUN_DIR
                     || d == crate::services::RUN_PARENT
                     || d == crate::services::BIND_DIR
+                    || d == crate::frr::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || crate::portsecurity::path_ok(d)
@@ -1928,6 +1929,8 @@ fn rm(args: &[String]) -> R {
                 && (d == dir
                     || d == svc
                     || d == crate::portsecurity::RUN_DIR
+                    || d == crate::frr::RUN_DIR
+                    || crate::frr::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)) =>
@@ -2230,6 +2233,10 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    FrrSetup,
+    FrrStart,
+    FrrStop,
+    FrrShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2360,6 +2367,14 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::IpsecSas,
         );
+        for (script, kind) in [
+            (crate::frr::setup_script(), Script::FrrSetup),
+            (crate::frr::start_script(), Script::FrrStart),
+            (crate::frr::stop_script(), Script::FrrStop),
+            (crate::frr::neighbors_script(), Script::FrrShow),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
             ["sh", "-c", crate::portsecurity::guard_script()]
@@ -2439,7 +2454,7 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
                 return Err("sh -c får bara köra skript som Nätlabb själv skickar; det här är okänt".into());
             };
             plain_all(rest)?;
-            script_args(*kind, rest)
+            script_args(ctx, *kind, rest)
         }
         [file, rest @ ..] if file.ends_with(".sh") && write_path_ok(file) => plain_all(rest),
         _ => Err(format!(
@@ -2448,7 +2463,27 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
     }
 }
 
-fn script_args(kind: Script, rest: &[String]) -> R {
+fn frr_dir(d: &str) -> R {
+    if crate::frr::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "FRR-katalogen {} ligger inte under {}",
+            short(d),
+            crate::frr::RUN_DIR
+        ))
+    }
+}
+
+fn frr_daemon(d: &str) -> R {
+    if crate::frr::DAEMONS.contains(&d) {
+        Ok(())
+    } else {
+        Err(format!("\"{}\" är ingen FRR-demon som Nätlabb startar", short(d)))
+    }
+}
+
+fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
     match kind {
         Script::DhcpSetup | Script::AzInstall => {
             if rest.is_empty() {
@@ -2861,6 +2896,46 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
+        },
+        Script::FrrSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("FRR-skriptet tar katalog och par av demon och konfiguration".into());
+            };
+            if n != crate::frr::SETUP_NAME {
+                return Err("FRR-skriptet har fel skriptnamn".into());
+            }
+            frr_dir(dir)?;
+            if pairs.is_empty() || pairs.len() % 2 != 0 {
+                return Err("FRR-skriptet tar par av demon och konfiguration".into());
+            }
+            for pair in pairs.chunks(2) {
+                frr_daemon(&pair[0])?;
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::FrrStart => {
+            // Startar demoner i en namnrymd, aldrig på datorn själv.
+            need_ns(ctx, "FRR:s startskript")?;
+            let [n, dir, daemons @ ..] = rest else {
+                return Err("FRR:s startskript tar katalog och demoner".into());
+            };
+            if n != crate::frr::START_NAME {
+                return Err("FRR:s startskript har fel skriptnamn".into());
+            }
+            frr_dir(dir)?;
+            if daemons.first().map(String::as_str) != Some("zebra") {
+                return Err("FRR:s startskript måste starta zebra först".into());
+            }
+            daemons.iter().try_for_each(|d| frr_daemon(d))
+        }
+        Script::FrrStop => match rest {
+            [n, dir] if n == crate::frr::STOP_NAME => frr_dir(dir),
+            _ => Err("FRR:s stoppskript tar nodens katalog".into()),
+        },
+        Script::FrrShow => match rest {
+            [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
+            _ => Err("FRR:s skript för grannarna tar nodens katalog".into()),
         },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
@@ -3406,6 +3481,54 @@ mod tests {
                     check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn frr_skripten_tillats_bara_i_sina_former() {
+        let dir = "/run/natlabb/frr/r1";
+        let sh = |script: &str, rest: &[&str]| -> Vec<String> {
+            ["sh", "-c", script]
+                .iter()
+                .chain(rest)
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let setup = crate::frr::setup_script();
+        let start = crate::frr::start_script();
+        let stop = crate::frr::stop_script();
+        let s = |v: Vec<String>| in_ns("r1", v);
+        all_ok(
+            "frr",
+            &[
+                sh(setup, &["natlabb-frr", dir, "zebra", "aGVq", "ospfd", "aGVq"]),
+                s(sh(start, &["natlabb-frr-start", dir, "zebra", "ospfd"])),
+                sh(stop, &["natlabb-frr-stop", dir]),
+                crate::frr::neighbors_argv("r1"),
+                v("rm -rf /run/natlabb/frr/r1"),
+                v("rm -rf /run/natlabb/frr"),
+            ],
+        );
+        for bad in [
+            sh(setup, &["natlabb-frr", "/etc/frr", "zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", "/run/natlabb/frr/..", "zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", dir, "../zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", dir, "zebra", "inte base64"]),
+            sh(setup, &["natlabb-frr", dir]),
+            sh(stop, &["natlabb-frr-stop", "/run/frr"]),
+            sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(
+                crate::frr::neighbors_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            sh(start, &["natlabb-frr-start", dir, "zebra"]),
+            s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),
+            s(sh(start, &["natlabb-frr-start", "/tmp/x", "zebra"])),
+            v("rm -rf /run/frr"),
+            v("rm -rf /run/natlabb/frr/r1/../.."),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
         }
     }
 

@@ -279,6 +279,20 @@ fn addresses(o: &mut String, t: &Topology) {
         &["Enhet", "Gränssnitt", "Adresser", "VLAN", "Ansluten till", "Läge"],
         &rows,
     );
+    let cables: Vec<Vec<String>> = t
+        .links
+        .iter()
+        .filter_map(|l| {
+            let n = l.netem_active()?;
+            let end = |a, b: &crate::model::Endpoint| format!("{} {}", node_name(t, b.node), ifname(t, b, a));
+            Some(vec![end(&l.b, &l.a), end(&l.a, &l.b), n.label()])
+        })
+        .collect();
+    table(
+        &mut b,
+        &["Kabel från", "Till", "Egenskaper åt varje håll"],
+        &cables,
+    );
     section(o, "Adressplan", b);
 }
 
@@ -308,6 +322,31 @@ fn vlans(o: &mut String, t: &Topology) {
     let mut b = String::new();
     table(&mut b, &["VLAN", "Portar"], &rows);
     section(o, "VLAN", b);
+}
+
+/// En rad per gränssnitt som deltar i OSPF.
+fn ospf(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        let Some(ospf) = &n.ns.routing.ospf else { continue };
+        for i in &ospf.ifaces {
+            rows.push(vec![
+                n.name.clone(),
+                addr(&ospf.router_id).unwrap_or_else(|| "automatiskt".into()),
+                name(&i.iface).unwrap_or_default(),
+                crate::frr::area_of(&i.area)
+                    .map(|a| a.to_string())
+                    .unwrap_or_default(),
+                if i.cost == 0 {
+                    "automatisk".into()
+                } else {
+                    i.cost.to_string()
+                },
+                if i.passive { "passivt" } else { "aktivt" }.into(),
+            ]);
+        }
+    }
+    rows
 }
 
 fn routing(o: &mut String, t: &Topology) {
@@ -387,6 +426,11 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &["Enhet", "Namnservrar"], &resolvers);
+    table(
+        &mut b,
+        &["Enhet", "OSPF router-id", "Gränssnitt", "Area", "Kostnad", "Läge"],
+        &ospf(t),
+    );
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -760,6 +804,21 @@ mod tests {
         ] {
             assert!(h.contains(s), "{s}");
         }
+    }
+
+    #[test]
+    fn ospf_and_cable_properties_are_listed() {
+        let mut t = (templates::all().iter().find(|x| x.id == "ospf").unwrap().build)();
+        t.links[0].netem = Some(crate::netem::Netem {
+            delay_ms: 20,
+            ..Default::default()
+        });
+        let h = html(&t, "nu");
+        assert!(h.contains("OSPF router-id") && h.contains("0.0.0.0"));
+        assert!(h.contains("20 ms"));
+        // Utan dem finns inga tomma tabeller.
+        let h = html(&Topology::default(), "nu");
+        assert!(!h.contains("OSPF") && !h.contains("Egenskaper"));
     }
 
     #[test]

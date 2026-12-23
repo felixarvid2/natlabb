@@ -10,6 +10,7 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
+use crate::frr;
 use crate::ids;
 use crate::ipsec;
 use crate::model::{
@@ -1029,6 +1030,19 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Routing", c));
 
+    // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
+    // inte rutterna som planen lagt.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| frr::enabled(n) && (sel.node(n.id) || sel.frr.contains(&n.id)))
+    {
+        c.push(cmd_v(frr::setup_argv(t, n)));
+        c.push(in_ns_v(n.netns(), frr::start_argv(t, n)));
+    }
+    steps.extend(step("Dynamisk routing", c));
+
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
@@ -1254,6 +1268,8 @@ struct Sel {
     svc: HashSet<NodeId>,
     /// Orörda switchar vars port security-regler ska skrivas om.
     ps: HashSet<NodeId>,
+    /// Orörda noder vars routingdemoner ska startas om.
+    frr: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -1266,6 +1282,7 @@ impl Sel {
             dhcp: HashSet::new(),
             svc: HashSet::new(),
             ps: HashSet::new(),
+            frr: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -1306,6 +1323,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.services != n.ns.services {
                     svc_changed.insert(o.id);
                 }
+                // Routingen startas om nedan om konfigurationen ändras, inte noden.
+                o2.ns.routing = n.ns.routing.clone();
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
                     dn.insert(o.id);
@@ -1436,6 +1455,20 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // FRR startas bara om när konfigurationen ändras (även av nya adresser,
+    // som kan ge ett annat router-id). Gränssnitt som kommer och går sköter
+    // demonerna själva.
+    let frr_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter(|n| {
+            old.node(n.id)
+                .is_some_and(|o| frr::configs(old, o) != frr::configs(new, n))
+        })
+        .map(|n| n.id)
+        .collect();
+
     let down = teardown_sel(
         old,
         &Sel {
@@ -1446,6 +1479,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
             ps: ps.clone(),
+            frr: frr_changed.clone(),
         },
     );
     let up = build_sel(
@@ -1459,6 +1493,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
             ps: ps.clone(),
+            frr: frr_changed.clone(),
         },
     );
     let changes = if opts.no_netem {
@@ -1478,6 +1513,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed,
             svc: svc_changed,
             ps: ps.clone(),
+            frr: frr_changed,
         },
     )
     .steps;
@@ -1581,6 +1617,25 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::BIND_DIR])));
     }
     steps.extend(step("Tjänster", c));
+
+    // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
+        any = true;
+        if !(dirty(n.id) || sel.frr.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(frr::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &frr::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", frr::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Dynamisk routing", c));
 
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
@@ -2965,6 +3020,90 @@ mod tests {
 
     fn dp(old: &Topology, new: &Topology) -> Vec<String> {
         lines(&diff_plan(old, new, &PlanOptions::default()))
+    }
+
+    /// Två routrar med OSPF över en kabel och en statisk rutt på den ena.
+    fn ospf_topo() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let r1 = named(&mut t, NodeKind::Router, "r1");
+        let r2 = named(&mut t, NodeKind::Router, "r2");
+        let l = t.add_link(r1, r2);
+        let l = t.link_mut(l).unwrap();
+        l.a.iface.name = "eth0".into();
+        l.a.iface.addrs = vec!["10.0.0.1/30".into()];
+        l.b.iface.name = "eth0".into();
+        l.b.iface.addrs = vec!["10.0.0.2/30".into()];
+        for id in [r1, r2] {
+            let n = t.node_mut(id).unwrap();
+            n.ns.forwarding = true;
+            n.ns.routing.ospf = Some(crate::frr::Ospf {
+                ifaces: vec![crate::frr::OspfIface {
+                    iface: "eth0".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        t.node_mut(r1).unwrap().ns.gateway = "10.0.0.2".into();
+        (t, r1, r2)
+    }
+
+    #[test]
+    fn ospf_startas_efter_rutterna_och_stoppas_fore_namnrymden() {
+        let (t, _, _) = ospf_topo();
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let pos = |s: &str| {
+            v.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {v:#?}"))
+        };
+        assert!(pos("ip route add default via 10.0.0.2 proto static") < pos("natlabb-frr-start"));
+        assert!(pos("natlabb-frr /run/natlabb/frr/r1") < pos("natlabb-frr-start /run/natlabb/frr/r1"));
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("ip route del") || l.contains("flush"))
+        );
+        let d = lines(&teardown_plan(&t));
+        let pos = |s: &str| {
+            d.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {d:#?}"))
+        };
+        assert!(pos("natlabb-frr-stop /run/natlabb/frr/r1") < pos("ip netns del r1"));
+        assert!(pos("rm -rf /run/natlabb/frr/r1") < pos("rmdir /run/natlabb"));
+    }
+
+    #[test]
+    fn andrad_ospf_startar_bara_om_demonerna() {
+        let (old, r1, _) = ospf_topo();
+        let mut new = old.clone();
+        new.node_mut(r1).unwrap().ns.routing.ospf.as_mut().unwrap().ifaces[0].cost = 50;
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-stop /run/natlabb/frr/r1")),
+            "{v:#?}"
+        );
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-start /run/natlabb/frr/r1"))
+        );
+        assert!(
+            !v.iter().any(|l| l.contains("ip netns") && l.contains(" del ")),
+            "{v:#?}"
+        );
+        assert!(
+            !v.iter().any(|l| l.contains("frr/r2") || l.contains("ip route")),
+            "{v:#?}"
+        );
+        // Slås OSPF av stoppas demonerna och startas inte igen.
+        new.node_mut(r1).unwrap().ns.routing = Default::default();
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-stop /run/natlabb/frr/r1"))
+        );
+        assert!(!v.iter().any(|l| l.contains("natlabb-frr-start")));
     }
 
     #[test]

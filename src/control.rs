@@ -255,6 +255,18 @@ pub enum Edit {
         /// Bara för en IPsec-gateway: krypteringsförslaget för IKE och ESP, t.ex.
         /// `aes256-sha256-modp2048`. Tom = standardförslaget.
         ipsec_proposal: Option<String>,
+        /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
+        /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
+        /// med adress, och vidarebefordran slås på.
+        ospf: Option<bool>,
+        /// Router-id, t.ex. `1.1.1.1` (tom = nodens högsta adress).
+        ospf_router_id: Option<String>,
+        /// Gränssnitten som deltar i OSPF. Ersätter listan.
+        ospf_ifaces: Option<Vec<crate::frr::OspfIface>>,
+        /// Annonsera nodens standardrutt till grannarna.
+        ospf_default_originate: Option<bool>,
+        /// Sekunder mellan hello-paketen (0 = standard 10 s).
+        ospf_hello: Option<u16>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -742,6 +754,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_vpn_gateway,
             ipsec_psk,
             ipsec_proposal,
+            ospf,
+            ospf_router_id,
+            ospf_ifaces,
+            ospf_default_originate,
+            ospf_hello,
             nameservers,
         } => {
             let id = find_node(t, name)?;
@@ -913,6 +930,40 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                             );
                         }
                     }
+                }
+            }
+            let ospf_fields = ospf_router_id.is_some()
+                || ospf_ifaces.is_some()
+                || ospf_default_originate.is_some()
+                || ospf_hello.is_some();
+            if (ospf.is_some() || ospf_fields) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "OSPF gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            let ospf_defaults = crate::frr::defaults(t, t.node(id).unwrap());
+            if *ospf == Some(false) && ospf_fields {
+                bail!("ospf = false stänger av OSPF och kan inte kombineras med andra ospf-fält.");
+            }
+            if let Some(r) = ospf_router_id
+                && !r.trim().is_empty()
+                && r.trim().parse::<std::net::Ipv4Addr>().is_err()
+            {
+                bail!("Router-id \"{}\" är ingen IPv4-adress, t.ex. 1.1.1.1.", r.trim());
+            }
+            for i in ospf_ifaces.iter().flatten() {
+                if !crate::frr::iface_name_ok(i.iface.trim()) {
+                    bail!(
+                        "\"{}\" är inget giltigt gränssnittsnamn (t.ex. eth0).",
+                        i.iface.trim()
+                    );
+                }
+                if crate::frr::area_of(&i.area).is_none() {
+                    bail!(
+                        "Arean \"{}\" går inte att tolka (t.ex. 0 eller 0.0.0.1).",
+                        i.area.trim()
+                    );
                 }
             }
             if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
@@ -1344,6 +1395,44 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "ny container".into()
                 });
             }
+            if *ospf == Some(false) {
+                n.ns.routing.ospf = None;
+                parts.push("OSPF av".into());
+            }
+            if *ospf == Some(true) || ospf_fields {
+                if n.ns.routing.ospf.is_none() {
+                    n.ns.forwarding = true;
+                    parts.push("OSPF på".into());
+                }
+                let o = n.ns.routing.ospf.get_or_insert_with(|| ospf_defaults.clone());
+                if let Some(r) = ospf_router_id {
+                    o.router_id = r.trim().to_string();
+                    parts.push("router-id".into());
+                }
+                if let Some(list) = ospf_ifaces {
+                    o.ifaces = list
+                        .iter()
+                        .map(|i| crate::frr::OspfIface {
+                            iface: i.iface.trim().to_string(),
+                            area: i.area.trim().to_string(),
+                            ..i.clone()
+                        })
+                        .collect();
+                    parts.push("OSPF-gränssnitt".into());
+                }
+                if let Some(d) = ospf_default_originate {
+                    o.default_originate = *d;
+                    parts.push(if *d {
+                        "annonserar standardrutten".into()
+                    } else {
+                        "annonserar inte standardrutten".into()
+                    });
+                }
+                if let Some(h) = ospf_hello {
+                    o.hello = *h;
+                    parts.push(format!("OSPF:s hello-tid {h} s"));
+                }
+            }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
                     .iter()
@@ -1644,7 +1733,7 @@ pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
             .iter()
             .map(|r| serde_json::json!({
                 "dst": r.dst, "via": r.via, "dev": r.dev, "src": r.src,
-                "proto": r.proto, "source": r.kind.label(), "metric": r.metric,
+                "proto": r.proto, "source": r.source(), "metric": r.metric,
             }))
             .collect::<Vec<_>>()
     )
@@ -3837,6 +3926,49 @@ mod tests {
     }
 
     #[test]
+    fn set_device_ospf() {
+        let mut t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "01a")
+            .unwrap()
+            .build)();
+        apply(&mut t, json!({"op": "set_device", "name": "a", "ospf": true})).unwrap();
+        let a = t.nodes.iter().find(|n| n.name == "a").unwrap();
+        let o = a.ns.routing.ospf.clone().unwrap();
+        assert!(a.ns.forwarding && o.ifaces.len() == 1 && o.ifaces[0].iface == "eth0");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "a", "ospf_router_id": "9.9.9.9", "ospf_hello": 2,
+                   "ospf_default_originate": true,
+                   "ospf_ifaces": [{"iface": "eth0", "area": "1", "cost": 7, "passive": true}]}),
+        )
+        .unwrap();
+        let a = t.nodes.iter().find(|n| n.name == "a").unwrap();
+        let o = a.ns.routing.ospf.as_ref().unwrap();
+        assert_eq!(
+            (o.router_id.as_str(), o.hello, o.default_originate),
+            ("9.9.9.9", 2, true)
+        );
+        assert_eq!((o.ifaces[0].cost, o.ifaces[0].passive), (7, true));
+        for bad in [
+            json!({"ospf_router_id": "fel"}),
+            json!({"ospf_ifaces": [{"iface": "eth0\nx"}]}),
+            json!({"ospf_ifaces": [{"iface": "eth0", "area": "noll"}]}),
+            json!({"ospf": false, "ospf_hello": 1}),
+        ] {
+            let mut v = json!({"op": "set_device", "name": "a"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(apply(&mut t, v.clone()).is_err(), "{v}");
+        }
+        let br = json!({"op": "set_device", "name": "br0", "ospf": true});
+        assert!(apply(&mut t, br).is_err());
+        apply(&mut t, json!({"op": "set_device", "name": "a", "ospf": false})).unwrap();
+        assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
+    }
+
+    #[test]
     fn set_device_ipsec() {
         let mut t = Topology::default();
         apply(
@@ -4377,6 +4509,13 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
+        // En process som en annan testtråd just startar kan ha kvar socketen tills dess exec.
+        for _ in 0..200 {
+            if UnixStream::connect(&path).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         let server = ControlServer::start().unwrap();
         assert_eq!(
