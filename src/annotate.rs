@@ -357,6 +357,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 && let Some(digits) = name
                     .strip_prefix(crate::portsecurity::TABLE_PREFIX)
                     .or_else(|| name.strip_prefix(crate::dot1x::TABLE_PREFIX))
+                    .or_else(|| name.strip_prefix(crate::rstpd::TABLE_PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -465,6 +466,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 None,
             ));
             i.effect = Effect::Delete;
+        }
+        [_, crate::rstpd::COMMAND, action @ ("start" | "stop"), id, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("rstpd {id}"), None));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                if let Ok(id) = id.parse() {
+                    i.undo = Some(crate::rstpd::stop_argv(id));
+                }
+            } else {
+                i.effect = Effect::Delete;
+            }
         }
         ["sh", "-c", script, ..] if *script == crate::portsecurity::guard_script() => {
             // Vakten skriver pid-filen och stängs av med stoppskriptet.

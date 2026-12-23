@@ -394,17 +394,6 @@ fn check_stp(t: &Topology, out: &mut Vec<Problem>) {
                 format!("Forward delay på `{}` måste vara 4 till 30 sekunder.", n.name),
             );
         }
-        if s.rstp && n.kind == NodeKind::Switch {
-            warning(
-                out,
-                Some(n.id),
-                None,
-                format!(
-                    "Linuxbryggan `{}` har bara STP; RSTP finns i Open vSwitch.",
-                    n.name
-                ),
-            );
-        }
     }
     for l in &t.links {
         for ep in [&l.a, &l.b] {

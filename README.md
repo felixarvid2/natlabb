@@ -111,16 +111,24 @@ Kryssa i **Spanning tree (STP)** på en switch. Då går det också att sätta:
 
 - **Bryggprioritet** (0 till 61440 i steg om 4096). Switchen med lägst prioritet blir rot.
 - **Forward delay** (4 till 30 sekunder, standard 15). Med 4 sekunder öppnar portarna snabbt i ett labb.
-- **Rapid spanning tree (RSTP)**, bara i Open vSwitch. Linuxbryggan har bara STP.
+- **Rapid spanning tree (RSTP)**, i Open vSwitch och på Linuxbryggor. En ny väg tar några sekunder i stället för en halv minut.
 - Per port: **STP-kostnad** och **STP-prioritet**.
 
 I ett byggt nät visar switchens panel rotbryggan och varje ports tillstånd, och spärrade portar markeras på ritytan.
 
 En ring av switchar utan spanning tree ger en broadcaststorm på din egen dator. Nätlabb varnar för den, spårningen säger att inget kommer fram och kablarna i ringen stryps till 1 Mbit/s när nätet byggs (kräver kärnmodulen `sch_netem`). En Open vSwitch utan STP skickar inte vidare de andras BPDU:er, så en ring med en sådan i räknas också som oskyddad.
 
+### RSTP på Linuxbryggor
+
+Kärnans brygga har bara STP, så med RSTP ikryssat kör Nätlabb en egen tjänst per brygga (`natlabb rstpd`, som root). Den talar 802.1w med de andra switcharna, också med Open vSwitch, och går över till STP mot en granne som bara kan det. Spärren är en nftables-tabell (`bridge natlabb_rstp_<id>`): bara portar i tabellens mängd får ta emot och skicka ramar, och `bridge link` visar en spärrad port som `listening`. Ett träd delas av alla VLAN.
+
+Dör tjänsten förblir spärrade portar stängda, och efter tre sekunder stängs även bryggans portar mot andra switchar, så att grannarna kan räkna om utan att det blir en loop. Portar mot datorer ligger kvar. Bygg om switchen för att starta tjänsten igen.
+
+Begränsningar: en tyst port blir kantport och öppnar efter tre sekunder bara om den aldrig har hört en BPDU sedan länken kom upp; det går inte att ställa in kantport för hand. Försvinner rotbryggan helt kan RSTP, som i riktiga switchar, ge en kort loop medan gammal information om roten går runt. Ingen PVST eller MSTP. Ändrad portkostnad startar om tjänsten, och portarna är stängda några sekunder.
+
 CLI och MCP: `{"op":"set_switch","name":"sw1","stp":true,"priority":4096,"forward_delay":4}` (och `rstp`), samt `stp_cost` och `stp_priority` i `set_interface`.
 
-Mallen **Spanning tree i en triangel** visar det, och felsökningsuppdraget **Loop utan STP** stänger av STP eller kopplar in en kabel för mycket. Riktigt test i `tests/real_stp.rs`.
+Mallen **Spanning tree i en triangel** visar det, och felsökningsuppdraget **Loop utan STP** stänger av STP eller kopplar in en kabel för mycket. Riktiga tester i `tests/real_stp.rs` och `tests/real_rstp.rs`.
 
 ## Enhetstyper
 

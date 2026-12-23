@@ -195,6 +195,12 @@ enum Command {
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
+    /// Intern: RSTP-tjänsten för en Linuxbrygga.
+    #[command(hide = true)]
+    Rstpd {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -925,6 +931,7 @@ mod natlabb_cli {
                 remove,
             } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
+            Command::Rstpd { args } => natlabb::rstpd::main(&args),
         }
     }
 

@@ -27,6 +27,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::radius;
+use crate::rstpd;
 use crate::services;
 use crate::stp;
 use crate::syslog;
@@ -734,6 +735,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let extra = stp::bridge_args(&n.switch);
                 a.extend(extra.iter().map(String::as_str));
                 c.push(cmd(&a));
+                // RSTP:s spärr finns innan några portar kopplas in.
+                if rstpd::applies(n) {
+                    c.push(cmd(&["nft", &rstpd::script(n.id, &n.name)]));
+                }
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
             NodeKind::OvsSwitch => {
@@ -1129,7 +1134,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for l in &t.links {
         for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(n) = t.node(ep.node) else { continue };
-            if !n.kind.is_switch() || !n.switch.stp || !(sel.link(l.id) || sel.node(n.id)) {
+            // RSTP på en Linuxbrygga får portarnas värden som argument.
+            if !n.kind.is_switch()
+                || !n.switch.stp
+                || rstpd::applies(n)
+                || !(sel.link(l.id) || sel.node(n.id))
+            {
                 continue;
             }
             // Ett VM-gränssnitt eller befintligt kort ställs in på den här änden.
@@ -1238,6 +1248,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("VXLAN", c));
+
+    // RSTP-tjänsten när portarna sitter i sin brygga.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| rstpd::applies(n) && (sel.node(n.id) || sel.rstp.contains(&n.id)))
+        .map(|n| cmd_v(rstpd::start_argv(&rstpd::config(t, n))))
+        .collect();
+    steps.extend(step("Rapid spanning tree", c));
 
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
@@ -1847,6 +1866,8 @@ struct Sel {
     ps: HashSet<NodeId>,
     /// Orörda noder vars routingdemoner ska startas om.
     frr: HashSet<NodeId>,
+    /// Orörda switchar vars RSTP-tjänst ska startas om.
+    rstp: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Orörda noder vars keepalived ska startas om.
@@ -1864,6 +1885,7 @@ impl Sel {
             svc: HashSet::new(),
             ps: HashSet::new(),
             frr: HashSet::new(),
+            rstp: HashSet::new(),
             dot1x: true,
             vrrp: HashSet::new(),
         }
@@ -2017,6 +2039,21 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // RSTP-tjänsten på en orörd switch startas om när dess argument ändras
+    // (portkostnad eller portprioritet). Portar som kommer och går hittar den
+    // själv.
+    let rstp: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id) && rstpd::applies(n))
+        .filter(|n| {
+            old.node(n.id).is_some_and(|o| {
+                rstpd::config(&bond::logical(old), o) != rstpd::config(&bond::logical(new), n)
+            })
+        })
+        .map(|n| n.id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -2135,6 +2172,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            rstp: rstp.clone(),
             dot1x: dot1x_changed,
             vrrp: vrrp_changed.clone(),
         },
@@ -2175,6 +2213,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            rstp: rstp.clone(),
             dot1x: dot1x_changed,
             vrrp: vrrp_changed.clone(),
         },
@@ -2208,6 +2247,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed,
             ps: ps.clone(),
             frr: frr_changed,
+            rstp,
             dot1x: dot1x_changed,
             vrrp: vrrp_changed,
         },
@@ -2246,6 +2286,16 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     if sel.dot1x {
         steps.extend(step("802.1X", dot1x_down(t)));
     }
+
+    // RSTP-tjänsten stoppas före bryggan. Spärren tas bort först efter den,
+    // så att portarna inte hinner bli en loop (se nedan).
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| rstpd::applies(n) && (dirty(n.id) || sel.rstp.contains(&n.id)))
+        .map(|n| ign(cmd_v(rstpd::stop_argv(n.id))))
+        .collect();
+    steps.extend(step("Rapid spanning tree", c));
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
@@ -2635,6 +2685,19 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Bryggor", c));
 
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| rstpd::applies(n) && dirty(n.id))
+        .map(|n| {
+            ign(cmd(&[
+                "nft",
+                &format!("delete table bridge {}", rstpd::table_name(n.id)),
+            ]))
+        })
+        .collect();
+    steps.extend(step("Spärrar för rapid spanning tree", c));
+
     Plan {
         steps,
         restore: Vec::new(),
@@ -2942,6 +3005,58 @@ mod tests {
         );
         assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
         assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn rstp_pa_linuxbryggan() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Switch, "br1");
+        let b = named(&mut t, NodeKind::Switch, "br2");
+        let l = t.add_link(a, b);
+        t.node_mut(a).unwrap().switch.stp = true;
+        let opts = PlanOptions::default();
+        // Utan RSTP är det kärnans STP som förut, och inget nytt körs.
+        let old = build_plan(&t, &opts);
+        assert!(
+            lines(&old)
+                .iter()
+                .any(|x| x == "ip link add name br1 type bridge stp_state 1")
+        );
+        assert!(!lines(&old).iter().any(|x| x.contains("rstp")));
+
+        t.node_mut(a).unwrap().switch.rstp = true;
+        let p = build_plan(&t, &opts);
+        let start = crate::rstpd::start_argv(&crate::rstpd::config(&t, t.node(a).unwrap()));
+        let all: Vec<&Cmd> = p.cmds().collect();
+        let at = |argv: &[String]| all.iter().position(|c| c.argv == argv).unwrap();
+        let table = ["nft".to_string(), crate::rstpd::script(a, "br1")];
+        let veth = all
+            .iter()
+            .position(|c| c.argv.iter().any(|x| x == "veth"))
+            .unwrap();
+        assert!(lines(&p).iter().any(|x| x == "ip link add name br1 type bridge"));
+        // Spärren före kablarna, tjänsten efter dem.
+        assert!(at(&table) < veth && veth < at(&start));
+        let down = teardown_plan(&t);
+        for c in p.cmds().chain(down.cmds()) {
+            assert_eq!(crate::allow::check(&c.argv), Ok(()), "{:?}", c.argv);
+        }
+        // Spärren tas bort efter bryggan.
+        let d = lines(&down);
+        let pos = |s: &str| d.iter().position(|x| x.contains(s)).unwrap();
+        assert!(pos("rstpd stop") < pos("ip link del br1"));
+        assert!(pos("ip link del br1") < pos("delete table bridge natlabb_rstp_"));
+
+        // Bara en ny portkostnad: tjänsten startas om, bryggan ligger kvar.
+        let mut new = t.clone();
+        new.link_mut(l).unwrap().a.iface.stp_cost = Some(10);
+        let diff = lines(&diff_plan(&t, &new, &opts));
+        assert!(diff.iter().any(|x| x.contains("rstpd stop")), "{diff:?}");
+        assert!(
+            diff.iter()
+                .any(|x| x.contains("rstpd start") && x.ends_with(",10,128"))
+        );
+        assert!(!diff.iter().any(|x| x == "ip link del br1"), "{diff:?}");
     }
 
     #[test]

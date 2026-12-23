@@ -1515,10 +1515,13 @@ fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut Swit
     if !s.stp {
         return;
     }
-    if kind == NodeKind::OvsSwitch {
-        ui.checkbox(&mut s.rstp, "Rapid spanning tree (RSTP)")
-            .on_hover_text("Byter väg på några sekunder i stället för en halv minut.");
-    }
+    ui.checkbox(&mut s.rstp, "Rapid spanning tree (RSTP)")
+        .on_hover_text(if kind == NodeKind::OvsSwitch {
+            "Byter väg på några sekunder i stället för en halv minut."
+        } else {
+            "Byter väg på några sekunder i stället för en halv minut. \
+             På en Linuxbrygga sköter en tjänst i Nätlabb portarna."
+        });
     egui::Grid::new(("stp_fields", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
