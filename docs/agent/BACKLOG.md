@@ -775,11 +775,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   `pathtrace` räknar med rutter från OSPF, BGP och RIP i ritningen. Nya fel i `src/scenario.rs`: fel area,
   fel AS-nummer och passivt gränssnitt. Kursen "OSPF (kommer senare)" i `src/academy.rs` låses upp med
   riktiga lektioner som rättas automatiskt.
-- [ ] (claimed: claude) Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
+- [x] Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
   Fält på `Link` (samma åt båda hållen). Planen sätter dem med `tc qdisc` på kabelns ändar och
   ändrar dem utan att bygga om kabeln. Kabelns inspektor får fälten, och ritytan en liten
   etikett. `allow.rs` tillåter bara de exakta `tc`-formerna på labbets egna gränssnitt. CLI/MCP och README.
   Riktigt test: en ping visar fördröjningen, och en överföring håller sig under bandbreddsgränsen.
+  Klart: `Link::netem` (`src/netem.rs`), planen och diffen (bara kön byts, med ångra), `allow.rs`, `validate`,
+  kabelns inspektor med läget just nu, etikett på ritytan, `set_cable` i CLI/MCP och README.
+  `tests/real_netem.rs` kördes i en VM med kärna 6.8 (Linuxbrygga och Open vSwitch), utan överhoppningar.
+  Gränser: VM och Azure bara i riktning mot maskinen, befintliga gränssnitt aldrig, och `pathtrace` och
+  paketflödet räknar inte med egenskaperna.
 - [ ] (claimed: claude) IPv6 i adressering, plan och validering.
   IPv6-adresser, gateway och statiska rutter på datorer och routrar, och vidarebefordran av IPv6 i routrar.
   `disable_ipv6` är på som standard och ska förbli det för gamla labb; ett labb som

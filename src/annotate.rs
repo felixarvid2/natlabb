@@ -322,6 +322,10 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = res(ResKind::Sysctl, key);
         }
         ["ethtool", "-K", n, ..] => i.res = res(ResKind::Link, n),
+        ["tc", "qdisc", _, "dev", n, ..] => {
+            i.res = res(ResKind::Link, n);
+            i.effect = Effect::Change;
+        }
         ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
             i.effect = if script.starts_with("delete table ") {

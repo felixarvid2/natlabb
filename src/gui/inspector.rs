@@ -15,6 +15,7 @@ use crate::model::{
     Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
     Placement, Route, SubIface, Topology, VlanMode, Vxlan,
 };
+use crate::netem;
 use crate::plan;
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
@@ -1052,9 +1053,88 @@ fn link_view(
         let title = end_title(topo, id, node, false);
         end_editor(ui, topo, id, node, info, &title, false, actions);
     }
+    netem_fields(ui, topo, id);
+    live::netem_status(ui, topo, id, info, actions);
     ui.add_space(10.0);
     if ui.button("Ta bort kabeln").clicked() {
         actions.push(InspectorAction::RemoveLink(id));
+    }
+}
+
+/// Kabelns egenskaper (netem), samma åt båda hållen.
+fn netem_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    let Some(l) = topo.link(id) else { return };
+    let mut n = l.netem.unwrap_or_default();
+    let external = [l.a.node, l.b.node]
+        .iter()
+        .any(|x| topo.node(*x).is_some_and(|x| x.kind == NodeKind::External));
+    let one_way = [l.a.node, l.b.node].iter().any(|x| {
+        topo.node(*x)
+            .is_some_and(|x| matches!(x.kind, NodeKind::Vm | NodeKind::Azure))
+    });
+    heading(ui, "Kabelegenskaper");
+    if external {
+        ui.weak("Kan inte sättas: Nätlabb lägger aldrig en kö på datorns egna gränssnitt.");
+        if n.is_empty() {
+            return;
+        }
+    } else if one_way {
+        ui.weak("Gäller bara trafiken mot den virtuella maskinen.");
+    } else {
+        ui.weak("Gäller åt båda hållen: 20 ms fördröjning ger 40 ms tur och retur.");
+    }
+    let before = n;
+    let number = |max: u32| {
+        move |s: &str| {
+            let s = s.trim();
+            if s.is_empty() {
+                return Some(0);
+            }
+            s.parse::<u32>().ok().filter(|v| *v <= max)
+        }
+    };
+    let shown = |v: &u32| if *v == 0 { String::new() } else { v.to_string() };
+    egui::Grid::new(("netem_grid", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            let row = |ui: &mut egui::Ui,
+                       label: &str,
+                       key: &str,
+                       value: &mut u32,
+                       to_text: &dyn Fn(&u32) -> String,
+                       parse: &dyn Fn(&str) -> Option<u32>| {
+                ui.label(label);
+                let eid = egui::Id::unique((key, id));
+                if let Some(v) = buf_edit(ui, eid, value, to_text, parse, "ingen", 120.0) {
+                    *value = v;
+                }
+                ui.end_row();
+            };
+            let delay = number(netem::DELAY_MAX);
+            row(ui, "Fördröjning (ms)", "delay", &mut n.delay_ms, &shown, &delay);
+            row(ui, "Jitter (ms)", "jitter", &mut n.jitter_ms, &shown, &delay);
+            row(
+                ui,
+                "Paketförlust (%)",
+                "loss",
+                &mut n.loss_hundredths,
+                &|v| {
+                    if *v == 0 {
+                        String::new()
+                    } else {
+                        netem::percent(*v)
+                    }
+                },
+                &netem::parse_percent,
+            );
+            let rate = number(netem::RATE_MAX);
+            row(ui, "Bandbredd (kbit/s)", "rate", &mut n.rate_kbit, &shown, &rate);
+        });
+    if n != before
+        && let Some(l) = topo.link_mut(id)
+    {
+        l.netem = (!n.is_empty()).then_some(n);
     }
 }
 

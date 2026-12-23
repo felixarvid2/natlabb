@@ -31,6 +31,7 @@ pub mod layout;
 pub mod mcp;
 pub mod model;
 pub mod nat;
+pub mod netem;
 pub mod overview;
 pub mod packetflow;
 pub mod pathtrace;
