@@ -56,6 +56,7 @@ impl App {
                 InspectorAction::ContainerLogs(n) => self.ct_logs(n),
                 InspectorAction::ContainerConsole(n) => self.ct_console(n),
                 InspectorAction::ContainerWindow => self.ct_open_window(),
+                InspectorAction::DataClear { node, index } => self.feat.confirm_clear = Some((node, index)),
                 InspectorAction::ServiceRestart { node, index } => self.service_restart(node, index),
                 InspectorAction::PortSecurityReset { node, ifname } => self.port_security_reset(node, ifname),
                 InspectorAction::AzureOpenWindow => self.az.win.open = true,

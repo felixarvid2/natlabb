@@ -948,9 +948,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - [ ] (claimed: claude) 802.1X på Open vSwitch.
   Samma funktion som på Linuxbryggor: porten släpper bara fram EAPOL tills hostapd har godkänt datorn, och bara den
   datorns MAC-adress efteråt. Riktigt test med rätt och fel lösenord.
-- [ ] (claimed: claude) Filer och brev blir kvar när tjänsten byggs om.
+- [x] Filer och brev blir kvar när tjänsten byggs om.
   Filservern och e-postservern sparar sina data utanför `/run`, så att de finns kvar efter ombyggnad, rivning och
   omstart. Data tas bara bort när användaren ber om det.
+  Klart: `src/svcdata.rs`. Data ligger under `/var/lib/natlabb/data/<data-id>/` och binds in i
+  tjänstens mountnamnrymd; töms med knappen i inspektorn eller `natlabb data clear`, inte av AI:n.
+  `tests/real_fileserver.rs` och `tests/real_mail.rs` kördes i VM (inget `SKIPPAR`). Begränsningar:
+  omstart av datorn inte provad, en kopia av en labbfil delar data med originalet, NFS kräver ett
+  filsystem med filhandtag (VM:ens överlagrade `/var` ersätts i testet med `tmpfs`), gränssnittet
+  inte provat för hand.
 - [x] AI-assistent i appen.
   En panel där man ber AI:n rita, bygga, förklara och felsöka. Den använder systemets agent i LFS-bygget (goose över
   ACP), en lokal modell eller en egen API-nyckel, och samma verktyg som MCP-kopplingen. Ändringar går att ångra.

@@ -39,6 +39,8 @@ pub struct InspectorInfo<'a> {
     pub az: AzureUi<'a>,
     /// Avläsningar som appen gjort (nyckel från `InspectorAction::Read`).
     pub reads: &'a HashMap<String, ReadOut>,
+    /// Labbets nyckel, som namnger sparade data utan `data_id`.
+    pub data_lab: &'a str,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -105,6 +107,11 @@ pub enum InspectorAction {
     ContainerLogs(NodeId),
     ContainerConsole(NodeId),
     ContainerWindow,
+    /// Fråga om filerna eller breven för tjänsten `index` på noden ska tas bort.
+    DataClear {
+        node: NodeId,
+        index: usize,
+    },
     /// Starta om tjänsten `index` på noden.
     ServiceRestart {
         node: NodeId,

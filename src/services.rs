@@ -442,14 +442,12 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::setup_argv(n, index);
     }
-    if crate::mail::is_mail(s) || crate::radius::is_radius(s) {
+    // Filservern och e-posten behöver labbets namn; planen anropar dem själv.
+    if crate::mail::is_mail(s) || crate::radius::is_radius(s) || crate::fileserver::is_files(s) {
         return Vec::new();
     }
     if crate::ldap::is_ldap(s) {
         return crate::ldap::setup_argv(n, index);
-    }
-    if crate::fileserver::is_files(s) {
-        return crate::fileserver::setup_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     let page = page_html(&n.name, addr, &s.page);

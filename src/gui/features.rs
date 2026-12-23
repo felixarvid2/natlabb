@@ -57,6 +57,8 @@ pub(super) struct Feat {
     pub vm_queue: HashSet<NodeId>,
     pub vm_reply: HashMap<NodeId, Pending>,
     pub confirm_reset: Option<NodeId>,
+    /// Tjänsten vars sparade data användaren har bett att få ta bort.
+    pub confirm_clear: Option<(NodeId, usize)>,
     pub help_vm: bool,
     pub ai_win: bool,
     pub control: Option<ControlServer>,
@@ -766,6 +768,7 @@ impl App {
         }
         self.vm_help_window(ctx);
         self.ai_window(ctx);
+        self.data_clear_window(ctx);
         // Återställ disk.
         if let Some(id) = self.feat.confirm_reset {
             let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
@@ -800,6 +803,88 @@ impl App {
                 None => {}
             }
         }
+    }
+
+    /// Bekräftelsen innan sparade filer eller brev tas bort.
+    fn data_clear_window(&mut self, ctx: &egui::Context) {
+        let Some((id, index)) = self.feat.confirm_clear else {
+            return;
+        };
+        let data_lab = self.journal_key();
+        let found = self.topo.node(id).and_then(|n| {
+            let s = n.ns.services.get(index)?;
+            let dir = crate::svcdata::dir(s, &data_lab, &n.name)?;
+            let what = if crate::mail::is_mail(s) {
+                format!(
+                    "Alla brev i brevlådorna på {} tas bort, även i brevlådor som inte längre finns \
+                     i listan, och breven som väntar i kön.",
+                    n.name
+                )
+            } else {
+                format!(
+                    "Alla filer i utdelningarna på {} tas bort, även i utdelningar som inte längre \
+                     finns i listan.",
+                    n.name
+                )
+            };
+            Some((dir, what))
+        });
+        let Some((dir, what)) = found else {
+            self.feat.confirm_clear = None;
+            return;
+        };
+        let mut answer = None;
+        egui::Window::new("Ta bort sparade data?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(what);
+                ui.label(RichText::new(&dir).monospace().small());
+                ui.label("Det går inte att ångra.");
+                ui.horizontal(|ui| {
+                    if ui.button("Ta bort").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Avbryt").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                self.feat.confirm_clear = None;
+                self.data_clear(dir);
+            }
+            Some(false) => self.feat.confirm_clear = None,
+            None => {}
+        }
+    }
+
+    fn data_clear(&mut self, dir: String) {
+        let Some(exec) = self.live_exec() else {
+            self.message(
+                "Inte ansluten",
+                "Tryck på Anslut i verktygsfältet och försök igen.",
+            );
+            return;
+        };
+        let argv = crate::svcdata::clear_argv(&[&dir]);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let o = exec.run_blocking(argv, Duration::from_secs(120));
+            let r = if o.ok() {
+                Ok(())
+            } else {
+                Err(o.stderr.trim().to_string())
+            };
+            let _ = tx.send(r);
+        });
+        self.feat.svc_ops.push(SvcOp {
+            what: "Borttagningen av sparade data".into(),
+            rx,
+        });
     }
 
     fn vm_help_window(&mut self, ctx: &egui::Context) {

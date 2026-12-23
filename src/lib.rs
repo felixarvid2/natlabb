@@ -58,6 +58,7 @@ pub mod services;
 pub mod stats;
 pub mod status;
 pub mod stp;
+pub mod svcdata;
 pub mod syslog;
 pub mod templates;
 pub mod update;

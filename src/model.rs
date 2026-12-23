@@ -369,6 +369,7 @@ impl Appliance {
             Appliance::Epostserver => n.ns.services.push(Service {
                 kind: ServiceKind::Mail,
                 engine: ServiceEngine::Postfix,
+                data_id: crate::svcdata::new_id(),
                 mail_domain: "natlabb.lab".into(),
                 accounts: vec![Account {
                     name: "anna".into(),
@@ -395,6 +396,7 @@ impl Appliance {
             Appliance::Filserver => n.ns.services.push(Service {
                 kind: ServiceKind::Fileserver,
                 engine: ServiceEngine::Samba,
+                data_id: crate::svcdata::new_id(),
                 accounts: vec![Account {
                     name: "anna".into(),
                     full_name: String::new(),
@@ -1157,6 +1159,10 @@ pub struct Service {
     /// Adresserna (IPv4) en övervakare frågar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<String>,
+    /// Mappen för filserverns filer och e-postserverns brev, se
+    /// `crate::svcdata`. Tom = namnges efter labbet och enheten.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data_id: String,
     /// E-postserverns domän, t.ex. `norr.lab`. Tom = `natlabb.lab`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mail_domain: String,
@@ -1207,6 +1213,7 @@ impl Default for Service {
             ids_rules: Vec::new(),
             community: String::new(),
             targets: Vec::new(),
+            data_id: String::new(),
             mail_domain: String::new(),
             accounts: Vec::new(),
             base_dn: String::new(),

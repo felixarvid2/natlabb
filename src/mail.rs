@@ -9,14 +9,19 @@
 //! /run/natlabb/svc/<nod>/s<nummer>/
 //!     postfix/      visas för Postfix som /etc/postfix
 //!         main.cf, master.cf, vmailbox, transport, dnsfilter
-//!     spool/        visas som /var/spool/postfix (kön)
+//!     spool/        kön: pid, public och private binds in över den sparade
 //!     lib/          visas som /var/lib/postfix (mail.log)
 //!     dovecot/      visas som /var/lib/dovecot
-//!         dovecot.conf, users, mail/<domän>/<brevlåda>/, dovecot.log
+//!         dovecot.conf, users, dovecot.log
+//!     data          sökvägen till de sparade breven
 //!     resolv.conf   visas som /etc/resolv.conf (nodens namnservrar)
 //!     service.pid   pid för skriptet som håller ihop de två programmen
 //!     error.log     utskrifter från startskriptet
 //! ```
+//!
+//! Brevlådorna (med Dovecots index, så att klienter inte hämtar om allt) och
+//! Postfix kö sparas utanför `/run` (se `crate::svcdata`) och finns kvar när
+//! tjänsten rivs eller byggs om. De binds in på samma sökvägar som ovan.
 //!
 //! # Datorns egen e-post rörs inte
 //!
@@ -457,33 +462,49 @@ pub fn file_ok(name: &str) -> bool {
 }
 
 /// Det fasta skriptet: skriver filerna (base64-kodade par) och skapar köns
-/// och brevlådornas kataloger med rätt ägare.
+/// och brevlådornas kataloger med rätt ägare. Kön och brevlådorna ligger bland
+/// de sparade breven; det som redan finns där rörs inte.
 pub fn setup_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: skriver en e-postservers filer och kataloger.
 set -e
 d="$1"
-shift
-mkdir -p "$d/postfix" "$d/spool/pid" "$d/spool/public" "$d/spool/maildrop" "$d/lib" "$d/dovecot/mail"
+p="$2"
+name="$3"
+shift 3
+mkdir -p "$d/postfix" "$d/spool/pid" "$d/spool/public" "$d/spool/private" "$d/lib" "$d/dovecot/mail"
 chmod 755 "$d" "$d/postfix" "$d/spool" "$d/spool/pid" "$d/dovecot"
+for x in /var/lib/natlabb /var/lib/natlabb/data "${p%/*}" "$p" "$p/mail" "$p/spool"; do
+    if [ -L "$x" ]; then echo "Nätlabb: $x är en symbolisk länk" >&2; exit 1; fi
+done
+mkdir -p -m 755 /var/lib/natlabb
+mkdir -p -m 700 /var/lib/natlabb/data
+(umask 077; mkdir -p "$p/mail" "$p/spool")
+chmod 755 "$p/spool"
+mkdir -p "$p/spool/pid" "$p/spool/public" "$p/spool/private"
+printf '%s\n%s\n' "$name" "$d" > "$p/namn"
+printf '%s' "$p" > "$d/data"
 while [ "$#" -ge 2 ]; do
     printf '%s' "$2" | base64 -d > "$d/$1"
     chmod 644 "$d/$1"
     shift 2
 done
 : > "$d/postfix/dynamicmaps.cf"
-for q in active bounce corrupt defer deferred flush hold incoming private saved trace; do
-    mkdir -p "$d/spool/$q"
-    chown postfix:root "$d/spool/$q"
-    chmod 700 "$d/spool/$q"
+for q in active bounce corrupt defer deferred flush hold incoming saved trace maildrop; do
+    mkdir -p "$p/spool/$q"
+    chown postfix:root "$p/spool/$q"
+    chmod 700 "$p/spool/$q"
 done
-chown postfix:postdrop "$d/spool/public" "$d/spool/maildrop"
+chown postfix:postdrop "$p/spool/maildrop"
+chmod 730 "$p/spool/maildrop"
+chown postfix:postdrop "$d/spool/public"
 chmod 710 "$d/spool/public"
-chmod 730 "$d/spool/maildrop"
+chown postfix:root "$d/spool/private"
+chmod 700 "$d/spool/private"
 chown postfix:postfix "$d/lib"
 chmod 700 "$d/lib"
-chown mail:mail "$d/dovecot/mail"
-chmod 700 "$d/dovecot/mail"
+chown mail:mail "$p/mail"
+chmod 700 "$p/mail"
 chown root:dovecot "$d/dovecot/users"
 chmod 640 "$d/dovecot/users"
 : > "$d/dovecot/lda.log"
@@ -492,14 +513,16 @@ chown mail:mail "$d/dovecot/lda.log"
 "#
 }
 
-/// argv (utan `ip netns exec`) som skriver filerna.
-pub fn setup_argv(t: &Topology, n: &Node, index: usize) -> Vec<String> {
+/// argv (utan `ip netns exec`) som skriver filerna. `data_lab` är labbets nyckel.
+pub fn setup_argv(t: &Topology, n: &Node, index: usize, data_lab: &str) -> Vec<String> {
     let mut v: Vec<String> = [
         "sh".to_string(),
         "-c".to_string(),
         setup_script().to_string(),
         SETUP_NAME.to_string(),
         crate::services::paths(&n.name, index).dir,
+        crate::svcdata::dir(&n.ns.services[index], data_lab, &n.name).unwrap_or_default(),
+        crate::svcdata::label(data_lab, &n.name),
     ]
     .to_vec();
     for (name, content) in files(n, index, &lab(t)) {
@@ -525,10 +548,13 @@ done
 rm -f "$d/service.pid" "$d/spool/pid/master.pid" "$d/dovecot/run/master.pid"
 unshare -m --propagation private sh -c '
 set -e
+p=$(cat "$1/data")
 mount --bind "$1/postfix" /etc/postfix
-mount --bind "$1/spool" /var/spool/postfix
+mount --bind "$p/spool" /var/spool/postfix
+for s in pid public private; do mount --bind "$1/spool/$s" "/var/spool/postfix/$s"; done
 mount --bind "$1/lib" /var/lib/postfix
 mount --bind "$1/dovecot" /var/lib/dovecot
+mount --bind "$p/mail" /var/lib/dovecot/mail
 mount --bind "$1/resolv.conf" /etc/resolv.conf
 echo $$ > "$1/service.pid"
 /usr/lib/postfix/sbin/master -c /etc/postfix -d &
@@ -697,7 +723,7 @@ mod tests {
         assert!(users.starts_with("anna@norr.lab:{SSHA}"), "{users}");
         // Lösenordet står aldrig i klartext i någon fil eller i argv.
         assert!(f.iter().all(|x| !x.1.contains("hemligt ord")));
-        let argv = setup_argv(&t, t.node(a).unwrap(), 0);
+        let argv = setup_argv(&t, t.node(a).unwrap(), 0, "labb");
         assert!(argv.iter().all(|x| !x.contains("hemligt")));
         assert!(f.iter().all(|x| file_ok(&x.0) && !x.1.is_empty()));
     }

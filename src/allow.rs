@@ -2388,6 +2388,7 @@ enum Script {
     CtRm,
     PsGuard,
     PsStop,
+    Data,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -2588,6 +2589,7 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::LdapStart,
         );
+        add(crate::svcdata::list_argv(), Script::Data);
         add(
             ["sh", "-c", crate::fileserver::setup_script()]
                 .map(String::from)
@@ -3163,9 +3165,17 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             _ => Err("OpenVPN:s startskript tar en tjänstekatalog".into()),
         },
         Script::MailSetup => {
-            let [n, dir, pairs @ ..] = rest else {
-                return Err("e-postskriptet tar katalog och par av filnamn och innehåll".into());
+            let [n, dir, data, _name, pairs @ ..] = rest else {
+                return Err(
+                    "e-postskriptet tar katalog, datamapp, namn och par av filnamn och innehåll".into(),
+                );
             };
+            if !crate::svcdata::dir_ok(data) || !data.ends_with("/brev") {
+                return Err(format!(
+                    "e-postskriptets datamapp {} är inte tillåten",
+                    short(data)
+                ));
+            }
             if n != crate::mail::SETUP_NAME {
                 return Err("e-postskriptet har fel skriptnamn".into());
             }
@@ -3286,9 +3296,17 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             _ => Err("802.1X-skriptet tar en datorkatalog och ett gränssnitt".into()),
         },
         Script::FilesSetup => {
-            let [n, dir, pairs @ ..] = rest else {
-                return Err("filserverskriptet tar katalog och par av filnamn och innehåll".into());
+            let [n, dir, data, _name, pairs @ ..] = rest else {
+                return Err(
+                    "filserverskriptet tar katalog, datamapp, namn och par av filnamn och innehåll".into(),
+                );
             };
+            if !crate::svcdata::dir_ok(data) || !data.ends_with("/filer") {
+                return Err(format!(
+                    "filserverskriptets datamapp {} är inte tillåten",
+                    short(data)
+                ));
+            }
             if n != crate::fileserver::SETUP_NAME {
                 return Err("filserverskriptet har fel skriptnamn".into());
             }
@@ -3310,6 +3328,25 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             Ok(())
         }
+        Script::Data => match rest {
+            [n, cmd] if n == crate::svcdata::SCRIPT_NAME && cmd == "list" => Ok(()),
+            [n, cmd, dir]
+                if n == crate::svcdata::SCRIPT_NAME && cmd == "info" && crate::svcdata::dir_ok(dir) =>
+            {
+                Ok(())
+            }
+            [n, cmd, dirs @ ..]
+                if n == crate::svcdata::SCRIPT_NAME
+                    && cmd == "clear"
+                    && !dirs.is_empty()
+                    && dirs.iter().all(|d| crate::svcdata::dir_ok(d)) =>
+            {
+                Ok(())
+            }
+            _ => {
+                Err("dataskriptet tar list, info MAPP eller clear MAPP... under /var/lib/natlabb/data".into())
+            }
+        },
         Script::FilesStart(start) => match rest {
             [n, dir] if n == start && crate::services::dir_ok(dir) => Ok(()),
             _ => Err("filserverns startskript tar en tjänstekatalog".into()),
@@ -4209,6 +4246,7 @@ mod tests {
                             wg_userspace: wg,
                             no_netem: false,
                             mark,
+                            data_lab: "labb".into(),
                         };
                         let build = plan::build_plan(&t, &opts);
                         let down = plan::teardown_plan(&t);
@@ -5576,11 +5614,18 @@ mod tests {
             ..crate::model::Service::default()
         }];
         let n = n.clone();
-        let setup = crate::mail::setup_argv(&t, &n, 0);
+        let setup = crate::mail::setup_argv(&t, &n, 0, "labb");
         let start = in_ns("db1", crate::mail::start_argv(&n, 0));
         all_ok("e-post", &[setup.clone(), start.clone()]);
         // Fel katalog, fel filnamn, ändrat skript och extra argument nekas.
-        for (i, value) in [(4, "/etc/postfix"), (5, "postfix/../../x"), (2, "rm -rf /")] {
+        for (i, value) in [
+            (4, "/etc/postfix"),
+            (5, "/var/lib/natlabb/data/x/filer"),
+            (5, "/var/lib/natlabb/data/../brev"),
+            (5, "/var/mail"),
+            (7, "postfix/../../x"),
+            (2, "rm -rf /"),
+        ] {
             let mut bad = setup.clone();
             bad[i] = value.into();
             assert!(check(&bad).is_err(), "{i} {value}");
@@ -5591,6 +5636,89 @@ mod tests {
         let mut bad = start;
         *bad.last_mut().unwrap() = "/var/spool/postfix".into();
         assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn sparade_data_bara_genom_det_fasta_skriptet() {
+        use crate::svcdata;
+        let dir = "/var/lib/natlabb/data/d-0123456789abcdef/filer";
+        let mail = "/var/lib/natlabb/data/lab-00000000+fil1/brev";
+        all_ok(
+            "sparade data",
+            &[
+                svcdata::list_argv(),
+                svcdata::info_argv(dir),
+                svcdata::clear_argv(&[dir, mail]),
+            ],
+        );
+        for bad in [
+            "/var/lib/natlabb",
+            "/var/lib/natlabb/data",
+            "/var/lib/natlabb/data/x",
+            "/var/lib/natlabb/data/../filer",
+            "/var/lib/natlabb/data/x/filer/..",
+            "/var/lib/natlabb/data/x/filer/shares",
+            "/var/lib/natlabb/data/x//filer",
+            "/etc",
+            "-rf",
+        ] {
+            assert!(check(&svcdata::clear_argv(&[bad])).is_err(), "{bad}");
+            assert!(check(&svcdata::clear_argv(&[dir, bad])).is_err(), "{bad}");
+            assert!(check(&svcdata::info_argv(bad)).is_err(), "{bad}");
+        }
+        assert!(check(&svcdata::clear_argv(&[])).is_err());
+        // Ingen annan väg tar bort eller skriver över sparade data.
+        for bad in [
+            format!("rm -rf {dir}"),
+            format!("rm -f {dir}/shares/x"),
+            format!("rmdir {dir}"),
+        ] {
+            deny(&bad);
+        }
+    }
+
+    #[test]
+    fn varken_rivning_eller_angra_ror_sparade_data() {
+        use crate::model::{Appliance, Service};
+        let mut t = Topology::default();
+        let f = t.add_appliance(Appliance::Filserver, [0.0, 0.0]);
+        let m = t.add_appliance(Appliance::Epostserver, [1.0, 0.0]);
+        let mut cmds = Vec::new();
+        for (id, argv) in [
+            (f, crate::fileserver::setup_argv(t.node(f).unwrap(), 0, "labb")),
+            (m, crate::mail::setup_argv(&t, t.node(m).unwrap(), 0, "labb")),
+        ] {
+            cmds.push(crate::plan::Cmd::new(in_ns(&t.node(id).unwrap().name, argv)));
+        }
+        let mut plan = crate::plan::Plan {
+            steps: vec![crate::plan::Step {
+                title: "Tjänster".into(),
+                cmds,
+            }],
+            restore: Vec::new(),
+        };
+        crate::annotate::annotate(&mut plan, &[&t], None);
+        for c in plan.cmds() {
+            let undo = c.undo.clone().unwrap_or_default();
+            assert!(!undo.iter().any(|a| a.contains(crate::svcdata::ROOT)), "{undo:?}");
+        }
+        let down = plan::teardown_plan(&t);
+        assert!(
+            down.cmds()
+                .all(|c| !c.argv.iter().any(|a| a.contains(crate::svcdata::ROOT)))
+        );
+        // En ritning utan filserver och e-post ger samma plan oavsett labbets namn.
+        for n in &mut t.nodes {
+            n.ns.services = vec![Service::default()];
+        }
+        let lines = |lab: &str| -> Vec<Vec<String>> {
+            let opts = PlanOptions::default().with_data_lab(lab);
+            plan::build_plan(&t, &opts)
+                .cmds()
+                .map(|c| c.argv.clone())
+                .collect()
+        };
+        assert_eq!(lines("a-00000000"), lines("b-11111111"));
     }
 
     #[test]
@@ -5608,13 +5736,16 @@ mod tests {
                 }],
                 ..Service::default()
             }];
-            let setup = crate::fileserver::setup_argv(&n, 0);
+            let setup = crate::fileserver::setup_argv(&n, 0, "labb");
             let start = in_ns("db1", crate::fileserver::start_argv(&n, 0));
             all_ok("filserver", &[setup.clone(), start.clone()]);
             for (i, value) in [
                 (4, "/srv"),
-                (5, "../smb.conf"),
-                (5, "share.../x"),
+                (5, "/srv/x/filer"),
+                (5, "/var/lib/natlabb/data/x/brev"),
+                (5, "/var/lib/natlabb/data/x/filer/../../y"),
+                (7, "../smb.conf"),
+                (7, "share.../x"),
                 (2, "rm -rf /"),
             ] {
                 let mut bad = setup.clone();

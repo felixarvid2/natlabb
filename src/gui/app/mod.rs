@@ -140,7 +140,9 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     self.feat.rects.retain(|(h, _)| *h != Highlight::Inspector);
                     self.feat.rects.push((Highlight::Inspector, ui.max_rect()));
+                    let data_lab = self.journal_key();
                     let info = InspectorInfo {
+                        data_lab: &data_lab,
                         applied: self.applied.is_some(),
                         status: &self.status,
                         stp: &self.stp,

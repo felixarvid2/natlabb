@@ -174,6 +174,8 @@ pub fn run_plan(p: &Plan) -> Result<String, String> {
 pub struct Lab {
     pub opts: PlanOptions,
     topos: Vec<Topology>,
+    /// Mappar för sparade filer och brev som labbet har skapat. De tas bort i `Drop`.
+    data: std::collections::BTreeSet<String>,
 }
 
 impl Lab {
@@ -181,7 +183,19 @@ impl Lab {
         Lab {
             opts: PlanOptions::detect(None),
             topos: Vec::new(),
+            data: Default::default(),
         }
+    }
+
+    fn remember(&mut self, t: &Topology) {
+        for n in &t.nodes {
+            for s in &n.ns.services {
+                if let Some(d) = natlabb::svcdata::dir(s, &self.opts.data_lab, &n.name) {
+                    self.data.insert(d);
+                }
+            }
+        }
+        self.topos.push(t.clone());
     }
 
     /// Kontrollerar att topologin är giltig och bygger den.
@@ -192,7 +206,7 @@ impl Lab {
             "topologin har fel: {problems:?}"
         );
         // Registrera först, så att en halvbyggd topologi också rivs.
-        self.topos.push(t.clone());
+        self.remember(t);
         let p = plan::build_plan(t, &self.opts);
         if let Err(log) = run_plan(&p) {
             panic!("bygget misslyckades:\n{log}");
@@ -201,7 +215,7 @@ impl Lab {
 
     /// Registrerar en topologi som något annat än `apply` bygger (t.ex. CLI:t), så att den rivs.
     pub fn topos_register(&mut self, t: &Topology) {
-        self.topos.push(t.clone());
+        self.remember(t);
     }
 
     /// Bygger bara skillnaden mellan `old` (redan byggd) och `new`.
@@ -211,7 +225,7 @@ impl Lab {
             !validate::has_errors(&problems),
             "topologin har fel: {problems:?}"
         );
-        self.topos.push(new.clone());
+        self.remember(new);
         let p = plan::diff_plan(old, new, &self.opts);
         if let Err(log) = run_plan(&p) {
             panic!("diffen misslyckades:\n{log}");
@@ -232,6 +246,13 @@ impl Lab {
 impl Drop for Lab {
     fn drop(&mut self) {
         self.teardown();
+        for d in &self.data {
+            // Testets egna data: `<id>/filer` eller `<id>/brev`.
+            let _ = std::fs::remove_dir_all(d);
+            if let Some(id) = std::path::Path::new(d).parent() {
+                let _ = std::fs::remove_dir(id);
+            }
+        }
     }
 }
 

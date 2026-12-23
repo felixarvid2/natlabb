@@ -372,7 +372,7 @@ Inloggningsnamnet är hela adressen. För att skicka till en annan domän måste
 
 **Ingen post lämnar labbet.** Postfix får bara skicka till de domäner som e-postservrarna i ritningen har, det finns ingen vidareskickande server (relayhost), och ur DNS-svaren används bara e-postservrarnas egna adresser. Allt annat nekas direkt.
 
-Programmen körs i nodens namnrymd och dessutom i en egen mountnamnrymd, där tjänstekatalogen ligger över `/etc/postfix`, `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`. Datorns egen e-postserver och dess filer rörs därför inte. Lösenorden skrivs bara som saltade hashar, och förbindelserna är okrypterade (ett labb, ingen TLS). Brevlådorna töms när e-postservern byggs om eller nätet rivs. En AI-assistent sätter fälten med `service_mail_domain` och `service_accounts`. Kräver paketen `postfix` och `dovecot-imapd`. Riktigt test i `tests/real_mail.rs`.
+Programmen körs i nodens namnrymd och dessutom i en egen mountnamnrymd, där tjänstekatalogen ligger över `/etc/postfix`, `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`. Datorns egen e-postserver och dess filer rörs därför inte. Lösenorden skrivs bara som saltade hashar, och förbindelserna är okrypterade (ett labb, ingen TLS). Breven och Dovecots index, och brev som väntar i Postfix kö, finns kvar när e-postservern byggs om, när nätet rivs och efter omstart (se [Sparade filer och brev](#sparade-filer-och-brev)). En AI-assistent sätter fälten med `service_mail_domain` och `service_accounts`. Kräver paketen `postfix` och `dovecot-imapd`. Riktigt test i `tests/real_mail.rs`.
 
 ## Katalogserver
 
@@ -415,7 +415,23 @@ Palettposten **Filserver** skapar en dator med Samba (`smbd`) på port 445, en u
 
 Från en annan dator: `smbclient //10.0.0.1/delad -U anna`. Det finns ingen gäståtkomst, och utskrift och NetBIOS är avstängda. Med motorn **NFS-Ganesha** (`ganesha`, port 2049, bara NFS version 4) delas samma utdelningar ut utan inloggning: `mount -t nfs4 10.0.0.1:/delad /mnt`. Där gäller bara tillåtna nät och bara läsning, och alla skriver som `nobody`.
 
-Programmen körs i en egen mountnamnrymd. Labbets användare finns bara i en egen `passwd` för `smbd`, så inga användare skapas på datorn och datorns Samba, D-Bus och `rpcbind` rörs inte. Filerna ligger under `/run/natlabb/svc/<enhet>/` och **försvinner** när nätet rivs eller tjänsten byggs om (t.ex. när en inställning eller kabel ändras). Lösenorden skrivs som NT-hashar. En AI-assistent sätter fälten med `service_shares`, `service_accounts` och `service_allowed_networks`. Kräver `samba` och `smbclient`, eller `nfs-ganesha` och `nfs-ganesha-vfs`. Riktigt test i `tests/real_fileserver.rs`.
+Programmen körs i en egen mountnamnrymd. Labbets användare finns bara i en egen `passwd` för `smbd`, så inga användare skapas på datorn och datorns Samba, D-Bus och `rpcbind` rörs inte. Filerna finns kvar när tjänsten byggs om, när nätet rivs och efter omstart (se [Sparade filer och brev](#sparade-filer-och-brev)). Lösenorden skrivs som NT-hashar. En AI-assistent sätter fälten med `service_shares`, `service_accounts` och `service_allowed_networks`. Kräver `samba` och `smbclient`, eller `nfs-ganesha` och `nfs-ganesha-vfs`. Riktigt test i `tests/real_fileserver.rs`.
+
+## Sparade filer och brev
+
+Filserverns utdelningar och e-postserverns brevlådor och kö ligger under `/var/lib/natlabb/data/<data-id>/` (bara läsbart för root), inte under `/run`. Bara konfiguration, loggar och pid-filer tas bort när tjänsten byggs om eller nätet rivs.
+
+- Varje ny filserver och e-postserver får ett slumpmässigt `data_id` i labbfilen, så datan följer med när labbet sparas under ett annat namn eller enheten döps om, och två labb med likadana enhetsnamn ser inte varandras filer. En **kopia av labbfilen** har samma `data_id` och delar därför data med originalet. En tjänst utan `data_id` (äldre fil) får mappen efter labbets fil och enhetens namn; programmet skriver in det när filen sparas. Flyttar eller döper du om en sådan fil utanför programmet hittas datan inte, men den ligger kvar och syns i listan.
+- En borttagen utdelning eller brevlåda ligger kvar på disken utan att delas ut, och kommer tillbaka om du lägger till den igen. Byte mellan Samba och NFS behåller filerna. Byter e-postservern domän visas den nya domänens brevlådor; de gamla ligger kvar.
+- Data tas bara bort när du ber om det: **Töm filerna…** eller **Töm brevlådorna…** på tjänsten i inspektorn (som också visar sökväg och storlek), eller i terminalen. AI-kopplingen (MCP) kan inte ta bort data.
+
+```
+sudo natlabb data list                    # labb/enhet, data-id, slag och storlek
+sudo natlabb data clear LABB/ENHET [...]  # frågar först; --yes hoppar över frågan
+```
+
+- Avinstalleras paketet ligger `/var/lib/natlabb` kvar (även efter `apt purge`); töm först, eller ta bort mappen själv.
+- NFS-servern kräver att `/var/lib` ligger på ett filsystem med filhandtag (ext4, btrfs, xfs, tmpfs). På ett överlagrat filsystem, som i ett live-system, fungerar den troligen inte (inte provat).
 
 ## Proxyserver
 
@@ -1163,6 +1179,8 @@ Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara 
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
+sudo natlabb data list               # sparade filer och brev
+sudo natlabb data clear LABB/ENHET   # ta bort dem (frågar först)
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
