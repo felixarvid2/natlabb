@@ -737,8 +737,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
             NodeKind::OvsSwitch => {
+                // 802.1X i användarläge spärras av flöden, så bryggan får
+                // aldrig falla tillbaka på vanlig switchning utan dem.
+                let secure = opts.ovs_userspace && !dot1x::ports(t, n).is_empty();
                 if opts.ovs_userspace {
-                    c.push(cmd(&[
+                    let mut a = vec![
                         "ovs-vsctl",
                         "--may-exist",
                         "add-br",
@@ -748,7 +751,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         "bridge",
                         &n.name,
                         "datapath_type=netdev",
-                    ]));
+                    ];
+                    if secure {
+                        a.push("fail_mode=secure");
+                    }
+                    c.push(cmd(&a));
+                    if secure {
+                        c.push(cmd(&["ovs-ofctl", "add-flow", &n.name, &dot1x::normal_flow()]));
+                    }
                 } else {
                     c.push(cmd(&["ovs-vsctl", "--may-exist", "add-br", &n.name]));
                 }
@@ -776,15 +786,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // 802.1X-portarna spärras innan kablarna kopplas in, även om inloggningen
     // inte kan startas.
     if sel.dot1x {
-        let c = t
-            .nodes
-            .iter()
-            .filter_map(|n| {
-                let script = dot1x::script(n.id, &dot1x::ports(t, n));
-                (!script.is_empty()).then(|| cmd(&["nft", &script]))
-            })
-            .collect();
-        steps.extend(step("802.1X-spärr", c));
+        steps.extend(step("802.1X-spärr", dot1x_guard(t, NodeKind::Switch)));
     }
 
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
@@ -975,6 +977,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Länkaggregering", c));
 
+    // I Open vSwitch ligger spärren på portarnas egna gränssnitt, så den läggs
+    // när de finns men innan de slås på.
+    let mut guarded: HashSet<String> = HashSet::new();
+    if sel.dot1x {
+        steps.extend(step(
+            "802.1X-spärr (Open vSwitch)",
+            dot1x_guard(t, NodeKind::OvsSwitch),
+        ));
+        for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
+            guarded.extend(dot1x::ports(t, n));
+        }
+    }
+
     // Gränssnitt
     let mut c = Vec::new();
     // Bryggor som redan fått `vlan_filtering 1` (en gång per brygga räcker).
@@ -1055,7 +1070,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if opts.ovs_userspace && ns.is_some() && t.nodes.iter().any(|n| n.kind == NodeKind::OvsSwitch) {
             c.push(ign(in_ns(ns, &["ethtool", "-K", name, "tx", "off"])));
         }
-        if k.cfg.up {
+        // En spärrad port i Open vSwitch slås på efter sitt flöde.
+        if k.cfg.up && !(ns.is_none() && guarded.contains(name)) {
             c.push(in_ns(ns, &["ip", "link", "set", name, "up"]));
         }
         // VLAN-subgränssnitt (router på en pinne).
@@ -1084,6 +1100,29 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Gränssnitt", c));
+
+    // Spärrflödena när portarna finns i bryggan, och sedan slås de nya på.
+    if sel.dot1x {
+        let mut c = Vec::new();
+        for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
+            let ports = dot1x::ports(t, n);
+            // Även vid en ändring, så att den lagar en brygga som tappat sina
+            // flöden (`ovs-vswitchd` omstartad).
+            if opts.ovs_userspace && !ports.is_empty() {
+                c.push(cmd(&["ovs-ofctl", "add-flow", &n.name, &dot1x::normal_flow()]));
+            }
+            for port in &ports {
+                c.push(cmd(&["ovs-ofctl", "add-flow", &n.name, &dot1x::drop_flow(port)]));
+            }
+            for k in ifaces
+                .iter()
+                .filter(|k| k.node == n.id && k.cfg.up && ports.contains(&k.name))
+            {
+                c.push(cmd(&["ip", "link", "set", &k.name, "up"]));
+            }
+        }
+        steps.extend(step("802.1X-flöden", c));
+    }
 
     // Spanning tree på portarna, när de sitter i sina switchar.
     let mut c = Vec::new();
@@ -1504,7 +1543,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
     if sel.dot1x {
-        let (switches, clients) = dot1x_up(t);
+        let (switches, clients) = dot1x_up(t, opts);
         steps.extend(step("802.1X på switchar", switches));
         steps.extend(step("802.1X-inloggning", clients));
     }
@@ -1542,9 +1581,21 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
 }
 
+/// Regelverken som spärrar 802.1X-portarna i switchar av slaget `kind`.
+fn dot1x_guard(t: &Topology, kind: NodeKind) -> Vec<Cmd> {
+    t.nodes
+        .iter()
+        .filter(|n| n.kind == kind)
+        .filter_map(|n| {
+            let script = dot1x::script(kind, n.id, &dot1x::ports(t, n));
+            (!script.is_empty()).then(|| cmd(&["nft", &script]))
+        })
+        .collect()
+}
+
 /// Managementnamnrymden, veth-paren och `hostapd` för varje switch med 802.1X,
 /// och `wpa_supplicant` för varje inloggning.
-fn dot1x_up(t: &Topology) -> (Vec<Cmd>, Vec<Cmd>) {
+fn dot1x_up(t: &Topology, opts: &PlanOptions) -> (Vec<Cmd>, Vec<Cmd>) {
     let (mut c, mut clients) = (Vec::new(), Vec::new());
     if !dot1x::installed() {
         return (c, clients);
@@ -1571,12 +1622,31 @@ fn dot1x_up(t: &Topology) -> (Vec<Cmd>, Vec<Cmd>) {
         c.push(cmd(&[
             "ip", "link", "add", "name", &mgmt, "type", "veth", "peer", "name", "mgmt0", "netns", ns,
         ]));
-        c.push(cmd(&["ip", "link", "set", &mgmt, "master", &n.name]));
-        if let Some(v) = cfg.vlan {
-            let v = v.to_string();
+        if n.kind == NodeKind::OvsSwitch {
+            // En accessport: utan VLAN bara otaggade ramar, aldrig en trunk.
+            let vlan = match cfg.vlan {
+                Some(v) => format!("tag={v}"),
+                None => "vlan_mode=access".to_string(),
+            };
             c.push(cmd(&[
-                "bridge", "vlan", "add", "dev", &mgmt, "vid", &v, "pvid", "untagged",
+                "ovs-vsctl",
+                "--may-exist",
+                "add-port",
+                &n.name,
+                &mgmt,
+                &vlan,
             ]));
+            if opts.ovs_userspace {
+                c.push(ign(in_ns(Some(ns), &["ethtool", "-K", "mgmt0", "tx", "off"])));
+            }
+        } else {
+            c.push(cmd(&["ip", "link", "set", &mgmt, "master", &n.name]));
+            if let Some(v) = cfg.vlan {
+                let v = v.to_string();
+                c.push(cmd(&[
+                    "bridge", "vlan", "add", "dev", &mgmt, "vid", &v, "pvid", "untagged",
+                ]));
+            }
         }
         c.push(cmd(&["ip", "link", "set", &mgmt, "up"]));
         let addr = format!("{}/{}", cfg.address.0, cfg.address.1);
@@ -1601,7 +1671,7 @@ fn dot1x_up(t: &Topology) -> (Vec<Cmd>, Vec<Cmd>) {
                 ]));
             }
         }
-        c.push(cmd_v(dot1x::switch_setup_argv(n, &cfg, &ports)));
+        c.push(cmd_v(dot1x::switch_setup_argv(t, n, &cfg, &ports)));
         c.push(in_ns_v(Some(ns), dot1x::hostapd_argv(n.id)));
         c.push(cmd_v(dot1x::watch_argv(n.id)));
     }
@@ -1637,12 +1707,31 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
                 c.push(ign(cmd(&["tc", "qdisc", "del", "dev", port, "clsact"])));
                 c.push(ign(cmd(&["ip", "link", "del", &dot1x::eap_link(n.id, i)])));
             }
+            if n.kind == NodeKind::OvsSwitch {
+                c.push(ign(cmd(&[
+                    "ovs-vsctl",
+                    "--if-exists",
+                    "del-port",
+                    &n.name,
+                    &dot1x::mgmt_link(n.id),
+                ])));
+            }
             c.push(ign(cmd(&["ip", "link", "del", &dot1x::mgmt_link(n.id)])));
             c.push(ign(cmd(&["ip", "netns", "del", &dot1x::ns_name(n.id)])));
         }
+        if n.kind == NodeKind::OvsSwitch {
+            for port in &ports {
+                c.push(ign(cmd(&[
+                    "ovs-ofctl",
+                    "del-flows",
+                    &n.name,
+                    &dot1x::drop_flow_filter(port),
+                ])));
+            }
+        }
         c.push(ign(cmd(&[
             "nft",
-            &format!("delete table bridge {}", dot1x::table_name(n.id)),
+            &format!("delete table {}", dot1x::table_spec(n)),
         ])));
         c.push(ign(cmd(&["rm", "-rf", &dot1x::switch_dir(n.id)])));
     }
@@ -1840,8 +1929,14 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.vrrp != n.ns.vrrp {
                     vrrp_changed.insert(o.id);
                 }
+                // Open vSwitch i användarläge: `fail_mode` sätts när bryggan
+                // skapas (ett byte senare tömmer alla flöden).
+                let secure_changed = opts.ovs_userspace
+                    && n.kind == NodeKind::OvsSwitch
+                    && dot1x::ports(old, o).is_empty() != dot1x::ports(new, n).is_empty();
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n
+                    || secure_changed
                     || old.ipv6_on(o.id) != new.ipv6_on(n.id)
                     || needs_bridge(old, o) != needs_bridge(new, n)
                 {
@@ -2046,15 +2141,27 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     );
     // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
     // byggets regelverk ersätter den i ett svep, så porten är aldrig öppen.
-    let kept: Vec<String> = new
-        .nodes
-        .iter()
-        .filter(|n| !dot1x::ports(new, n).is_empty())
-        .map(|n| format!("delete table bridge {}", dot1x::table_name(n.id)))
-        .collect();
+    // Spärrflödet ligger kvar på en port vars kabel inte byggs om.
+    let mut kept: Vec<Vec<String>> = Vec::new();
+    for n in &new.nodes {
+        let ports = dot1x::ports(new, n);
+        if ports.is_empty() {
+            continue;
+        }
+        kept.push(cmd(&["nft", &format!("delete table {}", dot1x::table_spec(n))]).argv);
+        if n.kind != NodeKind::OvsSwitch {
+            continue;
+        }
+        for l in new.links_of(n.id).filter(|l| !dl.contains(&l.id)) {
+            let port = l.ends_for(n.id).and_then(|(me, peer)| new.placement(me, peer));
+            if let Some(p) = port.filter(|p| ports.contains(&p.ifname)) {
+                let filter = dot1x::drop_flow_filter(&p.ifname);
+                kept.push(cmd(&["ovs-ofctl", "del-flows", &n.name, &filter]).argv);
+            }
+        }
+    }
     for s in &mut down.steps {
-        s.cmds
-            .retain(|c| !(c.argv.len() == 2 && c.argv[0] == "nft" && kept.contains(&c.argv[1])));
+        s.cmds.retain(|c| !kept.contains(&c.argv));
     }
     let up = build_sel(
         new,
@@ -5364,5 +5471,99 @@ mod tests {
         assert!(v.contains(&"ip netns del ct3".to_string()));
         // ct2 är orörd.
         assert!(!v.iter().any(|x| x.contains("ct2")));
+    }
+
+    /// Open vSwitch med 802.1X på porten mot `dt-a`.
+    fn ovs_dot1x_topo() -> Topology {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::OvsSwitch, "dt-sw");
+        let a = named(&mut t, NodeKind::Pc, "dt-a");
+        let l = t.add_link(sw, a);
+        t.link_mut(l).unwrap().a.iface.dot1x = true;
+        t.node_mut(sw).unwrap().switch.dot1x = Some(crate::model::Dot1x {
+            address: "10.0.0.250/24".into(),
+            server: "10.0.0.1".into(),
+            ..crate::model::Dot1x::default()
+        });
+        t
+    }
+
+    #[test]
+    fn open_vswitch_spärrar_porten_innan_den_slås_på() {
+        let t = ovs_dot1x_topo();
+        let port = dot1x::ports(&t, &t.nodes[0]).remove(0);
+        let drop = dot1x::drop_flow(&port);
+        for userspace in [false, true] {
+            let o = PlanOptions {
+                ovs_userspace: userspace,
+                ..PlanOptions::default()
+            };
+            let p = build_plan(&t, &o);
+            let argv: Vec<&Vec<String>> = p.cmds().map(|c| &c.argv).collect();
+            let at = |f: &dyn Fn(&Vec<String>) -> bool| argv.iter().position(|a| f(a)).unwrap();
+            let guard = at(&|a| a[0] == "nft" && a[1].starts_with("add table netdev "));
+            let add = at(&|a| a.contains(&"add-port".to_string()) && a.contains(&port));
+            let flow = at(&|a| a.last() == Some(&drop));
+            let up = at(&|a| a.join(" ") == format!("ip link set {port} up"));
+            assert!(
+                guard < add && add < flow && flow < up,
+                "{guard} {add} {flow} {up}"
+            );
+            let v: Vec<String> = argv.iter().map(|a| a.join(" ")).collect();
+            assert_eq!(
+                v.iter()
+                    .filter(|x| x.ends_with(&format!("link set {port} up")))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                v.iter().any(|x| x.contains("fail_mode=secure")),
+                userspace,
+                "{v:?}"
+            );
+            assert_eq!(v.iter().any(|x| x.ends_with(&dot1x::normal_flow())), userspace);
+            assert!(!v.iter().any(|x| x.starts_with("bridge ")), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn open_vswitch_ändring_öppnar_aldrig_porten() {
+        let t = ovs_dot1x_topo();
+        let mut t2 = t.clone();
+        t2.node_mut(t2.nodes[0].id)
+            .unwrap()
+            .switch
+            .dot1x
+            .as_mut()
+            .unwrap()
+            .secret = "annan".into();
+        let port = dot1x::ports(&t, &t.nodes[0]).remove(0);
+        let filter = dot1x::drop_flow_filter(&port);
+        let table = format!("delete table netdev {}", dot1x::table_name(t.nodes[0].id));
+        for userspace in [false, true] {
+            let o = PlanOptions {
+                ovs_userspace: userspace,
+                ..PlanOptions::default()
+            };
+            let p = diff_plan(&t, &t2, &o);
+            assert!(p.cmds().all(|c| c.argv.last() != Some(&table)));
+            assert!(p.cmds().all(|c| c.argv.last() != Some(&filter)));
+            assert!(!p.cmds().any(|c| c.argv.contains(&"del-br".to_string())));
+        }
+        // Stängs 802.1X av tas flödet och tabellen bort, och en brygga i
+        // användarläge byggs om så att den inte ligger kvar i `secure`.
+        let mut off = t.clone();
+        off.links[0].a.iface.dot1x = false;
+        for userspace in [false, true] {
+            let o = PlanOptions {
+                ovs_userspace: userspace,
+                ..PlanOptions::default()
+            };
+            let p = diff_plan(&t, &off, &o);
+            assert!(p.cmds().any(|c| c.argv.last() == Some(&filter)));
+            assert!(p.cmds().any(|c| c.argv.last() == Some(&table)));
+            let rebuilt = p.cmds().any(|c| c.argv.contains(&"del-br".to_string()));
+            assert_eq!(rebuilt, userspace);
+        }
     }
 }

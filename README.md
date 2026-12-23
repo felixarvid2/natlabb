@@ -1036,7 +1036,7 @@ Mallen **foretagsnat** är den enda som har både NAT, en zonbrandvägg och en D
 
 ## 802.1X med RADIUS
 
-En port i en **Switch (brygga)** kan kräva att datorn loggar in innan den släpps in. Palettposten **RADIUS-server** skapar en dator med FreeRADIUS på port 1812 och användaren `anna`. Inställningarna:
+En port i en **Switch (brygga)** eller **Switch (Open vSwitch)** kan kräva att datorn loggar in innan den släpps in. Palettposten **RADIUS-server** skapar en dator med FreeRADIUS på port 1812 och användaren `anna`. Inställningarna:
 
 1. **Servern:** användare (högst 20) och en **delad hemlighet** (tom = `natlabb`).
 2. **Switchen:** slå på **802.1X mot en RADIUS-server** och ange en **managementadress** (t.ex. `10.60.0.250/24`, i samma nät som servern), serverns adress, hemligheten och vid behov management-VLAN.
@@ -1047,11 +1047,14 @@ Så här fungerar det:
 
 - Switchens management får en egen namnrymd (`nl-1x-<id>`) med ett ben in i bryggan, så att frågorna till RADIUS går genom labbets nät. Datorns egna nät används aldrig.
 - `hostapd` körs där, och `tc` flyttar bara portens EAPOL-ramar dit. En nftables-tabell (`bridge natlabb_1x_<id>`) kastar allt annat till och från porten tills inloggningen är godkänd, och öppnar den då för datorns MAC-adress. Utan adress, server eller `hostapd` förblir porten spärrad. En vaktslinga frågar `hostapd` två gånger i sekunden och håller öppningen vid liv i 30 sekunder i taget, så porten stängs även om `hostapd` eller slingan dör.
+- I Open vSwitch går trafiken förbi bryggans nftables-hakar. Där ligger spärren i stället på portens eget gränssnitt (`netdev natlabb_1x_<id>`, en kedja in och en ut), så att inte heller flödad eller inlärd trafik når en spärrad port. Dessutom läggs OpenFlow-flöden med en egen kaka som kastar allt från porten och släpper in den godkända adressen i 30 sekunder i taget. Managementbenet är en accessport i bryggan, och `hostapd` kopplas aldrig in i den.
+- Med Open vSwitch i användarläge (utan kärnmodulen) läser switchen ramarna före nftables, och då är det flödena som spärrar inkommande trafik. Bryggan får `fail_mode=secure`, så den öppnas inte om `ovs-vswitchd` startas om, men den måste då byggas om för att skicka trafik igen (en ändring av 802.1X lägger tillbaka 802.1X-flödena, inte port security). Att slå på eller av 802.1X på en sådan switch bygger om hela bryggan.
+- 802.1X går inte på ett länkaggregat (bond) i Open vSwitch.
 - Datorn loggar in med `wpa_supplicant` (PEAP med MSCHAPv2). Serverns certifikat är nytt för varje bygge och kontrolleras inte.
 - Port security kan vara på samtidigt. Spärren ligger före, så en dator som inte loggat in lärs inte in.
 - När kabeln är markerad visas portens läge och datorns inloggningslogg. RADIUS-loggen visas under tjänsten.
 
-En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. Open vSwitch stöds inte. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktigt test i `tests/real_dot1x.rs`.
+En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktigt test i `tests/real_dot1x.rs`.
 
 ## Mallar
 

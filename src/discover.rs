@@ -477,6 +477,11 @@ fn gather(run: &dyn Fn(&[String]) -> Output) -> anyhow::Result<Raw> {
         let p = ovs("port", "_uuid,name,tag,trunks,interfaces");
         let i = ovs("interface", "_uuid,name,type,options");
         raw.ovs = parse_ovs(&b.stdout, &p.stdout, &i.stdout);
+        // 802.1X:s managementben är ingen kabel.
+        for br in &mut raw.ovs {
+            br.ports
+                .retain(|p| !p.name.starts_with(crate::dot1x::LINK_PREFIX));
+        }
     }
     Ok(raw)
 }
