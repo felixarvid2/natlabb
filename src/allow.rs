@@ -1443,6 +1443,14 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
     for w in writes {
         let (k, v) = w.split_once('=').unwrap_or((w, ""));
         need_num("Värdet", v)?;
+        // Router advertisements per gränssnitt, bara i en namnrymd och bara
+        // de två nycklarna.
+        if let Some(rest) = k.strip_prefix("net/ipv6/conf/") {
+            match rest.split_once('/') {
+                Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
+                _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
+            }
+        }
         if !k
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -1692,6 +1700,7 @@ const DNSMASQ_FLAGS: &[&str] = &[
     "no-resolv",
     "dhcp-authoritative",
     "log-dhcp",
+    "enable-ra",
     "user",
     "group",
     "pid-file",
@@ -1745,7 +1754,10 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
             _ => {}
         }
         if v.chars().any(|c| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-'))
+            // Hakparenteser skriver IPv6-adresser i ett DHCP-alternativ.
+            !(c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-')
+                || (k == "dhcp-option" && matches!(c, '[' | ']')))
         }) {
             return Err(format!("dnsmasq --{k} innehåller ogiltiga tecken"));
         }
@@ -1754,12 +1766,17 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
 }
 
 fn dhclient(args: &[String]) -> R {
-    let script = crate::dhcp::client_script_path();
+    // DHCPv6 har ett eget skript.
+    let script = if args.iter().any(|a| a == "-6") {
+        crate::dhcp::client6_script_path()
+    } else {
+        crate::dhcp::client_script_path()
+    };
     let mut i = 0;
     let mut ifaces = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-4" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
+            "-4" | "-6" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
             "-pf" | "-lf" => {
                 let v = args.get(i + 1).ok_or("saknar fil")?;
                 if !run_path_ok(v) {
@@ -2198,6 +2215,7 @@ fn scripts() -> &'static [(String, Script)] {
             }
         };
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
+        add(crate::dhcp::setup6_argv(), Script::DhcpSetup);
         add(
             ["sh", "-c", crate::services::setup_script()]
                 .map(String::from)

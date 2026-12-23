@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use crate::model::{
-    Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode, Vxlan,
-    is_v6, mac_normalized,
+    Auto6, Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode,
+    Vxlan, is_v6, mac_normalized,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,6 +34,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_trunk_vlans(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
+    check_ra(t, &mut out);
     check_services(t, &mut out);
     check_dns(t, &mut out);
     out.sort_by_key(|p| p.severity);
@@ -1508,6 +1509,203 @@ fn check_dns(t: &Topology, out: &mut Vec<Problem>) {
         {
             for message in crate::dns::problems(s) {
                 warning(out, Some(n.id), None, message);
+            }
+        }
+    }
+}
+
+/// Router advertisements, DHCPv6 och gränssnitt som får adressen av routern.
+fn check_ra(t: &Topology, out: &mut Vec<Problem>) {
+    let segs = crate::addressing::l2_segments(t);
+    // (segment, nod, delar ut med DHCPv6) för varje fungerande annonsering.
+    let mut adverts: Vec<(usize, NodeId, bool)> = Vec::new();
+    for n in &t.nodes {
+        if n.ns.ra.is_empty() {
+            continue;
+        }
+        if n.kind != NodeKind::Router {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Router advertisements går bara att skicka från en router, inte från `{}`.",
+                    n.name
+                ),
+            );
+            continue;
+        }
+        if !n.ns.forwarding {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "`{}` annonserar sig som router men vidarebefordrar inte paket. Slå på IP forwarding.",
+                    n.name
+                ),
+            );
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for s in &n.ns.ra {
+            if seen.contains(&s.iface.as_str()) {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "`{}` annonserar två gånger på {}. Ta bort den ena.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            }
+            seen.push(&s.iface);
+            // Gränssnittet med dess kernelnamn: länk, VLAN och adresser.
+            let found = t.links_of(n.id).find_map(|l| {
+                let (me, other) = l.ends_for(n.id)?;
+                let name = t.placement(me, other)?.ifname;
+                if name == s.iface {
+                    return Some(((l.id, n.id, None), me.iface.addrs.clone()));
+                }
+                me.iface
+                    .vlans
+                    .iter()
+                    .find(|v| v.name(&name) == s.iface)
+                    .map(|v| ((l.id, n.id, Some(v.vid)), v.addrs.clone()))
+            });
+            let Some((key, addrs)) = found else {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "`{}` har inget gränssnitt `{}` att annonsera på.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            };
+            let Some((ip, len)) = addrs
+                .iter()
+                .filter_map(|a| crate::dhcp::split_cidr6(a))
+                .find(|(ip, _)| !ip.is_unicast_link_local())
+            else {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(key.0),
+                    format!(
+                        "`{}` {} behöver en IPv6-adress för att annonsera.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            };
+            if len != 64 {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(key.0),
+                    format!(
+                        "`{}` {} har prefixet /{len}. Router advertisements och SLAAC kräver /64.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            }
+            if s.dhcp6 {
+                if let Err(e) = crate::dhcp::pool6_size(s) {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(key.0),
+                        format!("`{}` {}: {e}", n.name, s.iface),
+                    );
+                    continue;
+                }
+                let net = crate::dhcp::prefix6(ip, len);
+                let outside = [&s.pool_start, &s.pool_end].into_iter().any(|a| {
+                    a.trim()
+                        .parse::<std::net::Ipv6Addr>()
+                        .is_ok_and(|a| crate::dhcp::prefix6(a, len) != net)
+                });
+                if outside {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(key.0),
+                        format!(
+                            "`{}` {}: DHCPv6-poolen ligger utanför {net}/{len}.",
+                            n.name, s.iface
+                        ),
+                    );
+                    continue;
+                }
+            }
+            for d in &s.dns {
+                if d.trim().parse::<std::net::Ipv6Addr>().is_err() {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(key.0),
+                        format!("`{}`: DNS-servern {d} är ingen giltig IPv6-adress.", n.name),
+                    );
+                }
+            }
+            if let Some(seg) = segs.iter().position(|x| x.ends.contains(&key)) {
+                adverts.push((seg, n.id, s.dhcp6));
+            }
+        }
+    }
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            if ep.iface.auto6.is_off() {
+                continue;
+            }
+            let Some(n) = t.node(ep.node) else { continue };
+            if !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!(
+                        "SLAAC och DHCPv6 går bara att slå på på en dator, router eller värd, inte på `{}`.",
+                        n.name
+                    ),
+                );
+                continue;
+            }
+            if n.ns.disable_ipv6 {
+                // Varningen om avstängt IPv6 kommer från en annan kontroll.
+                continue;
+            }
+            let seg = segs.iter().position(|x| x.ends.contains(&(l.id, n.id, None)));
+            let here: Vec<bool> = adverts
+                .iter()
+                .filter(|(s, node, _)| Some(*s) == seg && *node != n.id)
+                .map(|a| a.2)
+                .collect();
+            let want = ep.iface.auto6 == Auto6::Dhcp6;
+            if !here.contains(&want) {
+                let how = if here.is_empty() {
+                    "men ingen router annonserar i dess nät"
+                } else if want {
+                    "men routern i nätet delar inte ut adresser med DHCPv6"
+                } else {
+                    "men routern i nätet delar ut adresser med DHCPv6 i stället"
+                };
+                warning(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!(
+                        "`{}` {} ska få IPv6 med {}, {how}.",
+                        n.name,
+                        ep.iface.name,
+                        ep.iface.auto6.label()
+                    ),
+                );
             }
         }
     }

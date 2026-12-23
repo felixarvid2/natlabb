@@ -508,6 +508,7 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         up: i.up,
         vlans: Vec::new(),
         dhcp: false,
+        auto6: Default::default(),
         port_security: None,
     }
 }

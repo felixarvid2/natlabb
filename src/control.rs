@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId, NodeKind,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
-    mac_normalized,
+    Auto6, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId,
+    NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode,
+    Zone, mac_normalized,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -113,6 +113,8 @@ pub enum Edit {
         up: Option<bool>,
         vlan: Option<VlanMode>,
         bridged: Option<bool>,
+        /// IPv6 av sig självt: `off`, `slaac` eller `dhcp6`.
+        auto6: Option<Auto6>,
         /// Bara för en port i en switch: port security på (sant) eller av
         /// (falskt). De andra port security-fälten slår också på den.
         port_security: Option<bool>,
@@ -135,6 +137,9 @@ pub enum Edit {
         gateway6: Option<String>,
         /// IPv6 på (sant) eller avstängt (falskt) i enheten.
         ipv6: Option<bool>,
+        /// Bara för en router: router advertisements och DHCPv6 per
+        /// gränssnitt. Ersätter listan; en tom lista tar bort den.
+        router_advertisements: Option<Vec<RaServer>>,
         forwarding: Option<bool>,
         nft: Option<String>,
         /// Bara för en nod med egen namnrymd: WAN-gränssnittet för NAT
@@ -474,6 +479,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             up,
             vlan,
             bridged,
+            auto6,
             port_security,
             port_security_max_macs,
             port_security_allowed,
@@ -526,6 +532,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("VLAN-id i trunken måste vara 1-4094.");
             }
+            if auto6.is_some_and(|a| !a.is_off())
+                && !matches!(tkind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+            {
+                bail!(
+                    "SLAAC och DHCPv6 går bara att slå på på en dator, router eller värd, inte på {}.",
+                    tkind.label()
+                );
+            }
             let ps_fields = port_security.is_some()
                 || port_security_max_macs.is_some()
                 || port_security_allowed.is_some()
@@ -574,6 +588,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             if let Some(m) = mtu {
                 ep.iface.mtu = Some(*m);
+            }
+            if let Some(a) = auto6 {
+                ep.iface.auto6 = *a;
+                parts.push(format!("IPv6 automatiskt: {}", a.label()));
             }
             if let Some(u) = up {
                 ep.iface.up = *u;
@@ -624,7 +642,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
             }
             // Stäng aldrig av eller på IPv6 i tysthet; säg hur man gör.
-            let v6_note = if addrs.iter().flatten().any(|a| crate::model::is_v6(a))
+            let wants_v6 =
+                addrs.iter().flatten().any(|a| crate::model::is_v6(a)) || auto6.is_some_and(|a| !a.is_off());
+            let v6_note = if wants_v6
                 && t.node(target_node)
                     .is_some_and(|n| n.creates_netns() && n.ns.disable_ipv6)
             {
@@ -646,6 +666,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             gateway,
             gateway6,
             ipv6,
+            router_advertisements,
             forwarding,
             nft,
             nat_iface,
@@ -749,6 +770,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if (gateway.is_some()
                 || gateway6.is_some()
                 || ipv6.is_some()
+                || router_advertisements.is_some()
                 || forwarding.is_some()
                 || nft.is_some()
                 || nat_iface.is_some()
@@ -1109,6 +1131,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("IPv6-gatewayen \"{g}\" är ingen IPv6-adress.");
             }
+            if let Some(list) = router_advertisements {
+                if !list.is_empty() && kind != NodeKind::Router {
+                    bail!("Router advertisements går bara att skicka från en router.");
+                }
+                for r in list {
+                    if r.iface.trim().is_empty() {
+                        bail!("Ange vilket gränssnitt routern ska annonsera på (iface).");
+                    }
+                    if r.dhcp6
+                        && let Err(e) = crate::dhcp::pool6_size(r)
+                    {
+                        bail!("{e}");
+                    }
+                    if let Some(d) = r
+                        .dns
+                        .iter()
+                        .find(|d| d.trim().parse::<std::net::Ipv6Addr>().is_err())
+                    {
+                        bail!("DNS-servern \"{d}\" är ingen IPv6-adress.");
+                    }
+                }
+            }
             if let Some(g) = vm_gateway
                 && !g.trim().is_empty()
                 && g.trim().parse::<std::net::IpAddr>().is_err()
@@ -1199,6 +1243,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(on) = ipv6 {
                 n.ns.disable_ipv6 = !*on;
                 parts.push(format!("IPv6 {}", if *on { "på" } else { "avstängt" }));
+            }
+            if let Some(list) = router_advertisements {
+                n.ns.ra = list.clone();
+                parts.push(format!("IPv6-annonser ({})", list.len()));
             }
             if let Some(f) = forwarding {
                 n.ns.forwarding = *f;

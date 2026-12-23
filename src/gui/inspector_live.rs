@@ -2058,6 +2058,10 @@ pub(super) fn dhcp_section(
         });
     }
 
+    if kind == NodeKind::Router {
+        ra_section(ui, n, id, &name, &ifs, info, actions);
+    }
+
     // Live: lån och logg.
     let serving = !n.ns.dhcp_servers.is_empty();
     if serving {
@@ -2155,6 +2159,139 @@ pub(super) fn dhcp_section(
                     }
                 }
             });
+    }
+}
+
+/// Router advertisements och DHCPv6 på en router.
+fn ra_section(
+    ui: &mut egui::Ui,
+    n: &mut crate::model::Node,
+    id: NodeId,
+    name: &str,
+    ifs: &[(String, Vec<String>)],
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    heading(ui, "IPv6: annonser och DHCPv6");
+    ui.weak("Routern skickar router advertisements, så att datorerna i nätet får adress och standardgateway. Gränssnittet måste ha en IPv6-adress med /64.");
+    let mut del = None;
+    for (i, s) in n.ns.ra.iter_mut().enumerate() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("Gränssnitt");
+                egui::ComboBox::from_id_salt(("ra_if", id, i))
+                    .selected_text(if s.iface.is_empty() { "välj…" } else { &s.iface })
+                    .show_ui(ui, |ui| {
+                        for (nm, _) in ifs {
+                            ui.selectable_value(&mut s.iface, nm.clone(), nm);
+                        }
+                    });
+                if ui.small_button("×").on_hover_text("Sluta annonsera").clicked() {
+                    del = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut s.dhcp6, false, "SLAAC");
+                ui.selectable_value(&mut s.dhcp6, true, "DHCPv6");
+            });
+            egui::Grid::new(("ra_grid", id, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    if s.dhcp6 {
+                        for (label, value, hint) in [
+                            ("Pool, första", &mut s.pool_start, "fd00:10::100"),
+                            ("Pool, sista", &mut s.pool_end, "fd00:10::1ff"),
+                        ] {
+                            ui.label(label);
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .desired_width(190.0)
+                                    .hint_text(hint),
+                            );
+                            ui.end_row();
+                        }
+                    }
+                    ui.label("DNS");
+                    let key = egui::Id::unique(("ra_dns", id, i));
+                    if let Some(v) = buf_edit(
+                        ui,
+                        key,
+                        &s.dns,
+                        |a| a.join(", "),
+                        |t| Some(parse_addrs(t)),
+                        "fd00:10::53",
+                        190.0,
+                    ) {
+                        s.dns = v;
+                    }
+                    ui.end_row();
+                });
+        });
+    }
+    if let Some(i) = del {
+        n.ns.ra.remove(i);
+    }
+    if ui.button("+ Annonsera på ett gränssnitt").clicked() {
+        let first = ifs
+            .iter()
+            .find(|(_, a)| a.iter().any(|a| a.contains(':')))
+            .or(ifs.first());
+        n.ns.ra.push(crate::model::RaServer {
+            iface: first.map(|(n, _)| n.clone()).unwrap_or_default(),
+            ..Default::default()
+        });
+        n.ns.disable_ipv6 = false;
+    }
+    if n.ns.ra.iter().any(|s| s.dhcp6) {
+        let (_, leasefile, _) = dhcp::ra_paths(name);
+        egui::CollapsingHeader::new(RichText::new("Utdelade IPv6-adresser").strong())
+            .id_salt(("leases6", id))
+            .show(ui, |ui| {
+                if !info.applied {
+                    ui.weak("Nätet är inte byggt.");
+                    return;
+                }
+                let key = format!("leases6:{id:?}");
+                want(actions, key.clone(), vec!["cat".into(), leasefile.clone()], 2000);
+                match info.reads.get(&key) {
+                    Some(o) if o.error.is_none() => {
+                        let leases = dhcp::parse_leases6(&o.text);
+                        if leases.is_empty() {
+                            ui.weak("Inga adresser utdelade än.");
+                        } else {
+                            table(
+                                ui,
+                                ("lease6_g", id),
+                                &["Adress", "Namn", "Går ut"],
+                                leases
+                                    .iter()
+                                    .map(|l| {
+                                        vec![
+                                            mono(&l.ip),
+                                            RichText::new(if l.hostname.is_empty() {
+                                                "-"
+                                            } else {
+                                                &l.hostname
+                                            }),
+                                            RichText::new(lease_left(l.expires)).weak(),
+                                        ]
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    Some(_) => {
+                        ui.weak("Inga adresser än (lånefilen finns inte).");
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+            });
+    }
+    if n.ns.ra.iter().any(|s| !s.dhcp6) {
+        ui.weak("Med SLAAC väljer datorerna själva sina adresser. De syns under respektive dator och i routerns grannlista.");
     }
 }
 

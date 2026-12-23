@@ -2,7 +2,7 @@
 //! byggs i kärnan.
 
 use natlabb::control::{self, Edit};
-use natlabb::model::{NodeId, NodeKind, Route, Topology};
+use natlabb::model::{Auto6, NodeId, NodeKind, RaServer, Route, Topology};
 use natlabb::pathtrace::{self, Outcome, Problem};
 use natlabb::plan::{self, PlanOptions};
 use natlabb::{overview, packetflow, validate};
@@ -200,5 +200,111 @@ fn oversikten_visar_bada_familjerna() {
         overview::groups(&t)
             .iter()
             .any(|g| g.label == "10.1.0.0/24, fd00:1::/64")
+    );
+}
+
+/// `pc1` får adressen av `r1`, med SLAAC eller DHCPv6.
+fn auto(dhcp6: bool) -> (Topology, NodeId, NodeId) {
+    let (mut t, pc1, pc2) = dual();
+    let r = t.nodes.iter_mut().find(|n| n.name == "r1").unwrap();
+    r.ns.ra = vec![RaServer {
+        iface: "eth0".into(),
+        dhcp6,
+        pool_start: if dhcp6 {
+            "fd00:1::100".into()
+        } else {
+            String::new()
+        },
+        pool_end: if dhcp6 {
+            "fd00:1::1ff".into()
+        } else {
+            String::new()
+        },
+        ..Default::default()
+    }];
+    for l in &mut t.links {
+        for ep in [&mut l.a, &mut l.b] {
+            if ep.node == pc1 {
+                ep.iface.addrs.retain(|a| !a.contains(':'));
+                ep.iface.auto6 = if dhcp6 { Auto6::Dhcp6 } else { Auto6::Slaac };
+            }
+        }
+    }
+    t.node_mut(pc1).unwrap().ns.gateway6.clear();
+    (t, pc1, pc2)
+}
+
+#[test]
+fn planen_startar_annonser_och_klienter() {
+    let (t, ..) = auto(false);
+    let v = lines(&t);
+    let has = |s: &str| v.iter().any(|l| l.contains(s));
+    assert!(has("--enable-ra"));
+    assert!(has("--dhcp-range=set:r0,fd00:1::,ra-only,64,3600s"));
+    assert!(has(
+        "net/ipv6/conf/eth0/accept_ra=1 net/ipv6/conf/eth0/autoconf=1"
+    ));
+    assert!(!has("dhclient -6"));
+
+    let (t, ..) = auto(true);
+    let v = lines(&t);
+    let has = |s: &str| v.iter().any(|l| l.contains(s));
+    assert!(has("--dhcp-range=set:r0,fd00:1::100,fd00:1::1ff,64,3600s"));
+    assert!(has("net/ipv6/conf/eth0/autoconf=0"));
+    assert!(has("dhclient -6 -nw"));
+}
+
+#[test]
+fn allow_godtar_bara_de_tva_sysctl_nycklarna() {
+    let (t, ..) = auto(true);
+    let ok = |cmd: &str| {
+        let argv: Vec<String> = cmd.split(' ').map(String::from).collect();
+        natlabb::allow::check(&argv).is_ok()
+    };
+    for c in plan::build_plan(&t, &PlanOptions::default()).cmds() {
+        natlabb::allow::check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+    }
+    assert!(ok(
+        "ip netns exec pc1 sysctl -w net/ipv6/conf/eth0.10/accept_ra=2"
+    ));
+    assert!(!ok("ip netns exec pc1 sysctl -w net/ipv6/conf/eth0/forwarding=1"));
+    assert!(!ok("sysctl -w net/ipv6/conf/eth0/accept_ra=1"));
+    assert!(!ok(
+        "ip netns exec pc1 sysctl -w net/ipv6/conf/../../x/accept_ra=1"
+    ));
+}
+
+#[test]
+fn vagen_antar_adressen_fran_routern() {
+    for dhcp6 in [false, true] {
+        let (t, pc1, _) = auto(dhcp6);
+        let tr = pathtrace::trace(&t, pc1, "fd00:2::10", None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{:?}", tr.findings);
+    }
+}
+
+#[test]
+fn validate_annonser() {
+    let (mut t, ..) = auto(false);
+    assert!(validate::validate(&t).is_empty(), "{:?}", validate::validate(&t));
+    let r = t.nodes.iter_mut().find(|n| n.name == "r1").unwrap();
+    r.ns.ra.clear();
+    assert!(
+        validate::validate(&t)
+            .iter()
+            .any(|p| p.message.contains("ingen router annonserar"))
+    );
+    let r = t.nodes.iter_mut().find(|n| n.name == "r1").unwrap();
+    r.ns.ra = vec![RaServer {
+        iface: "eth0".into(),
+        dhcp6: true,
+        pool_start: "fd00:9::1".into(),
+        pool_end: "fd00:9::2".into(),
+        ..Default::default()
+    }];
+    assert!(
+        validate::validate(&t)
+            .iter()
+            .any(|p| p.message.contains("utanför"))
     );
 }

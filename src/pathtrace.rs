@@ -27,7 +27,7 @@
 //! godkänner innan de görs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use anyhow::{Result, bail};
 
@@ -37,8 +37,8 @@ use crate::firewall;
 use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
 use crate::ipsec;
 use crate::model::{
-    FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, PortSecurity, PortSecurityAction,
-    ServiceEngine, Topology, VlanMode, is_v6, mac_normalized,
+    Auto6, FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, PortSecurity, PortSecurityAction,
+    RaServer, ServiceEngine, Topology, VlanMode, is_v6, mac_normalized,
 };
 use crate::portsecurity;
 use crate::vpn;
@@ -261,6 +261,8 @@ struct If3 {
     /// Avläst: gränssnittet är nere i kärnan trots att det är på i ritningen.
     live_down: Option<String>,
     dhcp: bool,
+    /// IPv6-adressen kommer från routern. `Off` när IPv6 är avstängt.
+    auto6: Auto6,
     /// Adressen är antagen från DHCP-poolen.
     assumed: bool,
 }
@@ -300,6 +302,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                     up: true,
                     live_down: None,
                     dhcp: false,
+                    auto6: Auto6::Off,
                     assumed: false,
                 }),
                 NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
@@ -320,6 +323,11 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                         up: ep.iface.up,
                         live_down: None,
                         dhcp: ep.iface.dhcp,
+                        auto6: if n.ns.disable_ipv6 {
+                            Auto6::Off
+                        } else {
+                            ep.iface.auto6
+                        },
                         assumed: false,
                     });
                     for sub in &ep.iface.vlans {
@@ -333,6 +341,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                             up: ep.iface.up,
                             live_down: None,
                             dhcp: false,
+                            auto6: Auto6::Off,
                             assumed: false,
                         });
                     }
@@ -500,6 +509,7 @@ fn set_device(
         gateway,
         gateway6: None,
         ipv6: None,
+        router_advertisements: None,
         forwarding,
         nft: None,
         nat_iface: None,
@@ -593,6 +603,7 @@ fn edit_iface(
         up,
         vlan,
         bridged: None,
+        auto6: None,
         port_security: None,
         port_security_max_macs: None,
         port_security_allowed: None,
@@ -621,6 +632,7 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         up: None,
         vlan: None,
         bridged: None,
+        auto6: None,
         port_security: None,
         port_security_max_macs: (max != cfg.max_macs).then_some(max),
         port_security_allowed: Some(allowed),
@@ -681,6 +693,8 @@ struct Ctx<'a> {
     extra: Vec<Finding>,
     /// Standardgateway från DHCP-servern, per gränssnitt (index i `ifs`).
     dhcp_gw: HashMap<usize, Ipv4Addr>,
+    /// IPv6-standardgateway från routerns annonser, per gränssnitt.
+    auto6_gw: HashMap<usize, Ipv6Addr>,
     /// VPN-tunnlar mellan gateways, en per riktning och kabel.
     vpns: Vec<VpnLink>,
 }
@@ -705,10 +719,12 @@ impl<'a> Ctx<'a> {
             seg_of,
             extra: Vec::new(),
             dhcp_gw: HashMap::new(),
+            auto6_gw: HashMap::new(),
             vpns,
         };
         c.apply_live();
         c.assume_dhcp();
+        c.assume_auto6();
         c
     }
 
@@ -778,13 +794,19 @@ impl<'a> Ctx<'a> {
                 }
             } else {
                 let off = self.t.node(f.node).is_some_and(|n| n.ns.disable_ipv6);
+                // Adresser som routern ger finns bara i kärnan.
+                let auto = !f.auto6.is_off();
                 let mut a: Vec<_> = f
                     .addrs
                     .iter()
                     .copied()
-                    .filter(|x| !(off && x.0.is_ipv6()))
+                    .filter(|x| !((off || auto) && x.0.is_ipv6()))
                     .collect();
-                let mut b = live_addrs.clone();
+                let mut b: Vec<_> = live_addrs
+                    .iter()
+                    .copied()
+                    .filter(|x| !(auto && x.0.is_ipv6()))
+                    .collect();
                 a.sort();
                 b.sort();
                 if a != b {
@@ -806,9 +828,103 @@ impl<'a> Ctx<'a> {
                             vec![],
                         ),
                     );
-                    me.addrs = live_addrs;
+                    me.addrs = live_addrs.clone();
+                }
+                if auto {
+                    for &(ip, len) in live_addrs.iter().filter(|x| x.0.is_ipv6()) {
+                        // DHCPv6 ger /128; nätet i övrigt kommer från annonsen.
+                        let len = if len == 128 { 64 } else { len };
+                        if !me.addrs.iter().any(|a| a.0 == ip) {
+                            me.addrs.push((ip, len));
+                        }
+                    }
                 }
             }
+        }
+        self.extra.extend(extra);
+    }
+
+    /// Routern som annonserar på gränssnittet `i`s nät, med dess adress där.
+    fn advertiser(&self, i: usize, dhcp6: Option<bool>) -> Option<(NodeId, RaServer, Ipv6Addr)> {
+        let f = &self.ifs[i];
+        let seg = *self.seg_of.get(&f.key())?;
+        for e in &self.segs[seg].ends {
+            let Some(sif) = self.ifs.iter().find(|x| x.key() == *e && x.node != f.node) else {
+                continue;
+            };
+            let Some(sn) = self.t.node(sif.node).filter(|n| !n.ns.disable_ipv6) else {
+                continue;
+            };
+            let Some(ra) = sn
+                .ns
+                .ra
+                .iter()
+                .find(|r| r.iface == sif.name && dhcp6.is_none_or(|d| r.dhcp6 == d))
+            else {
+                continue;
+            };
+            let ip = sif.addrs.iter().find_map(|a| match a.0 {
+                IpAddr::V6(x) if !x.is_unicast_link_local() => Some(x),
+                _ => None,
+            });
+            if let Some(ip) = ip {
+                return Some((sif.node, ra.clone(), ip));
+            }
+        }
+        None
+    }
+
+    /// Antar adresser för gränssnitt som får IPv6 av en router men inte har
+    /// någon (nätet är inte byggt).
+    fn assume_auto6(&mut self) {
+        let mut extra = Vec::new();
+        let mut used: HashMap<(NodeId, String), u128> = HashMap::new();
+        for i in 0..self.ifs.len() {
+            let f = self.ifs[i].clone();
+            if f.auto6.is_off() {
+                continue;
+            }
+            let Some((router, ra, gw)) = self.advertiser(i, Some(f.auto6 == Auto6::Dhcp6)) else {
+                continue;
+            };
+            self.auto6_gw.insert(i, gw);
+            if f.addrs.iter().any(|a| a.0.is_ipv6()) {
+                continue;
+            }
+            let k = used.entry((router, ra.iface.clone())).or_insert(0);
+            // Med SLAAC beror adressen på kortets MAC, så en påhittad får duga.
+            let first = if f.auto6 == Auto6::Dhcp6 {
+                match ra.pool_start.trim().parse::<Ipv6Addr>() {
+                    Ok(a) => u128::from(a),
+                    Err(_) => continue,
+                }
+            } else {
+                u128::from(crate::dhcp::prefix6(gw, 64)) | 0x1000
+            };
+            let ip = IpAddr::V6(Ipv6Addr::from(first + *k));
+            *k += 1;
+            self.ifs[i].addrs.push((ip, 64));
+            self.ifs[i].assumed = true;
+            extra.push(
+                finding(
+                    Certainty::Hypothesis,
+                    Problem::Other,
+                    Some(f.node),
+                    format!(
+                        "{} {} får sin adress med {} av {}. Jag antar {}.",
+                        self.name(f.node),
+                        f.name,
+                        f.auto6.label(),
+                        self.name(router),
+                        cidr(ip, 64),
+                    ),
+                )
+                .with(
+                    vec![],
+                    "Bygg nätet och läs av för att se den riktiga adressen.",
+                    vec![],
+                ),
+            );
         }
         self.extra.extend(extra);
     }
@@ -996,7 +1112,7 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .filter(|r| r.table.is_empty() || r.table == "main")
             {
-                let via = r.via.parse::<IpAddr>().ok();
+                let mut via = r.via.parse::<IpAddr>().ok();
                 let (net, len) = if r.dst == "default" {
                     (unspecified(via.is_some_and(|v| v.is_ipv6())), 0)
                 } else if let Some((ip, len)) = parse_cidr(&r.dst) {
@@ -1007,6 +1123,16 @@ impl<'a> Ctx<'a> {
                     continue;
                 };
                 let dev = (!r.dev.is_empty()).then_some(r.dev.as_str());
+                // Rutter ur en annons pekar på routerns länklokala adress;
+                // byt till dess vanliga adress i nätet, som går att följa.
+                if matches!(via, Some(IpAddr::V6(v)) if v.is_unicast_link_local())
+                    && let Some((_, _, gw)) = mine
+                        .iter()
+                        .find(|i| Some(self.ifs[**i].name.as_str()) == dev)
+                        .and_then(|i| self.advertiser(*i, None))
+                {
+                    via = Some(gw.into());
+                }
                 // En rutt genom en VPN-tunnel går ut på kabeln till den andra
                 // gatewayn, oavsett vad kärnan kallar gränssnittet (`wg0`/`tun0`).
                 // Välj den tunnel vars nät rutten gäller, när en gateway har
@@ -1152,6 +1278,16 @@ impl<'a> Ctx<'a> {
                             Some(IpAddr::V4(*g)),
                             Some(&self.ifs[i].name.clone()),
                             "DHCP, antagen",
+                        );
+                    }
+                    if let Some(g) = self.auto6_gw.get(&i)
+                        && node.ns.gateway6.trim().is_empty()
+                    {
+                        add(
+                            "default",
+                            Some(IpAddr::V6(*g)),
+                            Some(&self.ifs[i].name.clone()),
+                            "routerns annons, antagen",
                         );
                     }
                 }

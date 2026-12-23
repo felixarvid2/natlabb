@@ -12,7 +12,7 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::model::{
-    Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
+    Appliance, Auto6, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
     Placement, Route, SubIface, Topology, VlanMode, Vxlan,
 };
 use crate::plan;
@@ -1275,6 +1275,18 @@ fn iface_fields(
                 ui.label("");
                 ui.checkbox(&mut iface.dhcp, "Hämta adress med DHCP")
                     .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
+                ui.end_row();
+
+                ui.label("IPv6 automatiskt");
+                egui::ComboBox::from_id_salt(("auto6", key))
+                    .selected_text(iface.auto6.label())
+                    .show_ui(ui, |ui| {
+                        for a in [Auto6::Off, Auto6::Slaac, Auto6::Dhcp6] {
+                            ui.selectable_value(&mut iface.auto6, a, a.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("SLAAC: enheten bildar sin adress av routerns annonser. DHCPv6: adressen hämtas från routern. IPv6 måste vara påslaget i enheten");
                 ui.end_row();
             }
 

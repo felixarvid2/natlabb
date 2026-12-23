@@ -1161,6 +1161,9 @@ pub struct NsConfig {
     /// DHCP-relä (ip helper-address): vidarebefordrar DHCP från `ifaces` till `server`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_relay: Option<DhcpRelay>,
+    /// Router advertisements och DHCPv6 per gränssnitt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ra: Vec<RaServer>,
     /// Namnservrarna i nodens egen `resolv.conf`. Planen skriver dem till
     /// `/etc/netns/<nod>/resolv.conf`, som `ip netns exec` använder i nodens
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
@@ -1190,6 +1193,57 @@ pub struct DhcpServer {
     /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
     #[serde(default)]
     pub lease_secs: u32,
+}
+
+/// Router advertisements (och vid behov DHCPv6) på ett gränssnitt. Prefixet
+/// tas ur gränssnittets egen IPv6-adress, som måste vara ett /64.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct RaServer {
+    /// Gränssnittet routern annonserar på, t.ex. `eth0` eller `eth0.10`.
+    pub iface: String,
+    /// Sant: adresserna delas ut med DHCPv6 ur poolen. Falskt: klienterna
+    /// väljer själva sin adress (SLAAC).
+    #[serde(default)]
+    pub dhcp6: bool,
+    /// Första och sista adressen som delas ut med DHCPv6, t.ex. `fd00:10::100`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool_start: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool_end: String,
+    /// DNS-servrar (IPv6) till klienterna. Tom = ingen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<String>,
+    /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
+    #[serde(default)]
+    pub lease_secs: u32,
+}
+
+/// Hur ett gränssnitt får sin IPv6-adress av sig självt.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Auto6 {
+    /// Bara de fasta adresserna.
+    #[default]
+    Off,
+    /// Adressen bildas av routerns router advertisements.
+    Slaac,
+    /// Adressen hämtas med DHCPv6.
+    Dhcp6,
+}
+
+impl Auto6 {
+    pub fn is_off(&self) -> bool {
+        *self == Auto6::Off
+    }
+
+    /// Namnet i gränssnittet och i felmeddelanden.
+    pub fn label(self) -> &'static str {
+        match self {
+            Auto6::Off => "Av",
+            Auto6::Slaac => "SLAAC",
+            Auto6::Dhcp6 => "DHCPv6",
+        }
+    }
 }
 
 /// DHCP-relä (som `ip helper-address` i Cisco).
@@ -1232,6 +1286,7 @@ impl Default for NsConfig {
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
+            ra: Vec::new(),
             nameservers: Vec::new(),
             services: Vec::new(),
         }
@@ -1637,6 +1692,9 @@ pub struct Iface {
     /// nätet byggs). `addrs` används inte då.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dhcp: bool,
+    /// Få en IPv6-adress av routern (SLAAC eller DHCPv6).
+    #[serde(default, skip_serializing_if = "Auto6::is_off")]
+    pub auto6: Auto6,
     /// Port security på en port i en switch. `None` = av: porten lär sig
     /// alla MAC-adresser som vanligt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1829,11 +1887,13 @@ impl Topology {
     /// eller subgränssnitt, en IPv6-gateway eller en IPv6-rutt?
     pub fn uses_ipv6(&self, id: NodeId) -> bool {
         let Some(n) = self.node(id) else { return false };
-        is_v6(&n.ns.gateway6)
+        !n.ns.ra.is_empty()
+            || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)
             || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
             || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {
-                ep.iface.addrs.iter().any(|a| is_v6(a))
+                !ep.iface.auto6.is_off()
+                    || ep.iface.addrs.iter().any(|a| is_v6(a))
                     || ep.iface.vlans.iter().any(|v| v.addrs.iter().any(|a| is_v6(a)))
             })
     }

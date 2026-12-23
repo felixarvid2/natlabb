@@ -13,8 +13,8 @@ use crate::dns;
 use crate::ids;
 use crate::ipsec;
 use crate::model::{
-    Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
-    Vxlan, is_v6,
+    Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
+    VlanMode, Vxlan, is_v6,
 };
 use crate::portsecurity;
 use crate::services;
@@ -295,12 +295,53 @@ fn dhcp_client_ifaces(t: &Topology, n: &Node) -> Vec<String> {
         .collect()
 }
 
-/// Kör noden några DHCP-processer (server, relä eller klient)?
+/// Noders gränssnitt (med namnet i kärnan) som tar emot router advertisements.
+fn auto6_ifaces(t: &Topology, n: &Node) -> Vec<(String, Auto6)> {
+    if !t.ipv6_on(n.id) {
+        return Vec::new();
+    }
+    t.links_of(n.id)
+        .filter_map(|l| {
+            let (me, other) = l.ends_for(n.id)?;
+            if me.iface.auto6.is_off() {
+                return None;
+            }
+            Some((t.placement(me, other)?.ifname, me.iface.auto6))
+        })
+        .collect()
+}
+
+/// Kör noden några DHCP-processer (server, relä eller klient), eller tar
+/// den emot router advertisements?
 fn has_dhcp(t: &Topology, n: &Node) -> bool {
     n.creates_netns()
         && (!n.ns.dhcp_servers.is_empty()
             || n.ns.dhcp_relay.is_some()
+            || (t.ipv6_on(n.id) && !n.ns.ra.is_empty())
+            || !auto6_ifaces(t, n).is_empty()
             || !dhcp_client_ifaces(t, n).is_empty())
+}
+
+/// Gränssnittets första globala IPv6-adress (med prefix).
+fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
+    let global = |v: &[String]| {
+        v.iter()
+            .map(|a| a.trim())
+            .find(|a| dhcp::split_cidr6(a).is_some_and(|(ip, _)| !ip.is_unicast_link_local()))
+            .map(String::from)
+    };
+    t.links_of(n.id).find_map(|l| {
+        let (me, other) = l.ends_for(n.id)?;
+        let p = t.placement(me, other)?;
+        if p.ifname == ifname {
+            return global(&me.iface.addrs);
+        }
+        me.iface
+            .vlans
+            .iter()
+            .find(|sub| sub.name(&p.ifname) == ifname)
+            .and_then(|sub| global(&sub.addrs))
+    })
 }
 
 /// Kör noden några tjänster (t.ex. en webbserver)?
@@ -1106,6 +1147,22 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         for i in dhcp_client_ifaces(t, n) {
             c.push(in_ns_v(ns, dhcp::client_argv(client, &n.name, &i)));
         }
+        if t.ipv6_on(n.id)
+            && let Some(a) = dhcp::ra_argv_with(n, &|i| iface_cidr6(t, n, i))
+        {
+            c.push(in_ns_v(ns, a));
+        }
+        let auto = auto6_ifaces(t, n);
+        if auto.iter().any(|(_, a)| *a == Auto6::Dhcp6) {
+            c.push(cmd_v(dhcp::setup6_argv()));
+        }
+        for (i, mode) in auto {
+            let autoconf = mode == Auto6::Slaac;
+            c.push(in_ns_v(ns, dhcp::accept_ra_argv(&i, autoconf, n.ns.forwarding)));
+            if mode == Auto6::Dhcp6 {
+                c.push(in_ns_v(ns, dhcp::client6_argv(&n.name, &i)));
+            }
+        }
     }
     steps.extend(step("DHCP", c));
 
@@ -1275,7 +1332,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // DHCP-inställningar startar bara om DHCP-processerna, inte noden.
                 o2.ns.dhcp_servers = n.ns.dhcp_servers.clone();
                 o2.ns.dhcp_relay = n.ns.dhcp_relay.clone();
-                if o.ns.dhcp_servers != n.ns.dhcp_servers || o.ns.dhcp_relay != n.ns.dhcp_relay {
+                o2.ns.ra = n.ns.ra.clone();
+                if o.ns.dhcp_servers != n.ns.dhcp_servers
+                    || o.ns.dhcp_relay != n.ns.dhcp_relay
+                    || o.ns.ra != n.ns.ra
+                {
                     dhcp_changed.insert(o.id);
                 }
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
@@ -1499,6 +1560,16 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         for i in dhcp_client_ifaces(t, n) {
             let (pid, leases) = dhcp::client_paths(&n.name, &i);
             stop(pid, &[leases]);
+        }
+        if !n.ns.ra.is_empty() {
+            let (pid, leases, log) = dhcp::ra_paths(&n.name);
+            stop(pid, &[leases, log]);
+        }
+        for (i, mode) in auto6_ifaces(t, n) {
+            if mode == Auto6::Dhcp6 {
+                let (pid, leases) = dhcp::client6_paths(&n.name, &i);
+                stop(pid, &[leases]);
+            }
         }
     }
     if any && all {

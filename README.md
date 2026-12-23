@@ -655,7 +655,9 @@ Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir r
 - Routrar med vidarebefordran på skickar vidare båda familjerna. Adresserna går att använda direkt efter bygget (grannkontrollen DAD är avstängd i labbet).
 - Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. NAT och portvidarebefordran finns bara i IPv4; standardbrandväggen nekar IPv6 in från WAN.
 - **Följ vägen**, **Sök fel** och paketflödet hanterar båda familjerna. För IPv6 visas grannupptäckten (ND) i stället för ARP. Har en enhet IPv6-inställningar medan IPv6 är avstängt varnar Nätlabb, med en knapp som slår på det.
-- Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), adresser ges automatiskt bara i IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
+- **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
+- **DHCPv6-klienten fungerar inte när AppArmor skyddar `dhclient`** (som i Ubuntu): profilen låter den inte köra Nätlabbs skript eller skriva sina filer, så datorn får ingen adress. Det gäller även IPv4-klienten. Använd SLAAC där.
+- Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), automatisk adressering ger bara IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
 
 ## Felsök nätet
 
