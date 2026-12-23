@@ -756,17 +756,29 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - Finns redan, gör inte om: DHCP-relä (`NsConfig::dhcp_relay`), kryssrutan för STP på switchar
   (`switch.stp`) och export av ritningen till SVG och PNG (`src/export.rs`).
 
-- [ ] (claimed: claude) Dynamisk routing med FRR: OSPF i modellen och planen.
+- [x] Dynamisk routing med FRR: OSPF i modellen och planen.
   Fält i `NsConfig` för OSPF (router-id, och per gränssnitt area, kostnad och passivt läge).
   En ny fil, `src/frr.rs`, skriver konfigurationen och startar `zebra` och `ospfd` per router, med egna
   sockets, pid-filer och loggar per nod så att flera routrar och värdens egen FRR inte krockar.
   `validate` varnar för dubbla router-id, olika area på samma länk och gränssnitt som saknas.
   Riktigt test: tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen
   när en länk stängs av.
-- [ ] (claimed: claude) OSPF i gränssnittet, CLI/MCP och mall.
+  Klart: `NsConfig.routing.ospf`, `src/frr.rs` (zebra och ospfd per nod under `/run/natlabb/frr/<nod>/`,
+  i egen mountnamnrymd så att värdens `/run/frr` inte rörs), plan med undo, diff och nedrivning,
+  `allow.rs`, varningar, förhandsgranskning, `deps.rs`, `Suggests`, CI och README. Ändrade
+  OSPF-inställningar startar bara om demonerna. `tests/real_frr.rs` kördes i VM (FRR 8.4, inte hoppat
+  över). Begränsningar: bara OSPFv2, inget lösenord på grannskapen, ingen omfördelning av statiska
+  rutter utöver standardrutten; inte provat med FRR 10. Gränssnitt i ritningen kommer i nästa uppgift.
+- [x] OSPF i gränssnittet, CLI/MCP och mall.
   Inspektorn får fälten. Liveinfon visar grannar med tillstånd och de rutter som OSPF gett, och
   routingtabellen märker dem. `Edit::SetDevice` och MCP-schemat får samma fält. Mall "OSPF med tre
   routrar" och ett README-avsnitt.
+  Klart: inspektorns sektion **Dynamisk routing** och **OSPF-grannar** (`src/gui/inspector_routing.rs`),
+  rutter märkta OSPF i routingtabellen och `natlabb routes`, `Edit::SetDevice` och MCP-schemat
+  (`ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate`, `ospf_hello`), mallen `ospf`
+  och README. Riktigt test av mallen, grannskriptet och `inspect::collect` i `tests/real_frr.rs`
+  kördes i VM. Gränssnittet är inte provat för hand. Någon egen CLI-kommandorad för att ändra
+  OSPF finns inte (CLI:t ändrar inga enheter); felsökning och `pathtrace` hör till en senare uppgift.
 - [ ] (claimed: claude) BGP och RIP med FRR.
   BGP: eget AS-nummer, grannar (adress och AS) och annonserade nät. RIP version 2: vilka gränssnitt
   som deltar. Samma ramverk som OSPF. Validering, inspektor, liveinfo (sessionernas tillstånd),
@@ -808,15 +820,26 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`
   varnar för en loop utan STP. Nytt felsökningsuppdrag med en loop; det riktiga testet får inte
   dränka datorn i trafik, så begränsa stormen och riv alltid nätet. CLI/MCP och README.
-- [ ] (claimed: claude) E-postserver (Postfix och Dovecot).
+- [x] E-postserver (Postfix och Dovecot).
   Tjänst och enhetstyp "E-postserver" med domän och brevlådor. Den samspelar med DNS-serverns
   MX-poster. Lösenord loggas aldrig och visas inte i förhandsgranskningen. Mall med två domäner, CLI/MCP
   och README. Riktigt test: ett brev skickas mellan domänerna och läses med IMAP. Servern får aldrig
   skicka post ut från labbet via datorns egen e-post.
-- [ ] (claimed: claude) Katalogtjänst (OpenLDAP).
+  Klart: `ServiceKind::Mail`, `src/mail.rs`, palettposten "E-postserver" och mallen `epost`.
+  Postfix och Dovecot körs i en egen mountnamnrymd (tjänstekatalogen över `/etc/postfix`,
+  `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`). Brev går
+  bara till e-postservrarnas domäner och adresser i ritningen. Begränsningar: SMTP 25 och IMAP
+  143 kan inte ändras, ingen TLS, högst 20 brevlådor, brevlådorna töms vid ombyggnad.
+  `tests/real_mail.rs` kördes i VM:en (Ubuntu 24.04) utan `SKIPPAR`.
+- [x] Katalogtjänst (OpenLDAP).
   Tjänst och enhetstyp "Katalogserver" med bas-DN, användare och grupper som redigeras i inspektorn.
   Lösenord hanteras som i databasservern. CLI/MCP, README och ett riktigt test som loggar in och söker
   från en annan dator.
+  Klart: `ServiceKind::Ldap`, `src/ldap.rs` och palettposten "Katalogserver". slapd körs i en egen
+  mountnamnrymd (tjänstens filer över `/var/lib/ldap`), så AppArmor-profilen gäller.
+  Begränsningar: ingen TLS, inget administratörskonto, högst 20 användare och 10 grupper,
+  katalogen byggs om från labbfilen vid varje start. `tests/real_ldap.rs` kördes i VM:en
+  (Ubuntu 24.04, slapd under AppArmor) utan `SKIPPAR`.
 - [ ] (claimed: claude) RADIUS och 802.1X på switchportar.
   Tjänst "RADIUS-server" (FreeRADIUS) med användare, och 802.1X på portar i en Linux-brygga
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
