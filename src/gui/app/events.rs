@@ -57,7 +57,7 @@ impl App {
                     e.output.push('\n');
                 }
             }
-            Some(Route::Poll(_)) => {
+            Some(Route::Poll(_) | Route::Stp(_)) => {
                 if let Some(r) = &mut self.round {
                     let b = r.buf.entry(job).or_default();
                     b.push_str(&text);
@@ -134,6 +134,26 @@ impl App {
                     self.finish_round();
                 }
             }
+            Route::Stp(bridge) => {
+                let mut done = false;
+                if let Some(r) = &mut self.round
+                    && r.pending.remove(&job).is_some()
+                {
+                    let buf = r.buf.remove(&job).unwrap_or_default();
+                    if error.is_none() && code == Some(0) {
+                        match bridge {
+                            Some(name) => {
+                                r.stp.insert(name, crate::stp::parse_ovs(&buf));
+                            }
+                            None => r.stp.extend(crate::stp::parse_links(&buf)),
+                        }
+                    }
+                    done = r.pending.is_empty();
+                }
+                if done {
+                    self.finish_round();
+                }
+            }
             Route::Update(key) => self.install_exit(key, code, error),
             Route::Deps(key) => self.deps_exit(key, code, error),
             Route::Script => {
@@ -188,6 +208,7 @@ impl App {
             }
         }
         self.status = status;
+        self.stp = r.stp;
         self.ov_after_poll();
     }
 
@@ -232,12 +253,37 @@ impl App {
             pending: HashMap::new(),
             buf: HashMap::new(),
             map: StatusMap::new(),
+            stp: Default::default(),
             started: Instant::now(),
         };
         for ns in nss {
             let job = exec.spawn(status::query_argv(ns.as_deref()));
             round.pending.insert(job, ns.clone());
             self.routes.insert(job, Route::Poll(ns));
+        }
+        // Spanning tree läses bara av när någon switch kör det.
+        let mut kernel = false;
+        let mut queries = Vec::new();
+        for n in applied
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_switch() && n.switch.stp)
+        {
+            if n.kind == crate::model::NodeKind::OvsSwitch {
+                let argv = crate::stp::ovs_show_argv(n.switch.rstp, &n.name);
+                queries.push((Some(n.name.clone()), argv));
+            } else {
+                kernel = true;
+            }
+        }
+        if kernel {
+            let argv = ["ip", "-d", "-j", "link", "show"].map(String::from).to_vec();
+            queries.push((None, argv));
+        }
+        for (bridge, argv) in queries {
+            let job = exec.spawn(argv);
+            round.pending.insert(job, None);
+            self.routes.insert(job, Route::Stp(bridge));
         }
         self.round = Some(round);
     }

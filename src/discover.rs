@@ -510,6 +510,8 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         dhcp: false,
         auto6: Default::default(),
         port_security: None,
+        stp_cost: None,
+        stp_priority: None,
     }
 }
 

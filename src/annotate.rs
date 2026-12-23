@@ -180,8 +180,15 @@ fn pidfile(a: &[&str]) -> Option<String> {
     None
 }
 
+/// Namnet på processen bakom en pid-fil. Tjänsternas filer heter alla
+/// `service.pid`, så där får enheten och tjänstens nummer (`web1/s0`) vara med.
 fn base(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_string()
+    let mut parts = p.rsplit('/');
+    let file = parts.next().unwrap_or(p);
+    match (file, parts.next(), parts.next()) {
+        ("service.pid", Some(service), Some(node)) => format!("{node}/{service}"),
+        _ => file.to_string(),
+    }
 }
 
 fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
@@ -819,6 +826,22 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
             }
         }
         ("add-port", [br, p, ..]) => {
+            i.res = Some(Resource::new(ResKind::OvsPort, p, None));
+            i.effect = Effect::Create;
+            if !st.covered(None, br) {
+                i.undo = Some(s(&["ovs-vsctl", "--if-exists", "del-port", br, p]));
+            }
+            if let Some(m) = mark {
+                c.argv.extend(s(&[
+                    "--",
+                    "set",
+                    "port",
+                    p,
+                    &format!("external_ids:natlabb={}", ovs_value(m)),
+                ]));
+            }
+        }
+        ("add-bond", [br, p, ..]) => {
             i.res = Some(Resource::new(ResKind::OvsPort, p, None));
             i.effect = Effect::Create;
             if !st.covered(None, br) {

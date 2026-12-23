@@ -297,9 +297,9 @@ impl MacTable {
             return out;
         }
         ui.horizontal_wrapped(|ui| {
-            filter_box(ui, "MAC:", &mut self.mac_filter, 110.0);
-            filter_box(ui, "VLAN:", &mut self.vlan_filter, 40.0);
-            filter_box(ui, "Port:", &mut self.port_filter, 70.0);
+            filter_box(ui, "MAC:", &mut self.mac_filter, 72.0);
+            filter_box(ui, "VLAN:", &mut self.vlan_filter, 34.0);
+            filter_box(ui, "Port:", &mut self.port_filter, 50.0);
         });
         if self.entries.is_empty() {
             hint(
@@ -337,7 +337,7 @@ impl MacTable {
             .show(ui, |ui| {
                 egui::Grid::new("mac_table")
                     .striped(true)
-                    .spacing([14.0, 4.0])
+                    .spacing([8.0, 4.0])
                     .show(ui, |ui| {
                         for h in ["MAC", "VLAN", "Port", "Typ", "Ålder"] {
                             ui.label(RichText::new(h).strong());

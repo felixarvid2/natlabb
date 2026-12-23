@@ -13,6 +13,7 @@
 //!   men placeringen och inställningarna (adresser, brygga, VLAN) tas från
 //!   den andra ändens `Iface`.
 
+use crate::bond::BondMode;
 use crate::netem::Netem;
 use serde::{Deserialize, Serialize};
 
@@ -1771,6 +1772,17 @@ pub struct SwitchConfig {
     /// Spanning tree på Linuxbryggan eller i Open vSwitch.
     #[serde(default)]
     pub stp: bool,
+    /// RSTP i stället för STP (bara Open vSwitch).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rstp: bool,
+    /// Bryggprioritet (0 till 61440 i steg om 4096; lägst blir rot).
+    /// `None` = kärnans standard (32768).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u16>,
+    /// Forward delay i sekunder (4 till 30). `None` = 15. Kort tid gör att
+    /// portarna öppnar fortare i ett labb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_delay: Option<u8>,
     /// VXLAN-tunnlar som är portar i switchen (switchen ligger i värdens
     /// namnrymd, så `local` och `dev` hör till datorn själv). I Open vSwitch
     /// blir de `type=vxlan`-portar, som `vx-bos` i Nordvik.
@@ -1866,6 +1878,10 @@ pub struct Link {
     /// `None` = en vanlig kabel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netem: Option<Netem>,
+    /// Kabeln ingår i ett bond med de andra kablarna mellan samma enheter, se
+    /// `crate::bond`. `None` = en egen kabel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<BondMode>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1914,6 +1930,12 @@ pub struct Iface {
     /// alla MAC-adresser som vanligt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_security: Option<PortSecurity>,
+    /// Portens kostnad i spanning tree. `None` = efter hastigheten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stp_cost: Option<u32>,
+    /// Portens prioritet i spanning tree (0 till 240 i steg om 16). `None` = 128.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stp_priority: Option<u8>,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten
@@ -2186,6 +2208,7 @@ impl Topology {
     }
 
     pub fn remove_link(&mut self, id: LinkId) {
+        crate::bond::before_remove(self, id);
         self.links.retain(|l| l.id != id);
     }
 
@@ -2213,9 +2236,11 @@ impl Topology {
         };
         let a_bridged = bridged(self, a, b);
         let b_bridged = bridged(self, b, a);
+        let bond = crate::bond::inherited(self, a, b);
         self.links.push(Link {
             id,
             netem: None,
+            bond,
             a: Endpoint {
                 node: a,
                 iface: Iface {

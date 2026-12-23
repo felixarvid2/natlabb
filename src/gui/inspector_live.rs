@@ -71,6 +71,56 @@ pub(super) fn netem_status(
     }
 }
 
+/// Bondets kablar och vilka som bär trafik just nu, i ett byggt nät.
+pub(super) fn bond_status(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(g) = crate::bond::group_of(topo, id) else {
+        return;
+    };
+    if !info.applied {
+        return;
+    }
+    ui.label(RichText::new("Bondet just nu").italics());
+    for node in [g.a, g.b] {
+        let Some(n) = topo.node(node) else { continue };
+        let name = crate::bond::iface_name(topo, node, g.primary());
+        let ovs = crate::bond::is_ovs(topo, node);
+        let argv = if ovs {
+            crate::bond::ovs_show_argv(&name)
+        } else {
+            crate::bond::links_argv(n.netns())
+        };
+        let key = format!("bond:{}", argv.join(" "));
+        want(actions, key.clone(), argv, 2_000);
+        let text = match info.reads.get(&key) {
+            None => "läser ...".to_string(),
+            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
+            Some(o) => {
+                let members = if ovs {
+                    crate::bond::parse_ovs(&o.text)
+                } else {
+                    crate::bond::parse_links(&o.text, &name)
+                };
+                if members.is_empty() {
+                    "bondet finns inte".to_string()
+                } else {
+                    members
+                        .iter()
+                        .map(|m| format!("{} {}", m.name, if m.active { "aktiv" } else { "inte aktiv" }))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            }
+        };
+        ui.weak(format!("{} {name}: {text}", n.name));
+    }
+}
+
 /// IPv4-adress med prefix → (adress, prefix).
 fn parse_v4(s: &str) -> Option<(Ipv4Addr, u8)> {
     let (a, p) = s.split_once('/')?;
@@ -87,6 +137,7 @@ fn net_of(ip: Ipv4Addr, p: u8) -> (u32, u32) {
 
 /// Gränssnitt med adresser på en nod: (namn i kärnan, adresser), inklusive VLAN-subgränssnitt.
 pub(super) fn l3_ifaces(topo: &Topology, id: NodeId) -> Vec<(String, Vec<String>)> {
+    let topo = crate::bond::logical(topo);
     let mut v: Vec<(String, Vec<String>)> = Vec::new();
     for l in topo.links_of(id) {
         let Some((own, peer)) = l.ends_for(id) else {
@@ -640,6 +691,42 @@ pub(super) fn firewall_live_section(
         });
 }
 
+/// Rotbrygga och porttillstånd för en switch med spanning tree.
+pub(super) fn stp_section(ui: &mut egui::Ui, topo: &Topology, id: NodeId, info: &InspectorInfo<'_>) {
+    let Some(n) = topo.node(id) else { return };
+    if !info.applied || !n.kind.is_switch() || !n.switch.stp {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new("Spanning tree just nu").strong())
+        .id_salt(("stp", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(b) = info.stp.get(&n.name) else {
+                ui.weak("Inte avläst än.");
+                return;
+            };
+            if b.is_root {
+                ui.label("Den här switchen är rot.");
+            } else {
+                ui.label(format!("Rotbrygga: {}", b.root));
+            }
+            egui::Grid::new(("stp_ports", id))
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    for p in &b.ports {
+                        ui.monospace(&p.name);
+                        if crate::stp::is_blocked(&p.state) {
+                            ui.colored_label(red(ui), p.label());
+                        } else {
+                            ui.label(p.label());
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 /// Switchens MAC-adresstabell.
 pub(super) fn mac_section(
     ui: &mut egui::Ui,
@@ -983,6 +1070,10 @@ pub(super) fn services_section(
                         ui.label("Portar");
                         ui.label("SMTP 25, IMAP 143");
                         ui.end_row();
+                        return;
+                    }
+                    // Övervakaren frågar andra och lyssnar inte själv.
+                    if s.kind == ServiceKind::Monitor {
                         return;
                     }
                     ui.label(if s.kind == ServiceKind::Balancer {

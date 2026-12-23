@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use crate::bond;
 use crate::model::{
     Auto6, Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode,
     Vxlan, is_v6, mac_normalized,
 };
 use crate::netem::{self, Netem};
+use crate::stp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -29,6 +31,10 @@ pub struct Problem {
 /// Alla problem i topologin, fel först.
 pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
+    check_bonds(t, &mut out);
+    // Resten ser varje bond som en enda kabel.
+    let logical = bond::logical(t);
+    let t: &Topology = &logical;
     check_node_names(t, &mut out);
     check_links(t, &mut out);
     if t.links.iter().any(|l| l.netem_active().is_some()) && !netem::kernel_has_netem() {
@@ -41,6 +47,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     }
     check_interface_names(t, &mut out);
     check_trunk_vlans(t, &mut out);
+    check_stp(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_ra(t, &mut out);
@@ -207,6 +214,232 @@ fn check_netem(out: &mut Vec<Problem>, link: LinkId, q: &Netem, a: &Node, b: &No
         return;
     };
     warning(out, Some(a.id), Some(link), format!("{between}: {note}"));
+}
+
+/// Länkaggregeringen, på ritningen som den är (alla kablar).
+fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
+    if t.links.iter().all(|l| l.bond.is_none()) {
+        return;
+    }
+    let name = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let groups = bond::groups(t);
+    for l in t.links.iter().filter(|l| l.bond.is_some()) {
+        if t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
+            continue;
+        }
+        let between = format!("`{}` och `{}`", name(l.a.node), name(l.b.node));
+        if !bond::can_bond(t, l.a.node, l.b.node) {
+            error(
+                out,
+                None,
+                Some(l.id),
+                format!(
+                    "Kabeln mellan {between} kan inte ingå i ett bond: en virtuell maskin, en Azure-VM och ett befintligt gränssnitt har bara ett gränssnitt."
+                ),
+            );
+        } else if !groups.iter().any(|g| g.links.contains(&l.id)) {
+            warning(
+                out,
+                None,
+                Some(l.id),
+                format!(
+                    "Bondet mellan {between} har bara en kabel, så den byggs som en vanlig kabel. Lägg till en kabel till."
+                ),
+            );
+        }
+    }
+    // Alla namn i kärnan, med varje bonds gränssnitt, för dubbletter.
+    let mut used: BTreeMap<(Option<String>, String), u32> = BTreeMap::new();
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            if let Some(p) = t.placement(ep, peer) {
+                *used.entry((p.ns, p.ifname)).or_default() += 1;
+            }
+        }
+    }
+    for g in &groups {
+        let between = format!("`{}` och `{}`", name(g.a), name(g.b));
+        let links: Vec<_> = g.links.iter().filter_map(|id| t.link(*id)).collect();
+        if links.iter().any(|l| l.bond != Some(g.mode)) {
+            error(
+                out,
+                None,
+                Some(g.primary()),
+                format!("Kablarna i bondet mellan {between} har olika lägen. Välj samma på alla."),
+            );
+        }
+        if t.links.iter().any(|l| {
+            l.bond.is_none() && ((l.a.node, l.b.node) == (g.a, g.b) || (l.b.node, l.a.node) == (g.a, g.b))
+        }) {
+            warning(
+                out,
+                None,
+                Some(g.primary()),
+                format!("Mellan {between} finns en kabel utanför bondet, som blir en loop bredvid det."),
+            );
+        }
+        for node in [g.a, g.b] {
+            let ns = t.node(node).and_then(|n| n.netns().map(String::from));
+            let own = bond::iface_name(t, node, g.primary());
+            if used.contains_key(&(ns.clone(), own.clone())) {
+                error(
+                    out,
+                    Some(node),
+                    Some(g.primary()),
+                    format!(
+                        "Gränssnittsnamnet `{own}` behövs för bondet i `{}`. Döp om det andra.",
+                        name(node)
+                    ),
+                );
+            }
+            for l in &links {
+                let Some((ep, peer)) = l.ends_for(node) else {
+                    continue;
+                };
+                if ep.iface.port_security.is_some() && t.node(node).is_some_and(|n| n.kind.is_switch()) {
+                    error(
+                        out,
+                        Some(node),
+                        Some(l.id),
+                        format!(
+                            "Port security går inte att ha på en port i ett bond (`{}`).",
+                            name(node)
+                        ),
+                    );
+                }
+                // Den första kabelns namn kontrolleras inte i den logiska
+                // ritningen, så alla medlemmar kontrolleras här.
+                let Some(p) = t.placement(ep, peer) else {
+                    continue;
+                };
+                if let Some(why) = ifname_problem(&p.ifname) {
+                    error(
+                        out,
+                        Some(node),
+                        Some(l.id),
+                        format!("Gränssnittet `{}` är ogiltigt: {why}.", p.ifname),
+                    );
+                }
+                if used
+                    .get(&(p.ns.clone(), p.ifname.clone()))
+                    .is_some_and(|n| *n > 1)
+                {
+                    error(
+                        out,
+                        Some(node),
+                        Some(l.id),
+                        format!(
+                            "Gränssnittsnamnet `{}` används flera gånger i `{}`.",
+                            p.ifname,
+                            name(node)
+                        ),
+                    );
+                }
+            }
+        }
+        for l in links.iter().skip(1) {
+            if let (Some(q), Some(na), Some(nb)) = (l.netem_active(), t.node(l.a.node), t.node(l.b.node)) {
+                check_netem(out, l.id, &q, na, nb);
+            }
+        }
+    }
+    // Open vSwitch har egna bond-portar; annars behövs kärnans modul.
+    if groups
+        .iter()
+        .any(|g| !bond::is_ovs(t, g.a) || !bond::is_ovs(t, g.b))
+        && !bond::kernel_has_bonding()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar modulen `bonding`, så länkaggregeringen går inte att bygga. I Ubuntu finns den i paketet linux-modules-extra för kärnan.".into(),
+        );
+    }
+}
+
+/// Spanning tree: inställningarna och loopar som inget bryter.
+fn check_stp(t: &Topology, out: &mut Vec<Problem>) {
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch() && n.switch.stp) {
+        let s = &n.switch;
+        if s.priority
+            .is_some_and(|p| p % stp::PRIORITY_STEP != 0 || p > stp::PRIORITY_MAX)
+        {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Bryggprioriteten på `{}` måste vara 0 till 61440 i steg om 4096.",
+                    n.name
+                ),
+            );
+        }
+        if s.forward_delay.is_some_and(|d| !stp::FORWARD_DELAY.contains(&d)) {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!("Forward delay på `{}` måste vara 4 till 30 sekunder.", n.name),
+            );
+        }
+        if s.rstp && n.kind == NodeKind::Switch {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Linuxbryggan `{}` har bara STP; RSTP finns i Open vSwitch.",
+                    n.name
+                ),
+            );
+        }
+    }
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            if ep.iface.stp_cost.is_some_and(|c| !(1..=65535).contains(&c)) {
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!("Portkostnaden på `{}` måste vara 1 till 65535.", ep.iface.name),
+                );
+            }
+            if ep
+                .iface
+                .stp_priority
+                .is_some_and(|p| p % stp::PORT_PRIORITY_STEP != 0 || p > stp::PORT_PRIORITY_MAX)
+            {
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!(
+                        "Portprioriteten på `{}` måste vara 0 till 240 i steg om 16.",
+                        ep.iface.name
+                    ),
+                );
+            }
+        }
+    }
+    let loops = stp::unprotected_loops(t);
+    if let Some(first) = loops.first().copied() {
+        let names: Vec<String> = stp::switches_of(t, &loops)
+            .into_iter()
+            .filter_map(|n| t.node(n).map(|n| format!("`{}`", n.name)))
+            .collect();
+        warning(
+            out,
+            None,
+            Some(first),
+            format!(
+                "Kablarna mellan {} bildar en loop utan spanning tree: en broadcast snurrar runt och \
+                 nätet dränks (broadcaststorm). Slå på STP på switcharna eller ta bort en kabel. Byggs \
+                 nätet ändå stryps kablarna i loopen till 1 Mbit/s.",
+                names.join(", ")
+            ),
+        );
+    }
 }
 
 fn check_links(t: &Topology, out: &mut Vec<Problem>) {

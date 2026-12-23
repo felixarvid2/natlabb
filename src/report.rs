@@ -300,6 +300,33 @@ fn addresses(o: &mut String, t: &Topology) {
         &["Kabel från", "Till", "Egenskaper åt varje håll"],
         &cables,
     );
+    let bonds: Vec<Vec<String>> = crate::bond::groups(t)
+        .iter()
+        .filter_map(|g| {
+            let l = t.link(g.primary())?;
+            Some(vec![
+                format!("{} - {}", node_name(t, l.a.node), node_name(t, l.b.node)),
+                g.links.len().to_string(),
+                g.mode.label().into(),
+            ])
+        })
+        .collect();
+    table(&mut b, &["Länkaggregering", "Antal kablar", "Läge"], &bonds);
+    let trees: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch() && (n.switch.stp || n.switch.rstp))
+        .map(|n| {
+            vec![
+                n.name.clone(),
+                if n.switch.rstp { "RSTP" } else { "STP" }.into(),
+                n.switch
+                    .priority
+                    .map_or_else(|| "standard".into(), |p| p.to_string()),
+            ]
+        })
+        .collect();
+    table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
     section(o, "Adressplan", b);
 }
 
@@ -991,6 +1018,16 @@ mod tests {
         let pc = t.nodes.iter_mut().find(|n| n.name == "pc1").unwrap();
         pc.ns.gateway6 = "fd00:1::99".into();
         assert!(html(&t, "nu").contains("fd00:1::99"));
+    }
+
+    #[test]
+    fn bonds_and_spanning_tree_are_listed() {
+        let of = |id: &str| (templates::all().iter().find(|x| x.id == id).unwrap().build)();
+        let h = html(&of("bond"), "nu");
+        assert!(h.contains("sw1 - sw2") && h.contains(crate::bond::BondMode::Lacp.label()));
+        assert!(html(&of("stp"), "nu").contains("Bryggprioritet"));
+        let h = html(&of("ospf"), "nu");
+        assert!(!h.contains("Länkaggregering") && !h.contains("Bryggprioritet"));
     }
 
     #[test]

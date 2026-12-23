@@ -38,8 +38,8 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                     .on_hover_text("Högst blir MASTER.");
                 ui.end_row();
                 ui.label("Annonsering (s)");
-                ui.add(egui::DragValue::new(&mut v.advert).range(0..=255))
-                    .on_hover_text("0 = 1 sekund. Samma på alla i gruppen.");
+                ui.add(super::routing::auto(&mut v.advert, 255, "1"))
+                    .on_hover_text("1 sekund är standard. Samma på alla i gruppen.");
                 ui.end_row();
                 ui.label("Bevaka");
                 dev_combo(ui, ("vrrp_track", id, nr), &mut v.track, ifaces, 90.0);

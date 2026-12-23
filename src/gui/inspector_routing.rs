@@ -86,7 +86,7 @@ fn ospf_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String])
             );
             ui.end_row();
             ui.label("Hello-tid (s)");
-            ui.add(egui::DragValue::new(&mut o.hello).range(0..=16000))
+            ui.add(auto(&mut o.hello, 16000, "10"))
                 .on_hover_text("0 = standard (10 s). Dead-tiden blir fyra gånger så lång.");
             ui.end_row();
         });
@@ -125,14 +125,25 @@ fn ospf_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String])
                             .desired_width(55.0)
                             .hint_text("0"),
                     );
-                    ui.add(egui::DragValue::new(&mut x.cost).range(0..=65535))
-                        .on_hover_text("0 = OSPF räknar ut den");
+                    ui.add(auto(&mut x.cost, 65535, "auto"))
+                        .on_hover_text("Skriv 0 för att låta OSPF räkna ut den");
                     ui.checkbox(&mut x.passive, "")
                         .on_hover_text("Nätet annonseras, men inga grannar söks här.");
                 }
                 ui.end_row();
             }
         });
+}
+
+/// Ett talfält där 0 betyder standardvärdet och visas som `text`.
+pub(super) fn auto<'a>(
+    v: &'a mut impl egui::emath::Numeric,
+    max: u32,
+    text: &'static str,
+) -> egui::DragValue<'a> {
+    egui::DragValue::new(v)
+        .range(0..=max)
+        .custom_formatter(move |v, _| if v == 0.0 { text.into() } else { format!("{v:.0}") })
 }
 
 fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
@@ -151,7 +162,7 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
             ui.label("Router-id");
             ui.add(
                 egui::TextEdit::singleline(&mut b.router_id)
-                    .desired_width(190.0)
+                    .desired_width(150.0)
                     .hint_text("automatiskt"),
             );
             ui.end_row();
@@ -223,7 +234,7 @@ fn rip_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) 
     ui.label(RichText::new("RIP").strong());
     ui.horizontal(|ui| {
         ui.label("Uppdateringstid (s)");
-        ui.add(egui::DragValue::new(&mut r.update).range(0..=3600))
+        ui.add(auto(&mut r.update, 3600, "30"))
             .on_hover_text("0 = standard (30 s). En rutt förfaller efter sex gånger så lång tid.");
     });
     let names = with_listed(ifaces, r.ifaces.iter().map(|i| i.iface.clone()));
@@ -360,7 +371,7 @@ fn table(ui: &mut egui::Ui, id: (&str, NodeId), head: &[&str], rows: Vec<Vec<Str
     egui::Grid::new(id)
         .num_columns(head.len())
         .striped(true)
-        .spacing([10.0, 4.0])
+        .spacing([5.0, 4.0])
         .show(ui, |ui| {
             for h in head {
                 ui.label(RichText::new(*h).strong());

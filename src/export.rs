@@ -253,21 +253,11 @@ fn end_labels(t: &Topology, l: &Link, ep: &Endpoint, peer: &Endpoint, o: &SvgOpt
     // VM-/kortsidan har inget eget gränssnitt: namnet hör till andra änden.
     let name = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
     let addrs = addressing::end_addrs_vid(t, l.id, ep.node, None);
-    let mut head = String::new();
     if o.show_ifaces && !name.is_empty() {
-        head.push_str(&name);
-    }
-    if o.show_ips && !addrs.is_empty() {
-        if !head.is_empty() {
-            head.push(' ');
-        }
-        head.push_str(&addrs[0]);
-    }
-    if !head.is_empty() {
-        lines.push(head);
+        lines.push(name.clone());
     }
     if o.show_ips {
-        lines.extend(addrs.iter().skip(1).take(2).cloned());
+        lines.extend(addrs.iter().take(3).cloned());
         for s in ep.iface.vlans.iter().take(4) {
             let sub = if o.show_ifaces && !name.is_empty() {
                 s.name(&name)
@@ -318,6 +308,21 @@ enum Leg {
     Hull(bool),
 }
 
+/// Hur mycket ritningen ska glesas ut för att etiketterna i båda ändarna av den
+/// kortaste kabeln ska få plats bredvid varandra.
+fn spread(t: &Topology) -> f32 {
+    let shortest = t
+        .links
+        .iter()
+        .filter_map(|l| {
+            let (a, b) = (t.node(l.a.node)?, t.node(l.b.node)?);
+            Some((a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]))
+        })
+        .filter(|d| *d > 1.0)
+        .fold(f32::MAX, f32::min);
+    (200.0 / shortest).clamp(1.0, 1.8)
+}
+
 /// Hela topologin som en SVG-bild. Texten är på svenska.
 pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
     let p = pal(opts.theme);
@@ -328,11 +333,12 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
     };
 
     // Ritytans utsträckning.
+    let zoom = spread(t);
     let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
     for n in &t.nodes {
         for k in 0..2 {
-            min[k] = min[k].min(n.pos[k]);
-            max[k] = max[k].max(n.pos[k]);
+            min[k] = min[k].min(n.pos[k] * zoom);
+            max[k] = max[k].max(n.pos[k] * zoom);
         }
     }
     if t.nodes.is_empty() {
@@ -378,7 +384,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
     // Centrera ritningen i bredd.
     let ox = pad + (width - graph_w) / 2.0 - min[0];
     let oy = title_h + pad - min[1];
-    let pos = |n: &Node| (n.pos[0] + ox, n.pos[1] + oy);
+    let pos = |n: &Node| (n.pos[0] * zoom + ox, n.pos[1] * zoom + oy);
 
     let mut o = String::new();
     let _ = write!(
@@ -411,7 +417,8 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         );
     }
 
-    // Hullar bakom allt.
+    // Hullar bakom allt. Nät som börjar på samma ställe får namnen efter varandra.
+    let mut taken: Vec<[f32; 3]> = Vec::new();
     for g in &groups {
         let pts: Vec<[f32; 2]> = g
             .nodes
@@ -442,10 +449,19 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         let bottom = hull.iter().map(|q| q[1]).fold(f32::MIN, f32::max);
         // Näten märks ovanför hullet, VLAN under det, så att etiketterna inte krockar med noderna.
         let ly = if vlan { bottom + 14.0 } else { top - 6.0 };
+        let mut lx = minx + 12.0;
+        let w = g.label.chars().count() as f32 * 7.2;
+        while let Some(q) = taken
+            .iter()
+            .find(|q| (q[2] - ly).abs() < 13.0 && lx < q[1] && lx + w > q[0])
+        {
+            lx = q[1] + 8.0;
+        }
+        taken.push([lx, lx + w, ly]);
         let _ = writeln!(
             o,
             r#"<text x="{:.1}" y="{:.1}" font-size="12" font-weight="bold" fill="{c}">{}</text>"#,
-            minx + 12.0,
+            lx,
             ly,
             xml_escape(&g.label)
         );
@@ -453,11 +469,29 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
 
     // Länkar.
     let mut labels = String::new();
-    for l in &t.links {
+    let bonds = crate::bond::groups(t);
+    for (li, l) in t.links.iter().enumerate() {
         let (Some(na), Some(nb)) = (t.node(l.a.node), t.node(l.b.node)) else {
             continue;
         };
-        let (a, b) = (pos(na), pos(nb));
+        let (mut a, mut b) = (pos(na), pos(nb));
+        // Flera kablar mellan samma enheter ritas bredvid varandra.
+        let same = |x: &Link| {
+            (x.a.node == l.a.node && x.b.node == l.b.node) || (x.a.node == l.b.node && x.b.node == l.a.node)
+        };
+        let count = t.links.iter().filter(|x| same(x)).count();
+        if count > 1 {
+            let k = t.links[..li].iter().filter(|x| same(x)).count();
+            let gap = (34.0 * (count as f32 - 1.0)).min(ICON) / (count as f32 - 1.0);
+            let off = (k as f32 - (count as f32 - 1.0) / 2.0) * gap;
+            // Samma riktning på tvären oavsett vilken ände kabeln drogs från.
+            let turned = l.a.node > l.b.node;
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy).max(1.0) * if turned { -1.0 } else { 1.0 };
+            let (nx, ny) = (-dy / len * off, dx / len * off);
+            a = (a.0 + nx, a.1 + ny);
+            b = (b.0 + nx, b.1 + ny);
+        }
         let down = !l.a.iface.up || !l.b.iface.up;
         let tunnel = na.kind == NodeKind::Azure || nb.kind == NodeKind::Azure;
         let (color, w, dash) = if down {
@@ -484,20 +518,46 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         let (ux, uy) = (dx / len, dy / len);
         for (ep, peer, from, sign) in [(&l.a, &l.b, a, 1.0f32), (&l.b, &l.a, b, -1.0)] {
             let lines = end_labels(t, l, ep, peer, opts);
-            let d = (ICON / 2.0 + 34.0).min(len / 2.0);
+            let d = (ICON / 2.0 + 40.0).min(len / 2.0);
             let (cx, cy) = (from.0 + ux * d * sign, from.1 + uy * d * sign);
+            if let Some(chars) = lines.iter().map(|x| x.chars().count()).max() {
+                let (w, h) = (chars as f32 * 5.4 + 4.0, lines.len() as f32 * 11.5 + 1.0);
+                let _ = writeln!(
+                    labels,
+                    r#"<rect x="{:.1}" y="{:.1}" width="{w:.1}" height="{h:.1}" rx="3" fill="{}" fill-opacity="0.85"/>"#,
+                    cx - w / 2.0,
+                    cy - h / 2.0,
+                    p.bg
+                );
+            }
             for (i, line) in lines.iter().enumerate() {
                 let _ = writeln!(
                     labels,
                     r#"<text x="{:.1}" y="{:.1}" font-size="10" text-anchor="middle" fill="{}" stroke="{}" stroke-width="3" paint-order="stroke" stroke-linejoin="round">{}</text>"#,
                     cx,
-                    cy + 4.0 + i as f32 * 11.5,
+                    cy + 4.0 + (i as f32 - (lines.len() as f32 - 1.0) / 2.0) * 11.5,
                     p.sub,
                     p.bg,
                     xml_escape(line)
                 );
             }
         }
+    }
+    // Bondets läge mitt mellan kablarna.
+    for g in &bonds {
+        let (Some(na), Some(nb)) = (t.node(g.a), t.node(g.b)) else {
+            continue;
+        };
+        let (a, b) = (pos(na), pos(nb));
+        let _ = writeln!(
+            labels,
+            r#"<text x="{:.1}" y="{:.1}" font-size="10" font-weight="bold" text-anchor="middle" fill="{}" stroke="{}" stroke-width="3" paint-order="stroke">{}</text>"#,
+            (a.0 + b.0) / 2.0,
+            (a.1 + b.1) / 2.0 + 4.0,
+            p.text,
+            p.bg,
+            g.mode.label()
+        );
     }
     // VXLAN-tunnlar mellan värdar och switchar.
     for (a, b, vni) in &tun {
@@ -789,6 +849,29 @@ mod tests {
                 assert!(svg.starts_with("<?xml"));
             }
         }
+    }
+
+    #[test]
+    fn kablarna_i_ett_bond_ritas_var_for_sig() {
+        let t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "bond")
+            .map(|x| (x.build)())
+            .unwrap();
+        let svg = to_svg(&t, &SvgOpts::default());
+        assert!(svg.contains("LACP (802.3ad)") && svg.contains("aktiv/reserv"));
+        let mut lines: Vec<&str> = svg
+            .lines()
+            .filter(|l| {
+                l.starts_with("<line") && l.contains(r#"stroke-width="2.5" stroke-linecap="round"/>"#)
+            })
+            .filter(|l| !l.contains("<text"))
+            .collect();
+        let all = lines.len();
+        assert_eq!(all, t.links.len());
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), all, "två kablar ligger på varandra");
     }
 
     #[test]
