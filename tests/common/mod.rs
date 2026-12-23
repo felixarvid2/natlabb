@@ -103,6 +103,13 @@ pub fn have_8021q() -> bool {
     ok
 }
 
+/// Pid:erna för alla processer med exakt namnet `name`, även datorns egna. Jämför
+/// före och efter ett bygge: labbet ska inte lämna några och inte röra datorns.
+pub fn pids(name: &str) -> std::collections::BTreeSet<String> {
+    let out = run(&["pgrep", "-x", name]).stdout;
+    out.lines().map(String::from).collect()
+}
+
 pub fn netns_exists(name: &str) -> bool {
     run(&["ip", "netns", "list"])
         .stdout

@@ -51,6 +51,7 @@ fn avstangd_lank_ger_larm_som_forsvinner() {
         .find(|x| x.id == "overvakning")
         .map(|x| (x.build)())
         .unwrap();
+    let before = pids("snmpd");
     let mut lab = Lab::new();
     lab.apply(&t);
 
@@ -89,6 +90,5 @@ fn avstangd_lank_ger_larm_som_forsvinner() {
         let ps = run(&["pgrep", "-f", &format!("/run/natlabb/svc/{n}/")]);
         assert!(!ps.ok, "processen körs kvar: {}", ps.text());
     }
-    let ps = run(&["pgrep", "-x", "snmpd"]);
-    assert!(!ps.ok, "snmpd körs kvar: {}", ps.text());
+    assert_eq!(pids("snmpd"), before, "bara datorns egen snmpd ska köra");
 }

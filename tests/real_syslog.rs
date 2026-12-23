@@ -71,6 +71,7 @@ fn loggraderna_nar_servern_med_nodens_namn() {
     n.ns.syslog_server = "10.79.2.1".into();
     n.ns.syslog_tcp = true;
 
+    let before = ["rsyslogd", "ip"].map(|p| (p, pids(p)));
     let mut lab = Lab::new();
     lab.apply(&t);
     let path = syslog::log_file("logs", 0);
@@ -112,8 +113,7 @@ fn loggraderna_nar_servern_med_nodens_namn() {
             std::thread::sleep(Duration::from_millis(500));
         }
     }
-    for p in ["rsyslogd", "ip"] {
-        let ps = run(&["pgrep", "-x", p]);
-        assert!(!ps.ok, "{p} körs kvar: {}", ps.text());
+    for (p, before) in before {
+        assert_eq!(pids(p), before, "bara datorns egen {p} ska köra");
     }
 }
