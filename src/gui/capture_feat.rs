@@ -1,6 +1,7 @@
 //! Paketfångst från ritningen: Wireshark och PCAP-fil. Textfångsten i fliken Fångst
 //! ligger kvar i app.rs; här kommer fångster som går via `capture`.
 
+use crate::deps::Packages;
 use std::os::unix::process::CommandExt;
 
 use super::bottom::CapKind;
@@ -192,10 +193,18 @@ impl App {
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_max_width(440.0);
-                    ui.label("Wireshark är inte installerat. Nätlabb kan installera det åt dig.");
+                    let apt = Packages::detect() == Packages::Apt;
+                    ui.label(if apt {
+                        "Wireshark är inte installerat. Nätlabb kan installera det åt dig."
+                    } else {
+                        "Wireshark är inte installerat."
+                    });
                     ui.weak("Fliken Fångst i Nätlabb fungerar utan Wireshark: högerklicka på en kabel och välj Fånga trafik.");
                     ui.horizontal(|ui| {
-                        if ui.button("Installera Wireshark").clicked() {
+                        if ui
+                            .button(if apt { "Installera Wireshark" } else { "Så installerar du det" })
+                            .clicked()
+                        {
                             act = Some(true);
                         }
                         if ui.button("Avbryt").clicked() {

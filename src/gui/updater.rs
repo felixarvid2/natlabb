@@ -1,6 +1,7 @@
 //! Sökning efter nya versioner och uppdatering från ett `.deb`-paket.
 
 use super::*;
+use crate::deps::Packages;
 use crate::update::{self, Release};
 
 #[derive(Default)]
@@ -37,7 +38,7 @@ pub(super) struct Upd {
 /// Kan Nätlabb installera `r` själv? Bara från ett installerat paket och när
 /// releasen har paket, kontrollsumma och adresser som godkänns.
 fn can_install(r: &Release) -> bool {
-    update::installed_from_package() && r.install_blocker().is_none()
+    Packages::detect() == Packages::Apt && update::installed_from_package() && r.install_blocker().is_none()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -369,7 +370,10 @@ impl App {
                             update::CURRENT
                         ));
                         act = buttons(ui, can_install(r), true);
-                        if update::installed_from_package()
+                        if let Some(help) = Packages::detect().update_help() {
+                            ui.add(egui::Label::new(egui::RichText::new(help).weak()).truncate())
+                                .on_hover_text(help);
+                        } else if update::installed_from_package()
                             && let Some(why) = r.install_blocker()
                         {
                             ui.weak(why)
@@ -422,6 +426,9 @@ impl App {
                                 r.version,
                                 update::CURRENT
                             ));
+                            if let Some(help) = Packages::detect().update_help() {
+                                ui.label(help);
+                            }
                             ui.horizontal(|ui| act = buttons(ui, can_install(r), false));
                         }
                     }

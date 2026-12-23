@@ -386,6 +386,65 @@ pub fn missing() -> Vec<&'static Tool> {
         .collect()
 }
 
+/// Hur program installeras på datorn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packages {
+    /// `apt-get`: Nätlabb kan installera det som saknas och uppdatera sig självt.
+    Apt,
+    /// `lpkg`, pakethanteraren i <https://github.com/felixarvid2/LFS>. Den bygger
+    /// ur recept, så användaren kör den själv.
+    Lpkg,
+    /// Något annat: användaren installerar själv.
+    Other,
+}
+
+impl Packages {
+    /// Söker en gång: gränssnittet frågar varje bildruta.
+    pub fn detect() -> Self {
+        static FOUND: std::sync::OnceLock<Packages> = std::sync::OnceLock::new();
+        *FOUND.get_or_init(|| Self::pick(|p| find_in_path(p).is_some()))
+    }
+
+    fn pick(has: impl Fn(&str) -> bool) -> Self {
+        // lpkg först: apt kan finnas i ett LFS-system, men äger inte programmen där.
+        if has("lpkg") {
+            Packages::Lpkg
+        } else if has("apt-get") {
+            Packages::Apt
+        } else {
+            Packages::Other
+        }
+    }
+
+    /// Så installerar användaren `names` själv, när Nätlabb inte kan göra det.
+    pub fn install_help(self, names: &[String]) -> String {
+        let names = names.join(", ");
+        match self {
+            Packages::Apt => format!("Installera med apt: {names}."),
+            Packages::Lpkg => format!(
+                "Det här behövs: {names} (namnen är Debians). Finns det ett recept installerar du det \
+                 med `sudo lpkg install NAMN`. Bygg annars programmet efter BLFS eller ur källkoden."
+            ),
+            Packages::Other => format!(
+                "Nätlabb kan bara installera program med apt, som inte finns här. Installera det här med \
+                 datorns egen pakethanterare: {names} (namnen är Debians)."
+            ),
+        }
+    }
+
+    /// Så uppdaterar användaren Nätlabb själv. `None` när Nätlabb kan göra det.
+    pub fn update_help(self) -> Option<&'static str> {
+        match self {
+            Packages::Apt => None,
+            Packages::Lpkg => Some(
+                "Nätlabb är installerat med lpkg. Hämta nya recept med `git pull` i \
+                 /usr/src/ai-native-lfs och kör `sudo lpkg upgrade natlabb`.",
+            ),
+            Packages::Other => Some("Uppdatera Nätlabb på samma sätt som du installerade det."),
+        }
+    }
+}
+
 /// Kommandot (som root) som installerar paketen: `apt-get install -y ...`.
 pub fn install_argv(packages: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = [
@@ -410,6 +469,21 @@ pub fn has_kvm() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_without_apt() {
+        let pick = |have: &[&str]| Packages::pick(|p| have.contains(&p));
+        assert_eq!(pick(&["apt-get"]), Packages::Apt);
+        assert_eq!(pick(&["apt-get", "lpkg"]), Packages::Lpkg);
+        assert_eq!(pick(&["dnf"]), Packages::Other);
+        assert!(Packages::Apt.update_help().is_none());
+        let names = ["qemu-utils".to_string(), "frr".to_string()];
+        for p in [Packages::Lpkg, Packages::Other] {
+            assert!(p.install_help(&names).contains("qemu-utils, frr"));
+            assert!(p.update_help().is_some());
+        }
+        assert!(Packages::Lpkg.install_help(&names).contains("sudo lpkg install"));
+    }
 
     #[test]
     fn nodvandiga_forst() {

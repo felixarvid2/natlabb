@@ -312,6 +312,10 @@ mod natlabb_cli {
             return Ok(());
         }
         println!("En nyare version finns: {}", rel.html_url);
+        if let Some(help) = natlabb::deps::Packages::detect().update_help() {
+            println!("{help}");
+            return Ok(());
+        }
         if check {
             return Ok(());
         }
