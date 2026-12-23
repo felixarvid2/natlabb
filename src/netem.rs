@@ -155,14 +155,19 @@ pub fn parse_show(out: &str) -> Option<String> {
 
 /// Har kärnan `sch_netem` (inbyggd, laddad eller som modul som går att ladda)?
 pub fn kernel_has_netem() -> bool {
+    // Debian har `modprobe` i /usr/sbin, som saknas i en vanlig användares PATH.
     std::path::Path::new("/sys/module/sch_netem").exists()
-        || std::process::Command::new("modprobe")
-            .args(["-n", "sch_netem"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        || ["modprobe", "/usr/sbin/modprobe", "/sbin/modprobe"]
+            .iter()
+            .any(|m| {
+                std::process::Command::new(m)
+                    .args(["-n", "sch_netem"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
 }
 
 #[cfg(test)]
