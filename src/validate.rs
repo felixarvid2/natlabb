@@ -52,6 +52,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
     check_dns(t, &mut out);
+    out.extend(
+        crate::frr::problems(t)
+            .into_iter()
+            .chain(crate::vrrp::problems(t))
+            .map(|(node, message)| Problem {
+                severity: Severity::Warning,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     out.sort_by_key(|p| p.severity);
     out
 }
@@ -1606,6 +1617,35 @@ struct DIf {
 /// Tjänster (t.ex. en webbserver) på en nod.
 fn check_services(t: &Topology, out: &mut Vec<Problem>) {
     for n in &t.nodes {
+        for message in crate::syslog::problems(n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if !n.ns.syslog_server.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Rsyslog)
+        {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "rsyslog är inte installerat, så loggarna från {} skickas inte. Installera paketet rsyslog.",
+                    n.name
+                ),
+            );
+        }
+        for message in crate::ntp::problems(n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if !n.ns.ntp_servers.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Chrony) {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "chrony är inte installerat, så tidssynken på {} startar inte. Installera paketet chrony.",
+                    n.name
+                ),
+            );
+        }
         if n.ns.services.is_empty() {
             continue;
         }
@@ -1628,7 +1668,12 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
             let port = crate::services::port(s);
             let who = format!("{} ({}) i {}", s.kind.label(), s.engine.label(), n.name);
             // IDS/IPS lyssnar inte på någon port, så den delar inte port med de andra.
-            if s.kind != crate::model::ServiceKind::Ids && ports.contains(&port) {
+            // Övervakaren lyssnar inte heller på någon port.
+            let listens = !matches!(
+                s.kind,
+                crate::model::ServiceKind::Ids | crate::model::ServiceKind::Monitor
+            );
+            if listens && ports.contains(&port) {
                 error(
                     out,
                     Some(n.id),
@@ -1639,7 +1684,7 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
-            if s.kind != crate::model::ServiceKind::Ids {
+            if listens {
                 ports.push(port);
             }
             // Nginx passar både webbservern och lastbalanseraren; de andra
@@ -1682,6 +1727,18 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // E-postserverns domän och brevlådor.
+            if s.kind == crate::model::ServiceKind::Mail {
+                for message in crate::mail::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            // Katalogserverns bas-DN, användare och grupper.
+            if s.kind == crate::model::ServiceKind::Ldap {
+                for message in crate::ldap::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {
@@ -1694,6 +1751,11 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+                for message in crate::monitor::problems(n, s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
             // VPN-gatewayns tunneladress, nät och tunnelns andra ände.
             if s.kind == crate::model::ServiceKind::Vpn {
                 for message in crate::vpn::problems(t, n, index)
@@ -1702,6 +1764,36 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                 {
                     warning(out, Some(n.id), None, message);
                 }
+            }
+        }
+        // Brev levereras till e-postservrarnas fasta adresser, en per domän.
+        if let Some(mail) = n.ns.services.iter().find(|s| crate::mail::is_mail(s)) {
+            if crate::services::node_addr(t, n).is_none() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "E-postservern i {} har ingen fast IPv4-adress, så andra kan inte skicka brev \
+                         till den. Ge enheten en adress.",
+                        n.name
+                    ),
+                );
+            }
+            let domain = crate::mail::domain(mail);
+            if t.nodes.iter().any(|o| {
+                o.id < n.id
+                    && o.ns
+                        .services
+                        .iter()
+                        .any(|s| crate::mail::is_mail(s) && crate::mail::domain(s) == domain)
+            }) {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!("Två e-postservrar har domänen {domain}. Ge dem olika domäner."),
+                );
             }
         }
         // En databasserver kan bara frågas på en adress.
@@ -3660,6 +3752,27 @@ mod tests {
         }];
         let ps = validate(&t);
         assert!(!has(&ps, Severity::Warning, "backend"), "{ps:?}");
+    }
+
+    #[test]
+    fn mail_problems_warn_but_do_not_stop_the_build() {
+        let mut t = Topology::default();
+        for name in ["post1", "post2"] {
+            let id = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+            let n = t.node_mut(id).unwrap();
+            n.name = name.into();
+            n.ns.services = vec![crate::model::Service {
+                kind: crate::model::ServiceKind::Mail,
+                engine: crate::model::ServiceEngine::Postfix,
+                mail_domain: "a.lab".into(),
+                ..crate::model::Service::default()
+            }];
+        }
+        let ps = validate(&t);
+        assert!(has(&ps, Severity::Warning, "Två e-postservrar"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen brevlåda"), "{ps:?}");
+        assert!(has(&ps, Severity::Warning, "ingen fast IPv4-adress"), "{ps:?}");
+        assert!(!has_errors(&ps), "{ps:?}");
     }
 
     #[test]

@@ -11,17 +11,23 @@ use crate::bond::{self, BondMode};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
+use crate::frr;
 use crate::ids;
 use crate::ipsec;
+use crate::ldap;
+use crate::mail;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
     Vxlan,
 };
 use crate::netem;
+use crate::ntp;
 use crate::portsecurity;
 use crate::services;
 use crate::stp;
+use crate::syslog;
 use crate::vpn;
+use crate::vrrp;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -310,9 +316,10 @@ fn has_dhcp(t: &Topology, n: &Node) -> bool {
             || !dhcp_client_ifaces(t, n).is_empty())
 }
 
-/// Kör noden några tjänster (t.ex. en webbserver)?
+/// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
 fn has_services(n: &Node) -> bool {
-    n.creates_netns() && !n.ns.services.is_empty()
+    n.creates_netns()
+        && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty() || !n.ns.syslog_server.is_empty())
 }
 
 /// Första adressen (med prefix) på gränssnittet `ifname` i noden, även för
@@ -1151,6 +1158,31 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Routing", c));
 
+    // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
+    // inte rutterna som planen lagt.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| frr::enabled(n) && (sel.node(n.id) || sel.frr.contains(&n.id)))
+    {
+        c.push(cmd_v(frr::setup_argv(t, n)));
+        c.push(in_ns_v(n.netns(), frr::start_argv(t, n)));
+    }
+    steps.extend(step("Dynamisk routing", c));
+
+    // Virtuella gatewayadresser: keepalived lägger dem själv.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| vrrp::enabled(n) && (sel.node(n.id) || sel.vrrp.contains(&n.id)))
+    {
+        c.push(cmd_v(vrrp::setup_argv(n)));
+        c.push(in_ns_v(n.netns(), vrrp::start_argv(&n.name)));
+    }
+    steps.extend(step("Redundant gateway", c));
+
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
@@ -1284,6 +1316,18 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // E-postservern behöver ritningen: de andra domänerna och adresserna.
+            if mail::is_mail(&n.ns.services[i]) {
+                if services::installed(n.ns.services[i].engine) {
+                    c.push(cmd_v(mail::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), mail::start_argv(n, i)));
+                }
+                continue;
+            }
+            // Katalogservern hoppas över när slapd saknas (validate varnar).
+            if ldap::is_ldap(&n.ns.services[i]) && !ldap::installed() {
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -1301,6 +1345,33 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Tjänster", c));
+
+    // Klientinställningarna sist, när alla servrar är igång.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        if ntp::has_client(n) {
+            c.push(cmd_v(ntp::client_setup_argv(n)));
+            c.push(in_ns_v(n.netns(), ntp::client_start_argv(n)));
+        }
+    }
+    steps.extend(step("Tidssynk", c));
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        let setup = syslog::client_setup_argv(n);
+        if !setup.is_empty() {
+            c.push(cmd_v(setup));
+            c.push(in_ns_v(n.netns(), syslog::client_start_argv(n)));
+        }
+    }
+    steps.extend(step("Loggsändare", c));
 
     Plan {
         steps,
@@ -1405,6 +1476,10 @@ struct Sel {
     svc: HashSet<NodeId>,
     /// Orörda switchar vars port security-regler ska skrivas om.
     ps: HashSet<NodeId>,
+    /// Orörda noder vars routingdemoner ska startas om.
+    frr: HashSet<NodeId>,
+    /// Orörda noder vars keepalived ska startas om.
+    vrrp: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -1417,6 +1492,8 @@ impl Sel {
             dhcp: HashSet::new(),
             svc: HashSet::new(),
             ps: HashSet::new(),
+            frr: HashSet::new(),
+            vrrp: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -1435,6 +1512,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
+    let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
             None => {
@@ -1454,8 +1532,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 }
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
-                if o.ns.services != n.ns.services {
+                o2.ns.ntp_servers = n.ns.ntp_servers.clone();
+                o2.ns.syslog_server = n.ns.syslog_server.clone();
+                o2.ns.syslog_tcp = n.ns.syslog_tcp;
+                if o.ns.services != n.ns.services
+                    || o.ns.ntp_servers != n.ns.ntp_servers
+                    || o.ns.syslog_server != n.ns.syslog_server
+                    || o.ns.syslog_tcp != n.ns.syslog_tcp
+                {
                     svc_changed.insert(o.id);
+                }
+                // Routingen startas om nedan om konfigurationen ändras, inte noden.
+                o2.ns.routing = n.ns.routing.clone();
+                // keepalived startas om för sig, inte noden.
+                o2.ns.vrrp = n.ns.vrrp.clone();
+                if o.ns.vrrp != n.ns.vrrp {
+                    vrrp_changed.insert(o.id);
                 }
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
@@ -1551,6 +1643,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 dhcp_changed.insert(id);
                 // Tjänsternas startsida visar adressen, så den skrivs om.
                 svc_changed.insert(id);
+                // keepalived följer inte med när kortet byts.
+                vrrp_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
@@ -1601,6 +1695,29 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // E-postservrarna känner till varandras domäner och adresser.
+    if mail::lab(old) != mail::lab(new) {
+        for n in &new.nodes {
+            if n.ns.services.iter().any(mail::is_mail) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
+    // FRR startas bara om när konfigurationen ändras (även av nya adresser,
+    // som kan ge ett annat router-id). Gränssnitt som kommer och går sköter
+    // demonerna själva.
+    let frr_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter(|n| {
+            old.node(n.id)
+                .is_some_and(|o| frr::configs(old, o) != frr::configs(new, n))
+        })
+        .map(|n| n.id)
+        .collect();
+
     let down = teardown_sel(
         old,
         &Sel {
@@ -1611,6 +1728,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
             ps: ps.clone(),
+            frr: frr_changed.clone(),
+            vrrp: vrrp_changed.clone(),
         },
     );
     let up = build_sel(
@@ -1624,8 +1743,21 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
             ps: ps.clone(),
+            frr: frr_changed.clone(),
+            vrrp: vrrp_changed.clone(),
         },
     );
+    // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
+    // upp till en minut, så deras ARP-tabeller töms.
+    let rebuilt = dl
+        .iter()
+        .any(|id| old.link(*id).is_some() && new.link(*id).is_some());
+    let stale_neighbours: Vec<Cmd> = new
+        .nodes
+        .iter()
+        .filter(|n| rebuilt && n.creates_netns() && !dn.contains(&n.id))
+        .map(|n| ign(in_ns(Some(&n.name), &["ip", "neigh", "flush", "all"])))
+        .collect();
     let changes = if opts.no_netem {
         Vec::new()
     } else {
@@ -1643,6 +1775,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed,
             svc: svc_changed,
             ps: ps.clone(),
+            frr: frr_changed,
+            vrrp: vrrp_changed,
         },
     )
     .steps;
@@ -1653,6 +1787,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     }
     let mut steps = down.steps;
     steps.extend(up.steps);
+    steps.extend(step("ARP-tabeller", stale_neighbours));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
     // Läggs till efter märkningen: ångra-kommandot kräver det gamla värdet.
@@ -1736,6 +1871,12 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 c.push(ign(cmd_v(stop)));
             }
         }
+        if ntp::has_client(n) {
+            c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
+        }
+        if syslog::target(n).is_some() {
+            c.push(ign(cmd_v(syslog::client_stop_argv(&n.name))));
+        }
         c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
         // Bind9 skriver under /var/cache/bind i stället för /run/natlabb/svc.
         if n.ns.services.iter().any(|s| s.engine == ServiceEngine::Bind9) {
@@ -1748,6 +1889,45 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::BIND_DIR])));
     }
     steps.extend(step("Tjänster", c));
+
+    // keepalived stoppas medan kablarna finns kvar, så att den hinner lämna
+    // över till nästa router.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| vrrp::enabled(n)) {
+        any = true;
+        if !(dirty(n.id) || sel.vrrp.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(vrrp::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &vrrp::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", vrrp::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Redundant gateway", c));
+
+    // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
+        any = true;
+        if !(dirty(n.id) || sel.frr.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(frr::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &frr::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", frr::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Dynamisk routing", c));
 
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
@@ -1919,9 +2099,11 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 ovs_port(&mut c, a, &pa.ifname);
                 ovs_port(&mut c, b, &pb.ifname);
                 if gone(a) || gone(b) {
-                    // Datorns egen "värd" har ingen namnrymd att ta bort.
-                    for (p, e) in [(&pa, a), (&pb, b)] {
-                        if p.ns.is_none() && t.node(e.node).is_some_and(is_root_host) {
+                    // Kärnan städar en borttagen namnrymd i efterhand. Änden i datorns
+                    // namnrymd tas därför bort här, annars kan namnet vara upptaget när
+                    // kabeln byggs om direkt.
+                    for p in [&pa, &pb] {
+                        if p.ns.is_none() {
                             c.push(ign(cmd(&["ip", "link", "del", &p.ifname])));
                         }
                     }
@@ -2019,7 +2201,7 @@ fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
     let heredoc =
         c.argv.len() >= 2 && c.argv[c.argv.len() - 2] == "nft" && c.argv[c.argv.len() - 1].contains('\n');
     let n = c.argv.len();
-    s.push_str(&cmd_line(if heredoc { &c.argv[..n - 1] } else { &c.argv }));
+    s.push_str(&cmd_line_raw(if heredoc { &c.argv[..n - 1] } else { &c.argv }));
     if heredoc {
         s.push_str(" -f - <<'EOF'");
     }
@@ -2053,6 +2235,37 @@ pub fn to_shell_script(plan: &Plan, sudo: bool) -> String {
 
 /// Ett kommando som en rad att visa eller kopiera, med citattecken där det behövs.
 pub fn cmd_line(argv: &[String]) -> String {
+    cmd_line_raw(&masked(argv))
+}
+
+/// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
+const SECRET_SCRIPTS: [&str; 6] = [
+    crate::postgres::SETUP_NAME,
+    crate::ipsec::SETUP_NAME,
+    crate::mail::SETUP_NAME,
+    crate::ldap::SETUP_NAME,
+    crate::monitor::AGENT_SETUP_NAME,
+    crate::monitor::SETUP_NAME,
+];
+
+/// Byter ut argumenten efter katalogen för skripten i `SECRET_SCRIPTS`, så att
+/// hemligheterna inte syns i förhandsgranskningen eller loggen.
+fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
+    let name = argv
+        .windows(2)
+        .position(|w| w[0] != "-c" && SECRET_SCRIPTS.contains(&w[1].as_str()));
+    match name {
+        Some(i) if argv.len() > i + 3 => {
+            let mut v = argv[..i + 3].to_vec();
+            v.push("<dolt>".into());
+            v.into()
+        }
+        _ => argv.into(),
+    }
+}
+
+/// Som `cmd_line`, men utan maskning: för skript som ska kunna köras.
+fn cmd_line_raw(argv: &[String]) -> String {
     // shell_words citerar även `=` och `,`; de är ofarliga i skalet och
     // gör raderna (`tag=110`, `trunks=110,120`) svårare att läsa.
     let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
@@ -3159,6 +3372,126 @@ mod tests {
     }
 
     #[test]
+    fn vrrp_startas_efter_rutterna_och_stoppas_fore_namnrymden() {
+        let t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "vrrp")
+            .unwrap()
+            .build)();
+        let opts = PlanOptions::default();
+        let lines = |p: &Plan| -> Vec<String> { p.cmds().map(|c| c.argv.join(" ")).collect() };
+        let up = lines(&build_plan(&t, &opts));
+        let pos = |v: &[String], x: &str| v.iter().position(|l| l.contains(x)).unwrap();
+        assert!(
+            pos(&up, "ip route add default via 100.64.1.1")
+                < pos(&up, "natlabb-vrrp-start /run/natlabb/vrrp/r1")
+        );
+        let down = lines(&teardown_plan(&t));
+        assert!(pos(&down, "natlabb-vrrp-stop /run/natlabb/vrrp/r1") < pos(&down, "ip netns del r1"));
+        assert!(pos(&down, "rm -rf /run/natlabb/vrrp") < pos(&down, "ip netns del r1"));
+        // En ändrad prioritet rör bara keepalived på den noden.
+        let mut new = t.clone();
+        let r2 = new.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.vrrp[0].priority = 200;
+        let d = lines(&diff_plan(&t, &new, &opts));
+        assert!(
+            pos(&d, "natlabb-vrrp-stop /run/natlabb/vrrp/r2")
+                < pos(&d, "natlabb-vrrp-start /run/natlabb/vrrp/r2")
+        );
+        assert!(
+            !d.iter().any(|l| l.contains("vrrp/r1")
+                || l.contains("ip link")
+                || l.contains("ip route")
+                || l.contains("nft")),
+            "{d:?}"
+        );
+    }
+
+    /// Två routrar med OSPF över en kabel och en statisk rutt på den ena.
+    fn ospf_topo() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let r1 = named(&mut t, NodeKind::Router, "r1");
+        let r2 = named(&mut t, NodeKind::Router, "r2");
+        let l = t.add_link(r1, r2);
+        let l = t.link_mut(l).unwrap();
+        l.a.iface.name = "eth0".into();
+        l.a.iface.addrs = vec!["10.0.0.1/30".into()];
+        l.b.iface.name = "eth0".into();
+        l.b.iface.addrs = vec!["10.0.0.2/30".into()];
+        for id in [r1, r2] {
+            let n = t.node_mut(id).unwrap();
+            n.ns.forwarding = true;
+            n.ns.routing.ospf = Some(crate::frr::Ospf {
+                ifaces: vec![crate::frr::OspfIface {
+                    iface: "eth0".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        t.node_mut(r1).unwrap().ns.gateway = "10.0.0.2".into();
+        (t, r1, r2)
+    }
+
+    #[test]
+    fn ospf_startas_efter_rutterna_och_stoppas_fore_namnrymden() {
+        let (t, _, _) = ospf_topo();
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let pos = |s: &str| {
+            v.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {v:#?}"))
+        };
+        assert!(pos("ip route add default via 10.0.0.2 proto static") < pos("natlabb-frr-start"));
+        assert!(pos("natlabb-frr /run/natlabb/frr/r1") < pos("natlabb-frr-start /run/natlabb/frr/r1"));
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("ip route del") || l.contains("flush"))
+        );
+        let d = lines(&teardown_plan(&t));
+        let pos = |s: &str| {
+            d.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {d:#?}"))
+        };
+        assert!(pos("natlabb-frr-stop /run/natlabb/frr/r1") < pos("ip netns del r1"));
+        assert!(pos("rm -rf /run/natlabb/frr/r1") < pos("rmdir /run/natlabb"));
+    }
+
+    #[test]
+    fn andrad_ospf_startar_bara_om_demonerna() {
+        let (old, r1, _) = ospf_topo();
+        let mut new = old.clone();
+        new.node_mut(r1).unwrap().ns.routing.ospf.as_mut().unwrap().ifaces[0].cost = 50;
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-stop /run/natlabb/frr/r1")),
+            "{v:#?}"
+        );
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-start /run/natlabb/frr/r1"))
+        );
+        assert!(
+            !v.iter().any(|l| l.contains("ip netns") && l.contains(" del ")),
+            "{v:#?}"
+        );
+        assert!(
+            !v.iter().any(|l| l.contains("frr/r2") || l.contains("ip route")),
+            "{v:#?}"
+        );
+        // Slås OSPF av stoppas demonerna och startas inte igen.
+        new.node_mut(r1).unwrap().ns.routing = Default::default();
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-stop /run/natlabb/frr/r1"))
+        );
+        assert!(!v.iter().any(|l| l.contains("natlabb-frr-start")));
+    }
+
+    #[test]
     fn diff_tom_och_position() {
         let (t, sw, ..) = dt_base();
         assert!(diff_plan(&t, &t, &PlanOptions::default()).steps.is_empty());
@@ -3197,6 +3530,55 @@ mod tests {
     }
 
     #[test]
+    fn hemligheter_doljs_i_kommandoraderna() {
+        use crate::model::{Appliance, ServiceEngine};
+        let mut t = Topology::default();
+        for (i, a) in [
+            Appliance::Epostserver,
+            Appliance::Katalogserver,
+            Appliance::Overvakning,
+            Appliance::Vpn,
+            Appliance::Vpn,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.add_appliance(a, [i as f32 * 100.0, 0.0]);
+        }
+        let n = t.nodes.len();
+        let l = t.add_link(t.nodes[n - 2].id, t.nodes[n - 1].id);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.link_mut(l).unwrap().b.iface.addrs = vec!["10.0.0.2/24".into()];
+        for (x, net) in [(n - 2, "10.1.0.0/24"), (n - 1, "10.2.0.0/24")] {
+            let s = &mut t.nodes[x].ns.services[0];
+            s.engine = ServiceEngine::Strongswan;
+            s.ipsec_psk = "hemlig-nyckel".into();
+            s.vpn_networks = vec![net.into()];
+        }
+        let p = build_plan(&t, &PlanOptions::default());
+        let mut hidden = 0;
+        for c in p.cmds() {
+            let line = cmd_line(&c.argv);
+            hidden += usize::from(line.contains("<dolt>"));
+            // Långa base64-argument i ett skript med hemligheter får inte synas.
+            if SECRET_SCRIPTS.iter().any(|s| c.argv.iter().any(|a| a == s)) {
+                let last = c.argv.last().unwrap();
+                assert!(!line.contains(last.as_str()), "{line}");
+            }
+        }
+        // Övriga skript finns bara i planen när programmen är installerade.
+        assert!(hidden >= 1, "{hidden}");
+        for name in SECRET_SCRIPTS {
+            let argv = ["ip", "netns", "exec", "n", "sh", "-c", "skript", name];
+            let mut argv: Vec<String> = argv.map(String::from).to_vec();
+            argv.extend(["/run/natlabb/svc/n", "aGVtbGln", "bnlja2Vs"].map(String::from));
+            let line = cmd_line(&argv);
+            assert!(line.ends_with("/run/natlabb/svc/n '<dolt>'"), "{line}");
+            assert!(!line.contains("aGVtbGln"), "{line}");
+        }
+    }
+
+    #[test]
     fn diff_ny_adress() {
         let (old, _, a, _) = dt_base();
         let mut new = old.clone();
@@ -3209,13 +3591,29 @@ mod tests {
         assert!(v.contains(
             &"ip netns exec dt-a ip route replace default via 10.77.0.254 proto static".to_string()
         ));
-        assert!(!v.iter().any(|x| x.contains("dt-b")
-            || x.contains("netns add")
+        // Den orörda datorn glömmer bara den gamla MAC-adressen.
+        let b: Vec<&String> = v.iter().filter(|x| x.contains("dt-b")).collect();
+        assert_eq!(b, ["ip netns exec dt-b ip neigh flush all"]);
+        assert!(!v.iter().any(|x| x.contains("netns add")
             || x.contains("netns del")
             || x.contains("add-br")
             || x.contains("ip_forward")));
         let plan = diff_plan(&old, &new, &PlanOptions::default());
         assert!(plan.cmds().take(2).all(|c| c.ignore_error));
+    }
+
+    #[test]
+    fn ombyggd_dator_tar_bort_kabeln_innan_den_skapas_igen() {
+        // Kärnan städar en borttagen namnrymd i efterhand; kabelns namn i datorns
+        // namnrymd får inte vara upptaget när kabeln byggs om.
+        let (old, _, a, _) = dt_base();
+        let mut new = old.clone();
+        new.node_mut(a).unwrap().ns.forwarding ^= true;
+        let v = dp(&old, &new);
+        let del = pos(&v, "ip link del v-dt-a");
+        assert!(del > pos(&v, "ip netns del dt-a"));
+        assert!(del < pos(&v, "ip link add name v-dt-a type veth peer name eth0 netns dt-a"));
+        assert_eq!(v.last().unwrap(), "ip netns exec dt-b ip neigh flush all");
     }
 
     fn netem(delay_ms: u32) -> Option<netem::Netem> {
@@ -3841,6 +4239,37 @@ mod tests {
             setup.undo.as_deref(),
             Some(&["rm", "-rf", "/run/natlabb/svc/ts-web/s0"].map(String::from)[..])
         );
+    }
+
+    #[test]
+    fn en_andrad_epostdoman_skriver_om_de_andra_servrarna() {
+        if !crate::mail::installed() {
+            return;
+        }
+        let tpl = crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "epost")
+            .unwrap();
+        let old = (tpl.build)();
+        let v = lines(&build_plan(&old, &PlanOptions::default()));
+        assert_eq!(
+            v.iter().filter(|x| x.contains(crate::mail::START_NAME)).count(),
+            2,
+            "{v:?}"
+        );
+        let id = old.nodes.iter().find(|n| n.name == "mail2").unwrap().id;
+        let starts = |new: &Topology| {
+            lines(&diff_plan(&old, new, &PlanOptions::default()))
+                .iter()
+                .filter(|x| x.contains(crate::mail::START_NAME))
+                .count()
+        };
+        // Ett nytt lösenord startar bara om den egna servern, en ny domän båda.
+        let mut new = old.clone();
+        new.node_mut(id).unwrap().ns.services[0].accounts[0].password = "annat".into();
+        assert_eq!(starts(&new), 1);
+        new.node_mut(id).unwrap().ns.services[0].mail_domain = "vast.lab".into();
+        assert_eq!(starts(&new), 2);
     }
 
     #[test]

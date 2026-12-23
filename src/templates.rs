@@ -4,7 +4,8 @@ use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction, FirewallProto,
     FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
-    PortSecurityAction, Route, SubIface, Topology, VlanMode, Vxlan, Zone,
+    PortSecurityAction, Route, Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan,
+    Zone,
 };
 
 pub struct Template {
@@ -77,6 +78,12 @@ pub fn all() -> Vec<Template> {
             build: proxyserver,
         },
         Template {
+            id: "epost",
+            title: "E-post mellan två domäner",
+            description: "Två e-postservrar, en DNS-server med MX-poster och en klient på samma switch, nät 10.45.0.0/24.",
+            build: epost,
+        },
+        Template {
             id: "brandvagg",
             title: "Brandvägg med DMZ",
             description: "En brandvägg med ett innernät och en DMZ, en webbserver i DMZ och en klient.",
@@ -87,6 +94,12 @@ pub fn all() -> Vec<Template> {
             title: "VPN mellan två kontor",
             description: "Två VPN-gateways med en dator bakom var sin och en WireGuard-tunnel mellan gatewayerna.",
             build: vpn,
+        },
+        Template {
+            id: "overvakning",
+            title: "Övervakning med SNMP",
+            description: "En övervakning som larmar när en router eller dator slutar svara eller en länk går ner.",
+            build: overvakning,
         },
         Template {
             id: "portsecurity",
@@ -111,6 +124,24 @@ pub fn all() -> Vec<Template> {
             title: "Företagsnät",
             description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
             build: foretagsnat,
+        },
+        Template {
+            id: "ospf",
+            title: "OSPF med tre routrar",
+            description: "Tre routrar i en triangel som lär sig varandras nät med OSPF, och en dator bakom två av dem.",
+            build: ospf,
+        },
+        Template {
+            id: "vrrp",
+            title: "Redundant gateway",
+            description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
+            build: vrrp,
+        },
+        Template {
+            id: "bgp",
+            title: "BGP mellan två AS",
+            description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
+            build: bgp,
         },
     ]
 }
@@ -212,6 +243,154 @@ fn spanning_tree() -> Topology {
         set(&mut t, l, sw, port, None);
         set(&mut t, l, pc, "eth0", Some(addr));
     }
+    t
+}
+
+/// Tre routrar i en triangel med OSPF och en dator bakom r1 och r2.
+fn ospf() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [220.0, 260.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [580.0, 260.0]);
+    let r3 = node(&mut t, NodeKind::Router, "r3", [400.0, 90.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [120.0, 420.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [680.0, 420.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+        (r1, "eth2", "10.0.13.1/30", r3, "eth1", "10.0.13.2/30"),
+        (r2, "eth2", "10.0.23.1/30", r3, "eth2", "10.0.23.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (i, id) in [r1, r2, r3].into_iter().enumerate() {
+        let mut o = crate::frr::defaults(&t, t.node(id).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        // Nätet med datorn annonseras, men där söks inga grannar.
+        for x in o.ifaces.iter_mut().filter(|x| x.iface == "eth0") {
+            x.passive = true;
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(o);
+    }
+    t.name = "OSPF med tre routrar".into();
+    t.notes = "r1, r2 och r3 kör OSPF och lär sig varandras nät utan statiska rutter. Starta nätet, \
+               vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
+               (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
+               att trafiken går via r3. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Två Linux-routrar med en gemensam virtuell gatewayadress (VRRP) mot ett
+/// nät med två datorer. Båda har en egen upplänk och NAT:ar ut genom den, så
+/// svaren går tillbaka genom den router som skickade.
+fn vrrp() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [70.0, 140.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [70.0, 360.0]);
+    let sw = node(&mut t, NodeKind::Switch, "br0", [220.0, 250.0]);
+    let r1 = t.add_appliance(Appliance::Linuxrouter, [370.0, 120.0]);
+    t.node_mut(r1).unwrap().name = "r1".into();
+    let r2 = t.add_appliance(Appliance::Linuxrouter, [370.0, 380.0]);
+    t.node_mut(r2).unwrap().name = "r2".into();
+    let isp = node(&mut t, NodeKind::Router, "isp", [560.0, 250.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv", [720.0, 250.0]);
+    for (pc, name, addr) in [(pc1, "v-pc1", "10.50.0.11/24"), (pc2, "v-pc2", "10.50.0.12/24")] {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, name, None);
+        set(&mut t, l, pc, "eth0", Some(addr));
+        t.node_mut(pc).unwrap().ns.gateway = "10.50.0.254".into();
+    }
+    for (r, port, addr) in [(r1, "v-r1", "10.50.0.2/24"), (r2, "v-r2", "10.50.0.3/24")] {
+        let l = t.add_link(sw, r);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, r, "eth0", Some(addr));
+    }
+    for (r, isp_if, mine, theirs) in [
+        (r1, "eth0", "100.64.1.2/30", "100.64.1.1/30"),
+        (r2, "eth1", "100.64.2.2/30", "100.64.2.1/30"),
+    ] {
+        let l = t.add_link(r, isp);
+        set(&mut t, l, r, "eth1", Some(mine));
+        set(&mut t, l, isp, isp_if, Some(theirs));
+    }
+    let l = t.add_link(isp, srv);
+    set(&mut t, l, isp, "eth2", Some("203.0.113.1/24"));
+    set(&mut t, l, srv, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
+    t.node_mut(isp).unwrap().ns.forwarding = true;
+    for (r, gw, priority) in [(r1, "100.64.1.1", 150), (r2, "100.64.2.1", 100)] {
+        let n = t.node_mut(r).unwrap();
+        n.ns.gateway = gw.into();
+        n.ns.vrrp = vec![crate::vrrp::VrrpInstance {
+            vrid: 10,
+            priority,
+            address: "10.50.0.254/24".into(),
+            track: "eth1".into(),
+            ..crate::vrrp::VrrpInstance::default()
+        }];
+    }
+    t.name = "Redundant gateway".into();
+    t.notes = "r1 och r2 delar gatewayen 10.50.0.254 med VRRP (keepalived). r1 har högst prioritet och är \
+               MASTER. Starta nätet, vänta några sekunder och kör ping 203.0.113.10 från pc1. Stäng sedan av \
+               eth0 på r1: r2 tar över och pingen fortsätter. Slå på det igen, så tar r1 tillbaka rollen. Båda \
+               bevakar sin upplänk eth1, så r2 tar över även när bara upplänken går ner: prova att stänga av \
+               eth0 på isp, som när en kabel dras ur. Liveinfon \
+               visar vem som är MASTER. Kräver paketet keepalived."
+        .into();
+    t
+}
+
+/// Två routrar i AS 65001 och 65002 med en dator bakom varje.
+fn bgp() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [260.0, 200.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [540.0, 200.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [140.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 380.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (id, asn, peer, peer_as, net, rid) in [
+        (r1, 65001, "10.0.12.2", 65002, "10.1.0.0/24", "1.1.1.1"),
+        (r2, 65002, "10.0.12.1", 65001, "10.2.0.0/24", "2.2.2.2"),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.bgp = Some(crate::frr::Bgp {
+            asn,
+            router_id: rid.into(),
+            neighbors: vec![crate::frr::BgpNeighbor {
+                address: peer.into(),
+                remote_as: peer_as,
+                next_hop_self: false,
+            }],
+            networks: vec![net.into()],
+            ..Default::default()
+        });
+    }
+    t.name = "BGP mellan två AS".into();
+    t.notes = "r1 (AS 65001) och r2 (AS 65002) är eBGP-grannar och annonserar var sitt nät. Starta \
+               nätet, vänta tills sessionen är Established (se BGP-sessioner för r1) och kör ping \
+               10.2.0.10 från pc1. Kräver paketet frr."
+        .into();
     t
 }
 
@@ -324,6 +503,66 @@ fn lastbalanserare() -> Topology {
     t
 }
 
+fn epost() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let dns = t.add_appliance(Appliance::Dns, [160.0, 360.0]);
+    t.node_mut(dns).unwrap().name = "dns1".into();
+    let mail1 = t.add_appliance(Appliance::Epostserver, [320.0, 360.0]);
+    t.node_mut(mail1).unwrap().name = "mail1".into();
+    let mail2 = t.add_appliance(Appliance::Epostserver, [480.0, 360.0]);
+    t.node_mut(mail2).unwrap().name = "mail2".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [640.0, 360.0]);
+    for (n, addr) in [
+        (dns, "10.45.0.53/24"),
+        (mail1, "10.45.0.25/24"),
+        (mail2, "10.45.0.26/24"),
+        (pc, "10.45.0.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        if n != dns {
+            t.node_mut(n).unwrap().ns.nameservers = vec!["10.45.0.53".into()];
+        }
+    }
+    let record = |kind, name: &str, value: &str| DnsRecord {
+        kind,
+        name: name.into(),
+        value: value.into(),
+        priority: if kind == DnsRecordKind::Mx { 10 } else { 0 },
+    };
+    let mut zones = Vec::new();
+    for (mail, domain, addr, user) in [
+        (mail1, "norr.lab", "10.45.0.25", "anna"),
+        (mail2, "syd.lab", "10.45.0.26", "bo"),
+    ] {
+        let s = &mut t.node_mut(mail).unwrap().ns.services[0];
+        s.mail_domain = domain.into();
+        s.accounts[0].name = user.into();
+        zones.push(Zone {
+            name: domain.into(),
+            records: vec![
+                record(DnsRecordKind::Mx, "@", &format!("mail.{domain}")),
+                record(DnsRecordKind::A, "mail", addr),
+            ],
+            ..Zone::default()
+        });
+    }
+    t.node_mut(dns).unwrap().ns.services[0].zones = zones;
+    t.name = "E-post mellan två domäner".into();
+    t.notes = "mail1 har domänen norr.lab (brevlådan anna) och mail2 syd.lab (brevlådan bo), båda \
+               med lösenordet natlabb. dns1 har en MX-post för varje domän. Skicka ett brev från pc1 \
+               med curl smtp://10.45.0.25 --mail-from anna@norr.lab --mail-rcpt bo@syd.lab \
+               --user anna@norr.lab:natlabb -T brev.txt och läs det med \
+               curl 'imap://10.45.0.26/INBOX;UID=1' --user bo@syd.lab:natlabb. Byt domän, brevlådor \
+               och lösenord i inspektorn, eller med natlabb_edit set_device service_mail_domain och \
+               service_accounts."
+        .into();
+    t
+}
+
 fn proxyserver() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
@@ -420,6 +659,39 @@ fn brandvagg() -> Topology {
                nätet och hämta sidan från pc1 med curl http://10.71.0.10/. DMZ får bara svara \
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
+        .into();
+    t
+}
+
+/// En övervakning som frågar en router och en dator bakom den.
+fn overvakning() -> Topology {
+    let mut t = Topology::default();
+    let mon = t.add_appliance(Appliance::Overvakning, [120.0, 220.0]);
+    t.node_mut(mon).unwrap().name = "mon1".into();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [400.0, 220.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [680.0, 220.0]);
+    let a = t.add_link(mon, r1);
+    set(&mut t, a, mon, "eth0", Some("10.90.1.10/24"));
+    set(&mut t, a, r1, "eth0", Some("10.90.1.1/24"));
+    let b = t.add_link(r1, pc1);
+    set(&mut t, b, r1, "eth1", Some("10.90.2.1/24"));
+    set(&mut t, b, pc1, "eth0", Some("10.90.2.10/24"));
+    t.node_mut(mon).unwrap().ns.gateway = "10.90.1.1".into();
+    t.node_mut(pc1).unwrap().ns.gateway = "10.90.2.1".into();
+    t.node_mut(r1).unwrap().ns.forwarding = true;
+    t.node_mut(mon).unwrap().ns.services[0].targets = vec!["10.90.1.1".into(), "10.90.2.10".into()];
+    for id in [r1, pc1] {
+        t.node_mut(id).unwrap().ns.services.push(Service {
+            kind: ServiceKind::Snmp,
+            engine: ServiceEngine::Snmpd,
+            ..Service::default()
+        });
+    }
+    t.name = "Övervakning med SNMP".into();
+    t.notes = "mon1 frågar SNMP-agenterna på r1 (10.90.1.1) och pc1 (10.90.2.10). Starta nätet, \
+               stäng sedan av länken mellan r1 och pc1 (till exempel ip link set eth1 down i r1): \
+               efter några sekunder visas larm i Nätverksöversikten och på ritytan. Slå på länken \
+               igen så försvinner larmen."
         .into();
     t
 }
@@ -1006,12 +1278,17 @@ mod tests {
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
+                "epost",
                 "brandvagg",
                 "vpn",
+                "overvakning",
                 "portsecurity",
                 "bond",
                 "stp",
-                "foretagsnat"
+                "foretagsnat",
+                "ospf",
+                "vrrp",
+                "bgp"
             ]
         );
     }

@@ -21,6 +21,7 @@ use std::net::Ipv4Addr;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::frr::Routing;
 use crate::model::{NodeId, NodeKind, SubIface, Topology, VlanMode};
 use crate::pathtrace::{self, Hop, Outcome};
 use crate::validate;
@@ -42,10 +43,16 @@ pub enum FaultKind {
     DnsWrong,
     /// En loop utan spanning tree: STP avslaget, eller en kabel för mycket.
     Loop,
+    /// Ett OSPF-gränssnitt i fel area.
+    OspfArea,
+    /// Fel AS-nummer i BGP, det egna eller grannens.
+    BgpAs,
+    /// Ett gränssnitt som är passivt i OSPF eller RIP fast grannar ska finnas där.
+    PassiveIface,
 }
 
 impl FaultKind {
-    pub const ALL: [FaultKind; 11] = [
+    pub const ALL: [FaultKind; 14] = [
         FaultKind::VlanWrong,
         FaultKind::MaskWrong,
         FaultKind::MissingDefaultRoute,
@@ -57,6 +64,9 @@ impl FaultKind {
         FaultKind::ForwardingOff,
         FaultKind::DnsWrong,
         FaultKind::Loop,
+        FaultKind::OspfArea,
+        FaultKind::BgpAs,
+        FaultKind::PassiveIface,
     ];
 
     pub fn label(self) -> &'static str {
@@ -72,6 +82,9 @@ impl FaultKind {
             FaultKind::ForwardingOff => "Vidarebefordran av",
             FaultKind::DnsWrong => "Fel DNS",
             FaultKind::Loop => "Loop utan STP",
+            FaultKind::OspfArea => "Fel OSPF-area",
+            FaultKind::BgpAs => "Fel AS-nummer",
+            FaultKind::PassiveIface => "Passivt gränssnitt",
         }
     }
 
@@ -83,8 +96,13 @@ impl FaultKind {
             | FaultKind::WrongGateway
             | FaultKind::VlanWrong
             | FaultKind::DnsWrong
-            | FaultKind::Loop => 2,
-            FaultKind::FirewallBlock | FaultKind::VxlanWrong | FaultKind::NatWrong => 3,
+            | FaultKind::Loop
+            | FaultKind::BgpAs => 2,
+            FaultKind::FirewallBlock
+            | FaultKind::VxlanWrong
+            | FaultKind::NatWrong
+            | FaultKind::OspfArea
+            | FaultKind::PassiveIface => 3,
         }
     }
 }
@@ -1459,6 +1477,176 @@ fn firewall_cands(t: &Topology, pairs: &[(NodeId, NodeId)], rng: &mut Rng) -> Ve
     out
 }
 
+/// Ett fel i routinginställningarna för `node`.
+fn routing_cand(
+    t: &Topology,
+    node: NodeId,
+    change: impl FnOnce(&mut Routing),
+    h2: String,
+    h3: String,
+) -> Cand {
+    let mut broken = t.clone();
+    if let Some(n) = broken.node_mut(node) {
+        change(&mut n.ns.routing);
+    }
+    Cand {
+        broken,
+        h2,
+        solution: h3.clone(),
+        h3,
+        pair: None,
+        target: None,
+    }
+}
+
+/// De inte passiva gränssnitten: ett i taget, och alla på en gång. Med flera
+/// vägar räcker ofta inte ett fel gränssnitt för att bryta nätet.
+fn groups(active: Vec<usize>) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = active.iter().map(|i| vec![*i]).collect();
+    if active.len() > 1 {
+        out.push(active);
+    }
+    out
+}
+
+fn names(list: Vec<&str>) -> String {
+    list.join(" och ")
+}
+
+fn area_cands(t: &Topology) -> Vec<Cand> {
+    let mut out = Vec::new();
+    for n in &t.nodes {
+        let Some(o) = &n.ns.routing.ospf else { continue };
+        let active: Vec<usize> = (0..o.ifaces.len()).filter(|i| !o.ifaces[*i].passive).collect();
+        for group in groups(active) {
+            let area = |i: usize| crate::frr::area_of(&o.ifaces[i].area);
+            let right = area(group[0]);
+            if group.iter().any(|i| area(*i) != right) {
+                continue;
+            }
+            let Some(right) = right else { continue };
+            let wrong = if right.is_unspecified() { "1" } else { "0" };
+            let ifs = names(group.iter().map(|i| o.ifaces[*i].iface.as_str()).collect());
+            let h3 = format!(
+                "{}: {ifs} ligger i area {wrong} men ska ligga i area {}, som grannen.",
+                n.name,
+                u32::from(right)
+            );
+            out.push(routing_cand(
+                t,
+                n.id,
+                |r| {
+                    if let Some(o) = &mut r.ospf {
+                        for i in &group {
+                            o.ifaces[*i].area = wrong.into();
+                        }
+                    }
+                },
+                format!(
+                    "Jämför areorna i OSPF-inställningarna för {} med grannarnas.",
+                    n.name
+                ),
+                h3,
+            ));
+        }
+    }
+    out
+}
+
+fn as_cands(t: &Topology) -> Vec<Cand> {
+    let mut out = Vec::new();
+    for n in &t.nodes {
+        let Some(b) = &n.ns.routing.bgp else { continue };
+        let hint = format!("Titta på BGP-inställningarna för {} och dess grannar.", n.name);
+        // Ett nummer som ingen i ritningen har.
+        let wrong = |asn: u32| asn.saturating_add(100);
+        for (i, x) in b.neighbors.iter().enumerate() {
+            let bad = wrong(x.remote_as);
+            out.push(routing_cand(
+                t,
+                n.id,
+                |r| {
+                    if let Some(b) = &mut r.bgp {
+                        b.neighbors[i].remote_as = bad;
+                    }
+                },
+                hint.clone(),
+                format!(
+                    "{}: grannen {} har AS {}, inte {bad}.",
+                    n.name, x.address, x.remote_as
+                ),
+            ));
+        }
+        let bad = wrong(b.asn);
+        out.push(routing_cand(
+            t,
+            n.id,
+            |r| {
+                if let Some(b) = &mut r.bgp {
+                    b.asn = bad;
+                }
+            },
+            hint,
+            format!("{}: det egna AS-numret ska vara {}, inte {bad}.", n.name, b.asn),
+        ));
+    }
+    out
+}
+
+fn passive_cands(t: &Topology) -> Vec<Cand> {
+    let mut out = Vec::new();
+    for n in &t.nodes {
+        let hint = format!("Titta på vilka gränssnitt som är passiva i {}.", n.name);
+        let fix = |ifs: String| {
+            format!(
+                "{}: {ifs} är passivt men ska inte vara det, eftersom en granne sitter där.",
+                n.name
+            )
+        };
+        if let Some(o) = &n.ns.routing.ospf {
+            let active = (0..o.ifaces.len()).filter(|i| !o.ifaces[*i].passive).collect();
+            for group in groups(active) {
+                let ifs = names(group.iter().map(|i| o.ifaces[*i].iface.as_str()).collect());
+                out.push(routing_cand(
+                    t,
+                    n.id,
+                    |r| {
+                        if let Some(o) = &mut r.ospf {
+                            for i in &group {
+                                o.ifaces[*i].passive = true;
+                            }
+                        }
+                    },
+                    hint.clone(),
+                    fix(ifs),
+                ));
+            }
+        }
+        if let Some(rip) = &n.ns.routing.rip {
+            let active = (0..rip.ifaces.len())
+                .filter(|i| !rip.ifaces[*i].passive)
+                .collect();
+            for group in groups(active) {
+                let ifs = names(group.iter().map(|i| rip.ifaces[*i].iface.as_str()).collect());
+                out.push(routing_cand(
+                    t,
+                    n.id,
+                    |r| {
+                        if let Some(x) = &mut r.rip {
+                            for i in &group {
+                                x.ifaces[*i].passive = true;
+                            }
+                        }
+                    },
+                    hint.clone(),
+                    fix(ifs),
+                ));
+            }
+        }
+    }
+    out
+}
+
 fn candidates(t: &Topology, kind: FaultKind, pairs: &[(NodeId, NodeId)], rng: &mut Rng) -> Vec<Cand> {
     match kind {
         FaultKind::VlanWrong => vlan_cands(t),
@@ -1472,6 +1660,9 @@ fn candidates(t: &Topology, kind: FaultKind, pairs: &[(NodeId, NodeId)], rng: &m
         FaultKind::ForwardingOff => forwarding_cands(t),
         FaultKind::DnsWrong => dns_cands(t),
         FaultKind::Loop => loop_cands(t),
+        FaultKind::OspfArea => area_cands(t),
+        FaultKind::BgpAs => as_cands(t),
+        FaultKind::PassiveIface => passive_cands(t),
     }
 }
 
@@ -1509,6 +1700,15 @@ fn first_hint(kind: FaultKind, from: &str, to: &str) -> String {
         ),
         FaultKind::DnsWrong => format!(
             "Pinga {to} med dess adress: går det? Då är nätet helt, och felet sitter i hur {from} översätter namnet till en adress."
+        ),
+        FaultKind::OspfArea => format!(
+            "{from} når inte {to}, fast kablar och adresser stämmer. Vilka rutter har routrarna lärt sig av OSPF, och har alla de grannar de borde?"
+        ),
+        FaultKind::BgpAs => format!(
+            "{from} når inte {to}. Titta på BGP: är sessionerna uppe, och stämmer numren på båda sidor?"
+        ),
+        FaultKind::PassiveIface => format!(
+            "{from} når inte {to}, fast kablar och adresser stämmer. Någon router pratar inte routing där den borde."
         ),
     }
 }
@@ -1878,6 +2078,63 @@ mod tests {
         }
         // Mallar utan DNS har inga DNS-fel.
         assert!(!applicable(&(templates::all()[1].build)()).contains(&FaultKind::DnsWrong));
+    }
+
+    #[test]
+    fn routing_faults_only_where_routing_is_used() {
+        let template = |id: &str| (templates::all().into_iter().find(|t| t.id == id).unwrap().build)();
+        let routing = [FaultKind::OspfArea, FaultKind::BgpAs, FaultKind::PassiveIface];
+        let of = |t: &Topology| -> Vec<FaultKind> {
+            applicable(t)
+                .into_iter()
+                .filter(|k| routing.contains(k))
+                .collect()
+        };
+        assert_eq!(
+            of(&template("ospf")),
+            [FaultKind::OspfArea, FaultKind::PassiveIface]
+        );
+        assert_eq!(of(&template("bgp")), [FaultKind::BgpAs]);
+        assert!(of(&template("nordvik")).is_empty());
+        // RIP i stället för OSPF ger passiva fel.
+        let mut rip = template("ospf");
+        for n in &mut rip.nodes {
+            if let Some(o) = n.ns.routing.ospf.take() {
+                n.ns.routing.rip = Some(crate::frr::Rip {
+                    ifaces: o
+                        .ifaces
+                        .into_iter()
+                        .map(|i| crate::frr::RipIface {
+                            iface: i.iface,
+                            passive: i.passive,
+                        })
+                        .collect(),
+                    update: 0,
+                });
+            }
+        }
+        assert_eq!(of(&rip), [FaultKind::PassiveIface]);
+        // Varje sådant uppdrag går att lösa, och felsökningen pekar på orsaken.
+        for base in [template("ospf"), template("bgp"), rip] {
+            for k in of(&base) {
+                for seed in 1..=8 {
+                    let s = generate(&base, Some(k), seed).unwrap();
+                    assert!(!check_solved(&s, &s.broken).solved, "{}", s.solution);
+                    assert!(check_solved(&s, &s.base).solved, "{}", s.solution);
+                    assert!(!s.hint_levels[1].is_empty() && s.hint_levels[2] == s.solution);
+                    if k != FaultKind::PassiveIface || base.nodes.iter().all(|n| n.ns.routing.rip.is_none()) {
+                        let found = pathtrace::troubleshoot(&s.broken, None);
+                        assert!(
+                            found.iter().any(|f| f.message.contains("area")
+                                || f.message.contains("AS")
+                                || f.message.contains("passivt")),
+                            "{}: {found:?}",
+                            s.solution
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

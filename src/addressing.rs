@@ -358,6 +358,7 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
     for n in &t.nodes {
         n.vm.addrs.iter().for_each(&mut add);
         n.azure.addrs.iter().for_each(&mut add);
+        n.ns.vrrp.iter().for_each(|v| add(&v.address));
     }
     set
 }

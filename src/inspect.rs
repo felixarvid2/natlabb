@@ -26,6 +26,19 @@ pub enum RouteKind {
     Other,
 }
 
+impl RouteEntry {
+    /// Källan som den visas: protokollets namn för rutter från FRR, annars
+    /// sorten ("statisk", "ansluten" ...).
+    pub fn source(&self) -> &'static str {
+        match self.proto.as_str() {
+            "ospf" => "OSPF",
+            "bgp" => "BGP",
+            "rip" => "RIP",
+            _ => self.kind.label(),
+        }
+    }
+}
+
 impl RouteKind {
     /// Kort svensk etikett: "ansluten", "statisk", "dynamisk", "annan".
     pub fn label(self) -> &'static str {
@@ -118,16 +131,23 @@ pub fn parse_routes(json: &str) -> Result<Vec<RouteEntry>> {
         let proto = Some(jstr(&r, "protocol"))
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| "boot".into());
-        out.push(RouteEntry {
-            dst,
-            via: jstr(&r, "gateway"),
-            dev: jstr(&r, "dev"),
-            kind: RouteKind::from_proto(&proto),
-            proto,
-            src: jstr(&r, "prefsrc"),
-            metric: r.get("metric").and_then(|m| m.as_u64()).map(|m| m as u32),
-            table,
-        });
+        // Flera lika bra vägar (ECMP) ger en rad per nästa hopp.
+        let hops = match r.get("nexthops").and_then(|h| h.as_array()) {
+            Some(h) if !h.is_empty() => h.iter().collect(),
+            _ => vec![&r],
+        };
+        for hop in hops {
+            out.push(RouteEntry {
+                dst: dst.clone(),
+                via: jstr(hop, "gateway"),
+                dev: jstr(hop, "dev"),
+                kind: RouteKind::from_proto(&proto),
+                proto: proto.clone(),
+                src: jstr(&r, "prefsrc"),
+                metric: r.get("metric").and_then(|m| m.as_u64()).map(|m| m as u32),
+                table: table.clone(),
+            });
+        }
     }
     Ok(out)
 }
@@ -446,6 +466,13 @@ pub struct LiveState {
     pub vpn: BTreeMap<String, VpnLive>,
     /// IPsec-gatewayer: nyckel = nodens namn.
     pub ipsec: BTreeMap<String, IpsecLive>,
+    /// Grannarna till noder med OSPF (tom lista om inga, eller om `ospfd`
+    /// inte svarar): nyckel = nodens namn.
+    pub ospf: BTreeMap<String, Vec<crate::frr::Neighbor>>,
+    /// BGP-sessionerna per nod, på samma sätt.
+    pub bgp: BTreeMap<String, Vec<crate::frr::BgpPeer>>,
+    /// Routrarna som RIP har hört av, per nod.
+    pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
 }
 
 /// Kör kommandon som root och returnerar stdout (eller ett fel).
@@ -545,6 +572,30 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             }
         }
         live.ipsec.insert(n.name.clone(), v);
+    }
+    for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
+        let Some(ns) = n.netns() else { continue };
+        if live.missing_ns.iter().any(|m| m == ns) {
+            continue;
+        }
+        if n.ns.routing.ospf.is_some() {
+            let neighbors = run(&crate::frr::neighbors_argv(&n.name))
+                .map(|o| crate::frr::parse_neighbors(&o))
+                .unwrap_or_default();
+            live.ospf.insert(n.name.clone(), neighbors);
+        }
+        if n.ns.routing.bgp.is_some() {
+            let peers = run(&crate::frr::bgp_summary_argv(&n.name))
+                .map(|o| crate::frr::parse_bgp_summary(&o))
+                .unwrap_or_default();
+            live.bgp.insert(n.name.clone(), peers);
+        }
+        if n.ns.routing.rip.is_some() {
+            let sources = run(&crate::frr::rip_status_argv(&n.name))
+                .map(|o| crate::frr::parse_rip_status(&o))
+                .unwrap_or_default();
+            live.rip.insert(n.name.clone(), sources);
+        }
     }
     for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
         if let Ok(out) = run(&fdb_argv(n))
@@ -692,6 +743,20 @@ mod tests {
         assert_eq!(RouteKind::Connected.label(), "ansluten");
         assert!(parse_routes("inte json").is_err());
         assert!(parse_routes("{}").is_err());
+    }
+
+    #[test]
+    fn ospf_rutter_och_ecmp() {
+        let j = r#"[{"dst":"10.2.0.0/16","protocol":"ospf","metric":20,"nexthops":[
+            {"gateway":"10.0.0.2","dev":"eth0"},{"gateway":"10.0.1.2","dev":"eth1"}]}]"#;
+        let r = parse_routes(j).unwrap();
+        assert_eq!(
+            r.iter()
+                .map(|x| (x.via.as_str(), x.dev.as_str()))
+                .collect::<Vec<_>>(),
+            [("10.0.0.2", "eth0"), ("10.0.1.2", "eth1")]
+        );
+        assert_eq!((r[0].source(), r[0].kind), ("OSPF", RouteKind::Dynamic));
     }
 
     #[test]

@@ -205,6 +205,20 @@ pub(super) struct AcademyState {
 }
 
 impl App {
+    /// Under ett prov är felsökningen, vägspårningen och paketvägen stängda.
+    pub(super) fn exam_guard(&mut self) {
+        if !self.acad.win.exam_active() {
+            return;
+        }
+        if self.tr.win.open || self.pf.win.open {
+            self.tr.win.open = false;
+            self.pf.win.open = false;
+            self.toast("Felsök och paketvägen är avstängda under provet.");
+        }
+        self.tr.highlight = None;
+        self.pf.cursor = None;
+    }
+
     pub(super) fn academy_windows(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.acad.live_rx
             && let Ok(l) = rx.try_recv()
@@ -240,7 +254,15 @@ impl App {
             Some(AcademyAction::CheckNow) => self.academy_check_now(),
             Some(AcademyAction::RunLivePing { from, to }) => self.academy_ping(from, to),
             Some(AcademyAction::ShowSolution(l, t)) => self.acad.ask = Some(AcademyAsk::Solution(l, t)),
+            Some(AcademyAction::StartExam(t)) => self.academy_replace(t),
+            Some(AcademyAction::ExamTask(t)) => self.academy_do_replace(t),
+            Some(AcademyAction::RestoreDrawing(t)) => self.academy_replace(t),
             None => {}
+        }
+        // Ett nytt provuppdrag: ingen väg tillbaka till ett annat nät med Ctrl+Z.
+        if self.acad.win.take_exam_loaded() {
+            self.undo.clear();
+            self.redo.clear();
         }
     }
 

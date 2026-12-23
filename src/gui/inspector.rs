@@ -12,6 +12,10 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_routing.rs"]
+mod routing;
+#[path = "inspector_vrrp.rs"]
+mod vrrp;
 use crate::model::{
     Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
     Placement, Route, SubIface, SwitchConfig, Topology, VlanMode, Vxlan,
@@ -689,6 +693,16 @@ fn node_view(
     };
     let kind = node.kind;
     let ifnames = node_ifnames(topo, id);
+    // Gränssnitten i kärnan och det routingprotokollen får när de slås på.
+    let ospf_ifaces: Vec<String> = crate::frr::interfaces(topo, node)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let routing_defaults = crate::frr::Routing {
+        ospf: Some(crate::frr::defaults(topo, node)),
+        bgp: Some(crate::frr::bgp_defaults()),
+        rip: Some(crate::frr::rip_defaults(topo, node)),
+    };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
     let mut copy_qemu = false;
@@ -732,6 +746,9 @@ fn node_view(
 
         if !n.ns.services.is_empty() || !n.appliance.is_none() {
             live::services_section(ui, n, id, &candidates, info, actions);
+        }
+        if n.creates_netns() {
+            live::client_section(ui, n, info, actions);
         }
 
         if !n.ns.firewall_zones.is_empty()
@@ -821,6 +838,9 @@ fn node_view(
             if ui.button("+ Lägg till rutt").clicked() {
                 n.ns.routes.push(Route::default());
             }
+
+            routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults);
+            vrrp::settings(ui, n, id, &ospf_ifaces);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -984,6 +1004,8 @@ fn node_view(
 
     live::dhcp_section(ui, topo, id, info, actions);
     live::tables_section(ui, topo, id, info, actions);
+    routing::live_section(ui, topo, id, info, actions);
+    vrrp::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info);

@@ -11,8 +11,8 @@
 //!   reglerna, och sedan visas det på riktigt med `LivePing` i det byggda nätet.
 //! - `Built` och `LivePing` behöver det byggda nätet. `evaluate` svarar `NeedsLive`; appen läser
 //!   av nätet (`LiveState`), kör pingen som root och lämnar svaret i `Env::pings`.
-//! - OSPF och andra routingprotokoll stöds inte av modellen: kursen finns som låst
-//!   "kommer senare" och har inga uppgifter.
+//! - OSPF, RIP och BGP räknas i modellen (se `crate::routing`): `Learns` kräver att rutten
+//!   kommer från protokollet och inte har lagts för hand.
 //!
 //! Klara uppgifter ligger kvar i `Progress` (appen sparar den), även om ritningen ändras efteråt.
 
@@ -21,8 +21,12 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::firewall;
 use crate::inspect::LiveState;
-use crate::model::{Iface, NodeId, NodeKind, SubIface, Topology, VlanMode};
+use crate::model::{
+    FirewallAction, FirewallProto, Iface, NodeId, NodeKind, ServiceKind, SubIface, Topology, VlanMode,
+};
+use crate::pathtrace;
 use crate::scenario::{self, FaultKind, Rng, Scenario};
 use crate::templates;
 
@@ -119,6 +123,14 @@ pub enum Goal {
         node: String,
         needles: Vec<String>,
     },
+    /// Rutten till `dest` i `node` kommer från `proto` (`ospf`, `rip`, `bgp`),
+    /// och går till `via` om det anges.
+    Learns {
+        node: String,
+        dest: String,
+        proto: String,
+        via: Option<String>,
+    },
     /// Vägen finns men en brandväggsregel i modellen stoppar `from` -> `to`.
     Blocked {
         from: String,
@@ -143,6 +155,43 @@ pub enum Goal {
         template: String,
         kind: FaultKind,
         seed: u64,
+    },
+    /// Enheten har en tjänst av slaget. En VPN-tjänst ska också ha tunneladress och nät.
+    HasService {
+        node: String,
+        kind: ServiceKind,
+    },
+    /// KällNAT ut genom det gränssnitt som har en adress i `net`.
+    NatOnNet {
+        node: String,
+        net: String,
+    },
+    /// Portvidarebefordran av `port` till adressen `to`.
+    PortForward {
+        node: String,
+        port: u16,
+        to: String,
+    },
+    /// Zonbrandväggen i `node` tillåter (eller nekar, `allow = false`) ett paket från `src`
+    /// till `dst`. Gränssnitten är de vars nät adresserna ligger i.
+    Firewall {
+        node: String,
+        src: String,
+        dst: String,
+        proto: FirewallProto,
+        port: u16,
+        allow: bool,
+    },
+    /// Lastbalanseraren i `node` delar trafiken mellan alla `backends`.
+    Balances {
+        node: String,
+        backends: Vec<String>,
+    },
+    /// `from` slår upp `name` hos sin namnserver och får `ip`.
+    Resolves {
+        from: String,
+        name: String,
+        ip: String,
     },
     AllOf(Vec<Goal>),
     AnyOf(Vec<Goal>),
@@ -178,6 +227,12 @@ pub struct Progress {
     /// Id för lektioner som är upplåsta (utöver den första i varje kurs).
     #[serde(default)]
     pub unlocked: BTreeSet<String>,
+    /// Tidigare provförsök, äldst först.
+    #[serde(default)]
+    pub exams: Vec<crate::exam::ExamResult>,
+    /// Ritningen (som JSON) när ett steg i "Bygg företagsnätet" senast gick framåt.
+    #[serde(default)]
+    pub network: String,
 }
 
 impl Progress {
@@ -298,6 +353,15 @@ fn iface_of<'a>(t: &'a Topology, node: &str, ifname: &str) -> Option<&'a Iface> 
     None
 }
 
+/// Nodens gränssnitt som har en adress i nätet (för `/32`: vars nät innehåller adressen).
+fn ifaces_in(t: &Topology, node: NodeId, (net, len): (std::net::Ipv4Addr, u8)) -> Vec<String> {
+    scenario::all_addrs(t)
+        .into_iter()
+        .filter(|a| a.0 == node && scenario::in_net(a.2, net, len.min(a.3)))
+        .map(|a| a.1)
+        .collect()
+}
+
 fn norm_nft(s: &str) -> String {
     s.lines()
         .map(|l| l.split('#').next().unwrap_or(""))
@@ -356,10 +420,16 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             };
             let addrs: Vec<_> = scenario::all_addrs(t)
                 .into_iter()
-                .filter(|a| a.0 == id && a.1 == *iface)
+                // "*" = vilket gränssnitt som helst.
+                .filter(|a| a.0 == id && (iface == "*" || a.1 == *iface))
                 .collect();
+            let port = if iface == "*" {
+                node.clone()
+            } else {
+                format!("{node}:{iface}")
+            };
             if addrs.is_empty() {
-                return GoalStatus::NotYet(format!("{node}:{iface} har ingen adress än."));
+                return GoalStatus::NotYet(format!("{port} har ingen adress än."));
             }
             if addrs
                 .iter()
@@ -369,7 +439,7 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             } else {
                 let have: Vec<String> = addrs.iter().map(|a| format!("{}/{}", a.2, a.3)).collect();
                 GoalStatus::NotYet(format!(
-                    "{node}:{iface} har {}, men ska ligga i {in_subnet}.",
+                    "{port} har {}, men ska ligga i {in_subnet}.",
                     have.join(", ")
                 ))
             }
@@ -435,6 +505,31 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                 Some(w) => GoalStatus::NotYet(format!("Reglerna i {node} innehåller inte \"{w}\" än.")),
             }
         }
+        Goal::Learns {
+            node,
+            dest,
+            proto,
+            via,
+        } => {
+            let Some(id) = node_id(t, node) else {
+                return missing(node);
+            };
+            let name = proto.to_ascii_uppercase();
+            let routes = pathtrace::model_routes(t, id);
+            let found: Vec<_> = routes.iter().filter(|r| &r.dst == dest).collect();
+            if found.is_empty() {
+                GoalStatus::NotYet(format!("{node} har ingen rutt till {dest} än."))
+            } else if found.iter().any(|r| &r.proto != proto) {
+                GoalStatus::NotYet(format!("Rutten till {dest} i {node} kommer inte från {name}."))
+            } else if via.as_ref().is_some_and(|v| found.iter().any(|r| &r.via != v)) {
+                GoalStatus::NotYet(format!(
+                    "{node} går via {} till {dest}, inte dit uppgiften säger.",
+                    found[0].via
+                ))
+            } else {
+                GoalStatus::Done
+            }
+        }
         Goal::Blocked { from, to } => {
             let Some(f) = node_id(t, from) else {
                 return missing(from);
@@ -480,6 +575,106 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                 GoalStatus::Done
             } else {
                 GoalStatus::NotYet(r.message)
+            }
+        }
+        Goal::HasService { node, kind } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            let ok = n.ns.services.iter().any(|s| {
+                s.kind == *kind
+                    && (*kind != ServiceKind::Vpn
+                        || (!s.vpn_address.trim().is_empty() && !s.vpn_networks.is_empty()))
+            });
+            if ok {
+                GoalStatus::Done
+            } else if *kind == ServiceKind::Vpn {
+                GoalStatus::NotYet(format!("{node} behöver en VPN-tjänst med tunneladress och nät."))
+            } else {
+                GoalStatus::NotYet(format!("{node} saknar {}.", kind.label()))
+            }
+        }
+        Goal::NatOnNet { node, net } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            if parse_net(net).is_some_and(|x| ifaces_in(t, n.id, x).contains(&n.ns.nat_iface)) {
+                GoalStatus::Done
+            } else {
+                GoalStatus::NotYet(format!("{node} har ingen NAT ut mot {net} än."))
+            }
+        }
+        Goal::PortForward { node, port, to } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            if n.ns
+                .forwards
+                .iter()
+                .any(|f| f.external == *port && f.to.trim() == to)
+            {
+                GoalStatus::Done
+            } else {
+                GoalStatus::NotYet(format!("{node} vidarebefordrar inte port {port} till {to} än."))
+            }
+        }
+        Goal::Firewall {
+            node,
+            src,
+            dst,
+            proto,
+            port,
+            allow,
+        } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            let (Ok(s), Ok(d)) = (
+                src.parse::<std::net::Ipv4Addr>(),
+                dst.parse::<std::net::Ipv4Addr>(),
+            ) else {
+                return GoalStatus::NotYet("Ogiltig adress i uppgiften.".into());
+            };
+            let iface = |ip| ifaces_in(t, n.id, (ip, 32)).into_iter().next();
+            let (Some(i), Some(o)) = (iface(s), iface(d)) else {
+                return GoalStatus::NotYet(format!(
+                    "{node} har inte ett gränssnitt i näten för {src} och {dst} än."
+                ));
+            };
+            match firewall::decide(n, &i, &o, s, d, *proto, *port) {
+                None => GoalStatus::NotYet(format!("{node} har ingen brandvägg med zoner än.")),
+                Some(v) if (v.action == FirewallAction::Allow) == *allow => GoalStatus::Done,
+                Some(v) => GoalStatus::NotYet(format!(
+                    "Från {src} till {dst} port {port}: {}, men trafiken ska {}.",
+                    v.label(),
+                    if *allow { "tillåtas" } else { "nekas" }
+                )),
+            }
+        }
+        Goal::Balances { node, backends } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            let have: Vec<&str> =
+                n.ns.services
+                    .iter()
+                    .filter(|s| s.kind == ServiceKind::Balancer)
+                    .flat_map(|s| &s.backends)
+                    .map(|b| b.address.trim())
+                    .collect();
+            match backends.iter().find(|b| !have.contains(&b.as_str())) {
+                None => GoalStatus::Done,
+                Some(b) => GoalStatus::NotYet(format!("Lastbalanseraren {node} saknar servern {b}.")),
+            }
+        }
+        Goal::Resolves { from, name, ip } => {
+            let Some(f) = node_id(t, from) else {
+                return missing(from);
+            };
+            match scenario::resolve_name(t, f, name) {
+                Some(got) if got.to_string() == *ip => GoalStatus::Done,
+                Some(got) => GoalStatus::NotYet(format!("{name} ger {got} på {from}, men ska ge {ip}.")),
+                None => GoalStatus::NotYet(format!("{from} får inget svar på {name} än.")),
             }
         }
         Goal::AllOf(gs) => {
@@ -1467,27 +1662,243 @@ pub fn courses() -> Vec<Course> {
                 ),
             ],
         },
+        crate::company::course(),
         Course {
             id: "ospf".into(),
-            title: "6. OSPF (kommer senare)".into(),
-            summary: "Dynamisk routing stöds inte av Nätlabbs modell än.".into(),
-            coming_soon: true,
+            title: "6. Dynamisk routing".into(),
+            summary: "Låt routrarna lära sig näten själva med OSPF, BGP och RIP.".into(),
+            coming_soon: false,
             lessons: vec![
-                coming_soon("ospf-1", "OSPF: grannar och områden"),
-                coming_soon("ospf-2", "RIP och andra routingprotokoll"),
+                lesson(
+                    "ospf-1",
+                    "OSPF: grannar",
+                    "Med dynamisk routing berättar routrarna för varandra vilka nät de har. I OSPF blir två routrar \
+                     grannar när de kör OSPF på var sin ände av samma nät, i samma area. Sedan räknar var och en ut \
+                     kortaste vägen. r1 kör redan OSPF. Markera r2 och kryssa i OSPF under Dynamisk routing.",
+                    Start::Build(ospf_neighbor_start),
+                    vec![
+                        task(
+                            "ospf-1.t1",
+                            "r1 ska lära sig nätet 10.2.0.0/24 med OSPF.",
+                            "Slå på OSPF på r2. Gränssnitten mot r1 och pc2 ska delta.",
+                            learns("r1", "10.2.0.0/24", "ospf", None),
+                            "Kryssa i OSPF på r2.",
+                            Some(|t| enable_ospf(t, "r2")),
+                        ),
+                        task(
+                            "ospf-1.t2",
+                            "pc1 ska nå pc2 utan några statiska rutter i routrarna.",
+                            "Båda routrarna behöver lära sig näten av varandra.",
+                            reach("pc1", "pc2"),
+                            "Kryssa i OSPF på r2.",
+                            Some(|t| enable_ospf(t, "r2")),
+                        ),
+                    ],
+                ),
+                lesson(
+                    "ospf-2",
+                    "OSPF: areor",
+                    "OSPF delar ett stort nät i areor, och area 0 binder ihop de andra. Båda ändarna av en länk \
+                     måste vara i samma area, annars blir routrarna inte grannar. Här går trafiken från r1 omvägen \
+                     genom r3, fast det finns en direkt kabel till r2.",
+                    Start::Build(ospf_area_start),
+                    vec![task(
+                        "ospf-2.t1",
+                        "r1 ska nå 10.2.0.0/24 direkt genom r2 (10.0.12.2).",
+                        "Jämför arean på eth1 i r1 och i r2.",
+                        learns("r1", "10.2.0.0/24", "ospf", Some("10.0.12.2")),
+                        "Sätt arean på r2:s eth1 till 0.",
+                        Some(|t| ospf_iface(t, "r2", "eth1", |i| i.area = String::new())),
+                    )],
+                ),
+                lesson(
+                    "ospf-3",
+                    "OSPF: kostnad",
+                    "OSPF väljer vägen med lägst sammanlagd kostnad. Varje gränssnitt har en kostnad för trafik \
+                     som skickas ut genom det (10 här om inget anges). Riktningarna räknas var för sig, så vägen \
+                     tillbaka kan bli en annan.",
+                    Start::Template("ospf"),
+                    vec![
+                        task(
+                            "ospf-3.t1",
+                            "Få r1 att skicka trafiken till 10.2.0.0/24 genom r3 (10.0.13.2) med en högre kostnad.",
+                            "Höj kostnaden på r1:s eth1 till mer än kostnaden för omvägen (10 + 10 + 10).",
+                            learns("r1", "10.2.0.0/24", "ospf", Some("10.0.13.2")),
+                            "Sätt kostnaden på r1:s eth1 till 100.",
+                            Some(|t| ospf_iface(t, "r1", "eth1", |i| i.cost = 100)),
+                        ),
+                        task(
+                            "ospf-3.t2",
+                            "Få även svaren att gå genom r3: r2 ska nå 10.1.0.0/24 via 10.0.23.2.",
+                            "Kostnaden gäller bara utgående trafik, så r2 har sin egen.",
+                            learns("r2", "10.1.0.0/24", "ospf", Some("10.0.23.2")),
+                            "Sätt kostnaden på r2:s eth1 till 100.",
+                            Some(|t| ospf_iface(t, "r2", "eth1", |i| i.cost = 100)),
+                        ),
+                    ],
+                ),
+                lesson(
+                    "bgp-1",
+                    "BGP mellan två AS",
+                    "BGP kopplar ihop autonoma system, nät med varsin ägare och varsitt AS-nummer. Grannarna anges \
+                     för hand på båda sidor, med grannens adress och AS. Varje router säger också vilka nät den \
+                     annonserar. r1 (AS 65001) är färdig; r2 (AS 65002) har BGP påslaget men varken granne eller nät.",
+                    Start::Build(bgp_start),
+                    vec![
+                        task(
+                            "bgp-1.t1",
+                            "r1 ska lära sig 10.2.0.0/24 med BGP.",
+                            "Lägg i r2 till grannen 10.0.12.1 med AS 65001, och annonsera nätet 10.2.0.0/24.",
+                            learns("r1", "10.2.0.0/24", "bgp", None),
+                            "r2: granne 10.0.12.1 AS 65001, annonsera 10.2.0.0/24.",
+                            Some(bgp_solution),
+                        ),
+                        task(
+                            "bgp-1.t2",
+                            "pc1 ska nå pc2.",
+                            "r2 lär sig r1:s nät när sessionen är uppe.",
+                            reach("pc1", "pc2"),
+                            "r2: granne 10.0.12.1 AS 65001, annonsera 10.2.0.0/24.",
+                            Some(bgp_solution),
+                        ),
+                    ],
+                ),
+                lesson(
+                    "rip-1",
+                    "RIP mot OSPF",
+                    "RIP räknar bara antalet routrar på vägen, medan OSPF räknar kostnader. Kör en router båda \
+                     vinner OSPF, eftersom dess administrativa avstånd är lägre (110 mot 120).",
+                    Start::Build(rip_start),
+                    vec![
+                        task(
+                            "rip-1.t1",
+                            "Slå på RIP på alla tre routrarna så att r1 lär sig 10.2.0.0/24 direkt av r2 (10.0.12.2).",
+                            "Kryssa i RIP på r1, r2 och r3.",
+                            learns("r1", "10.2.0.0/24", "rip", Some("10.0.12.2")),
+                            "Kryssa i RIP på r1, r2 och r3.",
+                            Some(enable_rip),
+                        ),
+                        task(
+                            "rip-1.t2",
+                            "Slå även på OSPF på alla tre, och gör kabeln r1-r2 dyr så att r1 går genom r3 (10.0.13.2).",
+                            "Sätt kostnaden 100 på r1:s eth1. RIP skulle fortfarande välja den direkta vägen.",
+                            learns("r1", "10.2.0.0/24", "ospf", Some("10.0.13.2")),
+                            "Kryssa i OSPF på r1, r2 och r3 och sätt kostnaden på r1:s eth1 till 100.",
+                            Some(|t| {
+                                enable_rip(t);
+                                for r in ["r1", "r2", "r3"] {
+                                    enable_ospf(t, r);
+                                }
+                                ospf_iface(t, "r1", "eth1", |i| i.cost = 100);
+                            }),
+                        ),
+                    ],
+                ),
             ],
         },
     ]
 }
 
-fn coming_soon(id: &str, title: &str) -> Lesson {
-    lesson(
-        id,
-        title,
-        "Den här lektionen kommer senare. Nätlabbs modell kan inte beskriva eller bygga routingprotokoll som OSPF än.",
-        Start::Build(Topology::default),
-        vec![],
-    )
+fn learns(node: &str, dest: &str, proto: &str, via: Option<&str>) -> Goal {
+    Goal::Learns {
+        node: node.into(),
+        dest: dest.into(),
+        proto: proto.into(),
+        via: via.map(String::from),
+    }
+}
+
+/// Mallen `id` utan routing, med nya anteckningar.
+fn routing_template(id: &str) -> Topology {
+    templates::all()
+        .into_iter()
+        .find(|t| t.id == id)
+        .map(|t| (t.build)())
+        .unwrap_or_default()
+}
+
+fn ospf_neighbor_start() -> Topology {
+    let mut t = routing_template("bgp");
+    for n in &mut t.nodes {
+        n.ns.routing = Default::default();
+    }
+    enable_ospf(&mut t, "r1");
+    named(t, "OSPF: grannar", "Slå på OSPF på r2.")
+}
+
+fn ospf_area_start() -> Topology {
+    let mut t = routing_template("ospf");
+    ospf_iface(&mut t, "r2", "eth1", |i| i.area = "1".into());
+    named(t, "OSPF: areor", "Trafiken går omvägen genom r3. Varför?")
+}
+
+fn bgp_start() -> Topology {
+    let mut t = routing_template("bgp");
+    if let Some(b) = node_mut(&mut t, "r2").and_then(|n| n.ns.routing.bgp.as_mut()) {
+        b.neighbors.clear();
+        b.networks.clear();
+    }
+    named(t, "BGP mellan två AS", "Gör färdigt BGP i r2.")
+}
+
+fn rip_start() -> Topology {
+    let mut t = routing_template("ospf");
+    for n in &mut t.nodes {
+        n.ns.routing = Default::default();
+    }
+    named(t, "RIP mot OSPF", "Routrarna har ingen routing än.")
+}
+
+fn node_mut<'a>(t: &'a mut Topology, name: &str) -> Option<&'a mut crate::model::Node> {
+    t.nodes.iter_mut().find(|n| n.name == name)
+}
+
+/// OSPF på alla gränssnitt, med datornätet passivt.
+fn enable_ospf(t: &mut Topology, name: &str) {
+    let Some(id) = node_id(t, name) else { return };
+    let Some(mut o) = t.node(id).map(|n| crate::frr::defaults(t, n)) else {
+        return;
+    };
+    for i in o.ifaces.iter_mut().filter(|i| i.iface == "eth0") {
+        i.passive = true;
+    }
+    if let Some(n) = t.node_mut(id) {
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(o);
+    }
+}
+
+fn enable_rip(t: &mut Topology) {
+    for name in ["r1", "r2", "r3"] {
+        let Some(id) = node_id(t, name) else { continue };
+        let Some(r) = t.node(id).map(|n| crate::frr::rip_defaults(t, n)) else {
+            continue;
+        };
+        if let Some(n) = t.node_mut(id) {
+            n.ns.forwarding = true;
+            n.ns.routing.rip = Some(r);
+        }
+    }
+}
+
+fn ospf_iface(t: &mut Topology, node: &str, iface: &str, change: fn(&mut crate::frr::OspfIface)) {
+    if let Some(i) = node_mut(t, node)
+        .and_then(|n| n.ns.routing.ospf.as_mut())
+        .and_then(|o| o.ifaces.iter_mut().find(|i| i.iface == iface))
+    {
+        change(i);
+    }
+}
+
+fn bgp_solution(t: &mut Topology) {
+    if let Some(b) = node_mut(t, "r2").and_then(|n| n.ns.routing.bgp.as_mut()) {
+        b.neighbors = vec![crate::frr::BgpNeighbor {
+            address: "10.0.12.1".into(),
+            remote_as: 65001,
+            next_hop_self: false,
+        }];
+        b.networks = vec!["10.2.0.0/24".into()];
+    }
 }
 
 fn set_router_subifs(t: &mut Topology) {
@@ -1533,7 +1944,8 @@ mod tests {
         let cs = courses();
         assert!(cs.len() >= 6);
         assert!(
-            cs.last().unwrap().coming_soon && cs.last().unwrap().lessons.iter().all(|l| l.tasks.is_empty())
+            cs.iter()
+                .all(|c| !c.coming_soon && c.lessons.iter().all(|l| !l.tasks.is_empty()))
         );
         let mut ids = BTreeSet::new();
         for (_, t) in all_tasks(&cs) {
@@ -1744,7 +2156,7 @@ mod tests {
         p.refresh_unlocks(&cs);
         assert!(p.unlocked.contains("ip-2"));
         assert!(p.course_fraction(ip) > 0.5);
-        assert!(!p.lesson_unlocked(cs.last().unwrap(), 0));
+        assert!(!p.lesson_unlocked(cs.last().unwrap(), 1));
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Progress>(&s).unwrap(), p);
         assert_eq!(

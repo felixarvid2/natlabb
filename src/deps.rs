@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 36] = [
+static TOOLS: [Tool; 46] = [
     tool(
         "ip",
         "iproute2",
@@ -154,6 +154,37 @@ static TOOLS: [Tool; 36] = [
         "kör VPN-gatewayns IPsec-tunnlar (strongSwan, IKEv2)",
         false,
     ),
+    tool("snmpd", "snmpd", "kör SNMP-agenterna i labben", false),
+    tool(
+        "snmpget",
+        "snmp",
+        "frågar SNMP-agenterna för övervakningen",
+        false,
+    ),
+    tool(
+        "rsyslogd",
+        "rsyslog",
+        "kör loggservern och loggsändarna (syslog) i labben",
+        false,
+    ),
+    tool(
+        "chronyd",
+        "chrony",
+        "kör tidsservern och tidssynken (NTP) i labben",
+        false,
+    ),
+    tool(
+        "zebra",
+        "frr",
+        "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
+        false,
+    ),
+    tool(
+        "keepalived",
+        "keepalived",
+        "redundant gateway (VRRP) på labbets routrar",
+        false,
+    ),
     tool(
         "nginx",
         "nginx",
@@ -176,6 +207,30 @@ static TOOLS: [Tool; 36] = [
         "psql",
         "postgresql",
         "frågar databasserver-tjänster med PostgreSQL och kontrollerar dem",
+        false,
+    ),
+    tool(
+        "postconf",
+        "postfix",
+        "kör e-postserver-tjänsten (Postfix, SMTP) i labben",
+        false,
+    ),
+    tool(
+        "dovecot",
+        "dovecot-imapd",
+        "kör e-postserverns IMAP (Dovecot) i labben",
+        false,
+    ),
+    tool(
+        "slapd",
+        "slapd",
+        "kör katalogserver-tjänsten (OpenLDAP) i labben",
+        false,
+    ),
+    tool(
+        "ldapsearch",
+        "ldap-utils",
+        "loggar in och söker i katalogservern",
         false,
     ),
     tool(
@@ -242,17 +297,20 @@ pub fn tools() -> &'static [Tool] {
 }
 
 /// Katalogerna där administrationsprogram ligger även om användarens `PATH` saknar dem.
-const EXTRA_DIRS: [&str; 5] = [
+const EXTRA_DIRS: [&str; 7] = [
     "/usr/sbin",
     "/sbin",
     // strongSwans `charon` ligger utanför PATH (se `crate::ipsec::CHARON_PATHS`).
     "/usr/lib/ipsec",
     "/usr/libexec/ipsec",
     "/usr/lib/strongswan",
+    // FRR:s demoner (se `crate::frr::PROGRAM_DIRS`).
+    "/usr/lib/frr",
+    "/usr/libexec/frr",
 ];
 
 /// Var kommandot ligger: i `PATH`, annars i `/usr/sbin`, `/sbin` eller strongSwans
-/// programkatalog.
+/// eller FRR:s programkatalog.
 pub fn find_in_path(cmd: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::env::split_paths(&path).chain(EXTRA_DIRS.iter().map(PathBuf::from));

@@ -497,6 +497,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::RUN_DIR
                     || d == crate::services::RUN_PARENT
                     || d == crate::services::BIND_DIR
+                    || d == crate::frr::RUN_DIR
+                    || d == crate::vrrp::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || crate::portsecurity::path_ok(d)
@@ -1962,6 +1964,10 @@ fn rm(args: &[String]) -> R {
                 && (d == dir
                     || d == svc
                     || d == crate::portsecurity::RUN_DIR
+                    || d == crate::frr::RUN_DIR
+                    || crate::frr::dir_ok(d)
+                    || d == crate::vrrp::RUN_DIR
+                    || crate::vrrp::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)) =>
@@ -2264,6 +2270,27 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    NtpSetup,
+    NtpStart,
+    NtpShow,
+    SyslogSetup,
+    SyslogStart,
+    SnmpSetup,
+    SnmpStart,
+    MonitorSetup,
+    MonitorStart,
+    MailSetup,
+    MailStart,
+    LdapSetup,
+    LdapStart,
+    FrrSetup,
+    FrrStart,
+    FrrStop,
+    FrrShow,
+    VrrpSetup,
+    VrrpStart,
+    VrrpStop,
+    VrrpShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2394,6 +2421,96 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::IpsecSas,
         );
+        add(
+            ["sh", "-c", crate::ntp::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpSetup,
+        );
+        add(
+            ["sh", "-c", crate::ntp::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpStart,
+        );
+        add(
+            ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
+            Script::NtpShow,
+        );
+        add(
+            ["sh", "-c", crate::syslog::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogSetup,
+        );
+        add(
+            ["sh", "-c", crate::syslog::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorStart,
+        );
+        add(
+            ["sh", "-c", crate::mail::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MailSetup,
+        );
+        add(
+            ["sh", "-c", crate::mail::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MailStart,
+        );
+        add(
+            ["sh", "-c", crate::ldap::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LdapSetup,
+        );
+        add(
+            ["sh", "-c", crate::ldap::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LdapStart,
+        );
+        for (script, kind) in [
+            (crate::frr::setup_script(), Script::FrrSetup),
+            (crate::frr::start_script(), Script::FrrStart),
+            (crate::frr::stop_script(), Script::FrrStop),
+            (crate::frr::neighbors_script(), Script::FrrShow),
+            (crate::vrrp::setup_script(), Script::VrrpSetup),
+            (crate::vrrp::start_script(), Script::VrrpStart),
+            (crate::vrrp::stop_script(), Script::VrrpStop),
+            (crate::vrrp::show_script(), Script::VrrpShow),
+            (crate::frr::bgp_summary_script(), Script::FrrShow),
+            (crate::frr::rip_status_script(), Script::FrrShow),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
             ["sh", "-c", crate::portsecurity::guard_script()]
@@ -2473,7 +2590,7 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
                 return Err("sh -c får bara köra skript som Nätlabb själv skickar; det här är okänt".into());
             };
             plain_all(rest)?;
-            script_args(*kind, rest)
+            script_args(ctx, *kind, rest)
         }
         [file, rest @ ..] if file.ends_with(".sh") && write_path_ok(file) => plain_all(rest),
         _ => Err(format!(
@@ -2482,7 +2599,39 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
     }
 }
 
-fn script_args(kind: Script, rest: &[String]) -> R {
+fn frr_dir(d: &str) -> R {
+    if crate::frr::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "FRR-katalogen {} ligger inte under {}",
+            short(d),
+            crate::frr::RUN_DIR
+        ))
+    }
+}
+
+fn vrrp_dir(d: &str) -> R {
+    if crate::vrrp::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "keepalived-katalogen {} ligger inte under {}",
+            short(d),
+            crate::vrrp::RUN_DIR
+        ))
+    }
+}
+
+fn frr_daemon(d: &str) -> R {
+    if crate::frr::DAEMONS.contains(&d) {
+        Ok(())
+    } else {
+        Err(format!("\"{}\" är ingen FRR-demon som Nätlabb startar", short(d)))
+    }
+}
+
+fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
     match kind {
         Script::DhcpSetup | Script::AzInstall => {
             if rest.is_empty() {
@@ -2846,6 +2995,66 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             _ => Err("OpenVPN:s startskript tar en tjänstekatalog".into()),
         },
+        Script::MailSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("e-postskriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::mail::SETUP_NAME {
+                return Err("e-postskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "e-postskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("e-postskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::mail::file_ok(&pair[0]) {
+                    return Err(format!("e-postskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::MailStart => match rest {
+            [n, dir] if n == crate::mail::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("e-postserverns startskript tar en tjänstekatalog".into()),
+        },
+        Script::LdapSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("katalogskriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::ldap::SETUP_NAME {
+                return Err("katalogskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "katalogskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("katalogskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::ldap::file_ok(&pair[0]) {
+                    return Err(format!("katalogskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::LdapStart => match rest {
+            [n, dir, port] if n == crate::ldap::START_NAME && crate::services::dir_ok(dir) => {
+                need_num("Porten", port)
+            }
+            _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
+        },
         Script::IpsecSetup => {
             let [n, dir, strongswan, swanctl] = rest else {
                 return Err("IPsec-skriptet tar katalog och två konfigurationer".into());
@@ -2896,6 +3105,134 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
         },
+        Script::NtpSetup => match rest {
+            [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("chrony-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::NtpStart => match rest {
+            [n, dir] if n == crate::ntp::START_NAME && crate::ntp::dir_ok(dir) => Ok(()),
+            _ => Err("chronys startskript tar en tjänstekatalog".into()),
+        },
+        Script::NtpShow => match rest {
+            [n, dir, q]
+                if n == crate::ntp::SHOW_NAME
+                    && crate::ntp::dir_ok(dir)
+                    && crate::ntp::QUERIES.contains(&q.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
+        },
+        Script::SyslogSetup => match rest {
+            [n, dir, conf] if n == crate::syslog::SETUP_NAME && crate::syslog::node_of(dir).is_some() => {
+                base64_ok(conf)
+            }
+            _ => Err("rsyslog-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::SyslogStart => match rest {
+            [n, dir, node_dir, role]
+                if n == crate::syslog::START_NAME
+                    && crate::syslog::node_of(dir) == Some(node_dir.as_str())
+                    && (role == "server" || role == "sender") =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "rsyslogs startskript tar tjänstekatalogen, nodens katalog och server eller sender".into(),
+            ),
+        },
+        Script::SnmpSetup | Script::MonitorSetup => {
+            let name = if matches!(kind, Script::SnmpSetup) {
+                crate::monitor::AGENT_SETUP_NAME
+            } else {
+                crate::monitor::SETUP_NAME
+            };
+            match rest {
+                [n, dir, conf] if n == name && crate::services::dir_ok(dir) => base64_ok(conf),
+                _ => Err("SNMP-skriptet tar en tjänstekatalog och konfigurationen".into()),
+            }
+        }
+        Script::SnmpStart => match rest {
+            [n, dir] if n == crate::monitor::AGENT_START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("snmpd:s startskript tar en tjänstekatalog".into()),
+        },
+        Script::MonitorStart => match rest {
+            [n, dir, targets @ ..]
+                if n == crate::monitor::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && !targets.is_empty()
+                    && targets.iter().all(|t| t.parse::<std::net::Ipv4Addr>().is_ok()) =>
+            {
+                Ok(())
+            }
+            _ => Err("övervakningens startskript tar en tjänstekatalog och IPv4-adresser".into()),
+        },
+        Script::FrrSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("FRR-skriptet tar katalog och par av demon och konfiguration".into());
+            };
+            if n != crate::frr::SETUP_NAME {
+                return Err("FRR-skriptet har fel skriptnamn".into());
+            }
+            frr_dir(dir)?;
+            if pairs.is_empty() || pairs.len() % 2 != 0 {
+                return Err("FRR-skriptet tar par av demon och konfiguration".into());
+            }
+            for pair in pairs.chunks(2) {
+                frr_daemon(&pair[0])?;
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::FrrStart => {
+            // Startar demoner i en namnrymd, aldrig på datorn själv.
+            need_ns(ctx, "FRR:s startskript")?;
+            let [n, dir, daemons @ ..] = rest else {
+                return Err("FRR:s startskript tar katalog och demoner".into());
+            };
+            if n != crate::frr::START_NAME {
+                return Err("FRR:s startskript har fel skriptnamn".into());
+            }
+            frr_dir(dir)?;
+            if daemons.first().map(String::as_str) != Some("zebra") {
+                return Err("FRR:s startskript måste starta zebra först".into());
+            }
+            daemons.iter().try_for_each(|d| frr_daemon(d))
+        }
+        Script::FrrStop => match rest {
+            [n, dir] if n == crate::frr::STOP_NAME => frr_dir(dir),
+            _ => Err("FRR:s stoppskript tar nodens katalog".into()),
+        },
+        Script::FrrShow => match rest {
+            [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
+            _ => Err("FRR:s skript för grannar och sessioner tar nodens katalog".into()),
+        },
+        Script::VrrpSetup => match rest {
+            [n, dir, conf] if n == crate::vrrp::SETUP_NAME => {
+                vrrp_dir(dir)?;
+                base64_ok(conf)
+            }
+            _ => Err("keepalived-skriptet tar nodens katalog och konfigurationen".into()),
+        },
+        Script::VrrpStart => {
+            // Startar en demon i en namnrymd, aldrig på datorn själv.
+            need_ns(ctx, "keepaliveds startskript")?;
+            match rest {
+                [n, dir] if n == crate::vrrp::START_NAME => vrrp_dir(dir),
+                _ => Err("keepaliveds startskript tar nodens katalog".into()),
+            }
+        }
+        Script::VrrpStop => match rest {
+            [n, dir] if n == crate::vrrp::STOP_NAME => vrrp_dir(dir),
+            _ => Err("keepaliveds stoppskript tar nodens katalog".into()),
+        },
+        Script::VrrpShow => {
+            need_ns(ctx, "keepaliveds skript för tillståndet")?;
+            match rest {
+                [n, dir] if n == crate::vrrp::SHOW_NAME => vrrp_dir(dir),
+                _ => Err("keepaliveds skript för tillståndet tar nodens katalog".into()),
+            }
+        }
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
                 return Err("port security-vaktens skript tar läge, brygga, gränssnitt och pid-fil".into());
@@ -3488,6 +3825,110 @@ mod tests {
                     check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn vrrp_skripten_tillats_bara_i_sina_former() {
+        let dir = "/run/natlabb/vrrp/r1";
+        let sh = |script: &str, rest: &[&str]| {
+            let mut a = vec!["sh".to_string(), "-c".into(), script.into()];
+            a.extend(rest.iter().map(|x| x.to_string()));
+            a
+        };
+        let s = |a: Vec<String>| {
+            let mut x: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+            x.extend(a);
+            x
+        };
+        let setup = crate::vrrp::setup_script();
+        let start = crate::vrrp::start_script();
+        let stop = crate::vrrp::stop_script();
+        let show = crate::vrrp::show_script();
+        for ok in [
+            sh(setup, &["natlabb-vrrp", dir, "aGVq"]),
+            s(sh(start, &["natlabb-vrrp-start", dir])),
+            sh(stop, &["natlabb-vrrp-stop", dir]),
+            crate::vrrp::show_argv("r1"),
+            v("rm -rf /run/natlabb/vrrp/r1"),
+            v("rm -rf /run/natlabb/vrrp"),
+        ] {
+            assert!(check(&ok).is_ok(), "{ok:?}: {:?}", check(&ok));
+        }
+        for no in [
+            sh(setup, &["natlabb-vrrp", "/etc/keepalived", "aGVq"]),
+            sh(setup, &["natlabb-vrrp", "/run/natlabb/vrrp/..", "aGVq"]),
+            sh(setup, &["natlabb-vrrp", dir, "inte base64"]),
+            sh(setup, &["natlabb-vrrp", dir]),
+            sh(start, &["natlabb-vrrp-start", dir]),
+            s(sh(start, &["natlabb-vrrp-start", "/tmp/x"])),
+            s(sh(start, &["natlabb-vrrp-start", dir, "-x"])),
+            sh(stop, &["natlabb-vrrp-stop", "/run"]),
+            sh(show, &["natlabb-vrrp-show", dir]),
+            s(sh(show, &["natlabb-vrrp-show", "/etc"])),
+            v("rm -rf /run/natlabb/vrrp/r1/../.."),
+        ] {
+            assert!(check(&no).is_err(), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn frr_skripten_tillats_bara_i_sina_former() {
+        let dir = "/run/natlabb/frr/r1";
+        let sh = |script: &str, rest: &[&str]| -> Vec<String> {
+            ["sh", "-c", script]
+                .iter()
+                .chain(rest)
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let setup = crate::frr::setup_script();
+        let start = crate::frr::start_script();
+        let stop = crate::frr::stop_script();
+        let s = |v: Vec<String>| in_ns("r1", v);
+        all_ok(
+            "frr",
+            &[
+                sh(setup, &["natlabb-frr", dir, "zebra", "aGVq", "ospfd", "aGVq"]),
+                s(sh(start, &["natlabb-frr-start", dir, "zebra", "ospfd"])),
+                sh(stop, &["natlabb-frr-stop", dir]),
+                crate::frr::neighbors_argv("r1"),
+                crate::frr::bgp_summary_argv("r1"),
+                crate::frr::rip_status_argv("r1"),
+                s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
+                v("rm -rf /run/natlabb/frr/r1"),
+                v("rm -rf /run/natlabb/frr"),
+            ],
+        );
+        for bad in [
+            sh(setup, &["natlabb-frr", "/etc/frr", "zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", "/run/natlabb/frr/..", "zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", dir, "../zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", dir, "zebra", "inte base64"]),
+            sh(setup, &["natlabb-frr", dir]),
+            sh(stop, &["natlabb-frr-stop", "/run/frr"]),
+            sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(
+                crate::frr::neighbors_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            sh(
+                crate::frr::bgp_summary_script(),
+                &["natlabb-frr-show", "/etc/frr"],
+            ),
+            sh(
+                crate::frr::rip_status_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
+            sh(start, &["natlabb-frr-start", dir, "zebra"]),
+            s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),
+            s(sh(start, &["natlabb-frr-start", "/tmp/x", "zebra"])),
+            v("rm -rf /run/frr"),
+            v("rm -rf /run/natlabb/frr/r1/../.."),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
         }
     }
 
@@ -4812,6 +5253,62 @@ mod tests {
             ..crate::model::Service::default()
         }];
         t
+    }
+
+    #[test]
+    fn mail_commands_are_allowed() {
+        let mut t = postgres_lab();
+        let n = t.nodes.iter_mut().find(|n| n.name == "db1").unwrap();
+        n.ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Mail,
+            engine: crate::model::ServiceEngine::Postfix,
+            mail_domain: "norr.lab".into(),
+            accounts: vec![crate::model::Account {
+                name: "anna".into(),
+                password: "hemlig".into(),
+                ..Default::default()
+            }],
+            ..crate::model::Service::default()
+        }];
+        let n = n.clone();
+        let setup = crate::mail::setup_argv(&t, &n, 0);
+        let start = in_ns("db1", crate::mail::start_argv(&n, 0));
+        all_ok("e-post", &[setup.clone(), start.clone()]);
+        // Fel katalog, fel filnamn, ändrat skript och extra argument nekas.
+        for (i, value) in [(4, "/etc/postfix"), (5, "postfix/../../x"), (2, "rm -rf /")] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = start.clone();
+        bad.push("x".into());
+        assert!(check(&bad).is_err());
+        let mut bad = start;
+        *bad.last_mut().unwrap() = "/var/spool/postfix".into();
+        assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn ldap_commands_are_allowed() {
+        let mut t = postgres_lab();
+        let n = t.nodes.iter_mut().find(|n| n.name == "db1").unwrap();
+        n.ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Ldap,
+            engine: crate::model::ServiceEngine::Slapd,
+            ..crate::model::Service::default()
+        }];
+        let n = n.clone();
+        let setup = crate::ldap::setup_argv(&n, 0);
+        let start = in_ns("db1", crate::ldap::start_argv(&n, 0));
+        all_ok("katalog", &[setup.clone(), start.clone()]);
+        for (i, value) in [(4, "/var/lib/ldap"), (5, "../slapd.conf"), (2, "rm -rf /")] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = start;
+        *bad.last_mut().unwrap() = "389; rm".into();
+        assert!(check(&bad).is_err());
     }
 
     #[test]
