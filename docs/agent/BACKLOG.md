@@ -977,3 +977,19 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   1.62.0 med en låtsasmodell i lägena approve och smart_approve, mot en riktig modell via OpenScale på
   kommandoraden och i panelen: ritade, byggde efter godkännande och testade ett riktigt nät under Xvfb. Inte
   provat: systemagenten i ett riktigt LFS-bygge, andra tjänster än OpenScale.
+- [ ] (claimed: claude) NAT för IPv6 i Linux-routern.
+  Maskering av IPv6 ut genom WAN och portvidarebefordran till en intern IPv6-adress. Avstängt från början. Spårningen,
+  paketvyn, standardbrandväggen och liveinfon räknar med översättningen. Riktigt test där servern ser routerns adress.
+- [ ] (claimed: claude) 802.1X på ett bond i Open vSwitch.
+  Alla kablar i bondet är spärrade tills datorn har loggat in, och öppnas och stängs tillsammans. LACP måste gå fram
+  före inloggningen. Riktigt test med rätt och fel lösenord och en kabel som dras ur efter inloggningen.
+- [ ] (claimed: claude) Länkaggregering mot två switchar (MLAG).
+  En enhet kopplas med LACP eller aktiv/reserv till två switchar som uppträder som en. Trafiken fortsätter när en kabel
+  eller en hel switch går ner, utan loop och utan dubbla ramar. Riktigt test av båda fallen.
+- [ ] (claimed: claude) RSTP på Linuxbryggor.
+  Kärnan har bara STP. En egen RSTP-tjänst i Nätlabb styr portarna, samarbetar med RSTP i Open vSwitch och låter
+  spärrade portar vara stängda även om tjänsten dör. Riktigt test där en länk dras ur och trafiken är tillbaka inom
+  några sekunder.
+- [ ] (claimed: claude) Lösenord och route-maps för BGP.
+  Ett lösenord per granne (TCP MD5) och route-maps med prefixlistor in och ut per granne: tillåt eller neka, sätt local
+  preference, MED, AS-path prepend och community. Modellen i `src/routing.rs` räknar med dem. Riktigt test mot FRR.
