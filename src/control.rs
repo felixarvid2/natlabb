@@ -6339,6 +6339,11 @@ mod server_limit_tests {
 
         stop.store(true, Ordering::SeqCst);
         let server = h.join().unwrap();
+        // Klienten får svaret strax innan servern lämnar tillbaka platsen.
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while server.clients() > 0 && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(server.clients(), 0);
         drop(server);
         cleanup(&path);
