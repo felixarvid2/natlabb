@@ -942,3 +942,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Klart: `src/report.rs`, `natlabb report FIL [--ut UTFIL]` och menyvalet. Tillåtlista av fält; nya
   tjänsteslag visas med slag, program och port tills deras fält läggs till i `service_details`.
   Felsökningen körs på ritningen, inte på ett byggt nät. Enhetstester; inget riktigt test behövs.
+- [ ] (claimed: claude) IPv6 i routingprotokollen och VRRP.
+  OSPFv3 (`ospf6d`), IPv6 i BGP, RIPng (`ripngd`) och VRRPv3 med IPv6-adresser i keepalived, bredvid IPv4 på samma
+  gränssnitt. Modell, plan, kontroll, vägspårning, inspektor, liveinfo, CLI/MCP, rapport, README och riktiga tester.
+- [ ] (claimed: claude) 802.1X på Open vSwitch.
+  Samma funktion som på Linuxbryggor: porten släpper bara fram EAPOL tills hostapd har godkänt datorn, och bara den
+  datorns MAC-adress efteråt. Riktigt test med rätt och fel lösenord.
+- [ ] (claimed: claude) Filer och brev blir kvar när tjänsten byggs om.
+  Filservern och e-postservern sparar sina data utanför `/run`, så att de finns kvar efter ombyggnad, rivning och
+  omstart. Data tas bara bort när användaren ber om det.
+- [ ] (claimed: claude) AI-assistent i appen.
+  En panel där man ber AI:n rita, bygga, förklara och felsöka. Den använder systemets agent i LFS-bygget (goose över
+  ACP), en lokal modell eller en egen API-nyckel, och samma verktyg som MCP-kopplingen. Ändringar går att ångra.
