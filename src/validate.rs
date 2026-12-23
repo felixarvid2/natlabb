@@ -294,6 +294,23 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
             None => format!("`{}` och `{}`", name(g.a), name(g.b)),
         };
         let links: Vec<_> = g.links.iter().filter_map(|id| t.link(*id)).collect();
+        // Bara den första kabelns inställningar används. Ett skydd på en annan
+        // kabel skulle annars se påslaget ut medan porten är öppen.
+        for l in links.iter().filter(|l| g.second.is_none() && l.id != g.primary()) {
+            if [&l.a, &l.b]
+                .iter()
+                .any(|ep| ep.iface.dot1x || ep.iface.port_security.is_some())
+            {
+                error(
+                    out,
+                    None,
+                    Some(l.id),
+                    format!(
+                        "802.1X och port security på bondet mellan {between} måste stå på bondets första kabel."
+                    ),
+                );
+            }
+        }
         if links.iter().any(|l| l.bond != Some(g.mode)) {
             error(
                 out,
@@ -4570,5 +4587,25 @@ mod tests {
         iface.auto6 = Auto6::Dhcp6;
         t.node_mut(pc).unwrap().ns.disable_ipv6 = false;
         assert!(check(&t, Some(Client::Dhcpcd))[0].contains("DHCPv6"));
+    }
+
+    #[test]
+    fn skydd_pa_fel_kabel_i_ett_bond_ar_ett_fel() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::OvsSwitch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [1.0, 0.0]);
+        t.add_link(sw, pc);
+        t.add_link(sw, pc);
+        bond::set(&mut t, sw, pc, Some(bond::BondMode::Lacp)).unwrap();
+        let hit = |t: &Topology| {
+            validate(t)
+                .iter()
+                .any(|p| p.severity == Severity::Error && p.message.contains("bondets första kabel"))
+        };
+        t.links[0].a.iface.dot1x = true;
+        assert!(!hit(&t));
+        t.links[0].a.iface.dot1x = false;
+        t.links[1].a.iface.dot1x = true;
+        assert!(hit(&t));
     }
 }

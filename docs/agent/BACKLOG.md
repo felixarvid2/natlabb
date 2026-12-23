@@ -984,9 +984,14 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   (`nat66`, `[adress]:port`), validering, spårning, paketflöde, liveinfo och rapport. Gränser: ingen hairpin (som för
   IPv4), IPv6-vidarebefordran gäller bara paket till routerns egen adress, länklokala mål går inte, path MTU genom
   routern är inte provat. `tests/real_nat6.rs` körde och gick igenom i VM.
-- [ ] (claimed: claude) 802.1X på ett bond i Open vSwitch.
+- [x] 802.1X på ett bond i Open vSwitch.
   Alla kablar i bondet är spärrade tills datorn har loggat in, och öppnas och stängs tillsammans. LACP måste gå fram
   före inloggningen. Riktigt test med rätt och fel lösenord och en kabel som dras ur efter inloggningen.
+  Klart: varje kabel i bondet får egna `netdev`-kedjor och OpenFlow-flöden med gemensamma mängder, ett
+  veth-par och en `hostapd` per bond, och LACP släpps fram före inloggningen. Linuxbryggan spärrar bondet
+  självt. `tests/real_dot1x_bond.rs` (LACP och aktiv/reserv i båda slagen av switch, LACP i användarläge),
+  `real_dot1x` och `real_bond` kördes i VM utan `SKIPPAR`. Begränsningar: MLAG-grupper ingår inte, och
+  med fler än två kablar i aktiv/reserv kan ändarna välja olika reserv (bondet även utan 802.1X).
 - [x] Länkaggregering mot två switchar (MLAG).
   En enhet kopplas med LACP eller aktiv/reserv till två switchar som uppträder som en. Trafiken fortsätter när en kabel
   eller en hel switch går ner, utan loop och utan dubbla ramar. Riktigt test av båda fallen.
