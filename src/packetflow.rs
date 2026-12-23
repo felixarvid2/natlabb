@@ -18,7 +18,7 @@
 //! Inget här ritar något eller kör något: allt är rena funktioner på modellen.
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use anyhow::{Result, bail};
 
@@ -30,6 +30,8 @@ use crate::pathtrace::{self, Finding, Hop, Outcome, Problem, Trace, TunnelAction
 pub const BROADCAST_MAC: &str = "ff:ff:ff:ff:ff:ff";
 pub const ETH_IPV4: u16 = 0x0800;
 pub const ETH_ARP: u16 = 0x0806;
+pub const ETH_IPV6: u16 = 0x86dd;
+pub const PROTO_ICMPV6: u8 = 58;
 pub const ETH_VLAN: u16 = 0x8100;
 pub const PROTO_ICMP: u8 = 1;
 pub const PROTO_UDP: u8 = 17;
@@ -124,16 +126,16 @@ pub struct EthHdr {
 pub struct ArpHdr {
     /// 1 = request, 2 = reply.
     pub op: u16,
-    pub sender_ip: Ipv4Addr,
+    pub sender_ip: IpAddr,
     pub sender_mac: String,
-    pub target_ip: Ipv4Addr,
+    pub target_ip: IpAddr,
     pub target_mac: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IpHdr {
-    pub src: Ipv4Addr,
-    pub dst: Ipv4Addr,
+    pub src: IpAddr,
+    pub dst: IpAddr,
     pub ttl: u8,
     /// 1 = ICMP, 17 = UDP.
     pub proto: u8,
@@ -211,8 +213,8 @@ fn vpn_headers(t: &pathtrace::Tunnel, macs: (String, String), inner: Headers) ->
             ethertype: ETH_IPV4,
         }),
         ip: Some(IpHdr {
-            src: t.local,
-            dst: t.remote,
+            src: t.local.into(),
+            dst: t.remote.into(),
             ttl: START_TTL,
             proto: outer_proto(t.engine),
         }),
@@ -276,16 +278,28 @@ impl Step {
     /// Kort etikett till punkten på ritytan: `ARP`, `ICMP`, `VXLAN` ...
     pub fn packet_label(&self) -> &'static str {
         match self.kind {
-            StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => "ARP",
+            StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => {
+                if self.is_nd() {
+                    "ND"
+                } else {
+                    "ARP"
+                }
+            }
             StepKind::Nat => "NAT",
             StepKind::Firewall => "FW",
             StepKind::VxlanEncap | StepKind::VxlanDecap => "VXLAN",
             StepKind::VpnEncap | StepKind::VpnDecap => "VPN",
             _ if self.headers.vpn.is_some() => "VPN",
             _ if self.headers.vxlan.is_some() => "VXLAN",
+            _ if self.headers.arp.is_some() && self.is_nd() => "ND",
             _ if self.headers.arp.is_some() => "ARP",
             _ => "ICMP",
         }
+    }
+
+    /// Gäller steget IPv6-grannupptäckten (ND) i stället för ARP?
+    pub fn is_nd(&self) -> bool {
+        self.headers.arp.as_ref().is_some_and(|a| a.target_ip.is_ipv6())
     }
 
     /// Är steget en ram som rör sig längs en kabel?
@@ -362,7 +376,7 @@ fn kernel_ifname(t: &Topology, link: LinkId, node: NodeId) -> String {
     }
 }
 
-fn parse_addrs(v: &[String]) -> Vec<(Ipv4Addr, u8)> {
+fn parse_addrs(v: &[String]) -> Vec<(IpAddr, u8)> {
     v.iter()
         .filter_map(|a| {
             let (ip, len) = a.trim().split_once('/')?;
@@ -371,20 +385,69 @@ fn parse_addrs(v: &[String]) -> Vec<(Ipv4Addr, u8)> {
         .collect()
 }
 
-fn same_net(a: (Ipv4Addr, u8), b: Ipv4Addr) -> bool {
-    let m = if a.1 == 0 {
-        0
-    } else {
-        u32::MAX << (32 - u32::from(a.1.min(32)))
-    };
-    u32::from(a.0) & m == u32::from(b) & m
+fn same_net(a: (IpAddr, u8), b: IpAddr) -> bool {
+    match (a.0, b) {
+        (IpAddr::V4(x), IpAddr::V4(y)) => {
+            let m = u32::MAX
+                .checked_shl(32u32.saturating_sub(u32::from(a.1)))
+                .unwrap_or(0);
+            u32::from(x) & m == u32::from(y) & m
+        }
+        (IpAddr::V6(x), IpAddr::V6(y)) => {
+            let m = u128::MAX
+                .checked_shl(128u32.saturating_sub(u32::from(a.1)))
+                .unwrap_or(0);
+            u128::from(x) & m == u128::from(y) & m
+        }
+        _ => false,
+    }
+}
+
+/// Mål-MAC för en grannfråga: ARP går som broadcast, IPv6-grannupptäckten
+/// (ND) till målets "solicited-node"-multicast.
+fn resolve_mac(target: IpAddr) -> String {
+    match target {
+        IpAddr::V4(_) => BROADCAST_MAC.into(),
+        IpAddr::V6(a) => {
+            let o = a.octets();
+            format!("33:33:ff:{:02x}:{:02x}:{:02x}", o[13], o[14], o[15])
+        }
+    }
+}
+
+/// Skickas ramen ut på alla portar oavsett MAC-tabell (broadcast och IPv6-multicast)?
+fn floods(mac: &str) -> bool {
+    mac == BROADCAST_MAC || mac.starts_with("33:33:")
+}
+
+/// "ARP" för IPv4, "ND" för IPv6.
+pub fn resolve_name(ip: IpAddr) -> &'static str {
+    if ip.is_ipv6() { "ND" } else { "ARP" }
+}
+
+/// ICMP-rubrikens typ: echo request/reply i ICMP (8/0) eller ICMPv6 (128/129).
+fn echo_type(dst: IpAddr, request: bool) -> u8 {
+    match (dst.is_ipv6(), request) {
+        (false, true) => 8,
+        (false, false) => 0,
+        (true, true) => 128,
+        (true, false) => 129,
+    }
+}
+
+fn icmp_proto(dst: IpAddr) -> u8 {
+    if dst.is_ipv6() { PROTO_ICMPV6 } else { PROTO_ICMP }
+}
+
+fn ip_ethertype(ip: IpAddr) -> u16 {
+    if ip.is_ipv6() { ETH_IPV6 } else { ETH_IPV4 }
 }
 
 /// En kabeländes L3-gränssnitt i simuleringen.
 #[derive(Clone, Debug)]
 struct End {
     vid: Option<u16>,
-    addrs: Vec<(Ipv4Addr, u8)>,
+    addrs: Vec<(IpAddr, u8)>,
     mac: String,
 }
 
@@ -438,9 +501,10 @@ impl Frame {
                 src_mac: self.src_mac.clone(),
                 dst_mac: self.dst_mac.clone(),
                 vlan: tag,
-                ethertype: match self.payload {
+                ethertype: match &self.payload {
+                    Payload::Arp(a) if a.target_ip.is_ipv6() => ETH_IPV6,
                     Payload::Arp(_) => ETH_ARP,
-                    Payload::Icmp { .. } => ETH_IPV4,
+                    Payload::Icmp { ip, .. } => ip_ethertype(ip.dst),
                 },
             }),
             ..Headers::default()
@@ -481,8 +545,8 @@ impl Frame {
                     ethertype: ETH_IPV4,
                 }),
                 ip: Some(IpHdr {
-                    src: v.local,
-                    dst: v.remote,
+                    src: v.local.into(),
+                    dst: v.remote.into(),
                     ttl: START_TTL,
                     proto: outer_proto(v.engine),
                 }),
@@ -502,8 +566,8 @@ impl Frame {
                     ethertype: ETH_IPV4,
                 }),
                 ip: Some(IpHdr {
-                    src: e.local,
-                    dst: e.remote,
+                    src: e.local.into(),
+                    dst: e.remote.into(),
                     ttl: START_TTL,
                     proto: PROTO_UDP,
                 }),
@@ -683,8 +747,8 @@ fn chain(t: &Topology, start: NodeId, links: &[LinkId]) -> (Vec<Seg>, NodeId) {
 #[derive(Clone, Debug)]
 struct Pkt {
     req: bool,
-    src: Ipv4Addr,
-    dst: Ipv4Addr,
+    src: IpAddr,
+    dst: IpAddr,
     ttl: u8,
     seq: u16,
 }
@@ -703,7 +767,7 @@ struct Sim<'a> {
     live: Option<&'a LiveState>,
     steps: Vec<Step>,
     /// (nod, IP) som noden redan har i ARP-cachen.
-    arp: HashSet<(NodeId, Ipv4Addr)>,
+    arp: HashSet<(NodeId, IpAddr)>,
     tables: BTreeMap<NodeId, MacTable>,
     observed_macs: bool,
 }
@@ -916,7 +980,7 @@ impl<'a> Sim<'a> {
             s.mac_table_after = Some((node, self.table(node)));
             self.push(s);
         }
-        let known = f.dst_mac != BROADCAST_MAC
+        let known = !floods(&f.dst_mac)
             && self
                 .tables
                 .get(&node)
@@ -956,6 +1020,8 @@ impl<'a> Sim<'a> {
             }
             let why = if f.dst_mac == BROADCAST_MAC {
                 "Broadcast skickas ut på alla portar".to_string()
+            } else if floods(&f.dst_mac) {
+                "Multicast (grannfråga i IPv6) skickas ut på alla portar".to_string()
             } else {
                 format!(
                     "{} är okänd i tabellen, så ramen skickas ut på alla portar",
@@ -1158,6 +1224,26 @@ impl<'a> Sim<'a> {
     fn describe(&self, f: &Frame, from: NodeId, to: NodeId, first: bool) -> String {
         let (a, b) = (self.name(from), self.name(to));
         match &f.payload {
+            Payload::Arp(arp) if arp.op == 1 && arp.target_ip.is_ipv6() => {
+                if first {
+                    format!(
+                        "{a} skickar en grannfråga (ND, Neighbor Solicitation) som multicast till {b}: \"vem har {}? berätta för {}\".",
+                        arp.target_ip, arp.sender_ip
+                    )
+                } else {
+                    format!("Grannfrågan (multicast) går vidare {a} -> {b}.")
+                }
+            }
+            Payload::Arp(arp) if arp.target_ip.is_ipv6() => {
+                if first {
+                    format!(
+                        "{a} svarar {b} med ett grannsvar (Neighbor Advertisement): \"{} finns på {}\".",
+                        arp.sender_ip, arp.sender_mac
+                    )
+                } else {
+                    format!("Grannsvaret (unicast) går vidare {a} -> {b}.")
+                }
+            }
             Payload::Arp(arp) if arp.op == 1 => {
                 if first {
                     format!(
@@ -1179,14 +1265,19 @@ impl<'a> Sim<'a> {
                 }
             }
             Payload::Icmp { ip, icmp } => {
-                let what = if icmp.type_ == 8 {
+                let what = if matches!(icmp.type_, 8 | 128) {
                     "Echo Request"
                 } else {
                     "Echo Reply"
                 };
                 format!(
-                    "Ramen {a} -> {b}: Ethernet {} -> {}, ICMP {what} {} -> {}, TTL {}.",
-                    f.src_mac, f.dst_mac, ip.src, ip.dst, ip.ttl
+                    "Ramen {a} -> {b}: Ethernet {} -> {}, {} {what} {} -> {}, TTL {}.",
+                    f.src_mac,
+                    f.dst_mac,
+                    if ip.dst.is_ipv6() { "ICMPv6" } else { "ICMP" },
+                    ip.src,
+                    ip.dst,
+                    ip.ttl
                 )
             }
         }
@@ -1210,10 +1301,10 @@ impl<'a> Sim<'a> {
                 src: pkt.src,
                 dst: pkt.dst,
                 ttl: pkt.ttl,
-                proto: PROTO_ICMP,
+                proto: icmp_proto(pkt.dst),
             }),
             icmp: Some(IcmpHdr {
-                type_: if pkt.req { 8 } else { 0 },
+                type_: echo_type(pkt.dst, pkt.req),
                 code: 0,
                 id: PING_ID,
                 seq: pkt.seq,
@@ -1265,10 +1356,10 @@ impl<'a> Sim<'a> {
             if let Some(nat) = &hop.nat {
                 let (old_src, old_dst) = (pkt.src, pkt.dst);
                 if let Some(s) = nat.src {
-                    pkt.src = s;
+                    pkt.src = s.into();
                 }
                 if let Some(d) = nat.dst {
-                    pkt.dst = d;
+                    pkt.dst = d.into();
                 }
                 if pkt.src != old_src {
                     self.push(Step::new(
@@ -1330,7 +1421,7 @@ impl<'a> Sim<'a> {
                     .note
                     .split("ingen svarar på ")
                     .nth(1)
-                    .and_then(|s| s.trim().parse::<Ipv4Addr>().ok());
+                    .and_then(|s| s.split(' ').next()?.parse::<IpAddr>().ok());
                 let why = self.reason_for(findings, cur, &hop.note);
                 if let Some(nh) = nh
                     && let Some(link) = self
@@ -1344,7 +1435,7 @@ impl<'a> Sim<'a> {
                         .addrs
                         .iter()
                         .find(|a| same_net(**a, nh))
-                        .or(end.addrs.first())
+                        .or(end.addrs.iter().find(|a| a.0.is_ipv6() == nh.is_ipv6()))
                         .map(|a| a.0);
                     if let Some(sip) = sip {
                         let route = self.route_step(i, hop, pkt, &hop.out_iface, Some(nh), &cname);
@@ -1359,7 +1450,7 @@ impl<'a> Sim<'a> {
                         let fr = Frame {
                             kind: StepKind::ArpRequest,
                             src_mac: end.mac.clone(),
-                            dst_mac: BROADCAST_MAC.into(),
+                            dst_mac: resolve_mac(nh),
                             tag: end.vid,
                             payload: Payload::Arp(arp),
                             encap: None,
@@ -1370,7 +1461,10 @@ impl<'a> Sim<'a> {
                             Location::Node(cur),
                             Layer::L2,
                             fr.wire_headers(None),
-                            format!("{cname} frågar efter {nh} med ARP men ingen svarar."),
+                            format!(
+                                "{cname} frågar efter {nh} med {} men ingen svarar.",
+                                resolve_name(nh)
+                            ),
                         ));
                         self.drop_at(cur, Layer::L2, fr.wire_headers(None), why);
                         return PathEnd::Dropped;
@@ -1392,16 +1486,19 @@ impl<'a> Sim<'a> {
             let gw = self
                 .t
                 .node(cur)
-                .and_then(|n| n.ns.gateway.trim().parse::<Ipv4Addr>().ok());
-            let vips: Vec<(Ipv4Addr, u8)> = self.t.node(end_node).map_or_else(Vec::new, |n| {
+                .and_then(|n| n.ns.gateway.trim().parse::<IpAddr>().ok());
+            let vips: Vec<(IpAddr, u8)> = self.t.node(end_node).map_or_else(Vec::new, |n| {
                 n.ns.vrrp
                     .iter()
                     .filter_map(|v| crate::vrrp::parse_address(&v.address))
+                    .map(|(ip, len)| (ip.into(), len))
                     .collect()
             });
+            let v6 = pkt.dst.is_ipv6();
             let pair = me
                 .addrs
                 .iter()
+                .filter(|a| a.0.is_ipv6() == v6)
                 .find_map(|a| {
                     nx.addrs
                         .iter()
@@ -1410,7 +1507,11 @@ impl<'a> Sim<'a> {
                         .or_else(|| nx.addrs.iter().find(|b| same_net(*a, b.0)))
                         .map(|b| (a.0, b.0))
                 })
-                .or_else(|| me.addrs.first().zip(nx.addrs.first()).map(|(a, b)| (a.0, b.0)));
+                .or_else(|| {
+                    let mine = me.addrs.iter().find(|a| a.0.is_ipv6() == v6)?;
+                    let next = nx.addrs.iter().find(|a| a.0.is_ipv6() == v6)?;
+                    Some((mine.0, next.0))
+                });
             let Some((my_ip, nh)) = pair else {
                 let h = self.icmp_headers(pkt, None);
                 self.drop_at(
@@ -1442,7 +1543,12 @@ impl<'a> Sim<'a> {
             let rt = self.route_step(i, hop, pkt, &hop.out_iface, via, &cname);
             self.push(rt);
 
-            // ARP.
+            // ARP (IPv4) eller grannupptäckt, ND (IPv6).
+            let cache = if nh.is_ipv6() {
+                "grannlistan (ND)"
+            } else {
+                "ARP-cachen"
+            };
             let cur_l2 = Location::Node(cur);
             let nx_name = self.name(end_node);
             if self.arp.contains(&(cur, nh)) {
@@ -1452,15 +1558,16 @@ impl<'a> Sim<'a> {
                     Layer::L2,
                     Headers::default(),
                     format!(
-                        "{cname} har redan {nh} i ARP-cachen ({}), så ingen ARP-fråga behövs.",
-                        nx.mac
+                        "{cname} har redan {nh} i {cache} ({}), så ingen {}-fråga behövs.",
+                        nx.mac,
+                        resolve_name(nh)
                     ),
                 ));
             } else {
                 let mut req = Frame {
                     kind: StepKind::ArpRequest,
                     src_mac: me.mac.clone(),
-                    dst_mac: BROADCAST_MAC.into(),
+                    dst_mac: resolve_mac(nh),
                     tag: me.vid,
                     payload: Payload::Arp(ArpHdr {
                         op: 1,
@@ -1503,7 +1610,10 @@ impl<'a> Sim<'a> {
                     cur_l2,
                     Layer::L2,
                     Headers::default(),
-                    format!("{cname} sparar {nh} = {} i ARP-cachen. {nx_name} sparade {my_ip} = {} när frågan kom.", nx.mac, me.mac),
+                    format!(
+                        "{cname} sparar {nh} = {} i {cache}. {nx_name} sparade {my_ip} = {} när frågan kom.",
+                        nx.mac, me.mac
+                    ),
                 ));
             }
 
@@ -1512,10 +1622,10 @@ impl<'a> Sim<'a> {
                 src: pkt.src,
                 dst: pkt.dst,
                 ttl: pkt.ttl,
-                proto: PROTO_ICMP,
+                proto: icmp_proto(pkt.dst),
             };
             let icmp = IcmpHdr {
-                type_: if pkt.req { 8 } else { 0 },
+                type_: echo_type(pkt.dst, pkt.req),
                 code: 0,
                 id: PING_ID,
                 seq: pkt.seq,
@@ -1608,7 +1718,7 @@ impl<'a> Sim<'a> {
         hop: &Hop,
         pkt: &Pkt,
         out: &str,
-        via: Option<Ipv4Addr>,
+        via: Option<IpAddr>,
         cname: &str,
     ) -> Step {
         let via_t = via.map(|v| format!(" mot {v}")).unwrap_or_default();
@@ -1666,10 +1776,15 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
         tables: BTreeMap::new(),
         observed_macs: false,
     };
-    let dst_ip: Ipv4Addr = fwd.to_ip.parse()?;
+    let dst_ip: IpAddr = fwd.to_ip.parse()?;
+    let unspecified: IpAddr = if dst_ip.is_ipv6() {
+        std::net::Ipv6Addr::UNSPECIFIED.into()
+    } else {
+        Ipv4Addr::UNSPECIFIED.into()
+    };
     let mut pkt = Pkt {
         req: true,
-        src: Ipv4Addr::UNSPECIFIED,
+        src: unspecified,
         dst: dst_ip,
         ttl: START_TTL,
         seq: 1,
@@ -1678,7 +1793,8 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
     if let Some(h) = fwd.hops.first()
         && let Some(&l) = h.links.first()
     {
-        let e = sim.make_end(from, l, &h.out_iface);
+        let mut e = sim.make_end(from, l, &h.out_iface);
+        e.addrs.retain(|a| a.0.is_ipv6() == dst_ip.is_ipv6());
         let pick = h.links.last().map(|ll| {
             let (_, end) = chain(t, from, &h.links);
             sim.make_end(end, *ll, "")
@@ -1691,13 +1807,18 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                     .map(|a| a.0)
             })
             .or_else(|| e.addrs.first().map(|a| a.0))
-            .unwrap_or(Ipv4Addr::UNSPECIFIED);
+            .unwrap_or(unspecified);
     } else if let Some(h) = fwd.hops.first() {
         // Pingar sig själv eller stoppas direkt: använd första adressen på noden.
         let ifs = t.links_of(from).next().map(|l| (l.id, h.out_iface.clone()));
         if let Some((l, name)) = ifs {
             let e = sim.make_end(from, l, &name);
-            pkt.src = e.addrs.first().map(|a| a.0).unwrap_or(dst_ip);
+            pkt.src = e
+                .addrs
+                .iter()
+                .find(|a| a.0.is_ipv6() == dst_ip.is_ipv6())
+                .map(|a| a.0)
+                .unwrap_or(dst_ip);
         }
     }
     let sname = src.name.clone();
@@ -1708,7 +1829,8 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
         Layer::L3,
         sim.icmp_headers(&pkt, None),
         format!(
-            "{sname} skapar ICMP Echo Request (ping) till {dst_ip}: IP {} -> {dst_ip}, TTL {START_TTL}, id {PING_ID}, seq 1.",
+            "{sname} skapar {} Echo Request (ping) till {dst_ip}: IP {} -> {dst_ip}, TTL {START_TTL}, id {PING_ID}, seq 1.",
+            if dst_ip.is_ipv6() { "ICMPv6" } else { "ICMP" },
             pkt.src
         ),
     ));
@@ -1778,7 +1900,10 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                         last.links = first.links.clone();
                         last.note = format!("{} (conntrack till {orig_src})", first.note);
                         last.nat = Some(pathtrace::Nat {
-                            dst: Some(orig_src),
+                            dst: match orig_src {
+                                IpAddr::V4(a) => Some(a),
+                                IpAddr::V6(_) => None,
+                            },
                             ..pathtrace::Nat::default()
                         });
                         bt.hops.extend(more.hops.into_iter().skip(1));
@@ -1829,8 +1954,9 @@ fn summarize(sim: &Sim, to_ip: &str, from: &str, delivered: bool) -> String {
         .count();
     if delivered {
         format!(
-            "Ping från {from} till {to_ip} lyckas: {} steg, {arps} ARP-fråga(or), {routes} routing(ar) som minskar TTL, svaret kommer tillbaka.",
-            sim.steps.len()
+            "Ping från {from} till {to_ip} lyckas: {} steg, {arps} {}-fråga(or), {routes} routing(ar) som minskar TTL, svaret kommer tillbaka.",
+            sim.steps.len(),
+            if to_ip.contains(':') { "ND" } else { "ARP" }
         )
     } else if let Some(s) = sim.steps.iter().find(|s| matches!(s.kind, StepKind::Drop { .. })) {
         format!("Ping från {from} till {to_ip} når inte fram. {}", s.text)
@@ -1919,7 +2045,7 @@ pub fn parse_tcpdump_line(line: &str) -> Option<CapturedFrame> {
             op: 2,
             sender_ip: ip.trim().parse().ok()?,
             sender_mac: mac,
-            target_ip: Ipv4Addr::UNSPECIFIED,
+            target_ip: Ipv4Addr::UNSPECIFIED.into(),
             target_mac: eth.dst_mac.clone(),
         });
     } else if body.contains("ICMP echo") || rest.contains("ICMP echo") {
@@ -1988,7 +2114,7 @@ fn node_dist(t: &Topology, from: NodeId) -> BTreeMap<NodeId, u32> {
 /// kabel avgörs av vem som äger avsändar-IP-adressen: ramen går från den sida
 /// som ligger närmast ägaren.
 pub fn observed_from_capture(t: &Topology, from: NodeId, to_ip: &str, captures: &[LinkCapture]) -> Flow {
-    let mut owner_of: BTreeMap<Ipv4Addr, NodeId> = BTreeMap::new();
+    let mut owner_of: BTreeMap<IpAddr, NodeId> = BTreeMap::new();
     for l in &t.links {
         for ep in [&l.a, &l.b] {
             for a in parse_addrs(&addressing::end_addrs_vid(t, l.id, ep.node, None)) {
@@ -2553,7 +2679,7 @@ mod tests {
         assert_eq!(nat.headers.ip.as_ref().unwrap().src.to_string(), "203.0.113.1");
         assert!(nat.text.contains("källNAT"), "{}", nat.text);
         // Före routern syns den privata adressen, efter routern WAN-adressen.
-        let reqs = |link: LinkId| -> Vec<Ipv4Addr> {
+        let reqs = |link: LinkId| -> Vec<IpAddr> {
             f.steps
                 .iter()
                 .filter(|s| {
@@ -2602,7 +2728,7 @@ mod tests {
         assert_eq!(nat.headers.ip.as_ref().unwrap().dst.to_string(), "10.91.1.10");
         assert!(nat.text.contains("DNAT"), "{}", nat.text);
         // Före routern står WAN-adressen, efter routern den interna adressen.
-        let dsts = |link: LinkId| -> Vec<Ipv4Addr> {
+        let dsts = |link: LinkId| -> Vec<IpAddr> {
             f.steps
                 .iter()
                 .filter(|s| {

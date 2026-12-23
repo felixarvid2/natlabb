@@ -173,7 +173,7 @@ fn pidfile(a: &[&str]) -> Option<String> {
         if let Some(p) = t.strip_prefix("--pid-file=") {
             return Some(p.to_string());
         }
-        if t.starts_with(dhcp::RUN_DIR) && t.ends_with(".pid") {
+        if (t.starts_with(dhcp::RUN_DIR) || t.starts_with(crate::dhclient::PREFIX)) && t.ends_with(".pid") {
             return Some(t.to_string());
         }
     }
@@ -342,15 +342,19 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             };
             // Brandväggens tabell går att ta bort för sig, så att en
             // återställning kan städa den utan att röra nodens andra tabeller.
-            if script.starts_with(&format!("add table ip {}", crate::firewall::TABLE)) {
-                let undo = format!("delete table ip {}", crate::firewall::TABLE);
-                i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+            for family in ["ip", "ip6"] {
+                if script.starts_with(&format!("add table {family} {}", crate::firewall::TABLE)) {
+                    let undo = format!("delete table {family} {}", crate::firewall::TABLE);
+                    i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+                }
             }
             // Port security-tabellen ligger i värdens namnrymd och går att ta
             // bort för sig när en uppbyggnad misslyckas.
             if let Some(rest) = script.strip_prefix("add table bridge ")
                 && let Some(name) = rest.lines().next().map(str::trim)
-                && let Some(digits) = name.strip_prefix(crate::portsecurity::TABLE_PREFIX)
+                && let Some(digits) = name
+                    .strip_prefix(crate::portsecurity::TABLE_PREFIX)
+                    .or_else(|| name.strip_prefix(crate::dot1x::TABLE_PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -387,6 +391,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         }
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
+        ["sh", "-c", _, crate::dhclient::APPLY_NAME, fam, iface, _, pid] => {
+            // Hjälpslingan stoppas, tillsammans med klienten, utanför namnrymden.
+            i.res = Some(Resource::new(ResKind::Process, &base(pid), ns));
+            i.effect = Effect::Create;
+            let node = ns.unwrap_or_default();
+            i.undo = Some(crate::dhclient::stop_argv(node, iface, *fam == "6"));
+        }
         [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
         ["sh", "-c", script, ..] if *script == crate::frr::setup_script() => {
             // Skriptet skriver nodens FRR-konfiguration.
@@ -530,6 +541,69 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::File, dir, None));
             i.effect = Effect::Create;
             i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..]
+            if *script == crate::radius::setup_script() || *script == crate::dot1x::switch_setup_script() =>
+        {
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::radius::start_script() => {
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
+        // hostapd och hostapd_cli stoppas tillsammans.
+        ["sh", "-c", script, ..]
+            if *script == crate::dot1x::hostapd_script() || *script == crate::dot1x::watch_script() =>
+        {
+            let dir = a.get(4).copied().unwrap_or(crate::dot1x::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::Process, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::dot1x::stop_script(),
+                crate::dot1x::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir, iface] if *script == crate::dot1x::client_start_script() => {
+            i.res = Some(Resource::new(ResKind::Process, dir, ns));
+            i.effect = Effect::Create;
+            i.undo = Some(in_ns(
+                ns,
+                &[
+                    "sh",
+                    "-c",
+                    crate::dot1x::client_stop_script(),
+                    crate::dot1x::CLIENT_STOP_NAME,
+                    dir,
+                    iface,
+                ],
+            ));
+        }
+        ["sh", "-c", script, ..] if *script == crate::fileserver::setup_script() => {
+            // Skriptet skriver filserverns konfiguration och utdelningar.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, name, ..] if crate::fileserver::start_engine(script, name).is_some() => {
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
         ["sh", "-c", script, ..] if *script == crate::ldap::setup_script() => {
             // Skriptet skriver katalogserverns filer.

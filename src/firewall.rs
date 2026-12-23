@@ -23,7 +23,7 @@
 //! senaste loggade paketen ur kärnloggen med `dmesg`. Kärnan skriver bara
 //! nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` är 1.
 
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 
 use crate::model::{FirewallAction, FirewallProto, FirewallRule, FirewallZone, Node};
 use crate::nat::iface_ok;
@@ -172,19 +172,35 @@ pub fn script(n: &Node) -> String {
     format!("add table ip {TABLE}\nflush table ip {TABLE}\n{t}")
 }
 
+/// Samma brandvägg för IPv6, i en egen tabell (`table ip6 natlabb_fw`). Utan
+/// den skulle IPv6 gå förbi reglerna. Grannupptäckten (ND) går inte genom
+/// `forward` och påverkas därför inte.
+pub fn script6(n: &Node) -> String {
+    let t = table_of(n, true);
+    if t.is_empty() {
+        return String::new();
+    }
+    format!("add table ip6 {TABLE}\nflush table ip6 {TABLE}\n{t}")
+}
+
 /// Tabellen med brandväggens regler. Tom = noden har varken zoner eller regler.
 pub fn table(n: &Node) -> String {
+    table_of(n, false)
+}
+
+fn table_of(n: &Node, v6: bool) -> String {
+    let family = if v6 { "ip6" } else { "ip" };
     if n.ns.firewall_zones.is_empty() && n.ns.firewall_rules.is_empty() {
         return String::new();
     }
     let mut s = String::new();
-    s.push_str(&format!("table ip {TABLE} {{\n"));
+    s.push_str(&format!("table {family} {TABLE} {{\n"));
     s.push_str("  chain forward {\n");
     s.push_str("    type filter hook forward priority 0; policy drop;\n");
     // Svaren på trafik som har börjat inifrån (eller på en tillåten regel).
     s.push_str("    ct state established,related accept\n");
     for (i, r) in n.ns.firewall_rules.iter().enumerate() {
-        if let Some(line) = rule_line(r, i + 1, &n.ns.firewall_zones) {
+        if let Some(line) = rule_line(r, i + 1, &n.ns.firewall_zones, v6) {
             s.push_str("    ");
             s.push_str(&line);
             s.push('\n');
@@ -237,7 +253,7 @@ fn target<'a>(zones: &'a [FirewallZone], s: &'a str) -> Target<'a> {
 
 /// En rad för en regel, eller `None` när regeln inte kan matcha (okänd zon
 /// eller ett gränssnitt utan giltiga gränssnitt).
-fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone]) -> Option<String> {
+fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone], v6: bool) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(m) = target_match("iifname", &target(zones, &r.in_zone))? {
         parts.push(m);
@@ -245,10 +261,15 @@ fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone]) -> Option<Stri
     if let Some(m) = target_match("oifname", &target(zones, &r.out_zone))? {
         parts.push(m);
     }
-    if let Some(m) = addr_match("ip saddr", &r.source)? {
+    let (saddr, daddr) = if v6 {
+        ("ip6 saddr", "ip6 daddr")
+    } else {
+        ("ip saddr", "ip daddr")
+    };
+    if let Some(m) = addr_match(saddr, &r.source, v6)? {
         parts.push(m);
     }
-    if let Some(m) = addr_match("ip daddr", &r.destination)? {
+    if let Some(m) = addr_match(daddr, &r.destination, v6)? {
         parts.push(m);
     }
     match r.proto {
@@ -258,6 +279,7 @@ fn rule_line(r: &FirewallRule, nr: usize, zones: &[FirewallZone]) -> Option<Stri
                 parts.push(format!("{} dport {}", r.proto.program(), r.port));
             }
         }
+        FirewallProto::Icmp if v6 => parts.push("meta l4proto ipv6-icmp".into()),
         FirewallProto::Icmp => parts.push("ip protocol icmp".into()),
     }
     if r.log {
@@ -295,26 +317,27 @@ fn iface_set(ifaces: &[String]) -> Option<String> {
     Some(format!("{{ {} }}", list.join(", ")))
 }
 
-/// Adressmatchningen, eller `None` när adressen inte är välformad.
-fn addr_match(keyword: &str, s: &str) -> Option<Option<String>> {
+/// Adressmatchningen, eller `None` när adressen inte är välformad eller hör
+/// till den andra adressfamiljen.
+fn addr_match(keyword: &str, s: &str, v6: bool) -> Option<Option<String>> {
     if s.trim().is_empty() {
         return Some(None);
     }
-    Some(Some(format!("{keyword} {}", normalize_addr(s)?)))
+    Some(Some(format!("{keyword} {}", normalize_addr(s, v6)?)))
 }
 
-/// En IPv4-adress eller ett nät som nftables kan skriva, annars `None`. Den
-/// skrivs om från det tolkade värdet, så att inget annat än siffror, punkter
-/// och snedstreck hamnar i skriptet.
-fn normalize_addr(s: &str) -> Option<String> {
-    let t = s.trim();
-    if let Some((a, p)) = t.split_once('/') {
-        let ip: Ipv4Addr = a.trim().parse().ok()?;
-        let prefix: u8 = p.trim().parse().ok()?;
-        (prefix <= 32).then(|| format!("{ip}/{prefix}"))
-    } else {
-        t.parse::<Ipv4Addr>().ok().map(|ip| ip.to_string())
+/// En adress eller ett nät som nftables kan skriva, annars `None`. Den skrivs
+/// om från det tolkade värdet, så att inget annat hamnar i skriptet.
+fn normalize_addr(s: &str, v6: bool) -> Option<String> {
+    let (ip, len) = addr_spec(s)?;
+    if ip.is_ipv6() != v6 {
+        return None;
     }
+    Some(if s.contains('/') {
+        format!("{ip}/{len}")
+    } else {
+        ip.to_string()
+    })
 }
 
 /// Vad brandväggen gör med ett paket, och vilken regel eller zon som avgjorde.
@@ -364,8 +387,8 @@ pub fn decide(
     n: &Node,
     in_iface: &str,
     out_iface: &str,
-    src: Ipv4Addr,
-    dst: Ipv4Addr,
+    src: IpAddr,
+    dst: IpAddr,
     proto: FirewallProto,
     port: u16,
 ) -> Option<Verdict> {
@@ -411,8 +434,8 @@ pub fn decide(
 struct Packet<'a> {
     in_iface: &'a str,
     out_iface: &'a str,
-    src: Ipv4Addr,
-    dst: Ipv4Addr,
+    src: IpAddr,
+    dst: IpAddr,
     proto: FirewallProto,
     port: u16,
 }
@@ -444,32 +467,34 @@ fn zone_has_iface(z: &FirewallZone, iface: &str) -> bool {
 }
 
 /// Matchar adressen eller nätet? Tomt = alla, felformat = ingen.
-fn addr_matches(spec: &str, ip: Ipv4Addr) -> bool {
+fn addr_matches(spec: &str, ip: IpAddr) -> bool {
     if spec.trim().is_empty() {
         return true;
     }
-    let Some((net, len)) = addr_spec(spec) else {
-        return false;
-    };
-    let m = if len == 0 {
-        0
-    } else {
-        u32::MAX << (32 - u32::from(len))
-    };
-    u32::from(net) & m == u32::from(ip) & m
+    match (addr_spec(spec), ip) {
+        (Some((IpAddr::V4(net), len)), IpAddr::V4(ip)) => {
+            let m = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
+            u32::from(net) & m == u32::from(ip) & m
+        }
+        (Some((IpAddr::V6(net), len)), IpAddr::V6(ip)) => {
+            let m = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+            u128::from(net) & m == u128::from(ip) & m
+        }
+        _ => false,
+    }
 }
 
 /// En adress eller ett nät som `(adress, prefixlängd)`, annars `None`.
-fn addr_spec(s: &str) -> Option<(Ipv4Addr, u8)> {
+fn addr_spec(s: &str) -> Option<(IpAddr, u8)> {
     let t = s.trim();
-    match t.split_once('/') {
-        Some((a, p)) => {
-            let ip: Ipv4Addr = a.trim().parse().ok()?;
-            let len: u8 = p.trim().parse().ok()?;
-            (len <= 32).then_some((ip, len))
-        }
-        None => Some((t.parse::<Ipv4Addr>().ok()?, 32)),
-    }
+    let (a, len) = match t.split_once('/') {
+        Some((a, p)) => (a.trim(), Some(p.trim().parse::<u8>().ok()?)),
+        None => (t, None),
+    };
+    let ip: IpAddr = a.parse().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    let len = len.unwrap_or(max);
+    (len <= max).then_some((ip, len))
 }
 
 /// Matchar protokollet och porten? En port utan portprotokoll skrivs inte i
@@ -638,9 +663,9 @@ pub fn problems(n: &Node) -> Vec<String> {
             }
         }
         for (what, s) in [("källa", &r.source), ("mål", &r.destination)] {
-            if !s.trim().is_empty() && normalize_addr(s).is_none() {
+            if !s.trim().is_empty() && addr_spec(s).is_none() {
                 out.push(format!(
-                    "\"{}\" som {what} i regel {nr} är inte en giltig IPv4-adress eller ett nät, så regeln lämnas bort.",
+                    "\"{}\" som {what} i regel {nr} är inte en giltig IPv4-adress, IPv6-adress eller ett nät, så regeln lämnas bort.",
                     s.trim()
                 ));
             }
@@ -932,8 +957,8 @@ mod tests {
             },
         ];
         let (src, dst) = (
-            "10.0.0.10".parse::<Ipv4Addr>().unwrap(),
-            "203.0.113.10".parse::<Ipv4Addr>().unwrap(),
+            "10.0.0.10".parse::<std::net::IpAddr>().unwrap(),
+            "203.0.113.10".parse::<std::net::IpAddr>().unwrap(),
         );
         let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
         assert_eq!(
@@ -961,8 +986,8 @@ mod tests {
         let mut n = node();
         n.ns.firewall_zones = vec![zone("inside", &["eth0"], FirewallAction::Deny)];
         let (src, dst) = (
-            "10.0.0.10".parse::<Ipv4Addr>().unwrap(),
-            "203.0.113.10".parse::<Ipv4Addr>().unwrap(),
+            "10.0.0.10".parse::<std::net::IpAddr>().unwrap(),
+            "203.0.113.10".parse::<std::net::IpAddr>().unwrap(),
         );
         let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();
         assert_eq!(v.rule, None);
@@ -1003,7 +1028,7 @@ mod tests {
                 ..FirewallRule::default()
             },
         ];
-        let dst: Ipv4Addr = "203.0.113.5".parse().unwrap();
+        let dst: std::net::IpAddr = "203.0.113.5".parse().unwrap();
         let ok = |src: &str, proto: FirewallProto, port: u16| {
             decide(&n, "eth0", "eth1", src.parse().unwrap(), dst, proto, port).unwrap()
         };
@@ -1034,7 +1059,7 @@ mod tests {
             action: FirewallAction::Allow,
             ..FirewallRule::default()
         }];
-        let dst: Ipv4Addr = "203.0.113.5".parse().unwrap();
+        let dst: std::net::IpAddr = "203.0.113.5".parse().unwrap();
         let ok = |src: &str| {
             decide(
                 &n,
@@ -1078,8 +1103,8 @@ mod tests {
             },
         ];
         let (src, dst) = (
-            "10.0.0.10".parse::<Ipv4Addr>().unwrap(),
-            "203.0.113.10".parse::<Ipv4Addr>().unwrap(),
+            "10.0.0.10".parse::<std::net::IpAddr>().unwrap(),
+            "203.0.113.10".parse::<std::net::IpAddr>().unwrap(),
         );
         // Ingen av de felformade reglerna matchar, så zonen "inside" avgör.
         let v = decide(&n, "eth0", "eth1", src, dst, FirewallProto::Icmp, 0).unwrap();

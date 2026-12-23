@@ -183,7 +183,7 @@ Routrar och datorer kan ha en DHCP-server på varje gränssnitt, också på ett 
 - **Gateway** och **DNS**, som följer med svaret till klienten. En tom DNS-lista betyder labbets DNS-server, om labbet har någon (se [DNS-server](#dns-server)).
 - **Lease-tid:** hur länge en klient får behålla adressen.
 
-Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
+Vill en dator få sin adress med DHCP, använd **Hämta adress med DHCP** på gränssnittet. Nätlabb kör då dhclient inuti datorns namnrymd. dhclient körs utan skript (`-sf /bin/true`) och med filer under `/run/dhclient-natlabb-*`, så att Ubuntus AppArmor-profil gäller utan ändringar; adressen och standardrutten sätts av en liten hjälpprocess i samma namnrymd som läser lånefilen. Finns inte dhclient används `udhcpc` eller `dhcpcd`, men de kör ett skript under `/run`, som på de flesta system är `noexec`. Installera därför `isc-dhcp-client`; Nätlabb varnar annars. Nätlabbs egen klient ändrar aldrig datorns riktiga `/etc/resolv.conf`.
 
 Ligger servern på ett annat nät sätter du en **DHCP-relä** på routern. Ange vilka gränssnitt som ska vidarebefordra och serverns IP-adress.
 
@@ -398,6 +398,24 @@ ldapsearch -x -H ldap://10.0.0.10 -D uid=anna,ou=users,dc=skolan,dc=lab -W \
 Bara den som har loggat in får söka, och lösenorden kan aldrig läsas, bara användas för inloggning. De skrivs som saltade hashar. Katalogen byggs från labbfilen med `slapadd` vid varje start, så ändringar gjorda med `ldapadd` försvinner (det finns inget administratörskonto). Förbindelsen är okrypterad (ett labb, ingen TLS).
 
 slapd körs i en egen mountnamnrymd där tjänstens filer ligger över `/var/lib/ldap`, så att Ubuntus AppArmor-profil för slapd gäller utan ändringar. En AI-assistent sätter fälten med `service_base_dn`, `service_accounts` och `service_groups`. Kräver paketen `slapd` och `ldap-utils`. Riktigt test i `tests/real_ldap.rs`.
+
+## Filserver (Samba och NFS)
+
+Palettposten **Filserver** skapar en dator med Samba (`smbd`) på port 445, en utdelning (`delad`) och användaren `anna`. Inspektorn har **Användare** (högst 20), **Utdelningar** (högst 10, med namn, bara läsning och vilka användare som får komma in; ingen ikryssad betyder alla) och **Tillåtna nät** (tomt = alla). I labbfilen:
+
+```json
+{
+  "kind": "fileserver",
+  "engine": "samba",
+  "accounts": [{"name": "anna", "password": "natlabb"}],
+  "shares": [{"name": "delad", "users": ["anna"]}, {"name": "arkiv", "read_only": true}],
+  "allowed_networks": ["10.0.0.0/24"]
+}
+```
+
+Från en annan dator: `smbclient //10.0.0.1/delad -U anna`. Det finns ingen gäståtkomst, och utskrift och NetBIOS är avstängda. Med motorn **NFS-Ganesha** (`ganesha`, port 2049, bara NFS version 4) delas samma utdelningar ut utan inloggning: `mount -t nfs4 10.0.0.1:/delad /mnt`. Där gäller bara tillåtna nät och bara läsning, och alla skriver som `nobody`.
+
+Programmen körs i en egen mountnamnrymd. Labbets användare finns bara i en egen `passwd` för `smbd`, så inga användare skapas på datorn och datorns Samba, D-Bus och `rpcbind` rörs inte. Filerna ligger under `/run/natlabb/svc/<enhet>/` och **försvinner** när nätet rivs eller tjänsten byggs om (t.ex. när en inställning eller kabel ändras). Lösenorden skrivs som NT-hashar. En AI-assistent sätter fälten med `service_shares`, `service_accounts` och `service_allowed_networks`. Kräver `samba` och `smbclient`, eller `nfs-ganesha` och `nfs-ganesha-vfs`. Riktigt test i `tests/real_fileserver.rs`.
 
 ## Proxyserver
 
@@ -870,6 +888,17 @@ Inspektorn för en switch visar **MAC-tabellen**: MAC-adress, VLAN, port, typ (d
 
 I terminalen: `sudo natlabb mac FIL SWITCH` och `natlabb routes FIL ENHET`. Som root visar `routes` den riktiga tabellen om nätet är byggt.
 
+## IPv6
+
+Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir rena. Ta bort **Stäng av IPv6** i inspektorn för varje dator och router som ska använda IPv6. Skriv sedan adresserna med prefix på gränssnitten (`fd00:10::5/64`), eventuellt tillsammans med en IPv4-adress (dual stack), och routerns adress i fältet **IPv6-gateway**. Statiska rutter skrivs som för IPv4; mål och nästa hopp ska vara av samma slag.
+
+- Routrar med vidarebefordran på skickar vidare båda familjerna. Adresserna går att använda direkt efter bygget (grannkontrollen DAD är avstängd i labbet).
+- Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. NAT och portvidarebefordran finns bara i IPv4; standardbrandväggen nekar IPv6 in från WAN.
+- **Följ vägen**, **Sök fel** och paketflödet hanterar båda familjerna. För IPv6 visas grannupptäckten (ND) i stället för ARP. Har en enhet IPv6-inställningar medan IPv6 är avstängt varnar Nätlabb, med en knapp som slår på det.
+- **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
+- DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.
+- Gränser: gatewayen får inte vara en länklokal adress (`fe80::`), automatisk adressering ger bara IPv4 och brandväggens räknare i liveinfon visar bara IPv4.
+
 ## Felsök nätet
 
 Välj **Nät → Felsök nätet…**, eller högerklicka på en enhet och välj **Följ vägen härifrån…**.
@@ -981,6 +1010,25 @@ Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gate
 
 Mallen **foretagsnat** är den enda som har både NAT, en zonbrandvägg och en DNS-server, så alla tre uppdragen finns där.
 
+## 802.1X med RADIUS
+
+En port i en **Switch (brygga)** kan kräva att datorn loggar in innan den släpps in. Palettposten **RADIUS-server** skapar en dator med FreeRADIUS på port 1812 och användaren `anna`. Inställningarna:
+
+1. **Servern:** användare (högst 20) och en **delad hemlighet** (tom = `natlabb`).
+2. **Switchen:** slå på **802.1X mot en RADIUS-server** och ange en **managementadress** (t.ex. `10.60.0.250/24`, i samma nät som servern), serverns adress, hemligheten och vid behov management-VLAN.
+3. **Porten:** markera kabeln och kryssa i **Kräv 802.1X-inloggning** på switchens ände.
+4. **Datorn:** kryssa i **Logga in med 802.1X** på datorns ände och ange användarnamn och lösenord.
+
+Så här fungerar det:
+
+- Switchens management får en egen namnrymd (`nl-1x-<id>`) med ett ben in i bryggan, så att frågorna till RADIUS går genom labbets nät. Datorns egna nät används aldrig.
+- `hostapd` körs där, och `tc` flyttar bara portens EAPOL-ramar dit. En nftables-tabell (`bridge natlabb_1x_<id>`) kastar allt annat till och från porten tills inloggningen är godkänd, och öppnar den då för datorns MAC-adress. Utan adress, server eller `hostapd` förblir porten spärrad. En vaktslinga frågar `hostapd` två gånger i sekunden och håller öppningen vid liv i 30 sekunder i taget, så porten stängs även om `hostapd` eller slingan dör.
+- Datorn loggar in med `wpa_supplicant` (PEAP med MSCHAPv2). Serverns certifikat är nytt för varje bygge och kontrolleras inte.
+- Port security kan vara på samtidigt. Spärren ligger före, så en dator som inte loggat in lärs inte in.
+- När kabeln är markerad visas portens läge och datorns inloggningslogg. RADIUS-loggen visas under tjänsten.
+
+En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. Open vSwitch stöds inte. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktigt test i `tests/real_dot1x.rs`.
+
 ## Mallar
 
 Under **Arkiv → Mallar** finns färdiga nät:
@@ -1001,6 +1049,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
+| dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
@@ -1127,7 +1176,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Linux. Programmet är testat på Ubuntu 24.04. Det behöver iproute2.
 - Open vSwitch kräver paketet `openvswitch-switch`. Om kärnan saknar modulen openvswitch skapas OVS-bryggor i användarrymden (`datapath_type=netdev`) automatiskt.
 - Fångst kräver `tcpdump`. Firewallregler kräver `nftables`.
-- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
+- DHCP kräver `dnsmasq-base` och `isc-dhcp-client`. DNS-servern med Bind9 kräver `bind9`, och dnsmasq följer med `dnsmasq-base`. Lastbalanseraren med HAProxy kräver `haproxy`, databasservern med PostgreSQL kräver `postgresql`, proxyservern kräver `squid` eller `tinyproxy`, e-postservern kräver `postfix` och `dovecot-imapd`, katalogservern kräver `slapd` och `ldap-utils`, filservern `samba` och `smbclient` (NFS: `nfs-ganesha` och `nfs-ganesha-vfs`), 802.1X kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`, IDS/IPS kräver `suricata` eller `snort` (IPS med Snort kräver DAQ-modulen `daq_nfq.so`, som följer med Snort 2.9 på Ubuntu 24.04), och webbservern kräver `nginx` eller `apache2`. Wireshark kräver paketet `wireshark`.
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.

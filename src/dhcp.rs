@@ -5,20 +5,25 @@
 //!   gränssnitt), med `--port=0` (ingen DNS), egen lånefil, pid-fil och logg
 //!   (`--log-dhcp`) under `RUN_DIR`. Den startas i bakgrunden när nätet byggs och
 //!   stoppas när det rivs (`pkill -F <pidfil>`).
+//! - **IPv6:** `NsConfig::ra` byggs som en egen `dnsmasq` som skickar router
+//!   advertisements (SLAAC) och vid behov delar ut adresser med DHCPv6.
+//!   Gränssnitt med `Iface::auto6` tar emot dem: SLAAC i kärnan, DHCPv6 med
+//!   `dhclient -6` (se `crate::dhclient`).
 //! - **Relä:** `NsConfig::dhcp_relay` byggs som en egen `dnsmasq --dhcp-relay`.
 //! - **Klient:** ett gränssnitt med `Iface::dhcp` får en DHCP-klient i
 //!   namnrymden (`dhclient`, annars `udhcpc` eller `dhcpcd`, se `client_argv`).
+//!   `dhclient` körs utan skript och med en hjälpslinga, se `crate::dhclient`.
 //!
 //! Lånen och DORA-stegen (Discover, Offer, Request, Ack) läses ur dnsmasqs
 //! lånefil och logg med `parse_leases` och `parse_log`, så att GUI:t kan visa
 //! aktiva lån och processen steg för steg.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use anyhow::{Result, bail};
 
 use crate::deps;
-use crate::model::{DhcpServer, Node};
+use crate::model::{DhcpServer, Node, RaServer};
 
 /// Lånetid om `DhcpServer::lease_secs` är 0.
 pub const DEFAULT_LEASE: u32 = 3600;
@@ -47,7 +52,7 @@ pub fn installed_client() -> Option<Client> {
     .map(|(c, _)| c)
 }
 
-/// Skriptet klienterna kör när de fått (eller tappat) ett lån. Det sätter
+/// Skriptet `udhcpc` och `dhcpcd` kör när de fått (eller tappat) ett lån. Det sätter
 /// bara adress och standardrutt i klientens egen namnrymd och rör aldrig
 /// `/etc/resolv.conf` (som är gemensam för hela datorn, till skillnad från
 /// nätverksnamnrymderna).
@@ -113,7 +118,8 @@ pub fn relay_paths(node: &str) -> (String, String) {
     )
 }
 
-/// Sökvägar för en DHCP-klient på `iface` i `node`: (pid-fil, lånefil/logg).
+/// Sökvägar för `udhcpc` eller `dhcpcd` på `iface` i `node`: (pid-fil,
+/// lånefil/logg). `dhclient`s filer finns i `crate::dhclient`.
 pub fn client_paths(node: &str, iface: &str) -> (String, String) {
     (
         format!("{RUN_DIR}/{node}.{iface}.client.pid"),
@@ -281,23 +287,11 @@ pub fn relay_argv_with(node: &Node, addr_of: &dyn Fn(&str) -> Option<String>) ->
 
 /// argv som startar en DHCP-klient på `iface` (i bakgrunden, med pid-fil).
 pub fn client_argv(client: Client, node: &str, iface: &str) -> Vec<String> {
-    let (pid, leases) = client_paths(node, iface);
+    let (pid, _) = client_paths(node, iface);
     let script = client_script_path();
     let v: Vec<&str> = match client {
-        Client::Dhclient => vec![
-            "dhclient",
-            "-4",
-            "-nw",
-            "-pf",
-            &pid,
-            "-lf",
-            &leases,
-            "-cf",
-            "/dev/null",
-            "-sf",
-            &script,
-            iface,
-        ],
+        // Håller sig inom AppArmor-profilen, se `crate::dhclient`.
+        Client::Dhclient => return crate::dhclient::client_argv(node, iface, false),
         Client::Udhcpc => vec!["udhcpc", "-b", "-p", &pid, "-i", iface, "-s", &script],
         // dhcpcd saknar flagga för pid-fil (en enda `/run/dhcpcd/pid`), så pid:en kopieras.
         Client::Dhcpcd => {
@@ -309,6 +303,160 @@ pub fn client_argv(client: Client, node: &str, iface: &str) -> Vec<String> {
         }
     };
     v.into_iter().map(String::from).collect()
+}
+
+// ------------------------------------------------------------------ IPv6
+
+/// Sökvägar för nodens dnsmasq för IPv6: (pid-fil, lånefil, logg).
+pub fn ra_paths(node: &str) -> (String, String, String) {
+    (
+        format!("{RUN_DIR}/{node}.ra.pid"),
+        format!("{RUN_DIR}/{node}.ra.leases"),
+        format!("{RUN_DIR}/{node}.ra.log"),
+    )
+}
+
+/// `fd00:10::1/64` i adress och prefix, bara IPv6.
+pub fn split_cidr6(a: &str) -> Option<(Ipv6Addr, u8)> {
+    let (ip, p) = a.trim().split_once('/')?;
+    let p: u8 = p.parse().ok()?;
+    (p <= 128).then_some(())?;
+    Some((ip.trim().parse().ok()?, p))
+}
+
+/// Nätadressen för `ip` med prefixlängden `p`.
+pub fn prefix6(ip: Ipv6Addr, p: u8) -> Ipv6Addr {
+    let p = u32::from(p.min(128));
+    let mask = if p == 0 { 0 } else { u128::MAX << (128 - p) };
+    Ipv6Addr::from(u128::from(ip) & mask)
+}
+
+/// argv för nodens router advertisements och DHCPv6, eller `None`.
+/// `addr_of(gränssnitt)` ger gränssnittets globala IPv6-adress med prefix;
+/// gränssnitt utan ett /64 hoppas över.
+pub fn ra_argv_with(node: &Node, addr_of: &dyn Fn(&str) -> Option<String>) -> Option<Vec<String>> {
+    let (pid, leases, log) = ra_paths(&node.name);
+    let mut a: Vec<String> = [
+        "dnsmasq",
+        "--port=0",
+        "--bind-interfaces",
+        "--except-interface=lo",
+        "--conf-file=/dev/null",
+        "--no-hosts",
+        "--no-resolv",
+        "--dhcp-authoritative",
+        "--log-dhcp",
+        "--enable-ra",
+        "--user=root",
+        "--group=root",
+    ]
+    .map(String::from)
+    .to_vec();
+    a.push(format!("--pid-file={pid}"));
+    a.push(format!("--dhcp-leasefile={leases}"));
+    a.push(format!("--log-facility={log}"));
+    let mut ranges = 0;
+    for (i, s) in node.ns.ra.iter().enumerate() {
+        let Some((ip, p)) = addr_of(&s.iface).and_then(|c| split_cidr6(&c)) else {
+            continue;
+        };
+        if p != 64 {
+            continue;
+        }
+        let tag = format!("r{i}");
+        let span = if s.dhcp6 {
+            let (Ok(a), Ok(b)) = (
+                s.pool_start.trim().parse::<Ipv6Addr>(),
+                s.pool_end.trim().parse::<Ipv6Addr>(),
+            ) else {
+                continue;
+            };
+            format!("{a},{b}")
+        } else {
+            format!("{},ra-only", prefix6(ip, p))
+        };
+        a.push(format!("--interface={}", s.iface));
+        a.push(format!("--dhcp-range=set:{tag},{span},64,{}s", ra_lease(s)));
+        let dns: Vec<String> = s
+            .dns
+            .iter()
+            .filter_map(|d| d.trim().parse::<Ipv6Addr>().ok())
+            .map(|d| format!("[{d}]"))
+            .collect();
+        // Utan värde annonserar dnsmasq inte sig själv som DNS-server.
+        a.push(if dns.is_empty() {
+            format!("--dhcp-option=tag:{tag},option6:dns-server")
+        } else {
+            format!("--dhcp-option=tag:{tag},option6:dns-server,{}", dns.join(","))
+        });
+        ranges += 1;
+    }
+    (ranges > 0).then_some(a)
+}
+
+fn ra_lease(s: &RaServer) -> u32 {
+    if s.lease_secs == 0 {
+        DEFAULT_LEASE
+    } else {
+        s.lease_secs
+    }
+}
+
+/// sysctl som får `iface` att ta emot router advertisements. `autoconf` är
+/// falskt för DHCPv6, som bara ska få rutterna därifrån. En router som
+/// vidarebefordrar lyssnar bara med `accept_ra=2`.
+pub fn accept_ra_argv(iface: &str, autoconf: bool, forwarding: bool) -> Vec<String> {
+    // Snedstreck i nyckeln, så att punkten i `eth0.10` inte tolkas.
+    vec![
+        "sysctl".into(),
+        "-w".into(),
+        format!(
+            "net/ipv6/conf/{iface}/accept_ra={}",
+            if forwarding { 2 } else { 1 }
+        ),
+        format!("net/ipv6/conf/{iface}/autoconf={}", u8::from(autoconf)),
+    ]
+}
+
+/// Antal adresser i DHCPv6-poolen, eller ett fel på svenska.
+pub fn pool6_size(s: &RaServer) -> Result<u128> {
+    let parse = |a: &str, what: &str| match a.trim().parse::<Ipv6Addr>() {
+        Ok(a) => Ok(u128::from(a)),
+        Err(_) => bail!("{what} \"{}\" är ingen giltig IPv6-adress", a.trim()),
+    };
+    let a = parse(&s.pool_start, "Poolens första adress")?;
+    let b = parse(&s.pool_end, "Poolens sista adress")?;
+    if a > b {
+        bail!(
+            "Poolen är bakvänd: första adressen {} ligger efter den sista {}",
+            s.pool_start.trim(),
+            s.pool_end.trim()
+        );
+    }
+    Ok((b - a).saturating_add(1))
+}
+
+/// Lånen i DHCPv6-servrarnas lånefil. Fältet `mac` är klientens DUID, för
+/// lånefilen har ingen MAC-adress för IPv6.
+pub fn parse_leases6(text: &str) -> Vec<Lease> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 5 || f[2].parse::<Ipv6Addr>().is_err() {
+                return None;
+            }
+            Some(Lease {
+                expires: f[0].parse().ok()?,
+                mac: f[4].to_string(),
+                ip: f[2].to_string(),
+                hostname: if f[3] == "*" {
+                    String::new()
+                } else {
+                    f[3].to_string()
+                },
+            })
+        })
+        .collect()
 }
 
 /// argv som stoppar det `pidfile` pekar på (ignorera fel).
@@ -595,13 +743,10 @@ mod tests {
         assert_eq!(&d[..2], ["dhclient", "-4"]);
         assert!(
             d.windows(2)
-                .any(|w| w == ["-pf", "/run/natlabb/dhcp/pc1.eth0.client.pid"])
+                .any(|w| w == ["-pf", "/run/dhclient-natlabb-pc1.eth0.pid"])
         );
         assert!(d.contains(&"-nw".to_string()) && d.last().unwrap() == "eth0");
-        assert!(
-            d.windows(2)
-                .any(|w| w == ["-sf", "/run/natlabb/dhcp/client-script.sh"])
-        );
+        assert!(d.windows(2).any(|w| w == ["-sf", "/bin/true"]));
         let u = client_argv(Client::Udhcpc, "pc1", "eth0");
         assert_eq!(u[0], "udhcpc");
         assert!(u.windows(2).any(|w| w == ["-i", "eth0"]) && u.contains(&"-b".to_string()));

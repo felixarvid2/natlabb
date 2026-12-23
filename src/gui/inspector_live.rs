@@ -16,7 +16,7 @@ use crate::inspect;
 use crate::model::{
     Account, Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind,
     FirewallAction, FirewallProto, FirewallRule, FirewallZone, LdapGroup, Node, PortSecurity,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, VpnMode, Zone, mac_normalized,
+    PortSecurityAction, Service, ServiceEngine, ServiceKind, Share, VpnMode, Zone, mac_normalized,
 };
 use crate::nat;
 use crate::portsecurity;
@@ -1072,6 +1072,12 @@ pub(super) fn services_section(
                         ui.end_row();
                         return;
                     }
+                    if matches!(s.kind, ServiceKind::Fileserver | ServiceKind::Radius) {
+                        ui.label("Port");
+                        ui.label(s.engine.port().to_string());
+                        ui.end_row();
+                        return;
+                    }
                     // Övervakaren frågar andra och lyssnar inte själv.
                     if s.kind == ServiceKind::Monitor {
                         return;
@@ -1115,6 +1121,8 @@ pub(super) fn services_section(
                 ServiceKind::Monitor => mon::monitor_fields(ui, s),
                 ServiceKind::Mail => mail_fields(ui, s, id, i),
                 ServiceKind::Ldap => ldap_fields(ui, s, id, i),
+                ServiceKind::Fileserver => share_fields(ui, s, id, i),
+                ServiceKind::Radius => radius_fields(ui, s, id, i),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1303,6 +1311,22 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Ldap,
                     engine: ServiceEngine::Slapd,
+                    ..Service::default()
+                });
+            }
+            if ui.button("Filserver").clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Fileserver,
+                    engine: ServiceEngine::Samba,
+                    ..Service::default()
+                });
+            }
+            if ui.button("RADIUS-server").clicked() {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Radius,
+                    engine: ServiceEngine::Freeradius,
                     ..Service::default()
                 });
             }
@@ -1564,6 +1588,156 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     }
     if ui.button("+ Lägg till grupp").clicked() {
         s.groups.push(LdapGroup::default());
+    }
+}
+
+/// Användare och delad hemlighet för en RADIUS-server.
+fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Användare").strong());
+    account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till användare");
+    ui.weak("Tomt lösenord = natlabb.");
+    ui.horizontal(|ui| {
+        ui.label("Delad hemlighet");
+        ui.add(
+            egui::TextEdit::singleline(&mut s.radius_secret)
+                .desired_width(130.0)
+                .password(true)
+                .hint_text(crate::radius::DEFAULT_SECRET),
+        )
+        .on_hover_text("Ska vara densamma på switcharna. Bara bokstäver, siffror och . _ -");
+    });
+    ui.weak("Slå på 802.1X på switchens portar och logga in på datorns ände av kabeln.");
+}
+
+/// Lägesraderna för 802.1X på en kabelände: portens läge på switchen, eller
+/// datorns inloggningslogg.
+pub(super) fn dot1x_status(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    ifname: &str,
+    index: Option<usize>,
+    is_port: bool,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    if !info.applied {
+        ui.weak("Bygg nätet för att se läget för 802.1X.");
+        return;
+    }
+    let (key, path, lines) = match (is_port, index) {
+        (true, Some(i)) => (
+            format!("dot1x-port:{id:?}:{ifname}"),
+            format!("{}/eap{i}.status", crate::dot1x::switch_dir(id)),
+            "1",
+        ),
+        (true, None) => {
+            ui.weak("Porten spärras när nätet byggs om.");
+            return;
+        }
+        (false, _) => (
+            format!("dot1x-login:{id:?}:{ifname}"),
+            format!("{}/{ifname}.log", crate::dot1x::client_dir(id)),
+            "8",
+        ),
+    };
+    want(
+        actions,
+        key.clone(),
+        vec!["tail".into(), "-n".into(), lines.into(), path],
+        2_000,
+    );
+    ui.label(RichText::new(if is_port { "802.1X-läge" } else { "802.1X-logg" }).strong());
+    match info.reads.get(&key) {
+        Some(o) if o.error.is_none() => ui.label(mono(o.text.trim().to_string())),
+        Some(_) => ui.weak("Ingen inloggning är igång."),
+        None => ui.weak("Läser av..."),
+    };
+}
+
+/// Utdelningar, användare och tillåtna nät för en filserver.
+fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
+    let samba = s.engine == ServiceEngine::Samba;
+    if samba {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Användare").strong());
+        account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till användare");
+        ui.weak("Tomt lösenord = natlabb.");
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Utdelningar").strong());
+    let users: Vec<String> = s
+        .accounts
+        .iter()
+        .map(|a| a.name.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let mut del = None;
+    for (si, sh) in s.shares.iter_mut().enumerate() {
+        ui.push_id(("share", id, i, si), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut sh.name)
+                        .desired_width(90.0)
+                        .hint_text("namn"),
+                );
+                ui.checkbox(&mut sh.read_only, "bara läsning");
+                if samba {
+                    for u in &users {
+                        let mut on = sh.users.contains(u);
+                        if ui.checkbox(&mut on, u).changed() {
+                            if on {
+                                sh.users.push(u.clone());
+                            } else {
+                                sh.users.retain(|m| m != u);
+                            }
+                        }
+                    }
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Ta bort utdelningen")
+                    .clicked()
+                {
+                    del = Some(si);
+                }
+            });
+        });
+    }
+    if let Some(si) = del {
+        s.shares.remove(si);
+    }
+    if ui.button("+ Lägg till utdelning").clicked() {
+        s.shares.push(Share::default());
+    }
+    ui.weak(if samba {
+        "Ingen ikryssad användare = alla. Filerna försvinner när nätet byggs om."
+    } else {
+        "NFS har ingen inloggning. Montera med mount -t nfs4 adress:/namn. Filerna försvinner vid ombyggnad."
+    });
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Tillåtna nät").strong());
+    ui.weak("Nät som får ansluta, t.ex. 10.0.0.0/24. Utan nät får alla nät ansluta.");
+    let mut del = None;
+    for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(net)
+                    .desired_width(150.0)
+                    .hint_text("10.0.0.0/24"),
+            );
+            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+                del = Some(ni);
+            }
+        });
+    }
+    if let Some(ni) = del {
+        s.allowed_networks.remove(ni);
+    }
+    if ui.button("+ Lägg till nät").clicked() {
+        s.allowed_networks.push(String::new());
     }
 }
 
@@ -2392,6 +2566,10 @@ pub(super) fn dhcp_section(
         });
     }
 
+    if kind == NodeKind::Router {
+        ra_section(ui, n, id, &name, &ifs, info, actions);
+    }
+
     // Live: lån och logg.
     let serving = !n.ns.dhcp_servers.is_empty();
     if serving {
@@ -2489,6 +2667,139 @@ pub(super) fn dhcp_section(
                     }
                 }
             });
+    }
+}
+
+/// Router advertisements och DHCPv6 på en router.
+fn ra_section(
+    ui: &mut egui::Ui,
+    n: &mut crate::model::Node,
+    id: NodeId,
+    name: &str,
+    ifs: &[(String, Vec<String>)],
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    heading(ui, "IPv6: annonser och DHCPv6");
+    ui.weak("Routern skickar router advertisements, så att datorerna i nätet får adress och standardgateway. Gränssnittet måste ha en IPv6-adress med /64.");
+    let mut del = None;
+    for (i, s) in n.ns.ra.iter_mut().enumerate() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("Gränssnitt");
+                egui::ComboBox::from_id_salt(("ra_if", id, i))
+                    .selected_text(if s.iface.is_empty() { "välj…" } else { &s.iface })
+                    .show_ui(ui, |ui| {
+                        for (nm, _) in ifs {
+                            ui.selectable_value(&mut s.iface, nm.clone(), nm);
+                        }
+                    });
+                if ui.small_button("×").on_hover_text("Sluta annonsera").clicked() {
+                    del = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut s.dhcp6, false, "SLAAC");
+                ui.selectable_value(&mut s.dhcp6, true, "DHCPv6");
+            });
+            egui::Grid::new(("ra_grid", id, i))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    if s.dhcp6 {
+                        for (label, value, hint) in [
+                            ("Pool, första", &mut s.pool_start, "fd00:10::100"),
+                            ("Pool, sista", &mut s.pool_end, "fd00:10::1ff"),
+                        ] {
+                            ui.label(label);
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .desired_width(190.0)
+                                    .hint_text(hint),
+                            );
+                            ui.end_row();
+                        }
+                    }
+                    ui.label("DNS");
+                    let key = egui::Id::unique(("ra_dns", id, i));
+                    if let Some(v) = buf_edit(
+                        ui,
+                        key,
+                        &s.dns,
+                        |a| a.join(", "),
+                        |t| Some(parse_addrs(t)),
+                        "fd00:10::53",
+                        190.0,
+                    ) {
+                        s.dns = v;
+                    }
+                    ui.end_row();
+                });
+        });
+    }
+    if let Some(i) = del {
+        n.ns.ra.remove(i);
+    }
+    if ui.button("+ Annonsera på ett gränssnitt").clicked() {
+        let first = ifs
+            .iter()
+            .find(|(_, a)| a.iter().any(|a| a.contains(':')))
+            .or(ifs.first());
+        n.ns.ra.push(crate::model::RaServer {
+            iface: first.map(|(n, _)| n.clone()).unwrap_or_default(),
+            ..Default::default()
+        });
+        n.ns.disable_ipv6 = false;
+    }
+    if n.ns.ra.iter().any(|s| s.dhcp6) {
+        let (_, leasefile, _) = dhcp::ra_paths(name);
+        egui::CollapsingHeader::new(RichText::new("Utdelade IPv6-adresser").strong())
+            .id_salt(("leases6", id))
+            .show(ui, |ui| {
+                if !info.applied {
+                    ui.weak("Nätet är inte byggt.");
+                    return;
+                }
+                let key = format!("leases6:{id:?}");
+                want(actions, key.clone(), vec!["cat".into(), leasefile.clone()], 2000);
+                match info.reads.get(&key) {
+                    Some(o) if o.error.is_none() => {
+                        let leases = dhcp::parse_leases6(&o.text);
+                        if leases.is_empty() {
+                            ui.weak("Inga adresser utdelade än.");
+                        } else {
+                            table(
+                                ui,
+                                ("lease6_g", id),
+                                &["Adress", "Namn", "Går ut"],
+                                leases
+                                    .iter()
+                                    .map(|l| {
+                                        vec![
+                                            mono(&l.ip),
+                                            RichText::new(if l.hostname.is_empty() {
+                                                "-"
+                                            } else {
+                                                &l.hostname
+                                            }),
+                                            RichText::new(lease_left(l.expires)).weak(),
+                                        ]
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    Some(_) => {
+                        ui.weak("Inga adresser än (lånefilen finns inte).");
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+            });
+    }
+    if n.ns.ra.iter().any(|s| !s.dhcp6) {
+        ui.weak("Med SLAAC väljer datorerna själva sina adresser. De syns under respektive dator och i routerns grannlista.");
     }
 }
 

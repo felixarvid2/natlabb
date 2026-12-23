@@ -359,9 +359,18 @@ fn run_path_ok(p: &str) -> bool {
         .is_some_and(|r| !r.is_empty() && path_clean(p) && !p.contains(' '))
 }
 
+/// Pid-filen för DHCP-hjälpslingan.
+fn apply_pid_ok(p: &str) -> bool {
+    run_path_ok(p) && p.ends_with(".apply.pid")
+}
+
 /// En pid-fil som `pkill -F` och tjänsterna får röra.
 fn pid_path_ok(p: &str) -> bool {
-    (run_path_ok(p) || crate::services::path_ok(p) || crate::services::bind_path_ok(p)) && p.ends_with(".pid")
+    (run_path_ok(p)
+        || crate::dhclient::path_ok(p, ".pid")
+        || crate::services::path_ok(p)
+        || crate::services::bind_path_ok(p))
+        && p.ends_with(".pid")
 }
 
 /// `.deb` som får installeras: under `/tmp`, `/var/tmp` eller i en katalog som
@@ -501,6 +510,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::vrrp::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
+                    || d == crate::dot1x::RUN_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
@@ -556,7 +566,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     && k.chars().all(|c| c.is_ascii_digit())
                     && (run_path_ok(p)
                         || crate::services::path_ok(p)
-                        || crate::services::bind_path_ok(p)) =>
+                        || crate::services::bind_path_ok(p)
+                        || dot1x_log_ok(p)) =>
             {
                 Ok(())
             }
@@ -1484,6 +1495,14 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
     for w in writes {
         let (k, v) = w.split_once('=').unwrap_or((w, ""));
         need_num("Värdet", v)?;
+        // Router advertisements per gränssnitt, bara i en namnrymd och bara
+        // de två nycklarna.
+        if let Some(rest) = k.strip_prefix("net/ipv6/conf/") {
+            match rest.split_once('/') {
+                Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
+                _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
+            }
+        }
         if !k
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -1561,6 +1580,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
 /// (`bridge natlabb_ps_N`). Raderna kontrolleras en för en, så att skriptet
 /// inte kan ändra datorns egen brandvägg eller någon annan tabell.
 fn host_bridge_table(script: &str) -> R {
+    // 802.1X: antingen exakt det regelverk planen skriver, eller att det tas bort.
+    if crate::dot1x::parse_script(script).is_some()
+        || script
+            .strip_prefix("delete table bridge ")
+            .and_then(|t| t.strip_prefix(crate::dot1x::TABLE_PREFIX))
+            .is_some_and(is_num)
+    {
+        return Ok(());
+    }
     if script.trim().is_empty() || !script.contains(crate::portsecurity::TABLE_PREFIX) {
         return Err(format!(
             "nft i datorns namnrymd får bara ändra Nätlabbs port security-tabeller (`bridge {}N`)",
@@ -1733,6 +1761,7 @@ const DNSMASQ_FLAGS: &[&str] = &[
     "no-resolv",
     "dhcp-authoritative",
     "log-dhcp",
+    "enable-ra",
     "user",
     "group",
     "pid-file",
@@ -1786,7 +1815,10 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
             _ => {}
         }
         if v.chars().any(|c| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-'))
+            // Hakparenteser skriver IPv6-adresser i ett DHCP-alternativ.
+            !(c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '.' | ':' | ',' | '/' | '=' | '@' | '+' | '-')
+                || (k == "dhcp-option" && matches!(c, '[' | ']')))
         }) {
             return Err(format!("dnsmasq --{k} innehåller ogiltiga tecken"));
         }
@@ -1794,22 +1826,24 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
     Ok(())
 }
 
+/// `dhclient` får bara köras inom sin AppArmor-profil: utan eget skript och
+/// med filer som profilen tillåter (se `crate::dhclient`).
 fn dhclient(args: &[String]) -> R {
-    let script = crate::dhcp::client_script_path();
     let mut i = 0;
     let mut ifaces = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-4" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
-            "-pf" | "-lf" => {
+            "-4" | "-6" | "-nw" | "-1" | "-d" | "-v" | "-q" => {}
+            flag @ ("-pf" | "-lf") => {
                 let v = args.get(i + 1).ok_or("saknar fil")?;
-                if !run_path_ok(v) {
-                    return Err("dhclient-filer måste ligga under /run/natlabb/dhcp".into());
+                let ext = if flag == "-pf" { ".pid" } else { ".leases" };
+                if !crate::dhclient::path_ok(v, ext) {
+                    return Err("dhclient-filer måste heta /run/dhclient-natlabb-...".into());
                 }
                 i += 1;
             }
             "-cf" if args.get(i + 1).map(String::as_str) == Some("/dev/null") => i += 1,
-            "-sf" if args.get(i + 1) == Some(&script) => i += 1,
+            "-sf" if args.get(i + 1).map(String::as_str) == Some(crate::dhclient::NO_SCRIPT) => i += 1,
             "-cf" | "-sf" => return Err("dhclient -cf/-sf har ett värde som inte är tillåtet".into()),
             a if a.starts_with('-') => return Err(format!("dhclient-flaggan {} är inte tillåten", short(a))),
             a => {
@@ -1952,6 +1986,19 @@ fn resolv_dir_ok(d: &str) -> bool {
     d.strip_prefix("/etc/netns/").is_some_and(resolv_name_ok)
 }
 
+/// Lägesfilerna och loggarna för 802.1X som liveinfon läser.
+fn dot1x_log_ok(p: &str) -> bool {
+    let Some((dir, file)) = p.rsplit_once('/') else {
+        return false;
+    };
+    let status = file
+        .strip_prefix("eap")
+        .and_then(|f| f.strip_suffix(".status"))
+        .is_some_and(is_num);
+    (crate::dot1x::dir_ok(dir, 's') && (status || file == "auth.log" || file == "error.log"))
+        || (crate::dot1x::dir_ok(dir, 'c') && file.strip_suffix(".log").is_some_and(crate::dot1x::iface_ok))
+}
+
 fn rm(args: &[String]) -> R {
     let dir = crate::dhcp::RUN_DIR;
     let svc = crate::services::RUN_DIR;
@@ -1970,7 +2017,9 @@ fn rm(args: &[String]) -> R {
                     || crate::vrrp::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
-                    || crate::portsecurity::path_ok(d)) =>
+                    || crate::portsecurity::path_ok(d)
+                    || crate::dot1x::dir_ok(d, 's')
+                    || crate::dot1x::dir_ok(d, 'c')) =>
         {
             Ok(())
         }
@@ -2027,6 +2076,36 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
         ["qdisc", "del", "dev", dev, "root"] => {
             need_name("Gränssnittet", dev)?;
             protect(ctx, dev, "tc qdisc del")
+        }
+        // 802.1X: flytta portens EAPOL-ramar till och från ett eget veth-par.
+        ["qdisc", action @ ("add" | "del"), "dev", dev, "clsact"] => {
+            need_name("Gränssnittet", dev)?;
+            protect(ctx, dev, &format!("tc qdisc {action}"))
+        }
+        [
+            "filter",
+            "add",
+            "dev",
+            from,
+            "ingress",
+            "protocol",
+            "0x888e",
+            "matchall",
+            "action",
+            "mirred",
+            "egress",
+            "redirect",
+            "dev",
+            to,
+        ] => {
+            need_name("Gränssnittet", from)?;
+            need_name("Gränssnittet", to)?;
+            let ours = |d: &str| d.starts_with(crate::dot1x::LINK_PREFIX);
+            if !ours(from) && !ours(to) {
+                return Err("tc får bara skicka ramar till eller från Nätlabbs 802.1X-par".into());
+            }
+            protect(ctx, from, "tc filter add")?;
+            protect(ctx, to, "tc filter add")
         }
         ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
             need_name("Gränssnittet", dev)?;
@@ -2252,6 +2331,8 @@ fn env(ctx: Ctx, args: &[String]) -> R {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     DhcpSetup,
+    DhcpApply,
+    DhcpStop,
     ServiceSetup,
     ServiceStop,
     DnsSetup,
@@ -2283,6 +2364,14 @@ enum Script {
     MailStart,
     LdapSetup,
     LdapStart,
+    RadiusSetup,
+    RadiusStart,
+    Dot1xSwitchSetup,
+    Dot1xDir(&'static str),
+    Dot1xClientSetup,
+    Dot1xClient(&'static str),
+    FilesSetup,
+    FilesStart(&'static str),
     FrrSetup,
     FrrStart,
     FrrStop,
@@ -2313,6 +2402,8 @@ fn scripts() -> &'static [(String, Script)] {
             }
         };
         add(crate::dhcp::setup_argv(), Script::DhcpSetup);
+        add(crate::dhclient::apply_argv("n", "eth0", false), Script::DhcpApply);
+        add(crate::dhclient::stop_argv("n", "eth0", false), Script::DhcpStop);
         add(
             ["sh", "-c", crate::services::setup_script()]
                 .map(String::from)
@@ -2497,6 +2588,55 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::LdapStart,
         );
+        add(
+            ["sh", "-c", crate::fileserver::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::FilesSetup,
+        );
+        for (script, kind) in [
+            (crate::radius::setup_script(), Script::RadiusSetup),
+            (crate::radius::start_script(), Script::RadiusStart),
+            (crate::dot1x::switch_setup_script(), Script::Dot1xSwitchSetup),
+            (
+                crate::dot1x::hostapd_script(),
+                Script::Dot1xDir(crate::dot1x::HOSTAPD_NAME),
+            ),
+            (
+                crate::dot1x::watch_script(),
+                Script::Dot1xDir(crate::dot1x::WATCH_NAME),
+            ),
+            (
+                crate::dot1x::stop_script(),
+                Script::Dot1xDir(crate::dot1x::STOP_NAME),
+            ),
+            (crate::dot1x::client_setup_script(), Script::Dot1xClientSetup),
+            (
+                crate::dot1x::client_start_script(),
+                Script::Dot1xClient(crate::dot1x::CLIENT_START_NAME),
+            ),
+            (
+                crate::dot1x::client_stop_script(),
+                Script::Dot1xClient(crate::dot1x::CLIENT_STOP_NAME),
+            ),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
+        for (script, name) in [
+            (
+                crate::fileserver::samba_start_script(),
+                crate::fileserver::SAMBA_START_NAME,
+            ),
+            (
+                crate::fileserver::nfs_start_script(),
+                crate::fileserver::NFS_START_NAME,
+            ),
+        ] {
+            add(
+                ["sh", "-c", script].map(String::from).to_vec(),
+                Script::FilesStart(name),
+            );
+        }
         for (script, kind) in [
             (crate::frr::setup_script(), Script::FrrSetup),
             (crate::frr::start_script(), Script::FrrStart),
@@ -2640,6 +2780,33 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Err("skriptet tar inga argument".into())
             }
         }
+        // Hjälpslingan ändrar adresser, så den får bara köras i en namnrymd.
+        Script::DhcpApply => match rest {
+            [n, fam, iface, leases, pid] if n == crate::dhclient::APPLY_NAME => {
+                need_ns(ctx, "DHCP-hjälpen")?;
+                need_name("Gränssnittet", iface)?;
+                if matches!(fam.as_str(), "4" | "6")
+                    && crate::dhclient::path_ok(leases, ".leases")
+                    && apply_pid_ok(pid)
+                {
+                    Ok(())
+                } else {
+                    Err("DHCP-hjälpen har fel familj eller filnamn".into())
+                }
+            }
+            _ => Err("DHCP-hjälpen tar familj, gränssnitt, lånefil och pid-fil".into()),
+        },
+        Script::DhcpStop => match rest {
+            [n, apply, pid, leases]
+                if n == crate::dhclient::STOP_NAME
+                    && apply_pid_ok(apply)
+                    && crate::dhclient::path_ok(pid, ".pid")
+                    && crate::dhclient::path_ok(leases, ".leases") =>
+            {
+                Ok(())
+            }
+            _ => Err("DHCP-stoppet tar bara Nätlabbs egna klientfiler".into()),
+        },
         Script::ServiceSetup => {
             let [n, dir, conf, page] = rest else {
                 return Err("tjänsteskriptet tar katalog, konfiguration och startsida".into());
@@ -3054,6 +3221,98 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 need_num("Porten", port)
             }
             _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
+        },
+        Script::RadiusSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("RADIUS-skriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::radius::SETUP_NAME || !crate::services::dir_ok(dir) || pairs.len() % 2 != 0 {
+                return Err("RADIUS-skriptet tar en tjänstekatalog och par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::radius::file_ok(&pair[0]) {
+                    return Err(format!("RADIUS-skriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::RadiusStart => match rest {
+            [n, dir] if n == crate::radius::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("RADIUS-serverns startskript tar en tjänstekatalog".into()),
+        },
+        Script::Dot1xSwitchSetup => {
+            let [n, dir, table, pairs @ ..] = rest else {
+                return Err("802.1X-skriptet tar katalog, tabell och portar".into());
+            };
+            let table_ok = table
+                .strip_prefix(crate::dot1x::TABLE_PREFIX)
+                .is_some_and(|r| dir.ends_with(&format!("/s{r}")));
+            if n != crate::dot1x::SWITCH_SETUP_NAME
+                || !crate::dot1x::dir_ok(dir, 's')
+                || !table_ok
+                || pairs.len() % 2 != 0
+            {
+                return Err("802.1X-skriptet tar en switchkatalog, dess tabell och portar".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::dot1x::iface_ok(&pair[0]) {
+                    return Err(format!("\"{}\" är inget giltigt portnamn", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::Dot1xDir(name) => match rest {
+            [n, dir] if n == name && crate::dot1x::dir_ok(dir, 's') => Ok(()),
+            _ => Err("802.1X-skriptet tar en switchkatalog".into()),
+        },
+        Script::Dot1xClientSetup => match rest {
+            [n, dir, iface, conf]
+                if n == crate::dot1x::CLIENT_SETUP_NAME
+                    && crate::dot1x::dir_ok(dir, 'c')
+                    && crate::dot1x::iface_ok(iface) =>
+            {
+                base64_ok(conf)
+            }
+            _ => Err("802.1X-inloggningen tar en datorkatalog, ett gränssnitt och innehåll".into()),
+        },
+        Script::Dot1xClient(name) => match rest {
+            [n, dir, iface]
+                if n == name && crate::dot1x::dir_ok(dir, 'c') && crate::dot1x::iface_ok(iface) =>
+            {
+                Ok(())
+            }
+            _ => Err("802.1X-skriptet tar en datorkatalog och ett gränssnitt".into()),
+        },
+        Script::FilesSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("filserverskriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::fileserver::SETUP_NAME {
+                return Err("filserverskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "filserverskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("filserverskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::fileserver::file_ok(&pair[0]) {
+                    return Err(format!("filserverskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::FilesStart(start) => match rest {
+            [n, dir] if n == start && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("filserverns startskript tar en tjänstekatalog".into()),
         },
         Script::IpsecSetup => {
             let [n, dir, strongswan, swanctl] = rest else {
@@ -4866,6 +5125,48 @@ mod tests {
         deny("dhclient -sf /tmp/x.sh eth0");
         deny("dhclient -pf /etc/x eth0");
         deny("udhcpc -s /tmp/x -i eth0");
+        // dhclient: bara filer inom AppArmor-profilen och inget eget skript.
+        let ns = "ip netns exec pc1 dhclient -4 -nw";
+        let pid = "-pf /run/dhclient-natlabb-pc1.eth0.pid";
+        let lf = "-lf /run/dhclient-natlabb-pc1.eth0.leases";
+        ok(&format!("{ns} {pid} {lf} -cf /dev/null -sf /bin/true eth0"));
+        deny(&format!("{ns} {pid} {lf} -sf /bin/sh eth0"));
+        deny(&format!(
+            "{ns} {pid} {lf} -sf /run/natlabb/dhcp/client-script.sh eth0"
+        ));
+        deny(&format!("{ns} -pf /run/dhclient.pid {lf} eth0"));
+        deny(&format!("{ns} -pf /run/natlabb/dhcp/a.pid {lf} eth0"));
+        deny(&format!(
+            "{ns} {pid} -lf /run/dhclient-natlabb-a/../../etc/x.leases eth0"
+        ));
+        deny(&format!("{ns} {pid} -lf /run/dhclient-natlabb-x.pid eth0"));
+        // Hjälpslingan och stoppet: exakt skript, exakta filnamn.
+        for v6 in [false, true] {
+            let a = in_ns("pc1", crate::dhclient::apply_argv("pc1", "eth0", v6));
+            let d = crate::dhclient::stop_argv("pc1", "eth0", v6);
+            all_ok("dhclient", &[a.clone(), d.clone()]);
+            assert!(check(&crate::dhclient::apply_argv("pc1", "eth0", v6)).is_err());
+            let mut bad = a.clone();
+            let n = bad.len();
+            bad[n - 2] = "/etc/shadow".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a.clone();
+            bad[n - 1] = "/run/natlabb/dhcp/pc1.pid".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a.clone();
+            bad[n - 4] = "5".into();
+            assert!(check(&bad).is_err());
+            let mut bad = a;
+            bad[n - 6].push_str("\nreboot");
+            assert!(check(&bad).is_err());
+            let mut bad = d.clone();
+            let n = bad.len();
+            bad[n - 1] = "/etc/passwd".into();
+            assert!(check(&bad).is_err());
+            let mut bad = d;
+            bad[n - 3] = "/run/natlabb/dhcp/x.pid".into();
+            assert!(check(&bad).is_err());
+        }
     }
 
     #[test]
@@ -5290,6 +5591,120 @@ mod tests {
         let mut bad = start;
         *bad.last_mut().unwrap() = "/var/spool/postfix".into();
         assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn fileserver_commands_are_allowed() {
+        use crate::model::{Service, ServiceEngine, ServiceKind, Share};
+        let t = postgres_lab();
+        let mut n = t.nodes.iter().find(|n| n.name == "db1").unwrap().clone();
+        for engine in [ServiceEngine::Samba, ServiceEngine::Ganesha] {
+            n.ns.services = vec![Service {
+                kind: ServiceKind::Fileserver,
+                engine,
+                shares: vec![Share {
+                    name: "delad".into(),
+                    ..Share::default()
+                }],
+                ..Service::default()
+            }];
+            let setup = crate::fileserver::setup_argv(&n, 0);
+            let start = in_ns("db1", crate::fileserver::start_argv(&n, 0));
+            all_ok("filserver", &[setup.clone(), start.clone()]);
+            for (i, value) in [
+                (4, "/srv"),
+                (5, "../smb.conf"),
+                (5, "share.../x"),
+                (2, "rm -rf /"),
+            ] {
+                let mut bad = setup.clone();
+                bad[i] = value.into();
+                assert!(check(&bad).is_err(), "{i} {value}");
+            }
+            let mut bad = start;
+            *bad.last_mut().unwrap() = "/etc".into();
+            assert!(check(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn dot1x_commands_are_allowed() {
+        use crate::model::{Dot1x, EapLogin, NodeKind, Topology};
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [1.0, 0.0]);
+        t.add_link(sw, pc);
+        t.node_mut(sw).unwrap().switch.dot1x = Some(Dot1x {
+            address: "10.0.0.250/24".into(),
+            server: "10.0.0.1".into(),
+            secret: "hemlig".into(),
+            vlan: Some(10),
+        });
+        t.links[0].a.iface.dot1x = true;
+        t.links[0].b.iface.eap = Some(EapLogin {
+            identity: "anna".into(),
+            password: "hemlig".into(),
+        });
+        let (s, p) = (t.node(sw).unwrap(), t.node(pc).unwrap());
+        let ports = crate::dot1x::ports(&t, s);
+        let cfg = crate::dot1x::config(s).unwrap();
+        let (iface, login) = crate::dot1x::logins(&t, p)[0].clone();
+        let setup = crate::dot1x::switch_setup_argv(s, &cfg, &ports);
+        let client = crate::dot1x::client_setup_argv(p, &iface, login);
+        let script = crate::dot1x::script(sw, &ports);
+        let argv = |a: &str| a.split_whitespace().map(String::from).collect::<Vec<_>>();
+        all_ok(
+            "802.1X",
+            &[
+                setup.clone(),
+                in_ns("nl-1x-0", crate::dot1x::hostapd_argv(sw)),
+                crate::dot1x::watch_argv(sw),
+                crate::dot1x::stop_argv(sw),
+                client.clone(),
+                in_ns("pc1", crate::dot1x::client_start_argv(pc, &iface)),
+                in_ns("pc1", crate::dot1x::client_stop_argv(pc, &iface)),
+                vec!["nft".into(), script.clone()],
+                vec![
+                    "nft".into(),
+                    format!("delete table bridge {}", crate::dot1x::table_name(sw)),
+                ],
+                argv("tc qdisc add dev v-pc1 clsact"),
+                argv(
+                    "tc filter add dev v-pc1 ingress protocol 0x888e matchall action mirred egress redirect dev nl1x0p0",
+                ),
+                argv(&format!("rm -rf {}", crate::dot1x::switch_dir(sw))),
+                argv(&format!(
+                    "tail -n 20 {}/eap0.status",
+                    crate::dot1x::switch_dir(sw)
+                )),
+            ],
+        );
+        // Hela byggplanen och nedrivningen, även raderna runt skripten.
+        let plan = crate::plan::build_plan(&t, &plan::PlanOptions::default());
+        let down = crate::plan::teardown_plan(&t);
+        for c in plan.cmds().chain(down.cmds()) {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            if let Some(u) = &c.undo {
+                check(u).unwrap_or_else(|e| panic!("ångra {u:?}: {e}"));
+            }
+        }
+        if crate::dot1x::installed() {
+            assert!(plan.cmds().any(|c| c.argv.iter().any(|a| a == "redirect")));
+        }
+        for (i, value) in [(4, "/etc"), (5, "natlabb_1x_99"), (6, "a b"), (2, "rm -rf /")] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = client;
+        bad[5] = "../x".into();
+        assert!(check(&bad).is_err());
+        assert!(check(&["nft".into(), format!("{script}flush ruleset\n")]).is_err());
+        deny(
+            "tc filter add dev eth0 ingress protocol 0x888e matchall action mirred egress redirect dev eth1",
+        );
+        deny("rm -rf /run/natlabb/dot1x/s1/..");
+        deny("tail -n 5 /run/natlabb/dot1x/s1/p0.conf");
     }
 
     #[test]

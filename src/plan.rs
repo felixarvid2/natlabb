@@ -9,20 +9,24 @@ use std::collections::HashSet;
 use crate::azure::{self, Overlay};
 use crate::bond::{self, BondMode};
 use crate::container;
+use crate::dhclient;
 use crate::dhcp;
 use crate::dns;
+use crate::dot1x;
+use crate::fileserver;
 use crate::frr;
 use crate::ids;
 use crate::ipsec;
 use crate::ldap;
 use crate::mail;
 use crate::model::{
-    Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
-    Vxlan,
+    Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
+    VlanMode, Vxlan, is_v6,
 };
 use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
+use crate::radius;
 use crate::services;
 use crate::stp;
 use crate::syslog;
@@ -308,12 +312,53 @@ fn dhcp_client_ifaces(t: &Topology, n: &Node) -> Vec<String> {
         .collect()
 }
 
-/// Kör noden några DHCP-processer (server, relä eller klient)?
+/// Noders gränssnitt (med namnet i kärnan) som tar emot router advertisements.
+fn auto6_ifaces(t: &Topology, n: &Node) -> Vec<(String, Auto6)> {
+    if !t.ipv6_on(n.id) {
+        return Vec::new();
+    }
+    t.links_of(n.id)
+        .filter_map(|l| {
+            let (me, other) = l.ends_for(n.id)?;
+            if me.iface.auto6.is_off() {
+                return None;
+            }
+            Some((t.placement(me, other)?.ifname, me.iface.auto6))
+        })
+        .collect()
+}
+
+/// Kör noden några DHCP-processer (server, relä eller klient), eller tar
+/// den emot router advertisements?
 fn has_dhcp(t: &Topology, n: &Node) -> bool {
     n.creates_netns()
         && (!n.ns.dhcp_servers.is_empty()
             || n.ns.dhcp_relay.is_some()
+            || (t.ipv6_on(n.id) && !n.ns.ra.is_empty())
+            || !auto6_ifaces(t, n).is_empty()
             || !dhcp_client_ifaces(t, n).is_empty())
+}
+
+/// Gränssnittets första globala IPv6-adress (med prefix).
+fn iface_cidr6(t: &Topology, n: &Node, ifname: &str) -> Option<String> {
+    let global = |v: &[String]| {
+        v.iter()
+            .map(|a| a.trim())
+            .find(|a| dhcp::split_cidr6(a).is_some_and(|(ip, _)| !ip.is_unicast_link_local()))
+            .map(String::from)
+    };
+    t.links_of(n.id).find_map(|l| {
+        let (me, other) = l.ends_for(n.id)?;
+        let p = t.placement(me, other)?;
+        if p.ifname == ifname {
+            return global(&me.iface.addrs);
+        }
+        me.iface
+            .vlans
+            .iter()
+            .find(|sub| sub.name(&p.ifname) == ifname)
+            .and_then(|sub| global(&sub.addrs))
+    })
 }
 
 /// Kör noden några tjänster (t.ex. en webbserver), en tidssynk eller en loggsändare?
@@ -573,6 +618,21 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
     c
 }
 
+/// `ip addr add` för en adress. IPv6 hoppas över där IPv6 är avstängt
+/// (kärnan skulle avbryta bygget; `validate` varnar) och läggs annars utan
+/// grannkontroll, så att den går att använda direkt.
+fn addr_add(ns: Option<&str>, addr: &str, dev: &str, no_v6: bool) -> Option<Cmd> {
+    let a = addr.trim();
+    if a.is_empty() || (no_v6 && is_v6(a)) {
+        return None;
+    }
+    let mut args = vec!["ip", "addr", "add", a, "dev", dev];
+    if is_v6(a) {
+        args.push("nodad");
+    }
+    Some(in_ns(ns, &args))
+}
+
 /// Kommandona som bygger hela topologin från noll.
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
     let mut p = build_sel(t, opts, &Sel::all());
@@ -629,6 +689,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     "net.ipv6.conf.default.disable_ipv6=1",
                 ],
             )));
+        } else if t.ipv6_on(n.id) {
+            // Utan grannkontroll (DAD) går adresserna att använda direkt, så att
+            // tjänster och ping fungerar så snart nätet är byggt.
+            c.push(in_ns(
+                Some(&n.name),
+                &[
+                    "sysctl",
+                    "-w",
+                    "net.ipv6.conf.all.disable_ipv6=0",
+                    "net.ipv6.conf.default.disable_ipv6=0",
+                    "net.ipv6.conf.default.accept_dad=0",
+                ],
+            ));
         }
     }
     steps.extend(step("Namnrymder", c));
@@ -690,6 +763,20 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Switchar och bryggor", c));
+
+    // 802.1X-portarna spärras innan kablarna kopplas in, även om inloggningen
+    // inte kan startas.
+    if sel.dot1x {
+        let c = t
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                let script = dot1x::script(n.id, &dot1x::ports(t, n));
+                (!script.is_empty()).then(|| cmd(&["nft", &script]))
+            })
+            .collect();
+        steps.extend(step("802.1X-spärr", c));
+    }
 
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
     let mut c = Vec::new();
@@ -944,10 +1031,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             ])));
         }
         // Med DHCP får gränssnittet sin adress av klienten, inte av modellen.
-        for a in k.cfg.addrs.iter().filter(|_| !k.cfg.dhcp) {
-            let a = a.trim();
-            if !a.is_empty() {
-                c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", name]));
+        // DHCP gäller bara IPv4; fasta IPv6-adresser sätts ändå.
+        let no_v6 = t
+            .node(k.node)
+            .is_some_and(|n| n.ns.disable_ipv6 && n.kind.has_netns());
+        for a in k.cfg.addrs.iter().filter(|a| !k.cfg.dhcp || is_v6(a)) {
+            if let Some(cmd) = addr_add(ns, a, name, no_v6) {
+                c.push(cmd);
             }
         }
         // Open vSwitch i användarläge räknar inte om checksummor som kärnan
@@ -974,9 +1064,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     c.push(in_ns(ns, &["ip", "link", "set", &sn, "mtu", &m.to_string()]));
                 }
                 for a in &sub.addrs {
-                    let a = a.trim();
-                    if !a.is_empty() {
-                        c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", &sn]));
+                    if let Some(cmd) = addr_add(ns, a, &sn, no_v6) {
+                        c.push(cmd);
                     }
                 }
                 if k.cfg.up {
@@ -1137,17 +1226,27 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 "net.ipv4.ip_forward=0"
             };
             c2.push(in_ns(ns, &["sysctl", "-w", fwd]));
+            if t.ipv6_on(n.id) {
+                // En router som vidarebefordrar IPv6 lyssnar inte på router advertisements.
+                let fwd6 = if n.ns.forwarding {
+                    "net.ipv6.conf.all.forwarding=1"
+                } else {
+                    "net.ipv6.conf.all.forwarding=0"
+                };
+                c2.push(in_ns(ns, &["sysctl", "-w", fwd6]));
+            }
         }
-        let gw = n.ns.gateway.trim();
-        if !gw.is_empty() {
-            c2.push(in_ns(
-                ns,
-                &["ip", "route", verb, "default", "via", gw, "proto", "static"],
-            ));
+        for gw in [n.ns.gateway.trim(), n.ns.gateway6.trim()] {
+            if !gw.is_empty() && !(n.ns.disable_ipv6 && is_v6(gw)) {
+                c2.push(in_ns(
+                    ns,
+                    &["ip", "route", verb, "default", "via", gw, "proto", "static"],
+                ));
+            }
         }
         for r in &n.ns.routes {
             let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
-            if dest.is_empty() {
+            if dest.is_empty() || (n.ns.disable_ipv6 && (is_v6(dest) || is_v6(via))) {
                 continue;
             }
             let mut a = vec!["ip", "route", verb, dest];
@@ -1196,7 +1295,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
         // Nodens egen nft-text, Linux-routerns NAT och brandväggen i `natlabb_fw`.
         // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
-        for rules in [crate::nat::script(n), crate::firewall::script(n)] {
+        let mut scripts = vec![crate::nat::script(n), crate::firewall::script(n)];
+        // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
+        if t.ipv6_on(n.id) {
+            scripts.push(crate::nat::script6(n));
+            scripts.push(crate::firewall::script6(n));
+        }
+        for rules in scripts {
             if !rules.trim().is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
             }
@@ -1235,7 +1340,24 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             c.push(in_ns_v(ns, a));
         }
         for i in dhcp_client_ifaces(t, n) {
+            // `dhclient` sätter inget själv: hjälpslingan startas först.
+            if client == dhcp::Client::Dhclient {
+                c.push(in_ns_v(ns, dhclient::apply_argv(&n.name, &i, false)));
+            }
             c.push(in_ns_v(ns, dhcp::client_argv(client, &n.name, &i)));
+        }
+        if t.ipv6_on(n.id)
+            && let Some(a) = dhcp::ra_argv_with(n, &|i| iface_cidr6(t, n, i))
+        {
+            c.push(in_ns_v(ns, a));
+        }
+        for (i, mode) in auto6_ifaces(t, n) {
+            let autoconf = mode == Auto6::Slaac;
+            c.push(in_ns_v(ns, dhcp::accept_ra_argv(&i, autoconf, n.ns.forwarding)));
+            if mode == Auto6::Dhcp6 {
+                c.push(in_ns_v(ns, dhclient::apply_argv(&n.name, &i, true)));
+                c.push(in_ns_v(ns, dhclient::client_argv(&n.name, &i, true)));
+            }
         }
     }
     steps.extend(step("DHCP", c));
@@ -1336,6 +1458,18 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             if ldap::is_ldap(&n.ns.services[i]) && !ldap::installed() {
                 continue;
             }
+            // RADIUS-servern behöver ritningen: switcharna som får fråga.
+            if radius::is_radius(&n.ns.services[i]) {
+                if radius::installed() {
+                    c.push(cmd_v(radius::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), radius::start_argv(n, i)));
+                }
+                continue;
+            }
+            // Filservern hoppas över när programmet saknas (validate varnar).
+            if fileserver::is_files(&n.ns.services[i]) && !fileserver::installed(n.ns.services[i].engine) {
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -1353,6 +1487,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Tjänster", c));
+
+    // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
+    // loggar in. Portarna spärrades redan efter port security.
+    if sel.dot1x {
+        let (switches, clients) = dot1x_up(t);
+        steps.extend(step("802.1X på switchar", switches));
+        steps.extend(step("802.1X-inloggning", clients));
+    }
 
     // Klientinställningarna sist, när alla servrar är igång.
     let mut c = Vec::new();
@@ -1385,6 +1527,117 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         steps,
         restore: Vec::new(),
     }
+}
+
+/// Managementnamnrymden, veth-paren och `hostapd` för varje switch med 802.1X,
+/// och `wpa_supplicant` för varje inloggning.
+fn dot1x_up(t: &Topology) -> (Vec<Cmd>, Vec<Cmd>) {
+    let (mut c, mut clients) = (Vec::new(), Vec::new());
+    if !dot1x::installed() {
+        return (c, clients);
+    }
+    for n in &t.nodes {
+        let ports = dot1x::ports(t, n);
+        let Some(cfg) = dot1x::config(n).filter(|_| !ports.is_empty()) else {
+            continue;
+        };
+        let ns = dot1x::ns_name(n.id);
+        let ns = ns.as_str();
+        c.push(cmd(&["ip", "netns", "add", ns]));
+        c.push(in_ns(Some(ns), &["ip", "link", "set", "lo", "up"]));
+        c.push(ign(in_ns(
+            Some(ns),
+            &[
+                "sysctl",
+                "-w",
+                "net.ipv6.conf.all.disable_ipv6=1",
+                "net.ipv6.conf.default.disable_ipv6=1",
+            ],
+        )));
+        let mgmt = dot1x::mgmt_link(n.id);
+        c.push(cmd(&[
+            "ip", "link", "add", "name", &mgmt, "type", "veth", "peer", "name", "mgmt0", "netns", ns,
+        ]));
+        c.push(cmd(&["ip", "link", "set", &mgmt, "master", &n.name]));
+        if let Some(v) = cfg.vlan {
+            let v = v.to_string();
+            c.push(cmd(&[
+                "bridge", "vlan", "add", "dev", &mgmt, "vid", &v, "pvid", "untagged",
+            ]));
+        }
+        c.push(cmd(&["ip", "link", "set", &mgmt, "up"]));
+        let addr = format!("{}/{}", cfg.address.0, cfg.address.1);
+        c.push(in_ns(Some(ns), &["ip", "addr", "add", &addr, "dev", "mgmt0"]));
+        c.push(in_ns(Some(ns), &["ip", "link", "set", "mgmt0", "up"]));
+        for (i, port) in ports.iter().enumerate() {
+            let (root, inner) = (dot1x::eap_link(n.id, i), format!("eap{i}"));
+            c.push(cmd(&[
+                "ip", "link", "add", "name", &root, "type", "veth", "peer", "name", &inner, "netns", ns,
+            ]));
+            // Ingen egen IPv6-adress på änden i datorns namnrymd.
+            c.push(ign(cmd(&["ip", "link", "set", &root, "addrgenmode", "none"])));
+            c.push(cmd(&["ip", "link", "set", &root, "up"]));
+            c.push(in_ns(Some(ns), &["ip", "link", "set", &inner, "up"]));
+            for dev in [port.as_str(), root.as_str()] {
+                c.push(cmd(&["tc", "qdisc", "add", "dev", dev, "clsact"]));
+            }
+            for (from, to) in [(port.as_str(), root.as_str()), (root.as_str(), port.as_str())] {
+                c.push(cmd(&[
+                    "tc", "filter", "add", "dev", from, "ingress", "protocol", "0x888e", "matchall",
+                    "action", "mirred", "egress", "redirect", "dev", to,
+                ]));
+            }
+        }
+        c.push(cmd_v(dot1x::switch_setup_argv(n, &cfg, &ports)));
+        c.push(in_ns_v(Some(ns), dot1x::hostapd_argv(n.id)));
+        c.push(cmd_v(dot1x::watch_argv(n.id)));
+    }
+    for n in &t.nodes {
+        for (iface, login) in dot1x::logins(t, n) {
+            clients.push(cmd_v(dot1x::client_setup_argv(n, &iface, login)));
+            clients.push(in_ns_v(n.netns(), dot1x::client_start_argv(n.id, &iface)));
+        }
+    }
+    (c, clients)
+}
+
+/// Utloggning och nedrivning av 802.1X. Körs före tjänsterna och kablarna.
+fn dot1x_down(t: &Topology) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    let mut any = false;
+    for n in &t.nodes {
+        for (iface, _) in dot1x::logins(t, n) {
+            any = true;
+            c.push(ign(in_ns_v(n.netns(), dot1x::client_stop_argv(n.id, &iface))));
+            c.push(ign(cmd(&["rm", "-rf", &dot1x::client_dir(n.id)])));
+        }
+    }
+    for n in &t.nodes {
+        let ports = dot1x::ports(t, n);
+        if ports.is_empty() {
+            continue;
+        }
+        any = true;
+        if dot1x::config(n).is_some() {
+            c.push(ign(cmd_v(dot1x::stop_argv(n.id))));
+            for (i, port) in ports.iter().enumerate() {
+                c.push(ign(cmd(&["tc", "qdisc", "del", "dev", port, "clsact"])));
+                c.push(ign(cmd(&["ip", "link", "del", &dot1x::eap_link(n.id, i)])));
+            }
+            c.push(ign(cmd(&["ip", "link", "del", &dot1x::mgmt_link(n.id)])));
+            c.push(ign(cmd(&["ip", "netns", "del", &dot1x::ns_name(n.id)])));
+        }
+        c.push(ign(cmd(&[
+            "nft",
+            &format!("delete table bridge {}", dot1x::table_name(n.id)),
+        ])));
+        c.push(ign(cmd(&["rm", "-rf", &dot1x::switch_dir(n.id)])));
+    }
+    if any {
+        c.push(ign(cmd(&["rmdir", dot1x::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    c
 }
 
 /// `ovs-vsctl add-bond`, med samma VLAN på bond-porten som på en vanlig port.
@@ -1492,6 +1745,8 @@ struct Sel {
     ps: HashSet<NodeId>,
     /// Orörda noder vars routingdemoner ska startas om.
     frr: HashSet<NodeId>,
+    /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
+    dot1x: bool,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
 }
@@ -1507,6 +1762,7 @@ impl Sel {
             svc: HashSet::new(),
             ps: HashSet::new(),
             frr: HashSet::new(),
+            dot1x: true,
             vrrp: HashSet::new(),
         }
     }
@@ -1541,7 +1797,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // DHCP-inställningar startar bara om DHCP-processerna, inte noden.
                 o2.ns.dhcp_servers = n.ns.dhcp_servers.clone();
                 o2.ns.dhcp_relay = n.ns.dhcp_relay.clone();
-                if o.ns.dhcp_servers != n.ns.dhcp_servers || o.ns.dhcp_relay != n.ns.dhcp_relay {
+                o2.ns.ra = n.ns.ra.clone();
+                if o.ns.dhcp_servers != n.ns.dhcp_servers
+                    || o.ns.dhcp_relay != n.ns.dhcp_relay
+                    || o.ns.ra != n.ns.ra
+                {
                     dhcp_changed.insert(o.id);
                 }
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
@@ -1556,6 +1816,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 {
                     svc_changed.insert(o.id);
                 }
+                // 802.1X byggs om för sig nedan, inte switchen.
+                o2.switch.dot1x = n.switch.dot1x.clone();
+                // Börjar eller slutar noden använda IPv6 ska sysctl och brandvägg
+                // sättas om, så noden byggs om.
                 // Routingen startas om nedan om konfigurationen ändras, inte noden.
                 o2.ns.routing = n.ns.routing.clone();
                 // keepalived startas om för sig, inte noden.
@@ -1564,7 +1828,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                     vrrp_changed.insert(o.id);
                 }
                 // Bryggan i en värd finns bara om något kopplas till den.
-                if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
+                if o2 != *n
+                    || old.ipv6_on(o.id) != new.ipv6_on(n.id)
+                    || needs_bridge(old, o) != needs_bridge(new, n)
+                {
                     dn.insert(o.id);
                 }
             }
@@ -1581,6 +1848,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         a.is_some_and(|a| {
             let mut a = a.clone();
             a.netem = b.netem;
+            // 802.1X byggs om för sig nedan.
+            a.a.iface.dot1x = b.a.iface.dot1x;
+            a.b.iface.dot1x = b.b.iface.dot1x;
+            a.a.iface.eap = b.a.iface.eap.clone();
+            a.b.iface.eap = b.b.iface.eap.clone();
             a == *b
         })
     };
@@ -1732,7 +2004,19 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
-    let down = teardown_sel(
+    // 802.1X byggs om när något i det ändrats eller när en av dess kablar
+    // eller noder byggs om.
+    let involved = |t: &Topology, id: NodeId| t.node(id).is_some_and(|n| dot1x::involved(t, n));
+    let dot1x_changed = dot1x::signature(old) != dot1x::signature(new)
+        || dn.iter().any(|id| involved(old, *id) || involved(new, *id))
+        || [old, new].iter().any(|t| {
+            t.links
+                .iter()
+                .filter(|l| dl.contains(&l.id))
+                .any(|l| [l.a.node, l.b.node].iter().any(|id| involved(t, *id)))
+        });
+
+    let mut down = teardown_sel(
         old,
         &Sel {
             nodes: Some(dn.clone()),
@@ -1743,9 +2027,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            dot1x: dot1x_changed,
             vrrp: vrrp_changed.clone(),
         },
     );
+    // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
+    // byggets regelverk ersätter den i ett svep, så porten är aldrig öppen.
+    let kept: Vec<String> = new
+        .nodes
+        .iter()
+        .filter(|n| !dot1x::ports(new, n).is_empty())
+        .map(|n| format!("delete table bridge {}", dot1x::table_name(n.id)))
+        .collect();
+    for s in &mut down.steps {
+        s.cmds
+            .retain(|c| !(c.argv.len() == 2 && c.argv[0] == "nft" && kept.contains(&c.argv[1])));
+    }
     let up = build_sel(
         new,
         opts,
@@ -1758,6 +2055,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            dot1x: dot1x_changed,
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -1790,6 +2088,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed,
             ps: ps.clone(),
             frr: frr_changed,
+            dot1x: dot1x_changed,
             vrrp: vrrp_changed,
         },
     )
@@ -1822,7 +2121,14 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let t: &Topology = &logical;
     let dirty = |id: NodeId| sel.node(id);
 
+    // 802.1X först: datorerna loggar ut och portarna öppnas inte förrän allt
+    // annat rivs eller byggs om.
+    if sel.dot1x {
+        steps.extend(step("802.1X", dot1x_down(t)));
+    }
+
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
+    let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
     let mut c = Vec::new();
     let mut files: Vec<String> = Vec::new();
     let (mut any, mut all) = (false, true);
@@ -1845,9 +2151,27 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             let (pid, log) = dhcp::relay_paths(&n.name);
             stop(pid, &[log]);
         }
-        for i in dhcp_client_ifaces(t, n) {
-            let (pid, leases) = dhcp::client_paths(&n.name, &i);
-            stop(pid, &[leases]);
+        if client != dhcp::Client::Dhclient {
+            for i in dhcp_client_ifaces(t, n) {
+                let (pid, leases) = dhcp::client_paths(&n.name, &i);
+                stop(pid, &[leases]);
+            }
+        }
+        if !n.ns.ra.is_empty() {
+            let (pid, leases, log) = dhcp::ra_paths(&n.name);
+            stop(pid, &[leases, log]);
+        }
+        // `dhclient` och hjälpslingan stoppas av ett eget skript, som också
+        // tar bort deras filer.
+        if client == dhcp::Client::Dhclient {
+            for i in dhcp_client_ifaces(t, n) {
+                c.push(ign(cmd_v(dhclient::stop_argv(&n.name, &i, false))));
+            }
+        }
+        for (i, mode) in auto6_ifaces(t, n) {
+            if mode == Auto6::Dhcp6 {
+                c.push(ign(cmd_v(dhclient::stop_argv(&n.name, &i, true))));
+            }
         }
     }
     if any && all {
@@ -2253,7 +2577,11 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 6] = [
+const SECRET_SCRIPTS: [&str; 10] = [
+    crate::fileserver::SETUP_NAME,
+    crate::radius::SETUP_NAME,
+    crate::dot1x::SWITCH_SETUP_NAME,
+    crate::dot1x::CLIENT_SETUP_NAME,
     crate::postgres::SETUP_NAME,
     crate::ipsec::SETUP_NAME,
     crate::mail::SETUP_NAME,
@@ -3930,6 +4258,15 @@ mod tests {
         (t, r, pc)
     }
 
+    /// Stoppet av klienten i `dt-pc`, vilken klient den här datorn än har.
+    fn is_client_stop(line: &str) -> bool {
+        if client() == dhcp::Client::Dhclient {
+            line.contains(dhclient::STOP_NAME) && line.contains("/run/dhclient-natlabb-dt-pc.eth0.pid")
+        } else {
+            line == format!("pkill -F {}", dhcp::client_paths("dt-pc", "eth0").0)
+        }
+    }
+
     fn client() -> dhcp::Client {
         dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient)
     }
@@ -3953,8 +4290,12 @@ mod tests {
         assert!(l[1].contains("--dhcp-range=set:n0,192.168.10.100,192.168.10.110,255.255.255.0,3600s"));
         assert!(l[1].contains("--dhcp-option=tag:n0,3,192.168.10.1"));
         let c = cmd_line(&dhcp::client_argv(client(), "dt-pc", "eth0"));
-        assert_eq!(l[2], format!("ip netns exec dt-pc {c}"));
-        assert_eq!(l.len(), 3);
+        assert_eq!(l.last().unwrap(), &format!("ip netns exec dt-pc {c}"));
+        // Med dhclient startas hjälpslingan först.
+        if client() == dhcp::Client::Dhclient {
+            assert!(l[2].contains(dhclient::APPLY_NAME), "{l:?}");
+            assert_eq!(l.len(), 4);
+        }
         // Skriptet visas som en heredoc, inte som en lång citerad sträng.
         let sh = to_shell_script(
             &Plan {
@@ -4023,10 +4364,7 @@ mod tests {
             .iter()
             .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-r.pid")
             .unwrap();
-        let stop_cli = v
-            .iter()
-            .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid")
-            .unwrap();
+        let stop_cli = v.iter().position(|x| is_client_stop(x)).unwrap();
         assert!(stop_srv < first_ns && stop_cli < first_ns);
         assert!(v.contains(&"rm -rf /run/natlabb/dhcp".to_string()));
         assert!(v.contains(&"rmdir /run/natlabb".to_string()));
@@ -4070,7 +4408,7 @@ mod tests {
         let mut new2 = old.clone();
         new2.links[1].b.iface.mtu = Some(1400);
         let v = dp(&old, &new2);
-        assert!(v.contains(&"pkill -F /run/natlabb/dhcp/dt-pc.eth0.client.pid".to_string()));
+        assert!(v.iter().any(|x| is_client_stop(x)));
         assert!(!v.iter().any(|x| x.contains("dt-r.pid")));
         let c = cmd_line(&dhcp::client_argv(client(), "dt-pc", "eth0"));
         assert!(v.contains(&format!("ip netns exec dt-pc {c}")));

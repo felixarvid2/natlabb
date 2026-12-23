@@ -526,7 +526,7 @@ fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
     } else {
         Color32::from_rgb(190, 30, 30)
     };
-    egui::ScrollArea::vertical()
+    egui::ScrollArea::both()
         .id_salt("log_scroll")
         .auto_shrink([false, false])
         .stick_to_bottom(true)
