@@ -3518,7 +3518,7 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             let [n, dir, pairs @ ..] = rest else {
                 return Err("FRR-skriptet tar katalog och par av demon och konfiguration".into());
             };
-            if n != crate::frr::SETUP_NAME {
+            if n != crate::frr::SETUP_NAME && n != crate::frr::SECRET_SETUP_NAME {
                 return Err("FRR-skriptet har fel skriptnamn".into());
             }
             frr_dir(dir)?;

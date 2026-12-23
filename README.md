@@ -916,6 +916,25 @@ Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som de
 
 Grannens adress får vara IPv6 (inte länklokal). En IPv4-granne bär bara IPv4-nät och en IPv6-granne bara IPv6-nät, så för dual stack anger du en granne av varje sort. IPv6-nät under `networks` (`fd00:1::/64`) och omfördelningen av anslutna nät och OSPF(v3) gäller då i IPv6-familjen.
 
+#### Lösenord och regler per granne
+
+```json
+{ "address": "10.0.12.2", "remote_as": 65002, "password": "hemligt-123",
+  "rules_in": [
+    { "action": "deny", "prefixes": [ { "prefix": "10.9.0.0/16", "le": 24 } ] },
+    { "community": "65002:1", "local_pref": 200 },
+    {}
+  ],
+  "rules_out": [ { "prepend": 2, "med": 50, "set_communities": [ "65001:7" ], "additive": true } ] }
+```
+
+- **Lösenord** (TCP MD5) är högst 80 synliga ASCII-tecken utan mellanslag och citattecken, och måste vara samma på båda sidor, annars kommer sessionen inte upp. Kärnan behöver `CONFIG_TCP_MD5SIG`. Lösenordet visas inte i förhandsgranskningen, journalen, loggar, rapporten eller för AI-assistenten, och FRR:s konfiguration får bara läsas av root och `frr`. Som andra lösenord står det i labbfilen och i det exporterade skriptet.
+- **Regler** för det som tas emot (`rules_in`) och skickas (`rules_out`) prövas i ordning; den första som matchar avgör. **Har en lista regler nekas allt som ingen regel tillåter** (`{}` tillåter allt). En tom lista ger ingen route-map, och då blir konfigurationen som förut.
+- En regel matchar prefix (IPv4 eller IPv6, med `ge` och `le` för längden; utan dem exakt längd) och eventuellt en community (`AA:NN`, `no-export` eller `no-advertise`). Den kan sätta local preference, MED, lägga till det egna AS-numret 1-10 gånger i AS-vägen och sätta communities (`additive` behåller de gamla). En regel med IPv6-prefix gäller bara IPv6-grannar och tvärtom, en utan prefix gäller båda.
+- Nätlabb skapar namnen på route-maps, prefixlistor och community-listor (`NL-1-IN`, `NL-1-OUT` för första grannen).
+
+I inspektorn finns **Lösenord och regler** under grannarna, och **BGP-sessioner** visar om grannen har lösenord och hur många regler den har enligt ritningen. Modellen för det obyggda nätet följer reglerna, `no-export` och `no-advertise` och jämför local preference, AS-vägens längd och MED (mellan vägar från samma AS).
+
 ### RIP
 
 ```json
@@ -931,9 +950,9 @@ Varje nod startar bara de demoner den behöver, och protokollen kan köras bredv
 
 Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns, avstängd vidarebefordran och BGP-grannar som inte kan komma upp.
 
-**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar, för IPv4 och IPv6 var för sig (nästa hopp visas som grannens vanliga adress, medan kärnan använder den länklokala). Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
+**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar, för IPv4 och IPv6 var för sig (nästa hopp visas som grannens vanliga adress, medan kärnan använder den länklokala). Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen. Den jämför inte origin, och utan regler som skiljer vägarna åt kan FRR välja den äldsta av två lika bra eBGP-vägar medan modellen väljer lägst router-id.
 
-Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen. `tests/real_routing6.rs` gör motsvarande för OSPFv3, RIPng och BGP över IPv6, i dual stack och med bara IPv6.
+Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen. `tests/real_routing6.rs` gör motsvarande för OSPFv3, RIPng och BGP över IPv6, i dual stack och med bara IPv6. `tests/real_bgp_policy.rs` provar lösenord (rätt och fel), nekade prefix in och ut, local preference, prepend, MED och `no-export` mot FRR, även över IPv6, och jämför med modellen.
 
 Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 

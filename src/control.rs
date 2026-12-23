@@ -1595,6 +1595,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         x.address.trim()
                     );
                 }
+                if let Some(e) = crate::bgppol::problems(x).first() {
+                    bail!("BGP-grannen {}: {e}.", x.address.trim());
+                }
             }
             for net in bgp_networks.iter().flatten() {
                 if crate::frr::prefix_of(net).is_none() && crate::frr::prefix6_of(net).is_none() {
@@ -5489,6 +5492,9 @@ mod tests {
             json!({"bgp_router_id": "x"}),
             json!({"bgp_neighbors": [{"address": "x", "remote_as": 1}]}),
             json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 0}]}),
+            json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 1, "password": "a b"}]}),
+            json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 1,
+                "rules_in": [{"community": "fel"}]}]}),
             json!({"bgp_networks": ["10.0.0.0/33"]}),
             json!({"rip_ifaces": [{"iface": "eth0\nx"}]}),
             json!({"bgp": false, "bgp_asn": 2}),

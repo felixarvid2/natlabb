@@ -2,6 +2,7 @@
 //! och det byggda nätets grannar, sessioner och rutter.
 
 use super::*;
+use crate::bgppol::{Action, PrefixMatch, Rule};
 use crate::frr::{self, BgpNeighbor, OspfIface, RipIface, Routing};
 use crate::inspect;
 use crate::model::Node;
@@ -218,6 +219,9 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
     if let Some(i) = del {
         b.neighbors.remove(i);
     }
+    for (i, x) in b.neighbors.iter_mut().enumerate() {
+        neighbor_policy(ui, id, i, x);
+    }
     if ui.button("+ Lägg till granne").clicked() {
         b.neighbors.push(BgpNeighbor {
             remote_as: b.asn,
@@ -247,6 +251,164 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
     }
     ui.checkbox(&mut b.redistribute_connected, "Annonsera alla anslutna nät");
     ui.checkbox(&mut b.redistribute_ospf, "Annonsera rutterna från OSPF");
+}
+
+/// Lösenordet och reglerna för en granne.
+fn neighbor_policy(ui: &mut egui::Ui, id: NodeId, index: usize, x: &mut BgpNeighbor) {
+    let title = match x.address.trim() {
+        "" => format!("Lösenord och regler för granne {}", index + 1),
+        a => format!("Lösenord och regler för {a}"),
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt(("bgp_policy", id, index))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Lösenord");
+                ui.add(
+                    egui::TextEdit::singleline(&mut x.password)
+                        .password(true)
+                        .desired_width(150.0)
+                        .hint_text("inget"),
+                )
+                .on_hover_text("TCP MD5. Måste vara samma hos grannen. Inga mellanslag eller citattecken.");
+            });
+            ui.weak(
+                "Har en lista regler nekas allt som ingen regel tillåter. Utan regler släpps allt igenom.",
+            );
+            rule_list(ui, (id, index, false), "Tas emot (in)", &mut x.rules_in);
+            rule_list(ui, (id, index, true), "Skickas (ut)", &mut x.rules_out);
+            for p in crate::bgppol::problems(x) {
+                ui.colored_label(yellow(ui), p);
+            }
+        });
+}
+
+fn rule_list(ui: &mut egui::Ui, salt: (NodeId, usize, bool), title: &str, rules: &mut Vec<Rule>) {
+    ui.label(RichText::new(title).strong());
+    let mut del = None;
+    let mut swap = None;
+    let count = rules.len();
+    for (i, r) in rules.iter_mut().enumerate() {
+        ui.push_id((salt, i), |ui| {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Regel {}", i + 1));
+                    ui.selectable_value(&mut r.action, Action::Permit, "Tillåt");
+                    ui.selectable_value(&mut r.action, Action::Deny, "Neka");
+                    if ui.add_enabled(i > 0, egui::Button::new("Upp").small()).clicked() {
+                        swap = Some(i - 1);
+                    }
+                    if ui
+                        .add_enabled(i + 1 < count, egui::Button::new("Ner").small())
+                        .clicked()
+                    {
+                        swap = Some(i);
+                    }
+                    if ui.small_button("×").on_hover_text("Ta bort regeln").clicked() {
+                        del = Some(i);
+                    }
+                });
+                rule_fields(ui, r);
+            });
+        });
+    }
+    if let Some(i) = swap {
+        rules.swap(i, i + 1);
+    }
+    if let Some(i) = del {
+        rules.remove(i);
+    }
+    ui.push_id((salt, "ny"), |ui| {
+        if ui.button("+ Lägg till regel").clicked() {
+            rules.push(Rule::default());
+        }
+    });
+}
+
+fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
+    let mut del = None;
+    for (i, p) in r.prefixes.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut p.prefix)
+                    .desired_width(110.0)
+                    .hint_text("10.1.0.0/24"),
+            );
+            ui.label("ge");
+            ui.add(egui::DragValue::new(&mut p.ge).range(0..=128))
+                .on_hover_text("Minsta prefixlängden. 0 = ingen gräns.");
+            ui.label("le");
+            ui.add(egui::DragValue::new(&mut p.le).range(0..=128))
+                .on_hover_text("Största prefixlängden. 0 = ingen gräns.");
+            if ui.small_button("×").on_hover_text("Ta bort prefixet").clicked() {
+                del = Some(i);
+            }
+        });
+    }
+    if let Some(i) = del {
+        r.prefixes.remove(i);
+    }
+    if ui
+        .small_button("+ Prefix")
+        .on_hover_text("Utan prefix gäller regeln alla nät.")
+        .clicked()
+    {
+        r.prefixes.push(PrefixMatch::default());
+    }
+    ui.horizontal(|ui| {
+        ui.label("Har community");
+        ui.add(
+            egui::TextEdit::singleline(&mut r.community)
+                .desired_width(100.0)
+                .hint_text("alla"),
+        );
+    });
+    if r.action == Action::Deny {
+        return;
+    }
+    for (label, value, start) in [
+        ("Sätt local preference", &mut r.local_pref, 100),
+        ("Sätt MED", &mut r.med, 0),
+    ] {
+        ui.horizontal(|ui| {
+            let mut on = value.is_some();
+            if ui.checkbox(&mut on, label).changed() {
+                *value = on.then_some(start);
+            }
+            if let Some(v) = value {
+                ui.add(egui::DragValue::new(v));
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Förläng AS-vägen");
+        ui.add(egui::DragValue::new(&mut r.prepend).range(0..=crate::bgppol::MAX_PREPEND))
+            .on_hover_text("Så många gånger läggs det egna AS-numret till. 0 = inte alls.");
+    });
+    let mut del = None;
+    for (i, c) in r.set_communities.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label("Sätt community");
+            ui.add(
+                egui::TextEdit::singleline(c)
+                    .desired_width(100.0)
+                    .hint_text("65001:100"),
+            )
+            .on_hover_text("AA:NN, no-export eller no-advertise.");
+            if ui.small_button("×").on_hover_text("Ta bort communityn").clicked() {
+                del = Some(i);
+            }
+        });
+    }
+    if let Some(i) = del {
+        r.set_communities.remove(i);
+    }
+    if ui.small_button("+ Community").clicked() {
+        r.set_communities.push(String::new());
+    }
+    if !r.set_communities.is_empty() {
+        ui.checkbox(&mut r.additive, "Behåll de communities som redan finns");
+    }
 }
 
 fn rip_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
@@ -322,7 +484,8 @@ pub(super) fn live_section(
             "BGP-sessioner",
             "bgpd",
             frr::bgp_summary_argv(&n.name),
-            bgp_peers,
+            // Visas av `bgp_peers`, se nedan.
+            |_, _, _| {},
         ),
         (
             frr::runs(topo, n, "ripd"),
@@ -374,6 +537,12 @@ pub(super) fn live_section(
                     });
                 }
                 match info.reads.get(&key) {
+                    // BGP-tabellen visar även ritningens lösenord och regler.
+                    Some(o) if o.error.is_none() && daemon == "bgpd" => {
+                        if let Some(b) = &r.bgp {
+                            bgp_peers(ui, id, &o.text, b);
+                        }
+                    }
                     Some(o) if o.error.is_none() => show(ui, id, &o.text),
                     Some(_) => {
                         ui.colored_label(
@@ -480,8 +649,9 @@ fn ripng_sources(ui: &mut egui::Ui, id: NodeId, text: &str) {
     table(ui, ("ripng_sources", id), &["Adress", "Senast hörd"], rows);
 }
 
-fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str) {
-    let list = frr::parse_bgp_summary(text);
+fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, b: &frr::Bgp) {
+    let mut list = frr::parse_bgp_summary(text);
+    frr::annotate_peers(&mut list, b);
     if list.is_empty() {
         ui.weak("Inga sessioner. Lägg till grannar.");
         return;
@@ -495,13 +665,15 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str) {
                 x.state,
                 x.uptime,
                 x.prefixes.to_string(),
+                if x.password { "ja" } else { "nej" }.into(),
+                format!("in {}, ut {}", x.rules_in, x.rules_out),
             ]
         })
         .collect();
     table(
         ui,
         ("bgp_peers", id),
-        &["Granne", "AS", "Tillstånd", "Uppe", "Nät"],
+        &["Granne", "AS", "Tillstånd", "Uppe", "Nät", "Lösenord", "Regler"],
         rows,
     );
     ui.weak("Established betyder att sessionen är uppe.");

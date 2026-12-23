@@ -1004,6 +1004,12 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   för att bli en loop. Begränsningar: ingen inställbar kantport, kort loop möjlig om roten helt försvinner
   (som i RSTP i allmänhet), ingen MSTP/PVST. `tests/real_rstp.rs` (4 test, även mot Open vSwitch och kärnans
   STP) kördes i VM utan `SKIPPAR`; avbrottet efter en urdragen kabel var 1 till 1,5 s. GUI inte sett i ett fönster.
-- [ ] (claimed: claude) Lösenord och route-maps för BGP.
+- [x] Lösenord och route-maps för BGP.
   Ett lösenord per granne (TCP MD5) och route-maps med prefixlistor in och ut per granne: tillåt eller neka, sätt local
   preference, MED, AS-path prepend och community. Modellen i `src/routing.rs` räknar med dem. Riktigt test mot FRR.
+  Klart: `src/bgppol.rs` (lösenord, regler med prefix/ge/le, community, local preference, MED, prepend),
+  `src/frr.rs`, modellen i `src/routing.rs`, inspektor, liveinfo (lösenord ja/nej och antal regler),
+  CLI/MCP, maskering, rapport och journal, README och `tests/real_bgp_policy.rs` (kördes i VM).
+  Begränsningar: live-vyn har ingen BGP-tabell, så communities, local preference och MED visas inte där;
+  liveinfons lösenord och regler kommer ur ritningen. Lösenordet står i labbfilen och det exporterade
+  skriptet. Gränssnittet är inte provat för hand och FRR 10 inte provat.

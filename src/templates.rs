@@ -438,6 +438,7 @@ fn bgp() -> Topology {
                 address: peer.into(),
                 remote_as: peer_as,
                 next_hop_self: false,
+                ..crate::frr::BgpNeighbor::default()
             }],
             networks: vec![net.into()],
             ..Default::default()

@@ -2870,7 +2870,8 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 10] = [
+const SECRET_SCRIPTS: [&str; 11] = [
+    crate::frr::SECRET_SETUP_NAME,
     crate::fileserver::SETUP_NAME,
     crate::radius::SETUP_NAME,
     crate::dot1x::SWITCH_SETUP_NAME,
@@ -2896,6 +2897,16 @@ fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
             v.into()
         }
         _ => argv.into(),
+    }
+}
+
+/// Argumenten som journalen sparar: FRR:s konfiguration med BGP-lösenord
+/// skrivs aldrig dit.
+pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
+    if argv.iter().any(|a| a == crate::frr::SECRET_SETUP_NAME) {
+        masked(argv).into_owned()
+    } else {
+        argv.to_vec()
     }
 }
 
