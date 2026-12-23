@@ -13,6 +13,7 @@
 //!   men placeringen och inställningarna (adresser, brygga, VLAN) tas från
 //!   den andra ändens `Iface`.
 
+use crate::netem::Netem;
 use serde::{Deserialize, Serialize};
 
 pub type NodeId = u32;
@@ -1278,6 +1279,9 @@ pub struct NsConfig {
     /// efter adresserna och rutterna, se `crate::services`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Service>,
+    /// Dynamisk routing (OSPF) med FRR, se `crate::frr`.
+    #[serde(default, skip_serializing_if = "crate::frr::Routing::is_empty")]
+    pub routing: crate::frr::Routing,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -1341,6 +1345,7 @@ impl Default for NsConfig {
             dhcp_relay: None,
             nameservers: Vec::new(),
             services: Vec::new(),
+            routing: Default::default(),
         }
     }
 }
@@ -1697,6 +1702,10 @@ pub struct Link {
     pub id: LinkId,
     pub a: Endpoint,
     pub b: Endpoint,
+    /// Fördröjning, jitter, förlust och bandbredd (samma åt båda hållen).
+    /// `None` = en vanlig kabel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netem: Option<Netem>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2020,6 +2029,7 @@ impl Topology {
         let b_bridged = bridged(self, b, a);
         self.links.push(Link {
             id,
+            netem: None,
             a: Endpoint {
                 node: a,
                 iface: Iface {
@@ -2149,6 +2159,11 @@ impl Topology {
 }
 
 impl Link {
+    /// Kabelns egenskaper, om något värde är satt.
+    pub fn netem_active(&self) -> Option<Netem> {
+        self.netem.filter(|n| !n.is_empty())
+    }
+
     /// Änden på `node` och den andra änden.
     pub fn ends_for(&self, node: NodeId) -> Option<(&Endpoint, &Endpoint)> {
         if self.a.node == node {

@@ -525,6 +525,11 @@ fn set_device(
         service_vpn_gateway: None,
         ipsec_psk: None,
         ipsec_proposal: None,
+        ospf: None,
+        ospf_router_id: None,
+        ospf_ifaces: None,
+        ospf_default_originate: None,
+        ospf_hello: None,
         nameservers: None,
     }
 }

@@ -53,6 +53,10 @@
 //!   `/run/user`, `/run/natlabb`, `/mnt` och `/media`.
 //! - **Conntrack.** `conntrack -L` bara inuti en namnrymd; den läser
 //!   förbindelserna (liveinfon visar dem) och ändrar inget.
+//! - **Kabelegenskaper.** `tc qdisc show dev X`, `tc qdisc del dev X root` och
+//!   `tc qdisc replace dev X root netem [delay Nms [Nms]] [loss P%]
+//!   [rate Nkbit]`; inget annat av `tc`, och inte på datorns skyddade
+//!   gränssnitt.
 //! - **Brandvägg.** `nft` får läsa (`nft [-a -n -s -j] list ...`) var som
 //!   helst, och i en namnrymd bara läsa in ett helt regelverk som en enda
 //!   text (`nft REGELVERK`) eller på stdin (`nft -f -`). Inga lösa kommandon
@@ -491,6 +495,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::RUN_DIR
                     || d == crate::services::RUN_PARENT
                     || d == crate::services::BIND_DIR
+                    || d == crate::frr::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || crate::portsecurity::path_ok(d)
@@ -572,6 +577,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             plain_all(args)
         }
         "ethtool" => ethtool(ctx, args),
+        "tc" => tc(ctx, args),
         "curl" => curl(args),
         "wget" => wget(args),
         "nc" | "ncat" | "netcat" => {
@@ -1923,6 +1929,8 @@ fn rm(args: &[String]) -> R {
                 && (d == dir
                     || d == svc
                     || d == crate::portsecurity::RUN_DIR
+                    || d == crate::frr::RUN_DIR
+                    || crate::frr::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)) =>
@@ -1969,6 +1977,55 @@ fn ping(args: &[String]) -> R {
             }
         }
         i += 1;
+    }
+    Ok(())
+}
+
+/// Kabelegenskaperna: exakt planens former av `tc`, och aldrig på datorns
+/// egna kort.
+fn tc(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["qdisc", "show", "dev", dev] => need_name("Gränssnittet", dev),
+        ["qdisc", "del", "dev", dev, "root"] => {
+            need_name("Gränssnittet", dev)?;
+            protect(ctx, dev, "tc qdisc del")
+        }
+        ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
+            need_name("Gränssnittet", dev)?;
+            netem_args(rest)?;
+            protect(ctx, dev, "tc qdisc replace")
+        }
+        _ => Err("tc får bara visa, sätta (netem) eller ta bort kön på ett gränssnitt".into()),
+    }
+}
+
+/// `[delay Nms [Nms]] [loss P%] [rate Nkbit]`, minst ett av dem. Argumenten
+/// måste vara precis de som `netem::Netem::args` skriver.
+fn netem_args(mut a: &[&str]) -> R {
+    use crate::netem::{Netem, parse_percent};
+    let bad = || "tc netem får bara delay, loss och rate inom gränserna".to_string();
+    let num = |s: &str, unit: &str| s.strip_suffix(unit).and_then(|v| v.parse::<u32>().ok());
+    let given: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+    let mut n = Netem::default();
+    if let ["delay", d, rest @ ..] = a {
+        n.delay_ms = num(d, "ms").ok_or_else(bad)?;
+        a = rest;
+        if let Some(j) = a.first().and_then(|j| num(j, "ms")) {
+            n.jitter_ms = j;
+            a = &a[1..];
+        }
+    }
+    if let ["loss", p, rest @ ..] = a {
+        n.loss_hundredths = p.strip_suffix('%').and_then(parse_percent).ok_or_else(bad)?;
+        a = rest;
+    }
+    if let ["rate", r, rest @ ..] = a {
+        n.rate_kbit = num(r, "kbit").ok_or_else(bad)?;
+        a = rest;
+    }
+    if !a.is_empty() || n.is_empty() || !n.in_range() || n.args() != given {
+        return Err(bad());
     }
     Ok(())
 }
@@ -2180,6 +2237,10 @@ enum Script {
     MailStart,
     LdapSetup,
     LdapStart,
+    FrrSetup,
+    FrrStart,
+    FrrStop,
+    FrrShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2334,6 +2395,14 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::LdapStart,
         );
+        for (script, kind) in [
+            (crate::frr::setup_script(), Script::FrrSetup),
+            (crate::frr::start_script(), Script::FrrStart),
+            (crate::frr::stop_script(), Script::FrrStop),
+            (crate::frr::neighbors_script(), Script::FrrShow),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
             ["sh", "-c", crate::portsecurity::guard_script()]
@@ -2413,7 +2482,7 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
                 return Err("sh -c får bara köra skript som Nätlabb själv skickar; det här är okänt".into());
             };
             plain_all(rest)?;
-            script_args(*kind, rest)
+            script_args(ctx, *kind, rest)
         }
         [file, rest @ ..] if file.ends_with(".sh") && write_path_ok(file) => plain_all(rest),
         _ => Err(format!(
@@ -2422,7 +2491,27 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
     }
 }
 
-fn script_args(kind: Script, rest: &[String]) -> R {
+fn frr_dir(d: &str) -> R {
+    if crate::frr::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "FRR-katalogen {} ligger inte under {}",
+            short(d),
+            crate::frr::RUN_DIR
+        ))
+    }
+}
+
+fn frr_daemon(d: &str) -> R {
+    if crate::frr::DAEMONS.contains(&d) {
+        Ok(())
+    } else {
+        Err(format!("\"{}\" är ingen FRR-demon som Nätlabb startar", short(d)))
+    }
+}
+
+fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
     match kind {
         Script::DhcpSetup | Script::AzInstall => {
             if rest.is_empty() {
@@ -2895,6 +2984,46 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
+        },
+        Script::FrrSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("FRR-skriptet tar katalog och par av demon och konfiguration".into());
+            };
+            if n != crate::frr::SETUP_NAME {
+                return Err("FRR-skriptet har fel skriptnamn".into());
+            }
+            frr_dir(dir)?;
+            if pairs.is_empty() || pairs.len() % 2 != 0 {
+                return Err("FRR-skriptet tar par av demon och konfiguration".into());
+            }
+            for pair in pairs.chunks(2) {
+                frr_daemon(&pair[0])?;
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::FrrStart => {
+            // Startar demoner i en namnrymd, aldrig på datorn själv.
+            need_ns(ctx, "FRR:s startskript")?;
+            let [n, dir, daemons @ ..] = rest else {
+                return Err("FRR:s startskript tar katalog och demoner".into());
+            };
+            if n != crate::frr::START_NAME {
+                return Err("FRR:s startskript har fel skriptnamn".into());
+            }
+            frr_dir(dir)?;
+            if daemons.first().map(String::as_str) != Some("zebra") {
+                return Err("FRR:s startskript måste starta zebra först".into());
+            }
+            daemons.iter().try_for_each(|d| frr_daemon(d))
+        }
+        Script::FrrStop => match rest {
+            [n, dir] if n == crate::frr::STOP_NAME => frr_dir(dir),
+            _ => Err("FRR:s stoppskript tar nodens katalog".into()),
+        },
+        Script::FrrShow => match rest {
+            [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
+            _ => Err("FRR:s skript för grannarna tar nodens katalog".into()),
         },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
@@ -3381,6 +3510,117 @@ mod tests {
     }
 
     #[test]
+    fn tc_bara_planens_former() {
+        ok("tc qdisc replace dev v-pc1 root netem delay 20ms");
+        ok("tc qdisc replace dev v-pc1 root netem delay 20ms 5ms loss 1.5% rate 2000kbit");
+        ok("tc qdisc replace dev v-pc1 root netem loss 100%");
+        ok("ip netns exec pc1 tc qdisc replace dev eth0 root netem rate 2000kbit");
+        ok("ip netns exec pc1 tc qdisc del dev eth0 root");
+        ok("tc qdisc del dev tap-vm1 root");
+        ok("tc qdisc show dev eth0");
+        ok("ip netns exec pc1 tc qdisc show dev eth0");
+        for bad in [
+            "tc qdisc replace dev eth0 root netem delay 20ms",
+            "tc qdisc del dev eth0 root",
+            "tc qdisc del dev lo root",
+            "tc qdisc replace dev enp3s0 root netem loss 1%",
+            "tc qdisc add dev v-pc1 root netem delay 1ms",
+            "tc qdisc replace dev v-pc1 root netem",
+            "tc qdisc replace dev v-pc1 root netem delay 90000ms",
+            "tc qdisc replace dev v-pc1 root netem loss 101%",
+            "tc qdisc replace dev v-pc1 root netem loss 1.50%",
+            "tc qdisc replace dev v-pc1 root netem delay 1s",
+            "tc qdisc replace dev v-pc1 root netem rate 1kbit delay 1ms",
+            "tc qdisc replace dev v-pc1 root netem delay 1ms corrupt 1%",
+            "tc qdisc replace dev v-pc1 root netem slot distribution /etc/passwd",
+            "tc qdisc replace dev v-pc1 root tbf rate 1mbit burst 1k latency 1ms",
+            "tc qdisc del dev v-pc1 ingress",
+            "tc filter add dev v-pc1 root bpf obj x.o",
+            "tc -batch /tmp/x",
+            "ip netns exec pc1 tc exec bpf",
+        ] {
+            deny(bad);
+        }
+    }
+
+    #[test]
+    fn netem_planen_klarar_sakerhetsreglerna() {
+        let mut t = (crate::templates::all()[0].build)();
+        t.links[0].netem = Some(crate::netem::Netem {
+            delay_ms: 20,
+            jitter_ms: 2,
+            loss_hundredths: 5,
+            rate_kbit: 1500,
+        });
+        let opts = PlanOptions::default();
+        let plain = {
+            let mut t = t.clone();
+            t.links[0].netem = None;
+            t
+        };
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::diff_plan(&t, &plain, &opts),
+            plan::diff_plan(&plain, &t, &opts),
+        ] {
+            assert!(p.cmds().any(|c| c.argv.iter().any(|a| a == "tc")));
+            for c in p.cmds() {
+                for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                    check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frr_skripten_tillats_bara_i_sina_former() {
+        let dir = "/run/natlabb/frr/r1";
+        let sh = |script: &str, rest: &[&str]| -> Vec<String> {
+            ["sh", "-c", script]
+                .iter()
+                .chain(rest)
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let setup = crate::frr::setup_script();
+        let start = crate::frr::start_script();
+        let stop = crate::frr::stop_script();
+        let s = |v: Vec<String>| in_ns("r1", v);
+        all_ok(
+            "frr",
+            &[
+                sh(setup, &["natlabb-frr", dir, "zebra", "aGVq", "ospfd", "aGVq"]),
+                s(sh(start, &["natlabb-frr-start", dir, "zebra", "ospfd"])),
+                sh(stop, &["natlabb-frr-stop", dir]),
+                crate::frr::neighbors_argv("r1"),
+                v("rm -rf /run/natlabb/frr/r1"),
+                v("rm -rf /run/natlabb/frr"),
+            ],
+        );
+        for bad in [
+            sh(setup, &["natlabb-frr", "/etc/frr", "zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", "/run/natlabb/frr/..", "zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", dir, "../zebra", "aGVq"]),
+            sh(setup, &["natlabb-frr", dir, "zebra", "inte base64"]),
+            sh(setup, &["natlabb-frr", dir]),
+            sh(stop, &["natlabb-frr-stop", "/run/frr"]),
+            sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(
+                crate::frr::neighbors_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            sh(start, &["natlabb-frr-start", dir, "zebra"]),
+            s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),
+            s(sh(start, &["natlabb-frr-start", "/tmp/x", "zebra"])),
+            v("rm -rf /run/frr"),
+            v("rm -rf /run/natlabb/frr/r1/../.."),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
+        }
+    }
+
+    #[test]
     fn every_template_plan_teardown_and_diff_pass() {
         let mut n = 0;
         for tpl in crate::templates::all() {
@@ -3392,6 +3632,7 @@ mod tests {
                             tap_owner_uid: Some(1000),
                             ovs_userspace: ovs,
                             wg_userspace: wg,
+                            no_netem: false,
                             mark,
                         };
                         let build = plan::build_plan(&t, &opts);

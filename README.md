@@ -72,6 +72,18 @@ Innan bygget visar **Bygg** först **Granska ändringarna**: vad som skapas, än
 
 **Statusprickar.** Vid varje kabelände sitter en prick, som i Packet Tracer. Grön betyder att gränssnittet är uppe, röd att det är nere och grå att nätet inte är byggt. En kabel är grön när båda ändarna är uppe och lyser gult när trafik går.
 
+## Kabelegenskaper (netem)
+
+Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** och en **bandbreddsgräns**. Då går det att öva med lastbalanserare, VPN och felsökning på något som liknar en riktig förbindelse. En kabel med egenskaper får en liten etikett på ritytan, och i ett byggt nät visar panelen köerna som de ser ut just nu.
+
+- Värdena gäller **åt båda hållen**: samma kö sätts på kabelns båda ändar. 20 ms fördröjning ger alltså 40 ms tur och retur, och 5 % förlust drabbar varje riktning för sig.
+- Ändringar slår igenom utan att kabeln byggs om: bara kön byts (`tc qdisc replace dev X root netem ...`), och tas den bort körs `tc qdisc del`. En misslyckad uppdatering ger tillbaka det gamla värdet.
+- Nätlabb lägger aldrig en kö på datorns egna gränssnitt. En kabel till ett **befintligt gränssnitt** får därför inga egenskaper, och en kabel till en **VM** eller **Azure-VM** får dem bara i riktning mot den virtuella maskinen. Kontrollen varnar för båda.
+- Kräver kärnmodulen `sch_netem` (på vissa Ubuntu-kärnor i paketet `linux-modules-extra-...`). Saknas den byggs nätet utan egenskaperna och kontrollen varnar.
+- **Felsök nätet** och **Paketflöde** följer ritningen och räknar inte med egenskaperna, så 100 % förlust syns bara i riktiga försök (`ping`).
+
+För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
+
 ## Enhetstyper
 
 Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper med förinställda tjänster. Varje typ har ett eget avsnitt nedan:
@@ -700,6 +712,34 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Dynamisk routing (OSPF med FRR)
+
+En router (eller en annan nod med egen namnrymd) kan köra OSPF så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra` och `ospfd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
+
+I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
+
+```json
+"routing": { "ospf": {
+  "router_id": "1.1.1.1",
+  "ifaces": [ { "iface": "eth0", "area": "0", "cost": 10 }, { "iface": "eth1", "passive": true } ],
+  "default_originate": false,
+  "hello": 1
+} }
+```
+
+- `ifaces` är gränssnitten som deltar. `area` är 0 om inget annat sägs, `cost` 0 betyder att OSPF räknar ut kostnaden och `passive` annonserar nätet utan att söka grannar.
+- `router_id` tomt betyder nodens högsta adress.
+- `default_originate` annonserar nodens egen standardrutt till grannarna.
+- `hello` är sekunder mellan hello-paketen (dead-tiden blir fyra gånger så lång). 0 är OSPF:s standard, 10 och 40 sekunder, och då tar det omkring 40 sekunder innan två routrar blir grannar.
+
+Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, med konfiguration, pid-filer, loggar och sockets under `/run/natlabb/frr/<nod>/`. Demonerna körs i en egen mountnamnrymd, så datorns `/etc/frr` och `/run/frr` rörs inte. Statiska rutter ligger kvar och går före OSPF-rutterna (`proto ospf`, metrik 20). Ändras bara OSPF-inställningarna startas demonerna om, inte routern. Mallen **OSPF med tre routrar** har tre routrar i en triangel och en dator bakom två av dem.
+
+I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då deltar alla gränssnitt med adress, och du kan ändra router-id, hello-tid, standardrutten och per gränssnitt area, kostnad och passivt läge. **OSPF-grannar** visar varje granne med tillstånd (`Full` betyder att de utbytt sina tabeller) och rutterna som OSPF gett. Routingtabellen märker dem med **OSPF**, även i `natlabb routes`. Med `natlabb mcp` sätts samma saker med `set_device`: `ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate` och `ospf_hello`.
+
+Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns och avstängd vidarebefordran.
+
+Riktigt test (`tests/real_frr.rs`): tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen när en länk stängs av.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
@@ -780,8 +820,32 @@ Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övning
 - **4. NAT och brandväggar:** uppgifter i nftables. Vissa kontrolleras med en riktig ping i det byggda nätet.
 - **5. Felsökning:** uppdrag med avsiktliga fel.
 - **6. OSPF:** kommer senare.
+- **Projekt: Bygg företagsnätet:** ett företagsnät i fem steg.
 
 Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
+
+### Bygg företagsnätet
+
+Ett scenario i fem steg där du bygger på samma ritning hela vägen: adressplan, router med NAT mot internet, brandvägg med DMZ, DNS och webbservrar bakom en lastbalanserare och till sist VPN till filialen. Nästa steg öppnas när det förra är klart, och ritningen följer med. Uppgifterna anger vilka namn enheterna ska ha, för det är så programmet hittar dem. Framsteget sparas, liksom nätet som det såg ut när du senast klarade en uppgift. **Ladda steget i ritningen** ger en färdig startpunkt om du vill börja mitt i.
+
+Kontrollen görs i modellen (adresser, rutter, brandväggens zoner, DNS-uppslag). Bygg nätet för att prova på riktigt.
+
+### Provläge
+
+Knappen **Gör ett prov…** i Academy startar ett prov: flera felsökningsuppdrag i följd med en gemensam tidsgräns. Välj ämnen (feltyper), antal uppdrag (1 till 10) och tid. Ritningen ersätts först efter den vanliga frågan, klockan startar när första uppdraget ligger i ritningen, och efteråt kan du få tillbaka din egen ritning.
+
+- Inga ledtrådar och inga lösningar. Felsök, paketvägen, rapporten, mallar, Öppna, Ny, Läs in nätet och ångra till ett tidigare uppdrag är avstängda så länge provet pågår.
+- Uppdragen rättas av sig själva. Ett löst uppdrag ger 10, 20 eller 30 poäng efter svårighet, och hälften till om det löses inom halva sin andel av tiden. Överhoppade uppdrag och de som inte hinns med ger 0.
+- Fönstret kan stängas under provet; tiden går vidare. Stängs programmet avbryts provet, och det som är löst finns kvar i historiken.
+- Historiken (de 50 senaste försöken) visar poäng, andel, tid och vilka försök som avbröts.
+
+Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-koppling (MCP) eller `natlabb troubleshoot` på en sparad fil.
+
+## Labbrapport
+
+**Arkiv → Exportera rapport…** eller `natlabb report lab.json --ut rapport.html` skriver en fristående HTML-fil om nätet: ritningen, enheterna, adressplanen, VLAN, rutter, NAT och tunnlar, DHCP, brandväggsregler, tjänster och resultatet av kontrollen och felsökningen (på ritningen, inte på ett byggt nät). Öppna filen i webbläsaren och skriv ut till PDF. Den har inga skript och hämtar inget utifrån.
+
+Lösenord och nycklar tas inte med. Rapporten visar bara uttryckligen valda fält; anteckningar, egna webbsidor, SQL, QEMU-argument, containerkommandon och IDS-mönster utelämnas, och nft-regler rensas på kommentarer och texter. Lägg ändå inte hemligheter i namn på enheter eller i adressfält, och titta igenom rapporten innan du delar den.
 
 ## Felsökningsuppdrag
 
@@ -815,6 +879,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
+| ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-med-frr) |
 
 ## Egna skript och nät som redan finns
 
@@ -893,6 +958,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ```
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
+natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
@@ -940,6 +1006,7 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - Med Open vSwitch i användarläge (utan kärnmodulen) behövs ethtool för DHCP: Nätlabb stänger av checksumme-avlastningen i labbens namnrymder.
 - Hjälpprocessen som kör som root kör bara tillåtna kommandon och rör inte datorns egna nätverkskort, loopback eller standardrutt (ett fysiskt kort i en "Befintligt gränssnitt"-nod får kopplas till en brygga). Uppdateringar installeras bara med en kontrollsumma som stämmer.
 - VLAN-subgränssnitt kräver kärnmodulen 8021q.
+- Kabelegenskaperna kräver kärnmodulen `sch_netem`.
 - Virtuella maskiner kräver `qemu-system-x86`, `qemu-utils` och `cloud-image-utils`. De följer med som rekommenderade paket.
 
 **Varning:** Programmet ändrar datorns riktiga nät, som root. Kör det i en virtuell maskin eller på en labdator.

@@ -322,6 +322,10 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = res(ResKind::Sysctl, key);
         }
         ["ethtool", "-K", n, ..] => i.res = res(ResKind::Link, n),
+        ["tc", "qdisc", _, "dev", n, ..] => {
+            i.res = res(ResKind::Link, n);
+            i.effect = Effect::Change;
+        }
         ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
             i.effect = if script.starts_with("delete table ") {
@@ -377,6 +381,39 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["wg", "set", n, ..] => i.res = res(ResKind::Link, n),
         ["dnsmasq" | "dhclient" | "udhcpc", ..] => process(&mut i, ns, &a),
         [prog, ..] if crate::services::is_start(prog) => process(&mut i, ns, &a),
+        ["sh", "-c", script, ..] if *script == crate::frr::setup_script() => {
+            // Skriptet skriver nodens FRR-konfiguration.
+            let dir = a.get(4).copied().unwrap_or(crate::frr::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::frr::start_script() => {
+            // Startskriptet startar zebra och de andra demonerna.
+            let dir = a.get(4).copied().unwrap_or(crate::frr::RUN_DIR);
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("FRR {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::frr::stop_script(),
+                crate::frr::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::frr::stop_script() => {
+            let dir = a.get(4).copied().unwrap_or(crate::frr::RUN_DIR);
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("FRR {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, ..] if *script == crate::portsecurity::guard_script() => {
             // Vakten skriver pid-filen och stängs av med stoppskriptet.
             let pid = a.get(7).copied().unwrap_or(crate::portsecurity::RUN_DIR);

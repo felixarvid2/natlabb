@@ -35,6 +35,38 @@ fn want(actions: &mut Vec<InspectorAction>, key: String, argv: Vec<String>, ever
     actions.push(InspectorAction::Read { key, argv, every_ms });
 }
 
+/// Köerna på kabelns ändar just nu (`tc qdisc show`), i ett byggt nät.
+pub(super) fn netem_status(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(l) = topo.link(id) else { return };
+    if !info.applied || l.netem_active().is_none() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new("Läge just nu").italics());
+    for p in crate::plan::netem_ends(topo, l) {
+        let ns = p.ns.as_deref();
+        let key = format!("netem:{}:{}", ns.unwrap_or(""), p.ifname);
+        want(
+            actions,
+            key.clone(),
+            crate::netem::show_argv(ns, &p.ifname),
+            3_000,
+        );
+        let text = match info.reads.get(&key) {
+            None => "läser ...".to_string(),
+            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
+            Some(o) => crate::netem::parse_show(&o.text).unwrap_or_else(|| "ingen netem-kö".into()),
+        };
+        ui.weak(format!("{} {}: {text}", ns.unwrap_or("datorn"), p.ifname));
+    }
+}
+
 /// IPv4-adress med prefix → (adress, prefix).
 fn parse_v4(s: &str) -> Option<(Ipv4Addr, u8)> {
     let (a, p) = s.split_once('/')?;

@@ -868,6 +868,18 @@ pub fn show(
         }
     }
 
+    // Kabelegenskaper som en liten etikett mitt på kabeln.
+    let netem_labels: Vec<(Pos2, String)> = topo
+        .links
+        .iter()
+        .zip(&polys)
+        .filter(|_| z >= 0.45)
+        .filter_map(|(l, poly)| {
+            let (poly, n) = (poly.as_ref()?, l.netem_active()?);
+            Some((poly.at(poly.len() / 2.0).0, n.label()))
+        })
+        .collect();
+
     // VXLAN-tunnlar under enheterna.
     let (vx_pairs, vx_rest) = vxlan_pairs(topo);
     let mut vx_labels: Vec<(Pos2, String)> = Vec::new();
@@ -1176,6 +1188,16 @@ pub fn show(
             painter.galley(br.min + vec2(3.0, 1.0), g, Color32::WHITE);
             k += 1.0;
         }
+    }
+    for (pos, text) in netem_labels {
+        pill(
+            &painter,
+            theme,
+            pos,
+            text,
+            FontId::proportional((10.5 * z).clamp(9.0, 14.0)),
+            ui.visuals().weak_text_color(),
+        );
     }
     for (pos, text) in vx_labels {
         pill(

@@ -48,6 +48,11 @@ impl App {
     }
 
     pub(super) fn request(&mut self, what: After) {
+        // Under ett prov får ritningen inte bytas ut: mallarna är facit.
+        if !matches!(what, After::Quit) && self.acad.win.exam_active() {
+            self.toast("Avsluta eller avbryt provet först.");
+            return;
+        }
         if self.dirty {
             self.ask_save = Some(what)
         } else {
@@ -199,6 +204,10 @@ impl App {
     }
 
     pub(super) fn load_from_computer(&mut self) {
+        if self.acad.win.exam_active() {
+            self.toast("Avsluta eller avbryt provet först.");
+            return;
+        }
         if self.discover_rx.is_some() {
             return;
         }

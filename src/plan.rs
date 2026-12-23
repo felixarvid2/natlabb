@@ -10,6 +10,7 @@ use crate::azure::{self, Overlay};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
+use crate::frr;
 use crate::ids;
 use crate::ipsec;
 use crate::ldap;
@@ -18,6 +19,7 @@ use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
     Vxlan,
 };
+use crate::netem;
 use crate::portsecurity;
 use crate::services;
 use crate::vpn;
@@ -185,6 +187,9 @@ pub struct PlanOptions {
     /// Bygg WireGuard (till Azure-VM:ar) med `wireguard-go` i stället för
     /// kärnmodulen; se `wg_needs_userspace`.
     pub wg_userspace: bool,
+    /// Kärnan saknar `sch_netem`: kabelegenskaperna hoppas över (`validate`
+    /// varnar) i stället för att bygget misslyckas.
+    pub no_netem: bool,
     /// Märk det som skapas med den här texten (`ip link set dev X alias TEXT`,
     /// `external_ids:natlabb=...` i Open vSwitch) så att nedrivningen bara rör
     /// Nätlabbs egna saker. `None` märker inget (tester, äldre labb).
@@ -199,6 +204,7 @@ impl PlanOptions {
             tap_owner_uid: owner,
             ovs_userspace: ovs_needs_userspace(),
             wg_userspace: wg_needs_userspace(),
+            no_netem: !netem::kernel_has_netem(),
             mark: Some(crate::annotate::MARK.to_string()),
         }
     }
@@ -966,6 +972,16 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("VXLAN", c));
 
+    // Kabelegenskaper, när alla portar finns.
+    let mut c = Vec::new();
+    for l in t.links.iter().filter(|l| sel.link(l.id) && !opts.no_netem) {
+        let Some(n) = l.netem_active() else { continue };
+        for p in netem_ends(t, l) {
+            c.push(in_ns_v(p.ns.as_deref(), netem::replace_argv(&p.ifname, &n)));
+        }
+    }
+    steps.extend(step(NETEM_STEP, c));
+
     // Routing
     let mut c = Vec::new();
     for n in t
@@ -1015,6 +1031,19 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.extend(c2.into_iter().map(|x| if fresh { x } else { ign(x) }));
     }
     steps.extend(step("Routing", c));
+
+    // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
+    // inte rutterna som planen lagt.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| frr::enabled(n) && (sel.node(n.id) || sel.frr.contains(&n.id)))
+    {
+        c.push(cmd_v(frr::setup_argv(t, n)));
+        c.push(in_ns_v(n.netns(), frr::start_argv(t, n)));
+    }
+    steps.extend(step("Dynamisk routing", c));
 
     // Brandvägg och NAT (aldrig på datorn själv)
     let mut c = Vec::new();
@@ -1185,6 +1214,60 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
 }
 
+const NETEM_STEP: &str = "Kabelegenskaper";
+
+/// Gränssnitten som får kabelns netem-kö: båda ändarna av ett veth-par, och
+/// TAP- eller VXLAN-enheten till en VM eller Azure-VM (då bara mot VM:en).
+/// Ett befintligt gränssnitt (datorns eget kort) får aldrig någon.
+pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::model::Placement> {
+    match classify(t, &l.a, &l.b) {
+        LinkKind::Veth(a, b) => [t.placement(a, b), t.placement(b, a)]
+            .into_iter()
+            .flatten()
+            .collect(),
+        LinkKind::Single { owner, single } => {
+            let built = t.node(single.node).is_some_and(|n| {
+                n.kind == NodeKind::Vm || (n.kind == NodeKind::Azure && azure_active(t, n).is_some())
+            });
+            t.placement(owner, single).filter(|_| built).into_iter().collect()
+        }
+        LinkKind::None => Vec::new(),
+    }
+}
+
+/// Uppdateringen av kablar som bara fått andra egenskaper: kön byts eller tas
+/// bort, och kabeln rörs inte. Ångra ger tillbaka det gamla värdet.
+fn netem_changes(old: &Topology, new: &Topology, rebuilt: &HashSet<LinkId>) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for l in new.links.iter().filter(|l| !rebuilt.contains(&l.id)) {
+        let Some(before) = old.link(l.id).map(|o| o.netem_active()) else {
+            continue;
+        };
+        let after = l.netem_active();
+        if before == after {
+            continue;
+        }
+        for p in netem_ends(new, l) {
+            let ns = p.ns.as_deref();
+            let set = |v: &Option<netem::Netem>| {
+                let argv = match v {
+                    Some(n) => netem::replace_argv(&p.ifname, n),
+                    None => netem::del_argv(&p.ifname),
+                };
+                in_ns_v(ns, argv)
+            };
+            let mut x = set(&after);
+            // Kön kan redan saknas (t.ex. byggd på en kärna utan netem).
+            x.ignore_error = after.is_none();
+            x.res = Some(Resource::new(ResKind::Link, &p.ifname, ns));
+            x.effect = Effect::Change;
+            x.undo = Some(set(&before).argv);
+            c.push(x);
+        }
+    }
+    c
+}
+
 /// Vad en delplan gäller: `None` = allt.
 struct Sel {
     nodes: Option<HashSet<NodeId>>,
@@ -1199,6 +1282,8 @@ struct Sel {
     svc: HashSet<NodeId>,
     /// Orörda switchar vars port security-regler ska skrivas om.
     ps: HashSet<NodeId>,
+    /// Orörda noder vars routingdemoner ska startas om.
+    frr: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -1211,6 +1296,7 @@ impl Sel {
             dhcp: HashSet::new(),
             svc: HashSet::new(),
             ps: HashSet::new(),
+            frr: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -1251,6 +1337,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.services != n.ns.services {
                     svc_changed.insert(o.id);
                 }
+                // Routingen startas om nedan om konfigurationen ändras, inte noden.
+                o2.ns.routing = n.ns.routing.clone();
                 // Bryggan i en värd finns bara om något kopplas till den.
                 if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
                     dn.insert(o.id);
@@ -1264,14 +1352,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
     let mut dl: HashSet<LinkId> = HashSet::new();
+    // Ändrade kabelegenskaper byter bara kön och bygger inte om kabeln.
+    let same_cable = |a: Option<&crate::model::Link>, b: &crate::model::Link| {
+        a.is_some_and(|a| {
+            let mut a = a.clone();
+            a.netem = b.netem;
+            a == *b
+        })
+    };
     let touches = |l: &crate::model::Link| dn.contains(&l.a.node) || dn.contains(&l.b.node);
     for l in &old.links {
-        if new.link(l.id) != Some(l) || touches(l) {
+        if !same_cable(new.link(l.id), l) || touches(l) {
             dl.insert(l.id);
         }
     }
     for l in &new.links {
-        if old.link(l.id) != Some(l) || touches(l) {
+        if !same_cable(old.link(l.id), l) || touches(l) {
             dl.insert(l.id);
         }
     }
@@ -1382,6 +1478,20 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // FRR startas bara om när konfigurationen ändras (även av nya adresser,
+    // som kan ge ett annat router-id). Gränssnitt som kommer och går sköter
+    // demonerna själva.
+    let frr_changed: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id))
+        .filter(|n| {
+            old.node(n.id)
+                .is_some_and(|o| frr::configs(old, o) != frr::configs(new, n))
+        })
+        .map(|n| n.id)
+        .collect();
+
     let down = teardown_sel(
         old,
         &Sel {
@@ -1392,6 +1502,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
             ps: ps.clone(),
+            frr: frr_changed.clone(),
         },
     );
     let up = build_sel(
@@ -1405,8 +1516,14 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed.clone(),
             svc: svc_changed.clone(),
             ps: ps.clone(),
+            frr: frr_changed.clone(),
         },
     );
+    let changes = if opts.no_netem {
+        Vec::new()
+    } else {
+        netem_changes(old, new, &dl)
+    };
     // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
     let mut restore = build_sel(
         old,
@@ -1419,6 +1536,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dhcp: dhcp_changed,
             svc: svc_changed,
             ps: ps.clone(),
+            frr: frr_changed,
         },
     )
     .steps;
@@ -1431,6 +1549,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     steps.extend(up.steps);
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
+    // Läggs till efter märkningen: ångra-kommandot kräver det gamla värdet.
+    p.steps.extend(step(NETEM_STEP, changes));
     p
 }
 
@@ -1520,6 +1640,25 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::BIND_DIR])));
     }
     steps.extend(step("Tjänster", c));
+
+    // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
+        any = true;
+        if !(dirty(n.id) || sel.frr.contains(&n.id)) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(frr::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &frr::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", frr::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Dynamisk routing", c));
 
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
@@ -2906,6 +3045,90 @@ mod tests {
         lines(&diff_plan(old, new, &PlanOptions::default()))
     }
 
+    /// Två routrar med OSPF över en kabel och en statisk rutt på den ena.
+    fn ospf_topo() -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let r1 = named(&mut t, NodeKind::Router, "r1");
+        let r2 = named(&mut t, NodeKind::Router, "r2");
+        let l = t.add_link(r1, r2);
+        let l = t.link_mut(l).unwrap();
+        l.a.iface.name = "eth0".into();
+        l.a.iface.addrs = vec!["10.0.0.1/30".into()];
+        l.b.iface.name = "eth0".into();
+        l.b.iface.addrs = vec!["10.0.0.2/30".into()];
+        for id in [r1, r2] {
+            let n = t.node_mut(id).unwrap();
+            n.ns.forwarding = true;
+            n.ns.routing.ospf = Some(crate::frr::Ospf {
+                ifaces: vec![crate::frr::OspfIface {
+                    iface: "eth0".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        t.node_mut(r1).unwrap().ns.gateway = "10.0.0.2".into();
+        (t, r1, r2)
+    }
+
+    #[test]
+    fn ospf_startas_efter_rutterna_och_stoppas_fore_namnrymden() {
+        let (t, _, _) = ospf_topo();
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let pos = |s: &str| {
+            v.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {v:#?}"))
+        };
+        assert!(pos("ip route add default via 10.0.0.2 proto static") < pos("natlabb-frr-start"));
+        assert!(pos("natlabb-frr /run/natlabb/frr/r1") < pos("natlabb-frr-start /run/natlabb/frr/r1"));
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("ip route del") || l.contains("flush"))
+        );
+        let d = lines(&teardown_plan(&t));
+        let pos = |s: &str| {
+            d.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {d:#?}"))
+        };
+        assert!(pos("natlabb-frr-stop /run/natlabb/frr/r1") < pos("ip netns del r1"));
+        assert!(pos("rm -rf /run/natlabb/frr/r1") < pos("rmdir /run/natlabb"));
+    }
+
+    #[test]
+    fn andrad_ospf_startar_bara_om_demonerna() {
+        let (old, r1, _) = ospf_topo();
+        let mut new = old.clone();
+        new.node_mut(r1).unwrap().ns.routing.ospf.as_mut().unwrap().ifaces[0].cost = 50;
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-stop /run/natlabb/frr/r1")),
+            "{v:#?}"
+        );
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-start /run/natlabb/frr/r1"))
+        );
+        assert!(
+            !v.iter().any(|l| l.contains("ip netns") && l.contains(" del ")),
+            "{v:#?}"
+        );
+        assert!(
+            !v.iter().any(|l| l.contains("frr/r2") || l.contains("ip route")),
+            "{v:#?}"
+        );
+        // Slås OSPF av stoppas demonerna och startas inte igen.
+        new.node_mut(r1).unwrap().ns.routing = Default::default();
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|l| l.contains("natlabb-frr-stop /run/natlabb/frr/r1"))
+        );
+        assert!(!v.iter().any(|l| l.contains("natlabb-frr-start")));
+    }
+
     #[test]
     fn diff_tom_och_position() {
         let (t, sw, ..) = dt_base();
@@ -2964,6 +3187,88 @@ mod tests {
             || x.contains("ip_forward")));
         let plan = diff_plan(&old, &new, &PlanOptions::default());
         assert!(plan.cmds().take(2).all(|c| c.ignore_error));
+    }
+
+    fn netem(delay_ms: u32) -> Option<netem::Netem> {
+        Some(netem::Netem {
+            delay_ms,
+            ..netem::Netem::default()
+        })
+    }
+
+    #[test]
+    fn netem_satts_pa_bada_andarna_och_efter_porten() {
+        let (mut t, _, a, _) = dt_base();
+        let l = t.links.iter().position(|l| l.b.node == a).unwrap();
+        t.links[l].netem = netem(20);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let port = pos(&v, "ovs-vsctl --may-exist add-port dt-sw v-dt-a");
+        assert!(pos(&v, "tc qdisc replace dev v-dt-a root netem delay 20ms") > port);
+        assert!(v.contains(&"ip netns exec dt-a tc qdisc replace dev eth0 root netem delay 20ms".into()));
+        assert_eq!(v.iter().filter(|x| x.contains("netem")).count(), 2);
+        // Utan sch_netem i kärnan hoppas de över.
+        let opts = PlanOptions {
+            no_netem: true,
+            ..PlanOptions::default()
+        };
+        assert!(!lines(&build_plan(&t, &opts)).iter().any(|x| x.contains("netem")));
+        // Rivningen tar kabeln, och kön försvinner med den.
+        assert!(!lines(&teardown_plan(&t)).iter().any(|x| x.contains("qdisc")));
+    }
+
+    #[test]
+    fn netem_andras_utan_att_bygga_om_kabeln() {
+        let (mut old, _, a, _) = dt_base();
+        let l = old.links.iter().position(|l| l.b.node == a).unwrap();
+        old.links[l].netem = netem(20);
+        let mut new = old.clone();
+        new.links[l].netem = netem(50);
+        let p = diff_plan(&old, &new, &PlanOptions::default());
+        assert_eq!(
+            lines(&p),
+            [
+                "tc qdisc replace dev v-dt-a root netem delay 50ms",
+                "ip netns exec dt-a tc qdisc replace dev eth0 root netem delay 50ms"
+            ]
+        );
+        let c = p.cmds().next().unwrap();
+        assert_eq!(c.effect, Effect::Change);
+        assert_eq!(
+            cmd_line(c.undo.as_ref().unwrap()),
+            "tc qdisc replace dev v-dt-a root netem delay 20ms"
+        );
+        // Borttaget: kön tas bort, och ångra sätter tillbaka den.
+        new.links[l].netem = None;
+        let p = diff_plan(&old, &new, &PlanOptions::default());
+        assert_eq!(lines(&p)[0], "tc qdisc del dev v-dt-a root");
+        assert_eq!(p.cmds().count(), 2);
+        // Tillagt: ångra tar bort den.
+        let p = diff_plan(&new, &old, &PlanOptions::default());
+        assert_eq!(
+            cmd_line(p.cmds().next().unwrap().undo.as_ref().unwrap()),
+            "tc qdisc del dev v-dt-a root"
+        );
+        // Alla värden 0 är samma som inga.
+        let mut zero = new.clone();
+        zero.links[l].netem = netem(0);
+        assert!(diff_plan(&new, &zero, &PlanOptions::default()).steps.is_empty());
+    }
+
+    #[test]
+    fn netem_pa_vm_bara_mot_den_och_aldrig_pa_befintliga_kort() {
+        let mut t = Topology::default();
+        let sw = named(&mut t, NodeKind::Switch, "sw0");
+        let vm = named(&mut t, NodeKind::Vm, "vm1");
+        let ex = named(&mut t, NodeKind::External, "virbr0");
+        for n in [vm, ex] {
+            let l = t.add_link(sw, n);
+            t.link_mut(l).unwrap().netem = netem(10);
+        }
+        let v: Vec<String> = lines(&build_plan(&t, &PlanOptions::default()))
+            .into_iter()
+            .filter(|x| x.contains("qdisc"))
+            .collect();
+        assert_eq!(v, ["tc qdisc replace dev tap-vm1 root netem delay 10ms"]);
     }
 
     #[test]

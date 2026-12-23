@@ -21,8 +21,11 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::firewall;
 use crate::inspect::LiveState;
-use crate::model::{Iface, NodeId, NodeKind, SubIface, Topology, VlanMode};
+use crate::model::{
+    FirewallAction, FirewallProto, Iface, NodeId, NodeKind, ServiceKind, SubIface, Topology, VlanMode,
+};
 use crate::scenario::{self, FaultKind, Rng, Scenario};
 use crate::templates;
 
@@ -144,6 +147,43 @@ pub enum Goal {
         kind: FaultKind,
         seed: u64,
     },
+    /// Enheten har en tjänst av slaget. En VPN-tjänst ska också ha tunneladress och nät.
+    HasService {
+        node: String,
+        kind: ServiceKind,
+    },
+    /// KällNAT ut genom det gränssnitt som har en adress i `net`.
+    NatOnNet {
+        node: String,
+        net: String,
+    },
+    /// Portvidarebefordran av `port` till adressen `to`.
+    PortForward {
+        node: String,
+        port: u16,
+        to: String,
+    },
+    /// Zonbrandväggen i `node` tillåter (eller nekar, `allow = false`) ett paket från `src`
+    /// till `dst`. Gränssnitten är de vars nät adresserna ligger i.
+    Firewall {
+        node: String,
+        src: String,
+        dst: String,
+        proto: FirewallProto,
+        port: u16,
+        allow: bool,
+    },
+    /// Lastbalanseraren i `node` delar trafiken mellan alla `backends`.
+    Balances {
+        node: String,
+        backends: Vec<String>,
+    },
+    /// `from` slår upp `name` hos sin namnserver och får `ip`.
+    Resolves {
+        from: String,
+        name: String,
+        ip: String,
+    },
     AllOf(Vec<Goal>),
     AnyOf(Vec<Goal>),
 }
@@ -178,6 +218,12 @@ pub struct Progress {
     /// Id för lektioner som är upplåsta (utöver den första i varje kurs).
     #[serde(default)]
     pub unlocked: BTreeSet<String>,
+    /// Tidigare provförsök, äldst först.
+    #[serde(default)]
+    pub exams: Vec<crate::exam::ExamResult>,
+    /// Ritningen (som JSON) när ett steg i "Bygg företagsnätet" senast gick framåt.
+    #[serde(default)]
+    pub network: String,
 }
 
 impl Progress {
@@ -298,6 +344,15 @@ fn iface_of<'a>(t: &'a Topology, node: &str, ifname: &str) -> Option<&'a Iface> 
     None
 }
 
+/// Nodens gränssnitt som har en adress i nätet (för `/32`: vars nät innehåller adressen).
+fn ifaces_in(t: &Topology, node: NodeId, (net, len): (std::net::Ipv4Addr, u8)) -> Vec<String> {
+    scenario::all_addrs(t)
+        .into_iter()
+        .filter(|a| a.0 == node && scenario::in_net(a.2, net, len.min(a.3)))
+        .map(|a| a.1)
+        .collect()
+}
+
 fn norm_nft(s: &str) -> String {
     s.lines()
         .map(|l| l.split('#').next().unwrap_or(""))
@@ -356,10 +411,16 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             };
             let addrs: Vec<_> = scenario::all_addrs(t)
                 .into_iter()
-                .filter(|a| a.0 == id && a.1 == *iface)
+                // "*" = vilket gränssnitt som helst.
+                .filter(|a| a.0 == id && (iface == "*" || a.1 == *iface))
                 .collect();
+            let port = if iface == "*" {
+                node.clone()
+            } else {
+                format!("{node}:{iface}")
+            };
             if addrs.is_empty() {
-                return GoalStatus::NotYet(format!("{node}:{iface} har ingen adress än."));
+                return GoalStatus::NotYet(format!("{port} har ingen adress än."));
             }
             if addrs
                 .iter()
@@ -369,7 +430,7 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             } else {
                 let have: Vec<String> = addrs.iter().map(|a| format!("{}/{}", a.2, a.3)).collect();
                 GoalStatus::NotYet(format!(
-                    "{node}:{iface} har {}, men ska ligga i {in_subnet}.",
+                    "{port} har {}, men ska ligga i {in_subnet}.",
                     have.join(", ")
                 ))
             }
@@ -480,6 +541,106 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
                 GoalStatus::Done
             } else {
                 GoalStatus::NotYet(r.message)
+            }
+        }
+        Goal::HasService { node, kind } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            let ok = n.ns.services.iter().any(|s| {
+                s.kind == *kind
+                    && (*kind != ServiceKind::Vpn
+                        || (!s.vpn_address.trim().is_empty() && !s.vpn_networks.is_empty()))
+            });
+            if ok {
+                GoalStatus::Done
+            } else if *kind == ServiceKind::Vpn {
+                GoalStatus::NotYet(format!("{node} behöver en VPN-tjänst med tunneladress och nät."))
+            } else {
+                GoalStatus::NotYet(format!("{node} saknar {}.", kind.label()))
+            }
+        }
+        Goal::NatOnNet { node, net } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            if parse_net(net).is_some_and(|x| ifaces_in(t, n.id, x).contains(&n.ns.nat_iface)) {
+                GoalStatus::Done
+            } else {
+                GoalStatus::NotYet(format!("{node} har ingen NAT ut mot {net} än."))
+            }
+        }
+        Goal::PortForward { node, port, to } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            if n.ns
+                .forwards
+                .iter()
+                .any(|f| f.external == *port && f.to.trim() == to)
+            {
+                GoalStatus::Done
+            } else {
+                GoalStatus::NotYet(format!("{node} vidarebefordrar inte port {port} till {to} än."))
+            }
+        }
+        Goal::Firewall {
+            node,
+            src,
+            dst,
+            proto,
+            port,
+            allow,
+        } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            let (Ok(s), Ok(d)) = (
+                src.parse::<std::net::Ipv4Addr>(),
+                dst.parse::<std::net::Ipv4Addr>(),
+            ) else {
+                return GoalStatus::NotYet("Ogiltig adress i uppgiften.".into());
+            };
+            let iface = |ip| ifaces_in(t, n.id, (ip, 32)).into_iter().next();
+            let (Some(i), Some(o)) = (iface(s), iface(d)) else {
+                return GoalStatus::NotYet(format!(
+                    "{node} har inte ett gränssnitt i näten för {src} och {dst} än."
+                ));
+            };
+            match firewall::decide(n, &i, &o, s, d, *proto, *port) {
+                None => GoalStatus::NotYet(format!("{node} har ingen brandvägg med zoner än.")),
+                Some(v) if (v.action == FirewallAction::Allow) == *allow => GoalStatus::Done,
+                Some(v) => GoalStatus::NotYet(format!(
+                    "Från {src} till {dst} port {port}: {}, men trafiken ska {}.",
+                    v.label(),
+                    if *allow { "tillåtas" } else { "nekas" }
+                )),
+            }
+        }
+        Goal::Balances { node, backends } => {
+            let Some(n) = node_id(t, node).and_then(|i| t.node(i)) else {
+                return missing(node);
+            };
+            let have: Vec<&str> =
+                n.ns.services
+                    .iter()
+                    .filter(|s| s.kind == ServiceKind::Balancer)
+                    .flat_map(|s| &s.backends)
+                    .map(|b| b.address.trim())
+                    .collect();
+            match backends.iter().find(|b| !have.contains(&b.as_str())) {
+                None => GoalStatus::Done,
+                Some(b) => GoalStatus::NotYet(format!("Lastbalanseraren {node} saknar servern {b}.")),
+            }
+        }
+        Goal::Resolves { from, name, ip } => {
+            let Some(f) = node_id(t, from) else {
+                return missing(from);
+            };
+            match scenario::resolve_name(t, f, name) {
+                Some(got) if got.to_string() == *ip => GoalStatus::Done,
+                Some(got) => GoalStatus::NotYet(format!("{name} ger {got} på {from}, men ska ge {ip}.")),
+                None => GoalStatus::NotYet(format!("{from} får inget svar på {name} än.")),
             }
         }
         Goal::AllOf(gs) => {
@@ -1467,6 +1628,7 @@ pub fn courses() -> Vec<Course> {
                 ),
             ],
         },
+        crate::company::course(),
         Course {
             id: "ospf".into(),
             title: "6. OSPF (kommer senare)".into(),

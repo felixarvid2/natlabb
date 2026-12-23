@@ -17,6 +17,7 @@ use crate::model::{
     NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode,
     Zone, mac_normalized,
 };
+use crate::netem;
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
 pub const SOCKET_ENV: &str = "NATLABB_CONTROL_SOCKET";
@@ -103,6 +104,19 @@ pub enum Edit {
     Disconnect {
         a: String,
         b: String,
+    },
+    /// Kabelegenskaper (netem) på kabeln/kablarna mellan två enheter, samma
+    /// åt båda hållen. Fält som saknas lämnas; 0 tar bort värdet.
+    SetCable {
+        a: String,
+        b: String,
+        /// Bara kabeln med det här gränssnittet på `a`.
+        a_iface: Option<String>,
+        delay_ms: Option<u32>,
+        jitter_ms: Option<u32>,
+        /// Procent, högst två decimaler.
+        loss_percent: Option<f64>,
+        rate_kbit: Option<u32>,
     },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
@@ -250,6 +264,18 @@ pub enum Edit {
         /// Bara för en IPsec-gateway: krypteringsförslaget för IKE och ESP, t.ex.
         /// `aes256-sha256-modp2048`. Tom = standardförslaget.
         ipsec_proposal: Option<String>,
+        /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
+        /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
+        /// med adress, och vidarebefordran slås på.
+        ospf: Option<bool>,
+        /// Router-id, t.ex. `1.1.1.1` (tom = nodens högsta adress).
+        ospf_router_id: Option<String>,
+        /// Gränssnitten som deltar i OSPF. Ersätter listan.
+        ospf_ifaces: Option<Vec<crate::frr::OspfIface>>,
+        /// Annonsera nodens standardrutt till grannarna.
+        ospf_default_originate: Option<bool>,
+        /// Sekunder mellan hello-paketen (0 = standard 10 s).
+        ospf_hello: Option<u16>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -471,6 +497,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 ids.len()
             ))
         }
+        Edit::SetCable {
+            a,
+            b,
+            a_iface,
+            delay_ms,
+            jitter_ms,
+            loss_percent,
+            rate_kbit,
+        } => {
+            let ia = find_node(t, a)?;
+            let ib = find_node(t, b)?;
+            let want = a_iface.as_deref().map(str::trim);
+            let ids: Vec<LinkId> = t
+                .links
+                .iter()
+                .filter(|l| {
+                    l.ends_for(ia)
+                        .is_some_and(|(me, o)| o.node == ib && want.is_none_or(|w| me.iface.name == w))
+                })
+                .map(|l| l.id)
+                .collect();
+            if ids.is_empty() {
+                bail!("Det finns ingen sådan kabel mellan \"{a}\" och \"{b}\".");
+            }
+            for (v, max, what) in [
+                (delay_ms, netem::DELAY_MAX, "Fördröjningen (ms)"),
+                (jitter_ms, netem::DELAY_MAX, "Jittret (ms)"),
+                (rate_kbit, netem::RATE_MAX, "Bandbredden (kbit/s)"),
+            ] {
+                if v.is_some_and(|v| v > max) {
+                    bail!("{what} får vara högst {max}.");
+                }
+            }
+            let loss = match loss_percent {
+                Some(p) if !(0.0..=100.0).contains(p) => {
+                    bail!("Paketförlusten måste vara mellan 0 och 100 %.")
+                }
+                Some(p) => Some((p * 100.0).round() as u32),
+                None => None,
+            };
+            let mut text = String::new();
+            for id in &ids {
+                let l = t.link_mut(*id).unwrap();
+                let mut n = l.netem.unwrap_or_default();
+                n.delay_ms = delay_ms.unwrap_or(n.delay_ms);
+                n.jitter_ms = jitter_ms.unwrap_or(n.jitter_ms);
+                n.loss_hundredths = loss.unwrap_or(n.loss_hundredths);
+                n.rate_kbit = rate_kbit.unwrap_or(n.rate_kbit);
+                l.netem = (!n.is_empty()).then_some(n);
+                text = l.netem.map_or_else(|| "inga egenskaper".into(), |n| n.label());
+            }
+            Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
+        }
         Edit::SetInterface {
             device,
             iface,
@@ -688,6 +767,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_vpn_gateway,
             ipsec_psk,
             ipsec_proposal,
+            ospf,
+            ospf_router_id,
+            ospf_ifaces,
+            ospf_default_originate,
+            ospf_hello,
             nameservers,
         } => {
             let id = find_node(t, name)?;
@@ -952,6 +1036,40 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                             );
                         }
                     }
+                }
+            }
+            let ospf_fields = ospf_router_id.is_some()
+                || ospf_ifaces.is_some()
+                || ospf_default_originate.is_some()
+                || ospf_hello.is_some();
+            if (ospf.is_some() || ospf_fields) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "OSPF gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            let ospf_defaults = crate::frr::defaults(t, t.node(id).unwrap());
+            if *ospf == Some(false) && ospf_fields {
+                bail!("ospf = false stänger av OSPF och kan inte kombineras med andra ospf-fält.");
+            }
+            if let Some(r) = ospf_router_id
+                && !r.trim().is_empty()
+                && r.trim().parse::<std::net::Ipv4Addr>().is_err()
+            {
+                bail!("Router-id \"{}\" är ingen IPv4-adress, t.ex. 1.1.1.1.", r.trim());
+            }
+            for i in ospf_ifaces.iter().flatten() {
+                if !crate::frr::iface_name_ok(i.iface.trim()) {
+                    bail!(
+                        "\"{}\" är inget giltigt gränssnittsnamn (t.ex. eth0).",
+                        i.iface.trim()
+                    );
+                }
+                if crate::frr::area_of(&i.area).is_none() {
+                    bail!(
+                        "Arean \"{}\" går inte att tolka (t.ex. 0 eller 0.0.0.1).",
+                        i.area.trim()
+                    );
                 }
             }
             if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
@@ -1383,6 +1501,44 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "ny container".into()
                 });
             }
+            if *ospf == Some(false) {
+                n.ns.routing.ospf = None;
+                parts.push("OSPF av".into());
+            }
+            if *ospf == Some(true) || ospf_fields {
+                if n.ns.routing.ospf.is_none() {
+                    n.ns.forwarding = true;
+                    parts.push("OSPF på".into());
+                }
+                let o = n.ns.routing.ospf.get_or_insert_with(|| ospf_defaults.clone());
+                if let Some(r) = ospf_router_id {
+                    o.router_id = r.trim().to_string();
+                    parts.push("router-id".into());
+                }
+                if let Some(list) = ospf_ifaces {
+                    o.ifaces = list
+                        .iter()
+                        .map(|i| crate::frr::OspfIface {
+                            iface: i.iface.trim().to_string(),
+                            area: i.area.trim().to_string(),
+                            ..i.clone()
+                        })
+                        .collect();
+                    parts.push("OSPF-gränssnitt".into());
+                }
+                if let Some(d) = ospf_default_originate {
+                    o.default_originate = *d;
+                    parts.push(if *d {
+                        "annonserar standardrutten".into()
+                    } else {
+                        "annonserar inte standardrutten".into()
+                    });
+                }
+                if let Some(h) = ospf_hello {
+                    o.hello = *h;
+                    parts.push(format!("OSPF:s hello-tid {h} s"));
+                }
+            }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
                     .iter()
@@ -1741,7 +1897,7 @@ pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
             .iter()
             .map(|r| serde_json::json!({
                 "dst": r.dst, "via": r.via, "dev": r.dev, "src": r.src,
-                "proto": r.proto, "source": r.kind.label(), "metric": r.metric,
+                "proto": r.proto, "source": r.source(), "metric": r.metric,
             }))
             .collect::<Vec<_>>()
     )
@@ -2778,6 +2934,35 @@ mod tests {
         apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).unwrap();
         assert!(apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).is_err());
         assert_eq!(t.links.len(), 3);
+    }
+
+    #[test]
+    fn set_cable_satter_och_tar_bort() {
+        let mut t = Topology::default();
+        for (k, n) in [("pc", "pc1"), ("pc", "pc2")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "pc2"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_cable", "a": "pc2", "b": "pc1", "delay_ms": 20, "loss_percent": 1.5}),
+        )
+        .unwrap();
+        let n = t.links[0].netem.unwrap();
+        assert_eq!((n.delay_ms, n.loss_hundredths, n.rate_kbit), (20, 150, 0));
+        for bad in [
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "loss_percent": 101}),
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "delay_ms": 70000}),
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "a_iface": "eth9", "delay_ms": 1}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        apply(
+            &mut t,
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "delay_ms": 0, "loss_percent": 0}),
+        )
+        .unwrap();
+        assert!(t.links[0].netem.is_none());
     }
 
     #[test]
@@ -3987,6 +4172,49 @@ mod tests {
     }
 
     #[test]
+    fn set_device_ospf() {
+        let mut t = (crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "01a")
+            .unwrap()
+            .build)();
+        apply(&mut t, json!({"op": "set_device", "name": "a", "ospf": true})).unwrap();
+        let a = t.nodes.iter().find(|n| n.name == "a").unwrap();
+        let o = a.ns.routing.ospf.clone().unwrap();
+        assert!(a.ns.forwarding && o.ifaces.len() == 1 && o.ifaces[0].iface == "eth0");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "a", "ospf_router_id": "9.9.9.9", "ospf_hello": 2,
+                   "ospf_default_originate": true,
+                   "ospf_ifaces": [{"iface": "eth0", "area": "1", "cost": 7, "passive": true}]}),
+        )
+        .unwrap();
+        let a = t.nodes.iter().find(|n| n.name == "a").unwrap();
+        let o = a.ns.routing.ospf.as_ref().unwrap();
+        assert_eq!(
+            (o.router_id.as_str(), o.hello, o.default_originate),
+            ("9.9.9.9", 2, true)
+        );
+        assert_eq!((o.ifaces[0].cost, o.ifaces[0].passive), (7, true));
+        for bad in [
+            json!({"ospf_router_id": "fel"}),
+            json!({"ospf_ifaces": [{"iface": "eth0\nx"}]}),
+            json!({"ospf_ifaces": [{"iface": "eth0", "area": "noll"}]}),
+            json!({"ospf": false, "ospf_hello": 1}),
+        ] {
+            let mut v = json!({"op": "set_device", "name": "a"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(apply(&mut t, v.clone()).is_err(), "{v}");
+        }
+        let br = json!({"op": "set_device", "name": "br0", "ospf": true});
+        assert!(apply(&mut t, br).is_err());
+        apply(&mut t, json!({"op": "set_device", "name": "a", "ospf": false})).unwrap();
+        assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
+    }
+
+    #[test]
     fn set_device_ipsec() {
         let mut t = Topology::default();
         apply(
@@ -4527,6 +4755,13 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
+        // En process som en annan testtråd just startar kan ha kvar socketen tills dess exec.
+        for _ in 0..200 {
+            if UnixStream::connect(&path).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         let server = ControlServer::start().unwrap();
         assert_eq!(
