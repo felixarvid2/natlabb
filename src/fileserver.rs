@@ -10,7 +10,8 @@
 //!     smb.conf, passwd, group      Sambas konfiguration och konton
 //!     private/smbpasswd            lösenorden som NT-hashar
 //!     ganesha.conf                 NFS-serverns konfiguration
-//!     shares/<namn>/               de utdelade katalogerna
+//!     shares/                      där utdelningarna binds in
+//!     data                         sökvägen till utdelningarnas filer
 //!     log/                         loggarna
 //!     service.pid                  pid
 //!     error.log                    utskrifter från startskriptet
@@ -24,7 +25,8 @@
 //! datorns Samba-kataloger täcks av tomma `tmpfs`. NFS-servern körs i
 //! användarläge (kärnans `nfsd` går inte att hålla inne i en namnrymd) och får
 //! inte nå datorns D-Bus eller `rpcbind`. Bara kataloger under tjänstens egen
-//! mapp delas ut. Filerna försvinner när tjänsten rivs eller byggs om.
+//! mapp delas ut. Själva filerna sparas utanför `/run` (se `crate::svcdata`) och
+//! finns kvar när tjänsten rivs eller byggs om.
 
 use crate::model::{Node, Service, ServiceEngine, ServiceKind, Share};
 
@@ -269,8 +271,8 @@ fn ganesha_conf(s: &Service, d: &str) -> String {
     c
 }
 
-/// Filerna skriptet skriver. `share.<namn>` blir katalogen `shares/<namn>`
-/// med en läsmig-fil.
+/// Filerna skriptet skriver. `share.<namn>` blir katalogen `shares/<namn>` bland
+/// de sparade filerna, med en läsmig-fil när den är ny.
 pub fn files(n: &Node, index: usize) -> Vec<(String, String)> {
     let s = &n.ns.services[index];
     let d = crate::services::paths(&n.name, index).dir;
@@ -315,23 +317,43 @@ pub fn file_ok(name: &str) -> bool {
 }
 
 /// Det fasta skriptet: skriver filerna (base64-kodade par) och skapar
-/// utdelningarnas kataloger.
+/// utdelningarnas kataloger bland de sparade filerna. Kataloger och filer som
+/// redan finns skrivs aldrig över, och symboliska länkar följs inte.
 pub fn setup_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: skriver en filservers konfiguration och utdelningar.
 set -e
 d="$1"
-shift
+p="$2"
+name="$3"
+shift 3
+no_link() {
+    if [ -L "$1" ]; then echo "Nätlabb: $1 är en symbolisk länk" >&2; exit 1; fi
+}
 mkdir -p "$d/private" "$d/state" "$d/lock" "$d/cache" "$d/pid" "$d/ncalrpc" "$d/log" "$d/shares" "$d/recovery"
 chmod 755 "$d" "$d/shares"
 chmod 700 "$d/private"
+for x in /var/lib/natlabb /var/lib/natlabb/data "${p%/*}" "$p" "$p/shares"; do
+    no_link "$x"
+done
+mkdir -p -m 755 /var/lib/natlabb
+mkdir -p -m 700 /var/lib/natlabb/data
+(umask 077; mkdir -p "$p/shares")
+chmod 755 "$p/shares"
+printf '%s\n%s\n' "$name" "$d" > "$p/namn"
+printf '%s' "$p" > "$d/data"
 while [ "$#" -ge 2 ]; do
     case "$1" in
     share.*)
-        s="$d/shares/${1#share.}"
-        mkdir -p "$s"
-        printf '%s' "$2" | base64 -d > "$s/LASMIG.txt"
-        chown nobody:nogroup "$s" "$s/LASMIG.txt"
+        s="$p/shares/${1#share.}"
+        no_link "$s"
+        if [ ! -d "$s" ]; then
+            mkdir "$s"
+            printf '%s' "$2" | base64 -d > "$s/LASMIG.txt"
+            chown nobody:nogroup "$s/LASMIG.txt"
+            chmod 644 "$s/LASMIG.txt"
+        fi
+        chown nobody:nogroup "$s"
         chmod 770 "$s"
         ;;
     smbpasswd)
@@ -349,14 +371,16 @@ done
 "#
 }
 
-/// argv (utan `ip netns exec`) som skriver filerna.
-pub fn setup_argv(n: &Node, index: usize) -> Vec<String> {
+/// argv (utan `ip netns exec`) som skriver filerna. `lab` är labbets nyckel.
+pub fn setup_argv(n: &Node, index: usize, lab: &str) -> Vec<String> {
     let mut v: Vec<String> = [
         "sh".to_string(),
         "-c".to_string(),
         setup_script().to_string(),
         SETUP_NAME.to_string(),
         crate::services::paths(&n.name, index).dir,
+        crate::svcdata::dir(&n.ns.services[index], lab, &n.name).unwrap_or_default(),
+        crate::svcdata::label(lab, &n.name),
     ]
     .to_vec();
     for (name, content) in files(n, index) {
@@ -381,6 +405,7 @@ set -e
 # Processens nummer utanför namnrymden, innan /proc byts.
 read -r pid rest < /proc/self/stat
 mount -t proc proc /proc
+mount --bind "$(cat "$1/data")/shares" "$1/shares"
 mount --bind "$1/passwd" /etc/passwd
 mount --bind "$1/group" /etc/group
 for m in /var/lib/samba /var/cache/samba /run/samba /var/log/samba /run/dbus; do
@@ -410,6 +435,7 @@ d="$1"
 rm -f "$d/service.pid"
 unshare -m --propagation private sh -c '
 set -e
+mount --bind "$(cat "$1/data")/shares" "$1/shares"
 for m in /run/dbus /run/ganesha /var/run/ganesha /var/lib/nfs/ganesha; do
     if [ -d "$m" ]; then mount -t tmpfs tmpfs "$m"; fi
 done
@@ -611,8 +637,9 @@ mod tests {
         assert!(!conf.contains("root\n") && conf.matches("[global]").count() == 1);
         assert!(get("smbpasswd").contains("anna:20000:"));
         assert!(f.iter().all(|x| !x.1.contains("Password") && file_ok(&x.0)));
-        let argv = setup_argv(&n, 0);
+        let argv = setup_argv(&n, 0, "labb");
         assert!(argv.iter().all(|a| !a.contains("Password")));
+        assert!(crate::svcdata::dir_ok(&argv[5]), "{}", argv[5]);
         assert!(
             problems(&n.ns.services[0])
                 .iter()

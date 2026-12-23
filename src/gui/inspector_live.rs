@@ -1125,6 +1125,10 @@ pub(super) fn services_section(
                 ServiceKind::Radius => radius_fields(ui, s, id, i),
             }
 
+            if let Some(dir) = crate::svcdata::dir(s, info.data_lab, &node) {
+                data_live(ui, &dir, id, i, info, actions);
+            }
+
             // Läget: pid-filen svarar bara när tjänsten kör.
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -1303,6 +1307,7 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Mail,
                     engine: ServiceEngine::Postfix,
+                    data_id: crate::svcdata::new_id(),
                     ..Service::default()
                 });
             }
@@ -1319,6 +1324,7 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Fileserver,
                     engine: ServiceEngine::Samba,
+                    data_id: crate::svcdata::new_id(),
                     ..Service::default()
                 });
             }
@@ -1396,6 +1402,46 @@ pub(super) fn services_section(
                 });
             }
         });
+    }
+}
+
+/// Var filerna eller breven sparas, hur mycket som ligger där och knappen som
+/// tar bort dem.
+fn data_live(
+    ui: &mut egui::Ui,
+    dir: &str,
+    id: NodeId,
+    i: usize,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let mail = dir.ends_with("/brev");
+    ui.add_space(4.0);
+    ui.label(RichText::new(if mail { "Sparade brev" } else { "Sparade filer" }).strong());
+    ui.label(mono(dir));
+    let key = format!("svc-data:{id:?}:{i}");
+    want(actions, key.clone(), crate::svcdata::info_argv(dir), 5_000);
+    let entry = info
+        .reads
+        .get(&key)
+        .filter(|o| o.error.is_none())
+        .map(|o| crate::svcdata::parse(&o.text).into_iter().next());
+    match entry {
+        Some(Some(e)) => ui.label(e.size()),
+        Some(None) => ui.weak("Inget sparat än."),
+        None => ui.weak("Storleken visas när programmet är anslutet."),
+    };
+    let label = if mail {
+        "Töm brevlådorna…"
+    } else {
+        "Töm filerna…"
+    };
+    if ui
+        .button(label)
+        .on_hover_text("Finns kvar vid ombyggnad och rivning tills du tömmer här.")
+        .clicked()
+    {
+        actions.push(InspectorAction::DataClear { node: id, index: i });
     }
 }
 
@@ -1485,7 +1531,7 @@ fn mail_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
     ui.label(RichText::new("Brevlådor").strong());
     account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till brevlåda");
-    ui.weak("Tomt lösenord = natlabb. Brevlådorna töms när nätet byggs om.");
+    ui.weak("Tomt lösenord = natlabb. Breven sparas när nätet byggs om eller rivs.");
 }
 
 /// En rad per konto: namn, eventuellt fullständigt namn och lösenord.
@@ -1712,9 +1758,9 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         s.shares.push(Share::default());
     }
     ui.weak(if samba {
-        "Ingen ikryssad användare = alla. Filerna försvinner när nätet byggs om."
+        "Ingen ikryssad användare = alla. Filerna sparas när nätet byggs om eller rivs."
     } else {
-        "NFS har ingen inloggning. Montera med mount -t nfs4 adress:/namn. Filerna försvinner vid ombyggnad."
+        "NFS har ingen inloggning. Montera med mount -t nfs4 adress:/namn. Filerna sparas vid ombyggnad."
     });
 
     ui.add_space(4.0);

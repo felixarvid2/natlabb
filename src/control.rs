@@ -2295,6 +2295,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
+                let had_data = n.ns.services.first().and_then(crate::svcdata::kind).is_some();
                 let created = n.ns.services.is_empty();
                 if created {
                     n.ns.services.push(Service::default());
@@ -2609,6 +2610,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         s.sql = q.to_string();
                         parts.push("databasens SQL".into());
                     }
+                }
+                // En ny filserver eller e-postserver får en egen mapp för sina data.
+                if let Some(s) = n.ns.services.first_mut()
+                    && !had_data
+                    && crate::svcdata::kind(s).is_some()
+                    && s.data_id.is_empty()
+                {
+                    s.data_id = crate::svcdata::new_id();
                 }
             }
             Ok(format!(

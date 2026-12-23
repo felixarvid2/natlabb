@@ -11,6 +11,13 @@ impl App {
         } else {
             path
         };
+        // Tjänster utan data_id får det mappnamn de redan har, så att sparade
+        // filer och brev följer med till det nya filnamnet.
+        let data_lab = self.journal_key();
+        crate::svcdata::pin(&mut self.topo, &data_lab);
+        if let Some(applied) = &mut self.applied {
+            crate::svcdata::pin(applied, &data_lab);
+        }
         match self.topo.save(&path) {
             Ok(()) => {
                 self.prefs.last_file = Some(path.clone());

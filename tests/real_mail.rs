@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::*;
 use natlabb::deps;
-use natlabb::model::Topology;
-use natlabb::services;
+use natlabb::model::{Account, Topology};
+use natlabb::{services, svcdata};
 
 const SERVER1: &str = "10.45.0.25";
 const SERVER2: &str = "10.45.0.26";
@@ -126,6 +126,115 @@ fn running(node: &str) -> bool {
     .ok
 }
 
+/// Breven finns kvar när servrarna byggs om och när nätet rivs, och töms bara
+/// för den server användaren väljer.
+fn survives_rebuilds(lab: &mut Lab, t: &Topology) {
+    let anna = "anna@norr.lab:natlabb";
+    let bo = "bo@syd.lab:nytt ord";
+    let id = |name: &str| t.nodes.iter().find(|n| n.name == name).unwrap().id;
+    let (mail1, mail2) = (id("epomail1"), id("epomail2"));
+    let data = |node: &str, opts_lab: &str| {
+        let n = t.nodes.iter().find(|n| n.name == node).unwrap();
+        svcdata::dir(&n.ns.services[0], opts_lab, node).unwrap()
+    };
+    let check = |when: &str| {
+        let r = wait_for(SERVER2, bo, 1, "hej fran norr");
+        assert!(
+            r.stdout.contains("hej fran norr"),
+            "{when}: {}\n{}",
+            r.text(),
+            diag()
+        );
+    };
+
+    // En användare till bygger om tjänsten.
+    let mut more = t.clone();
+    more.node_mut(mail2).unwrap().ns.services[0]
+        .accounts
+        .push(Account {
+            name: "cilla".into(),
+            password: "cillas ord".into(),
+            ..Account::default()
+        });
+    lab.apply_diff(t, &more);
+    check("efter en ny brevlåda");
+    // En borttagen brevlåda kan inte läsas, men breven kommer tillbaka med den.
+    let mut less = more.clone();
+    less.node_mut(mail2).unwrap().ns.services[0].accounts.remove(0);
+    lab.apply_diff(&more, &less);
+    assert!(!fetch(SERVER2, bo, 1).ok);
+    lab.apply_diff(&less, &more);
+    check("efter att brevlådan lagts tillbaka");
+
+    lab.teardown();
+    lab.apply(&more);
+    check("efter rivning");
+
+    // Ett brev som väntar i kön följer med när avsändarens server byggs om.
+    let syd = more.node(mail2).unwrap();
+    let (stop, start) = services::restart_argv(syd, 0);
+    let exec = |argv: Vec<String>| {
+        let argv = services::in_ns(syd, argv);
+        run(&argv.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    assert!(exec(stop).ok);
+    let r = send(SERVER1, Some(anna), "anna@norr.lab", "bo@syd.lab", "i kon");
+    assert!(r.ok, "{}\n{}", r.text(), diag());
+    std::thread::sleep(Duration::from_secs(3));
+    let mut queued = more.clone();
+    queued.node_mut(mail1).unwrap().ns.services[0]
+        .accounts
+        .push(Account {
+            name: "dan".into(),
+            password: "dans ord".into(),
+            ..Account::default()
+        });
+    lab.apply_diff(&more, &queued);
+    let o = exec(start);
+    assert!(o.ok, "{}\n{}", o.text(), diag());
+    // Brev två för bo: det första kom före rivningen, det andra efter ombyggnaden.
+    let got = wait_for(SERVER2, bo, 3, "i kon");
+    assert!(
+        got.stdout.contains("i kon"),
+        "brevet i kön försvann: {}\n{}",
+        got.text(),
+        diag()
+    );
+
+    // Tömningen tar bara den ena serverns brev.
+    let dir = data("epomail2", &lab.opts.data_lab);
+    let argv = svcdata::clear_argv(&[&dir]);
+    let o = run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(o.ok, "{}", o.text());
+    assert!(!fetch(SERVER2, bo, 1).stdout.contains("hej fran norr"));
+    let r = wait_for(SERVER1, anna, 1, "svar fran syd");
+    assert!(
+        r.stdout.contains("svar fran syd"),
+        "grannens brev: {}\n{}",
+        r.text(),
+        diag()
+    );
+    // Servern tar emot nya brev efter tömningen.
+    let r = send(
+        SERVER1,
+        Some(anna),
+        "anna@norr.lab",
+        "bo@syd.lab",
+        "efter tomning",
+    );
+    assert!(r.ok, "{}\n{}", r.text(), diag());
+    let mut found = false;
+    for uid in 1..=3 {
+        found |= wait_for(SERVER2, bo, uid, "efter tomning")
+            .stdout
+            .contains("efter tomning");
+        if found {
+            break;
+        }
+    }
+    assert!(found, "{}", diag());
+}
+
 #[test]
 fn mail_travels_between_two_domains_and_stays_in_the_lab() {
     let test = "mail_travels_between_two_domains_and_stays_in_the_lab";
@@ -207,13 +316,16 @@ fn mail_travels_between_two_domains_and_stays_in_the_lab() {
         "efter ombyggnad",
     );
     assert!(r.ok, "{}\n{}", r.text(), diag());
-    let got = wait_for(SERVER2, "bo@syd.lab:nytt ord", 1, "efter ombyggnad");
+    // Det förra brevet ligger kvar, så det nya är nummer 2.
+    let got = wait_for(SERVER2, "bo@syd.lab:nytt ord", 2, "efter ombyggnad");
     assert!(
         got.stdout.contains("efter ombyggnad"),
         "{}\n{}",
         got.text(),
         diag()
     );
+
+    survives_rebuilds(&mut lab, &new);
 
     // Nedrivningen stoppar båda programmen och tar bort filerna.
     lab.teardown();
