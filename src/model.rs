@@ -173,11 +173,13 @@ pub enum Appliance {
     Vpn,
     /// En router med en IDS/IPS-tjänst (Suricata eller Snort).
     Ids,
+    /// En dator som övervakar SNMP-agenter och larmar.
+    Overvakning,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 9] = [
+    pub const ALL: [Appliance; 10] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -187,6 +189,7 @@ impl Appliance {
         Appliance::Brandvagg,
         Appliance::Vpn,
         Appliance::Ids,
+        Appliance::Overvakning,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -202,6 +205,7 @@ impl Appliance {
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
             Appliance::Ids => "IDS/IPS",
+            Appliance::Overvakning => "Övervakning",
         }
     }
 
@@ -250,6 +254,11 @@ impl Appliance {
                  ett annat kontor eller en enskild dator. Koppla den till en annan VPN-gateway och \
                  ange tunneladressen, näten och motorn i panelen",
             ),
+            Appliance::Overvakning => (
+                "dator som larmar",
+                "En dator som frågar SNMP-agenterna i labbet och larmar när en enhet slutar svara eller \
+                 en länk går ner. Ange målens adresser i panelen och lägg till SNMP-agent på målen",
+            ),
             Appliance::Ids => (
                 "router som larmar och stoppar",
                 "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
@@ -267,7 +276,8 @@ impl Appliance {
             | Appliance::Dns
             | Appliance::Lastbalanserare
             | Appliance::Databasserver
-            | Appliance::Proxyserver => NodeKind::Pc,
+            | Appliance::Proxyserver
+            | Appliance::Overvakning => NodeKind::Pc,
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
@@ -308,6 +318,11 @@ impl Appliance {
             Appliance::Proxyserver => n.ns.services.push(Service {
                 kind: ServiceKind::Proxy,
                 engine: ServiceEngine::Squid,
+                ..Service::default()
+            }),
+            Appliance::Overvakning => n.ns.services.push(Service {
+                kind: ServiceKind::Monitor,
+                engine: ServiceEngine::Netsnmp,
                 ..Service::default()
             }),
             // LAN på eth0 och WAN på eth1, som i academy-labbet om NAT.
@@ -394,10 +409,14 @@ pub enum ServiceKind {
     Ntp,
     /// En loggserver (syslog) med rsyslog.
     Syslog,
+    /// En SNMP-agent (snmpd).
+    Snmp,
+    /// En övervakare som frågar SNMP-agenter.
+    Monitor,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 9] = [
+    pub const ALL: [ServiceKind; 11] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -407,6 +426,8 @@ impl ServiceKind {
         ServiceKind::Ids,
         ServiceKind::Ntp,
         ServiceKind::Syslog,
+        ServiceKind::Snmp,
+        ServiceKind::Monitor,
     ];
 
     pub fn label(self) -> &'static str {
@@ -420,6 +441,8 @@ impl ServiceKind {
             ServiceKind::Ids => "IDS/IPS-tjänsten",
             ServiceKind::Ntp => "tidsservern",
             ServiceKind::Syslog => "loggservern",
+            ServiceKind::Snmp => "SNMP-agenten",
+            ServiceKind::Monitor => "övervakningen",
         }
     }
 
@@ -436,6 +459,9 @@ impl ServiceKind {
             ServiceKind::Ids => 0,
             ServiceKind::Ntp => 123,
             ServiceKind::Syslog => 514,
+            ServiceKind::Snmp => 161,
+            // Övervakaren lyssnar inte på någon port.
+            ServiceKind::Monitor => 0,
         }
     }
 }
@@ -471,10 +497,14 @@ pub enum ServiceEngine {
     Chrony,
     /// Loggservern rsyslog (`rsyslogd`).
     Rsyslog,
+    /// SNMP-agenten `snmpd`.
+    Snmpd,
+    /// Net-SNMP:s frågeverktyg (`snmpget` och `snmpwalk`).
+    Netsnmp,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 15] = [
+    pub const ALL: [ServiceEngine; 17] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -490,6 +520,8 @@ impl ServiceEngine {
         ServiceEngine::Snort,
         ServiceEngine::Chrony,
         ServiceEngine::Rsyslog,
+        ServiceEngine::Snmpd,
+        ServiceEngine::Netsnmp,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -511,6 +543,8 @@ impl ServiceEngine {
             ServiceEngine::Snort => "snort",
             ServiceEngine::Chrony => "chronyd",
             ServiceEngine::Rsyslog => "rsyslogd",
+            ServiceEngine::Snmpd => "snmpd",
+            ServiceEngine::Netsnmp => "snmpget",
         }
     }
 
@@ -532,6 +566,8 @@ impl ServiceEngine {
             ServiceEngine::Snort => "snort",
             ServiceEngine::Chrony => "chrony",
             ServiceEngine::Rsyslog => "rsyslog",
+            ServiceEngine::Snmpd => "snmpd",
+            ServiceEngine::Netsnmp => "snmp",
         }
     }
 
@@ -552,6 +588,8 @@ impl ServiceEngine {
             ServiceEngine::Snort => "Snort",
             ServiceEngine::Chrony => "chrony",
             ServiceEngine::Rsyslog => "rsyslog",
+            ServiceEngine::Snmpd => "snmpd",
+            ServiceEngine::Netsnmp => "Net-SNMP",
         }
     }
 
@@ -578,6 +616,8 @@ impl ServiceEngine {
             ServiceEngine::Suricata | ServiceEngine::Snort => ServiceKind::Ids,
             ServiceEngine::Chrony => ServiceKind::Ntp,
             ServiceEngine::Rsyslog => ServiceKind::Syslog,
+            ServiceEngine::Snmpd => ServiceKind::Snmp,
+            ServiceEngine::Netsnmp => ServiceKind::Monitor,
         }
     }
 
@@ -597,6 +637,8 @@ impl ServiceEngine {
             ServiceEngine::Suricata | ServiceEngine::Snort => kind == ServiceKind::Ids,
             ServiceEngine::Chrony => kind == ServiceKind::Ntp,
             ServiceEngine::Rsyslog => kind == ServiceKind::Syslog,
+            ServiceEngine::Snmpd => kind == ServiceKind::Snmp,
+            ServiceEngine::Netsnmp => kind == ServiceKind::Monitor,
         }
     }
 
@@ -957,6 +999,13 @@ pub struct Service {
     /// Reglerna i en IDS/IPS-tjänst. Se `crate::ids`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids_rules: Vec<IdsRule>,
+    /// Communitysträngen för en SNMP-agent eller övervakare (hemlig). Tom =
+    /// `natlabb`. Se `crate::monitor`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub community: String,
+    /// Adresserna (IPv4) en övervakare frågar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
 }
 
 impl Default for Service {
@@ -987,6 +1036,8 @@ impl Default for Service {
             ids_mode: IdsMode::default(),
             ids_iface: String::new(),
             ids_rules: Vec::new(),
+            community: String::new(),
+            targets: Vec::new(),
         }
     }
 }

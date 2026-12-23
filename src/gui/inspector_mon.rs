@@ -2,7 +2,7 @@
 //! för tidsservern och tidssynken (`crate::ntp`).
 
 use super::*;
-use crate::{ntp, syslog};
+use crate::{monitor, ntp, syslog};
 
 /// En redigerbar lista med en rad per värde. `add` är knappens text.
 fn list_edit(ui: &mut egui::Ui, list: &mut Vec<String>, hint: &str, add: &str) {
@@ -143,6 +143,64 @@ pub(super) fn syslog_live(
                 ui.label(mono(l.text.clone()));
             }
         });
+}
+
+/// Communitysträngen, dold som ett lösenord.
+pub(super) fn community_field(ui: &mut egui::Ui, s: &mut Service) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Community");
+        ui.add(
+            egui::TextEdit::singleline(&mut s.community)
+                .password(true)
+                .desired_width(150.0)
+                .hint_text(monitor::DEFAULT_COMMUNITY),
+        )
+        .on_hover_text("SNMP v2c, bara läsning. Samma sträng på agenten och övervakningen");
+    });
+}
+
+/// Fälten för en övervakare.
+pub(super) fn monitor_fields(ui: &mut egui::Ui, s: &mut Service) {
+    community_field(ui, s);
+    ui.label(RichText::new("Mål").strong());
+    ui.weak("Adresser till enheter med SNMP-agent.");
+    list_edit(ui, &mut s.targets, "10.0.0.1", "+ Lägg till mål");
+}
+
+/// Den senaste avläsningen hos en övervakare.
+pub(super) fn monitor_live(
+    ui: &mut egui::Ui,
+    node: &str,
+    i: usize,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.label(RichText::new("Avläsning").strong());
+    if !info.applied {
+        ui.weak("Bygg nätet för att se avläsningen.");
+        return;
+    }
+    let key = format!("monitor:{node}:{i}");
+    let argv = vec!["cat".to_string(), monitor::status_file(node, i)];
+    want(actions, key.clone(), argv, 3_000);
+    let Some(o) = info.reads.get(&key).filter(|o| o.error.is_none()) else {
+        ui.weak("Ingen avläsning än.");
+        return;
+    };
+    for t in monitor::parse_status(&o.text).targets {
+        if !t.answering {
+            ui.colored_label(red(ui), format!("{}: svarar inte", t.address));
+            continue;
+        }
+        let ifaces: Vec<String> = t
+            .ifaces
+            .iter()
+            .filter(|i| i.name != "lo")
+            .map(|i| format!("{} {}", i.name, if i.up { "uppe" } else { "nere" }))
+            .collect();
+        ui.label(format!("{}: {}", t.address, ifaces.join(", ")));
+    }
 }
 
 /// Nodens egna klientinställningar: tidssynk och loggar.

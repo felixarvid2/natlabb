@@ -131,6 +131,8 @@ pub struct App {
     pub(super) running: Option<RunningPlan>,
     pub(super) bottom: BottomState,
     pub(super) problems: Vec<Problem>,
+    /// Larmen från övervakningen i det byggda nätet (`alarms.rs`).
+    pub(super) alarms: Vec<Problem>,
     pub(super) status: StatusMap,
     pub(super) activity: HashMap<LinkId, f32>,
     pub(super) prev_counters: HashMap<LinkId, u64>,
@@ -240,6 +242,7 @@ impl App {
             running: None,
             bottom: BottomState::default(),
             problems,
+            alarms: Vec::new(),
             status: StatusMap::new(),
             activity: HashMap::new(),
             prev_counters: HashMap::new(),

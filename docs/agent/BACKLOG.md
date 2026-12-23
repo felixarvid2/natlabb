@@ -837,10 +837,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   tjänsteloggar och `ip monitor link` märkta med nodens namn, filter på nod, serverloggen högst 1 MB).
   Bind9- och DHCP-loggar skickas inte. Riktiga testet `tests/real_syslog.rs` körde och gick igenom;
   AppArmor nekar rsyslogd att lista kataloger (ofarliga rader i kärnloggen).
-- [ ] (claimed: claude) Övervakning med SNMP och larm.
+- [x] Övervakning med SNMP och larm.
   Tjänst SNMP-agent (snmpd) på noder, och enhetstypen "Övervakning" som frågar dem och larmar när en
   nod slutar svara eller en länk går ner. Larmen visas i Nätverksöversikten och på ritytan. CLI/MCP, mall,
   README och riktigt test: en avstängd länk ger ett larm.
+  Klart: `src/monitor.rs` (SNMP-agent och Övervakning, v2c bara läsning, community dold i
+  förhandsgranskning, logg och rapport), enhetstypen och mallen `overvakning`, larm på ritytan och i
+  Nätverksöversikten. Larmar bara om just nu (ingen larmhistorik), bara IPv4-mål och en community per
+  övervakning. Riktiga testet `tests/real_monitor.rs` körde och gick igenom. Gränssnittet är inte
+  provat för hand.
 - [ ] (claimed: claude) Filserver (Samba och NFS).
   Tjänst och enhetstyp "Filserver" med utdelningar, användare och tillåtna nät. Kontrollera först om
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller

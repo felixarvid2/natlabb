@@ -525,6 +525,8 @@ fn set_device(
         ntp_servers: None,
         syslog_server: None,
         syslog_tcp: None,
+        service_community: None,
+        service_targets: None,
     }
 }
 

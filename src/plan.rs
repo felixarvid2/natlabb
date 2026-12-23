@@ -1871,7 +1871,7 @@ fn render_cmd(c: &Cmd, sudo: bool, quiet: bool) -> String {
     let heredoc =
         c.argv.len() >= 2 && c.argv[c.argv.len() - 2] == "nft" && c.argv[c.argv.len() - 1].contains('\n');
     let n = c.argv.len();
-    s.push_str(&cmd_line(if heredoc { &c.argv[..n - 1] } else { &c.argv }));
+    s.push_str(&cmd_line_raw(if heredoc { &c.argv[..n - 1] } else { &c.argv }));
     if heredoc {
         s.push_str(" -f - <<'EOF'");
     }
@@ -1905,6 +1905,28 @@ pub fn to_shell_script(plan: &Plan, sudo: bool) -> String {
 
 /// Ett kommando som en rad att visa eller kopiera, med citattecken där det behövs.
 pub fn cmd_line(argv: &[String]) -> String {
+    cmd_line_raw(&masked(argv))
+}
+
+/// Byter ut sista argumentet (konfigurationen med en hemlighet) för skripten i
+/// `monitor::SECRET_SCRIPTS`, så att det inte syns i förhandsgranskningen eller
+/// loggen.
+fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
+    let secret = argv
+        .windows(2)
+        .any(|w| w[0] != "-c" && crate::monitor::SECRET_SCRIPTS.contains(&w[1].as_str()));
+    if !secret {
+        return argv.into();
+    }
+    let mut v = argv.to_vec();
+    if let Some(last) = v.last_mut() {
+        *last = "<dolt>".into();
+    }
+    v.into()
+}
+
+/// Som `cmd_line`, men utan maskning: för skript som ska kunna köras.
+fn cmd_line_raw(argv: &[String]) -> String {
     // shell_words citerar även `=` och `,`; de är ofarliga i skalet och
     // gör raderna (`tag=110`, `trunks=110,120`) svårare att läsa.
     let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);

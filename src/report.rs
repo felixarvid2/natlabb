@@ -617,6 +617,8 @@ fn service_details(s: &Service) -> Vec<String> {
             push("regler", rules.join(", "));
         }
         ServiceKind::Ntp => push("tillåtna nät", addrs(&s.allowed_networks)),
+        // Communitysträngen är hemlig och visas inte.
+        ServiceKind::Monitor => push("mål", addrs(&s.targets)),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -657,6 +659,7 @@ fn secrets(t: &Topology) -> Vec<String> {
         for s in &n.ns.services {
             v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
             v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
+            v.push(s.community.clone());
         }
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
@@ -863,6 +866,7 @@ mod tests {
             plant(&mut s.ipsec_psk, key);
             plant(&mut s.ipsec_proposal, secret());
         }
+        plant(&mut t.node_mut(web).unwrap().ns.services[0].community, secret());
         let mut pattern = String::new();
         plant(&mut pattern, secret());
         t.node_mut(ids).unwrap().ns.services[0].ids_rules.push(IdsRule {

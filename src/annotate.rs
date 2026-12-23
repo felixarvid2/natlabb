@@ -477,7 +477,10 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
         ["sh", "-c", script, ..]
-            if *script == crate::ntp::setup_script() || *script == crate::syslog::setup_script() =>
+            if *script == crate::ntp::setup_script()
+                || *script == crate::syslog::setup_script()
+                || *script == crate::monitor::setup_script()
+                || *script == crate::monitor::agent_setup_script() =>
         {
             // Skriptet skriver chronyds eller rsyslogs konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -486,7 +489,10 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
         ["sh", "-c", script, ..]
-            if *script == crate::ntp::start_script() || *script == crate::syslog::start_script() =>
+            if *script == crate::ntp::start_script()
+                || *script == crate::syslog::start_script()
+                || *script == crate::monitor::start_script()
+                || *script == crate::monitor::agent_start_script() =>
         {
             // Startskriptet startar chronyd eller rsyslogd och skriver pid-filen.
             let pid = a

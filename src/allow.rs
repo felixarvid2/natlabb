@@ -2235,6 +2235,10 @@ enum Script {
     NtpShow,
     SyslogSetup,
     SyslogStart,
+    SnmpSetup,
+    SnmpStart,
+    MonitorSetup,
+    MonitorStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -2392,6 +2396,30 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::SyslogStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2930,6 +2958,32 @@ fn script_args(kind: Script, rest: &[String]) -> R {
             _ => Err(
                 "rsyslogs startskript tar tjänstekatalogen, nodens katalog och server eller sender".into(),
             ),
+        },
+        Script::SnmpSetup | Script::MonitorSetup => {
+            let name = if matches!(kind, Script::SnmpSetup) {
+                crate::monitor::AGENT_SETUP_NAME
+            } else {
+                crate::monitor::SETUP_NAME
+            };
+            match rest {
+                [n, dir, conf] if n == name && crate::services::dir_ok(dir) => base64_ok(conf),
+                _ => Err("SNMP-skriptet tar en tjänstekatalog och konfigurationen".into()),
+            }
+        }
+        Script::SnmpStart => match rest {
+            [n, dir] if n == crate::monitor::AGENT_START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("snmpd:s startskript tar en tjänstekatalog".into()),
+        },
+        Script::MonitorStart => match rest {
+            [n, dir, targets @ ..]
+                if n == crate::monitor::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && !targets.is_empty()
+                    && targets.iter().all(|t| t.parse::<std::net::Ipv4Addr>().is_ok()) =>
+            {
+                Ok(())
+            }
+            _ => Err("övervakningens startskript tar en tjänstekatalog och IPv4-adresser".into()),
         },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {

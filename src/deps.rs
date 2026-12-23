@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 38] = [
+static TOOLS: [Tool; 40] = [
     tool(
         "ip",
         "iproute2",
@@ -152,6 +152,13 @@ static TOOLS: [Tool; 38] = [
         "charon",
         "strongswan-charon",
         "kör VPN-gatewayns IPsec-tunnlar (strongSwan, IKEv2)",
+        false,
+    ),
+    tool("snmpd", "snmpd", "kör SNMP-agenterna i labben", false),
+    tool(
+        "snmpget",
+        "snmp",
+        "frågar SNMP-agenterna för övervakningen",
         false,
     ),
     tool(

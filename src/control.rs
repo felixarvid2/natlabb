@@ -267,6 +267,13 @@ pub enum Edit {
         syslog_server: Option<String>,
         /// Bara för en nod med namnrymd: skicka loggarna med TCP i stället för UDP.
         syslog_tcp: Option<bool>,
+        /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
+        /// tecken; tom = `natlabb`).
+        service_community: Option<String>,
+        /// Bara för en övervakare: adresserna (IPv4) till SNMP-agenterna.
+        /// Ersätter listan. Gör nodens första tjänst till en övervakare om
+        /// ingen motor angavs.
+        service_targets: Option<Vec<String>>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -754,6 +761,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ntp_servers,
             syslog_server,
             syslog_tcp,
+            service_community,
+            service_targets,
         } => {
             let id = find_node(t, name)?;
             let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
@@ -963,6 +972,35 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && a.trim().parse::<std::net::Ipv4Addr>().is_err()
             {
                 bail!("Loggservern \"{}\" är ingen IPv4-adress.", a.trim());
+            }
+            if let Some(c) = &service_community {
+                let kind = service_engine.map(|e| e.kind()).or(existing_kind);
+                if !matches!(kind, Some(ServiceKind::Snmp | ServiceKind::Monitor))
+                    && service_targets.is_none()
+                {
+                    bail!("service_community gäller en SNMP-agent eller en övervakning.");
+                }
+                if !c.trim().is_empty() && !crate::monitor::community_ok(c.trim()) {
+                    bail!(
+                        "Communitysträngen får bara ha 1-32 bokstäver, siffror, punkt, understreck och bindestreck."
+                    );
+                }
+            }
+            if let Some(list) = &service_targets {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Monitor
+                {
+                    bail!(
+                        "service_targets gäller en övervakning, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                for a in list {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::Ipv4Addr>().is_err() {
+                        bail!("Målet \"{a}\" är ingen IPv4-adress.");
+                    }
+                }
             }
             if let Some(e) = service_engine
                 && dns_fields
@@ -1416,6 +1454,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 parts.push(if *tcp { "loggar med TCP" } else { "loggar med UDP" }.into());
             }
             if ntp_nets
+                || service_community.is_some()
+                || service_targets.is_some()
                 || service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
@@ -1532,6 +1572,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         .filter(|n| !n.is_empty())
                         .collect();
                     parts.push("tidsserverns tillåtna nät".into());
+                }
+                if let Some(list) = service_targets {
+                    if s.kind != ServiceKind::Monitor {
+                        s.kind = ServiceKind::Monitor;
+                        s.engine = ServiceEngine::Netsnmp;
+                        parts.push("tjänsten blir en övervakning".into());
+                    }
+                    s.targets = list
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("övervakningens mål".into());
+                }
+                if let Some(c) = service_community {
+                    s.community = c.trim().to_string();
+                    parts.push("communitysträngen".into());
                 }
                 if let Some(p) = service_port {
                     s.port = *p;
@@ -3283,6 +3340,31 @@ mod tests {
         let e = apply(
             &mut t,
             json!({"op": "set_device", "name": "logg", "syslog_server": "logg.se"}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
+    fn set_device_overvakning() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "mon"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_targets": ["10.0.0.2"],
+                   "service_community": "hemlig1"}),
+        )
+        .unwrap();
+        let s = &node(&t, "mon").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Monitor, ServiceEngine::Netsnmp));
+        assert_eq!((s.targets.len(), s.community.as_str()), (1, "hemlig1"));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_community": "a b"}),
+        );
+        assert!(e.unwrap_err().to_string().contains("Communitysträngen"));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_targets": ["mon.se"]}),
         );
         assert!(e.unwrap_err().to_string().contains("IPv4"));
     }

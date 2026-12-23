@@ -30,6 +30,7 @@ pub mod journal;
 pub mod layout;
 pub mod mcp;
 pub mod model;
+pub mod monitor;
 pub mod nat;
 pub mod netem;
 pub mod ntp;

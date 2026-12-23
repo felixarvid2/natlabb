@@ -3,7 +3,8 @@
 use crate::model::{
     Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction, FirewallProto,
     FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
-    PortSecurityAction, Route, SubIface, Topology, VlanMode, Vxlan, Zone,
+    PortSecurityAction, Route, Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan,
+    Zone,
 };
 
 pub struct Template {
@@ -86,6 +87,12 @@ pub fn all() -> Vec<Template> {
             title: "VPN mellan två kontor",
             description: "Två VPN-gateways med en dator bakom var sin och en WireGuard-tunnel mellan gatewayerna.",
             build: vpn,
+        },
+        Template {
+            id: "overvakning",
+            title: "Övervakning med SNMP",
+            description: "En övervakning som larmar när en router eller dator slutar svara eller en länk går ner.",
+            build: overvakning,
         },
         Template {
             id: "portsecurity",
@@ -329,6 +336,39 @@ fn brandvagg() -> Topology {
                nätet och hämta sidan från pc1 med curl http://10.71.0.10/. DMZ får bara svara \
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
+        .into();
+    t
+}
+
+/// En övervakning som frågar en router och en dator bakom den.
+fn overvakning() -> Topology {
+    let mut t = Topology::default();
+    let mon = t.add_appliance(Appliance::Overvakning, [120.0, 220.0]);
+    t.node_mut(mon).unwrap().name = "mon1".into();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [400.0, 220.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [680.0, 220.0]);
+    let a = t.add_link(mon, r1);
+    set(&mut t, a, mon, "eth0", Some("10.90.1.10/24"));
+    set(&mut t, a, r1, "eth0", Some("10.90.1.1/24"));
+    let b = t.add_link(r1, pc1);
+    set(&mut t, b, r1, "eth1", Some("10.90.2.1/24"));
+    set(&mut t, b, pc1, "eth0", Some("10.90.2.10/24"));
+    t.node_mut(mon).unwrap().ns.gateway = "10.90.1.1".into();
+    t.node_mut(pc1).unwrap().ns.gateway = "10.90.2.1".into();
+    t.node_mut(r1).unwrap().ns.forwarding = true;
+    t.node_mut(mon).unwrap().ns.services[0].targets = vec!["10.90.1.1".into(), "10.90.2.10".into()];
+    for id in [r1, pc1] {
+        t.node_mut(id).unwrap().ns.services.push(Service {
+            kind: ServiceKind::Snmp,
+            engine: ServiceEngine::Snmpd,
+            ..Service::default()
+        });
+    }
+    t.name = "Övervakning med SNMP".into();
+    t.notes = "mon1 frågar SNMP-agenterna på r1 (10.90.1.1) och pc1 (10.90.2.10). Starta nätet, \
+               stäng sedan av länken mellan r1 och pc1 (till exempel ip link set eth1 down i r1): \
+               efter några sekunder visas larm i Nätverksöversikten och på ritytan. Slå på länken \
+               igen så försvinner larmen."
         .into();
     t
 }
@@ -917,6 +957,7 @@ mod tests {
                 "proxyserver",
                 "brandvagg",
                 "vpn",
+                "overvakning",
                 "portsecurity",
                 "foretagsnat"
             ]

@@ -27,6 +27,7 @@ use crate::validate::{self, Problem};
 
 #[path = "../ai_feat.rs"]
 mod ai_feat;
+mod alarms;
 #[path = "../azure_feat.rs"]
 mod azure_feat;
 #[path = "../capture_feat.rs"]
@@ -184,11 +185,12 @@ impl eframe::App for App {
                     .collect();
                 let groups: &[crate::overview::Group] =
                     self.ov.groups.as_ref().map_or(&[], |(_, g)| g.as_slice());
+                let problems = self.problems_and_alarms();
                 let live = LiveView {
                     applied: self.applied.is_some(),
                     status: &self.status,
                     activity: &self.activity,
-                    problems: &self.problems,
+                    problems: &problems,
                     running_vms: &self.feat.run_set,
                     azure: &self.az.badge,
                     trace: self.tr.highlight.as_ref(),
@@ -219,6 +221,7 @@ impl eframe::App for App {
         }
         self.feat_tick(&ctx);
         self.az_tick(&ctx);
+        self.alarm_tick();
         self.live_tick(&ctx);
         self.capture_windows(&ctx);
         self.ai_windows(&ctx);

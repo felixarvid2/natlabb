@@ -1014,6 +1014,8 @@ pub(super) fn services_section(
                 ServiceKind::Ids => ids_fields(ui, s, id, i),
                 ServiceKind::Ntp => mon::ntp_fields(ui, s),
                 ServiceKind::Syslog => mon::syslog_fields(ui),
+                ServiceKind::Snmp => mon::community_field(ui, s),
+                ServiceKind::Monitor => mon::monitor_fields(ui, s),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1096,6 +1098,9 @@ pub(super) fn services_section(
             }
             if crate::syslog::is_syslog(s) {
                 mon::syslog_live(ui, &node, i, info, actions);
+            }
+            if crate::monitor::is_monitor(s) {
+                mon::monitor_live(ui, &node, i, info, actions);
             }
 
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
@@ -1215,6 +1220,30 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Syslog,
                     engine: ServiceEngine::Rsyslog,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("SNMP-agent")
+                .on_hover_text("snmpd, bara läsning")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Snmp,
+                    engine: ServiceEngine::Snmpd,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Övervakning")
+                .on_hover_text("Frågar SNMP-agenter och larmar")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Monitor,
+                    engine: ServiceEngine::Netsnmp,
                     ..Service::default()
                 });
             }
