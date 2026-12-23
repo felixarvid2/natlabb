@@ -350,7 +350,9 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             }
             // Port security-tabellen ligger i värdens namnrymd och går att ta
             // bort för sig när en uppbyggnad misslyckas.
-            if let Some(rest) = script.strip_prefix("add table bridge ")
+            if let Some((family, rest)) = ["bridge", "netdev"]
+                .iter()
+                .find_map(|f| Some((f, script.strip_prefix(&format!("add table {f} "))?)))
                 && let Some(name) = rest.lines().next().map(str::trim)
                 && let Some(digits) = name
                     .strip_prefix(crate::portsecurity::TABLE_PREFIX)
@@ -358,7 +360,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
-                i.undo = Some(s(&["nft", &format!("delete table bridge {name}")]));
+                i.undo = Some(s(&["nft", &format!("delete table {family} {name}")]));
             }
         }
         ["wireguard-go", n] => {
@@ -948,6 +950,15 @@ fn ovs_ofctl(i: &mut Info, r: &[&str]) {
         ["dump-flows", ..] => i.effect = Effect::Read,
         ["add-flow", br, ..] | ["del-flows", br, ..] => {
             i.res = Some(Resource::new(ResKind::OvsBridge, br, None));
+            // 802.1X:s spärrflöde tas bort för sig när ett bygge misslyckas.
+            if let ["add-flow", _, flow] = r
+                && crate::dot1x::flow_ok(flow)
+                && let Some((_, port)) = flow.split_once(",in_port=")
+                && let Some(port) = port.strip_suffix(" actions=drop")
+            {
+                let filter = crate::dot1x::drop_flow_filter(port);
+                i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
+            }
         }
         _ => {}
     }

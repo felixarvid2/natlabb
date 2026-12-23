@@ -953,9 +953,14 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   BGP-grannar går inte, modellen räknar bara adresser som står i ritningen (inte SLAAC/DHCPv6 på routern),
   Academy och uppdragens koll av att målet nås gäller bara IPv4, ingen mall för IPv6-routing, och inte
   provat med FRR 10.
-- [ ] (claimed: claude) 802.1X på Open vSwitch.
+- [x] 802.1X på Open vSwitch.
   Samma funktion som på Linuxbryggor: porten släpper bara fram EAPOL tills hostapd har godkänt datorn, och bara den
   datorns MAC-adress efteråt. Riktigt test med rätt och fel lösenord.
+  Klart: spärren ligger i en nftables-tabell i familjen `netdev` på portens eget gränssnitt (in och
+  ut, samma 30 s livstid som på Linuxbryggan), med OpenFlow-flöden som andra lager; i användarläge
+  `fail_mode=secure`. Gränser: inte på bond i Open vSwitch; i användarläge bygger av/på av 802.1X om
+  hela bryggan, och efter en omstart av `ovs-vswitchd` måste den byggas om. `tests/real_dot1x.rs`
+  körde och gick igenom i båda datavägarna.
 - [x] Filer och brev blir kvar när tjänsten byggs om.
   Filservern och e-postservern sparar sina data utanför `/run`, så att de finns kvar efter ombyggnad, rivning och
   omstart. Data tas bara bort när användaren ber om det.
@@ -963,13 +968,12 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   tjänstens mountnamnrymd; töms med knappen i inspektorn eller `natlabb data clear`, inte av AI:n.
   `tests/real_fileserver.rs` och `tests/real_mail.rs` kördes i VM (inget `SKIPPAR`). Begränsningar:
   omstart av datorn inte provad, en kopia av en labbfil delar data med originalet, NFS kräver ett
-  filsystem med filhandtag (VM:ens överlagrade `/var` ersätts i testet med `tmpfs`), gränssnittet
-  inte provat för hand.
+  filsystem med filhandtag (VM:ens överlagrade `/var` ersätts i testet med `tmpfs`).
 - [x] AI-assistent i appen.
   En panel där man ber AI:n rita, bygga, förklara och felsöka. Den använder systemets agent i LFS-bygget (goose över
   ACP), en lokal modell eller en egen API-nyckel, och samma verktyg som MCP-kopplingen. Ändringar går att ångra.
   Klart: motor i `src/assistant/` (goose över ACP med egen MCP-server, direkt mot OpenAI-kompatibla tjänster,
   maskering, `natlabb ai`) och panelen (`src/gui/assistant_panel.rs`, `src/gui/app/assistant.rs`). Provat mot goose
   1.62.0 med en låtsasmodell i lägena approve och smart_approve, mot en riktig modell via OpenScale på
-  kommandoraden och i panelen, och med skärmbilder under Xvfb. Inte provat: bygge från panelen på en riktig dator
-  (inget real_-test i VM), systemagenten i ett riktigt LFS-bygge, andra tjänster än OpenScale.
+  kommandoraden och i panelen: ritade, byggde efter godkännande och testade ett riktigt nät under Xvfb. Inte
+  provat: systemagenten i ett riktigt LFS-bygge, andra tjänster än OpenScale.

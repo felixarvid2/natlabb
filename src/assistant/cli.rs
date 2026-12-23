@@ -56,7 +56,13 @@ fn start(s: &Settings, lab: Arc<Mutex<Lab>>) -> anyhow::Result<(Engine, mpsc::Re
 }
 
 /// Skickar `question` och skriver ut svaret. Frågor om verktyg nekas alltid.
-fn converse(engine: &Engine, events: &mpsc::Receiver<Event>, question: Option<&str>) -> anyhow::Result<()> {
+/// `after_tool` körs efter varje verktyg som lyckades.
+fn converse(
+    engine: &Engine,
+    events: &mpsc::Receiver<Event>,
+    question: Option<&str>,
+    mut after_tool: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     for event in events {
         match event {
             Event::SessionStarted { .. } => {
@@ -72,7 +78,7 @@ fn converse(engine: &Engine, events: &mpsc::Receiver<Event>, question: Option<&s
             }
             Event::ToolCall { title, .. } => println!("\n  [{title}]"),
             Event::ToolDone { ok: false, .. } => println!("  (misslyckades)"),
-            Event::ToolDone { .. } => {}
+            Event::ToolDone { .. } => after_tool()?,
             Event::Permission(p) => {
                 println!("\n  Agenten bad att få köra {} {}: nekat.", p.title, p.arguments);
                 engine.send(Command::Answer {
@@ -107,7 +113,7 @@ pub fn check(s: &Settings, question: Option<&str>) -> anyhow::Result<()> {
     }));
     let question = question.map(|q| clean(q, &Topology::default())).transpose()?;
     let (engine, events) = start(s, lab)?;
-    converse(&engine, &events, question.as_deref())
+    converse(&engine, &events, question.as_deref(), || Ok(()))
 }
 
 /// `natlabb ai FIL "FRÅGA"`: arbeta på ritningen i filen och spara om
@@ -124,7 +130,16 @@ pub fn file(s: &Settings, path: &Path, question: &str, yes: bool) -> anyhow::Res
         ..Lab::default()
     }));
     let (engine, events) = start(s, lab.clone())?;
-    let result = converse(&engine, &events, Some(&question));
+    // Med --yes sparas varje steg, så att ett avbrott inte kastar bort arbetet.
+    let mut saved = 0;
+    let result = converse(&engine, &events, Some(&question), || {
+        let lab = lab.lock().unwrap_or_else(|e| e.into_inner());
+        if yes && lab.changes.len() > saved {
+            lab.topo.save(path)?;
+            saved = lab.changes.len();
+        }
+        Ok(())
+    });
     drop(engine);
     let lab = lab.lock().unwrap_or_else(|e| e.into_inner());
     if !lab.changes.is_empty() {
