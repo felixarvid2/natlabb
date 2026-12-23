@@ -49,6 +49,22 @@ pub fn script(n: &Node) -> String {
     s
 }
 
+/// Standardbrandväggen för IPv6 (`table ip6 natlabb`). Adresser översätts inte
+/// i IPv6, så bara förbindelser inifrån släpps igenom. Tomt = ingen brandvägg.
+pub fn script6(n: &Node) -> String {
+    let Some(wan) = wan_iface(n).filter(|_| n.ns.firewall) else {
+        return String::new();
+    };
+    format!(
+        "add table ip6 {TABLE}\nflush table ip6 {TABLE}\ntable ip6 {TABLE} {{\n\
+         \x20 chain forward {{\n\
+         \x20   type filter hook forward priority 0; policy drop;\n\
+         \x20   ct state established,related accept\n\
+         \x20   iifname != \"{wan}\" accept\n\
+         \x20 }}\n}}\n"
+    )
+}
+
 /// Reglerna i tabellen, utan nodens egen `nft`-text. Tomt = ingen NAT och
 /// ingen brandvägg (t.ex. när WAN-gränssnittet inte är valt).
 pub fn table(n: &Node) -> String {

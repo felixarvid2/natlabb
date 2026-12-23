@@ -1113,6 +1113,9 @@ pub struct NsConfig {
     /// Standardgateway, t.ex. `10.10.110.1`. Tom = ingen.
     #[serde(default)]
     pub gateway: String,
+    /// Standardgateway för IPv6, t.ex. `fd00:10::1`. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gateway6: String,
     #[serde(default)]
     pub routes: Vec<Route>,
     /// Bryggans namn i en `Host`. Tom = `br0`.
@@ -1216,6 +1219,7 @@ impl Default for NsConfig {
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),
+            gateway6: String::new(),
             routes: Vec::new(),
             bridge: String::new(),
             vxlans: Vec::new(),
@@ -1232,6 +1236,12 @@ impl Default for NsConfig {
             services: Vec::new(),
         }
     }
+}
+
+/// Är texten en IPv6-adress, med eller utan prefix?
+pub fn is_v6(s: &str) -> bool {
+    let ip = s.trim().split('/').next().unwrap_or("").trim();
+    ip.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 impl NsConfig {
@@ -1813,6 +1823,27 @@ impl Topology {
         let id = self.next_id.max(1);
         self.next_id = id + 1;
         id
+    }
+
+    /// Har noden en egen IPv6-inställning: en adress på något gränssnitt
+    /// eller subgränssnitt, en IPv6-gateway eller en IPv6-rutt?
+    pub fn uses_ipv6(&self, id: NodeId) -> bool {
+        let Some(n) = self.node(id) else { return false };
+        is_v6(&n.ns.gateway6)
+            || is_v6(&n.ns.gateway)
+            || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
+            || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {
+                ep.iface.addrs.iter().any(|a| is_v6(a))
+                    || ep.iface.vlans.iter().any(|v| v.addrs.iter().any(|a| is_v6(a)))
+            })
+    }
+
+    /// Ska planen ställa in IPv6 i noden: den använder IPv6, har en egen
+    /// namnrymd och IPv6 är inte avstängt.
+    pub fn ipv6_on(&self, id: NodeId) -> bool {
+        self.node(id)
+            .is_some_and(|n| n.creates_netns() && !n.ns.disable_ipv6)
+            && self.uses_ipv6(id)
     }
 
     /// Länkar som går till en nod.

@@ -331,9 +331,11 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             };
             // Brandväggens tabell går att ta bort för sig, så att en
             // återställning kan städa den utan att röra nodens andra tabeller.
-            if script.starts_with(&format!("add table ip {}", crate::firewall::TABLE)) {
-                let undo = format!("delete table ip {}", crate::firewall::TABLE);
-                i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+            for family in ["ip", "ip6"] {
+                if script.starts_with(&format!("add table {family} {}", crate::firewall::TABLE)) {
+                    let undo = format!("delete table {family} {}", crate::firewall::TABLE);
+                    i.undo = Some(in_ns(ns, &["nft", undo.as_str()]));
+                }
             }
             // Port security-tabellen ligger i värdens namnrymd och går att ta
             // bort för sig när en uppbyggnad misslyckas.

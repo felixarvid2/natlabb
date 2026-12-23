@@ -14,7 +14,7 @@ use crate::ids;
 use crate::ipsec;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
-    Vxlan,
+    Vxlan, is_v6,
 };
 use crate::portsecurity;
 use crate::services;
@@ -559,6 +559,21 @@ fn azure_cmds(opts: &PlanOptions, n: &Node, ov: &Overlay, vx: &str) -> Vec<Cmd> 
     c
 }
 
+/// `ip addr add` för en adress. IPv6 hoppas över där IPv6 är avstängt
+/// (kärnan skulle avbryta bygget; `validate` varnar) och läggs annars utan
+/// grannkontroll, så att den går att använda direkt.
+fn addr_add(ns: Option<&str>, addr: &str, dev: &str, no_v6: bool) -> Option<Cmd> {
+    let a = addr.trim();
+    if a.is_empty() || (no_v6 && is_v6(a)) {
+        return None;
+    }
+    let mut args = vec!["ip", "addr", "add", a, "dev", dev];
+    if is_v6(a) {
+        args.push("nodad");
+    }
+    Some(in_ns(ns, &args))
+}
+
 /// Kommandona som bygger hela topologin från noll.
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
     let mut p = build_sel(t, opts, &Sel::all());
@@ -606,6 +621,19 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     "net.ipv6.conf.default.disable_ipv6=1",
                 ],
             )));
+        } else if t.ipv6_on(n.id) {
+            // Utan grannkontroll (DAD) går adresserna att använda direkt, så att
+            // tjänster och ping fungerar så snart nätet är byggt.
+            c.push(in_ns(
+                Some(&n.name),
+                &[
+                    "sysctl",
+                    "-w",
+                    "net.ipv6.conf.all.disable_ipv6=0",
+                    "net.ipv6.conf.default.disable_ipv6=0",
+                    "net.ipv6.conf.default.accept_dad=0",
+                ],
+            ));
         }
     }
     steps.extend(step("Namnrymder", c));
@@ -829,10 +857,13 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             ])));
         }
         // Med DHCP får gränssnittet sin adress av klienten, inte av modellen.
-        for a in k.cfg.addrs.iter().filter(|_| !k.cfg.dhcp) {
-            let a = a.trim();
-            if !a.is_empty() {
-                c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", name]));
+        // DHCP gäller bara IPv4; fasta IPv6-adresser sätts ändå.
+        let no_v6 = t
+            .node(k.node)
+            .is_some_and(|n| n.ns.disable_ipv6 && n.kind.has_netns());
+        for a in k.cfg.addrs.iter().filter(|a| !k.cfg.dhcp || is_v6(a)) {
+            if let Some(cmd) = addr_add(ns, a, name, no_v6) {
+                c.push(cmd);
             }
         }
         // Open vSwitch i användarläge räknar inte om checksummor som kärnan
@@ -859,9 +890,8 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     c.push(in_ns(ns, &["ip", "link", "set", &sn, "mtu", &m.to_string()]));
                 }
                 for a in &sub.addrs {
-                    let a = a.trim();
-                    if !a.is_empty() {
-                        c.push(in_ns(ns, &["ip", "addr", "add", a, "dev", &sn]));
+                    if let Some(cmd) = addr_add(ns, a, &sn, no_v6) {
+                        c.push(cmd);
                     }
                 }
                 if k.cfg.up {
@@ -985,17 +1015,27 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 "net.ipv4.ip_forward=0"
             };
             c2.push(in_ns(ns, &["sysctl", "-w", fwd]));
+            if t.ipv6_on(n.id) {
+                // En router som vidarebefordrar IPv6 lyssnar inte på router advertisements.
+                let fwd6 = if n.ns.forwarding {
+                    "net.ipv6.conf.all.forwarding=1"
+                } else {
+                    "net.ipv6.conf.all.forwarding=0"
+                };
+                c2.push(in_ns(ns, &["sysctl", "-w", fwd6]));
+            }
         }
-        let gw = n.ns.gateway.trim();
-        if !gw.is_empty() {
-            c2.push(in_ns(
-                ns,
-                &["ip", "route", verb, "default", "via", gw, "proto", "static"],
-            ));
+        for gw in [n.ns.gateway.trim(), n.ns.gateway6.trim()] {
+            if !gw.is_empty() && !(n.ns.disable_ipv6 && is_v6(gw)) {
+                c2.push(in_ns(
+                    ns,
+                    &["ip", "route", verb, "default", "via", gw, "proto", "static"],
+                ));
+            }
         }
         for r in &n.ns.routes {
             let (dest, via, dev) = (r.dest.trim(), r.via.trim(), r.dev.trim());
-            if dest.is_empty() {
+            if dest.is_empty() || (n.ns.disable_ipv6 && (is_v6(dest) || is_v6(via))) {
                 continue;
             }
             let mut a = vec!["ip", "route", verb, dest];
@@ -1019,7 +1059,13 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
         // Nodens egen nft-text, Linux-routerns NAT och brandväggen i `natlabb_fw`.
         // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
-        for rules in [crate::nat::script(n), crate::firewall::script(n)] {
+        let mut scripts = vec![crate::nat::script(n), crate::firewall::script(n)];
+        // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
+        if t.ipv6_on(n.id) {
+            scripts.push(crate::nat::script6(n));
+            scripts.push(crate::firewall::script6(n));
+        }
+        for rules in scripts {
             if !rules.trim().is_empty() {
                 c.push(in_ns(Some(&n.name), &["nft", rules.as_str()]));
             }
@@ -1237,8 +1283,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.services != n.ns.services {
                     svc_changed.insert(o.id);
                 }
+                // Börjar eller slutar noden använda IPv6 ska sysctl och brandvägg
+                // sättas om, så noden byggs om.
                 // Bryggan i en värd finns bara om något kopplas till den.
-                if o2 != *n || needs_bridge(old, o) != needs_bridge(new, n) {
+                if o2 != *n
+                    || old.ipv6_on(o.id) != new.ipv6_on(n.id)
+                    || needs_bridge(old, o) != needs_bridge(new, n)
+                {
                     dn.insert(o.id);
                 }
             }

@@ -780,11 +780,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   ändrar dem utan att bygga om kabeln. Kabelns inspektor får fälten, och ritytan en liten
   etikett. `allow.rs` tillåter bara de exakta `tc`-formerna på labbets egna gränssnitt. CLI/MCP och README.
   Riktigt test: en ping visar fördröjningen, och en överföring håller sig under bandbreddsgränsen.
-- [ ] (claimed: claude) IPv6 i adressering, plan och validering.
+- [x] IPv6 i adressering, plan och validering.
   IPv6-adresser, gateway och statiska rutter på datorer och routrar, och vidarebefordran av IPv6 i routrar.
   `disable_ipv6` är på som standard och ska förbli det för gamla labb; ett labb som
   använder IPv6-adresser får en varning om den är på. Adressplanen, `pathtrace` och routingtabellen
   hanterar båda familjerna. Riktigt test: ping över två routrar med bara IPv6.
+  Klart: `gateway6`, IPv6-adresser och rutter i planen, forwarding och `ip6`-brandvägg, validering,
+  väg/felsökning/paketflöde (ND), avläsning, översikt, inspektor och MCP. Gränser: ingen NAT66,
+  automatiska adresser bara IPv4, liveinfons regelräknare bara IPv4, fångstavläsningen tolkar inte IPv6.
+  Det riktiga testet (tests/real_ipv6.rs) kördes i VM:en.
 - [ ] (claimed: claude) IPv6: SLAAC, router advertisements och DHCPv6.
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som

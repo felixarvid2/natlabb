@@ -686,6 +686,7 @@ fn node_view(
     let ifnames = node_ifnames(topo, id);
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
+    let uses_v6 = topo.uses_ipv6(id);
     let mut copy_qemu = false;
     let mut copy_xml = false;
     let mut start_vm = false;
@@ -755,7 +756,18 @@ fn node_view(
                 }
             }
             ui.checkbox(&mut n.ns.disable_ipv6, "Stäng av IPv6")
-                .on_hover_text("Ger renare fångster utan IPv6-grannupptäckt.");
+                .on_hover_text(
+                    "Ger renare fångster utan IPv6-grannupptäckt. Ta bort krysset för att använda IPv6.",
+                );
+            if uses_v6 && n.ns.disable_ipv6 {
+                ui.colored_label(
+                    yellow(ui),
+                    "Enheten har IPv6-inställningar, men IPv6 är avstängt.",
+                );
+                if ui.button("Slå på IPv6").clicked() {
+                    n.ns.disable_ipv6 = false;
+                }
+            }
             egui::Grid::new(("gw_grid", id))
                 .num_columns(2)
                 .spacing([8.0, 4.0])
@@ -765,6 +777,13 @@ fn node_view(
                         egui::TextEdit::singleline(&mut n.ns.gateway)
                             .desired_width(190.0)
                             .hint_text("t.ex. 10.10.110.1"),
+                    );
+                    ui.end_row();
+                    ui.label("IPv6-gateway");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.ns.gateway6)
+                            .desired_width(190.0)
+                            .hint_text("t.ex. fd00:10::1"),
                     );
                     ui.end_row();
                     if kind == NodeKind::Host {

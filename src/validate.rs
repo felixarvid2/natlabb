@@ -5,7 +5,7 @@ use std::net::IpAddr;
 
 use crate::model::{
     Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode, Vxlan,
-    mac_normalized,
+    is_v6, mac_normalized,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -218,6 +218,17 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
             }
             let ifname = placed_name(t, ep, peer);
             check_addrs(t, out, n.id, l.id, &ifname, ep, &mut all_addrs);
+            if let Some(mtu) = ep.iface.mtu
+                && (68..1280).contains(&mtu)
+                && ep.iface.addrs.iter().any(|a| is_v6(a))
+            {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!("MTU {mtu} på `{ifname}` är för liten för IPv6, som kräver minst 1280."),
+                );
+            }
             if let Some(mtu) = ep.iface.mtu
                 && !(68..=65535).contains(&mtu)
             {
@@ -1888,6 +1899,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
         && n.ns.in_root
         && (n.ns.forwarding
             || !n.ns.gateway.trim().is_empty()
+            || !n.ns.gateway6.trim().is_empty()
             || !n.ns.routes.is_empty()
             || !n.ns.nft.trim().is_empty()
             || !n.ns.nat_iface.trim().is_empty()
@@ -1964,8 +1976,22 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
         );
     }
 
-    let gw = n.ns.gateway.trim();
-    if !gw.is_empty() {
+    if n.creates_netns() && n.ns.disable_ipv6 && t.uses_ipv6(id) {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "`{}` har IPv6-inställningar men IPv6 är avstängt, så de används inte. Slå på IPv6 i enhetens inställningar.",
+                n.name
+            ),
+        );
+    }
+
+    for (gw, v6_field) in [(n.ns.gateway.trim(), false), (n.ns.gateway6.trim(), true)] {
+        if gw.is_empty() {
+            continue;
+        }
         match gw.parse::<IpAddr>() {
             Err(_) => error(
                 out,
@@ -1973,8 +1999,29 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 None,
                 format!("Gatewayen `{gw}` i `{}` är ingen giltig IP-adress.", n.name),
             ),
+            Ok(IpAddr::V4(_)) if v6_field => error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "IPv6-gatewayen `{gw}` i `{}` är en IPv4-adress. Skriv den i fältet Gateway.",
+                    n.name
+                ),
+            ),
+            Ok(IpAddr::V6(a)) if (a.segments()[0] & 0xffc0) == 0xfe80 => error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "Gatewayen {a} i `{}` är en länklokal adress, som inte går att använda utan gränssnitt. Använd routerns vanliga IPv6-adress.",
+                    n.name
+                ),
+            ),
             Ok(ip) => {
-                if !has_dhcp && !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
+                // Med DHCP (bara IPv4) kommer adressen först när nätet är byggt.
+                if !(has_dhcp && ip.is_ipv4())
+                    && !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip))
+                {
                     warning(
                         out,
                         Some(id),
@@ -2015,6 +2062,16 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 Some(id),
                 None,
                 format!("Nästa hopp `{via}` i rutten till `{dest}` är ingen giltig IP-adress."),
+            );
+        }
+        if !via.is_empty() && dest != "default" && is_v6(dest) != is_v6(via) {
+            error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "Rutten till `{dest}` via `{via}` blandar IPv4 och IPv6. Båda måste vara av samma slag."
+                ),
             );
         }
         let dev = r.dev.trim();

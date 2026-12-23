@@ -131,6 +131,10 @@ pub enum Edit {
     SetDevice {
         name: String,
         gateway: Option<String>,
+        /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
+        gateway6: Option<String>,
+        /// IPv6 på (sant) eller avstängt (falskt) i enheten.
+        ipv6: Option<bool>,
         forwarding: Option<bool>,
         nft: Option<String>,
         /// Bara för en nod med egen namnrymd: WAN-gränssnittet för NAT
@@ -619,8 +623,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("vid överträdelse {}", a.label()));
                 }
             }
+            // Stäng aldrig av eller på IPv6 i tysthet; säg hur man gör.
+            let v6_note = if addrs.iter().flatten().any(|a| crate::model::is_v6(a))
+                && t.node(target_node)
+                    .is_some_and(|n| n.creates_netns() && n.ns.disable_ipv6)
+            {
+                " Obs: IPv6 är avstängt i enheten, så adressen används inte förrän du slår på det (set_device med ipv6: true).".to_string()
+            } else {
+                String::new()
+            };
             Ok(format!(
-                "Ändrade {device} {iface}: {}.",
+                "Ändrade {device} {iface}: {}.{v6_note}",
                 if parts.is_empty() {
                     "inget".into()
                 } else {
@@ -631,6 +644,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetDevice {
             name,
             gateway,
+            gateway6,
+            ipv6,
             forwarding,
             nft,
             nat_iface,
@@ -732,6 +747,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Avbilden \"{i}\" är inget giltigt avbildsnamn (t.ex. alpine:latest).");
             }
             if (gateway.is_some()
+                || gateway6.is_some()
+                || ipv6.is_some()
                 || forwarding.is_some()
                 || nft.is_some()
                 || nat_iface.is_some()
@@ -742,7 +759,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && !kind.has_netns()
             {
                 bail!(
-                    "Gateway, vidarebefordran, brandvägg, WAN-gränssnitt, \
+                    "Gateway, IPv6, vidarebefordran, brandvägg, WAN-gränssnitt, \
                      portvidarebefordran och brandväggens zoner och regler gäller Pc, Router och \
                      Host, inte {}.",
                     kind.label()
@@ -1086,6 +1103,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Gatewayen \"{g}\" är ingen IP-adress.");
             }
+            if let Some(g) = gateway6
+                && !g.trim().is_empty()
+                && g.trim().parse::<std::net::Ipv6Addr>().is_err()
+            {
+                bail!("IPv6-gatewayen \"{g}\" är ingen IPv6-adress.");
+            }
             if let Some(g) = vm_gateway
                 && !g.trim().is_empty()
                 && g.trim().parse::<std::net::IpAddr>().is_err()
@@ -1168,6 +1191,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(g) = gateway {
                 n.ns.gateway = g.trim().to_string();
                 parts.push(format!("gateway \"{}\"", g.trim()));
+            }
+            if let Some(g) = gateway6 {
+                n.ns.gateway6 = g.trim().to_string();
+                parts.push(format!("IPv6-gateway \"{}\"", g.trim()));
+            }
+            if let Some(on) = ipv6 {
+                n.ns.disable_ipv6 = !*on;
+                parts.push(format!("IPv6 {}", if *on { "på" } else { "avstängt" }));
             }
             if let Some(f) = forwarding {
                 n.ns.forwarding = *f;
@@ -1716,7 +1747,8 @@ fn check_azure_route(s: &str) -> anyhow::Result<()> {
 
 fn check_cidr(s: &str) -> anyhow::Result<()> {
     let s = s.trim();
-    let bad = || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24).");
+    let bad =
+        || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24 eller fd00:10::5/64).");
     let (ip, len) = s.split_once('/').ok_or_else(bad)?;
     let ip: std::net::IpAddr = ip.parse().map_err(|_| bad())?;
     let len: u8 = len.parse().map_err(|_| bad())?;

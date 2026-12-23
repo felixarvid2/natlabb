@@ -27,7 +27,7 @@
 //! godkänner innan de görs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use anyhow::{Result, bail};
 
@@ -38,7 +38,7 @@ use crate::inspect::{LiveState, NsState, RouteEntry, RouteKind};
 use crate::ipsec;
 use crate::model::{
     FirewallAction, FirewallProto, LinkId, Node, NodeId, NodeKind, PortSecurity, PortSecurityAction,
-    ServiceEngine, Topology, VlanMode, mac_normalized,
+    ServiceEngine, Topology, VlanMode, is_v6, mac_normalized,
 };
 use crate::portsecurity;
 use crate::vpn;
@@ -69,6 +69,8 @@ pub enum Problem {
     VlanMismatch,
     /// En router på vägen vidarebefordrar inte (ip_forward = 0).
     ForwardingOff,
+    /// IPv6 är avstängt i en enhet som behöver det.
+    Ipv6Off,
     /// Brandväggsregler i en namnrymd på vägen kan stoppa trafiken.
     Firewall,
     /// Ingen port vidarebefordras (DNAT) till en intern adress bakom routern.
@@ -188,36 +190,60 @@ pub struct Trace {
 
 // ---------------------------------------------------------------- hjälpare
 
-type Key = (LinkId, NodeId, Option<u16>);
-
-fn parse_cidr(s: &str) -> Option<(Ipv4Addr, u8)> {
-    let (ip, len) = s.trim().split_once('/')?;
-    let len: u8 = len.trim().parse().ok()?;
-    (len <= 32).then_some((ip.trim().parse().ok()?, len))
-}
-
-fn mask(len: u8) -> u32 {
-    if len == 0 {
-        0
+fn unspecified(v6: bool) -> IpAddr {
+    if v6 {
+        std::net::Ipv6Addr::UNSPECIFIED.into()
     } else {
-        u32::MAX << (32 - u32::from(len))
+        Ipv4Addr::UNSPECIFIED.into()
     }
 }
 
-fn net_of(ip: Ipv4Addr, len: u8) -> u32 {
-    u32::from(ip) & mask(len)
+type Key = (LinkId, NodeId, Option<u16>);
+
+fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
+    let (ip, len) = s.trim().split_once('/')?;
+    let ip: IpAddr = ip.trim().parse().ok()?;
+    let len: u8 = len.trim().parse().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    (len <= max).then_some((ip, len))
 }
 
-fn contains(net: u32, len: u8, ip: Ipv4Addr) -> bool {
-    net_of(ip, len) == net & mask(len)
+fn net_of(ip: IpAddr, len: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(a) => {
+            let m = u32::MAX
+                .checked_shl(32u32.saturating_sub(u32::from(len)))
+                .unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(a) & m))
+        }
+        IpAddr::V6(a) => {
+            let m = u128::MAX
+                .checked_shl(128u32.saturating_sub(u32::from(len)))
+                .unwrap_or(0);
+            IpAddr::V6((u128::from(a) & m).into())
+        }
+    }
 }
 
-fn cidr(ip: Ipv4Addr, len: u8) -> String {
+/// Ligger `ip` i nätet? Olika adressfamiljer ger alltid falskt.
+fn contains(net: IpAddr, len: u8, ip: IpAddr) -> bool {
+    net.is_ipv4() == ip.is_ipv4() && net_of(ip, len) == net_of(net, len)
+}
+
+fn cidr(ip: IpAddr, len: u8) -> String {
     format!("{ip}/{len}")
 }
 
-fn net_str(net: u32, len: u8) -> String {
-    format!("{}/{len}", Ipv4Addr::from(net & mask(len)))
+fn net_str(net: IpAddr, len: u8) -> String {
+    format!("{}/{len}", net_of(net, len))
+}
+
+/// Den första IPv4-adressen (NAT, DHCP och tunnlar finns bara i IPv4).
+fn first_v4(addrs: &[(IpAddr, u8)]) -> Option<Ipv4Addr> {
+    addrs.iter().find_map(|a| match a.0 {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    })
 }
 
 /// Ett L3-gränssnitt (eller en gästs enda gränssnitt) i modellen.
@@ -230,7 +256,7 @@ struct If3 {
     name: String,
     /// Gränssnittet i modellen (föräldern för ett subgränssnitt).
     parent: String,
-    addrs: Vec<(Ipv4Addr, u8)>,
+    addrs: Vec<(IpAddr, u8)>,
     up: bool,
     /// Avläst: gränssnittet är nere i kärnan trots att det är på i ritningen.
     live_down: Option<String>,
@@ -245,7 +271,7 @@ impl If3 {
     }
 }
 
-fn parse_addrs(v: &[String]) -> Vec<(Ipv4Addr, u8)> {
+fn parse_addrs(v: &[String]) -> Vec<(IpAddr, u8)> {
     v.iter().filter_map(|a| parse_cidr(a)).collect()
 }
 
@@ -357,10 +383,8 @@ fn vpn_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
                 let (Some(egress), Some(oi)) = (own_if, other_if) else {
                     continue;
                 };
-                let (Some(local), Some(remote)) = (
-                    ifs[egress].addrs.first().map(|a| a.0),
-                    ifs[oi].addrs.first().map(|a| a.0),
-                ) else {
+                let (Some(local), Some(remote)) = (first_v4(&ifs[egress].addrs), first_v4(&ifs[oi].addrs))
+                else {
                     continue;
                 };
                 let networks = vpn::networks(&ps.vpn_networks)
@@ -415,10 +439,7 @@ fn ipsec_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
             let (Some(egress), Some(oi)) = (own_if, other_if) else {
                 continue;
             };
-            let (Some(local), Some(remote)) = (
-                ifs[egress].addrs.first().map(|a| a.0),
-                ifs[oi].addrs.first().map(|a| a.0),
-            ) else {
+            let (Some(local), Some(remote)) = (first_v4(&ifs[egress].addrs), first_v4(&ifs[oi].addrs)) else {
                 continue;
             };
             let networks = vpn::networks(&pn.ns.services[pi].vpn_networks)
@@ -477,6 +498,8 @@ fn set_device(
     Edit::SetDevice {
         name: name.into(),
         gateway,
+        gateway6: None,
+        ipv6: None,
         forwarding,
         nft: None,
         nat_iface: None,
@@ -527,12 +550,28 @@ fn set_device(
 
 fn edit_gateway(n: &Node, gw: &str) -> Option<Edit> {
     match n.kind {
+        NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container if is_v6(gw) => {
+            let mut e = set_device(&n.name, None, None, None);
+            if let Edit::SetDevice { gateway6, .. } = &mut e {
+                *gateway6 = Some(gw.to_string());
+            }
+            Some(e)
+        }
         NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
             Some(set_device(&n.name, Some(gw.to_string()), None, None))
         }
         NodeKind::Vm => Some(set_device(&n.name, None, None, Some(gw.to_string()))),
         _ => None,
     }
+}
+
+/// Slår på IPv6 i enheten (ta bort "Stäng av IPv6").
+fn edit_ipv6(name: &str) -> Edit {
+    let mut e = set_device(name, None, None, None);
+    if let Edit::SetDevice { ipv6, .. } = &mut e {
+        *ipv6 = Some(true);
+    }
+    e
 }
 
 fn edit_forwarding(name: &str) -> Edit {
@@ -601,9 +640,9 @@ fn nft_lines(nft: &str) -> Vec<String> {
 }
 
 struct Rt {
-    net: u32,
+    net: IpAddr,
     len: u8,
-    via: Option<Ipv4Addr>,
+    via: Option<IpAddr>,
     /// Index i `Ctx::ifs`.
     egress: usize,
     label: String,
@@ -629,7 +668,7 @@ struct VpnLink {
     /// Porten motorn lyssnar på.
     port: u16,
     /// Nät (nätverk och prefix) som den andra sidan routar genom tunneln.
-    networks: Vec<(u32, u8)>,
+    networks: Vec<(IpAddr, u8)>,
 }
 
 struct Ctx<'a> {
@@ -738,7 +777,13 @@ impl<'a> Ctx<'a> {
                     me.addrs = live_addrs;
                 }
             } else {
-                let mut a: Vec<_> = f.addrs.clone();
+                let off = self.t.node(f.node).is_some_and(|n| n.ns.disable_ipv6);
+                let mut a: Vec<_> = f
+                    .addrs
+                    .iter()
+                    .copied()
+                    .filter(|x| !(off && x.0.is_ipv6()))
+                    .collect();
                 let mut b = live_addrs.clone();
                 a.sort();
                 b.sort();
@@ -782,16 +827,20 @@ impl<'a> Ctx<'a> {
             let Some(sn) = self.t.node(sif.node) else { continue };
             for srv in &sn.ns.dhcp_servers {
                 if srv.iface == sif.name {
-                    let len = sif.addrs.first().map(|a| a.1).unwrap_or(24);
+                    let len = sif.addrs.iter().find(|a| a.0.is_ipv4()).map_or(24, |a| a.1);
                     return Some((sif.node, srv.clone(), len));
                 }
             }
             if let Some(relay) = &sn.ns.dhcp_relay
                 && relay.ifaces.iter().any(|x| x == &sif.name)
                 && let Ok(srv_ip) = relay.server.trim().parse::<Ipv4Addr>()
-                && let Some(giaddr) = sif.addrs.first()
+                && let Some(giaddr) = sif.addrs.iter().find(|a| a.0.is_ipv4())
             {
-                for owner in self.ifs.iter().filter(|x| x.addrs.iter().any(|a| a.0 == srv_ip)) {
+                for owner in self
+                    .ifs
+                    .iter()
+                    .filter(|x| x.addrs.iter().any(|a| a.0 == IpAddr::V4(srv_ip)))
+                {
                     let Some(on) = self.t.node(owner.node) else {
                         continue;
                     };
@@ -800,7 +849,7 @@ impl<'a> Ctx<'a> {
                             continue;
                         };
                         // Reläet väljer pool efter sin egen adress: poolen ska ligga i reläets nät.
-                        if contains(net_of(giaddr.0, giaddr.1), giaddr.1, start) {
+                        if contains(giaddr.0, giaddr.1, start.into()) {
                             return Some((owner.node, srv.clone(), giaddr.1));
                         }
                     }
@@ -814,7 +863,7 @@ impl<'a> Ctx<'a> {
         let mut used: HashMap<(NodeId, String), u32> = HashMap::new();
         let mut extra = Vec::new();
         for i in 0..self.ifs.len() {
-            if !self.ifs[i].dhcp || !self.ifs[i].addrs.is_empty() {
+            if !self.ifs[i].dhcp || first_v4(&self.ifs[i].addrs).is_some() {
                 continue;
             }
             let f = self.ifs[i].clone();
@@ -827,7 +876,7 @@ impl<'a> Ctx<'a> {
             let k = used.entry((sn, srv.iface.clone())).or_insert(0);
             let ip = Ipv4Addr::from(u32::from(start) + *k);
             *k += 1;
-            self.ifs[i].addrs = vec![(ip, len)];
+            self.ifs[i].addrs.insert(0, (ip.into(), len));
             self.ifs[i].assumed = true;
             if let Ok(g) = srv.gateway.trim().parse::<Ipv4Addr>() {
                 self.dhcp_gw.insert(i, g);
@@ -841,7 +890,7 @@ impl<'a> Ctx<'a> {
                         "{} {} får sin adress med DHCP. Jag antar {} (första lediga i poolen på {}).",
                         self.name(f.node),
                         f.name,
-                        cidr(ip, len),
+                        cidr(ip.into(), len),
                         self.name(sn)
                     ),
                 )
@@ -877,18 +926,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// Ligger `dst` i ett nät som `n` är direkt ansluten till?
-    fn net_of_node(&self, n: NodeId, dst: Ipv4Addr) -> bool {
-        self.node_ifs(n).iter().any(|i| {
-            self.ifs[*i]
-                .addrs
-                .iter()
-                .any(|a| contains(net_of(a.0, a.1), a.1, dst))
-        })
+    fn net_of_node(&self, n: NodeId, dst: IpAddr) -> bool {
+        self.node_ifs(n)
+            .iter()
+            .any(|i| self.ifs[*i].addrs.iter().any(|a| contains(a.0, a.1, dst)))
     }
 
     /// Finns det en maskin (inte en router eller switch) i nätet förutom `n`?
     /// Bara sådana nät är värda en rutt genom tunneln.
-    fn net_has_guest(&self, n: NodeId, net: u32, len: u8) -> bool {
+    fn net_has_guest(&self, n: NodeId, net: IpAddr, len: u8) -> bool {
         self.ifs.iter().any(|f| {
             f.node != n
                 && self.t.node(f.node).is_some_and(|x| {
@@ -905,13 +951,20 @@ impl<'a> Ctx<'a> {
         (0..self.ifs.len()).filter(|i| self.ifs[*i].node == n).collect()
     }
 
-    fn owns(&self, n: NodeId, ip: Ipv4Addr) -> bool {
+    fn owns(&self, n: NodeId, ip: IpAddr) -> bool {
         self.ifs
             .iter()
             .any(|f| f.node == n && f.addrs.iter().any(|a| a.0 == ip))
     }
 
-    fn forwards(&self, n: NodeId) -> bool {
+    /// Är IPv6 avstängt i noden (så att inga IPv6-paket går genom den)?
+    fn v6_off(&self, n: NodeId) -> bool {
+        self.t
+            .node(n)
+            .is_some_and(|x| x.creates_netns() && x.ns.disable_ipv6)
+    }
+
+    fn forwards(&self, n: NodeId, v6: bool) -> bool {
         let Some(node) = self.t.node(n) else { return false };
         if !matches!(
             node.kind,
@@ -920,24 +973,20 @@ impl<'a> Ctx<'a> {
             return false;
         }
         self.live_ns(n)
-            .and_then(|s| s.forwarding)
+            .and_then(|s| if v6 { s.forwarding6 } else { s.forwarding })
             .unwrap_or(node.ns.forwarding)
     }
 
     /// Rutter i noden: de avlästa om nätet är byggt, annars från ritningen.
     /// Andra värdet: rutter i ritningen vars gateway inte går att nå.
-    fn routes(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, Ipv4Addr)>) {
+    fn routes(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, IpAddr)>) {
         let mine = self.node_ifs(n);
-        let on_link = |via: Ipv4Addr, dev: Option<&str>| -> Option<usize> {
+        let off = self.v6_off(n);
+        let on_link = |via: IpAddr, dev: Option<&str>| -> Option<usize> {
             mine.iter()
                 .copied()
                 .filter(|i| dev.is_none_or(|d| self.ifs[*i].name == d))
-                .find(|i| {
-                    self.ifs[*i]
-                        .addrs
-                        .iter()
-                        .any(|a| contains(net_of(a.0, a.1), a.1, via))
-                })
+                .find(|i| self.ifs[*i].addrs.iter().any(|a| contains(a.0, a.1, via)))
         };
         let mut rts = Vec::new();
         let mut bad = Vec::new();
@@ -947,16 +996,16 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .filter(|r| r.table.is_empty() || r.table == "main")
             {
+                let via = r.via.parse::<IpAddr>().ok();
                 let (net, len) = if r.dst == "default" {
-                    (0, 0)
+                    (unspecified(via.is_some_and(|v| v.is_ipv6())), 0)
                 } else if let Some((ip, len)) = parse_cidr(&r.dst) {
                     (net_of(ip, len), len)
-                } else if let Ok(ip) = r.dst.parse::<Ipv4Addr>() {
-                    (u32::from(ip), 32)
+                } else if let Ok(ip) = r.dst.parse::<IpAddr>() {
+                    (ip, if ip.is_ipv4() { 32 } else { 128 })
                 } else {
                     continue;
                 };
-                let via = r.via.parse::<Ipv4Addr>().ok();
                 let dev = (!r.dev.is_empty()).then_some(r.dev.as_str());
                 // En rutt genom en VPN-tunnel går ut på kabeln till den andra
                 // gatewayn, oavsett vad kärnan kallar gränssnittet (`wg0`/`tun0`).
@@ -973,7 +1022,7 @@ impl<'a> Ctx<'a> {
                     rts.push(Rt {
                         net,
                         len,
-                        via: Some(v.remote),
+                        via: Some(v.remote.into()),
                         egress: v.egress,
                         label: format!("rutt {} via {}", r.dst, self.vpn_text(v)),
                         connected: false,
@@ -1011,7 +1060,7 @@ impl<'a> Ctx<'a> {
             return (rts, bad);
         };
         for &i in &mine {
-            for a in &self.ifs[i].addrs {
+            for a in self.ifs[i].addrs.iter().filter(|a| !(off && a.0.is_ipv6())) {
                 rts.push(Rt {
                     net: net_of(a.0, a.1),
                     len: a.1,
@@ -1027,14 +1076,17 @@ impl<'a> Ctx<'a> {
                 });
             }
         }
-        let mut add = |dst: &str, via: Option<Ipv4Addr>, dev: Option<&str>, what: &str| {
-            let (net, len) = if dst == "default" || dst == "0.0.0.0/0" {
-                (0, 0)
+        let mut add = |dst: &str, via: Option<IpAddr>, dev: Option<&str>, what: &str| {
+            let (net, len) = if dst == "default" {
+                (unspecified(via.is_some_and(|v| v.is_ipv6())), 0)
             } else if let Some((ip, len)) = parse_cidr(dst) {
                 (net_of(ip, len), len)
             } else {
                 return;
             };
+            if off && net.is_ipv6() {
+                return;
+            }
             let egress = match via {
                 Some(v) => on_link(v, dev),
                 None => mine
@@ -1081,8 +1133,10 @@ impl<'a> Ctx<'a> {
                 }
             }
             _ => {
-                if let Ok(g) = node.ns.gateway.trim().parse() {
-                    add("default", Some(g), None, "gateway");
+                for g in [&node.ns.gateway, &node.ns.gateway6] {
+                    if let Ok(g) = g.trim().parse() {
+                        add("default", Some(g), None, "gateway");
+                    }
                 }
                 for r in &node.ns.routes {
                     let via = r.via.trim().parse().ok();
@@ -1095,7 +1149,7 @@ impl<'a> Ctx<'a> {
                     {
                         add(
                             "default",
-                            Some(*g),
+                            Some(IpAddr::V4(*g)),
                             Some(&self.ifs[i].name.clone()),
                             "DHCP, antagen",
                         );
@@ -1113,7 +1167,7 @@ impl<'a> Ctx<'a> {
                 rts.push(Rt {
                     net,
                     len,
-                    via: Some(v.remote),
+                    via: Some(v.remote.into()),
                     egress: v.egress,
                     label: format!("rutt {} via {}", net_str(net, len), self.vpn_text(v)),
                     connected: false,
@@ -1138,12 +1192,15 @@ impl<'a> Ctx<'a> {
                 .any(|r: &RouteEntry| r.dst == dst && r.via == via)
         };
         let mut out = Vec::new();
-        if !node.ns.gateway.trim().is_empty() && !has("default", node.ns.gateway.trim()) {
-            out.push(format!("default via {}", node.ns.gateway.trim()));
+        let off = self.v6_off(n);
+        for gw in [node.ns.gateway.trim(), node.ns.gateway6.trim()] {
+            if !gw.is_empty() && !(off && is_v6(gw)) && !has("default", gw) {
+                out.push(format!("default via {gw}"));
+            }
         }
         for r in &node.ns.routes {
             let dst = r.dest.trim();
-            if dst.is_empty() {
+            if dst.is_empty() || (off && (is_v6(dst) || is_v6(&r.via))) {
                 continue;
             }
             let ok = ns.routes.iter().any(|k: &RouteEntry| {
@@ -1249,7 +1306,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn join_cidrs_t(v: &[(Ipv4Addr, u8)]) -> String {
+fn join_cidrs_t(v: &[(IpAddr, u8)]) -> String {
     if v.is_empty() {
         "(ingen adress)".into()
     } else {
@@ -1269,9 +1326,9 @@ struct Walk {
     stopped: Option<NodeId>,
     reached: Option<NodeId>,
     /// Källadressen på första gränssnittet (för svarsvägen).
-    src_ip: Option<Ipv4Addr>,
+    src_ip: Option<IpAddr>,
     /// Källadressen just nu, som källNAT kan skriva om på vägen ut.
-    src_now: Option<Ipv4Addr>,
+    src_now: Option<IpAddr>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1310,10 +1367,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// Routern i segmentet (om det finns en) vars adress kan vara gateway för `i`.
-    fn router_gateway_for(&self, i: usize) -> Option<(NodeId, Ipv4Addr)> {
+    fn router_gateway_for(&self, i: usize, v6: bool) -> Option<(NodeId, IpAddr)> {
         let f = &self.ifs[i];
         let seg = *self.seg_of.get(&f.key())?;
-        let (a, len) = *f.addrs.first()?;
+        let (a, len) = *f.addrs.iter().find(|a| a.0.is_ipv6() == v6)?;
         for e in &self.segs[seg].ends {
             let Some(o) = self.ifs.iter().find(|x| x.key() == *e) else {
                 continue;
@@ -1321,7 +1378,7 @@ impl<'a> Ctx<'a> {
             if o.node == f.node || !self.t.node(o.node).is_some_and(|n| n.kind == NodeKind::Router) {
                 continue;
             }
-            if let Some(ra) = o.addrs.iter().find(|ra| contains(net_of(a, len), len, ra.0)) {
+            if let Some(ra) = o.addrs.iter().find(|ra| contains(a, len, ra.0)) {
                 return Some((o.node, ra.0));
             }
         }
@@ -1335,7 +1392,7 @@ impl<'a> Ctx<'a> {
         if self.ifs[e].name != wan {
             return None;
         }
-        self.ifs[e].addrs.first().map(|a| a.0)
+        first_v4(&self.ifs[e].addrs)
     }
 
     /// En vidarebefordrad port (DNAT) som gäller när paketet kommer in på
@@ -1350,7 +1407,7 @@ impl<'a> Ctx<'a> {
         let on_wan = self
             .ifs
             .iter()
-            .any(|f| f.node == n && f.name == wan && f.addrs.iter().any(|a| a.0 == dst));
+            .any(|f| f.node == n && f.name == wan && f.addrs.iter().any(|a| a.0 == IpAddr::V4(dst)));
         if !on_wan {
             return None;
         }
@@ -1380,7 +1437,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Ett fynd om en WAN-adress som ingen port vidarebefordrar.
-    fn not_forwarded(&self, n: NodeId, dst: Ipv4Addr) -> Finding {
+    fn not_forwarded(&self, n: NodeId, dst: IpAddr) -> Finding {
         let nm = self.name(n);
         let mut ev: Vec<String> = self
             .t
@@ -1426,8 +1483,8 @@ impl<'a> Ctx<'a> {
         v: &firewall::Verdict,
         in_name: &str,
         out_name: &str,
-        src: Ipv4Addr,
-        dst: Ipv4Addr,
+        src: IpAddr,
+        dst: IpAddr,
     ) -> Finding {
         let nm = self.name(n);
         let between = format!("{src} -> {dst} in på {in_name} och ut på {out_name}");
@@ -1471,7 +1528,7 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    fn walk(&self, start: NodeId, dst: Ipv4Addr, dst_node: Option<NodeId>, ret: bool) -> Walk {
+    fn walk(&self, start: NodeId, dst: IpAddr, dst_node: Option<NodeId>, ret: bool) -> Walk {
         let mut w = Walk {
             hops: Vec::new(),
             findings: Vec::new(),
@@ -1484,6 +1541,7 @@ impl<'a> Ctx<'a> {
         let mut prev: Option<NodeId> = None;
         let mut in_name = String::new();
         let mut dst = dst;
+        let v6 = dst.is_ipv6();
         // En portvidarebefordran skriver bara om målet en gång.
         let mut translated = false;
         let mut ttl = 32;
@@ -1530,19 +1588,48 @@ impl<'a> Ctx<'a> {
                 w.stopped = Some(cur);
                 return w;
             }
+            if v6 && self.v6_off(cur) {
+                w.findings.push(
+                    verified(
+                        Problem::Ipv6Off,
+                        Some(cur),
+                        format!("IPv6 är avstängt i {nm}, så trafiken till {dst} stannar där."),
+                    )
+                    .with(
+                        vec![format!("{nm}: \"Stäng av IPv6\" är ikryssat")],
+                        &format!("Slå på IPv6 i {nm}."),
+                        vec![edit_ipv6(&nm)],
+                    ),
+                );
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: "IPv6 är avstängt".into(),
+                    nat: None,
+                    firewall: fw.clone(),
+                    tunnel: None,
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
             // En vidarebefordrad port (DNAT) skriver om målet innan routern
             // skickar vidare paketet inåt.
             let mut nat: Option<Nat> = None;
             let mut nat_note = String::new();
             if self.owns(cur, dst) {
-                if !translated && let Some((to, wan_port, int_port)) = self.dnat(cur, dst, &in_name) {
+                if !translated
+                    && let IpAddr::V4(to_wan) = dst
+                    && let Some((to, wan_port, int_port)) = self.dnat(cur, to_wan, &in_name)
+                {
                     nat_note = format!("DNAT {dst}:{wan_port} -> {to}:{int_port}");
                     nat = Some(Nat {
                         src: None,
                         dst: Some(to),
                         port: wan_port,
                     });
-                    dst = to;
+                    dst = to.into();
                     translated = true;
                 } else {
                     // WAN-adressen svarar routern själv när ingen port
@@ -1565,7 +1652,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             // Mellanled måste vidarebefordra.
-            if cur != start && !self.forwards(cur) {
+            if cur != start && !self.forwards(cur, v6) {
                 let is_guest = self.t.node(cur).is_some_and(|n| n.kind.is_single_iface());
                 let mut f = if is_guest {
                     verified(
@@ -1585,10 +1672,18 @@ impl<'a> Ctx<'a> {
                     )
                 };
                 if !is_guest {
-                    let live = self.live_ns(cur).and_then(|s| s.forwarding).is_some();
+                    let live = self
+                        .live_ns(cur)
+                        .and_then(|s| if v6 { s.forwarding6 } else { s.forwarding })
+                        .is_some();
+                    let key = if v6 {
+                        "net.ipv6.conf.all.forwarding"
+                    } else {
+                        "net.ipv4.ip_forward"
+                    };
                     f = f.with(
                         vec![if live {
-                            "net.ipv4.ip_forward = 0 (avläst)".into()
+                            format!("{key} = 0 (avläst)")
                         } else {
                             format!("{nm}: vidarebefordran är av i ritningen")
                         }],
@@ -1711,7 +1806,11 @@ impl<'a> Ctx<'a> {
                 action: TunnelAction::Encap,
             });
             if w.src_ip.is_none() && cur == start {
-                w.src_ip = self.ifs[e].addrs.first().map(|a| a.0);
+                w.src_ip = self.ifs[e]
+                    .addrs
+                    .iter()
+                    .find(|a| a.0.is_ipv6() == v6)
+                    .map(|a| a.0);
                 w.src_now = w.src_ip;
             }
             let ename = self.ifs[e].name.clone();
@@ -1750,9 +1849,9 @@ impl<'a> Ctx<'a> {
                 }
             }
             // KällNAT (masquerade) ut genom WAN: källadressen blir WAN-adressen.
-            if let Some(wan_ip) = self.masquerade(cur, e) {
-                let old = w.src_now.unwrap_or(wan_ip);
-                if old != wan_ip {
+            if !v6 && let Some(wan_ip) = self.masquerade(cur, e) {
+                let old = w.src_now.unwrap_or(wan_ip.into());
+                if old != IpAddr::V4(wan_ip) {
                     let text = format!("källNAT {old} -> {wan_ip}");
                     nat_note = if nat_note.is_empty() {
                         text
@@ -1763,7 +1862,7 @@ impl<'a> Ctx<'a> {
                         src: Some(wan_ip),
                         ..nat.clone().unwrap_or_default()
                     });
-                    w.src_now = Some(wan_ip);
+                    w.src_now = Some(wan_ip.into());
                 }
             }
             if let Some(f) = self.down_finding(e) {
@@ -1837,13 +1936,10 @@ impl<'a> Ctx<'a> {
             let o = self.ifs[oi].clone();
             // Nätmask: båda ändarna måste hålla med om att de är i samma nät.
             if let (Some(a), Some(b)) = (
-                self.ifs[e]
-                    .addrs
-                    .iter()
-                    .find(|a| contains(net_of(a.0, a.1), a.1, nh)),
+                self.ifs[e].addrs.iter().find(|a| contains(a.0, a.1, nh)),
                 o.addrs.iter().find(|b| b.0 == nh),
             ) && a.1 != b.1
-                && (!contains(net_of(b.0, b.1), b.1, a.0) || !contains(net_of(a.0, a.1), a.1, b.0))
+                && (!contains(b.0, b.1, a.0) || !contains(a.0, a.1, b.0))
             {
                 w.findings.push(
                     verified(
@@ -1980,7 +2076,7 @@ impl<'a> Ctx<'a> {
     /// Ett fynd om en VPN-tunnel som förklarar varför `cur` saknar rutt till
     /// `dst`: tunneln är inte uppe, nycklarna matchar inte, eller den andra
     /// sidan routar inte nätet genom tunneln.
-    fn vpn_no_route(&self, cur: NodeId, dst: Ipv4Addr) -> Option<Finding> {
+    fn vpn_no_route(&self, cur: NodeId, dst: IpAddr) -> Option<Finding> {
         let node = self.t.node(cur)?;
         let nm = &node.name;
         for s in node.ns.services.iter() {
@@ -2080,7 +2176,7 @@ impl<'a> Ctx<'a> {
                     let a = self.ifs[i]
                         .addrs
                         .iter()
-                        .find(|a| contains(net_of(a.0, a.1), a.1, dst) && net_of(a.0, a.1) != 0)?;
+                        .find(|a| contains(a.0, a.1, dst) && a.1 != 0)?;
                     Some((net_of(a.0, a.1), a.1))
                 });
                 if let Some((net, len)) = behind {
@@ -2311,7 +2407,7 @@ impl<'a> Ctx<'a> {
                         }
                         for a in &self.ifs[i].addrs {
                             let (net, len) = (net_of(a.0, a.1), a.1);
-                            if net == 0 || !self.net_has_guest(n.id, net, len) {
+                            if len == 0 || !self.net_has_guest(n.id, net, len) {
                                 continue;
                             }
                             let routed = vpn::networks(&s.vpn_networks)
@@ -2421,7 +2517,7 @@ impl<'a> Ctx<'a> {
     /// Ett fynd om en IPsec-tunnel som förklarar varför `cur` saknar rutt till
     /// `dst`: tunneln är inte uppe, den andra sidan har en annan motor, eller
     /// nätet finns inte bland näten bakom den andra gatewayn (trafikväljarna).
-    fn ipsec_no_route(&self, cur: NodeId, dst: Ipv4Addr) -> Option<Finding> {
+    fn ipsec_no_route(&self, cur: NodeId, dst: IpAddr) -> Option<Finding> {
         let node = self.t.node(cur)?;
         let nm = &node.name;
         let si = ipsec::service_index(node)?;
@@ -2473,7 +2569,7 @@ impl<'a> Ctx<'a> {
                 let a = self.ifs[i]
                     .addrs
                     .iter()
-                    .find(|a| contains(net_of(a.0, a.1), a.1, dst) && net_of(a.0, a.1) != 0)?;
+                    .find(|a| contains(a.0, a.1, dst) && a.1 != 0)?;
                 Some((net_of(a.0, a.1), a.1))
             });
             if let Some((net, len)) = behind {
@@ -2621,7 +2717,7 @@ impl<'a> Ctx<'a> {
                     }
                     for a in &self.ifs[i].addrs {
                         let (net, len) = (net_of(a.0, a.1), a.1);
-                        if net == 0 || !self.net_has_guest(n.id, net, len) {
+                        if len == 0 || !self.net_has_guest(n.id, net, len) {
                             continue;
                         }
                         let listed = vpn::networks(&s.vpn_networks)
@@ -2685,9 +2781,9 @@ impl<'a> Ctx<'a> {
         &self,
         w: &mut Walk,
         cur: NodeId,
-        dst: Ipv4Addr,
+        dst: IpAddr,
         dst_node: Option<NodeId>,
-        bad: &[(String, Ipv4Addr)],
+        bad: &[(String, IpAddr)],
         ret: bool,
     ) {
         let nm = self.name(cur);
@@ -2758,7 +2854,8 @@ impl<'a> Ctx<'a> {
                         let net = net_str(net_of(bn.0, bn.1), bn.1);
                         let mut fix = vec![];
                         let mut text = format!("Byt adress på {nm} {} så att den ligger i {net}.", a.name);
-                        if let Some(sug) = addressing::suggest_in_subnet(self.t, &net, false)
+                        if dst.is_ipv4()
+                            && let Some(sug) = addressing::suggest_in_subnet(self.t, &net, false)
                             && a.vid.is_none()
                             && self.t.node(cur).is_some_and(|n| {
                                 matches!(
@@ -2803,7 +2900,7 @@ impl<'a> Ctx<'a> {
             let mut text = "Använd en gateway i samma nät som gränssnittet.".to_string();
             let mut fix = vec![];
             for &i2 in &mine {
-                if let Some((rn, ra)) = self.router_gateway_for(i2) {
+                if let Some((rn, ra)) = self.router_gateway_for(i2, via.is_ipv6()) {
                     text = format!("Använd routern {} ({ra}) som gateway.", self.name(rn));
                     if dest == "default" {
                         fix = self
@@ -2847,7 +2944,7 @@ impl<'a> Ctx<'a> {
         let mut text = format!("Lägg till en rutt till {dst} eller en standardgateway i {nm}.");
         let mut fix = vec![];
         for &i in &mine {
-            if let Some((rn, ra)) = self.router_gateway_for(i) {
+            if let Some((rn, ra)) = self.router_gateway_for(i, dst.is_ipv6()) {
                 text = format!("Sätt {} ({ra}) som standardgateway i {nm}.", self.name(rn));
                 if let Some(n) = self.t.node(cur) {
                     fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
@@ -2865,8 +2962,8 @@ impl<'a> Ctx<'a> {
         w: &mut Walk,
         cur: NodeId,
         e: usize,
-        nh: Ipv4Addr,
-        dst: Ipv4Addr,
+        nh: IpAddr,
+        dst: IpAddr,
         dst_node: Option<NodeId>,
         rt: &Rt,
     ) {
@@ -2953,7 +3050,7 @@ impl<'a> Ctx<'a> {
         } else {
             let mut text = "Använd adressen till en router i samma nät som gateway.".to_string();
             let mut fix = vec![];
-            if let Some((rn, ra)) = self.router_gateway_for(e) {
+            if let Some((rn, ra)) = self.router_gateway_for(e, nh.is_ipv6()) {
                 text = format!("Sätt {} ({ra}) som gateway i {nm}.", self.name(rn));
                 if rt.len == 0
                     && let Some(n) = self.t.node(cur)
@@ -2962,7 +3059,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             w.findings.push(
-                verified(Problem::WrongGateway, Some(cur), format!("Ingen enhet i {nm}s nät har gateway-adressen {nh}, så {nm} kan inte skicka vidare till {dst}."))
+                verified(Problem::WrongGateway, Some(cur), format!("Ingen enhet i {nm}s nät har gateway-adressen {nh}, så {nm} kan inte skicka vidare till {dst}{}.", if nh.is_ipv6() { " (ingen svarar på grannfrågan, ND)" } else { "" }))
                     .with(vec![format!("{nm}: {}", rt.label), self.describe_if(e)], &text, fix),
             );
         }
@@ -3017,7 +3114,11 @@ pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
         .collect();
     for (dst, via) in bad {
         out.push(RouteEntry {
-            dst: if dst == "0.0.0.0/0" { "default".into() } else { dst },
+            dst: if dst == "0.0.0.0/0" || dst == "::/0" {
+                "default".into()
+            } else {
+                dst
+            },
             via: via.to_string(),
             dev: String::new(),
             proto: "static".into(),
@@ -3045,7 +3146,7 @@ pub fn resolve_target_live(
     // Med DHCP-klienternas adresser (avlästa eller antagna), så att de också går att peka ut.
     let ifs = Ctx::new(t, live).ifs;
     let bare = target.split('/').next().unwrap_or(target);
-    if let Ok(ip) = bare.parse::<Ipv4Addr>() {
+    if let Ok(ip) = bare.parse::<IpAddr>() {
         let owner = ifs
             .iter()
             .find(|f| f.addrs.iter().any(|a| a.0 == ip))
@@ -3053,13 +3154,16 @@ pub fn resolve_target_live(
         return Ok((ip.to_string(), owner));
     }
     let Some(id) = node_by_name(t, target) else {
-        bail!("Hittar ingen enhet som heter `{target}`, och det är ingen IPv4-adress.");
+        bail!("Hittar ingen enhet som heter `{target}`, och det är ingen IP-adress.");
     };
-    match ifs
-        .iter()
-        .find_map(|f| (f.node == id).then(|| f.addrs.first().copied()).flatten())
-    {
-        Some((ip, _)) => Ok((ip.to_string(), Some(id))),
+    // IPv4 går före när noden har båda; en IPv6-adress pekas ut med adressen.
+    let mine = || {
+        ifs.iter()
+            .filter(|f| f.node == id)
+            .flat_map(|f| f.addrs.iter().map(|a| a.0))
+    };
+    match mine().find(IpAddr::is_ipv4).or_else(|| mine().next()) {
+        Some(ip) => Ok((ip.to_string(), Some(id))),
         None => bail!("`{target}` har ingen adress att pinga. Ge den en adress först."),
     }
 }
@@ -3088,7 +3192,7 @@ fn trace_with(
         bail!("Startnoden finns inte.");
     }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
-    let dst: Ipv4Addr = to_ip.parse()?;
+    let dst: IpAddr = to_ip.parse()?;
     let ctx = Ctx::new(t, live);
     let mut walk = ctx.walk(from, dst, to_node, established);
     let mut findings = std::mem::take(&mut walk.findings);
@@ -3267,28 +3371,54 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
 
     // Gateway utanför sitt nät / ingen svarar.
     for n in &t.nodes {
-        let gw = match n.kind {
-            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => n.ns.gateway.trim(),
-            NodeKind::Vm => n.vm.gateway.trim(),
-            _ => "",
-        };
-        let Ok(g) = gw.parse::<Ipv4Addr>() else { continue };
+        if n.creates_netns() && n.ns.disable_ipv6 && t.uses_ipv6(n.id) {
+            out.push(
+                verified(
+                    Problem::Ipv6Off,
+                    Some(n.id),
+                    format!(
+                        "{} har IPv6-inställningar, men IPv6 är avstängt i enheten.",
+                        n.name
+                    ),
+                )
+                .with(
+                    vec![format!("{}: \"Stäng av IPv6\" är ikryssat", n.name)],
+                    &format!("Slå på IPv6 i {}.", n.name),
+                    vec![edit_ipv6(&n.name)],
+                ),
+            );
+        }
+    }
+    let gateways = t.nodes.iter().flat_map(|n| {
+        match n.kind {
+            NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
+                vec![n.ns.gateway.trim(), n.ns.gateway6.trim()]
+            }
+            NodeKind::Vm => vec![n.vm.gateway.trim()],
+            _ => vec![],
+        }
+        .into_iter()
+        .filter_map(move |g| Some((n, g.parse::<IpAddr>().ok()?)))
+    });
+    for (n, g) in gateways {
+        let v6 = g.is_ipv6();
+        if v6 && ctx.v6_off(n.id) {
+            continue;
+        }
         let mine = ctx.node_ifs(n.id);
         if mine.iter().all(|i| ctx.ifs[*i].addrs.is_empty()) {
             continue;
         }
-        let local = mine.iter().copied().find(|i| {
-            ctx.ifs[*i]
-                .addrs
-                .iter()
-                .any(|a| contains(net_of(a.0, a.1), a.1, g))
-        });
+        let local = mine
+            .iter()
+            .copied()
+            .find(|i| ctx.ifs[*i].addrs.iter().any(|a| contains(a.0, a.1, g)));
         match local {
             None => {
                 let mut text = "Använd en gateway i samma nät som gränssnittet.".to_string();
                 let mut fix = vec![];
                 for &i in &mine {
-                    if let Some((rn, ra)) = ctx.router_gateway_for(i) {
+                    if let Some((rn, ra)) = ctx.router_gateway_for(i, v6) {
                         text = format!("Använd routern {} ({ra}) som gateway.", ctx.name(rn));
                         fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
                         break;
@@ -3321,7 +3451,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 if owner.is_none() && !ctx.ifs[i].dhcp {
                     let mut text = "Sätt gatewayen till adressen på routern i nätet.".to_string();
                     let mut fix = vec![];
-                    if let Some((rn, ra)) = ctx.router_gateway_for(i) {
+                    if let Some((rn, ra)) = ctx.router_gateway_for(i, v6) {
                         text = format!("Använd routern {} ({ra}) som gateway.", ctx.name(rn));
                         fix = edit_gateway(n, &ra.to_string()).into_iter().collect();
                     }
@@ -3343,30 +3473,24 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
     }
 
     // Nätmask och nät per segment.
-    for (si, seg) in ctx.segs.iter().enumerate() {
+    for (seg, v6) in ctx.segs.iter().flat_map(|s| [(s, false), (s, true)]) {
+        let first = |i: usize| ctx.ifs[i].addrs.iter().find(|a| a.0.is_ipv6() == v6).copied();
         let ends: Vec<usize> = seg
             .ends
             .iter()
             .filter_map(|k| ctx.if_of(*k))
-            .filter(|i| !ctx.ifs[*i].addrs.is_empty())
+            .filter(|i| first(*i).is_some())
             .collect();
         if ends.len() < 2 {
             continue;
         }
-        let mut count: HashMap<(u32, u8), usize> = HashMap::new();
-        for &i in &ends {
-            let a = ctx.ifs[i].addrs[0];
-            *count.entry((net_of(a.0, a.1), a.1)).or_default() += 1;
-        }
-        if count.len() > 1 {
-            let nets: Vec<String> = count.keys().map(|(n, l)| net_str(*n, *l)).collect();
-            let same_ip_net = count
-                .keys()
-                .map(|(n, l)| net_of(Ipv4Addr::from(*n), (*l).min(24)))
-                .collect::<BTreeSet<_>>()
-                .len()
-                == 1;
-            let _ = (si, same_ip_net);
+        let nets: BTreeSet<(IpAddr, u8)> = ends
+            .iter()
+            .filter_map(|&i| first(i))
+            .map(|a| (net_of(a.0, a.1), a.1))
+            .collect();
+        if nets.len() > 1 {
+            let nets: Vec<String> = nets.iter().map(|(n, l)| net_str(*n, *l)).collect();
             out.push(
                 verified(
                     Problem::WrongMask,
@@ -3387,13 +3511,22 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
 
     // Routrar utan vidarebefordran.
     for n in t.nodes.iter().filter(|n| n.kind == NodeKind::Router) {
-        let nets: BTreeSet<(u32, u8)> = ctx
-            .node_ifs(n.id)
-            .iter()
-            .flat_map(|i| ctx.ifs[*i].addrs.iter().map(|a| (net_of(a.0, a.1), a.1)))
-            .collect();
-        if nets.len() >= 2 && !ctx.forwards(n.id) {
-            let live_no = ctx.live_ns(n.id).and_then(|s| s.forwarding) == Some(false);
+        let nets_of = |v6: bool| -> BTreeSet<(IpAddr, u8)> {
+            ctx.node_ifs(n.id)
+                .iter()
+                .flat_map(|i| ctx.ifs[*i].addrs.iter().map(|a| (net_of(a.0, a.1), a.1)))
+                .filter(|a| a.0.is_ipv6() == v6 && !(v6 && ctx.v6_off(n.id)))
+                .collect()
+        };
+        let stopped = [false, true]
+            .into_iter()
+            .find(|v6| nets_of(*v6).len() >= 2 && !ctx.forwards(n.id, *v6));
+        if let Some(v6) = stopped {
+            let nets = nets_of(v6);
+            let live_no = ctx
+                .live_ns(n.id)
+                .and_then(|s| if v6 { s.forwarding6 } else { s.forwarding })
+                == Some(false);
             out.push(
                 verified(
                     Problem::ForwardingOff,
@@ -3406,7 +3539,11 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 )
                 .with(
                     vec![if live_no {
-                        "net.ipv4.ip_forward = 0 (avläst)".into()
+                        if v6 {
+                            "net.ipv6.conf.all.forwarding = 0 (avläst)".into()
+                        } else {
+                            "net.ipv4.ip_forward = 0 (avläst)".into()
+                        }
                     } else {
                         format!("{}: vidarebefordran är av i ritningen", n.name)
                     }],
@@ -3428,11 +3565,12 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             if sa == sb || fa.addrs.is_empty() || fb.addrs.is_empty() || fa.node == fb.node {
                 continue;
             }
-            let (x, y) = (fa.addrs[0], fb.addrs[0]);
-            if net_of(x.0, x.1) != net_of(y.0, y.1)
-                || x.1 != y.1
-                || ctx.seg_switches(sa).is_disjoint(&ctx.seg_switches(sb))
-            {
+            let same_net = fa.addrs.iter().any(|x| {
+                fb.addrs
+                    .iter()
+                    .any(|y| x.1 == y.1 && net_of(x.0, x.1) == net_of(y.0, y.1))
+            });
+            if !same_net || ctx.seg_switches(sa).is_disjoint(&ctx.seg_switches(sb)) {
                 continue;
             }
             if !seen_pairs.insert((sa.min(sb), sa.max(sb))) {
@@ -3575,7 +3713,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             ) else {
                 continue;
             };
-            let Some(&(ip, len)) = ctx.ifs[si].addrs.first() else {
+            let Some(&(ip, len)) = ctx.ifs[si].addrs.iter().find(|x| x.0.is_ipv4()) else {
                 continue;
             };
             // En server bakom ett relä väljer pool efter reläets nät.
@@ -3584,17 +3722,17 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                     r.server
                         .trim()
                         .parse::<Ipv4Addr>()
-                        .is_ok_and(|sip| ctx.owns(n.id, sip))
+                        .is_ok_and(|sip| ctx.owns(n.id, sip.into()))
                         && ctx.node_ifs(rn.id).iter().any(|&ri| {
                             let f = &ctx.ifs[ri];
                             r.ifaces.contains(&f.name)
-                                && f.addrs.first().is_some_and(|x| {
-                                    contains(net_of(x.0, x.1), x.1, a) && contains(net_of(x.0, x.1), x.1, b)
+                                && f.addrs.iter().find(|x| x.0.is_ipv4()).is_some_and(|x| {
+                                    contains(x.0, x.1, a.into()) && contains(x.0, x.1, b.into())
                                 })
                         })
                 })
             });
-            if !relayed && (!contains(net_of(ip, len), len, a) || !contains(net_of(ip, len), len, b)) {
+            if !relayed && (!contains(ip, len, a.into()) || !contains(ip, len, b.into())) {
                 out.push(
                     verified(
                         Problem::WrongMask,
