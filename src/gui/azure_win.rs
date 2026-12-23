@@ -4,6 +4,7 @@
 //! kommer tillbaka över en kanal och läggs in i tillståndet (`apply`), så
 //! gränssnittet blockerar aldrig.
 
+use crate::deps::Packages;
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -404,11 +405,16 @@ impl AzureWindow {
             }
             Stage::Missing => {
                 ui.label("Azure CLI (az) finns inte på den här datorn. Det behövs för att logga in och hitta dina VM:ar i Azure.");
-                if ui.button("Installera Azure CLI").clicked() {
-                    intents.push(Intent::Install);
+                // Microsofts installationsskript är för Debian och Ubuntu.
+                if Packages::detect() == Packages::Apt {
+                    if ui.button("Installera Azure CLI").clicked() {
+                        intents.push(Intent::Install);
+                    }
+                    ui.add_space(4.0);
+                    ui.label("Eller installera själv. Kopiera och kör:");
+                } else {
+                    ui.label("Installera det själv:");
                 }
-                ui.add_space(4.0);
-                ui.label("Eller installera själv. Kopiera och kör:");
                 let mut text = self.help.clone();
                 ui.add(
                     egui::TextEdit::multiline(&mut text)

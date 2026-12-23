@@ -20,6 +20,10 @@ I [välkomstfönstret](docs/valkommen.png) kan du starta en femminutersguide, ö
 
 Programmet söker efter nya versioner när det startar, högst en gång per dygn. Finns en ny version visas en rad överst med knappen **Uppdatera**, som laddar ner paketet, kontrollerar summan och installerar det. Under Hjälp finns **Sök efter uppdateringar** och en ruta för att stänga av den automatiska kontrollen. På kommandoraden: `natlabb update --check`, eller `sudo natlabb update` för att installera.
 
+Knapparna för att installera program och uppdatera Nätlabb använder `apt`. På andra system visar de i stället vad du ska installera själv.
+
+På [LFS-systemet med AI-agent](https://github.com/felixarvid2/LFS) installerar du Nätlabb med `sudo lpkg install natlabb`.
+
 ### Bygga från källkod
 
 Installera Rust med [rustup](https://rustup.rs) och de paket som behövs:

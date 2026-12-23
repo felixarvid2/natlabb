@@ -240,6 +240,11 @@ impl App {
         if pkgs.is_empty() {
             return;
         }
+        let packages = deps::Packages::detect();
+        if packages != deps::Packages::Apt {
+            self.message("Installera programmen själv", packages.install_help(&pkgs));
+            return;
+        }
         if self.exec_alive() {
             self.install_deps_now(pkgs);
         } else {

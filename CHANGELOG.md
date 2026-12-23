@@ -1,5 +1,9 @@
 # Ändringslogg
 
+## Kommande
+
+- På system utan `apt` visar Nätlabb vilka program du behöver installera själv, i stället för att köra `apt-get` och misslyckas. Är Nätlabb installerat med `lpkg` står det hur du uppdaterar.
+
 ## 0.8.0
 
 - AI-assistent i appen: skriv vad du vill ha, så ritar, bygger, förklarar och felsöker AI:n. Den frågar innan den bygger eller river, och ändringar i ritningen går att ångra. Den använder systemets agent (goose), en lokal modell eller en egen API-nyckel. Lösenord och nycklar i ritningen döljs innan något skickas. Finns också som `natlabb ai`.

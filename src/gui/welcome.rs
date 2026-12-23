@@ -4,7 +4,7 @@ use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, StrokeKind, Ui
 
 use super::design;
 use super::overview_win::{Theme, kind_color};
-use crate::deps::Tool;
+use crate::deps::{Packages, Tool};
 use crate::model::NodeKind;
 use crate::templates;
 
@@ -150,7 +150,12 @@ fn system_check(ui: &mut Ui, missing: &[&Tool], has_kvm: bool, action: &mut Opti
                     packages.push(t.package.to_owned());
                 }
             }
-            if !packages.is_empty() && ui.button("Installera det som saknas").clicked() {
+            let label = if Packages::detect() == Packages::Apt {
+                "Installera det som saknas"
+            } else {
+                "Så installerar du det som saknas"
+            };
+            if !packages.is_empty() && ui.button(label).clicked() {
                 *action = Some(WelcomeAction::InstallPackages(packages));
             }
             ui.weak(if has_kvm {
