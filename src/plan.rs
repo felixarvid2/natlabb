@@ -12,6 +12,7 @@ use crate::dhcp;
 use crate::dns;
 use crate::ids;
 use crate::ipsec;
+use crate::mail;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
     Vxlan,
@@ -1147,6 +1148,14 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 continue;
             }
+            // E-postservern behöver ritningen: de andra domänerna och adresserna.
+            if mail::is_mail(&n.ns.services[i]) {
+                if services::installed(n.ns.services[i].engine) {
+                    c.push(cmd_v(mail::setup_argv(t, n, i)));
+                    c.push(in_ns_v(n.netns(), mail::start_argv(n, i)));
+                }
+                continue;
+            }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
             let setup = services::setup_argv(n, i, &addr);
             if !setup.is_empty() {
@@ -1354,6 +1363,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     if ipsec_touched {
         for n in &new.nodes {
             if n.ns.services.iter().any(ipsec::is_ipsec) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
+    // E-postservrarna känner till varandras domäner och adresser.
+    if mail::lab(old) != mail::lab(new) {
+        for n in &new.nodes {
+            if n.ns.services.iter().any(mail::is_mail) {
                 svc_changed.insert(n.id);
             }
         }
@@ -3427,6 +3445,37 @@ mod tests {
             setup.undo.as_deref(),
             Some(&["rm", "-rf", "/run/natlabb/svc/ts-web/s0"].map(String::from)[..])
         );
+    }
+
+    #[test]
+    fn en_andrad_epostdoman_skriver_om_de_andra_servrarna() {
+        if !crate::mail::installed() {
+            return;
+        }
+        let tpl = crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "epost")
+            .unwrap();
+        let old = (tpl.build)();
+        let v = lines(&build_plan(&old, &PlanOptions::default()));
+        assert_eq!(
+            v.iter().filter(|x| x.contains(crate::mail::START_NAME)).count(),
+            2,
+            "{v:?}"
+        );
+        let id = old.nodes.iter().find(|n| n.name == "mail2").unwrap().id;
+        let starts = |new: &Topology| {
+            lines(&diff_plan(&old, new, &PlanOptions::default()))
+                .iter()
+                .filter(|x| x.contains(crate::mail::START_NAME))
+                .count()
+        };
+        // Ett nytt lösenord startar bara om den egna servern, en ny domän båda.
+        let mut new = old.clone();
+        new.node_mut(id).unwrap().ns.services[0].accounts[0].password = "annat".into();
+        assert_eq!(starts(&new), 1);
+        new.node_mut(id).unwrap().ns.services[0].mail_domain = "vast.lab".into();
+        assert_eq!(starts(&new), 2);
     }
 
     #[test]

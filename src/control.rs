@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId, NodeKind,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
+    Account, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId,
+    NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
     mac_normalized,
 };
 
@@ -210,6 +210,10 @@ pub enum Edit {
         service_allowed_networks: Option<Vec<String>>,
         /// Bara för en proxyserver: domänerna den nekar. Ersätter listan.
         service_blocked_domains: Option<Vec<String>>,
+        /// Bara för en e-postserver: domänen, t.ex. `norr.lab` (tom = `natlabb.lab`).
+        service_mail_domain: Option<String>,
+        /// Bara för en e-postserver: brevlådorna (namn och lösenord). Ersätter listan.
+        service_accounts: Option<Vec<Account>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -666,6 +670,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_allowed_networks,
             service_blocked_domains,
             service_sql,
+            service_mail_domain,
+            service_accounts,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -707,6 +713,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_db_password.is_some()
                 || (service_allowed_networks.is_some() && !proxy_fields)
                 || service_sql.is_some();
+            let mail_fields = service_mail_domain.is_some() || service_accounts.is_some();
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -757,15 +764,49 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || proxy_fields
                 || ids_fields
                 || vpn_fields
-                || ipsec_fields)
+                || ipsec_fields
+                || mail_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten och IPsec-fälten gäller en \
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten och e-postfälten gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if mail_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Mail
+                {
+                    bail!(
+                        "service_mail_domain och service_accounts gäller en e-postserver, men \
+                         service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "E-postfälten kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(d) = &service_mail_domain
+                    && !d.trim().is_empty()
+                    && !crate::mail::domain_ok(&d.trim().to_ascii_lowercase())
+                {
+                    bail!("\"{}\" är ingen giltig e-postdomän (t.ex. norr.lab).", d.trim());
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
             }
             if ipsec_fields {
                 if let Some(e) = service_engine
@@ -1299,6 +1340,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ids_fields
                 || vpn_fields
                 || ipsec_fields
+                || mail_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -1488,6 +1530,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         parts.push("VPN-gatewayn".into());
                     }
                 }
+                if mail_fields {
+                    if s.kind != ServiceKind::Mail {
+                        s.kind = ServiceKind::Mail;
+                        s.engine = ServiceEngine::Postfix;
+                        parts.push("tjänsten blir en e-postserver".into());
+                    }
+                    if let Some(d) = service_mail_domain {
+                        s.mail_domain = d.trim().to_ascii_lowercase();
+                        parts.push("e-postdomänen".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("brevlådorna".into());
+                    }
+                }
                 if db_fields {
                     if s.kind != ServiceKind::Database {
                         // Databasfälten gör tjänsten till en databasserver.
@@ -1560,6 +1617,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             Ok("Tömde ritningen.".into())
         }
     }
+}
+
+/// Kontrollerar en kontolista (brevlådor eller användare). Lösenordet
+/// skrivs aldrig ut i felmeddelandet.
+fn check_accounts(accounts: &[Account]) -> anyhow::Result<()> {
+    if accounts.len() > crate::mail::MAX_ACCOUNTS {
+        anyhow::bail!("Högst {} konton.", crate::mail::MAX_ACCOUNTS);
+    }
+    for (i, a) in accounts.iter().enumerate() {
+        let name = a.name.trim();
+        if !crate::mail::account_ok(name) {
+            anyhow::bail!(
+                "\"{name}\" är inget giltigt kontonamn (gemener, siffror och . _ -, högst 32 tecken)."
+            );
+        }
+        if accounts[..i].iter().any(|b| b.name.trim() == name) {
+            anyhow::bail!("Kontot \"{name}\" finns två gånger.");
+        }
+        if !a.password.is_empty() && !crate::postgres::password_ok(&a.password) {
+            anyhow::bail!("Lösenordet för \"{name}\" får inte innehålla styrtecken (högst 128 tecken).");
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- JSON för svaren
@@ -3738,6 +3818,47 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("namnrymd"), "{e}");
+    }
+
+    #[test]
+    fn set_device_mail() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "post1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "post1", "service_mail_domain": "Norr.Lab",
+                   "service_accounts": [{"name": "anna", "password": "hemlig"}]}),
+        )
+        .unwrap();
+        assert!(!msg.contains("hemlig"), "{msg}");
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Mail, ServiceEngine::Postfix));
+        assert_eq!(s.mail_domain, "norr.lab");
+        assert_eq!(s.accounts[0].name, "anna");
+        for (fields, expected) in [
+            (json!({"service_mail_domain": "lab"}), "e-postdomän"),
+            (json!({"service_accounts": [{"name": "A b"}]}), "kontonamn"),
+            (
+                json!({"service_accounts": [{"name": "a"}, {"name": "a"}]}),
+                "två gånger",
+            ),
+            (
+                json!({"service_mail_domain": "a.lab", "service_engine": "nginx"}),
+                "e-postserver",
+            ),
+            (
+                json!({"service_mail_domain": "a.lab", "service_database": "x"}),
+                "E-postfälten",
+            ),
+        ] {
+            let mut change = json!({"op": "set_device", "name": "post1"});
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
     }
 
     #[test]

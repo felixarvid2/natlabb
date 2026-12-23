@@ -937,6 +937,25 @@ mod tests {
     }
 
     #[test]
+    fn mail_server_is_listed_as_starting() {
+        if !crate::mail::installed() {
+            return;
+        }
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Pc, "post1");
+        t.node_mut(a).unwrap().ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Mail,
+            engine: crate::model::ServiceEngine::Postfix,
+            ..crate::model::Service::default()
+        }];
+        let p = pv(None, &t, None);
+        assert_eq!(
+            p.services,
+            ["startar e-postservern (Postfix och Dovecot) på post1"]
+        );
+    }
+
+    #[test]
     fn ids_is_listed_as_starting() {
         let mut t = Topology::default();
         let a = named(&mut t, NodeKind::Router, "ids1");

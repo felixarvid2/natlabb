@@ -803,11 +803,17 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`
   varnar för en loop utan STP. Nytt felsökningsuppdrag med en loop; det riktiga testet får inte
   dränka datorn i trafik, så begränsa stormen och riv alltid nätet. CLI/MCP och README.
-- [ ] (claimed: claude) E-postserver (Postfix och Dovecot).
+- [x] E-postserver (Postfix och Dovecot).
   Tjänst och enhetstyp "E-postserver" med domän och brevlådor. Den samspelar med DNS-serverns
   MX-poster. Lösenord loggas aldrig och visas inte i förhandsgranskningen. Mall med två domäner, CLI/MCP
   och README. Riktigt test: ett brev skickas mellan domänerna och läses med IMAP. Servern får aldrig
   skicka post ut från labbet via datorns egen e-post.
+  Klart: `ServiceKind::Mail`, `src/mail.rs`, palettposten "E-postserver" och mallen `epost`.
+  Postfix och Dovecot körs i en egen mountnamnrymd (tjänstekatalogen över `/etc/postfix`,
+  `/var/spool/postfix`, `/var/lib/postfix`, `/var/lib/dovecot` och `/etc/resolv.conf`). Brev går
+  bara till e-postservrarnas domäner och adresser i ritningen. Begränsningar: SMTP 25 och IMAP
+  143 kan inte ändras, ingen TLS, högst 20 brevlådor, brevlådorna töms vid ombyggnad.
+  `tests/real_mail.rs` kördes i VM:en (Ubuntu 24.04) utan `SKIPPAR`.
 - [ ] (claimed: claude) Katalogtjänst (OpenLDAP).
   Tjänst och enhetstyp "Katalogserver" med bas-DN, användare och grupper som redigeras i inspektorn.
   Lösenord hanteras som i databasservern. CLI/MCP, README och ett riktigt test som loggar in och söker

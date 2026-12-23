@@ -2176,6 +2176,8 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    MailSetup,
+    MailStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -2305,6 +2307,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::IpsecSas,
+        );
+        add(
+            ["sh", "-c", crate::mail::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MailSetup,
+        );
+        add(
+            ["sh", "-c", crate::mail::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MailStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2757,6 +2771,35 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("OpenVPN:s startskript tar en tjänstekatalog".into()),
+        },
+        Script::MailSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("e-postskriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::mail::SETUP_NAME {
+                return Err("e-postskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "e-postskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("e-postskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::mail::file_ok(&pair[0]) {
+                    return Err(format!("e-postskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::MailStart => match rest {
+            [n, dir] if n == crate::mail::START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("e-postserverns startskript tar en tjänstekatalog".into()),
         },
         Script::IpsecSetup => {
             let [n, dir, strongswan, swanctl] = rest else {
@@ -4612,6 +4655,39 @@ mod tests {
             ..crate::model::Service::default()
         }];
         t
+    }
+
+    #[test]
+    fn mail_commands_are_allowed() {
+        let mut t = postgres_lab();
+        let n = t.nodes.iter_mut().find(|n| n.name == "db1").unwrap();
+        n.ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Mail,
+            engine: crate::model::ServiceEngine::Postfix,
+            mail_domain: "norr.lab".into(),
+            accounts: vec![crate::model::Account {
+                name: "anna".into(),
+                password: "hemlig".into(),
+                ..Default::default()
+            }],
+            ..crate::model::Service::default()
+        }];
+        let n = n.clone();
+        let setup = crate::mail::setup_argv(&t, &n, 0);
+        let start = in_ns("db1", crate::mail::start_argv(&n, 0));
+        all_ok("e-post", &[setup.clone(), start.clone()]);
+        // Fel katalog, fel filnamn, ändrat skript och extra argument nekas.
+        for (i, value) in [(4, "/etc/postfix"), (5, "postfix/../../x"), (2, "rm -rf /")] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = start.clone();
+        bad.push("x".into());
+        assert!(check(&bad).is_err());
+        let mut bad = start;
+        *bad.last_mut().unwrap() = "/var/spool/postfix".into();
+        assert!(check(&bad).is_err());
     }
 
     #[test]

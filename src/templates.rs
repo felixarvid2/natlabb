@@ -76,6 +76,12 @@ pub fn all() -> Vec<Template> {
             build: proxyserver,
         },
         Template {
+            id: "epost",
+            title: "E-post mellan två domäner",
+            description: "Två e-postservrar, en DNS-server med MX-poster och en klient på samma switch, nät 10.45.0.0/24.",
+            build: epost,
+        },
+        Template {
             id: "brandvagg",
             title: "Brandvägg med DMZ",
             description: "En brandvägg med ett innernät och en DMZ, en webbserver i DMZ och en klient.",
@@ -229,6 +235,66 @@ fn lastbalanserare() -> Topology {
                svaren kommer i tur och ordning från web1 och web2. Byt algoritm, backends och \
                hälsokontroll i inspektorn för lb1, eller med natlabb_edit set_device \
                service_backends, service_algorithm och service_health_check."
+        .into();
+    t
+}
+
+fn epost() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let dns = t.add_appliance(Appliance::Dns, [160.0, 360.0]);
+    t.node_mut(dns).unwrap().name = "dns1".into();
+    let mail1 = t.add_appliance(Appliance::Epostserver, [320.0, 360.0]);
+    t.node_mut(mail1).unwrap().name = "mail1".into();
+    let mail2 = t.add_appliance(Appliance::Epostserver, [480.0, 360.0]);
+    t.node_mut(mail2).unwrap().name = "mail2".into();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [640.0, 360.0]);
+    for (n, addr) in [
+        (dns, "10.45.0.53/24"),
+        (mail1, "10.45.0.25/24"),
+        (mail2, "10.45.0.26/24"),
+        (pc, "10.45.0.10/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        if n != dns {
+            t.node_mut(n).unwrap().ns.nameservers = vec!["10.45.0.53".into()];
+        }
+    }
+    let record = |kind, name: &str, value: &str| DnsRecord {
+        kind,
+        name: name.into(),
+        value: value.into(),
+        priority: if kind == DnsRecordKind::Mx { 10 } else { 0 },
+    };
+    let mut zones = Vec::new();
+    for (mail, domain, addr, user) in [
+        (mail1, "norr.lab", "10.45.0.25", "anna"),
+        (mail2, "syd.lab", "10.45.0.26", "bo"),
+    ] {
+        let s = &mut t.node_mut(mail).unwrap().ns.services[0];
+        s.mail_domain = domain.into();
+        s.accounts[0].name = user.into();
+        zones.push(Zone {
+            name: domain.into(),
+            records: vec![
+                record(DnsRecordKind::Mx, "@", &format!("mail.{domain}")),
+                record(DnsRecordKind::A, "mail", addr),
+            ],
+            ..Zone::default()
+        });
+    }
+    t.node_mut(dns).unwrap().ns.services[0].zones = zones;
+    t.name = "E-post mellan två domäner".into();
+    t.notes = "mail1 har domänen norr.lab (brevlådan anna) och mail2 syd.lab (brevlådan bo), båda \
+               med lösenordet natlabb. dns1 har en MX-post för varje domän. Skicka ett brev från pc1 \
+               med curl smtp://10.45.0.25 --mail-from anna@norr.lab --mail-rcpt bo@syd.lab \
+               --user anna@norr.lab:natlabb -T brev.txt och läs det med \
+               curl 'imap://10.45.0.26/INBOX;UID=1' --user bo@syd.lab:natlabb. Byt domän, brevlådor \
+               och lösenord i inspektorn, eller med natlabb_edit set_device service_mail_domain och \
+               service_accounts."
         .into();
     t
 }
@@ -915,6 +981,7 @@ mod tests {
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
+                "epost",
                 "brandvagg",
                 "vpn",
                 "portsecurity",

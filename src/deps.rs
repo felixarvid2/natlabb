@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 36] = [
+static TOOLS: [Tool; 38] = [
     tool(
         "ip",
         "iproute2",
@@ -176,6 +176,18 @@ static TOOLS: [Tool; 36] = [
         "psql",
         "postgresql",
         "frågar databasserver-tjänster med PostgreSQL och kontrollerar dem",
+        false,
+    ),
+    tool(
+        "postconf",
+        "postfix",
+        "kör e-postserver-tjänsten (Postfix, SMTP) i labben",
+        false,
+    ),
+    tool(
+        "dovecot",
+        "dovecot-imapd",
+        "kör e-postserverns IMAP (Dovecot) i labben",
         false,
     ),
     tool(
