@@ -295,11 +295,16 @@ fn rule_list(ui: &mut egui::Ui, salt: (NodeId, usize, bool), title: &str, rules:
                     ui.label(format!("Regel {}", i + 1));
                     ui.selectable_value(&mut r.action, Action::Permit, "Tillåt");
                     ui.selectable_value(&mut r.action, Action::Deny, "Neka");
-                    if ui.add_enabled(i > 0, egui::Button::new("Upp").small()).clicked() {
+                    if ui
+                        .add_enabled(i > 0, egui::Button::new("⬆").small())
+                        .on_hover_text("Flytta upp regeln")
+                        .clicked()
+                    {
                         swap = Some(i - 1);
                     }
                     if ui
-                        .add_enabled(i + 1 < count, egui::Button::new("Ner").small())
+                        .add_enabled(i + 1 < count, egui::Button::new("⬇").small())
+                        .on_hover_text("Flytta ner regeln")
                         .clicked()
                     {
                         swap = Some(i);
@@ -331,7 +336,7 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut p.prefix)
-                    .desired_width(88.0)
+                    .desired_width(84.0)
                     .hint_text("10.1.0.0/24"),
             );
             ui.label("ge");

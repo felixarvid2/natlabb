@@ -161,10 +161,18 @@ pub fn show(
     egui::ScrollArea::both()
         .id_salt(("inspector_scroll", selection))
         .auto_shrink([false, false])
-        .show(ui, |ui| match selection {
-            Selection::Node(id) if topo.node(id).is_some() => node_view(ui, topo, id, info, &mut actions),
-            Selection::Link(id) if topo.link(id).is_some() => link_view(ui, topo, id, info, &mut actions),
-            _ => nothing_view(ui, topo, info, &mut actions),
+        .show(ui, |ui| {
+            // Radbruten text avrundas uppåt; utan marginalen ger en pixel en rullist.
+            ui.set_max_width(ui.available_width() - 4.0);
+            match selection {
+                Selection::Node(id) if topo.node(id).is_some() => {
+                    node_view(ui, topo, id, info, &mut actions);
+                }
+                Selection::Link(id) if topo.link(id).is_some() => {
+                    link_view(ui, topo, id, info, &mut actions);
+                }
+                _ => nothing_view(ui, topo, info, &mut actions),
+            }
         });
     actions
 }
@@ -846,14 +854,14 @@ fn node_view(
                         for (i, r) in n.ns.routes.iter_mut().enumerate() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.dest)
-                                    .desired_width(96.0)
-                                    .min_size(egui::vec2(96.0, 0.0))
+                                    .desired_width(92.0)
+                                    .min_size(egui::vec2(92.0, 0.0))
                                     .hint_text("10.0.1.0/24"),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.via)
-                                    .desired_width(78.0)
-                                    .min_size(egui::vec2(78.0, 0.0))
+                                    .desired_width(72.0)
+                                    .min_size(egui::vec2(72.0, 0.0))
                                     .hint_text("10.0.0.1"),
                             );
                             dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 52.0);
