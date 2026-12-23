@@ -732,8 +732,32 @@ Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övning
 - **4. NAT och brandväggar:** uppgifter i nftables. Vissa kontrolleras med en riktig ping i det byggda nätet.
 - **5. Felsökning:** uppdrag med avsiktliga fel.
 - **6. OSPF:** kommer senare.
+- **Projekt: Bygg företagsnätet:** ett företagsnät i fem steg.
 
 Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
+
+### Bygg företagsnätet
+
+Ett scenario i fem steg där du bygger på samma ritning hela vägen: adressplan, router med NAT mot internet, brandvägg med DMZ, DNS och webbservrar bakom en lastbalanserare och till sist VPN till filialen. Nästa steg öppnas när det förra är klart, och ritningen följer med. Uppgifterna anger vilka namn enheterna ska ha, för det är så programmet hittar dem. Framsteget sparas, liksom nätet som det såg ut när du senast klarade en uppgift. **Ladda steget i ritningen** ger en färdig startpunkt om du vill börja mitt i.
+
+Kontrollen görs i modellen (adresser, rutter, brandväggens zoner, DNS-uppslag). Bygg nätet för att prova på riktigt.
+
+### Provläge
+
+Knappen **Gör ett prov…** i Academy startar ett prov: flera felsökningsuppdrag i följd med en gemensam tidsgräns. Välj ämnen (feltyper), antal uppdrag (1 till 10) och tid. Ritningen ersätts först efter den vanliga frågan, klockan startar när första uppdraget ligger i ritningen, och efteråt kan du få tillbaka din egen ritning.
+
+- Inga ledtrådar och inga lösningar. Felsök, paketvägen, rapporten, mallar, Öppna, Ny, Läs in nätet och ångra till ett tidigare uppdrag är avstängda så länge provet pågår.
+- Uppdragen rättas av sig själva. Ett löst uppdrag ger 10, 20 eller 30 poäng efter svårighet, och hälften till om det löses inom halva sin andel av tiden. Överhoppade uppdrag och de som inte hinns med ger 0.
+- Fönstret kan stängas under provet; tiden går vidare. Stängs programmet avbryts provet, och det som är löst finns kvar i historiken.
+- Historiken (de 50 senaste försöken) visar poäng, andel, tid och vilka försök som avbröts.
+
+Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-koppling (MCP) eller `natlabb troubleshoot` på en sparad fil.
+
+## Labbrapport
+
+**Arkiv → Exportera rapport…** eller `natlabb report lab.json --ut rapport.html` skriver en fristående HTML-fil om nätet: ritningen, enheterna, adressplanen, VLAN, rutter, NAT och tunnlar, DHCP, brandväggsregler, tjänster och resultatet av kontrollen och felsökningen (på ritningen, inte på ett byggt nät). Öppna filen i webbläsaren och skriv ut till PDF. Den har inga skript och hämtar inget utifrån.
+
+Lösenord och nycklar tas inte med. Rapporten visar bara uttryckligen valda fält; anteckningar, egna webbsidor, SQL, QEMU-argument, containerkommandon och IDS-mönster utelämnas, och nft-regler rensas på kommentarer och texter. Lägg ändå inte hemligheter i namn på enheter eller i adressfält, och titta igenom rapporten innan du delar den.
 
 ## Felsökningsuppdrag
 
@@ -844,6 +868,7 @@ Nätlabb skickar ingenting till någon AI-tjänst. Bara assistenten du själv ko
 ```
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
+natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]

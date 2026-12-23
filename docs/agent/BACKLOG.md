@@ -839,15 +839,25 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
   gör bara Samba och skriv varför. Bara kataloger under `/run/natlabb/svc/` delas ut. CLI/MCP, README
   och riktigt test som skriver och läser en fil från en annan dator.
-- [ ] (claimed: claude) Provläge i Academy.
+- [x] Provläge i Academy.
   Ett prov är flera felsökningsuppdrag i följd med tidsgräns, utan ledtrådar och lösning.
   Rättas automatiskt och ger poäng per uppgift och ett resultat som sparas och kan jämföras med tidigare
   försök. Val av ämnen, antal uppgifter och tid. Enhetstester för tid, poäng och sparning.
-- [ ] (claimed: claude) Steg-för-steg-scenarier: "Bygg företagsnätet".
+  Klart: `src/exam.rs` (val, frön, tid, poäng, historik i Academys framsteg) och knappen Gör ett prov i
+  Academy. Felsök, paketväg, mallar, filer och ångra är spärrade under provet; AI-kopplingen (MCP)
+  och CLI:t spärras inte. Ett avslutat programs prov står kvar som avbrutet. Enhetstester; inget
+  riktigt test behövs (inget i kärnan).
+- [x] Steg-för-steg-scenarier: "Bygg företagsnätet".
   En lektionstyp i flera steg där nästa steg öppnas när det förra är rätt och ritningen följer med
   mellan stegen: adressplan, router med NAT, brandvägg med DMZ, DNS och webb bakom lastbalanserare, VPN till
   filialen. Framsteget sparas. Enhetstest: lösningen för varje steg godkänns och leder till nästa.
-- [ ] (claimed: claude) Labbrapport.
+  Klart: kursen "Projekt: Bygg företagsnätet" (`src/company.rs`), fem steg på samma ritning, nya måltyper
+  i `src/academy.rs`, sparat nät i framstegen. Målen kontrolleras i modellen, inte i ett byggt nät;
+  lösningarna är enhetstestade men har inte byggts på riktigt.
+- [x] Labbrapport.
   "Arkiv → Exportera rapport…" och `natlabb report FIL` skriver en fristående HTML-fil som kan skrivas ut
   till PDF: bilden från `src/export.rs`, adressplan, VLAN, rutter, brandväggsregler, tjänster och
   resultatet från felsökningen. Lösenord och nycklar tas aldrig med. Enhetstester och README.
+  Klart: `src/report.rs`, `natlabb report FIL [--ut UTFIL]` och menyvalet. Tillåtlista av fält; nya
+  tjänsteslag visas med slag, program och port tills deras fält läggs till i `service_details`.
+  Felsökningen körs på ritningen, inte på ett byggt nät. Enhetstester; inget riktigt test behövs.
