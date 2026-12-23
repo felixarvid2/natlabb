@@ -973,9 +973,7 @@ fn node_view(
             } else {
                 ui.weak("En Open vSwitch-brygga. VLAN ställs in på varje port nedan.");
             }
-            if kind == NodeKind::Switch {
-                dot1x_fields(ui, n);
-            }
+            dot1x_fields(ui, n);
             ui.add_space(6.0);
             ui.label(RichText::new("VXLAN-tunnlar").strong());
             vxlan_list(
@@ -1611,7 +1609,7 @@ fn iface_fields(
                 ui.end_row();
             }
 
-            if owner == NodeKind::Switch {
+            if owner.is_switch() {
                 ui.label("");
                 ui.checkbox(&mut iface.dot1x, "Kräv 802.1X-inloggning").on_hover_text(
                     "Porten släpper ingen trafik förrän datorn loggat in. Ange switchens \

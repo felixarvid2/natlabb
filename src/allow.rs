@@ -1180,6 +1180,9 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             };
             need_name("Bryggan", br)?;
             protect(ctx, br, "ovs-ofctl add-flow")?;
+            if crate::dot1x::flow_ok(flow) {
+                return Ok(());
+            }
             ovs_flow(flow)
         }
         "del-flows" => {
@@ -1191,7 +1194,7 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             need_name("Bryggan", br)?;
             protect(ctx, br, "ovs-ofctl del-flows")?;
             match flow {
-                Some(f) if ovs_clear_flow(f) => Ok(()),
+                Some(f) if ovs_clear_flow(f) || crate::dot1x::flow_filter_ok(f) => Ok(()),
                 Some(_) => Err("ovs-ofctl del-flows får bara ta bort Nätlabbs flöden (kaka \
                      `cookie=0x4e41544c00000000/0xffffffff00000000`)"
                     .into()),
@@ -1571,6 +1574,11 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
         return Err("nft-regler får inte använda include".into());
     }
     if !ctx.in_ns {
+        // 802.1X i Open vSwitch hakar på portarnas gränssnitt, så de får inte
+        // vara datorns egna.
+        if let Some((_, ports)) = crate::dot1x::parse_script(script) {
+            return ports.iter().try_for_each(|p| protect(ctx, p, "802.1X-spärren"));
+        }
         return host_bridge_table(script);
     }
     Ok(())
@@ -1581,11 +1589,11 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
 /// inte kan ändra datorns egen brandvägg eller någon annan tabell.
 fn host_bridge_table(script: &str) -> R {
     // 802.1X: antingen exakt det regelverk planen skriver, eller att det tas bort.
-    if crate::dot1x::parse_script(script).is_some()
-        || script
-            .strip_prefix("delete table bridge ")
-            .and_then(|t| t.strip_prefix(crate::dot1x::TABLE_PREFIX))
-            .is_some_and(is_num)
+    if ["delete table bridge ", "delete table netdev "]
+        .iter()
+        .find_map(|p| script.strip_prefix(p))
+        .and_then(|t| t.strip_prefix(crate::dot1x::TABLE_PREFIX))
+        .is_some_and(is_num)
     {
         return Ok(());
     }
@@ -3245,21 +3253,26 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             let [n, dir, table, pairs @ ..] = rest else {
                 return Err("802.1X-skriptet tar katalog, tabell och portar".into());
             };
-            let table_ok = table
-                .strip_prefix(crate::dot1x::TABLE_PREFIX)
+            let table_ok = ["bridge ", "netdev "]
+                .iter()
+                .find_map(|f| table.strip_prefix(f))
+                .and_then(|t| t.strip_prefix(crate::dot1x::TABLE_PREFIX))
                 .is_some_and(|r| dir.ends_with(&format!("/s{r}")));
             if n != crate::dot1x::SWITCH_SETUP_NAME
                 || !crate::dot1x::dir_ok(dir, 's')
                 || !table_ok
-                || pairs.len() % 2 != 0
+                || pairs.len() % 3 != 0
             {
                 return Err("802.1X-skriptet tar en switchkatalog, dess tabell och portar".into());
             }
-            for pair in pairs.chunks(2) {
-                if !crate::dot1x::iface_ok(&pair[0]) {
-                    return Err(format!("\"{}\" är inget giltigt portnamn", short(&pair[0])));
+            for port in pairs.chunks(3) {
+                if !crate::dot1x::iface_ok(&port[0]) {
+                    return Err(format!("\"{}\" är inget giltigt portnamn", short(&port[0])));
                 }
-                base64_ok(&pair[1])?;
+                if !crate::dot1x::ovs_port_field_ok(&port[1]) {
+                    return Err("802.1X-portens Open vSwitch-fält är fel".into());
+                }
+                base64_ok(&port[2])?;
             }
             Ok(())
         }
@@ -5649,9 +5662,9 @@ mod tests {
         let ports = crate::dot1x::ports(&t, s);
         let cfg = crate::dot1x::config(s).unwrap();
         let (iface, login) = crate::dot1x::logins(&t, p)[0].clone();
-        let setup = crate::dot1x::switch_setup_argv(s, &cfg, &ports);
+        let setup = crate::dot1x::switch_setup_argv(&t, s, &cfg, &ports);
         let client = crate::dot1x::client_setup_argv(p, &iface, login);
-        let script = crate::dot1x::script(sw, &ports);
+        let script = crate::dot1x::script(NodeKind::Switch, sw, &ports);
         let argv = |a: &str| a.split_whitespace().map(String::from).collect::<Vec<_>>();
         all_ok(
             "802.1X",
@@ -5691,7 +5704,13 @@ mod tests {
         if crate::dot1x::installed() {
             assert!(plan.cmds().any(|c| c.argv.iter().any(|a| a == "redirect")));
         }
-        for (i, value) in [(4, "/etc"), (5, "natlabb_1x_99"), (6, "a b"), (2, "rm -rf /")] {
+        for (i, value) in [
+            (4, "/etc"),
+            (5, "bridge natlabb_1x_99"),
+            (6, "a b"),
+            (7, "br0 drop"),
+            (2, "rm -rf /"),
+        ] {
             let mut bad = setup.clone();
             bad[i] = value.into();
             assert!(check(&bad).is_err(), "{i} {value}");
@@ -5705,6 +5724,37 @@ mod tests {
         );
         deny("rm -rf /run/natlabb/dot1x/s1/..");
         deny("tail -n 5 /run/natlabb/dot1x/s1/p0.conf");
+
+        // Samma labb med en Open vSwitch, i båda datavägarna.
+        t.node_mut(sw).unwrap().kind = NodeKind::OvsSwitch;
+        t.node_mut(sw).unwrap().name = "sw0".into();
+        for userspace in [false, true] {
+            let opts = plan::PlanOptions {
+                ovs_userspace: userspace,
+                mark: Some("natlabb".into()),
+                ..plan::PlanOptions::default()
+            };
+            let plan = crate::plan::build_plan(&t, &opts);
+            let down = crate::plan::teardown_plan(&t);
+            for c in plan.cmds().chain(down.cmds()) {
+                check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+                if let Some(u) = &c.undo {
+                    check(u).unwrap_or_else(|e| panic!("ångra {u:?}: {e}"));
+                }
+            }
+        }
+        ok(&format!(
+            "nft 'delete table netdev {}'",
+            crate::dot1x::table_name(sw)
+        ));
+        deny("nft 'delete table netdev filter'");
+        deny(
+            "ovs-ofctl add-flow sw0 'cookie=0x4e41545800000001,table=0,priority=300,in_port=v-pc1 actions=NORMAL'",
+        );
+        deny("ovs-ofctl add-flow sw0 'table=0,priority=300,in_port=v-pc1 actions=drop'");
+        ok("ovs-ofctl del-flows sw0 cookie=0x4e41545800000001/-1,in_port=v-pc1");
+        deny("ovs-ofctl del-flows sw0 cookie=0x4e41545800000001/-1");
+        deny("ovs-ofctl del-flows sw0 cookie=0x0/-1,in_port=v-pc1");
     }
 
     #[test]

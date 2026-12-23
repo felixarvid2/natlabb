@@ -1887,7 +1887,7 @@ pub struct SwitchConfig {
     /// blir de `type=vxlan`-portar, som `vx-bos` i Nordvik.
     #[serde(default)]
     pub vxlans: Vec<Vxlan>,
-    /// Switchens inställningar för 802.1X (bara Linuxbrygga), se `crate::dot1x`.
+    /// Switchens inställningar för 802.1X, se `crate::dot1x`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot1x: Option<Dot1x>,
 }
@@ -2058,7 +2058,7 @@ pub struct Iface {
     /// alla MAC-adresser som vanligt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_security: Option<PortSecurity>,
-    /// Kräv 802.1X-inloggning på en port i en Linuxswitch.
+    /// Kräv 802.1X-inloggning på en port i en switch.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dot1x: bool,
     /// Logga in med 802.1X på det här gränssnittet.

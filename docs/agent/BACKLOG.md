@@ -945,9 +945,14 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 - [ ] (claimed: claude) IPv6 i routingprotokollen och VRRP.
   OSPFv3 (`ospf6d`), IPv6 i BGP, RIPng (`ripngd`) och VRRPv3 med IPv6-adresser i keepalived, bredvid IPv4 på samma
   gränssnitt. Modell, plan, kontroll, vägspårning, inspektor, liveinfo, CLI/MCP, rapport, README och riktiga tester.
-- [ ] (claimed: claude) 802.1X på Open vSwitch.
+- [x] 802.1X på Open vSwitch.
   Samma funktion som på Linuxbryggor: porten släpper bara fram EAPOL tills hostapd har godkänt datorn, och bara den
   datorns MAC-adress efteråt. Riktigt test med rätt och fel lösenord.
+  Klart: spärren ligger i en nftables-tabell i familjen `netdev` på portens eget gränssnitt (in och
+  ut, samma 30 s livstid som på Linuxbryggan), med OpenFlow-flöden som andra lager; i användarläge
+  `fail_mode=secure`. Gränser: inte på bond i Open vSwitch; i användarläge bygger av/på av 802.1X om
+  hela bryggan, och efter en omstart av `ovs-vswitchd` måste den byggas om. `tests/real_dot1x.rs`
+  körde och gick igenom i båda datavägarna. Gränssnittet är inte provat för hand.
 - [ ] (claimed: claude) Filer och brev blir kvar när tjänsten byggs om.
   Filservern och e-postservern sparar sina data utanför `/run`, så att de finns kvar efter ombyggnad, rivning och
   omstart. Data tas bara bort när användaren ber om det.

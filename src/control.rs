@@ -150,7 +150,7 @@ pub enum Edit {
         port_security_sticky: Option<bool>,
         /// Bara för en port i en switch: åtgärden vid en överträdelse.
         port_security_action: Option<PortSecurityAction>,
-        /// Bara för en port i en Linuxswitch: kräv 802.1X-inloggning.
+        /// Bara för en port i en switch: kräv 802.1X-inloggning.
         dot1x: Option<bool>,
         /// Bara för en dator eller router: logga in med 802.1X som det här
         /// namnet (tomt = ingen inloggning).
@@ -279,7 +279,7 @@ pub enum Edit {
         service_shares: Option<Vec<Share>>,
         /// Bara för en RADIUS-server: den delade hemligheten med switcharna.
         service_radius_secret: Option<String>,
-        /// Bara för en Linuxswitch: managementadressen med prefix för 802.1X
+        /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
         /// Bara för en Linuxswitch: RADIUS-serverns adress.
@@ -858,9 +858,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                 }
             }
-            if *dot1x == Some(true) && tkind != NodeKind::Switch {
+            if *dot1x == Some(true) && !tkind.is_switch() {
                 bail!(
-                    "802.1X sätts på en port i en Linuxswitch (typ Switch), inte på {}.",
+                    "802.1X sätts på en port i en switch (typ Switch eller OvsSwitch), inte på {}.",
                     tkind.label()
                 );
             }
@@ -1300,9 +1300,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
             }
             if switch_fields {
-                if kind != NodeKind::Switch {
+                if !kind.is_switch() {
                     bail!(
-                        "dot1x-fälten gäller en Linuxswitch (typ Switch), inte {}.",
+                        "dot1x-fälten gäller en switch (typ Switch eller OvsSwitch), inte {}.",
                         kind.label()
                     );
                 }
@@ -5154,7 +5154,7 @@ mod tests {
         for (change, expected) in [
             (
                 json!({"op": "set_device", "name": "pc1", "dot1x_server": "10.0.0.1"}),
-                "Linuxswitch",
+                "typ Switch",
             ),
             (
                 json!({"op": "set_device", "name": "br0", "dot1x_address": "10.0.0.250"}),
@@ -5166,7 +5166,7 @@ mod tests {
             ),
             (
                 json!({"op": "set_interface", "device": "pc1", "iface": pc_if, "dot1x": true}),
-                "Linuxswitch",
+                "typ Switch",
             ),
             (
                 json!({"op": "set_interface", "device": "br0", "iface": sw_if,
@@ -5177,6 +5177,13 @@ mod tests {
             let e = apply(&mut t, change).unwrap_err().to_string();
             assert!(e.contains(expected), "{e}");
         }
+        // Samma inställningar gäller en Open vSwitch.
+        t.nodes[0].kind = NodeKind::OvsSwitch;
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "br0", "iface": sw_if, "dot1x": true}),
+        )
+        .unwrap();
         apply(
             &mut t,
             json!({"op": "set_device", "name": "br0", "dot1x_address": ""}),
