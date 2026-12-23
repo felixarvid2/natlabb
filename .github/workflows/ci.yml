@@ -72,7 +72,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y iproute2 iputils-ping openvswitch-switch tcpdump nftables \
-            wireguard-tools dnsmasq-base isc-dhcp-client jq
+            wireguard-tools dnsmasq-base isc-dhcp-client jq conntrack
       # Tjänsterna som labbens enheter kör (webb, DNS, lastbalanserare, databas, proxy, VPN, IPsec,
       # IDS/IPS). De körs bara i testernas namnrymder, så policy-rc.d hindrar paketen från att
       # starta sina egna tjänster på värden.
@@ -83,10 +83,14 @@ jobs:
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
-            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort frr
+            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils iperf3 chrony rsyslog snmpd snmp \
+            frr
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard || true
+          # sch_netem (kabelegenskaperna) ligger på vissa kärnor i linux-modules-extra.
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe sch_netem || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show
       # Bygg som runner-användaren (cargo och rustup finns bara i dess miljö) och kör själva

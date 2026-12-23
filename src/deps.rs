@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 37] = [
+static TOOLS: [Tool; 45] = [
     tool(
         "ip",
         "iproute2",
@@ -154,6 +154,25 @@ static TOOLS: [Tool; 37] = [
         "kör VPN-gatewayns IPsec-tunnlar (strongSwan, IKEv2)",
         false,
     ),
+    tool("snmpd", "snmpd", "kör SNMP-agenterna i labben", false),
+    tool(
+        "snmpget",
+        "snmp",
+        "frågar SNMP-agenterna för övervakningen",
+        false,
+    ),
+    tool(
+        "rsyslogd",
+        "rsyslog",
+        "kör loggservern och loggsändarna (syslog) i labben",
+        false,
+    ),
+    tool(
+        "chronyd",
+        "chrony",
+        "kör tidsservern och tidssynken (NTP) i labben",
+        false,
+    ),
     tool(
         "zebra",
         "frr",
@@ -182,6 +201,30 @@ static TOOLS: [Tool; 37] = [
         "psql",
         "postgresql",
         "frågar databasserver-tjänster med PostgreSQL och kontrollerar dem",
+        false,
+    ),
+    tool(
+        "postconf",
+        "postfix",
+        "kör e-postserver-tjänsten (Postfix, SMTP) i labben",
+        false,
+    ),
+    tool(
+        "dovecot",
+        "dovecot-imapd",
+        "kör e-postserverns IMAP (Dovecot) i labben",
+        false,
+    ),
+    tool(
+        "slapd",
+        "slapd",
+        "kör katalogserver-tjänsten (OpenLDAP) i labben",
+        false,
+    ),
+    tool(
+        "ldapsearch",
+        "ldap-utils",
+        "loggar in och söker i katalogservern",
         false,
     ),
     tool(

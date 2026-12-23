@@ -13,10 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId, NodeKind,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
-    mac_normalized,
+    Account, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LdapGroup, LinkId, MAX_IFNAME,
+    NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode,
+    Zone, mac_normalized,
 };
+use crate::netem;
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
 pub const SOCKET_ENV: &str = "NATLABB_CONTROL_SOCKET";
@@ -103,6 +104,19 @@ pub enum Edit {
     Disconnect {
         a: String,
         b: String,
+    },
+    /// Kabelegenskaper (netem) på kabeln/kablarna mellan två enheter, samma
+    /// åt båda hållen. Fält som saknas lämnas; 0 tar bort värdet.
+    SetCable {
+        a: String,
+        b: String,
+        /// Bara kabeln med det här gränssnittet på `a`.
+        a_iface: Option<String>,
+        delay_ms: Option<u32>,
+        jitter_ms: Option<u32>,
+        /// Procent, högst två decimaler.
+        loss_percent: Option<f64>,
+        rate_kbit: Option<u32>,
     },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
@@ -210,6 +224,15 @@ pub enum Edit {
         service_allowed_networks: Option<Vec<String>>,
         /// Bara för en proxyserver: domänerna den nekar. Ersätter listan.
         service_blocked_domains: Option<Vec<String>>,
+        /// Bara för en e-postserver: domänen, t.ex. `norr.lab` (tom = `natlabb.lab`).
+        service_mail_domain: Option<String>,
+        /// Bara för en e-postserver eller katalogserver: brevlådorna eller
+        /// användarna (namn, fullständigt namn och lösenord). Ersätter listan.
+        service_accounts: Option<Vec<Account>>,
+        /// Bara för en katalogserver: bas-DN, t.ex. `dc=skolan,dc=lab`.
+        service_base_dn: Option<String>,
+        /// Bara för en katalogserver: grupperna med medlemmar. Ersätter listan.
+        service_groups: Option<Vec<LdapGroup>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -276,6 +299,21 @@ pub enum Edit {
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
         nameservers: Option<Vec<String>>,
+        /// Bara för en nod med namnrymd: tidsservrarna (IPv4) noden synkar mot.
+        /// Ersätter listan; tom lista = ingen tidssynk.
+        ntp_servers: Option<Vec<String>>,
+        /// Bara för en nod med namnrymd: loggservern (IPv4) noden skickar sina
+        /// loggar till. Tom = skicka inget.
+        syslog_server: Option<String>,
+        /// Bara för en nod med namnrymd: skicka loggarna med TCP i stället för UDP.
+        syslog_tcp: Option<bool>,
+        /// Bara för en SNMP-agent eller övervakare: communitysträngen (1-32
+        /// tecken; tom = `natlabb`).
+        service_community: Option<String>,
+        /// Bara för en övervakare: adresserna (IPv4) till SNMP-agenterna.
+        /// Ersätter listan. Gör nodens första tjänst till en övervakare om
+        /// ingen motor angavs.
+        service_targets: Option<Vec<String>>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -493,6 +531,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 ids.len()
             ))
         }
+        Edit::SetCable {
+            a,
+            b,
+            a_iface,
+            delay_ms,
+            jitter_ms,
+            loss_percent,
+            rate_kbit,
+        } => {
+            let ia = find_node(t, a)?;
+            let ib = find_node(t, b)?;
+            let want = a_iface.as_deref().map(str::trim);
+            let ids: Vec<LinkId> = t
+                .links
+                .iter()
+                .filter(|l| {
+                    l.ends_for(ia)
+                        .is_some_and(|(me, o)| o.node == ib && want.is_none_or(|w| me.iface.name == w))
+                })
+                .map(|l| l.id)
+                .collect();
+            if ids.is_empty() {
+                bail!("Det finns ingen sådan kabel mellan \"{a}\" och \"{b}\".");
+            }
+            for (v, max, what) in [
+                (delay_ms, netem::DELAY_MAX, "Fördröjningen (ms)"),
+                (jitter_ms, netem::DELAY_MAX, "Jittret (ms)"),
+                (rate_kbit, netem::RATE_MAX, "Bandbredden (kbit/s)"),
+            ] {
+                if v.is_some_and(|v| v > max) {
+                    bail!("{what} får vara högst {max}.");
+                }
+            }
+            let loss = match loss_percent {
+                Some(p) if !(0.0..=100.0).contains(p) => {
+                    bail!("Paketförlusten måste vara mellan 0 och 100 %.")
+                }
+                Some(p) => Some((p * 100.0).round() as u32),
+                None => None,
+            };
+            let mut text = String::new();
+            for id in &ids {
+                let l = t.link_mut(*id).unwrap();
+                let mut n = l.netem.unwrap_or_default();
+                n.delay_ms = delay_ms.unwrap_or(n.delay_ms);
+                n.jitter_ms = jitter_ms.unwrap_or(n.jitter_ms);
+                n.loss_hundredths = loss.unwrap_or(n.loss_hundredths);
+                n.rate_kbit = rate_kbit.unwrap_or(n.rate_kbit);
+                l.netem = (!n.is_empty()).then_some(n);
+                text = l.netem.map_or_else(|| "inga egenskaper".into(), |n| n.label());
+            }
+            Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
+        }
         Edit::SetInterface {
             device,
             iface,
@@ -697,6 +788,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_allowed_networks,
             service_blocked_domains,
             service_sql,
+            service_mail_domain,
+            service_accounts,
+            service_base_dn,
+            service_groups,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -722,6 +817,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             rip_ifaces,
             rip_update,
             nameservers,
+            ntp_servers,
+            syslog_server,
+            syslog_tcp,
+            service_community,
+            service_targets,
         } => {
             let id = find_node(t, name)?;
             let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
@@ -746,13 +846,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let proxy_fields =
                 service_blocked_domains.is_some() || (service_allowed_networks.is_some() && proxy_engine);
+            // En tidsserver har också tillåtna nät.
+            let ntp_nets = service_allowed_networks.is_some()
+                && match service_engine {
+                    Some(e) => e.kind() == ServiceKind::Ntp,
+                    None => existing_kind == Some(ServiceKind::Ntp),
+                };
             let ids_fields =
                 service_ids_mode.is_some() || service_ids_iface.is_some() || service_ids_rules.is_some();
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields)
+                || (service_allowed_networks.is_some() && !proxy_fields && !ntp_nets)
                 || service_sql.is_some();
+            // `service_accounts` gäller både e-post och katalog: motorn eller den
+            // befintliga tjänsten avgör vilket.
+            let ldap_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::Ldap,
+                None => existing_kind == Some(ServiceKind::Ldap),
+            };
+            let ldap_fields = service_base_dn.is_some()
+                || service_groups.is_some()
+                || (service_accounts.is_some() && ldap_service);
+            let mail_fields = service_mail_domain.is_some() || (service_accounts.is_some() && !ldap_fields);
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -803,15 +919,98 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || proxy_fields
                 || ids_fields
                 || vpn_fields
-                || ipsec_fields)
+                || ipsec_fields
+                || mail_fields
+                || ldap_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten och IPsec-fälten gäller en \
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten och katalogfälten gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if mail_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Mail
+                {
+                    bail!(
+                        "service_mail_domain och service_accounts gäller en e-postserver, men \
+                         service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "E-postfälten kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(d) = &service_mail_domain
+                    && !d.trim().is_empty()
+                    && !crate::mail::domain_ok(&d.trim().to_ascii_lowercase())
+                {
+                    bail!("\"{}\" är ingen giltig e-postdomän (t.ex. norr.lab).", d.trim());
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
+            }
+            if ldap_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Ldap
+                {
+                    bail!(
+                        "service_base_dn och service_groups gäller en katalogserver, men \
+                         service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if mail_fields
+                    || dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "Katalogfälten kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(d) = &service_base_dn
+                    && !d.trim().is_empty()
+                    && !crate::ldap::base_dn_ok(d.trim())
+                {
+                    bail!(
+                        "\"{}\" är inget giltigt bas-DN (t.ex. dc=skolan,dc=lab).",
+                        d.trim()
+                    );
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
+                if let Some(groups) = &service_groups {
+                    if groups.len() > crate::ldap::MAX_GROUPS {
+                        bail!("Högst {} grupper.", crate::ldap::MAX_GROUPS);
+                    }
+                    if let Some(g) = groups.iter().find(|g| !crate::mail::account_ok(g.name.trim())) {
+                        bail!(
+                            "\"{}\" är inget giltigt gruppnamn (gemener, siffror och . _ -).",
+                            g.name.trim()
+                        );
+                    }
+                }
             }
             if ipsec_fields {
                 if let Some(e) = service_engine
@@ -985,6 +1184,61 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "nameservers gäller en nod med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(list) = &ntp_servers {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "ntp_servers gäller en nod med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                for a in list {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::Ipv4Addr>().is_err() {
+                        bail!("Tidsservern \"{a}\" är ingen IPv4-adress.");
+                    }
+                }
+            }
+            if (syslog_server.is_some() || syslog_tcp.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "syslog_server gäller en nod med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(a) = &syslog_server
+                && !a.trim().is_empty()
+                && a.trim().parse::<std::net::Ipv4Addr>().is_err()
+            {
+                bail!("Loggservern \"{}\" är ingen IPv4-adress.", a.trim());
+            }
+            if let Some(c) = &service_community {
+                let kind = service_engine.map(|e| e.kind()).or(existing_kind);
+                if !matches!(kind, Some(ServiceKind::Snmp | ServiceKind::Monitor))
+                    && service_targets.is_none()
+                {
+                    bail!("service_community gäller en SNMP-agent eller en övervakning.");
+                }
+                if !c.trim().is_empty() && !crate::monitor::community_ok(c.trim()) {
+                    bail!(
+                        "Communitysträngen får bara ha 1-32 bokstäver, siffror, punkt, understreck och bindestreck."
+                    );
+                }
+            }
+            if let Some(list) = &service_targets {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Monitor
+                {
+                    bail!(
+                        "service_targets gäller en övervakning, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                for a in list {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::Ipv4Addr>().is_err() {
+                        bail!("Målet \"{a}\" är ingen IPv4-adress.");
+                    }
+                }
             }
             if let Some(e) = service_engine
                 && dns_fields
@@ -1525,7 +1779,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "namnservrar".into()
                 });
             }
-            if service_engine.is_some()
+            if let Some(list) = ntp_servers {
+                n.ns.ntp_servers = list
+                    .iter()
+                    .map(|a| a.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                parts.push("tidsservrar".into());
+            }
+            if let Some(a) = syslog_server {
+                n.ns.syslog_server = a.trim().to_string();
+                parts.push("loggserver".into());
+            }
+            if let Some(tcp) = syslog_tcp {
+                n.ns.syslog_tcp = *tcp;
+                parts.push(if *tcp { "loggar med TCP" } else { "loggar med UDP" }.into());
+            }
+            if ntp_nets
+                || service_community.is_some()
+                || service_targets.is_some()
+                || service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
                 || dns_fields
@@ -1535,6 +1808,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ids_fields
                 || vpn_fields
                 || ipsec_fields
+                || mail_fields
+                || ldap_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -1634,6 +1909,31 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     s.ids_rules = crate::ids::default_rules();
                     parts.push("standardreglerna".into());
                 }
+                if ntp_nets && let Some(nets) = service_allowed_networks {
+                    s.allowed_networks = nets
+                        .iter()
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect();
+                    parts.push("tidsserverns tillåtna nät".into());
+                }
+                if let Some(list) = service_targets {
+                    if s.kind != ServiceKind::Monitor {
+                        s.kind = ServiceKind::Monitor;
+                        s.engine = ServiceEngine::Netsnmp;
+                        parts.push("tjänsten blir en övervakning".into());
+                    }
+                    s.targets = list
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("övervakningens mål".into());
+                }
+                if let Some(c) = service_community {
+                    s.community = c.trim().to_string();
+                    parts.push("communitysträngen".into());
+                }
                 if let Some(p) = service_port {
                     s.port = *p;
                     parts.push(if *p == 0 {
@@ -1724,6 +2024,39 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         parts.push("VPN-gatewayn".into());
                     }
                 }
+                if ldap_fields {
+                    if s.kind != ServiceKind::Ldap {
+                        s.kind = ServiceKind::Ldap;
+                        s.engine = ServiceEngine::Slapd;
+                        parts.push("tjänsten blir en katalogserver".into());
+                    }
+                    if let Some(d) = service_base_dn {
+                        s.base_dn = d.trim().to_string();
+                        parts.push("bas-DN".into());
+                    }
+                    if let Some(g) = service_groups {
+                        s.groups = g.clone();
+                        parts.push("grupperna".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                } else if mail_fields {
+                    if s.kind != ServiceKind::Mail {
+                        s.kind = ServiceKind::Mail;
+                        s.engine = ServiceEngine::Postfix;
+                        parts.push("tjänsten blir en e-postserver".into());
+                    }
+                    if let Some(d) = service_mail_domain {
+                        s.mail_domain = d.trim().to_ascii_lowercase();
+                        parts.push("e-postdomänen".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("brevlådorna".into());
+                    }
+                }
                 if db_fields {
                     if s.kind != ServiceKind::Database {
                         // Databasfälten gör tjänsten till en databasserver.
@@ -1796,6 +2129,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             Ok("Tömde ritningen.".into())
         }
     }
+}
+
+/// Kontrollerar en kontolista (brevlådor eller användare). Lösenordet
+/// skrivs aldrig ut i felmeddelandet.
+fn check_accounts(accounts: &[Account]) -> anyhow::Result<()> {
+    if accounts.len() > crate::mail::MAX_ACCOUNTS {
+        anyhow::bail!("Högst {} konton.", crate::mail::MAX_ACCOUNTS);
+    }
+    for (i, a) in accounts.iter().enumerate() {
+        let name = a.name.trim();
+        if !crate::mail::account_ok(name) {
+            anyhow::bail!(
+                "\"{name}\" är inget giltigt kontonamn (gemener, siffror och . _ -, högst 32 tecken)."
+            );
+        }
+        if accounts[..i].iter().any(|b| b.name.trim() == name) {
+            anyhow::bail!("Kontot \"{name}\" finns två gånger.");
+        }
+        if !a.password.is_empty() && !crate::postgres::password_ok(&a.password) {
+            anyhow::bail!("Lösenordet för \"{name}\" får inte innehålla styrtecken (högst 128 tecken).");
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- JSON för svaren
@@ -2853,6 +3209,35 @@ mod tests {
     }
 
     #[test]
+    fn set_cable_satter_och_tar_bort() {
+        let mut t = Topology::default();
+        for (k, n) in [("pc", "pc1"), ("pc", "pc2")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "pc2"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_cable", "a": "pc2", "b": "pc1", "delay_ms": 20, "loss_percent": 1.5}),
+        )
+        .unwrap();
+        let n = t.links[0].netem.unwrap();
+        assert_eq!((n.delay_ms, n.loss_hundredths, n.rate_kbit), (20, 150, 0));
+        for bad in [
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "loss_percent": 101}),
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "delay_ms": 70000}),
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "a_iface": "eth9", "delay_ms": 1}),
+        ] {
+            assert!(apply(&mut t, bad).is_err());
+        }
+        apply(
+            &mut t,
+            json!({"op": "set_cable", "a": "pc1", "b": "pc2", "delay_ms": 0, "loss_percent": 0}),
+        )
+        .unwrap();
+        assert!(t.links[0].netem.is_none());
+    }
+
+    #[test]
     fn set_interface_and_peer_ends() {
         let mut t = Topology::default();
         for (k, n) in [("OvsSwitch", "sw"), ("Pc", "pc1"), ("Vm", "vm1")] {
@@ -3311,6 +3696,77 @@ mod tests {
         .to_string();
         assert!(e.contains("service_engine"), "{e}");
         assert!(node(&t, "sw").ns.services.is_empty());
+    }
+
+    #[test]
+    fn set_device_tidsserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "tid"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "service_engine": "chrony"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "service_allowed_networks": ["10.0.0.0/24"],
+                   "ntp_servers": ["10.9.0.1", " "]}),
+        )
+        .unwrap();
+        let n = node(&t, "tid");
+        assert_eq!(n.ns.services[0].kind, ServiceKind::Ntp);
+        assert_eq!(n.ns.services[0].allowed_networks, ["10.0.0.0/24"]);
+        assert_eq!(n.ns.ntp_servers, ["10.9.0.1"]);
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "ntp_servers": ["ntp.se"]}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
+    fn set_device_loggserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "logg"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "logg", "service_engine": "rsyslog",
+                   "syslog_server": "10.9.0.1", "syslog_tcp": true}),
+        )
+        .unwrap();
+        let n = node(&t, "logg");
+        assert_eq!(n.ns.services[0].kind, ServiceKind::Syslog);
+        assert_eq!((n.ns.syslog_server.as_str(), n.ns.syslog_tcp), ("10.9.0.1", true));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "logg", "syslog_server": "logg.se"}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
+    }
+
+    #[test]
+    fn set_device_overvakning() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "mon"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_targets": ["10.0.0.2"],
+                   "service_community": "hemlig1"}),
+        )
+        .unwrap();
+        let s = &node(&t, "mon").ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Monitor, ServiceEngine::Netsnmp));
+        assert_eq!((s.targets.len(), s.community.as_str()), (1, "hemlig1"));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_community": "a b"}),
+        );
+        assert!(e.unwrap_err().to_string().contains("Communitysträngen"));
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "mon", "service_targets": ["mon.se"]}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
     }
 
     #[test]
@@ -3977,6 +4433,88 @@ mod tests {
     }
 
     #[test]
+    fn set_device_mail() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "post1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "post1", "service_mail_domain": "Norr.Lab",
+                   "service_accounts": [{"name": "anna", "password": "hemlig"}]}),
+        )
+        .unwrap();
+        assert!(!msg.contains("hemlig"), "{msg}");
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Mail, ServiceEngine::Postfix));
+        assert_eq!(s.mail_domain, "norr.lab");
+        assert_eq!(s.accounts[0].name, "anna");
+        for (fields, expected) in [
+            (json!({"service_mail_domain": "lab"}), "e-postdomän"),
+            (json!({"service_accounts": [{"name": "A b"}]}), "kontonamn"),
+            (
+                json!({"service_accounts": [{"name": "a"}, {"name": "a"}]}),
+                "två gånger",
+            ),
+            (
+                json!({"service_mail_domain": "a.lab", "service_engine": "nginx"}),
+                "e-postserver",
+            ),
+            (
+                json!({"service_mail_domain": "a.lab", "service_database": "x"}),
+                "E-postfälten",
+            ),
+        ] {
+            let mut change = json!({"op": "set_device", "name": "post1"});
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+    }
+
+    #[test]
+    fn set_device_ldap() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "kat1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "kat1", "service_base_dn": "dc=skolan,dc=lab",
+                   "service_accounts": [{"name": "anna", "full_name": "Anna", "password": "hemlig"}],
+                   "service_groups": [{"name": "larare", "members": ["anna"]}]}),
+        )
+        .unwrap();
+        assert!(!msg.contains("hemlig"), "{msg}");
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Ldap, ServiceEngine::Slapd));
+        assert_eq!(s.groups[0].members, ["anna"]);
+        // Kontona hör till katalogen när tjänsten redan är en sådan.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "kat1", "service_accounts": [{"name": "bo"}]}),
+        )
+        .unwrap();
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!((s.kind, s.accounts[0].name.as_str()), (ServiceKind::Ldap, "bo"));
+        for (fields, expected) in [
+            (json!({"service_base_dn": "o=x"}), "bas-DN"),
+            (json!({"service_groups": [{"name": "A"}]}), "gruppnamn"),
+            (
+                json!({"service_base_dn": "dc=a", "service_mail_domain": "a.lab"}),
+                "Katalogfälten",
+            ),
+        ] {
+            let mut change = json!({"op": "set_device", "name": "kat1"});
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+    }
+
+    #[test]
     fn set_device_ospf() {
         let mut t = (crate::templates::all()
             .into_iter()
@@ -4604,6 +5142,13 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
+        // En process som en annan testtråd just startar kan ha kvar socketen tills dess exec.
+        for _ in 0..200 {
+            if UnixStream::connect(&path).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         let server = ControlServer::start().unwrap();
         assert_eq!(

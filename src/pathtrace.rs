@@ -513,6 +513,10 @@ fn set_device(
         service_allowed_networks: None,
         service_blocked_domains: None,
         service_sql: None,
+        service_mail_domain: None,
+        service_accounts: None,
+        service_base_dn: None,
+        service_groups: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,
@@ -538,6 +542,11 @@ fn set_device(
         rip_ifaces: None,
         rip_update: None,
         nameservers: None,
+        ntp_servers: None,
+        syslog_server: None,
+        syslog_tcp: None,
+        service_community: None,
+        service_targets: None,
     }
 }
 

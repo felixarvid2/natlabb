@@ -868,6 +868,18 @@ pub fn show(
         }
     }
 
+    // Kabelegenskaper som en liten etikett mitt på kabeln.
+    let netem_labels: Vec<(Pos2, String)> = topo
+        .links
+        .iter()
+        .zip(&polys)
+        .filter(|_| z >= 0.45)
+        .filter_map(|(l, poly)| {
+            let (poly, n) = (poly.as_ref()?, l.netem_active()?);
+            Some((poly.at(poly.len() / 2.0).0, n.label()))
+        })
+        .collect();
+
     // VXLAN-tunnlar under enheterna.
     let (vx_pairs, vx_rest) = vxlan_pairs(topo);
     let mut vx_labels: Vec<(Pos2, String)> = Vec::new();
@@ -1176,6 +1188,16 @@ pub fn show(
             painter.galley(br.min + vec2(3.0, 1.0), g, Color32::WHITE);
             k += 1.0;
         }
+    }
+    for (pos, text) in netem_labels {
+        pill(
+            &painter,
+            theme,
+            pos,
+            text,
+            FontId::proportional((10.5 * z).clamp(9.0, 14.0)),
+            ui.visuals().weak_text_color(),
+        );
     }
     for (pos, text) in vx_labels {
         pill(
@@ -1543,6 +1565,31 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             ];
             painter.add(Shape::closed_line(pts, st));
         }
+        Appliance::Epostserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // Ett kuvert på skärmen.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let env = Rect::from_center_size(c, vec2(s * 0.3, s * 0.2));
+            painter.rect_stroke(env, CornerRadius::same(1), st, StrokeKind::Middle);
+            painter.line_segment([env.left_top(), c + vec2(0.0, s * 0.02)], st);
+            painter.line_segment([env.right_top(), c + vec2(0.0, s * 0.02)], st);
+        }
+        Appliance::Katalogserver => {
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            // Ett träd på skärmen: en rot med två poster under.
+            let c = rect.center() + vec2(0.0, -s * 0.12);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let top = c - vec2(0.0, s * 0.08);
+            for dx in [-s * 0.11, s * 0.11] {
+                let leaf = c + vec2(dx, s * 0.07);
+                painter.line_segment([top, leaf], st);
+                painter.circle_stroke(leaf, s * 0.035, st);
+            }
+            painter.circle_stroke(top, s * 0.035, st);
+        }
         Appliance::Linuxrouter => {
             // En router med en sköld: routing, NAT och brandvägg i en enhet.
             paint_icon(painter, rect, NodeKind::Router, color);
@@ -1597,6 +1644,25 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
                 pts.push(c + vec2(r * a.cos(), h * 0.2 + r * a.sin()));
             }
             painter.add(Shape::line(pts, st));
+        }
+        Appliance::Overvakning => {
+            // En dator med en pulskurva: övervakningen.
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.16);
+            let st = Stroke::new((s * 0.04).max(1.0), color);
+            let p = [
+                (-0.18, 0.0),
+                (-0.08, 0.0),
+                (-0.03, -0.12),
+                (0.04, 0.1),
+                (0.09, 0.0),
+                (0.18, 0.0),
+            ];
+            painter.add(Shape::line(
+                p.iter().map(|(x, y)| c + vec2(x * s, y * s)).collect(),
+                st,
+            ));
         }
         Appliance::Ids => {
             // En router med ett öga: IDS/IPS:en bevakar trafiken.

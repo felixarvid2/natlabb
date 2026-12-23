@@ -131,6 +131,8 @@ pub struct App {
     pub(super) running: Option<RunningPlan>,
     pub(super) bottom: BottomState,
     pub(super) problems: Vec<Problem>,
+    /// Larmen från övervakningen i det byggda nätet (`alarms.rs`).
+    pub(super) alarms: Vec<Problem>,
     pub(super) status: StatusMap,
     pub(super) activity: HashMap<LinkId, f32>,
     pub(super) prev_counters: HashMap<LinkId, u64>,
@@ -148,6 +150,8 @@ pub struct App {
     pub(super) file_dialog: Option<FileDialog>,
     pub(super) ask_save: Option<After>,
     pub(super) quit_ok: bool,
+    /// Dialogen Exportera rapport: sökvägen.
+    pub(super) report_path: Option<String>,
     pub(super) script: Option<bool>,
     pub(super) help: Option<Help>,
     pub(super) ping: Option<PingDlg>,
@@ -238,6 +242,7 @@ impl App {
             running: None,
             bottom: BottomState::default(),
             problems,
+            alarms: Vec::new(),
             status: StatusMap::new(),
             activity: HashMap::new(),
             prev_counters: HashMap::new(),
@@ -254,6 +259,7 @@ impl App {
             file_dialog: None,
             ask_save: None,
             quit_ok: false,
+            report_path: None,
             script: None,
             help: None,
             ping: None,

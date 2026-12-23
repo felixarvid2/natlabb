@@ -22,6 +22,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, vec2};
 
 use crate::academy::{self, Course, Goal, GoalStatus, Lesson, Progress, Task};
+use crate::company;
 use crate::inspect::LiveState;
 use crate::model::Topology;
 use crate::scenario::{self, FaultKind, Scenario, Solved};
@@ -33,12 +34,37 @@ pub enum AcademyAction {
     LoadLesson(Topology, String),
     StartScenario(Scenario),
     CheckNow,
-    RunLivePing { from: String, to: String },
+    RunLivePing {
+        from: String,
+        to: String,
+    },
     ShowSolution(String, String),
+    /// Provets första uppdrag: ersätt ritningen efter den vanliga frågan.
+    StartExam(Topology),
+    /// Nästa uppdrag i provet: ritningen är redan provets, så ingen fråga.
+    ExamTask(Topology),
+    /// Lägg tillbaka ritningen som fanns före provet (efter den vanliga frågan).
+    RestoreDrawing(Topology),
 }
 
 /// Id för ett uppdrag som användaren skapat själv (inte en lektion).
 pub const FREE: &str = "~free";
+
+mod exam_ui;
+use exam_ui::ExamUi;
+
+impl AcademyWindow {
+    /// Pågår ett prov? Då ska felsökningshjälp, filer och mallar vara stängda.
+    pub fn exam_active(&self) -> bool {
+        self.exam.active()
+    }
+
+    /// Sant en gång när ett nytt provuppdrag har kommit in i ritningen (appen tömmer då
+    /// ångra-listan, så att den inte går att backa till ett annat nät).
+    pub fn take_exam_loaded(&mut self) -> bool {
+        self.exam.take_loaded()
+    }
+}
 
 const GREEN: Color32 = Color32::from_rgb(60, 170, 90);
 
@@ -66,6 +92,7 @@ pub struct AcademyWindow {
     free_msg: Option<String>,
     last_topo: Option<Topology>,
     dirty_at: Option<f64>,
+    exam: ExamUi,
 }
 
 impl Default for AcademyWindow {
@@ -111,6 +138,7 @@ impl AcademyWindow {
             free_msg: None,
             last_topo: None,
             dirty_at: None,
+            exam: ExamUi::default(),
         }
     }
 
@@ -147,26 +175,44 @@ impl AcademyWindow {
     pub fn cancel_load(&mut self) {
         self.loaded = None;
         self.scen = None;
+        self.exam.cancel();
     }
 
     /// Öppnar fönstret på en viss lektion.
     pub fn select_lesson(&mut self, id: &str) {
         self.selected = Some(id.to_string());
         self.open = true;
+        self.exam.leave();
     }
 
     fn lesson(&self, id: &str) -> Option<&Lesson> {
         self.courses.iter().flat_map(|c| &c.lessons).find(|l| l.id == id)
     }
 
+    /// Gäller lektionens uppgifter ritningen i appen? I scenariot "Bygg företagsnätet" följer
+    /// ritningen med mellan stegen.
+    fn applies(&self, lesson_id: &str) -> bool {
+        self.loaded
+            .as_deref()
+            .is_some_and(|l| l == lesson_id || (company::is_step(l) && company::is_step(lesson_id)))
+    }
+
     /// Kontrollerar vald lektion (om dess ritning är den som ligger i appen) och uppdraget.
     fn recheck(&mut self, topo: &Topology, progress: &mut Progress, live: Option<&LiveState>) {
         if let Some(sel) = self.selected.clone() {
-            let applies = self.loaded.as_deref() == Some(sel.as_str());
+            let applies = self.applies(&sel);
             if let Some(l) = self.lesson(&sel) {
                 let quiz_only = l.tasks.iter().all(|t| matches!(t.goal, Goal::SubnetQuiz { .. }));
                 if applies || quiz_only {
+                    let before = progress.lesson_counts(l).0;
                     let st = academy::check_lesson(l, topo, live, &self.pings, progress);
+                    // Steg för steg: kom ihåg nätet när det går framåt.
+                    if company::is_step(&sel)
+                        && progress.lesson_counts(l).0 > before
+                        && let Ok(json) = topo.to_json()
+                    {
+                        progress.network = json;
+                    }
                     self.statuses.extend(st);
                 }
             }
@@ -184,6 +230,8 @@ impl AcademyWindow {
         progress: &mut Progress,
         live: Option<&LiveState>,
     ) -> Option<AcademyAction> {
+        // Provet rättas och tiden går även när fönstret är stängt.
+        self.exam.tick(ctx, topo, progress, unix_now());
         if !self.open {
             return None;
         }
@@ -211,6 +259,22 @@ impl AcademyWindow {
             .collapsible(false)
             .default_size([860.0, 560.0])
             .show(ctx, |ui| {
+                // Under provet finns varken lektioner, ledtrådar eller lösningar att nå.
+                if self.exam.visible() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("acad_exam")
+                        .auto_shrink([false, false])
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            action = self.exam.ui(ui, topo, progress, unix_now());
+                        });
+                    // Lektionens ritning ligger inte kvar när provet har tagit över.
+                    if matches!(action, Some(AcademyAction::StartExam(_))) {
+                        self.loaded = None;
+                        self.scen = None;
+                    }
+                    return;
+                }
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(240.0);
@@ -218,6 +282,10 @@ impl AcademyWindow {
                             .id_salt("acad_left")
                             .max_height(max_h)
                             .show(ui, |ui| {
+                                if ui.button("Gör ett prov…").clicked() {
+                                    self.exam.open_setup();
+                                }
+                                ui.add_space(6.0);
                                 self.left(ui, &courses, progress);
                                 if let Some(a) = self.free_panel(ui) {
                                     action = Some(a);
@@ -381,8 +449,14 @@ impl AcademyWindow {
         ui.label(&lesson.intro);
         ui.add_space(6.0);
         let scen = lesson.scenario();
-        let is_loaded = self.loaded.as_deref() == Some(lesson.id.as_str());
-        ui.horizontal(|ui| {
+        let is_loaded = self.applies(&lesson.id);
+        let step = company::is_step(&lesson.id);
+        let load_text = match (step, is_loaded) {
+            (false, _) => "Ladda övningen i ritningen",
+            (true, false) => "Ladda steget i ritningen",
+            (true, true) => "Börja om från det här steget",
+        };
+        ui.horizontal_wrapped(|ui| {
             if let Some(s) = &scen {
                 if ui
                     .button("Starta uppdraget")
@@ -396,7 +470,7 @@ impl AcademyWindow {
                 .tasks
                 .iter()
                 .all(|t| matches!(t.goal, Goal::SubnetQuiz { .. }))
-                && ui.button("Ladda övningen i ritningen").clicked()
+                && ui.button(load_text).clicked()
             {
                 self.loaded = Some(lesson.id.clone());
                 self.scen = None;
@@ -405,6 +479,30 @@ impl AcademyWindow {
                     lesson.start_topology(),
                     lesson.id.clone(),
                 ));
+            }
+            if step && !is_loaded {
+                if !topo.nodes.is_empty()
+                    && ui
+                        .button("Fortsätt med ritningen som finns")
+                        .on_hover_text("Kontrollerar stegen mot ritningen, utan att ersätta den.")
+                        .clicked()
+                {
+                    self.loaded = Some(lesson.id.clone());
+                    self.scen = None;
+                    self.dirty_at = Some(0.0);
+                }
+                if !progress.network.is_empty()
+                    && ui
+                        .button("Hämta det sparade företagsnätet")
+                        .on_hover_text("Nätet som det såg ut när du senast klarade en uppgift.")
+                        .clicked()
+                    && let Ok(t) = Topology::from_json(&progress.network)
+                {
+                    self.loaded = Some(lesson.id.clone());
+                    self.scen = None;
+                    self.dirty_at = Some(0.0);
+                    action = Some(AcademyAction::LoadLesson(t, lesson.id.clone()));
+                }
             }
             if ui.button("Kontrollera").clicked() {
                 self.recheck(topo, progress, live);
@@ -447,6 +545,24 @@ impl AcademyWindow {
             }
             ui.add_space(4.0);
         }
+        if step && progress.lesson_complete(lesson) {
+            let next = courses
+                .iter()
+                .find(|c| c.id == company::ID)
+                .and_then(|c| c.lessons.iter().skip_while(|l| l.id != lesson.id).nth(1));
+            match next {
+                Some(n) => {
+                    ui.label(RichText::new("Steget är klart. Bygg vidare på samma ritning.").color(GREEN));
+                    if ui.button("Gå till nästa steg").clicked() {
+                        self.selected = Some(n.id.clone());
+                        self.dirty_at = Some(0.0);
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Företagsnätet är klart.").color(GREEN));
+                }
+            }
+        }
         action
     }
 
@@ -466,7 +582,7 @@ impl AcademyWindow {
                 if !done
                     && !matches!(t.goal, Goal::SubnetQuiz { .. })
                     && let Some(GoalStatus::NotYet(why)) = self.statuses.get(&t.id)
-                    && self.loaded.as_deref() == Some(lesson.id.as_str())
+                    && self.applies(&lesson.id)
                 {
                     ui.label(RichText::new(why).small().weak());
                 }
@@ -575,6 +691,13 @@ impl AcademyWindow {
     }
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +747,32 @@ mod tests {
         }
         w.select_lesson(FREE);
         frame(&mut w, &ctx, &t, &mut p, time + 1.0);
+    }
+
+    #[test]
+    fn the_drawing_carries_over_between_steps() {
+        let ctx = egui::Context::default();
+        let mut w = AcademyWindow::new();
+        w.open = true;
+        let mut p = Progress::default();
+        let cs = courses();
+        let steps = &cs.iter().find(|c| c.id == company::ID).unwrap().lessons;
+        let mut t = steps[0].start_topology();
+        w.select_lesson("bygg-1");
+        w.loaded = Some("bygg-1".into());
+        let mut time = 0.0;
+        for l in steps {
+            // Ingen omladdning: nästa steg kontrolleras mot samma ritning.
+            w.select_lesson(&l.id);
+            assert!(w.applies(&l.id));
+            assert!(academy::apply_solution(&mut t, &l.tasks[0]));
+            for _ in 0..2 {
+                time += 1.0;
+                frame(&mut w, &ctx, &t, &mut p, time);
+            }
+            assert!(p.lesson_complete(l), "{}", l.id);
+            assert_eq!(Topology::from_json(&p.network).unwrap(), t);
+        }
     }
 
     #[test]
