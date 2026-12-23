@@ -1129,6 +1129,8 @@ I terminalen finns samma sak: `natlabb azure status`, `natlabb azure login`, `na
 
 ## AI-assistenten
 
+![AI-assistenten har lagt till en webbserver i nätet, byggt det och testat sidan från en annan dator](docs/ai-assistent.png)
+
 Nätlabb har en inbyggd assistent i en panel bredvid ritningen. Skriv till exempel "bygg ett nät med tre datorer, en switch och en router till ett annat nät", så ritar den nätet, kontrollerar det och bygger det om du säger ja. Den förklarar och felsöker också. Öppna panelen med knappen **AI** i verktygsfältet eller **Ctrl+J**. Enter skickar, Skift+Enter ger en ny rad. **Stopp** avbryter svaret och **Nytt samtal** börjar om. **Visa det som skickades** under en fråga visar exakt vad som gick iväg, och **Fråga AI:n** finns i en enhets högerklicksmeny, i **Felsök nätet** och i dialogen **Bygget misslyckades** (den fyller i textfältet, och inget skickas förrän du trycker).
 
 Välj vilken AI som svarar under panelens **Inställningar**:
