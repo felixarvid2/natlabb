@@ -789,10 +789,18 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   (FRR 8.4, inte hoppat över): eBGP och iBGP, fel AS-nummer, RIP med länkbortfall och mallen.
   Begränsningar: inga route-maps, filter eller eBGP multihop, inget lösenord på grannar, RIP utan
   omfördelning; gränssnittet är inte provat för hand och FRR 10 inte provat.
-- [ ] (claimed: claude) Dynamisk routing i felsökning, uppdrag och Academy.
+- [x] Dynamisk routing i felsökning, uppdrag och Academy.
   `pathtrace` räknar med rutter från OSPF, BGP och RIP i ritningen. Nya fel i `src/scenario.rs`: fel area,
   fel AS-nummer och passivt gränssnitt. Kursen "OSPF (kommer senare)" i `src/academy.rs` låses upp med
   riktiga lektioner som rättas automatiskt.
+  Klart: `src/routing.rs` (SPF per area med ECMP och vägar mellan areor, RIP, BGP) som `pathtrace`
+  använder när nätet inte är avläst; felsökningen visar routingens varningar (ny: passivt gränssnitt
+  mot en granne). Uppdragen `OspfArea`, `BgpAs` och `PassiveIface`, bara i nät med routing. Academy-
+  kursen "6. Dynamisk routing" med fem lektioner och målet `Goal::Learns`. `tests/real_frr.rs`
+  jämför modellens nästa hopp med FRR i VM (OSPF, BGP, RIP, även med en länk nere), kört och inte
+  hoppat över. Begränsningar: kärnan hade i testet ibland bara en av två lika bra OSPF-vägar fast
+  FRR:s tabell hade båda (modellen följer FRR:s tabell); brandvägg, filter och timers modelleras
+  inte; Academy-lektionerna är provade i modellen, inte för hand i gränssnittet.
 - [ ] (claimed: claude) Kabelegenskaper med netem: fördröjning, jitter, paketförlust och bandbredd per kabel.
   Fält på `Link` (samma åt båda hållen). Planen sätter dem med `tc qdisc` på kabelns ändar och
   ändrar dem utan att bygga om kabeln. Kabelns inspektor får fälten, och ritytan en liten

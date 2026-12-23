@@ -694,7 +694,9 @@ Varje nod startar bara de demoner den behöver, och protokollen kan köras bredv
 
 Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns, avstängd vidarebefordran och BGP-grannar som inte kan komma upp.
 
-Riktigt test (`tests/real_frr.rs`): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen.
+**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar. Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
+
+Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen.
 
 ## Routingstabell, ARP och MAC-tabell
 
@@ -775,7 +777,7 @@ Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övning
 - **3. Routing och default gateway.**
 - **4. NAT och brandväggar:** uppgifter i nftables. Vissa kontrolleras med en riktig ping i det byggda nätet.
 - **5. Felsökning:** uppdrag med avsiktliga fel.
-- **6. OSPF:** kommer senare.
+- **6. Dynamisk routing:** OSPF (grannar, areor och kostnad), BGP mellan två AS och RIP mot OSPF. Uppgifterna kräver att rutten kommer från protokollet, inte läggs för hand.
 
 Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
 
@@ -783,7 +785,7 @@ Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** 
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
 
-Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt, att vidarebefordran är av, fel NAT och fel DNS.
+Felen som kan väljas är fel VLAN, fel nätmask, saknad default route, fel gateway, fel VXLAN, en brandväggsregel som blockerar, ett gränssnitt som är avstängt, att vidarebefordran är av, fel NAT och fel DNS. I labb med dynamisk routing finns också fel OSPF-area, fel AS-nummer och passivt gränssnitt.
 
 - **Fel NAT:** Linux-routern maskerar ut genom fel gränssnitt, eller har ingen NAT alls, så svaren från det yttre nätet hittar inte tillbaka. Målet är en dator i internet-nätet.
 - **Brandvägg blockerar:** förutom en fri nft-regel kan en zonbrandvägg ha en tillåt-regel borttagen eller en nekande regel först i listan.

@@ -10,6 +10,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -211,6 +212,7 @@ fn ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner() {
 
     let pids = frr_pids();
     assert_eq!(pids.len(), 6, "{}", diag());
+    same_as_model(&tr.t, &["frrr1", "frrr2", "frrr3"], true);
 
     // Länken r1-r2 går ner: trafiken går via r3.
     let down = ns("frrr1", &["ip", "link", "set", "eth1", "down"]);
@@ -219,6 +221,8 @@ fn ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner() {
     wait_route("frrr2", "10.88.1.0/24", "via 10.88.23.2");
     let p = ping_ok("frrpc1", "10.88.2.10");
     assert!(p.ok, "{}\n{}", p.text(), diag());
+
+    same_as_model(&without(&tr.t, tr.r1, "eth1"), &["frrr1", "frrr2", "frrr3"], true);
 
     // Och tillbaka när länken kommer upp igen.
     let up = ns("frrr1", &["ip", "link", "set", "eth1", "up"]);
@@ -240,6 +244,7 @@ fn ospf_i_en_triangel_byter_vag_nar_en_lank_gar_ner() {
     lab.apply_diff(&tr.t, &dyr);
     wait_route("frrr1", "10.88.2.0/24", "via 10.88.13.2");
     assert!(route("frrr3", "10.88.99.0/24").contains("proto static"));
+    same_as_model(&dyr, &["frrr1", "frrr2", "frrr3"], true);
     let p = ping_ok("frrpc1", "10.88.2.10");
     assert!(p.ok, "{}\n{}", p.text(), diag());
 
@@ -443,6 +448,8 @@ fn bgp_mellan_tva_as_med_ibgp() {
     let p = ping_ok("frrpc1", "10.89.3.10");
     assert!(p.ok, "{}\n{}", p.text(), diag());
 
+    same_as_model(&t, &["frrr1", "frrr2", "frrr3"], true);
+
     // Fel AS-nummer hos r1: sessionen går ner och rutten försvinner.
     let mut fel = t.clone();
     let r1 = fel.nodes.iter().find(|n| n.name == "frrr1").unwrap().id;
@@ -462,6 +469,7 @@ fn bgp_mellan_tva_as_med_ibgp() {
             .is_some_and(|p| p.len() == 1 && p[0].state != "Established")
     });
     assert!(route("frrr1", "10.89.3.0/24").is_empty(), "{}", diag());
+    same_as_model(&fel, &["frrr1", "frrr2", "frrr3"], true);
     lab.teardown();
     assert!(!std::path::Path::new(frr::RUN_DIR).exists());
 }
@@ -500,9 +508,15 @@ fn rip_byter_vag_nar_en_lank_gar_ner() {
     let p = ping_ok("frrpc1", "10.88.2.10");
     assert!(p.ok, "{}\n{}", p.text(), diag());
 
+    same_as_model(&tr.t, &["frrr1", "frrr2", "frrr3"], false);
     let down = ns("frrr1", &["ip", "link", "set", "eth1", "down"]);
     assert!(down.ok, "{}", down.text());
     wait_route("frrr1", "10.88.2.0/24", "via 10.88.13.2");
+    same_as_model(
+        &without(&tr.t, tr.r1, "eth1"),
+        &["frrr1", "frrr2", "frrr3"],
+        false,
+    );
     let p = ping_ok("frrpc1", "10.88.2.10");
     assert!(p.ok, "{}\n{}", p.text(), diag());
     lab.teardown();
@@ -540,4 +554,98 @@ fn bgp_mallen_bygger() {
     let p = ping_ok("frrbpc1", "10.2.0.10");
     assert!(p.ok, "{}", p.text());
     lab.teardown();
+}
+
+/// (mål, nästa hopp) för rutterna från routingprotokollen i kärnan.
+fn kernel_learned(node: &str) -> BTreeSet<(String, String)> {
+    let out = ns(node, &["ip", "-j", "route", "show"]).stdout;
+    natlabb::inspect::parse_routes(&out)
+        .unwrap()
+        .into_iter()
+        .filter(|r| ["ospf", "bgp", "rip"].contains(&r.proto.as_str()))
+        .map(|r| (r.dst, r.via))
+        .collect()
+}
+
+/// (mål, nästa hopp) för rutterna från routingprotokollen enligt FRR:s egen
+/// routingtabell.
+fn frr_learned(node: &str) -> BTreeSet<(String, String)> {
+    let dir = frr::node_dir(node);
+    let out = run(&["vtysh", "--vty_socket", &dir, "-c", "show ip route json"]).stdout;
+    let v: serde_json::Value = serde_json::from_str(&out[out.find('{').unwrap_or(0)..]).unwrap_or_default();
+    let mut found = BTreeSet::new();
+    for (dst, entries) in v.as_object().into_iter().flatten() {
+        let dst = if dst == "0.0.0.0/0" { "default" } else { dst };
+        for e in entries.as_array().into_iter().flatten() {
+            let learned = ["ospf", "bgp", "rip"].contains(&e["protocol"].as_str().unwrap_or(""));
+            if !learned || e["selected"] != true {
+                continue;
+            }
+            for hop in e["nexthops"].as_array().into_iter().flatten() {
+                if hop["recursive"] != true
+                    && let Some(ip) = hop["ip"].as_str()
+                {
+                    found.insert((dst.to_string(), ip.to_string()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Ritningens modell ska ge samma nät och samma nästa hopp som FRR. Med `ecmp`
+/// ska alla lika bra vägar stämma med FRR:s tabell (RIP väljer en av dem).
+/// Kärnan har ibland bara en väg av flera lika bra, så där räcker det att dess
+/// hopp finns i modellen.
+fn same_as_model(t: &Topology, routers: &[&str], ecmp: bool) {
+    let start = Instant::now();
+    loop {
+        let diff: Vec<String> = routers
+            .iter()
+            .filter_map(|name| {
+                let id = t.nodes.iter().find(|n| n.name == *name).unwrap().id;
+                let model: BTreeSet<(String, String)> = natlabb::pathtrace::model_routes(t, id)
+                    .into_iter()
+                    .filter(|r| ["ospf", "bgp", "rip"].contains(&r.proto.as_str()))
+                    .map(|r| (r.dst, r.via))
+                    .collect();
+                let kernel = kernel_learned(name);
+                let dsts = |s: &BTreeSet<(String, String)>| -> BTreeSet<String> {
+                    s.iter().map(|x| x.0.clone()).collect()
+                };
+                let rib = frr_learned(name);
+                let same = dsts(&model) == dsts(&kernel)
+                    && kernel.is_subset(&model)
+                    && if ecmp {
+                        model == rib
+                    } else {
+                        dsts(&model) == dsts(&rib) && rib.is_subset(&model)
+                    };
+                (!same).then(|| format!("{name}: modellen {model:?}, FRR {rib:?}, kärnan {kernel:?}"))
+            })
+            .collect();
+        if diff.is_empty() {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "{}\n{}",
+            diff.join("\n"),
+            diag()
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Ritningen med gränssnittet `iface` i `node` avstängt.
+fn without(t: &Topology, node: NodeId, iface: &str) -> Topology {
+    let mut t = t.clone();
+    for l in &mut t.links {
+        for end in [&mut l.a, &mut l.b] {
+            if end.node == node && end.iface.name == iface {
+                end.iface.up = false;
+            }
+        }
+    }
+    t
 }

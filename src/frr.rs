@@ -759,8 +759,9 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     let mut out = Vec::new();
     // Router-id och vem som har det.
     let mut ids: Vec<(Ipv4Addr, &str)> = Vec::new();
-    // Aktiva OSPF-gränssnitt per nät.
+    // Aktiva OSPF-gränssnitt per nät, och de passiva.
     let mut nets: BTreeMap<(u32, u8), Vec<End>> = BTreeMap::new();
+    let mut passive: Vec<(NodeId, (u32, u8), String)> = Vec::new();
     for n in &t.nodes {
         if n.ns.routing.is_empty() {
             continue;
@@ -822,9 +823,6 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                 continue;
             };
             let Some(area) = area else { continue };
-            if i.passive {
-                continue;
-            }
             for a in addrs {
                 if let Some((ip, p)) = a.trim().split_once('/')
                     && let (Ok(ip), Ok(p)) = (ip.parse::<Ipv4Addr>(), p.parse::<u8>())
@@ -832,7 +830,11 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                 {
                     let mask = u32::MAX.checked_shl(32 - u32::from(p)).unwrap_or(0);
                     let net = (u32::from(ip) & mask, p);
-                    nets.entry(net).or_default().push((n.id, area, o.hello));
+                    if i.passive {
+                        passive.push((n.id, net, ifname.to_string()));
+                    } else {
+                        nets.entry(net).or_default().push((n.id, area, o.hello));
+                    }
                 }
             }
         }
@@ -864,6 +866,19 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                     ),
                 ));
             }
+        }
+    }
+    let node_name = |id: NodeId| t.node(id).map_or("?", |n| n.name.as_str()).to_string();
+    for (node, net, ifname) in passive {
+        if let Some(other) = nets.get(&net).and_then(|e| e.iter().find(|e| e.0 != node)) {
+            out.push((
+                node,
+                format!(
+                    "{ifname} i {} är passivt, så den blir inte granne med {} där.",
+                    node_name(node),
+                    node_name(other.0)
+                ),
+            ));
         }
     }
     out.extend(bgp_problems(t));
