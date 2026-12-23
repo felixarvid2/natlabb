@@ -331,7 +331,7 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut p.prefix)
-                    .desired_width(110.0)
+                    .desired_width(88.0)
                     .hint_text("10.1.0.0/24"),
             );
             ui.label("ge");
@@ -656,6 +656,20 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, b: &frr::Bgp) {
         ui.weak("Inga sessioner. Lägg till grannar.");
         return;
     }
+    // Under tabellen, som annars blir bredare än panelen.
+    let policy: Vec<String> = list
+        .iter()
+        .filter(|x| x.password || x.rules_in + x.rules_out > 0)
+        .map(|x| {
+            format!(
+                "{}: {} lösenord, regler in {} och ut {}.",
+                x.address,
+                if x.password { "med" } else { "utan" },
+                x.rules_in,
+                x.rules_out
+            )
+        })
+        .collect();
     let rows = list
         .into_iter()
         .map(|x| {
@@ -665,17 +679,18 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, b: &frr::Bgp) {
                 x.state,
                 x.uptime,
                 x.prefixes.to_string(),
-                if x.password { "ja" } else { "nej" }.into(),
-                format!("in {}, ut {}", x.rules_in, x.rules_out),
             ]
         })
         .collect();
     table(
         ui,
         ("bgp_peers", id),
-        &["Granne", "AS", "Tillstånd", "Uppe", "Nät", "Lösenord", "Regler"],
+        &["Granne", "AS", "Tillstånd", "Uppe", "Nät"],
         rows,
     );
+    for p in policy {
+        ui.weak(p);
+    }
     ui.weak("Established betyder att sessionen är uppe.");
 }
 

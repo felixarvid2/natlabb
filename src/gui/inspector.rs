@@ -1663,11 +1663,11 @@ fn iface_fields(
 ) {
     egui::Grid::new(("iface_grid", key))
         .num_columns(2)
-        .spacing([8.0, 4.0])
+        .spacing([4.0, 4.0])
         .show(ui, |ui| {
             ui.label("Namn");
             if name_editable {
-                ui.add(egui::TextEdit::singleline(&mut iface.name).desired_width(190.0));
+                ui.add(egui::TextEdit::singleline(&mut iface.name).desired_width(145.0));
             } else {
                 ui.weak("följer VM:ens/kortets namn");
             }
@@ -1682,7 +1682,7 @@ fn iface_fields(
                     .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
                 ui.end_row();
 
-                ui.label("IPv6 automatiskt");
+                ui.label("Auto-IPv6");
                 egui::ComboBox::from_id_salt(("auto6", key))
                     .selected_text(iface.auto6.label())
                     .show_ui(ui, |ui| {
@@ -1712,12 +1712,12 @@ fn iface_fields(
                 ui.end_row();
                 if let Some(login) = iface.eap.as_mut() {
                     ui.label("Användarnamn");
-                    ui.add(egui::TextEdit::singleline(&mut login.identity).desired_width(190.0));
+                    ui.add(egui::TextEdit::singleline(&mut login.identity).desired_width(145.0));
                     ui.end_row();
                     ui.label("Lösenord");
                     ui.add(
                         egui::TextEdit::singleline(&mut login.password)
-                            .desired_width(190.0)
+                            .desired_width(145.0)
                             .password(true)
                             .hint_text("natlabb"),
                     );
@@ -1735,7 +1735,7 @@ fn iface_fields(
                     |a| a.join(", "),
                     |s| Some(parse_addrs(s)),
                     if iface.dhcp { "ges av DHCP" } else { "10.10.110.10/24, ..." },
-                    190.0,
+                    145.0,
                 ) {
                     iface.addrs = v;
                 }
@@ -1751,7 +1751,7 @@ fn iface_fields(
                 |m| m.map(|x| x.to_string()).unwrap_or_default(),
                 parse_mtu,
                 "standard (1500)",
-                190.0,
+                145.0,
             ) {
                 iface.mtu = v;
             }

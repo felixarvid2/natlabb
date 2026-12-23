@@ -899,19 +899,15 @@ pub fn show(
             let mut text = g.mode.label().to_string();
             let mut at = at;
             if g.second.is_some() {
-                // Mot två switchar: en båge över kablarna intill enheten visar
-                // att de hör ihop, och etiketten sitter där.
+                // Mot två switchar: en linje tvärs över kablarna visar att de hör
+                // ihop. Mitt på kablarna skymmer den inte enhetens namn.
                 text.push_str(", två switchar");
                 at = topo
                     .links
                     .iter()
                     .zip(&polys)
                     .filter(|(l, _)| g.links.contains(&l.id))
-                    .filter_map(|(l, poly)| {
-                        let poly = poly.as_ref()?;
-                        let part = if l.a.node == g.a { 0.25 } else { 0.75 };
-                        Some(poly.at(poly.len() * part).0)
-                    })
+                    .filter_map(|(_, poly)| poly.as_ref().map(|p| p.at(p.len() * 0.5).0))
                     .collect();
                 at.sort_by(|a, b| {
                     (a.x, a.y)
