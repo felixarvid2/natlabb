@@ -514,6 +514,9 @@ impl Daemon {
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            // Namnet skrivs i nft-skriptet. En främmande port med ett udda
+            // namn förblir stängd.
+            .filter(|n| name_ok(n))
             .collect();
         names.sort();
         for name in &names {
