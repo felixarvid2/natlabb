@@ -338,8 +338,15 @@ fn lacp_mot_tva_switchar() {
     for l in &s1_links {
         link(l, "down");
     }
-    still_reaches("mls1 nere", &["mlb"]);
-    wait_active(&t, "mlh", 1);
+    let took = reaches("mlb", H);
+    eprintln!("mls1 nere: mlb når servern efter {took:.1?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    // Servrarnas kablar mot mls1 har kvar länken, så LACP överger dem först
+    // efter tre sekunder. Till dess kan ett svar gå den döda vägen.
+    for host in ["mlh", "mlg"] {
+        wait_active(&t, host, 1);
+    }
+    clean_ping("mlb", H);
     for ip in [B, H2] {
         reaches("mlh", ip);
         clean_ping("mlh", ip);
