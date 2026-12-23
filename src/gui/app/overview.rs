@@ -150,11 +150,16 @@ impl App {
         Some(live)
     }
 
+    /// Kasta den sparade summeringen (larmen har ändrats).
+    pub(super) fn ov_changed(&mut self) {
+        self.ov.rev += 1;
+    }
+
     fn ov_refresh(&mut self) {
         let rev = self.ov.rev;
         if self.ov.panel.open && self.ov.summary.as_ref().is_none_or(|(r, _)| *r != rev) {
             let live = self.ov_live();
-            let s = netov::summary(&self.topo, live.as_ref(), &self.problems);
+            let s = netov::summary(&self.topo, live.as_ref(), &self.problems_and_alarms());
             self.ov.summary = Some((rev, s));
             // Gränssnitten som går att välja för trafikgrafer: de som finns i det byggda nätet.
             self.ov.ifaces.clear();

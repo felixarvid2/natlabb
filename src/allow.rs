@@ -2233,6 +2233,15 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    NtpSetup,
+    NtpStart,
+    NtpShow,
+    SyslogSetup,
+    SyslogStart,
+    SnmpSetup,
+    SnmpStart,
+    MonitorSetup,
+    MonitorStart,
     MailSetup,
     MailStart,
     LdapSetup,
@@ -2370,6 +2379,58 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::IpsecSas,
+        );
+        add(
+            ["sh", "-c", crate::ntp::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpSetup,
+        );
+        add(
+            ["sh", "-c", crate::ntp::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpStart,
+        );
+        add(
+            ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
+            Script::NtpShow,
+        );
+        add(
+            ["sh", "-c", crate::syslog::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogSetup,
+        );
+        add(
+            ["sh", "-c", crate::syslog::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SyslogStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::agent_start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::SnmpStart,
+        );
+        add(
+            ["sh", "-c", crate::monitor::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorSetup,
+        );
+        add(
+            ["sh", "-c", crate::monitor::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::MonitorStart,
         );
         add(
             ["sh", "-c", crate::mail::setup_script()]
@@ -2984,6 +3045,68 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
+        },
+        Script::NtpSetup => match rest {
+            [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("chrony-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::NtpStart => match rest {
+            [n, dir] if n == crate::ntp::START_NAME && crate::ntp::dir_ok(dir) => Ok(()),
+            _ => Err("chronys startskript tar en tjänstekatalog".into()),
+        },
+        Script::NtpShow => match rest {
+            [n, dir, q]
+                if n == crate::ntp::SHOW_NAME
+                    && crate::ntp::dir_ok(dir)
+                    && crate::ntp::QUERIES.contains(&q.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
+        },
+        Script::SyslogSetup => match rest {
+            [n, dir, conf] if n == crate::syslog::SETUP_NAME && crate::syslog::node_of(dir).is_some() => {
+                base64_ok(conf)
+            }
+            _ => Err("rsyslog-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::SyslogStart => match rest {
+            [n, dir, node_dir, role]
+                if n == crate::syslog::START_NAME
+                    && crate::syslog::node_of(dir) == Some(node_dir.as_str())
+                    && (role == "server" || role == "sender") =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "rsyslogs startskript tar tjänstekatalogen, nodens katalog och server eller sender".into(),
+            ),
+        },
+        Script::SnmpSetup | Script::MonitorSetup => {
+            let name = if matches!(kind, Script::SnmpSetup) {
+                crate::monitor::AGENT_SETUP_NAME
+            } else {
+                crate::monitor::SETUP_NAME
+            };
+            match rest {
+                [n, dir, conf] if n == name && crate::services::dir_ok(dir) => base64_ok(conf),
+                _ => Err("SNMP-skriptet tar en tjänstekatalog och konfigurationen".into()),
+            }
+        }
+        Script::SnmpStart => match rest {
+            [n, dir] if n == crate::monitor::AGENT_START_NAME && crate::services::dir_ok(dir) => Ok(()),
+            _ => Err("snmpd:s startskript tar en tjänstekatalog".into()),
+        },
+        Script::MonitorStart => match rest {
+            [n, dir, targets @ ..]
+                if n == crate::monitor::START_NAME
+                    && crate::services::dir_ok(dir)
+                    && !targets.is_empty()
+                    && targets.iter().all(|t| t.parse::<std::net::Ipv4Addr>().is_ok()) =>
+            {
+                Ok(())
+            }
+            _ => Err("övervakningens startskript tar en tjänstekatalog och IPv4-adresser".into()),
         },
         Script::FrrSetup => {
             let [n, dir, pairs @ ..] = rest else {

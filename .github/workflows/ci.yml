@@ -83,7 +83,7 @@ jobs:
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
-            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils iperf3 \
+            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils iperf3 chrony rsyslog snmpd snmp \
             frr
       - name: Kärnmoduler och Open vSwitch
         run: |

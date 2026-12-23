@@ -426,6 +426,27 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &["Enhet", "Namnservrar"], &resolvers);
+    let clocks: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.ntp_servers.is_empty())
+        .map(|n| vec![n.name.clone(), addrs(&n.ns.ntp_servers)])
+        .collect();
+    table(&mut b, &["Enhet", "Tidsservrar"], &clocks);
+    let logs: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.syslog_server.is_empty())
+        .map(|n| {
+            let protocol = if n.ns.syslog_tcp { "TCP" } else { "UDP" };
+            vec![
+                n.name.clone(),
+                addrs(std::slice::from_ref(&n.ns.syslog_server)),
+                protocol.to_string(),
+            ]
+        })
+        .collect();
+    table(&mut b, &["Enhet", "Loggserver", "Protokoll"], &logs);
     table(
         &mut b,
         &["Enhet", "OSPF router-id", "Gränssnitt", "Area", "Kostnad", "Läge"],
@@ -644,6 +665,9 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push("regler", rules.join(", "));
         }
+        ServiceKind::Ntp => push("tillåtna nät", addrs(&s.allowed_networks)),
+        // Communitysträngen är hemlig och visas inte.
+        ServiceKind::Monitor => push("mål", addrs(&s.targets)),
         // Lösenorden skrivs aldrig ut, bara namnen.
         ServiceKind::Mail => {
             push("domän", name(&s.mail_domain).unwrap_or_default());
@@ -704,6 +728,7 @@ fn secrets(t: &Topology) -> Vec<String> {
         for s in &n.ns.services {
             v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
             v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
+            v.push(s.community.clone());
             v.extend(s.accounts.iter().map(|a| a.password.clone()));
         }
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
@@ -932,6 +957,7 @@ mod tests {
             plant(&mut s.ipsec_psk, key);
             plant(&mut s.ipsec_proposal, secret());
         }
+        plant(&mut t.node_mut(web).unwrap().ns.services[0].community, secret());
         let mut pattern = String::new();
         plant(&mut pattern, secret());
         t.node_mut(ids).unwrap().ns.services[0].ids_rules.push(IdsRule {

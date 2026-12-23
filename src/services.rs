@@ -343,6 +343,18 @@ pub fn config(n: &Node, index: usize) -> String {
     if crate::ids::is_ids(s) {
         return crate::ids::config(n, index);
     }
+    if crate::ntp::is_ntp(s) {
+        return crate::ntp::server_config(n, index);
+    }
+    if crate::syslog::is_syslog(s) {
+        return crate::syslog::server_config(n);
+    }
+    if crate::monitor::is_agent(s) {
+        return crate::monitor::agent_config(n, index);
+    }
+    if crate::monitor::is_monitor(s) {
+        return crate::monitor::monitor_config(n, index);
+    }
     // Mailserverns filer behöver ritningen; planen anropar `crate::mail`.
     if crate::mail::is_mail(s) || crate::ldap::is_ldap(s) {
         return String::new();
@@ -413,6 +425,15 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     if crate::ids::is_ids(s) {
         return crate::ids::setup_argv(n, index);
     }
+    if crate::ntp::is_ntp(s) {
+        return crate::ntp::setup_argv(n, index);
+    }
+    if crate::syslog::is_syslog(s) {
+        return crate::syslog::setup_argv(n, index);
+    }
+    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+        return crate::monitor::setup_argv(n, index);
+    }
     if crate::mail::is_mail(s) {
         return Vec::new();
     }
@@ -478,6 +499,15 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::ids::is_ids(s) {
         return crate::ids::start_argv(n, index);
+    }
+    if crate::ntp::is_ntp(s) {
+        return crate::ntp::start_argv(n, index);
+    }
+    if crate::syslog::is_syslog(s) {
+        return crate::syslog::start_argv(n, index);
+    }
+    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+        return crate::monitor::start_argv(n, index);
     }
     if crate::vpn::is_openvpn(s) {
         return crate::vpn::openvpn_start_argv(n, index);
@@ -612,6 +642,19 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             ("error.log", p.error),
         ];
     }
+    if crate::ntp::is_ntp(s) {
+        return vec![
+            ("chronyd.log", format!("{}/log/chrony/chronyd.log", p.dir)),
+            ("error.log", p.error),
+        ];
+    }
+    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+        return vec![("error.log", p.error)];
+    }
+    // Den samlade loggen visas i egen ruta med filter på nod.
+    if crate::syslog::is_syslog(s) {
+        return vec![("error.log", p.error)];
+    }
     // IDS/IPS skriver larm (Suricatas `eve.json`, Snorts `alert`) och motorns
     // egna meddelanden.
     if s.kind == ServiceKind::Ids {
@@ -683,6 +726,30 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::ids::start_script()
         && *name == crate::ids::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Tidsserverns och tidsklientens startskript skriver pid-filen i katalogen.
+    if let ["sh", "-c", script, name, dir] = argv
+        && *script == crate::ntp::start_script()
+        && *name == crate::ntp::START_NAME
+        && crate::ntp::dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // Loggserverns och loggsändarens startskript skriver pid-filen i katalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::syslog::start_script()
+        && *name == crate::syslog::START_NAME
+        && crate::syslog::node_of(dir).is_some()
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // SNMP-agentens och övervakarens startskript skriver pid-filen i katalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && ((*script == crate::monitor::agent_start_script() && *name == crate::monitor::AGENT_START_NAME)
+            || (*script == crate::monitor::start_script() && *name == crate::monitor::START_NAME))
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -781,6 +848,49 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
         let e = ServiceEngine::Wireguard;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
+    // chronyd startas med ett fast skript, både som server och klient.
+    if let ["sh", "-c", script, name, dir] = &a[4..]
+        && *script == crate::ntp::start_script()
+        && *name == crate::ntp::START_NAME
+    {
+        if dir.ends_with("/ntp") {
+            return Some(format!("startar tidssynken (chrony) på {ns}"));
+        }
+        let e = ServiceEngine::Chrony;
+        return Some(format!(
+            "startar {} ({}) på {ns}",
+            ServiceKind::Ntp.label(),
+            e.label()
+        ));
+    }
+    // rsyslogd startas med ett fast skript, både som server och sändare.
+    if let ["sh", "-c", script, name, _, _, role] = &a[4..]
+        && *script == crate::syslog::start_script()
+        && *name == crate::syslog::START_NAME
+    {
+        if *role == "sender" {
+            return Some(format!("startar loggsändaren (rsyslog) på {ns}"));
+        }
+        let e = ServiceEngine::Rsyslog;
+        return Some(format!(
+            "startar {} ({}) på {ns}",
+            ServiceKind::Syslog.label(),
+            e.label()
+        ));
+    }
+    // SNMP-agenten och övervakaren startas med fasta skript.
+    if let ["sh", "-c", script, ..] = &a[4..] {
+        let what = if *script == crate::monitor::agent_start_script() {
+            Some((ServiceKind::Snmp, ServiceEngine::Snmpd))
+        } else if *script == crate::monitor::start_script() {
+            Some((ServiceKind::Monitor, ServiceEngine::Netsnmp))
+        } else {
+            None
+        };
+        if let Some((kind, e)) = what {
+            return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+        }
+    }
     // IPsec startar charon med ett fast skript i tjänstekatalogen.
     if let ["sh", "-c", script, name, ..] = &a[4..]
         && *script == crate::ipsec::start_script()
@@ -828,6 +938,9 @@ pub fn describe(s: &Service) -> String {
             crate::model::IdsMode::Ips => "IPS-läge",
         };
         return format!("{} ({}) i {mode}", s.kind.label(), s.engine.label());
+    }
+    if s.kind == ServiceKind::Monitor {
+        return format!("{} ({})", s.kind.label(), s.engine.label());
     }
     format!("{} ({}) på port {}", s.kind.label(), s.engine.label(), port(s))
 }

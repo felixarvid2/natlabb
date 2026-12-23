@@ -737,6 +737,9 @@ fn node_view(
         if !n.ns.services.is_empty() || !n.appliance.is_none() {
             live::services_section(ui, n, id, &candidates, info, actions);
         }
+        if n.creates_netns() {
+            live::client_section(ui, n, info, actions);
+        }
 
         if !n.ns.firewall_zones.is_empty()
             || !n.ns.firewall_rules.is_empty()
