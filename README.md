@@ -104,6 +104,7 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | VPN-gateway | WireGuard eller OpenVPN | [VPN-gateway](#vpn-gateway-wireguard-och-openvpn) |
 | IPsec | IKEv2 med strongSwan mellan två gateways | [IPsec](#ipsec-strongswan-ikev2) |
 | IDS/IPS | Suricata eller Snort, larm eller inline | [IDS/IPS](#idsips-suricata-och-snort) |
+| Övervakning | Frågar SNMP-agenter och larmar | [Övervakning](#övervakning-med-snmp-och-larm) |
 
 Mallen **foretagsnat** använder dem tillsammans, se [Mallar](#mallar).
 
@@ -600,6 +601,47 @@ sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
 Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
 som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
 
+## Tidsserver och tidssynk (NTP)
+
+**+ Lägg till tjänst → Tidsserver** på en dator eller router startar en NTP-server med chrony
+(`"ntp"` med motorn `"chrony"` i labbfilen). **Tillåtna nät** begränsar vilka som får fråga den; utan
+nät får alla fråga. Under **Tidssynk** i inspektorn anger du på övriga datorer vilka tidsservrar de ska
+synka mot (`ntp_servers`). Liveinfon visar den valda källan, `chronyc sources` och den uppmätta
+skillnaden.
+
+En namnrymd har ingen egen klocka, så `chronyd` körs alltid med `-x`: **datorns tid ändras aldrig**,
+varken av servern eller klienten. Varje instans får egna filer under `/run/natlabb/svc/<nod>/` och körs
+i en egen mountnamnrymd, så att chronys AppArmor-profil gäller utan ändringar i `/etc`.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine: "chrony"`, `service_allowed_networks` och
+`ntp_servers`. Paketet heter `chrony`.
+
+## Loggserver (syslog)
+
+**+ Lägg till tjänst → Loggserver** startar rsyslog, som tar emot på UDP och TCP 514 (`"syslog"` med
+motorn `"rsyslog"`). Under **Loggar** i inspektorn anger du på de andra enheterna vart de ska skicka
+(`syslog_server`, `syslog_tcp`). Varje sådan enhet får en egen rsyslog som skickar nodens tjänsteloggar
+och gränssnittens händelser (`ip monitor link`), märkta med nodens namn. Serverns liveinfo visar
+raderna med filter på nod; texten rensas från styrtecken eftersom den kommer från andra enheter.
+
+Serverloggen ligger i `/run/natlabb/svc/<nod>/s<nummer>/log/natlabb.log` och kortas vid 1 MB. Loggar
+från Bind9 (som skriver under `/var/cache/bind`) och DHCP skickas inte. Paketet heter `rsyslog`.
+
+## Övervakning med SNMP och larm
+
+**SNMP-agent** (`+ Lägg till tjänst`) startar `snmpd` på en enhet, bara läsning med SNMP v2c.
+Enhetstypen **Övervakning** i paletten är en dator som frågar målen med några sekunders mellanrum.
+Ett larm visas i Nätverksöversikten och som ett märke på ritytan när ett mål inte svarar eller ett av
+dess kabelanslutna gränssnitt är nere, och försvinner när felet är borta. Mallen **overvakning** visar
+det: stäng av länken mellan routern och datorn.
+
+Communitysträngen (standard `natlabb`) är en hemlighet: den står bara i tjänstens konfigurationsfil,
+maskeras i förhandsgranskningen och loggen och kommer inte med i labbrapporten. Den skickas däremot i
+klartext över nätet, som alltid med SNMP v2c. Debians MIB-filer behövs inte.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine` (`snmpd` eller `netsnmp`),
+`service_community` och `service_targets`. Paketen heter `snmpd` och `snmp`.
+
 ## Linux-router (NAT och brandvägg)
 
 Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en
@@ -877,6 +919,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | epost | Två e-postservrar med var sin domän, en DNS-server med MX-poster och en klient på en switch, nät 10.45.0.0/24 |
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
+| overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-med-frr) |

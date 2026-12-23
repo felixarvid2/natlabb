@@ -1645,6 +1645,25 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
             }
             painter.add(Shape::line(pts, st));
         }
+        Appliance::Overvakning => {
+            // En dator med en pulskurva: övervakningen.
+            paint_icon(painter, rect, NodeKind::Pc, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.16);
+            let st = Stroke::new((s * 0.04).max(1.0), color);
+            let p = [
+                (-0.18, 0.0),
+                (-0.08, 0.0),
+                (-0.03, -0.12),
+                (0.04, 0.1),
+                (0.09, 0.0),
+                (0.18, 0.0),
+            ];
+            painter.add(Shape::line(
+                p.iter().map(|(x, y)| c + vec2(x * s, y * s)).collect(),
+                st,
+            ));
+        }
         Appliance::Ids => {
             // En router med ett öga: IDS/IPS:en bevakar trafiken.
             paint_icon(painter, rect, NodeKind::Router, color);

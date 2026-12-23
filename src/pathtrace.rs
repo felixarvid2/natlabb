@@ -531,6 +531,11 @@ fn set_device(
         ospf_default_originate: None,
         ospf_hello: None,
         nameservers: None,
+        ntp_servers: None,
+        syslog_server: None,
+        syslog_tcp: None,
+        service_community: None,
+        service_targets: None,
     }
 }
 

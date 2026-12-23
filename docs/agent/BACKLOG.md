@@ -845,18 +845,30 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
   godkänd inloggning. Ska fungera ihop med port security. Liveinfo, CLI/MCP, mall och README.
   Riktigt test: rätt lösenord släpps in och fel nekas.
-- [ ] (claimed: claude) Tidsserver (NTP med chrony).
+- [x] Tidsserver (NTP med chrony).
   Tjänst "Tidsserver", och en klientinställning på datorer. En namnrymd har inte en egen klocka, så
   varken server eller klient får ändra datorns tid (`chronyd -x`); liveinfon visar
   i stället källan och den uppmätta skillnaden. CLI/MCP, README och riktigt test.
-- [ ] (claimed: claude) Syslog-server.
+  Klart: `src/ntp.rs` (tjänsten Tidsserver, `ntp_servers` per nod, `chronyd -x` i egen mountnamnrymd,
+  källa och uppmätt skillnad i inspektorn). Bara IPv4-adresser till servrar. Riktiga testet
+  `tests/real_ntp.rs` körde och gick igenom (kärna 6.8 med AppArmor).
+- [x] Syslog-server.
   Tjänst "Loggserver" (rsyslog) som samlar loggar från noderna, och en inställning per nod för vart den
   skickar. Tjänsternas egna loggar kan skickas dit. Liveinfon visar raderna med filter på nod.
   CLI/MCP, README och riktigt test.
-- [ ] (claimed: claude) Övervakning med SNMP och larm.
+  Klart: `src/syslog.rs` (tjänsten Loggserver på UDP/TCP 514, `syslog_server`/`syslog_tcp` per nod,
+  tjänsteloggar och `ip monitor link` märkta med nodens namn, filter på nod, serverloggen högst 1 MB).
+  Bind9- och DHCP-loggar skickas inte. Riktiga testet `tests/real_syslog.rs` körde och gick igenom;
+  AppArmor nekar rsyslogd att lista kataloger (ofarliga rader i kärnloggen).
+- [x] Övervakning med SNMP och larm.
   Tjänst SNMP-agent (snmpd) på noder, och enhetstypen "Övervakning" som frågar dem och larmar när en
   nod slutar svara eller en länk går ner. Larmen visas i Nätverksöversikten och på ritytan. CLI/MCP, mall,
   README och riktigt test: en avstängd länk ger ett larm.
+  Klart: `src/monitor.rs` (SNMP-agent och Övervakning, v2c bara läsning, community dold i
+  förhandsgranskning, logg och rapport), enhetstypen och mallen `overvakning`, larm på ritytan och i
+  Nätverksöversikten. Larmar bara om just nu (ingen larmhistorik), bara IPv4-mål och en community per
+  övervakning. Riktiga testet `tests/real_monitor.rs` körde och gick igenom. Gränssnittet är inte
+  provat för hand.
 - [ ] (claimed: claude) Filserver (Samba och NFS).
   Tjänst och enhetstyp "Filserver" med utdelningar, användare och tillåtna nät. Kontrollera först om
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
