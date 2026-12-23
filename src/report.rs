@@ -231,6 +231,13 @@ fn addresses(o: &mut String, t: &Topology) {
                 if ep.iface.dhcp {
                     address = "hämtas med DHCP".into();
                 }
+                if !ep.iface.auto6.is_off() {
+                    let auto = format!("IPv6 med {}", ep.iface.auto6.label());
+                    if !address.is_empty() {
+                        address.push_str(", ");
+                    }
+                    address.push_str(&auto);
+                }
                 let state = if ep.iface.up { "" } else { "avstängt" };
                 let vlan = vlan_text(&ep.iface.vlan, ep.iface.native_vlan);
                 // En switchport utan VLAN syns redan från den andra änden.
@@ -436,8 +443,10 @@ fn routing(o: &mut String, t: &Topology) {
             routes.push(vec![n.name.clone(), dest, via, dev]);
         };
         if n.is_l3() {
-            if let Some(g) = addr(&n.ns.gateway) {
-                add("default".into(), g, String::new());
+            for g in [&n.ns.gateway, &n.ns.gateway6] {
+                if let Some(g) = addr(g) {
+                    add("default".into(), g, String::new());
+                }
             }
             for r in &n.ns.routes {
                 add(
@@ -585,11 +594,31 @@ fn dhcp(o: &mut String, t: &Topology) {
             ]);
         }
     }
-    if rows.is_empty() {
+    let mut adverts = Vec::new();
+    for n in &t.nodes {
+        for r in &n.ns.ra {
+            adverts.push(vec![
+                n.name.clone(),
+                name(&r.iface).unwrap_or_default(),
+                if r.dhcp6 {
+                    format!(
+                        "DHCPv6 {} till {}",
+                        addr(&r.pool_start).unwrap_or_default(),
+                        addr(&r.pool_end).unwrap_or_default()
+                    )
+                } else {
+                    "SLAAC".into()
+                },
+                addrs(&r.dns),
+            ]);
+        }
+    }
+    if rows.is_empty() && adverts.is_empty() {
         return;
     }
     let mut b = String::new();
     table(&mut b, &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS"], &rows);
+    table(&mut b, &["Enhet", "Gränssnitt", "IPv6-annonser", "DNS"], &adverts);
     section(o, "DHCP", b);
 }
 
@@ -786,6 +815,20 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push("grupper", groups.join(", "));
         }
+        ServiceKind::Fileserver => {
+            let shares: Vec<String> = s
+                .shares
+                .iter()
+                .filter_map(|sh| {
+                    let ro = if sh.read_only { " (bara läsning)" } else { "" };
+                    Some(format!("{}{ro}", name(&sh.name)?))
+                })
+                .collect();
+            push("utdelningar", shares.join(", "));
+            push("användare", accounts(s));
+            push("tillåtna nät", crate::postgres::networks(s).join(", "));
+        }
+        ServiceKind::Radius => push("användare", accounts(s)),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -828,9 +871,16 @@ fn secrets(t: &Topology) -> Vec<String> {
             v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
             v.push(s.community.clone());
             v.extend(s.accounts.iter().map(|a| a.password.clone()));
+            v.push(s.radius_secret.clone());
         }
+        v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
+    }
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            v.extend(ep.iface.eap.iter().map(|e| e.password.clone()));
+        }
     }
     v.push(t.notes.clone());
     // Standardlösenordet är ingen hemlighet, och mycket korta värden träffar vanlig text.
@@ -971,6 +1021,27 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_settings_are_listed() {
+        let mut t = (templates::all()
+            .iter()
+            .find(|x| x.id == "dualstack")
+            .unwrap()
+            .build)();
+        let page = html(&t, "nu");
+        for s in ["IPv6 med SLAAC", "IPv6-annonser", "fd00:12::2"] {
+            assert!(page.contains(s), "{s}");
+        }
+        let r2 = t.nodes.iter_mut().find(|n| n.name == "r2").unwrap();
+        r2.ns.ra[0].dhcp6 = true;
+        r2.ns.ra[0].pool_start = "fd00:2::100".into();
+        r2.ns.ra[0].pool_end = "fd00:2::1ff".into();
+        assert!(html(&t, "nu").contains("DHCPv6 fd00:2::100 till fd00:2::1ff"));
+        let pc = t.nodes.iter_mut().find(|n| n.name == "pc1").unwrap();
+        pc.ns.gateway6 = "fd00:1::99".into();
+        assert!(html(&t, "nu").contains("fd00:1::99"));
+    }
+
+    #[test]
     fn bonds_and_spanning_tree_are_listed() {
         let of = |id: &str| (templates::all().iter().find(|x| x.id == id).unwrap().build)();
         let h = html(&of("bond"), "nu");
@@ -1061,6 +1132,29 @@ mod tests {
             let a = &mut t.node_mut(id).unwrap().ns.services[0].accounts[0];
             plant(&mut a.password, secret());
         }
+        // RADIUS-servern, switchens 802.1X och datorns inloggning.
+        let radius = t.add_appliance(Appliance::Radiusserver, [400.0, 300.0]);
+        {
+            let s = &mut t.node_mut(radius).unwrap().ns.services[0];
+            plant(&mut s.accounts[0].password, secret());
+            plant(&mut s.radius_secret, secret());
+        }
+        let mut dot1x = crate::model::Dot1x {
+            address: "10.0.0.250/24".into(),
+            server: "10.0.0.99".into(),
+            ..Default::default()
+        };
+        plant(&mut dot1x.secret, secret());
+        t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        let l = t.add_link(sw, radius);
+        let mut login = crate::model::EapLogin {
+            identity: "anna".into(),
+            ..Default::default()
+        };
+        plant(&mut login.password, secret());
+        let l = t.link_mut(l).unwrap();
+        l.a.iface.dot1x = true;
+        l.b.iface.eap = Some(login);
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         let ct = t.add_node(NodeKind::Container, [600.0, 0.0]);
         let az = t.add_node(NodeKind::Azure, [700.0, 0.0]);

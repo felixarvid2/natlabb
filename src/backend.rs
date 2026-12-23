@@ -1645,7 +1645,7 @@ mod tests {
         );
         // Misslyckas klienten efter att dnsmasq startat stoppas processen innan namnrymderna tas bort.
         let mut b = TestBackend::new();
-        b.fail_on("pc2.eth0.client.pid", "x");
+        b.fail_on("pc2.eth0.pid", "x");
         let r = b.apply(&plan, ApplyMode::StopAndRollback);
         assert!(!r.ok);
         let lines = b.lines();

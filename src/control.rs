@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use crate::bond::{self, BondMode};
 use crate::model::{
-    Account, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LdapGroup, LinkId, MAX_IFNAME,
-    NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode,
-    Zone, mac_normalized,
+    Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
+    LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
+    ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::netem;
 
@@ -135,6 +135,8 @@ pub enum Edit {
         up: Option<bool>,
         vlan: Option<VlanMode>,
         bridged: Option<bool>,
+        /// IPv6 av sig självt: `off`, `slaac` eller `dhcp6`.
+        auto6: Option<Auto6>,
         /// Bara för en port i en switch: port security på (sant) eller av
         /// (falskt). De andra port security-fälten slår också på den.
         port_security: Option<bool>,
@@ -148,6 +150,13 @@ pub enum Edit {
         port_security_sticky: Option<bool>,
         /// Bara för en port i en switch: åtgärden vid en överträdelse.
         port_security_action: Option<PortSecurityAction>,
+        /// Bara för en port i en Linuxswitch: kräv 802.1X-inloggning.
+        dot1x: Option<bool>,
+        /// Bara för en dator eller router: logga in med 802.1X som det här
+        /// namnet (tomt = ingen inloggning).
+        dot1x_identity: Option<String>,
+        /// Lösenordet för 802.1X-inloggningen (tomt = `natlabb`).
+        dot1x_password: Option<String>,
         /// Bara för en port i en switch: kostnaden i spanning tree
         /// (1-65535, 0 = standard).
         #[serde(default)]
@@ -171,6 +180,13 @@ pub enum Edit {
     SetDevice {
         name: String,
         gateway: Option<String>,
+        /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
+        gateway6: Option<String>,
+        /// IPv6 på (sant) eller avstängt (falskt) i enheten.
+        ipv6: Option<bool>,
+        /// Bara för en router: router advertisements och DHCPv6 per
+        /// gränssnitt. Ersätter listan; en tom lista tar bort den.
+        router_advertisements: Option<Vec<RaServer>>,
         forwarding: Option<bool>,
         nft: Option<String>,
         /// Bara för en nod med egen namnrymd: WAN-gränssnittet för NAT
@@ -259,6 +275,19 @@ pub enum Edit {
         service_base_dn: Option<String>,
         /// Bara för en katalogserver: grupperna med medlemmar. Ersätter listan.
         service_groups: Option<Vec<LdapGroup>>,
+        /// Bara för en filserver: utdelningarna. Ersätter listan.
+        service_shares: Option<Vec<Share>>,
+        /// Bara för en RADIUS-server: den delade hemligheten med switcharna.
+        service_radius_secret: Option<String>,
+        /// Bara för en Linuxswitch: managementadressen med prefix för 802.1X
+        /// (tom = ta bort switchens 802.1X-inställningar).
+        dot1x_address: Option<String>,
+        /// Bara för en Linuxswitch: RADIUS-serverns adress.
+        dot1x_server: Option<String>,
+        /// Bara för en Linuxswitch: delad hemlighet med RADIUS-servern.
+        dot1x_secret: Option<String>,
+        /// Bara för en Linuxswitch: managementbenets VLAN (0 = inget särskilt).
+        dot1x_vlan: Option<u16>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -687,11 +716,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             up,
             vlan,
             bridged,
+            auto6,
             port_security,
             port_security_max_macs,
             port_security_allowed,
             port_security_sticky,
             port_security_action,
+            dot1x,
+            dot1x_identity,
+            dot1x_password,
             stp_cost,
             stp_priority,
         } => {
@@ -767,6 +800,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("VLAN-id i trunken måste vara 1-4094.");
             }
+            if auto6.is_some_and(|a| !a.is_off())
+                && !matches!(tkind, NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+            {
+                bail!(
+                    "SLAAC och DHCPv6 går bara att slå på på en dator, router eller värd, inte på {}.",
+                    tkind.label()
+                );
+            }
             if (stp_cost.is_some() || stp_priority.is_some()) && !tkind.is_switch() {
                 bail!("Portkostnad och portprioritet sätts på en port i en switch.");
             }
@@ -817,6 +858,30 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                 }
             }
+            if *dot1x == Some(true) && tkind != NodeKind::Switch {
+                bail!(
+                    "802.1X sätts på en port i en Linuxswitch (typ Switch), inte på {}.",
+                    tkind.label()
+                );
+            }
+            if (dot1x_identity.is_some() || dot1x_password.is_some()) && tkind.is_switch() {
+                bail!("802.1X-inloggningen sätts på datorns ände av kabeln, inte på switchen.");
+            }
+            if let Some(i) = dot1x_identity
+                && !i.trim().is_empty()
+                && !crate::mail::account_ok(i.trim())
+            {
+                bail!(
+                    "\"{}\" är inget giltigt användarnamn (gemener, siffror och . _ -).",
+                    i.trim()
+                );
+            }
+            if let Some(p) = dot1x_password
+                && !p.is_empty()
+                && !crate::postgres::password_ok(p)
+            {
+                bail!("Lösenordet får inte innehålla styrtecken (högst 128 tecken).");
+            }
             // Av och på för bondet självt gäller alla dess kablar.
             if let (Some(g), Some(u)) = (&whole, up) {
                 for other in &g.links[1..] {
@@ -828,11 +893,39 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
+            if let Some(on) = dot1x {
+                ep.iface.dot1x = *on;
+                parts.push(if *on {
+                    "802.1X på".into()
+                } else {
+                    "802.1X av".into()
+                });
+            }
+            if let Some(i) = dot1x_identity {
+                if i.trim().is_empty() {
+                    ep.iface.eap = None;
+                    parts.push("ingen 802.1X-inloggning".into());
+                } else {
+                    ep.iface.eap.get_or_insert_with(EapLogin::default).identity = i.trim().to_string();
+                    parts.push(format!("802.1X-inloggning som {}", i.trim()));
+                }
+            }
+            if let Some(p) = dot1x_password {
+                let Some(e) = ep.iface.eap.as_mut() else {
+                    bail!("Sätt dot1x_identity innan lösenordet.");
+                };
+                e.password = p.clone();
+                parts.push("802.1X-lösenordet".into());
+            }
             if let Some(a) = addrs {
                 ep.iface.addrs = a.iter().map(|x| x.trim().to_string()).collect();
             }
             if let Some(m) = mtu {
                 ep.iface.mtu = Some(*m);
+            }
+            if let Some(a) = auto6 {
+                ep.iface.auto6 = *a;
+                parts.push(format!("IPv6 automatiskt: {}", a.label()));
             }
             if let Some(u) = up {
                 ep.iface.up = *u;
@@ -890,8 +983,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("vid överträdelse {}", a.label()));
                 }
             }
+            // Stäng aldrig av eller på IPv6 i tysthet; säg hur man gör.
+            let wants_v6 =
+                addrs.iter().flatten().any(|a| crate::model::is_v6(a)) || auto6.is_some_and(|a| !a.is_off());
+            let v6_note = if wants_v6
+                && t.node(target_node)
+                    .is_some_and(|n| n.creates_netns() && n.ns.disable_ipv6)
+            {
+                " Obs: IPv6 är avstängt i enheten, så adressen används inte förrän du slår på det (set_device med ipv6: true).".to_string()
+            } else {
+                String::new()
+            };
             Ok(format!(
-                "Ändrade {device} {iface}: {}.",
+                "Ändrade {device} {iface}: {}.{v6_note}",
                 if parts.is_empty() {
                     "inget".into()
                 } else {
@@ -902,6 +1006,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetDevice {
             name,
             gateway,
+            gateway6,
+            ipv6,
+            router_advertisements,
             forwarding,
             nft,
             nat_iface,
@@ -941,6 +1048,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_accounts,
             service_base_dn,
             service_groups,
+            service_shares,
+            service_radius_secret,
+            dot1x_address,
+            dot1x_server,
+            dot1x_secret,
+            dot1x_vlan,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -996,6 +1109,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let proxy_fields =
                 service_blocked_domains.is_some() || (service_allowed_networks.is_some() && proxy_engine);
+            // Filserverns fält delar `service_accounts` och
+            // `service_allowed_networks` med andra tjänster.
+            let files_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::Fileserver,
+                None => existing_kind == Some(ServiceKind::Fileserver),
+            };
+            let files_fields = service_shares.is_some()
+                || (files_service && (service_accounts.is_some() || service_allowed_networks.is_some()));
+            let radius_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::Radius,
+                None => existing_kind == Some(ServiceKind::Radius),
+            };
+            let radius_fields =
+                service_radius_secret.is_some() || (radius_service && service_accounts.is_some());
+            let switch_fields = dot1x_address.is_some()
+                || dot1x_server.is_some()
+                || dot1x_secret.is_some()
+                || dot1x_vlan.is_some();
             // En tidsserver har också tillåtna nät.
             let ntp_nets = service_allowed_networks.is_some()
                 && match service_engine {
@@ -1007,7 +1138,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields && !ntp_nets)
+                || (service_allowed_networks.is_some() && !proxy_fields && !files_fields && !ntp_nets)
                 || service_sql.is_some();
             // `service_accounts` gäller både e-post och katalog: motorn eller den
             // befintliga tjänsten avgör vilket.
@@ -1018,7 +1149,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let ldap_fields = service_base_dn.is_some()
                 || service_groups.is_some()
                 || (service_accounts.is_some() && ldap_service);
-            let mail_fields = service_mail_domain.is_some() || (service_accounts.is_some() && !ldap_fields);
+            let mail_fields = service_mail_domain.is_some()
+                || (service_accounts.is_some() && !ldap_fields && !files_fields && !radius_fields);
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -1044,6 +1176,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Avbilden \"{i}\" är inget giltigt avbildsnamn (t.ex. alpine:latest).");
             }
             if (gateway.is_some()
+                || gateway6.is_some()
+                || ipv6.is_some()
+                || router_advertisements.is_some()
                 || forwarding.is_some()
                 || nft.is_some()
                 || nat_iface.is_some()
@@ -1054,7 +1189,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && !kind.has_netns()
             {
                 bail!(
-                    "Gateway, vidarebefordran, brandvägg, WAN-gränssnitt, \
+                    "Gateway, IPv6, vidarebefordran, brandvägg, WAN-gränssnitt, \
                      portvidarebefordran och brandväggens zoner och regler gäller Pc, Router och \
                      Host, inte {}.",
                     kind.label()
@@ -1071,12 +1206,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || vpn_fields
                 || ipsec_fields
                 || mail_fields
-                || ldap_fields)
+                || ldap_fields
+                || files_fields
+                || radius_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten och katalogfälten gäller en \
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten, katalogfälten, filserverns och RADIUS-serverns fält gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
@@ -1158,6 +1295,108 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         bail!(
                             "\"{}\" är inget giltigt gruppnamn (gemener, siffror och . _ -).",
                             g.name.trim()
+                        );
+                    }
+                }
+            }
+            if switch_fields {
+                if kind != NodeKind::Switch {
+                    bail!(
+                        "dot1x-fälten gäller en Linuxswitch (typ Switch), inte {}.",
+                        kind.label()
+                    );
+                }
+                if let Some(a) = dot1x_address
+                    && !a.trim().is_empty()
+                    && crate::dot1x::address(a).is_none()
+                {
+                    bail!(
+                        "\"{}\" är ingen managementadress (t.ex. 10.0.0.250/24).",
+                        a.trim()
+                    );
+                }
+                if let Some(a) = dot1x_server
+                    && !a.trim().is_empty()
+                    && a.trim().parse::<std::net::Ipv4Addr>().is_err()
+                {
+                    bail!("RADIUS-serverns adress \"{}\" är ingen IPv4-adress.", a.trim());
+                }
+                if dot1x_vlan.is_some_and(|v| v > 4094) {
+                    bail!("VLAN-id är ogiltigt (1-4094, 0 = inget).");
+                }
+            }
+            for secret in [service_radius_secret, dot1x_secret].into_iter().flatten() {
+                if !secret.trim().is_empty() && !crate::radius::secret_ok(secret.trim()) {
+                    bail!("Den delade hemligheten får bara ha bokstäver, siffror och . _ - (högst 64).");
+                }
+            }
+            if radius_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Radius
+                {
+                    bail!(
+                        "service_radius_secret gäller en RADIUS-server, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if files_fields
+                    || ldap_fields
+                    || mail_fields
+                    || dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "RADIUS-fälten kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
+            }
+            if files_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Fileserver
+                {
+                    bail!(
+                        "service_shares gäller en filserver, men service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if ldap_fields
+                    || mail_fields
+                    || dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "Filserverns fält kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
+                if let Some(shares) = &service_shares {
+                    if shares.len() > crate::fileserver::MAX_SHARES {
+                        bail!("Högst {} utdelningar.", crate::fileserver::MAX_SHARES);
+                    }
+                    if let Some(sh) = shares
+                        .iter()
+                        .find(|sh| !crate::fileserver::share_ok(sh.name.trim()))
+                    {
+                        bail!(
+                            "\"{}\" är inget giltigt utdelningsnamn (gemener, siffror, - och _).",
+                            sh.name.trim()
                         );
                     }
                 }
@@ -1635,6 +1874,34 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("Gatewayen \"{g}\" är ingen IP-adress.");
             }
+            if let Some(g) = gateway6
+                && !g.trim().is_empty()
+                && g.trim().parse::<std::net::Ipv6Addr>().is_err()
+            {
+                bail!("IPv6-gatewayen \"{g}\" är ingen IPv6-adress.");
+            }
+            if let Some(list) = router_advertisements {
+                if !list.is_empty() && kind != NodeKind::Router {
+                    bail!("Router advertisements går bara att skicka från en router.");
+                }
+                for r in list {
+                    if r.iface.trim().is_empty() {
+                        bail!("Ange vilket gränssnitt routern ska annonsera på (iface).");
+                    }
+                    if r.dhcp6
+                        && let Err(e) = crate::dhcp::pool6_size(r)
+                    {
+                        bail!("{e}");
+                    }
+                    if let Some(d) = r
+                        .dns
+                        .iter()
+                        .find(|d| d.trim().parse::<std::net::Ipv6Addr>().is_err())
+                    {
+                        bail!("DNS-servern \"{d}\" är ingen IPv6-adress.");
+                    }
+                }
+            }
             if let Some(g) = vm_gateway
                 && !g.trim().is_empty()
                 && g.trim().parse::<std::net::IpAddr>().is_err()
@@ -1717,6 +1984,39 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(g) = gateway {
                 n.ns.gateway = g.trim().to_string();
                 parts.push(format!("gateway \"{}\"", g.trim()));
+            }
+            if switch_fields {
+                if dot1x_address.as_ref().is_some_and(|a| a.trim().is_empty()) {
+                    n.switch.dot1x = None;
+                    parts.push("802.1X-inställningarna borttagna".into());
+                } else {
+                    let d = n.switch.dot1x.get_or_insert_with(Dot1x::default);
+                    if let Some(a) = dot1x_address {
+                        d.address = a.trim().to_string();
+                    }
+                    if let Some(a) = dot1x_server {
+                        d.server = a.trim().to_string();
+                    }
+                    if let Some(a) = dot1x_secret {
+                        d.secret = a.trim().to_string();
+                    }
+                    if let Some(v) = dot1x_vlan {
+                        d.vlan = (*v != 0).then_some(*v);
+                    }
+                    parts.push("802.1X på switchen".into());
+                }
+            }
+            if let Some(g) = gateway6 {
+                n.ns.gateway6 = g.trim().to_string();
+                parts.push(format!("IPv6-gateway \"{}\"", g.trim()));
+            }
+            if let Some(on) = ipv6 {
+                n.ns.disable_ipv6 = !*on;
+                parts.push(format!("IPv6 {}", if *on { "på" } else { "avstängt" }));
+            }
+            if let Some(list) = router_advertisements {
+                n.ns.ra = list.clone();
+                parts.push(format!("IPv6-annonser ({})", list.len()));
             }
             if let Some(f) = forwarding {
                 n.ns.forwarding = *f;
@@ -1990,6 +2290,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ipsec_fields
                 || mail_fields
                 || ldap_fields
+                || files_fields
+                || radius_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -2204,7 +2506,43 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         parts.push("VPN-gatewayn".into());
                     }
                 }
-                if ldap_fields {
+                if radius_fields {
+                    if s.kind != ServiceKind::Radius {
+                        s.kind = ServiceKind::Radius;
+                        s.engine = ServiceEngine::Freeradius;
+                        parts.push("tjänsten blir en RADIUS-server".into());
+                    }
+                    if let Some(v) = service_radius_secret {
+                        s.radius_secret = v.trim().to_string();
+                        parts.push("delad hemlighet".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                } else if files_fields {
+                    if s.kind != ServiceKind::Fileserver {
+                        s.kind = ServiceKind::Fileserver;
+                        s.engine = ServiceEngine::Samba;
+                        parts.push("tjänsten blir en filserver".into());
+                    }
+                    if let Some(v) = service_shares {
+                        s.shares = v.clone();
+                        parts.push("utdelningarna".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                    if let Some(nets) = service_allowed_networks {
+                        s.allowed_networks = nets
+                            .iter()
+                            .map(|n| n.trim().to_string())
+                            .filter(|n| !n.is_empty())
+                            .collect();
+                        parts.push("tillåtna nät".into());
+                    }
+                } else if ldap_fields {
                     if s.kind != ServiceKind::Ldap {
                         s.kind = ServiceKind::Ldap;
                         s.engine = ServiceEngine::Slapd;
@@ -2488,7 +2826,8 @@ fn check_azure_route(s: &str) -> anyhow::Result<()> {
 
 fn check_cidr(s: &str) -> anyhow::Result<()> {
     let s = s.trim();
-    let bad = || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24).");
+    let bad =
+        || anyhow::anyhow!("\"{s}\" är ingen adress med prefix (t.ex. 10.0.0.5/24 eller fd00:10::5/64).");
     let (ip, len) = s.split_once('/').ok_or_else(bad)?;
     let ip: std::net::IpAddr = ip.parse().map_err(|_| bad())?;
     let len: u8 = len.parse().map_err(|_| bad())?;
@@ -4720,6 +5059,130 @@ mod tests {
             let e = apply(&mut t, change).unwrap_err().to_string();
             assert!(e.contains(expected), "{e}");
         }
+    }
+
+    #[test]
+    fn set_device_fileserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "fil1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "fil1",
+                   "service_shares": [{"name": "delad", "users": ["anna"]}]}),
+        )
+        .unwrap();
+        assert!(msg.contains("filserver"), "{msg}");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "fil1",
+                   "service_accounts": [{"name": "anna", "password": "hemlig"}],
+                   "service_allowed_networks": ["10.0.0.0/24"]}),
+        )
+        .unwrap();
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine),
+            (ServiceKind::Fileserver, ServiceEngine::Samba)
+        );
+        assert_eq!(s.accounts[0].name, "anna");
+        assert_eq!(s.allowed_networks, ["10.0.0.0/24"]);
+        for (fields, expected) in [
+            (json!({"service_shares": [{"name": "A b"}]}), "utdelningsnamn"),
+            (
+                json!({"service_shares": [], "service_base_dn": "dc=a"}),
+                "kan inte sättas",
+            ),
+        ] {
+            let mut change = json!({"op": "set_device", "name": "fil1"});
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+    }
+
+    #[test]
+    fn dot1x_is_set_on_switch_server_and_port() {
+        let mut t = Topology::default();
+        for (kind, name) in [("Switch", "br0"), ("Pc", "pc1"), ("Pc", "rad")] {
+            apply(&mut t, json!({"op": "add_device", "kind": kind, "name": name})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "br0", "b": "pc1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "rad", "service_radius_secret": "hemlis",
+                   "service_accounts": [{"name": "anna", "password": "pumpaburk"}]}),
+        )
+        .unwrap();
+        assert!(!msg.contains("pumpaburk"), "{msg}");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "br0", "dot1x_address": "10.0.0.250/24",
+                   "dot1x_server": "10.0.0.1", "dot1x_secret": "hemlis"}),
+        )
+        .unwrap();
+        let port = |t: &Topology, i: usize| {
+            let l = &t.links[0];
+            [&l.a, &l.b][i].iface.clone()
+        };
+        let sw_if = port(&t, 0).name;
+        let pc_if = port(&t, 1).name;
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "br0", "iface": sw_if, "dot1x": true}),
+        )
+        .unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": pc_if,
+                   "dot1x_identity": "anna", "dot1x_password": "pumpaburk"}),
+        )
+        .unwrap();
+        assert!(!msg.contains("pumpaburk"), "{msg}");
+        assert!(port(&t, 0).dot1x);
+        assert_eq!(port(&t, 1).eap.unwrap().identity, "anna");
+        let s = &t.nodes[2].ns.services[0];
+        assert_eq!(
+            (s.kind, s.engine),
+            (ServiceKind::Radius, ServiceEngine::Freeradius)
+        );
+        assert_eq!(s.radius_secret, "hemlis");
+        assert_eq!(t.nodes[0].switch.dot1x.as_ref().unwrap().server, "10.0.0.1");
+
+        for (change, expected) in [
+            (
+                json!({"op": "set_device", "name": "pc1", "dot1x_server": "10.0.0.1"}),
+                "Linuxswitch",
+            ),
+            (
+                json!({"op": "set_device", "name": "br0", "dot1x_address": "10.0.0.250"}),
+                "managementadress",
+            ),
+            (
+                json!({"op": "set_device", "name": "br0", "dot1x_secret": "a b"}),
+                "hemligheten",
+            ),
+            (
+                json!({"op": "set_interface", "device": "pc1", "iface": pc_if, "dot1x": true}),
+                "Linuxswitch",
+            ),
+            (
+                json!({"op": "set_interface", "device": "br0", "iface": sw_if,
+                       "dot1x_identity": "anna"}),
+                "datorns ände",
+            ),
+        ] {
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "br0", "dot1x_address": ""}),
+        )
+        .unwrap();
+        assert!(t.nodes[0].switch.dot1x.is_none());
     }
 
     #[test]

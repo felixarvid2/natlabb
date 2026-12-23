@@ -7,7 +7,7 @@
 //! (adressmodulen exporterar ingen).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 
 use crate::addressing;
 use crate::inspect::LiveState;
@@ -151,22 +151,25 @@ struct Net {
 }
 
 fn in_cidr(addr: &str, cidr: &str) -> bool {
-    let parse = |s: &str| -> Option<(Ipv4Addr, u8)> {
+    let parse = |s: &str| -> Option<(IpAddr, u8)> {
         let (ip, len) = s.trim().split_once('/')?;
-        Some((
-            ip.trim().parse().ok()?,
-            len.trim().parse().ok().filter(|l| *l <= 32)?,
-        ))
+        Some((ip.trim().parse().ok()?, len.trim().parse().ok()?))
     };
     let (Some((ip, _)), Some((net, len))) = (parse(addr), parse(cidr)) else {
         return false;
     };
-    let mask = if len == 0 {
-        0
-    } else {
-        u32::MAX << (32 - u32::from(len))
-    };
-    u32::from(ip) & mask == u32::from(net) & mask
+    let len = u32::from(len);
+    match (ip, net) {
+        (IpAddr::V4(ip), IpAddr::V4(net)) => {
+            let m = u32::MAX.checked_shl(32u32.saturating_sub(len)).unwrap_or(0);
+            u32::from(ip) & m == u32::from(net) & m
+        }
+        (IpAddr::V6(ip), IpAddr::V6(net)) => {
+            let m = u128::MAX.checked_shl(128u32.saturating_sub(len)).unwrap_or(0);
+            u128::from(ip) & m == u128::from(net) & m
+        }
+        _ => false,
+    }
 }
 
 /// VLAN:en en port bär taggade.
@@ -251,10 +254,13 @@ fn switch_domain(t: &Topology, start: Vec<(NodeId, Option<u16>)>, vids: &[u16]) 
 fn nets(t: &Topology) -> Vec<Net> {
     let vids = all_vids(t);
     let mut out = Vec::new();
-    for seg in addressing::l2_segments(t) {
-        let Some(cidr) = seg.subnet.clone() else {
-            continue;
-        };
+    // Ett segment med båda familjerna ger ett nät för var.
+    for (seg, cidr) in addressing::l2_segments(t).iter().flat_map(|s| {
+        [&s.subnet, &s.subnet6]
+            .into_iter()
+            .flatten()
+            .map(move |c| (s, c.clone()))
+    }) {
         let mut hosts = BTreeSet::new();
         let mut vlan: Option<u16> = None;
         let mut start: Vec<(NodeId, Option<u16>)> = Vec::new();
@@ -294,11 +300,11 @@ fn nets(t: &Topology) -> Vec<Net> {
                 hosts
                     .iter()
                     .filter_map(|&h| t.node(h))
-                    .map(|n| {
+                    .flat_map(|n| {
                         if n.kind == NodeKind::Vm {
-                            n.vm.gateway.trim()
+                            [n.vm.gateway.trim(), ""]
                         } else {
-                            n.ns.gateway.trim()
+                            [n.ns.gateway.trim(), n.ns.gateway6.trim()]
                         }
                     })
                     .filter(|g| !g.is_empty() && in_cidr(&format!("{g}/32"), &cidr))
@@ -549,6 +555,14 @@ pub fn groups(t: &Topology) -> Vec<Group> {
     for net in &nets {
         let nodes: BTreeSet<NodeId> = net.hosts.iter().chain(&net.switches).copied().collect();
         if nodes.len() >= 2 {
+            // IPv4- och IPv6-nätet i samma segment blir en enda grupp.
+            if let Some(g) = out
+                .iter_mut()
+                .find(|g: &&mut Group| g.nodes.iter().copied().eq(nodes.iter().copied()))
+            {
+                g.label = format!("{}, {}", g.label, net.cidr);
+                continue;
+            }
             out.push(Group {
                 kind: GroupKind::Subnet,
                 label: net.cidr.clone(),

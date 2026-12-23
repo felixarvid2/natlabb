@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 46] = [
+static TOOLS: [Tool; 53] = [
     tool(
         "ip",
         "iproute2",
@@ -122,7 +122,12 @@ static TOOLS: [Tool; 46] = [
         "kör DNS-server-tjänster med Bind9 i labben",
         false,
     ),
-    tool("dhclient", "isc-dhcp-client", "DHCP-klient i datorerna", false),
+    tool(
+        "dhclient",
+        "isc-dhcp-client",
+        "DHCP-klient i datorerna (krävs för DHCPv6 och där /run är noexec)",
+        false,
+    ),
     tool("wireshark", "wireshark", "Wireshark för paketfångst", false),
     tool(
         "ethtool",
@@ -231,6 +236,43 @@ static TOOLS: [Tool; 46] = [
         "ldapsearch",
         "ldap-utils",
         "loggar in och söker i katalogservern",
+        false,
+    ),
+    tool(
+        "smbd",
+        "samba",
+        "kör filserver-tjänsten med Samba (SMB) i labben",
+        false,
+    ),
+    tool(
+        "smbclient",
+        "smbclient",
+        "hämtar och lämnar filer på en Samba-server",
+        false,
+    ),
+    tool(
+        "ganesha.nfsd",
+        "nfs-ganesha nfs-ganesha-vfs",
+        "kör filserver-tjänsten med NFS i labben",
+        false,
+    ),
+    tool(
+        "freeradius",
+        "freeradius",
+        "kör RADIUS-server-tjänsten (FreeRADIUS) i labben",
+        false,
+    ),
+    tool("openssl", "openssl", "gör RADIUS-serverns certifikat", false),
+    tool(
+        "hostapd",
+        "hostapd",
+        "kontrollerar 802.1X-inloggningen på switchportar",
+        false,
+    ),
+    tool(
+        "wpa_supplicant",
+        "wpasupplicant",
+        "loggar in datorer med 802.1X",
         false,
     ),
     tool(

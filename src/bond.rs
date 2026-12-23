@@ -158,6 +158,11 @@ fn configured(i: &Iface) -> bool {
         || i.native_vlan.is_some()
         || !i.vlans.is_empty()
         || i.dhcp
+        || !i.auto6.is_off()
+        || i.dot1x
+        || i.eap.is_some()
+        || i.stp_cost.is_some()
+        || i.stp_priority.is_some()
         || i.mtu.is_some()
 }
 
@@ -389,6 +394,19 @@ mod tests {
         t.add_link(a, b);
         t.add_link(a, b);
         (t, a, b)
+    }
+
+    #[test]
+    fn ipv6_installningen_foljer_med_till_forsta_kabeln() {
+        let mut t = Topology::default();
+        let a = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let b = t.add_node(NodeKind::Pc, [100.0, 0.0]);
+        let first = t.add_link(a, b);
+        let second = t.add_link(a, b);
+        t.link_mut(second).unwrap().b.iface.auto6 = crate::model::Auto6::Slaac;
+        set(&mut t, a, b, Some(BondMode::Lacp)).unwrap();
+        assert_eq!(t.link(first).unwrap().b.iface.auto6, crate::model::Auto6::Slaac);
+        assert!(t.link(second).unwrap().b.iface.auto6.is_off());
     }
 
     #[test]

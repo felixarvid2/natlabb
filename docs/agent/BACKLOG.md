@@ -811,15 +811,24 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   `tests/real_netem.rs` kördes i en VM med kärna 6.8 (Linuxbrygga och Open vSwitch), utan överhoppningar.
   Gränser: VM och Azure bara i riktning mot maskinen, befintliga gränssnitt aldrig, och `pathtrace` och
   paketflödet räknar inte med egenskaperna.
-- [ ] (claimed: claude) IPv6 i adressering, plan och validering.
+- [x] IPv6 i adressering, plan och validering.
   IPv6-adresser, gateway och statiska rutter på datorer och routrar, och vidarebefordran av IPv6 i routrar.
   `disable_ipv6` är på som standard och ska förbli det för gamla labb; ett labb som
   använder IPv6-adresser får en varning om den är på. Adressplanen, `pathtrace` och routingtabellen
   hanterar båda familjerna. Riktigt test: ping över två routrar med bara IPv6.
-- [ ] (claimed: claude) IPv6: SLAAC, router advertisements och DHCPv6.
+  Klart: `gateway6`, IPv6-adresser och rutter i planen, forwarding och `ip6`-brandvägg, validering,
+  väg/felsökning/paketflöde (ND), avläsning, översikt, inspektor och MCP. Gränser: ingen NAT66,
+  automatiska adresser bara IPv4, liveinfons regelräknare bara IPv4, fångstavläsningen tolkar inte IPv6.
+  Det riktiga testet (tests/real_ipv6.rs) kördes i VM:en.
+- [x] IPv6: SLAAC, router advertisements och DHCPv6.
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som
   delats ut. Mall "Dual stack" (IPv4 och IPv6), CLI/MCP, README och ett riktigt test för båda sätten.
+  Klart: annonser, SLAAC, DHCPv6, `auto6` per gränssnitt, liveinfo, mallen Dual stack (SLAAC),
+  CLI/MCP, rapport och README. `dhclient` (v4 och v6) körs inom Ubuntus AppArmor-profil utan skript,
+  och en hjälpslinga sätter adressen. Gränser: ett lån som tas tillbaka i förtid ligger kvar tills det
+  går ut; `udhcpc`/`dhcpcd` kör fortfarande ett skript under /run (inte provat på `noexec`).
+  De riktiga testerna (tests/real_ra.rs, tests/real_dhcp.rs) kördes i VM:en med profilen tvingande.
 - [x] Redundant gateway med VRRP (keepalived).
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
@@ -865,11 +874,18 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Begränsningar: ingen TLS, inget administratörskonto, högst 20 användare och 10 grupper,
   katalogen byggs om från labbfilen vid varje start. `tests/real_ldap.rs` kördes i VM:en
   (Ubuntu 24.04, slapd under AppArmor) utan `SKIPPAR`.
-- [ ] (claimed: claude) RADIUS och 802.1X på switchportar.
+- [x] RADIUS och 802.1X på switchportar.
   Tjänst "RADIUS-server" (FreeRADIUS) med användare, och 802.1X på portar i en Linux-brygga
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
   godkänd inloggning. Ska fungera ihop med port security. Liveinfo, CLI/MCP, mall och README.
   Riktigt test: rätt lösenord släpps in och fel nekas.
+  Klart: tjänsten RADIUS-server (FreeRADIUS, PEAP med MSCHAPv2), 802.1X på portar i en
+  Linuxbrygga (hostapd i en egen managementnamnrymd, nftables-spärr per port), inloggning med
+  wpa_supplicant, mall, palett, inspektor, liveinfo, CLI/MCP och README. Fungerar med port
+  security. Gränser: inte Open vSwitch; en ändring av 802.1X bygger om hela 802.1X-delen (alla
+  loggar in igen); certifikatet kontrolleras inte; bara MAC-adresser som själva har loggat in
+  släpps igenom; grafiska gränssnittet är inte provat för hand. Det riktiga
+  testet (`tests/real_dot1x.rs`) är kört i VM:en utan SKIPPAR.
 - [x] Tidsserver (NTP med chrony).
   Tjänst "Tidsserver", och en klientinställning på datorer. En namnrymd har inte en egen klocka, så
   varken server eller klient får ändra datorns tid (`chronyd -x`); liveinfon visar
@@ -894,11 +910,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Nätverksöversikten. Larmar bara om just nu (ingen larmhistorik), bara IPv4-mål och en community per
   övervakning. Riktiga testet `tests/real_monitor.rs` körde och gick igenom. Gränssnittet är inte
   provat för hand.
-- [ ] (claimed: claude) Filserver (Samba och NFS).
+- [x] Filserver (Samba och NFS).
   Tjänst och enhetstyp "Filserver" med utdelningar, användare och tillåtna nät. Kontrollera först om
   NFS går att köra isolerat i en namnrymd; går det inte, använd en NFS-server i användarläge eller
   gör bara Samba och skriv varför. Bara kataloger under `/run/natlabb/svc/` delas ut. CLI/MCP, README
   och riktigt test som skriver och läser en fil från en annan dator.
+  Klart: `src/fileserver.rs` med motorerna Samba (SMB) och NFS-Ganesha (NFSv4 i användarläge, eftersom
+  kärnans nfsd inte går att hålla inne i en namnrymd), egen mountnamnrymd (för Samba även
+  pid-namnrymd), inspektor, ikon, CLI/MCP, rapport och README. `tests/real_fileserver.rs` kördes i VM
+  (Samba 4.19, Ganesha 4.3, båda protokollen, inget `SKIPPAR`). Begränsningar: filerna försvinner när
+  tjänsten byggs om, NFS har ingen inloggning, ingen mall, gränssnittet inte provat för hand.
 - [x] Provläge i Academy.
   Ett prov är flera felsökningsuppdrag i följd med tidsgräns, utan ledtrådar och lösning.
   Rättas automatiskt och ger poäng per uppgift och ett resultat som sparas och kan jämföras med tidigare

@@ -2,10 +2,10 @@
 
 use crate::bond::{self, BondMode};
 use crate::model::{
-    Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction, FirewallProto,
-    FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
-    PortSecurityAction, Route, Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan,
-    Zone,
+    Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind,
+    PortSecurity, PortSecurityAction, RaServer, Route, Service, ServiceEngine, ServiceKind, SubIface,
+    Topology, VlanMode, Vxlan, Zone,
 };
 
 pub struct Template {
@@ -108,6 +108,12 @@ pub fn all() -> Vec<Template> {
             build: portsecurity,
         },
         Template {
+            id: "dot1x",
+            title: "802.1X med RADIUS",
+            description: "En switch där portarna kräver inloggning: en RADIUS-server, en dator med rätt lösenord och en med fel.",
+            build: dot1x,
+        },
+        Template {
             id: "bond",
             title: "Länkaggregering med LACP",
             description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
@@ -124,6 +130,12 @@ pub fn all() -> Vec<Template> {
             title: "Företagsnät",
             description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
             build: foretagsnat,
+        },
+        Template {
+            id: "dualstack",
+            title: "Dual stack",
+            description: "Två routrar med IPv4 och IPv6, där datorerna får sina IPv6-adresser med SLAAC.",
+            build: dualstack,
         },
         Template {
             id: "ospf",
@@ -941,6 +953,47 @@ fn foretagsnat() -> Topology {
 
 /// Två datorer på en switch där varje port har port security: bara en
 /// MAC-adress per port, sticky, och porten stängs av vid en överträdelse.
+fn dot1x() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let radius = t.add_appliance(Appliance::Radiusserver, [160.0, 360.0]);
+    t.node_mut(radius).unwrap().name = "radius1".into();
+    let a = node(&mut t, NodeKind::Pc, "pc1", [400.0, 360.0]);
+    let b = node(&mut t, NodeKind::Pc, "pc2", [640.0, 360.0]);
+    for (n, addr, password) in [
+        (radius, "10.60.0.10/24", None),
+        (a, "10.60.0.11/24", Some("")),
+        (b, "10.60.0.12/24", Some("fel")),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        if let Some(password) = password {
+            end(&mut t, l, sw).dot1x = true;
+            end(&mut t, l, n).eap = Some(EapLogin {
+                identity: "anna".into(),
+                password: password.into(),
+            });
+        }
+    }
+    t.node_mut(sw).unwrap().switch.dot1x = Some(Dot1x {
+        address: "10.60.0.250/24".into(),
+        server: "10.60.0.10".into(),
+        secret: String::new(),
+        vlan: None,
+    });
+    t.name = "802.1X med RADIUS".into();
+    t.notes = "Portarna till pc1 och pc2 släpper ingen trafik förrän datorn loggat in. br0 har \
+               managementadressen 10.60.0.250 och frågar radius1 (10.60.0.10), som har användaren \
+               anna med lösenordet natlabb. pc1 loggar in med rätt lösenord och når radius1; pc2 \
+               har fel lösenord och når ingenting. Rätta lösenordet i inspektorn (välj kabeln) \
+               eller med natlabb_edit set_interface dot1x_password, så öppnas porten. Portens \
+               läge syns när kabeln är vald, och RADIUS-loggen under tjänsten på radius1."
+        .into();
+    t
+}
+
 fn portsecurity() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
@@ -1257,6 +1310,71 @@ fn lab_dhcp() -> Topology {
     t
 }
 
+fn dualstack() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [90.0, 340.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [260.0, 150.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [540.0, 150.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [710.0, 340.0]);
+    let dual = |t: &mut Topology, l: LinkId, n: NodeId, name: &str, addrs: &[&str]| {
+        let i = end(t, l, n);
+        i.name = name.into();
+        i.addrs = addrs.iter().map(|a| a.to_string()).collect();
+    };
+
+    let l1 = t.add_link(r1, pc1);
+    dual(&mut t, l1, r1, "eth0", &["192.168.1.1/24", "fd00:1::1/64"]);
+    dual(&mut t, l1, pc1, "eth0", &["192.168.1.10/24"]);
+    end(&mut t, l1, pc1).auto6 = Auto6::Slaac;
+    let l2 = t.add_link(r1, r2);
+    dual(&mut t, l2, r1, "eth1", &["10.0.0.1/30", "fd00:12::1/64"]);
+    dual(&mut t, l2, r2, "eth0", &["10.0.0.2/30", "fd00:12::2/64"]);
+    let l3 = t.add_link(r2, pc2);
+    dual(&mut t, l3, r2, "eth1", &["192.168.2.1/24", "fd00:2::1/64"]);
+    dual(&mut t, l3, pc2, "eth0", &["192.168.2.10/24"]);
+    end(&mut t, l3, pc2).auto6 = Auto6::Slaac;
+
+    for id in [pc1, r1, r2, pc2] {
+        t.node_mut(id).unwrap().ns.disable_ipv6 = false;
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "192.168.1.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "192.168.2.1".into();
+    let route = |dest: &str, via: &str| Route {
+        dest: dest.into(),
+        via: via.into(),
+        dev: String::new(),
+    };
+    let n = t.node_mut(r1).unwrap();
+    n.ns.forwarding = true;
+    n.ns.routes = vec![
+        route("192.168.2.0/24", "10.0.0.2"),
+        route("fd00:2::/64", "fd00:12::2"),
+    ];
+    n.ns.ra = vec![RaServer {
+        iface: "eth0".into(),
+        ..Default::default()
+    }];
+    let n = t.node_mut(r2).unwrap();
+    n.ns.forwarding = true;
+    n.ns.routes = vec![
+        route("192.168.1.0/24", "10.0.0.1"),
+        route("fd00:1::/64", "fd00:12::1"),
+    ];
+    n.ns.ra = vec![RaServer {
+        iface: "eth1".into(),
+        ..Default::default()
+    }];
+
+    t.name = "Dual stack".into();
+    t.notes = "Varje nät har både IPv4 och IPv6. Datorerna har fasta IPv4-adresser och bildar sina \
+               IPv6-adresser själva av routerns router advertisements (SLAAC). \
+               Att prova: bygg nätet och läs av adresserna (ip addr). Pinga mellan pc1 och pc2 med båda \
+               familjerna och följ vägen. Fånga trafik på kabeln vid pc1 och se router advertisements och \
+               grannupptäckten (ICMPv6). Ta bort annonsen i r1 och bygg om, så blir pc1 utan IPv6."
+        .into();
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1283,9 +1401,11 @@ mod tests {
                 "vpn",
                 "overvakning",
                 "portsecurity",
+                "dot1x",
                 "bond",
                 "stp",
                 "foretagsnat",
+                "dualstack",
                 "ospf",
                 "vrrp",
                 "bgp"
@@ -1312,8 +1432,8 @@ mod tests {
             let ps: Vec<_> = validate(&(tpl.build)())
                 .into_iter()
                 .filter(|p| !p.message.contains("är inte installerat"))
-                // Detsamma för en kärna som saknar modulen.
-                .filter(|p| !p.message.contains("Kärnan saknar modulen"))
+                // Detsamma för en kärna som saknar modulen eller IPv6.
+                .filter(|p| !p.message.contains("Kärnan saknar"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }

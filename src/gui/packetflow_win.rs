@@ -69,6 +69,15 @@ impl Default for PacketFlowWindow {
     }
 }
 
+/// Som [`kind_label`], men IPv6-grannupptäckten heter ND i stället för ARP.
+fn step_label(s: &Step) -> &'static str {
+    match s.kind {
+        StepKind::ArpRequest if s.is_nd() => "ND-fråga",
+        StepKind::ArpReply if s.is_nd() => "ND-svar",
+        _ => kind_label(&s.kind),
+    }
+}
+
 /// Kort svensk etikett för ett stegs typ.
 pub fn kind_label(k: &StepKind) -> &'static str {
     match k {
@@ -523,8 +532,8 @@ impl PacketFlowWindow {
                 for (i, s) in flow.steps.iter().enumerate() {
                     let col = step_color(s);
                     let place = place_name(topo, s.at);
-                    let text = RichText::new(format!("{:>2}. {} — {}", i + 1, kind_label(&s.kind), place))
-                        .color(col);
+                    let text =
+                        RichText::new(format!("{:>2}. {} — {}", i + 1, step_label(s), place)).color(col);
                     let r = ui.selectable_label(i == self.step, text);
                     if r.clicked() {
                         pick = Some(i);
@@ -546,7 +555,7 @@ impl PacketFlowWindow {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(kind_label(&s.kind)).strong().color(step_color(s)));
+            ui.label(RichText::new(step_label(s)).strong().color(step_color(s)));
             ui.label(match s.layer {
                 Layer::L2 => "Lager 2",
                 Layer::L3 => "Lager 3",
@@ -656,6 +665,9 @@ fn layer_explanation(s: &Step) -> &'static str {
         StepKind::Firewall => {
             "Lager 3: brandväggen i forward-kedjan jämför paketets gränssnitt, adresser, protokoll och port med reglerna i ordning. Den första regeln som matchar avgör."
         }
+        StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached if s.is_nd() => {
+            "Lager 2: IPv6 har ingen ARP. Grannupptäckten (ND, ICMPv6) översätter nästa hopps adress till en MAC-adress med en multicastfråga."
+        }
         StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => {
             "Lager 2: ARP översätter nästa hopps IP-adress till en MAC-adress. Frågan är broadcast, svaret går direkt till frågaren."
         }
@@ -706,7 +718,8 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
         }
     }
     if let Some(a) = &h.arp {
-        egui::CollapsingHeader::new(title("ARP"))
+        let nd = a.target_ip.is_ipv6();
+        egui::CollapsingHeader::new(title(if nd { "Grannupptäckt (ND)" } else { "ARP" }))
             .id_salt((id, "arp"))
             .default_open(true)
             .show(ui, |ui| {
@@ -728,7 +741,7 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
             });
     }
     if let Some(i) = &h.ip {
-        egui::CollapsingHeader::new(title("IPv4"))
+        egui::CollapsingHeader::new(title(if i.dst.is_ipv6() { "IPv6" } else { "IPv4" }))
             .id_salt((id, "ip"))
             .default_open(true)
             .show(ui, |ui| {
@@ -802,6 +815,7 @@ fn ethertype_name(t: u16) -> &'static str {
     match t {
         0x0800 => "IPv4",
         0x0806 => "ARP",
+        0x86dd => "IPv6",
         0x8100 => "802.1Q",
         _ => "annan",
     }
@@ -813,6 +827,7 @@ fn proto_name(p: u8) -> &'static str {
         6 => "TCP",
         17 => "UDP",
         50 => "ESP",
+        58 => "ICMPv6",
         _ => "annat",
     }
 }

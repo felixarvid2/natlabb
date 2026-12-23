@@ -170,6 +170,10 @@ pub enum Appliance {
     Epostserver,
     /// En dator med en katalogserver (OpenLDAP).
     Katalogserver,
+    /// En dator med en filserver (Samba).
+    Filserver,
+    /// En dator med en RADIUS-server (FreeRADIUS).
+    Radiusserver,
     /// En router med vidarebefordran, källNAT och standardbrandvägg.
     Linuxrouter,
     /// En router med vidarebefordran, brandväggszoner och brandväggsregler.
@@ -184,7 +188,7 @@ pub enum Appliance {
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 12] = [
+    pub const ALL: [Appliance; 14] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -192,6 +196,8 @@ impl Appliance {
         Appliance::Proxyserver,
         Appliance::Epostserver,
         Appliance::Katalogserver,
+        Appliance::Filserver,
+        Appliance::Radiusserver,
         Appliance::Linuxrouter,
         Appliance::Brandvagg,
         Appliance::Vpn,
@@ -210,6 +216,8 @@ impl Appliance {
             Appliance::Proxyserver => "Proxyserver",
             Appliance::Epostserver => "E-postserver",
             Appliance::Katalogserver => "Katalogserver",
+            Appliance::Filserver => "Filserver",
+            Appliance::Radiusserver => "RADIUS-server",
             Appliance::Linuxrouter => "Linux-router",
             Appliance::Brandvagg => "Brandvägg",
             Appliance::Vpn => "VPN-gateway",
@@ -257,6 +265,16 @@ impl Appliance {
                 "En dator med en katalogserver (OpenLDAP) med användare och grupper. Ange bas-DN och \
                  konton i panelen, och logga in och sök med ldapsearch från en annan dator",
             ),
+            Appliance::Filserver => (
+                "dator med filserver",
+                "En dator med en filserver (Samba) med utdelningar och användare. Kom åt filerna med \
+                 smbclient från en annan dator; NFS går att välja som motor i panelen",
+            ),
+            Appliance::Radiusserver => (
+                "dator med RADIUS",
+                "En dator med en RADIUS-server (FreeRADIUS) för 802.1X på switchportar. Ange användare \
+                 och delad hemlighet i panelen, och slå på 802.1X på switchen",
+            ),
             Appliance::Linuxrouter => (
                 "router med NAT och brandvägg",
                 "En router med vidarebefordran, källNAT (masquerade) ut genom WAN-gränssnittet och en \
@@ -298,7 +316,9 @@ impl Appliance {
             | Appliance::Proxyserver
             | Appliance::Overvakning
             | Appliance::Epostserver
-            | Appliance::Katalogserver => NodeKind::Pc,
+            | Appliance::Katalogserver
+            | Appliance::Filserver
+            | Appliance::Radiusserver => NodeKind::Pc,
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
@@ -369,6 +389,31 @@ impl Appliance {
                 groups: vec![LdapGroup {
                     name: "personal".into(),
                     members: vec!["anna".into()],
+                }],
+                ..Service::default()
+            }),
+            Appliance::Filserver => n.ns.services.push(Service {
+                kind: ServiceKind::Fileserver,
+                engine: ServiceEngine::Samba,
+                accounts: vec![Account {
+                    name: "anna".into(),
+                    full_name: String::new(),
+                    password: "natlabb".into(),
+                }],
+                shares: vec![Share {
+                    name: "delad".into(),
+                    read_only: false,
+                    users: vec!["anna".into()],
+                }],
+                ..Service::default()
+            }),
+            Appliance::Radiusserver => n.ns.services.push(Service {
+                kind: ServiceKind::Radius,
+                engine: ServiceEngine::Freeradius,
+                accounts: vec![Account {
+                    name: "anna".into(),
+                    full_name: String::new(),
+                    password: "natlabb".into(),
                 }],
                 ..Service::default()
             }),
@@ -464,10 +509,14 @@ pub enum ServiceKind {
     Mail,
     /// En katalogserver med OpenLDAP.
     Ldap,
+    /// En filserver med Samba (SMB) eller NFS-Ganesha (NFS).
+    Fileserver,
+    /// En RADIUS-server (FreeRADIUS) för 802.1X.
+    Radius,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 13] = [
+    pub const ALL: [ServiceKind; 15] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -481,6 +530,8 @@ impl ServiceKind {
         ServiceKind::Monitor,
         ServiceKind::Mail,
         ServiceKind::Ldap,
+        ServiceKind::Fileserver,
+        ServiceKind::Radius,
     ];
 
     pub fn label(self) -> &'static str {
@@ -498,6 +549,8 @@ impl ServiceKind {
             ServiceKind::Monitor => "övervakningen",
             ServiceKind::Mail => "e-postservern",
             ServiceKind::Ldap => "katalogservern",
+            ServiceKind::Fileserver => "filservern",
+            ServiceKind::Radius => "RADIUS-servern",
         }
     }
 
@@ -519,6 +572,8 @@ impl ServiceKind {
             ServiceKind::Monitor => 0,
             ServiceKind::Mail => 25,
             ServiceKind::Ldap => 389,
+            ServiceKind::Fileserver => 445,
+            ServiceKind::Radius => 1812,
         }
     }
 }
@@ -562,10 +617,16 @@ pub enum ServiceEngine {
     Postfix,
     /// Katalogservern OpenLDAP.
     Slapd,
+    /// Filservern Samba (SMB).
+    Samba,
+    /// Filservern NFS-Ganesha (NFS version 4).
+    Ganesha,
+    /// RADIUS-servern FreeRADIUS.
+    Freeradius,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 19] = [
+    pub const ALL: [ServiceEngine; 22] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -585,6 +646,9 @@ impl ServiceEngine {
         ServiceEngine::Netsnmp,
         ServiceEngine::Postfix,
         ServiceEngine::Slapd,
+        ServiceEngine::Samba,
+        ServiceEngine::Ganesha,
+        ServiceEngine::Freeradius,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -610,6 +674,9 @@ impl ServiceEngine {
             ServiceEngine::Netsnmp => "snmpget",
             ServiceEngine::Postfix => "postfix",
             ServiceEngine::Slapd => "slapd",
+            ServiceEngine::Samba => "smbd",
+            ServiceEngine::Ganesha => "ganesha.nfsd",
+            ServiceEngine::Freeradius => "freeradius",
         }
     }
 
@@ -635,6 +702,9 @@ impl ServiceEngine {
             ServiceEngine::Netsnmp => "snmp",
             ServiceEngine::Postfix => "postfix dovecot-imapd",
             ServiceEngine::Slapd => "slapd",
+            ServiceEngine::Samba => "samba",
+            ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
+            ServiceEngine::Freeradius => "freeradius",
         }
     }
 
@@ -659,6 +729,9 @@ impl ServiceEngine {
             ServiceEngine::Netsnmp => "Net-SNMP",
             ServiceEngine::Postfix => "Postfix och Dovecot",
             ServiceEngine::Slapd => "OpenLDAP",
+            ServiceEngine::Samba => "Samba (SMB)",
+            ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
+            ServiceEngine::Freeradius => "FreeRADIUS",
         }
     }
 
@@ -669,6 +742,7 @@ impl ServiceEngine {
             ServiceEngine::Wireguard => 51820,
             ServiceEngine::Openvpn => 1194,
             ServiceEngine::Strongswan => 500,
+            ServiceEngine::Ganesha => 2049,
             _ => self.kind().port(),
         }
     }
@@ -689,6 +763,8 @@ impl ServiceEngine {
             ServiceEngine::Netsnmp => ServiceKind::Monitor,
             ServiceEngine::Postfix => ServiceKind::Mail,
             ServiceEngine::Slapd => ServiceKind::Ldap,
+            ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
+            ServiceEngine::Freeradius => ServiceKind::Radius,
         }
     }
 
@@ -712,6 +788,8 @@ impl ServiceEngine {
             ServiceEngine::Netsnmp => kind == ServiceKind::Monitor,
             ServiceEngine::Postfix => kind == ServiceKind::Mail,
             ServiceEngine::Slapd => kind == ServiceKind::Ldap,
+            ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
+            ServiceEngine::Freeradius => kind == ServiceKind::Radius,
         }
     }
 
@@ -1082,7 +1160,7 @@ pub struct Service {
     /// E-postserverns domän, t.ex. `norr.lab`. Tom = `natlabb.lab`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mail_domain: String,
-    /// E-postserverns brevlådor och katalogserverns användare.
+    /// E-postserverns brevlådor och katalog- och filserverns användare.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<Account>,
     /// Katalogserverns bas-DN. Tom = `dc=natlabb,dc=lab`.
@@ -1091,6 +1169,12 @@ pub struct Service {
     /// Katalogserverns grupper.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<LdapGroup>,
+    /// Filserverns utdelningar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<Share>,
+    /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub radius_secret: String,
 }
 
 impl Default for Service {
@@ -1127,6 +1211,8 @@ impl Default for Service {
             accounts: Vec::new(),
             base_dn: String::new(),
             groups: Vec::new(),
+            shares: Vec::new(),
+            radius_secret: String::new(),
         }
     }
 }
@@ -1143,6 +1229,19 @@ pub struct Account {
     /// Lösenordet. Tomt = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub password: String,
+}
+
+/// En utdelning på filservern.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Share {
+    /// Namnet, t.ex. `delad`.
+    pub name: String,
+    /// Bara läsning.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+    /// Användarna som får använda den (tom = alla). Gäller inte NFS.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
 }
 
 /// En grupp i katalogservern.
@@ -1303,6 +1402,9 @@ pub struct NsConfig {
     /// Standardgateway, t.ex. `10.10.110.1`. Tom = ingen.
     #[serde(default)]
     pub gateway: String,
+    /// Standardgateway för IPv6, t.ex. `fd00:10::1`. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gateway6: String,
     #[serde(default)]
     pub routes: Vec<Route>,
     /// Bryggans namn i en `Host`. Tom = `br0`.
@@ -1348,6 +1450,9 @@ pub struct NsConfig {
     /// DHCP-relä (ip helper-address): vidarebefordrar DHCP från `ifaces` till `server`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_relay: Option<DhcpRelay>,
+    /// Router advertisements och DHCPv6 per gränssnitt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ra: Vec<RaServer>,
     /// Namnservrarna i nodens egen `resolv.conf`. Planen skriver dem till
     /// `/etc/netns/<nod>/resolv.conf`, som `ip netns exec` använder i nodens
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
@@ -1396,6 +1501,57 @@ pub struct DhcpServer {
     pub lease_secs: u32,
 }
 
+/// Router advertisements (och vid behov DHCPv6) på ett gränssnitt. Prefixet
+/// tas ur gränssnittets egen IPv6-adress, som måste vara ett /64.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct RaServer {
+    /// Gränssnittet routern annonserar på, t.ex. `eth0` eller `eth0.10`.
+    pub iface: String,
+    /// Sant: adresserna delas ut med DHCPv6 ur poolen. Falskt: klienterna
+    /// väljer själva sin adress (SLAAC).
+    #[serde(default)]
+    pub dhcp6: bool,
+    /// Första och sista adressen som delas ut med DHCPv6, t.ex. `fd00:10::100`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool_start: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pool_end: String,
+    /// DNS-servrar (IPv6) till klienterna. Tom = ingen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<String>,
+    /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
+    #[serde(default)]
+    pub lease_secs: u32,
+}
+
+/// Hur ett gränssnitt får sin IPv6-adress av sig självt.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Auto6 {
+    /// Bara de fasta adresserna.
+    #[default]
+    Off,
+    /// Adressen bildas av routerns router advertisements.
+    Slaac,
+    /// Adressen hämtas med DHCPv6.
+    Dhcp6,
+}
+
+impl Auto6 {
+    pub fn is_off(&self) -> bool {
+        *self == Auto6::Off
+    }
+
+    /// Namnet i gränssnittet och i felmeddelanden.
+    pub fn label(self) -> &'static str {
+        match self {
+            Auto6::Off => "Av",
+            Auto6::Slaac => "SLAAC",
+            Auto6::Dhcp6 => "DHCPv6",
+        }
+    }
+}
+
 /// DHCP-relä (som `ip helper-address` i Cisco).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct DhcpRelay {
@@ -1423,6 +1579,7 @@ impl Default for NsConfig {
             forwarding: false,
             disable_ipv6: true,
             gateway: String::new(),
+            gateway6: String::new(),
             routes: Vec::new(),
             bridge: String::new(),
             vxlans: Vec::new(),
@@ -1435,6 +1592,7 @@ impl Default for NsConfig {
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
+            ra: Vec::new(),
             nameservers: Vec::new(),
             ntp_servers: Vec::new(),
             syslog_server: String::new(),
@@ -1444,6 +1602,12 @@ impl Default for NsConfig {
             vrrp: Vec::new(),
         }
     }
+}
+
+/// Är texten en IPv6-adress, med eller utan prefix?
+pub fn is_v6(s: &str) -> bool {
+    let ip = s.trim().split('/').next().unwrap_or("").trim();
+    ip.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 impl NsConfig {
@@ -1723,6 +1887,35 @@ pub struct SwitchConfig {
     /// blir de `type=vxlan`-portar, som `vx-bos` i Nordvik.
     #[serde(default)]
     pub vxlans: Vec<Vxlan>,
+    /// Switchens inställningar för 802.1X (bara Linuxbrygga), se `crate::dot1x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dot1x: Option<Dot1x>,
+}
+
+/// Switchens management för 802.1X.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Dot1x {
+    /// Managementadressen med prefix, t.ex. `10.0.0.250/24`.
+    #[serde(default)]
+    pub address: String,
+    /// RADIUS-serverns adress.
+    #[serde(default)]
+    pub server: String,
+    /// Delad hemlighet med servern. Tom = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub secret: String,
+    /// VLAN för managementbenet. `None` = bryggans vanliga.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
+}
+
+/// En datorns 802.1X-inloggning på ett gränssnitt.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct EapLogin {
+    pub identity: String,
+    /// Lösenordet. Tomt = `natlabb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1858,10 +2051,19 @@ pub struct Iface {
     /// nätet byggs). `addrs` används inte då.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dhcp: bool,
+    /// Få en IPv6-adress av routern (SLAAC eller DHCPv6).
+    #[serde(default, skip_serializing_if = "Auto6::is_off")]
+    pub auto6: Auto6,
     /// Port security på en port i en switch. `None` = av: porten lär sig
     /// alla MAC-adresser som vanligt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_security: Option<PortSecurity>,
+    /// Kräv 802.1X-inloggning på en port i en Linuxswitch.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dot1x: bool,
+    /// Logga in med 802.1X på det här gränssnittet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eap: Option<EapLogin>,
     /// Portens kostnad i spanning tree. `None` = efter hastigheten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stp_cost: Option<u32>,
@@ -2050,6 +2252,29 @@ impl Topology {
         let id = self.next_id.max(1);
         self.next_id = id + 1;
         id
+    }
+
+    /// Har noden en egen IPv6-inställning: en adress på något gränssnitt
+    /// eller subgränssnitt, en IPv6-gateway eller en IPv6-rutt?
+    pub fn uses_ipv6(&self, id: NodeId) -> bool {
+        let Some(n) = self.node(id) else { return false };
+        !n.ns.ra.is_empty()
+            || is_v6(&n.ns.gateway6)
+            || is_v6(&n.ns.gateway)
+            || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))
+            || self.links_of(id).filter_map(|l| l.ends_for(id)).any(|(ep, _)| {
+                !ep.iface.auto6.is_off()
+                    || ep.iface.addrs.iter().any(|a| is_v6(a))
+                    || ep.iface.vlans.iter().any(|v| v.addrs.iter().any(|a| is_v6(a)))
+            })
+    }
+
+    /// Ska planen ställa in IPv6 i noden: den använder IPv6, har en egen
+    /// namnrymd och IPv6 är inte avstängt.
+    pub fn ipv6_on(&self, id: NodeId) -> bool {
+        self.node(id)
+            .is_some_and(|n| n.creates_netns() && !n.ns.disable_ipv6)
+            && self.uses_ipv6(id)
     }
 
     /// Länkar som går till en nod.

@@ -5,8 +5,8 @@ use std::net::IpAddr;
 
 use crate::bond;
 use crate::model::{
-    Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode, Vxlan,
-    mac_normalized,
+    Auto6, Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode,
+    Vxlan, is_v6, mac_normalized,
 };
 use crate::netem::{self, Netem};
 use crate::stp;
@@ -45,12 +45,25 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
             "Kärnan saknar `sch_netem`: kabelegenskaperna sätts inte när nätet byggs. I Ubuntu finns modulen i paketet linux-modules-extra för kärnan.".into(),
         );
     }
+    if t.nodes.iter().any(|n| t.ipv6_on(n.id)) && !std::path::Path::new("/proc/sys/net/ipv6/conf").exists() {
+        warning(
+            &mut out,
+            None,
+            None,
+            "Kärnan saknar IPv6, så enheterna med IPv6-adresser går inte att bygga. Ta bort `ipv6.disable=1` ur startparametrarna om det står där.".into(),
+        );
+    }
     check_interface_names(t, &mut out);
     check_trunk_vlans(t, &mut out);
     check_stp(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
+    check_ra(t, &mut out);
+    check_dhcp_client(t, crate::dhcp::installed_client(), &mut out);
     check_services(t, &mut out);
+    for (id, message) in crate::dot1x::problems(t) {
+        warning(&mut out, Some(id), None, message);
+    }
     check_dns(t, &mut out);
     out.extend(
         crate::frr::problems(t)
@@ -501,6 +514,17 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
             }
             let ifname = placed_name(t, ep, peer);
             check_addrs(t, out, n.id, l.id, &ifname, ep, &mut all_addrs);
+            if let Some(mtu) = ep.iface.mtu
+                && (68..1280).contains(&mtu)
+                && ep.iface.addrs.iter().any(|a| is_v6(a))
+            {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!("MTU {mtu} på `{ifname}` är för liten för IPv6, som kräver minst 1280."),
+                );
+            }
             if let Some(mtu) = ep.iface.mtu
                 && !(68..=65535).contains(&mtu)
             {
@@ -1739,6 +1763,18 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // Filserverns utdelningar, användare och nät.
+            if s.kind == crate::model::ServiceKind::Fileserver {
+                for message in crate::fileserver::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
+            // RADIUS-serverns användare och delade hemlighet.
+            if s.kind == crate::model::ServiceKind::Radius {
+                for message in crate::radius::problems(s) {
+                    warning(out, Some(n.id), None, message);
+                }
+            }
             // Proxyns nät och blockerade domäner.
             if s.kind == crate::model::ServiceKind::Proxy {
                 for message in crate::proxy::problems(s) {
@@ -1863,6 +1899,238 @@ fn check_dns(t: &Topology, out: &mut Vec<Problem>) {
                 warning(out, Some(n.id), None, message);
             }
         }
+    }
+}
+
+/// Router advertisements, DHCPv6 och gränssnitt som får adressen av routern.
+fn check_ra(t: &Topology, out: &mut Vec<Problem>) {
+    let segs = crate::addressing::l2_segments(t);
+    // (segment, nod, delar ut med DHCPv6) för varje fungerande annonsering.
+    let mut adverts: Vec<(usize, NodeId, bool)> = Vec::new();
+    for n in &t.nodes {
+        if n.ns.ra.is_empty() {
+            continue;
+        }
+        if n.kind != NodeKind::Router {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Router advertisements går bara att skicka från en router, inte från `{}`.",
+                    n.name
+                ),
+            );
+            continue;
+        }
+        if !n.ns.forwarding {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "`{}` annonserar sig som router men vidarebefordrar inte paket. Slå på IP forwarding.",
+                    n.name
+                ),
+            );
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for s in &n.ns.ra {
+            if seen.contains(&s.iface.as_str()) {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "`{}` annonserar två gånger på {}. Ta bort den ena.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            }
+            seen.push(&s.iface);
+            // Gränssnittet med dess kernelnamn: länk, VLAN och adresser.
+            let found = t.links_of(n.id).find_map(|l| {
+                let (me, other) = l.ends_for(n.id)?;
+                let name = t.placement(me, other)?.ifname;
+                if name == s.iface {
+                    return Some(((l.id, n.id, None), me.iface.addrs.clone()));
+                }
+                me.iface
+                    .vlans
+                    .iter()
+                    .find(|v| v.name(&name) == s.iface)
+                    .map(|v| ((l.id, n.id, Some(v.vid)), v.addrs.clone()))
+            });
+            let Some((key, addrs)) = found else {
+                error(
+                    out,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "`{}` har inget gränssnitt `{}` att annonsera på.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            };
+            let Some((ip, len)) = addrs
+                .iter()
+                .filter_map(|a| crate::dhcp::split_cidr6(a))
+                .find(|(ip, _)| !ip.is_unicast_link_local())
+            else {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(key.0),
+                    format!(
+                        "`{}` {} behöver en IPv6-adress för att annonsera.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            };
+            if len != 64 {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(key.0),
+                    format!(
+                        "`{}` {} har prefixet /{len}. Router advertisements och SLAAC kräver /64.",
+                        n.name, s.iface
+                    ),
+                );
+                continue;
+            }
+            if s.dhcp6 {
+                if let Err(e) = crate::dhcp::pool6_size(s) {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(key.0),
+                        format!("`{}` {}: {e}", n.name, s.iface),
+                    );
+                    continue;
+                }
+                let net = crate::dhcp::prefix6(ip, len);
+                let outside = [&s.pool_start, &s.pool_end].into_iter().any(|a| {
+                    a.trim()
+                        .parse::<std::net::Ipv6Addr>()
+                        .is_ok_and(|a| crate::dhcp::prefix6(a, len) != net)
+                });
+                if outside {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(key.0),
+                        format!(
+                            "`{}` {}: DHCPv6-poolen ligger utanför {net}/{len}.",
+                            n.name, s.iface
+                        ),
+                    );
+                    continue;
+                }
+            }
+            for d in &s.dns {
+                if d.trim().parse::<std::net::Ipv6Addr>().is_err() {
+                    error(
+                        out,
+                        Some(n.id),
+                        Some(key.0),
+                        format!("`{}`: DNS-servern {d} är ingen giltig IPv6-adress.", n.name),
+                    );
+                }
+            }
+            if let Some(seg) = segs.iter().position(|x| x.ends.contains(&key)) {
+                adverts.push((seg, n.id, s.dhcp6));
+            }
+        }
+    }
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            if ep.iface.auto6.is_off() {
+                continue;
+            }
+            let Some(n) = t.node(ep.node) else { continue };
+            if !matches!(n.kind, NodeKind::Pc | NodeKind::Router | NodeKind::Host) {
+                error(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!(
+                        "SLAAC och DHCPv6 går bara att slå på på en dator, router eller värd, inte på `{}`.",
+                        n.name
+                    ),
+                );
+                continue;
+            }
+            if n.ns.disable_ipv6 {
+                // Varningen om avstängt IPv6 kommer från en annan kontroll.
+                continue;
+            }
+            let seg = segs.iter().position(|x| x.ends.contains(&(l.id, n.id, None)));
+            let here: Vec<bool> = adverts
+                .iter()
+                .filter(|(s, node, _)| Some(*s) == seg && *node != n.id)
+                .map(|a| a.2)
+                .collect();
+            let want = ep.iface.auto6 == Auto6::Dhcp6;
+            if !here.contains(&want) {
+                let how = if here.is_empty() {
+                    "men ingen router annonserar i dess nät"
+                } else if want {
+                    "men routern i nätet delar inte ut adresser med DHCPv6"
+                } else {
+                    "men routern i nätet delar ut adresser med DHCPv6 i stället"
+                };
+                warning(
+                    out,
+                    Some(n.id),
+                    Some(l.id),
+                    format!(
+                        "`{}` {} ska få IPv6 med {}, {how}.",
+                        n.name,
+                        ep.iface.name,
+                        ep.iface.auto6.label()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Säger till när datorn saknar en DHCP-klient som labbets gränssnitt kan
+/// använda. `client` är den som finns installerad.
+fn check_dhcp_client(t: &Topology, client: Option<crate::dhcp::Client>, out: &mut Vec<Problem>) {
+    use crate::dhcp::Client;
+    if client == Some(Client::Dhclient) {
+        return;
+    }
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let ends = t.links_of(n.id).filter_map(|l| l.ends_for(n.id));
+        let (mut v4, mut v6) = (false, false);
+        for (ep, _) in ends {
+            v4 |= ep.iface.dhcp;
+            v6 |= ep.iface.auto6 == Auto6::Dhcp6 && !n.ns.disable_ipv6;
+        }
+        let why = if v6 {
+            "DHCPv6 fungerar bara med dhclient"
+        } else if !v4 {
+            continue;
+        } else if client.is_some() {
+            "udhcpc och dhcpcd kör ett skript under /run, som oftast är monterad noexec"
+        } else {
+            "ingen annan DHCP-klient finns heller"
+        };
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "dhclient är inte installerat, så `{}` kan bli utan adress: {why}. Installera paketet isc-dhcp-client.",
+                n.name
+            ),
+        );
     }
 }
 
@@ -2252,6 +2520,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
         && n.ns.in_root
         && (n.ns.forwarding
             || !n.ns.gateway.trim().is_empty()
+            || !n.ns.gateway6.trim().is_empty()
             || !n.ns.routes.is_empty()
             || !n.ns.nft.trim().is_empty()
             || !n.ns.nat_iface.trim().is_empty()
@@ -2328,8 +2597,22 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
         );
     }
 
-    let gw = n.ns.gateway.trim();
-    if !gw.is_empty() {
+    if n.creates_netns() && n.ns.disable_ipv6 && t.uses_ipv6(id) {
+        warning(
+            out,
+            Some(id),
+            None,
+            format!(
+                "`{}` har IPv6-inställningar men IPv6 är avstängt, så de används inte. Slå på IPv6 i enhetens inställningar.",
+                n.name
+            ),
+        );
+    }
+
+    for (gw, v6_field) in [(n.ns.gateway.trim(), false), (n.ns.gateway6.trim(), true)] {
+        if gw.is_empty() {
+            continue;
+        }
         match gw.parse::<IpAddr>() {
             Err(_) => error(
                 out,
@@ -2337,8 +2620,29 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 None,
                 format!("Gatewayen `{gw}` i `{}` är ingen giltig IP-adress.", n.name),
             ),
+            Ok(IpAddr::V4(_)) if v6_field => error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "IPv6-gatewayen `{gw}` i `{}` är en IPv4-adress. Skriv den i fältet Gateway.",
+                    n.name
+                ),
+            ),
+            Ok(IpAddr::V6(a)) if (a.segments()[0] & 0xffc0) == 0xfe80 => error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "Gatewayen {a} i `{}` är en länklokal adress, som inte går att använda utan gränssnitt. Använd routerns vanliga IPv6-adress.",
+                    n.name
+                ),
+            ),
             Ok(ip) => {
-                if !has_dhcp && !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip)) {
+                // Med DHCP (bara IPv4) kommer adressen först när nätet är byggt.
+                if !(has_dhcp && ip.is_ipv4())
+                    && !addrs.iter().any(|(net, len)| subnet_contains(*net, *len, ip))
+                {
                     warning(
                         out,
                         Some(id),
@@ -2379,6 +2683,16 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 Some(id),
                 None,
                 format!("Nästa hopp `{via}` i rutten till `{dest}` är ingen giltig IP-adress."),
+            );
+        }
+        if !via.is_empty() && dest != "default" && is_v6(dest) != is_v6(via) {
+            error(
+                out,
+                Some(id),
+                None,
+                format!(
+                    "Rutten till `{dest}` via `{via}` blandar IPv4 och IPv6. Båda måste vara av samma slag."
+                ),
             );
         }
         let dev = r.dev.trim();
@@ -3444,7 +3758,12 @@ mod tests {
     #[test]
     fn dhcp_good_setup_is_clean() {
         let (t, ..) = dhcp_net();
-        assert!(validate(&t).is_empty(), "{:?}", validate(&t));
+        // Att dhclient saknas på just den här datorn är ingen brist i nätet.
+        let found: Vec<_> = validate(&t)
+            .into_iter()
+            .filter(|p| !p.message.contains("är inte installerat"))
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -3982,5 +4301,29 @@ mod tests {
             !has(&ps, Severity::Warning, "passar inte till tjänsteslaget"),
             "{ps:?}"
         );
+    }
+
+    #[test]
+    fn missing_dhclient_is_reported() {
+        use crate::dhcp::Client;
+        let mut t = Topology::default();
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let l = t.add_link(pc, r);
+        let check = |t: &Topology, c: Option<Client>| {
+            let mut out = Vec::new();
+            check_dhcp_client(t, c, &mut out);
+            out.into_iter().map(|p| p.message).collect::<Vec<_>>()
+        };
+        assert!(check(&t, None).is_empty());
+        t.link_mut(l).unwrap().a.iface.dhcp = true;
+        assert!(check(&t, Some(Client::Dhclient)).is_empty());
+        assert!(check(&t, Some(Client::Udhcpc))[0].contains("noexec"));
+        assert!(check(&t, None)[0].contains("isc-dhcp-client"));
+        let iface = &mut t.link_mut(l).unwrap().a.iface;
+        iface.dhcp = false;
+        iface.auto6 = Auto6::Dhcp6;
+        t.node_mut(pc).unwrap().ns.disable_ipv6 = false;
+        assert!(check(&t, Some(Client::Dhcpcd))[0].contains("DHCPv6"));
     }
 }

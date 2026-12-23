@@ -55,7 +55,7 @@ impl RouteKind {
         match proto {
             "kernel" => RouteKind::Connected,
             "static" | "boot" | "" => RouteKind::Static,
-            "dhcp" | "ospf" | "bgp" | "rip" | "zebra" | "bird" | "babel" | "isis" | "eigrp" => {
+            "dhcp" | "ra" | "ospf" | "bgp" | "rip" | "zebra" | "bird" | "babel" | "isis" | "eigrp" => {
                 RouteKind::Dynamic
             }
             _ => RouteKind::Other,
@@ -125,7 +125,8 @@ pub fn parse_routes(json: &str) -> Result<Vec<RouteEntry>> {
             continue;
         }
         let dst = jstr(&r, "dst");
-        if dst.is_empty() || dst.contains(':') {
+        // Länklokala och multicast-nät i IPv6 finns på varje kort och visas inte.
+        if dst.is_empty() || dst.starts_with("fe80:") || dst.starts_with("ff00:") {
             continue;
         }
         let proto = Some(jstr(&r, "protocol"))
@@ -384,7 +385,12 @@ pub fn parse_links(json: &str) -> Result<Vec<LinkInfo>> {
             .and_then(|a| a.as_array())
             .map(|a| {
                 a.iter()
-                    .filter(|x| x.get("family").and_then(|f| f.as_str()) == Some("inet"))
+                    .filter(|x| match x.get("family").and_then(|f| f.as_str()) {
+                        Some("inet") => true,
+                        // Länklokala adresser finns av sig själva och visas inte.
+                        Some("inet6") => x.get("scope").and_then(|f| f.as_str()) != Some("link"),
+                        _ => false,
+                    })
                     .filter_map(|x| {
                         Some(format!(
                             "{}/{}",
@@ -416,6 +422,8 @@ pub struct NsState {
     pub neigh: Vec<NeighEntry>,
     /// `net.ipv4.ip_forward`, om det gick att läsa.
     pub forwarding: Option<bool>,
+    /// `net.ipv6.conf.all.forwarding`, om det gick att läsa.
+    pub forwarding6: Option<bool>,
     /// `nft list ruleset`, tom om inga regler.
     pub nft: String,
 }
@@ -678,6 +686,13 @@ fn collect_ns(ns: Option<&str>, run: &Runner) -> NsState {
         v.extend(cmd.iter().map(|s| s.to_string()));
         v
     };
+    let flag = |file: &str| {
+        run(&inside(&["cat", file])).ok().and_then(|o| match o.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        })
+    };
     NsState {
         links: run(&links_argv(ns))
             .ok()
@@ -691,13 +706,8 @@ fn collect_ns(ns: Option<&str>, run: &Runner) -> NsState {
             .ok()
             .and_then(|o| parse_neigh(&o).ok())
             .unwrap_or_default(),
-        forwarding: run(&inside(&["cat", "/proc/sys/net/ipv4/ip_forward"]))
-            .ok()
-            .and_then(|o| match o.trim() {
-                "1" => Some(true),
-                "0" => Some(false),
-                _ => None,
-            }),
+        forwarding: flag("/proc/sys/net/ipv4/ip_forward"),
+        forwarding6: flag("/proc/sys/net/ipv6/conf/all/forwarding"),
         nft: run(&inside(&["nft", "list", "ruleset"]))
             .map(|o| o.trim().to_string())
             .unwrap_or_default(),
@@ -775,7 +785,9 @@ mod tests {
                 RouteKind::Static,
                 RouteKind::Dynamic,
                 RouteKind::Dynamic,
-                RouteKind::Other
+                RouteKind::Other,
+                // IPv6-rutter visas också, här en från en router advertisement.
+                RouteKind::Dynamic
             ]
         );
         assert_eq!(r[0].metric, Some(5));
