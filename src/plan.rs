@@ -786,7 +786,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // 802.1X-portarna spärras innan kablarna kopplas in, även om inloggningen
     // inte kan startas.
     if sel.dot1x {
-        steps.extend(step("802.1X-spärr", dot1x_guard(t, NodeKind::Switch)));
+        steps.extend(step("802.1X-spärr", dot1x_guard(phys, NodeKind::Switch)));
     }
 
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
@@ -894,6 +894,17 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Bond: enheten skapas (eller Open vSwitchs egen bond-port), och kablarna
     // läggs in medan de är nere.
     let mut c = Vec::new();
+    // Kablarna i ett spärrat bond i Open vSwitch slås på efter sina flöden.
+    let guarded: HashSet<String> = if sel.dot1x {
+        t.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::OvsSwitch)
+            .flat_map(|n| dot1x::port_devices(phys, n))
+            .flat_map(|p| p.devs)
+            .collect()
+    } else {
+        HashSet::new()
+    };
     for g in &bonds {
         let Some(l) = t.link(g.primary()) else {
             continue;
@@ -948,7 +959,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 {
                     c.push(ign(in_ns(ns, &["ethtool", "-K", dev, "tx", "off"])));
                 }
-                if *up {
+                if *up && !(ns.is_none() && guarded.contains(dev)) {
                     c.push(in_ns(ns, &["ip", "link", "set", dev, "up"]));
                 }
             }
@@ -979,15 +990,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // I Open vSwitch ligger spärren på portarnas egna gränssnitt, så den läggs
     // när de finns men innan de slås på.
-    let mut guarded: HashSet<String> = HashSet::new();
     if sel.dot1x {
         steps.extend(step(
             "802.1X-spärr (Open vSwitch)",
-            dot1x_guard(t, NodeKind::OvsSwitch),
+            dot1x_guard(phys, NodeKind::OvsSwitch),
         ));
-        for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
-            guarded.extend(dot1x::ports(t, n));
-        }
     }
 
     // Gränssnitt
@@ -1105,7 +1112,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     if sel.dot1x {
         let mut c = Vec::new();
         for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
-            let ports = dot1x::ports(t, n);
+            let ports: Vec<String> = dot1x::port_devices(phys, n)
+                .into_iter()
+                .flat_map(|p| p.devs)
+                .collect();
             // Även vid en ändring, så att den lagar en brygga som tappat sina
             // flöden (`ovs-vswitchd` omstartad).
             if opts.ovs_userspace && !ports.is_empty() {
@@ -1119,6 +1129,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 .filter(|k| k.node == n.id && k.cfg.up && ports.contains(&k.name))
             {
                 c.push(cmd(&["ip", "link", "set", &k.name, "up"]));
+            }
+            for g in bonds.iter().filter(|g| g.a == n.id || g.b == n.id) {
+                for (dev, up) in bond::members(phys, g, n.id) {
+                    if up && ports.contains(&dev) {
+                        c.push(cmd(&["ip", "link", "set", &dev, "up"]));
+                    }
+                }
             }
         }
         steps.extend(step("802.1X-flöden", c));
@@ -1543,7 +1560,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
     if sel.dot1x {
-        let (switches, clients) = dot1x_up(t, opts);
+        let (switches, clients) = dot1x_up(phys, opts);
         steps.extend(step("802.1X på switchar", switches));
         steps.extend(step("802.1X-inloggning", clients));
     }
@@ -1587,7 +1604,7 @@ fn dot1x_guard(t: &Topology, kind: NodeKind) -> Vec<Cmd> {
         .iter()
         .filter(|n| n.kind == kind)
         .filter_map(|n| {
-            let script = dot1x::script(kind, n.id, &dot1x::ports(t, n));
+            let script = dot1x::script(kind, n.id, &dot1x::port_devices(t, n));
             (!script.is_empty()).then(|| cmd(&["nft", &script]))
         })
         .collect()
@@ -1601,7 +1618,7 @@ fn dot1x_up(t: &Topology, opts: &PlanOptions) -> (Vec<Cmd>, Vec<Cmd>) {
         return (c, clients);
     }
     for n in &t.nodes {
-        let ports = dot1x::ports(t, n);
+        let ports = dot1x::port_devices(t, n);
         let Some(cfg) = dot1x::config(n).filter(|_| !ports.is_empty()) else {
             continue;
         };
@@ -1661,15 +1678,28 @@ fn dot1x_up(t: &Topology, opts: &PlanOptions) -> (Vec<Cmd>, Vec<Cmd>) {
             c.push(ign(cmd(&["ip", "link", "set", &root, "addrgenmode", "none"])));
             c.push(cmd(&["ip", "link", "set", &root, "up"]));
             c.push(in_ns(Some(ns), &["ip", "link", "set", &inner, "up"]));
-            for dev in [port.as_str(), root.as_str()] {
+            for dev in port.devs.iter().chain([&root]) {
                 c.push(cmd(&["tc", "qdisc", "add", "dev", dev, "clsact"]));
             }
-            for (from, to) in [(port.as_str(), root.as_str()), (root.as_str(), port.as_str())] {
-                c.push(cmd(&[
-                    "tc", "filter", "add", "dev", from, "ingress", "protocol", "0x888e", "matchall",
-                    "action", "mirred", "egress", "redirect", "dev", to,
-                ]));
+            // EAPOL från varje enhet till paret, och från paret ut på alla.
+            const EAPOL: [&str; 4] = ["ingress", "protocol", "0x888e", "matchall"];
+            for dev in &port.devs {
+                let mut a = vec!["tc", "filter", "add", "dev", dev.as_str()];
+                a.extend(EAPOL);
+                a.extend(["action", "mirred", "egress", "redirect", "dev", &root]);
+                c.push(cmd(&a));
             }
+            let mut a = vec!["tc", "filter", "add", "dev", root.as_str()];
+            a.extend(EAPOL);
+            for (j, dev) in port.devs.iter().enumerate() {
+                let how = if j + 1 == port.devs.len() {
+                    "redirect"
+                } else {
+                    "mirror"
+                };
+                a.extend(["action", "mirred", "egress", how, "dev", dev]);
+            }
+            c.push(cmd(&a));
         }
         c.push(cmd_v(dot1x::switch_setup_argv(t, n, &cfg, &ports)));
         c.push(in_ns_v(Some(ns), dot1x::hostapd_argv(n.id)));
@@ -1696,7 +1726,7 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
         }
     }
     for n in &t.nodes {
-        let ports = dot1x::ports(t, n);
+        let ports = dot1x::port_devices(t, n);
         if ports.is_empty() {
             continue;
         }
@@ -1704,7 +1734,9 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
         if dot1x::config(n).is_some() {
             c.push(ign(cmd_v(dot1x::stop_argv(n.id))));
             for (i, port) in ports.iter().enumerate() {
-                c.push(ign(cmd(&["tc", "qdisc", "del", "dev", port, "clsact"])));
+                for dev in &port.devs {
+                    c.push(ign(cmd(&["tc", "qdisc", "del", "dev", dev, "clsact"])));
+                }
                 c.push(ign(cmd(&["ip", "link", "del", &dot1x::eap_link(n.id, i)])));
             }
             if n.kind == NodeKind::OvsSwitch {
@@ -1720,7 +1752,7 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
             c.push(ign(cmd(&["ip", "netns", "del", &dot1x::ns_name(n.id)])));
         }
         if n.kind == NodeKind::OvsSwitch {
-            for port in &ports {
+            for port in ports.iter().flat_map(|p| &p.devs) {
                 c.push(ign(cmd(&[
                     "ovs-ofctl",
                     "del-flows",
@@ -2152,9 +2184,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         if n.kind != NodeKind::OvsSwitch {
             continue;
         }
+        let guarded: HashSet<String> = dot1x::port_devices(new, n)
+            .into_iter()
+            .flat_map(|p| p.devs)
+            .collect();
         for l in new.links_of(n.id).filter(|l| !dl.contains(&l.id)) {
             let port = l.ends_for(n.id).and_then(|(me, peer)| new.placement(me, peer));
-            if let Some(p) = port.filter(|p| ports.contains(&p.ifname)) {
+            if let Some(p) = port.filter(|p| guarded.contains(&p.ifname)) {
                 let filter = dot1x::drop_flow_filter(&p.ifname);
                 kept.push(cmd(&["ovs-ofctl", "del-flows", &n.name, &filter]).argv);
             }
@@ -2244,7 +2280,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // 802.1X först: datorerna loggar ut och portarna öppnas inte förrän allt
     // annat rivs eller byggs om.
     if sel.dot1x {
-        steps.extend(step("802.1X", dot1x_down(t)));
+        steps.extend(step("802.1X", dot1x_down(phys)));
     }
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
@@ -5523,6 +5559,59 @@ mod tests {
             );
             assert_eq!(v.iter().any(|x| x.ends_with(&dot1x::normal_flow())), userspace);
             assert!(!v.iter().any(|x| x.starts_with("bridge ")), "{v:?}");
+        }
+    }
+
+    /// Som [`ovs_dot1x_topo`], men med två kablar i ett LACP-bond.
+    fn ovs_dot1x_bond_topo() -> Topology {
+        let mut t = ovs_dot1x_topo();
+        let (sw, a) = (t.nodes[0].id, t.nodes[1].id);
+        t.add_link(sw, a);
+        bond::set(&mut t, sw, a, Some(BondMode::Lacp)).unwrap();
+        t
+    }
+
+    #[test]
+    fn open_vswitch_bond_spärras_på_varje_kabel() {
+        let t = ovs_dot1x_bond_topo();
+        let devs = dot1x::port_devices(&t, &t.nodes[0]).remove(0).devs;
+        assert_eq!(devs.len(), 2);
+        for userspace in [false, true] {
+            let o = PlanOptions {
+                ovs_userspace: userspace,
+                ..PlanOptions::default()
+            };
+            let v = lines(&build_plan(&t, &o));
+            let at = |f: &dyn Fn(&str) -> bool| v.iter().position(|x| f(x)).unwrap();
+            let guard = at(&|x| x.contains("add table netdev "));
+            for dev in &devs {
+                let flow = at(&|x| x.contains(&dot1x::drop_flow(dev)));
+                let up = format!("ip link set {dev} up");
+                assert!(guard < flow && flow < at(&|x| x == up), "{v:?}");
+                assert_eq!(v.iter().filter(|x| **x == up).count(), 1, "{v:?}");
+            }
+        }
+        // En ändring av inloggningen tar inte bort spärrflödena på bondets kablar.
+        let mut t2 = t.clone();
+        t2.nodes[0].switch.dot1x.as_mut().unwrap().secret = "annan".into();
+        let p = diff_plan(&t, &t2, &PlanOptions::default());
+        for dev in &devs {
+            let filter = dot1x::drop_flow_filter(dev);
+            assert!(p.cmds().all(|c| c.argv.last() != Some(&filter)));
+        }
+        // En tredje kabel bygger om bondet, och även den spärras.
+        let mut t3 = t.clone();
+        t3.add_link(t3.nodes[0].id, t3.nodes[1].id);
+        let (sw, a) = (t3.nodes[0].id, t3.nodes[1].id);
+        bond::set(&mut t3, sw, a, Some(BondMode::Lacp)).unwrap();
+        let v = lines(&diff_plan(&t, &t3, &PlanOptions::default()));
+        for dev in dot1x::port_devices(&t3, &t3.nodes[0]).remove(0).devs {
+            assert!(v.iter().any(|x| x.contains(&dot1x::drop_flow(&dev))), "{dev}");
+        }
+        // Nedrivningen tar bort flödena på båda kablarna.
+        let v = lines(&teardown_plan(&t));
+        for dev in &devs {
+            assert!(v.iter().any(|x| x.ends_with(&dot1x::drop_flow_filter(dev))));
         }
     }
 

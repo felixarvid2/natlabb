@@ -36,12 +36,26 @@
 //!   och från portens veth-par precis som för en Linuxbrygga. Managementbenet
 //!   är en accessport i bryggan.
 //!
+//! Ett bond (länkaggregat):
+//!
+//! - I en Linuxbrygga är bondet en egen enhet i kärnan, så det spärras som vilken
+//!   port som helst. LACP sköts av bondet på kablarna, före spärren.
+//! - I Open vSwitch har bondet ingen enhet. Varje kabel får sina egna kedjor och
+//!   flöden, med gemensamma mängder `auth` och `open`, så att alla öppnas och
+//!   stängs tillsammans. Ett veth-par och en `hostapd` per bond: EAPOL flyttas
+//!   dit från alla kablar, och `hostapd`s ramar skickas ut på alla (i
+//!   aktiv/reserv kastar datorn dem på reservkabeln). I ett LACP-bond släpps
+//!   dessutom LACP (ethertype 0x8809 till 01:80:c2:00:00:02) fram i båda
+//!   riktningarna före inloggningen, annars kommer bondet aldrig upp.
+//! - Datorn kör `wpa_supplicant` på bondets gränssnitt.
+//!
 //! Datorn loggar in med `wpa_supplicant` (PEAP med MSCHAPv2). Serverns
 //! certifikat kontrolleras inte, eftersom det skapas på nytt i labbet.
 
 use std::net::Ipv4Addr;
 
-use crate::model::{EapLogin, Node, NodeKind, Topology};
+use crate::bond::{self, BondMode};
+use crate::model::{EapLogin, Iface, Node, NodeKind, Topology};
 use crate::portsecurity;
 
 /// Mappen (som root) för switcharnas och datorernas filer.
@@ -114,24 +128,65 @@ pub fn config(n: &Node) -> Option<Config<'_>> {
     })
 }
 
-/// Portarna (gränssnittsnamnen) med 802.1X på switchen `n`.
-pub fn ports(t: &Topology, n: &Node) -> Vec<String> {
+/// Nodens kabeländar så som nätet ser dem: ett bond är en enda ände med bondets
+/// gränssnittsnamn (och gruppen).
+fn ends<'a>(t: &'a Topology, n: &Node) -> Vec<(String, &'a Iface, Option<bond::Group>)> {
+    t.links_of(n.id)
+        .filter_map(|l| {
+            let (me, peer) = l.ends_for(n.id)?;
+            let group = bond::group_of(t, l.id);
+            let name = match &group {
+                Some(g) if g.primary() != l.id => return None,
+                Some(g) => bond::iface_name(t, n.id, g.primary()),
+                None => t.placement(me, peer)?.ifname,
+            };
+            Some((name, &me.iface, group))
+        })
+        .filter(|x| iface_ok(&x.0))
+        .collect()
+}
+
+/// En spärrad port och kärnenheterna den består av.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Port {
+    /// Portens namn. För ett bond bondets.
+    pub name: String,
+    /// Enheterna som spärras: porten själv, eller kablarna i ett bond i Open
+    /// vSwitch (som inte har någon egen enhet).
+    pub devs: Vec<String>,
+    /// Släpps LACP fram före inloggningen?
+    pub lacp: bool,
+}
+
+/// Portarna med 802.1X på switchen `n`, i namnordning. `t` ska vara ritningen
+/// med alla kablar, inte [`bond::logical`], annars saknas bondens kablar.
+pub fn port_devices(t: &Topology, n: &Node) -> Vec<Port> {
     if !n.kind.is_switch() {
         return Vec::new();
     }
-    let mut out: Vec<String> = t
-        .links_of(n.id)
-        .filter_map(|l| {
-            let (me, peer) = l.ends_for(n.id)?;
-            if !me.iface.dot1x {
-                return None;
-            }
-            t.placement(me, peer).map(|p| p.ifname)
+    let mut out: Vec<Port> = ends(t, n)
+        .into_iter()
+        .filter(|(_, iface, _)| iface.dot1x)
+        .map(|(name, _, group)| match group {
+            Some(g) if n.kind == NodeKind::OvsSwitch => Port {
+                devs: bond::members(t, &g, n.id).into_iter().map(|m| m.0).collect(),
+                lacp: g.mode == BondMode::Lacp,
+                name,
+            },
+            _ => Port {
+                devs: vec![name.clone()],
+                lacp: false,
+                name,
+            },
         })
-        .filter(|i| iface_ok(i))
         .collect();
-    out.sort();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// Portarna (gränssnittsnamnen) med 802.1X på switchen `n`.
+pub fn ports(t: &Topology, n: &Node) -> Vec<String> {
+    port_devices(t, n).into_iter().map(|p| p.name).collect()
 }
 
 /// En inloggning på en dator: gränssnittet i nodens namnrymd och uppgifterna.
@@ -139,17 +194,12 @@ pub fn logins<'a>(t: &'a Topology, n: &Node) -> Vec<(String, &'a EapLogin)> {
     if !n.creates_netns() {
         return Vec::new();
     }
-    let mut out: Vec<(String, &EapLogin)> = t
-        .links_of(n.id)
-        .filter_map(|l| {
-            let (me, peer) = l.ends_for(n.id)?;
-            let login = me.iface.eap.as_ref()?;
-            if !crate::mail::account_ok(login.identity.trim()) {
-                return None;
-            }
-            t.placement(me, peer).map(|p| (p.ifname, login))
+    let mut out: Vec<(String, &EapLogin)> = ends(t, n)
+        .into_iter()
+        .filter_map(|(name, iface, _)| {
+            let login = iface.eap.as_ref()?;
+            crate::mail::account_ok(login.identity.trim()).then_some((name, login))
         })
-        .filter(|x| iface_ok(&x.0))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -244,7 +294,7 @@ pub fn mgmt_link(id: u32) -> String {
 
 /// nftables-regelverket som spärrar portarna. Tom utan portar. `kind` väljer
 /// mellan Linuxbryggans hakar och portarnas egna (Open vSwitch).
-pub fn script(kind: NodeKind, id: u32, ports: &[String]) -> String {
+pub fn script(kind: NodeKind, id: u32, ports: &[Port]) -> String {
     if ports.is_empty() {
         return String::new();
     }
@@ -272,10 +322,10 @@ pub fn script(kind: NodeKind, id: u32, ports: &[String]) -> String {
     )
 }
 
-fn bridge_chains(ports: &[String]) -> String {
+fn bridge_chains(ports: &[Port]) -> String {
     let mut pre = String::new();
     let mut fwd = String::new();
-    for p in ports {
+    for p in ports.iter().map(|p| &p.name) {
         pre.push_str(&format!("    iifname \"{p}\" ether type 0x888e accept\n"));
         pre.push_str(&format!(
             "    iifname \"{p}\" iifname . ether saddr != @auth counter drop\n"
@@ -298,23 +348,34 @@ fn bridge_chains(ports: &[String]) -> String {
     )
 }
 
-/// En kedja in och en ut per port. Utåt går bara `hostapd`s egna EAPOL-ramar
-/// (till PAE-gruppadressen, som switchen aldrig vidarebefordrar) innan porten
-/// är öppen.
-fn netdev_chains(ports: &[String]) -> String {
+/// LACP-ramarna, som måste fram för att ett bond ska komma upp.
+const LACP_RULE: &str = "ether type 0x8809 ether daddr 01:80:c2:00:00:02 accept";
+
+/// En kedja in och en ut per enhet. Utåt går bara `hostapd`s egna EAPOL-ramar
+/// (till PAE-gruppadressen, som switchen aldrig vidarebefordrar) och LACP i ett
+/// bond innan porten är öppen.
+fn netdev_chains(ports: &[Port]) -> String {
     ports
         .iter()
+        .flat_map(|p| p.devs.iter().map(|d| (d, p.lacp)))
         .enumerate()
-        .map(|(i, p)| {
+        .map(|(i, (p, lacp))| {
+            let lacp = if lacp {
+                format!("\x20   {LACP_RULE}\n")
+            } else {
+                String::new()
+            };
             format!(
                 "\x20 chain rx{i} {{\n\
                  \x20   type filter hook ingress device \"{p}\" priority -350; policy accept;\n\
                  \x20   ether type 0x888e accept\n\
+                 {lacp}\
                  \x20   iifname . ether saddr != @auth counter drop\n\
                  \x20 }}\n\
                  \x20 chain tx{i} {{\n\
                  \x20   type filter hook egress device \"{p}\" priority -350; policy accept;\n\
                  \x20   ether type 0x888e ether daddr 01:80:c2:00:00:03 accept\n\
+                 {lacp}\
                  \x20   oifname != @open counter drop\n\
                  \x20 }}\n"
             )
@@ -322,7 +383,7 @@ fn netdev_chains(ports: &[String]) -> String {
         .collect()
 }
 
-/// Id:t och portarna i ett regelverk från [`script`], om texten är exakt ett
+/// Id:t och enheterna i ett regelverk från [`script`], om texten är exakt ett
 /// sådant. `allow` tillåter bara dessa i datorns namnrymd.
 pub fn parse_script(text: &str) -> Option<(u32, Vec<String>)> {
     let (family, name) = text.lines().next()?.strip_prefix("add table ")?.split_once(' ')?;
@@ -332,21 +393,29 @@ pub fn parse_script(text: &str) -> Option<(u32, Vec<String>)> {
         _ => return None,
     };
     let id: u32 = name.strip_prefix(TABLE_PREFIX)?.parse().ok()?;
-    let ports: Vec<String> = text
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let port = if kind == NodeKind::Switch {
-                l.strip_prefix("iifname \"")?
-                    .strip_suffix("\" ether type 0x888e accept")?
-            } else {
-                l.strip_prefix("type filter hook ingress device \"")?
-                    .strip_suffix("\" priority -350; policy accept;")?
-            };
-            Some(port.to_string())
-        })
-        .collect();
-    (ports.iter().all(|p| iface_ok(p)) && script(kind, id, &ports) == text).then_some((id, ports))
+    let mut ports: Vec<Port> = Vec::new();
+    for l in text.lines().map(str::trim) {
+        if l == LACP_RULE {
+            ports.last_mut()?.lacp = true;
+            continue;
+        }
+        let port = if kind == NodeKind::Switch {
+            l.strip_prefix("iifname \"")
+                .and_then(|l| l.strip_suffix("\" ether type 0x888e accept"))
+        } else {
+            l.strip_prefix("type filter hook ingress device \"")
+                .and_then(|l| l.strip_suffix("\" priority -350; policy accept;"))
+        };
+        if let Some(port) = port {
+            ports.push(Port {
+                name: port.to_string(),
+                devs: vec![port.to_string()],
+                lacp: false,
+            });
+        }
+    }
+    (ports.iter().all(|p| iface_ok(&p.name)) && script(kind, id, &ports) == text)
+        .then(|| (id, ports.into_iter().map(|p| p.name).collect()))
 }
 
 // ------------------------------------------------------------ Open vSwitch
@@ -437,7 +506,7 @@ pub fn hostapd_conf(n: &Node, c: &Config<'_>, i: usize) -> String {
 }
 
 /// Skriptet som skriver switchens filer: familj och tabell, och för varje port
-/// portens namn, Open vSwitch-fältet (tomt för en Linuxbrygga) och
+/// dess enheter (kommaseparerade för ett bond i Open vSwitch), Open vSwitch-fältet (tomt för en Linuxbrygga) och
 /// `hostapd`-konfigurationen (base64).
 pub fn switch_setup_script() -> &'static str {
     r#"#!/bin/sh
@@ -465,15 +534,15 @@ done
 }
 
 /// argv som skriver switchens filer.
-pub fn switch_setup_argv(t: &Topology, n: &Node, c: &Config<'_>, ports: &[String]) -> Vec<String> {
+pub fn switch_setup_argv(t: &Topology, n: &Node, c: &Config<'_>, ports: &[Port]) -> Vec<String> {
     let mut v = script_argv(
         switch_setup_script(),
         SWITCH_SETUP_NAME,
         &[&switch_dir(n.id), &table_spec(n)],
     );
     for (i, p) in ports.iter().enumerate() {
-        v.push(p.clone());
-        v.push(ovs_port_field(t, n, p));
+        v.push(p.devs.join(","));
+        v.push(ovs_port_field(t, n, &p.name));
         v.push(crate::services::base64(&hostapd_conf(n, c, i)));
     }
     v
@@ -525,11 +594,29 @@ cli() {
     timeout 3 /usr/sbin/hostapd_cli -p "$d/ctrl" -s "$d" -i "$i" "$@" 2>/dev/null || true
 }
 # Open vSwitch (br är tom för en Linuxbrygga): flöden för godkända adresser.
+# En port är en enhet, eller ett bonds kablar skilda med komma.
+devs() {
+    echo "$port" | tr , " "
+}
+# Mängdelementen för portens enheter: `quoted` ger namnen, `quoted " . mac"` paren.
+quoted() {
+    q=""
+    for dev in $(devs); do
+        q="$q${q:+, }\"$dev\"$1"
+    done
+    echo "$q"
+}
 del_flows() {
-    [ -z "$br" ] || ovs-ofctl del-flows "$br" "cookie=0x4e41545800000002/-1,in_port=$port$1" || true
+    [ -n "$br" ] || return 0
+    for dev in $(devs); do
+        ovs-ofctl del-flows "$br" "cookie=0x4e41545800000002/-1,in_port=$dev$1" || true
+    done
 }
 add_flow() {
-    [ -z "$br" ] || ovs-ofctl add-flow "$br" "cookie=0x4e41545800000002,table=0,priority=350,in_port=$port,dl_src=$1,hard_timeout=30 actions=$actions"
+    [ -n "$br" ] || return 0
+    for dev in $(devs); do
+        ovs-ofctl add-flow "$br" "cookie=0x4e41545800000002,table=0,priority=350,in_port=$dev,dl_src=$1,hard_timeout=30 actions=$actions" || return 1
+    done
 }
 close_all() {
     for f in "$d"/*.port; do
@@ -571,7 +658,7 @@ while :; do
             case "$new" in
                 *"$mac "*) ;;
                 *)
-                    nft "delete element $table auth { \"$port\" . $mac }" 2>/dev/null || true
+                    nft "delete element $table auth { $(quoted " . $mac") }" 2>/dev/null || true
                     del_flows ",dl_src=$mac"
                     echo "port $port: utloggad ($mac)" >> "$d/auth.log"
                     ;;
@@ -581,8 +668,8 @@ while :; do
         status=""
         while read -r mac user; do
             [ -n "$mac" ] || continue
-            a="{ \"$port\" . $mac"
-            o="{ \"$port\""
+            a="{ $(quoted " . $mac")"
+            o="{ $(quoted "")"
             # Ta bort och lägg till i samma transaktion förnyar livstiden.
             if add_flow "$mac" && nft "add element $table auth $a }; delete element $table auth $a }; add element $table auth $a timeout 30s }; add element $table open $o }; delete element $table open $o }; add element $table open $o timeout 30s }"; then
                 case " $old " in
@@ -597,7 +684,7 @@ while :; do
 $new
 EOF
         if [ -z "$macs" ]; then
-            nft "delete element $table open { \"$port\" }" 2>/dev/null || true
+            nft "delete element $table open { $(quoted "") }" 2>/dev/null || true
             status="spärrad
 "
         fi
@@ -654,7 +741,10 @@ for f in "$d"/*.port; do
     read -r port family name br actions < "$f" || continue
     table="$family $name"
     nft "flush set $table auth; flush set $table open" 2>/dev/null
-    [ -z "$br" ] || ovs-ofctl del-flows "$br" "cookie=0x4e41545800000002/-1,in_port=$port" 2>/dev/null
+    [ -n "$br" ] || continue
+    for dev in $(echo "$port" | tr , " "); do
+        ovs-ofctl del-flows "$br" "cookie=0x4e41545800000002/-1,in_port=$dev" 2>/dev/null
+    done
 done
 stop "$d/hostapd.pid"
 exit 0
@@ -811,26 +901,6 @@ pub fn problems(t: &Topology) -> Vec<(u32, String)> {
             }
         }
     }
-    // En bond i Open vSwitch har inget eget gränssnitt att spärra.
-    for g in crate::bond::groups(t) {
-        for id in [g.a, g.b] {
-            let dot1x = g.links.iter().any(|l| {
-                t.link(*l)
-                    .and_then(|l| l.ends_for(id))
-                    .is_some_and(|(e, _)| e.iface.dot1x)
-            });
-            if let Some(n) = t.node(id).filter(|n| dot1x && n.kind == NodeKind::OvsSwitch) {
-                out.push((
-                    id,
-                    format!(
-                        "802.1X går inte på ett länkaggregat (bond) i Open vSwitch ({}). \
-                         Slå av 802.1X eller använd en vanlig kabel.",
-                        n.name
-                    ),
-                ));
-            }
-        }
-    }
     for n in &t.nodes {
         if !involved(t, n) {
             continue;
@@ -894,12 +964,21 @@ mod tests {
     use super::*;
     use crate::model::Dot1x;
 
+    fn port(name: &str, devs: &[&str], lacp: bool) -> Port {
+        Port {
+            name: name.into(),
+            devs: devs.iter().map(|d| d.to_string()).collect(),
+            lacp,
+        }
+    }
+
     #[test]
     fn regelverket_tolkas_bara_nar_det_ar_exakt() {
-        let ports = vec!["v-pc1".to_string(), "v-pc2".to_string()];
+        let ports = vec![port("v-pc1", &["v-pc1"], false), port("v-pc2", &["v-pc2"], false)];
+        let devs = vec!["v-pc1".to_string(), "v-pc2".to_string()];
         for kind in [NodeKind::Switch, NodeKind::OvsSwitch] {
             let s = script(kind, 3, &ports);
-            assert_eq!(parse_script(&s), Some((3, ports.clone())), "{s}");
+            assert_eq!(parse_script(&s), Some((3, devs.clone())), "{s}");
             assert_eq!(parse_script(&format!("{s}flush ruleset\n")), None);
             assert_eq!(parse_script(&s.replace("drop", "accept")), None);
             assert_eq!(parse_script(&s.replace("natlabb_1x_3", "filter")), None);
@@ -909,6 +988,55 @@ mod tests {
         let ovs = script(NodeKind::OvsSwitch, 3, &ports);
         assert!(ovs.starts_with("add table netdev natlabb_1x_3\n"));
         assert!(ovs.contains("hook egress device \"v-pc2\""));
+    }
+
+    #[test]
+    fn ett_bond_sparras_pa_varje_kabel() {
+        let ports = [
+            port("nlbond0a", &["v-a", "v-b"], true),
+            port("v-c", &["v-c"], false),
+        ];
+        let s = script(NodeKind::OvsSwitch, 3, &ports);
+        for dev in ["v-a", "v-b", "v-c"] {
+            assert!(s.contains(&format!("hook ingress device \"{dev}\"")), "{s}");
+            assert!(s.contains(&format!("hook egress device \"{dev}\"")), "{s}");
+        }
+        // LACP in och ut på bondets två kablar, men inte på den vanliga porten.
+        assert_eq!(s.matches(LACP_RULE).count(), 4, "{s}");
+        assert_eq!(parse_script(&s).unwrap().1, ["v-a", "v-b", "v-c"]);
+        assert_eq!(parse_script(&s.replace("0x8809", "0x0800")), None);
+    }
+
+    #[test]
+    fn bondet_ar_en_port_med_tva_enheter() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::OvsSwitch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [1.0, 0.0]);
+        let first = t.add_link(sw, pc);
+        t.add_link(sw, pc);
+        t.links[0].a.iface.dot1x = true;
+        t.links[0].b.iface.eap = Some(EapLogin {
+            identity: "anna".into(),
+            password: "x".into(),
+        });
+        bond::set(&mut t, sw, pc, Some(BondMode::Lacp)).unwrap();
+        let n = t.node(sw).unwrap().clone();
+        let p = port_devices(&t, &n);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].name, bond::iface_name(&t, sw, first));
+        assert_eq!(p[0].devs.len(), 2);
+        assert!(p[0].lacp);
+        // Namnen är desamma på den logiska ritningen, och datorn loggar in på bondet.
+        assert_eq!(ports(&t, &n), ports(&bond::logical(&t), &n));
+        let client = t.node(pc).unwrap().clone();
+        assert_eq!(logins(&t, &client)[0].0, format!("bond{first}"));
+        // En Linuxbrygga spärrar själva bondet.
+        t.node_mut(sw).unwrap().kind = NodeKind::Switch;
+        let n = t.node(sw).unwrap().clone();
+        let p = port_devices(&t, &n);
+        assert_eq!(p[0].devs, [p[0].name.clone()]);
+        assert!(!p[0].lacp);
+        assert!(!problems(&t).iter().any(|p| p.1.contains("länkaggregat")));
     }
 
     #[test]
@@ -941,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn open_vswitch_bond_och_portsakerhet() {
+    fn open_vswitch_port_och_portsakerhet() {
         use crate::bond::BondMode;
         use crate::model::PortSecurity;
         let mut t = Topology::default();
@@ -962,11 +1090,7 @@ mod tests {
         t.add_link(sw, pc);
         t.links[1].a.iface.dot1x = true;
         crate::bond::set(&mut t, sw, pc, Some(BondMode::Lacp)).unwrap();
-        assert!(
-            problems(&t).iter().any(|m| m.1.contains("bond")),
-            "{:?}",
-            problems(&t)
-        );
+        assert!(!problems(&t).iter().any(|m| m.1.contains("bond")));
     }
 
     #[test]

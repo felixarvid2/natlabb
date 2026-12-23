@@ -2099,21 +2099,36 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
             "protocol",
             "0x888e",
             "matchall",
-            "action",
-            "mirred",
-            "egress",
-            "redirect",
-            "dev",
-            to,
+            actions @ ..,
         ] => {
+            // Till ett eget par, eller från paret till ett bonds kablar:
+            // kopior (`mirror`) och sist en `redirect`.
+            let mut to = Vec::new();
+            let mut rest = actions;
+            loop {
+                match rest {
+                    ["action", "mirred", "egress", "redirect", "dev", dev] => {
+                        to.push(*dev);
+                        break;
+                    }
+                    ["action", "mirred", "egress", "mirror", "dev", dev, more @ ..] => {
+                        to.push(*dev);
+                        rest = more;
+                    }
+                    _ => return Err("tc filter får bara skicka vidare EAPOL med mirred".into()),
+                }
+            }
             need_name("Gränssnittet", from)?;
-            need_name("Gränssnittet", to)?;
             let ours = |d: &str| d.starts_with(crate::dot1x::LINK_PREFIX);
-            if !ours(from) && !ours(to) {
+            if !ours(from) && !(to.len() == 1 && ours(to[0])) {
                 return Err("tc får bara skicka ramar till eller från Nätlabbs 802.1X-par".into());
             }
             protect(ctx, from, "tc filter add")?;
-            protect(ctx, to, "tc filter add")
+            for dev in to {
+                need_name("Gränssnittet", dev)?;
+                protect(ctx, dev, "tc filter add")?;
+            }
+            Ok(())
         }
         ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
             need_name("Gränssnittet", dev)?;
@@ -3278,7 +3293,7 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 return Err("802.1X-skriptet tar en switchkatalog, dess tabell och portar".into());
             }
             for port in pairs.chunks(3) {
-                if !crate::dot1x::iface_ok(&port[0]) {
+                if !port[0].split(',').all(crate::dot1x::iface_ok) {
                     return Err(format!("\"{}\" är inget giltigt portnamn", short(&port[0])));
                 }
                 if !crate::dot1x::ovs_port_field_ok(&port[1]) {
@@ -5805,7 +5820,7 @@ mod tests {
             password: "hemlig".into(),
         });
         let (s, p) = (t.node(sw).unwrap(), t.node(pc).unwrap());
-        let ports = crate::dot1x::ports(&t, s);
+        let ports = crate::dot1x::port_devices(&t, s);
         let cfg = crate::dot1x::config(s).unwrap();
         let (iface, login) = crate::dot1x::logins(&t, p)[0].clone();
         let setup = crate::dot1x::switch_setup_argv(&t, s, &cfg, &ports);
@@ -5899,6 +5914,33 @@ mod tests {
         );
         deny("ovs-ofctl add-flow sw0 'table=0,priority=300,in_port=v-pc1 actions=drop'");
         ok("ovs-ofctl del-flows sw0 cookie=0x4e41545800000001/-1,in_port=v-pc1");
+
+        // Ett bond: två kablar till datorn, båda spärrade med ett veth-par.
+        t.add_link(sw, pc);
+        crate::bond::set(&mut t, sw, pc, Some(crate::bond::BondMode::Lacp)).unwrap();
+        let plan = crate::plan::build_plan(&t, &plan::PlanOptions::default());
+        for c in plan.cmds().chain(crate::plan::teardown_plan(&t).cmds()) {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+        }
+        if crate::dot1x::installed() {
+            assert!(plan.cmds().any(|c| c.argv.iter().any(|a| a == "mirror")));
+        }
+        let eapol = "tc filter add dev nl1x0p0 ingress protocol 0x888e matchall";
+        let mirror = "action mirred egress mirror dev v-a";
+        let redirect = "action mirred egress redirect dev v-b";
+        ok(&format!("{eapol} {mirror} {redirect}"));
+        deny(&format!("{eapol} {redirect} {mirror}"));
+        deny(&format!("{eapol} {mirror}"));
+        deny(&format!(
+            "{eapol} {mirror} action mirred egress redirect dev eth0"
+        ));
+        deny(&format!(
+            "{eapol} action mirred egress mirror dev eth0 {redirect}"
+        ));
+        deny(&format!(
+            "{} {mirror} {redirect}",
+            eapol.replace("nl1x0p0", "v-c")
+        ));
         deny("ovs-ofctl del-flows sw0 cookie=0x4e41545800000001/-1");
         deny("ovs-ofctl del-flows sw0 cookie=0x0/-1,in_port=v-pc1");
     }

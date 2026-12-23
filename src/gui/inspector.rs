@@ -1312,8 +1312,16 @@ fn end_editor(
         topo.node(id)
             .and_then(|n| crate::dot1x::ports(topo, n).iter().position(|p| p == ifname))
     };
-    let own_dot1x_index = dot1x_index(node, &own_ifname);
-    let peer_dot1x_index = dot1x_index(peer_node, &peer_ifname);
+    // 802.1X på ett bond gäller bondets gränssnitt, inte den första kabeln.
+    let group = bond::group_of(topo, lid);
+    let dot1x_name = |id: NodeId, ifname: &str| match &group {
+        Some(g) => bond::iface_name(topo, id, g.primary()),
+        None => ifname.to_string(),
+    };
+    let own_dot1x_ifname = dot1x_name(node, &own_ifname);
+    let peer_dot1x_ifname = dot1x_name(peer_node, &peer_ifname);
+    let own_dot1x_index = dot1x_index(node, &own_dot1x_ifname);
+    let peer_dot1x_index = dot1x_index(peer_node, &peer_dot1x_ifname);
     let peer_ps_index = ps_index(topo, peer_node, peer_kind, &peer_ifname);
 
     egui::CollapsingHeader::new(RichText::new(title).strong())
@@ -1393,7 +1401,7 @@ fn end_editor(
                         live::dot1x_status(
                             ui,
                             peer_node,
-                            &peer_ifname,
+                            &peer_dot1x_ifname,
                             peer_dot1x_index,
                             peer.iface.dot1x,
                             info,
@@ -1437,7 +1445,7 @@ fn end_editor(
                     live::dot1x_status(
                         ui,
                         node,
-                        &own_ifname,
+                        &own_dot1x_ifname,
                         own_dot1x_index,
                         own.iface.dot1x,
                         info,
@@ -1621,8 +1629,8 @@ fn iface_fields(
             if owner.is_switch() {
                 ui.label("");
                 ui.checkbox(&mut iface.dot1x, "Kräv 802.1X-inloggning").on_hover_text(
-                    "Porten släpper ingen trafik förrän datorn loggat in. Ange switchens \
-                     managementadress och RADIUS-server under Switch",
+                    "Porten släpper ingen trafik förrän datorn loggat in. På ett bond gäller det \
+                     alla kablar. Ange switchens managementadress och RADIUS-server under Switch",
                 );
                 ui.end_row();
             }
