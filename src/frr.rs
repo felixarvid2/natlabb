@@ -1,8 +1,8 @@
 //! Dynamisk routing med FRR: OSPF, BGP och RIP på routrar (och andra noder med
 //! egen namnrymd).
 //!
-//! Nätlabb startar `zebra` och de demoner noden behöver (`ospfd`, `bgpd`,
-//! `ripd`) direkt i nodens namnrymd, inte via
+//! Nätlabb startar `zebra` och de demoner noden behöver (`ospfd`, `ospf6d`,
+//! `bgpd`, `ripd`, `ripngd`) direkt i nodens namnrymd, inte via
 //! `frrinit.sh`. Varje nod får en egen katalog, så att flera routrar och
 //! värdens egen FRR inte krockar:
 //!
@@ -26,11 +26,18 @@
 //! Planen tar aldrig bort rutter med `flush` eller `del`, och `zebra` tar bort
 //! sina egna rutter när den stoppas.
 //!
-//! [`Routing`] har en del per protokoll, med en konfigurationsfil och en demon
-//! var i [`DAEMONS`].
+//! [`Routing`] har en del per protokoll. Varje demon i [`DAEMONS`] har en egen
+//! konfigurationsfil.
+//!
+//! IPv6 följer med av sig självt: har ett deltagande gränssnitt en adress som
+//! inte är länklokal körs `ospf6d` (OSPFv3) respektive `ripngd` (RIPng) med
+//! samma inställningar, bredvid `ospfd` och `ripd`. BGP tar IPv6-grannar och
+//! IPv6-nät i sin IPv6-familj. En IPv4-granne bär bara IPv4 och en
+//! IPv6-granne bara IPv6. Rutterna får `proto ripng` från `ripngd`, annars
+//! samma namn som i IPv4.
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +47,7 @@ use crate::services::base64;
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 4] = ["zebra", "ospfd", "bgpd", "ripd"];
+pub const DAEMONS: [&str; 6] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd"];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
 /// `$0` i startskriptet.
@@ -146,7 +153,7 @@ pub struct Bgp {
 /// En BGP-granne. Samma AS som det egna ger iBGP, annars eBGP.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct BgpNeighbor {
-    /// Grannens IPv4-adress.
+    /// Grannens adress, IPv4 eller IPv6 (inte länklokal).
     pub address: String,
     /// Grannens AS-nummer.
     pub remote_as: u32,
@@ -184,6 +191,62 @@ pub fn prefix_of(s: &str) -> Option<(Ipv4Addr, u8)> {
     let len: u8 = len.parse().ok()?;
     let mask = u32::MAX.checked_shl(32 - u32::from(len.min(32))).unwrap_or(0);
     (len <= 32).then(|| (Ipv4Addr::from(u32::from(ip) & mask), len))
+}
+
+/// Är adressen länklokal (`fe80::/10`)?
+pub fn is_link_local(ip: Ipv6Addr) -> bool {
+    ip.segments()[0] & 0xffc0 == 0xfe80
+}
+
+/// `addr/len` som IPv6-nät (nätadress, prefix). `None` för annat.
+pub fn prefix6_of(s: &str) -> Option<(Ipv6Addr, u8)> {
+    let (ip, len) = s.trim().split_once('/')?;
+    let ip: Ipv6Addr = ip.parse().ok()?;
+    let len: u8 = len.parse().ok().filter(|l| *l <= 128)?;
+    let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+    Some((Ipv6Addr::from(u128::from(ip) & mask), len))
+}
+
+/// Har någon av adresserna IPv6 som routingprotokollen kan annonsera?
+fn has_v6(addrs: &[String]) -> bool {
+    addrs
+        .iter()
+        .any(|a| prefix6_of(a).is_some_and(|(ip, len)| !is_link_local(ip) && len > 0))
+}
+
+fn has_v4(addrs: &[String]) -> bool {
+    addrs.iter().any(|a| prefix_of(a).is_some())
+}
+
+/// Delar protokollet upp sig för gränssnitten i `names`: (IPv4, IPv6). Utan
+/// IPv6 körs bara IPv4-demonen, precis som förut.
+fn families<'a>(t: &Topology, n: &Node, names: impl Iterator<Item = &'a str>) -> (bool, bool) {
+    let have = interfaces(t, n);
+    let (mut v4, mut v6) = (false, false);
+    for name in names {
+        for (_, addrs) in have.iter().filter(|(x, _)| x == name.trim()) {
+            v4 |= has_v4(addrs);
+            v6 |= !n.ns.disable_ipv6 && has_v6(addrs);
+        }
+    }
+    (v4 || !v6, v6)
+}
+
+/// Gränssnitten som har IPv6 att annonsera. Tom när IPv6 är avstängt.
+fn v6_ifaces(t: &Topology, n: &Node) -> Vec<String> {
+    if n.ns.disable_ipv6 {
+        return Vec::new();
+    }
+    interfaces(t, n)
+        .into_iter()
+        .filter(|(_, a)| has_v6(a))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Ska noden köra demonen `daemon`?
+pub fn runs(t: &Topology, n: &Node, daemon: &str) -> bool {
+    configs(t, n).iter().any(|c| c.0 == daemon)
 }
 
 fn is_zero(v: &u16) -> bool {
@@ -232,12 +295,20 @@ fn highest_addr(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
         .max()
 }
 
-/// Det angivna router-id:t, annars nodens högsta adress. `None` om noden
-/// varken har ett giltigt id eller någon adress.
+/// Router-id för en nod utan IPv4-adress: `10.255.x.y` ur nodens nummer i
+/// ritningen, så att det är samma vid varje bygge och olika mellan noderna.
+pub fn derived_router_id(n: &Node) -> Ipv4Addr {
+    let [_, _, hi, lo] = n.id.to_be_bytes();
+    Ipv4Addr::new(10, 255, hi, lo)
+}
+
+/// Det angivna router-id:t, annars nodens högsta IPv4-adress, annars (bara
+/// IPv6) det härledda. `None` om noden varken har ett giltigt id eller någon
+/// adress.
 fn chosen_id(t: &Topology, n: &Node, id: &str) -> Option<Ipv4Addr> {
     let id = id.trim();
     if id.is_empty() {
-        highest_addr(t, n)
+        highest_addr(t, n).or_else(|| (!v6_ifaces(t, n).is_empty()).then(|| derived_router_id(n)))
     } else {
         id.parse().ok()
     }
@@ -246,6 +317,11 @@ fn chosen_id(t: &Topology, n: &Node, id: &str) -> Option<Ipv4Addr> {
 /// Router-id som skrivs i OSPF-konfigurationen.
 pub fn router_id(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
     chosen_id(t, n, &n.ns.routing.ospf.as_ref()?.router_id)
+}
+
+/// Det router-id som ett tomt fält ger en nod utan IPv4-adress, för visning.
+pub fn router_id_hint(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
+    (highest_addr(t, n).is_none() && !v6_ifaces(t, n).is_empty()).then(|| derived_router_id(n))
 }
 
 /// Router-id som skrivs i BGP-konfigurationen.
@@ -309,6 +385,47 @@ pub fn ospfd_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
     out
 }
 
+/// `ospf6d.conf`: samma area, kostnad, hello-tid och passivt läge som i
+/// OSPFv2, för gränssnitten med IPv6.
+pub fn ospf6d_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
+    let mut out = format!(
+        "! Nätlabb: OSPFv3 på {name}.\nhostname {name}\n",
+        name = host_name(&n.name)
+    );
+    let have = v6_ifaces(t, n);
+    for i in &o.ifaces {
+        let name = i.iface.trim();
+        let Some(area) = area_of(&i.area) else { continue };
+        if !iface_name_ok(name) || !have.iter().any(|x| x == name) {
+            continue;
+        }
+        out.push_str(&format!("interface {name}\n ipv6 ospf6 area {area}\n"));
+        if i.cost > 0 {
+            out.push_str(&format!(" ipv6 ospf6 cost {}\n", i.cost));
+        }
+        if o.hello > 0 {
+            out.push_str(&format!(
+                " ipv6 ospf6 hello-interval {}\n ipv6 ospf6 dead-interval {}\n",
+                o.hello,
+                u32::from(o.hello) * 4
+            ));
+        }
+        if i.passive {
+            out.push_str(" ipv6 ospf6 passive\n");
+        }
+        out.push_str("exit\n");
+    }
+    out.push_str("router ospf6\n");
+    if let Some(id) = router_id(t, n) {
+        out.push_str(&format!(" ospf6 router-id {id}\n"));
+    }
+    if o.default_originate {
+        out.push_str(" default-information originate\n");
+    }
+    out.push_str("exit\n");
+    out
+}
+
 /// `bgpd.conf`. Policykravet för eBGP är avstängt, så att grannar utan
 /// route-map utbyter rutter, och `network` annonseras även utan egen rutt.
 pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
@@ -324,11 +441,11 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
         out.push_str(&format!(" bgp router-id {id}\n"));
     }
     out.push_str(" no bgp ebgp-requires-policy\n no bgp network import-check\n");
-    let neighbors: Vec<(Ipv4Addr, &BgpNeighbor)> = b
+    let neighbors: Vec<(IpAddr, &BgpNeighbor)> = b
         .neighbors
         .iter()
         .filter(|x| x.remote_as > 0)
-        .filter_map(|x| Some((x.address.trim().parse().ok()?, x)))
+        .filter_map(|x| Some((bgp_address(&x.address)?, x)))
         .collect();
     for (a, x) in &neighbors {
         // Standarden är två minuter mellan försöken.
@@ -348,12 +465,46 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
         out.push_str("  redistribute ospf\n");
     }
     for (a, x) in &neighbors {
-        if x.next_hop_self {
+        // En IPv6-granne bär bara IPv6.
+        if a.is_ipv6() {
+            out.push_str(&format!("  no neighbor {a} activate\n"));
+        } else if x.next_hop_self {
             out.push_str(&format!("  neighbor {a} next-hop-self\n"));
         }
     }
-    out.push_str(" exit-address-family\nexit\n");
+    out.push_str(" exit-address-family\n");
+    let nets6: Vec<(Ipv6Addr, u8)> = b.networks.iter().filter_map(|x| prefix6_of(x)).collect();
+    if !nets6.is_empty() || neighbors.iter().any(|x| x.0.is_ipv6()) {
+        out.push_str(" address-family ipv6 unicast\n");
+        for (net, len) in nets6 {
+            out.push_str(&format!("  network {net}/{len}\n"));
+        }
+        if b.redistribute_connected {
+            out.push_str("  redistribute connected\n");
+        }
+        if b.redistribute_ospf {
+            out.push_str("  redistribute ospf6\n");
+        }
+        for (a, x) in neighbors.iter().filter(|x| x.0.is_ipv6()) {
+            out.push_str(&format!("  neighbor {a} activate\n"));
+            if x.next_hop_self {
+                out.push_str(&format!("  neighbor {a} next-hop-self\n"));
+            }
+        }
+        out.push_str(" exit-address-family\n");
+    }
+    out.push_str("exit\n");
     out
+}
+
+/// Grannens adress, om den går att använda: IPv4, eller IPv6 som inte är
+/// länklokal (den skulle behöva ett gränssnitt).
+pub fn bgp_address(s: &str) -> Option<IpAddr> {
+    let ip: IpAddr = s.trim().parse().ok()?;
+    match ip {
+        IpAddr::V6(x) if is_link_local(x) => None,
+        _ => Some(ip),
+    }
 }
 
 /// `ripd.conf`, RIP version 2 på de valda gränssnitten.
@@ -365,6 +516,31 @@ pub fn ripd_conf(n: &Node, r: &Rip) -> String {
     for i in &r.ifaces {
         let name = i.iface.trim();
         if !iface_name_ok(name) {
+            continue;
+        }
+        out.push_str(&format!(" network {name}\n"));
+        if i.passive {
+            out.push_str(&format!(" passive-interface {name}\n"));
+        }
+    }
+    if r.update > 0 {
+        let u = u32::from(r.update);
+        out.push_str(&format!(" timers basic {u} {} {}\n", u * 6, u * 4));
+    }
+    out.push_str("exit\n");
+    out
+}
+
+/// `ripngd.conf`, RIPng för de valda gränssnitten med IPv6.
+pub fn ripngd_conf(t: &Topology, n: &Node, r: &Rip) -> String {
+    let mut out = format!(
+        "! Nätlabb: RIPng på {name}.\nhostname {name}\nrouter ripng\n",
+        name = host_name(&n.name)
+    );
+    let have = v6_ifaces(t, n);
+    for i in &r.ifaces {
+        let name = i.iface.trim();
+        if !iface_name_ok(name) || !have.iter().any(|x| x == name) {
             continue;
         }
         out.push_str(&format!(" network {name}\n"));
@@ -392,13 +568,25 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     );
     let mut out = vec![("zebra", zebra)];
     if let Some(o) = &n.ns.routing.ospf {
-        out.push(("ospfd", ospfd_conf(t, n, o)));
+        let (v4, v6) = families(t, n, o.ifaces.iter().map(|i| i.iface.as_str()));
+        if v4 {
+            out.push(("ospfd", ospfd_conf(t, n, o)));
+        }
+        if v6 {
+            out.push(("ospf6d", ospf6d_conf(t, n, o)));
+        }
     }
     if let Some(b) = &n.ns.routing.bgp {
         out.push(("bgpd", bgpd_conf(t, n, b)));
     }
     if let Some(r) = &n.ns.routing.rip {
-        out.push(("ripd", ripd_conf(n, r)));
+        let (v4, v6) = families(t, n, r.ifaces.iter().map(|i| i.iface.as_str()));
+        if v4 {
+            out.push(("ripd", ripd_conf(n, r)));
+        }
+        if v6 {
+            out.push(("ripngd", ripngd_conf(t, n, r)));
+        }
     }
     out
 }
@@ -514,6 +702,22 @@ VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ip ospf neighbor json"
 "#
 }
 
+/// Skriptet som frågar nodens `ospf6d` om grannarna: `$1` är katalogen.
+pub fn neighbors6_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser OSPFv3-grannarna från nodens ospf6d.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ipv6 ospf6 neighbor json"
+"#
+}
+
+/// Skriptet som frågar nodens `ripngd` om läget: `$1` är katalogen.
+pub fn ripng_status_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser RIPng-läget från nodens ripngd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ipv6 ripng status"
+"#
+}
+
 /// Skriptet som frågar nodens `bgpd` om sessionerna: `$1` är katalogen.
 pub fn bgp_summary_script() -> &'static str {
     r#"#!/bin/sh
@@ -572,6 +776,16 @@ pub fn neighbors_argv(node: &str) -> Vec<String> {
     script_argv(neighbors_script(), SHOW_NAME, node)
 }
 
+/// argv som läser OSPFv3-grannarna.
+pub fn neighbors6_argv(node: &str) -> Vec<String> {
+    script_argv(neighbors6_script(), SHOW_NAME, node)
+}
+
+/// argv som läser RIPng-läget.
+pub fn ripng_status_argv(node: &str) -> Vec<String> {
+    script_argv(ripng_status_script(), SHOW_NAME, node)
+}
+
 /// argv som läser BGP-sessionerna.
 pub fn bgp_summary_argv(node: &str) -> Vec<String> {
     script_argv(bgp_summary_script(), SHOW_NAME, node)
@@ -599,9 +813,9 @@ pub fn parse_bgp_summary(out: &str) -> Vec<BgpPeer> {
     let Some(v) = json_in(out) else {
         return Vec::new();
     };
-    let mut list: Vec<BgpPeer> = v["ipv4Unicast"]["peers"]
-        .as_object()
-        .into_iter()
+    let mut list: Vec<BgpPeer> = ["ipv4Unicast", "ipv6Unicast"]
+        .iter()
+        .filter_map(|family| v[*family]["peers"].as_object())
         .flatten()
         .map(|(address, e)| BgpPeer {
             address: address.clone(),
@@ -612,6 +826,55 @@ pub fn parse_bgp_summary(out: &str) -> Vec<BgpPeer> {
         })
         .collect();
     list.sort_by(|a, b| a.address.cmp(&b.address));
+    list
+}
+
+/// Grannarna under "Routing Information Sources" i `show ipv6 ripng status`.
+/// Adressen står på en egen rad och siffrorna på nästa.
+pub fn parse_ripng_status(out: &str) -> Vec<RipSource> {
+    let mut lines = out
+        .lines()
+        .skip_while(|l| !l.contains("Routing Information Sources"));
+    let mut list = Vec::new();
+    while let Some(l) = lines.next() {
+        let mut f = l.split_whitespace();
+        let Some(address) = f.next().filter(|a| a.parse::<Ipv6Addr>().is_ok()) else {
+            continue;
+        };
+        let last = f.last().or_else(|| lines.next()?.split_whitespace().last());
+        list.push(RipSource {
+            address: address.to_string(),
+            last_update: last.unwrap_or_default().to_string(),
+        });
+    }
+    list
+}
+
+/// Tolkar `show ipv6 ospf6 neighbor json`. Utskriften saknar grannens adress.
+pub fn parse_neighbors6(out: &str) -> Vec<Neighbor> {
+    let Some(v) = json_in(out) else {
+        return Vec::new();
+    };
+    let mut list: Vec<Neighbor> = v["neighbors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let get = |k: &str| e[k].as_str().unwrap_or_default().to_string();
+            let (state, role) = (get("state"), get("ifState"));
+            Neighbor {
+                router_id: get("neighborId"),
+                state: if role.is_empty() {
+                    state
+                } else {
+                    format!("{state}/{role}")
+                },
+                address: "IPv6 (OSPFv3)".into(),
+                iface: get("interfaceName"),
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| (&a.iface, &a.router_id).cmp(&(&b.iface, &b.router_id)));
     list
 }
 
@@ -728,8 +991,10 @@ fn protocols(daemons: &[&str]) -> String {
         .iter()
         .filter_map(|d| match *d {
             "ospfd" => Some("OSPF"),
+            "ospf6d" => Some("OSPFv3"),
             "bgpd" => Some("BGP"),
             "ripd" => Some("RIP"),
+            "ripngd" => Some("RIPng"),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -760,8 +1025,8 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     // Router-id och vem som har det.
     let mut ids: Vec<(Ipv4Addr, &str)> = Vec::new();
     // Aktiva OSPF-gränssnitt per nät, och de passiva.
-    let mut nets: BTreeMap<(u32, u8), Vec<End>> = BTreeMap::new();
-    let mut passive: Vec<(NodeId, (u32, u8), String)> = Vec::new();
+    let mut nets: BTreeMap<(IpAddr, u8), Vec<End>> = BTreeMap::new();
+    let mut passive: Vec<(NodeId, (IpAddr, u8), String)> = Vec::new();
     for n in &t.nodes {
         if n.ns.routing.is_empty() {
             continue;
@@ -777,9 +1042,15 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
         }
         let used: Vec<&str> = configs(t, n).iter().map(|c| c.0).collect();
         if !installed(&used) {
-            warn(format!(
-                "FRR är inte installerat, så {labels} i {name} startas inte. Installera paketet frr."
-            ));
+            let missing: Vec<&str> = used.iter().copied().filter(|d| !installed(&[d])).collect();
+            warn(if installed(&[]) && !missing.is_empty() {
+                format!(
+                    "FRR är inte installerat fullt ut ({} saknas), så {labels} i {name} startas inte. Installera paketet frr.",
+                    missing.join(", ")
+                )
+            } else {
+                format!("FRR är inte installerat, så {labels} i {name} startas inte. Installera paketet frr.")
+            });
         }
         if !n.ns.forwarding {
             warn(format!(
@@ -824,12 +1095,10 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
             };
             let Some(area) = area else { continue };
             for a in addrs {
-                if let Some((ip, p)) = a.trim().split_once('/')
-                    && let (Ok(ip), Ok(p)) = (ip.parse::<Ipv4Addr>(), p.parse::<u8>())
-                    && p <= 32
-                {
-                    let mask = u32::MAX.checked_shl(32 - u32::from(p)).unwrap_or(0);
-                    let net = (u32::from(ip) & mask, p);
+                let v6 = prefix6_of(a)
+                    .filter(|(ip, len)| !n.ns.disable_ipv6 && !is_link_local(*ip) && *len > 0)
+                    .map(|(ip, len)| (IpAddr::V6(ip), len));
+                if let Some(net) = prefix_of(a).map(|(ip, len)| (IpAddr::V4(ip), len)).or(v6) {
                     if i.passive {
                         passive.push((n.id, net, ifname.to_string()));
                     } else {
@@ -840,7 +1109,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
         }
     }
     for ((net, p), ends) in &nets {
-        let net = format!("{}/{p}", Ipv4Addr::from(*net));
+        let net = format!("{net}/{p}");
         let first = &ends[0];
         let node_name = |id: NodeId| t.node(id).map_or("?", |n| n.name.as_str()).to_string();
         for e in ends.iter().skip(1) {
@@ -887,7 +1156,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
 }
 
 /// Noden som har adressen, med gränssnittets namn.
-pub fn owner_of(t: &Topology, ip: Ipv4Addr) -> Option<(&Node, String)> {
+pub fn owner_of(t: &Topology, ip: IpAddr) -> Option<(&Node, String)> {
     t.nodes.iter().filter(|n| n.creates_netns()).find_map(|n| {
         interfaces(t, n)
             .into_iter()
@@ -927,20 +1196,55 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
         if b.neighbors.is_empty() {
             warn(format!("BGP i {name} har inga grannar."));
         }
+        let has = |v6: bool| {
+            b.neighbors
+                .iter()
+                .filter_map(|x| bgp_address(&x.address))
+                .any(|a| a.is_ipv6() == v6)
+        };
         for net in &b.networks {
-            if prefix_of(net).is_none() {
+            let v6 = prefix6_of(net).is_some();
+            if prefix_of(net).is_none() && !v6 {
                 warn(format!(
-                    "Nätet \"{}\" i {name} går inte att tolka (t.ex. 10.1.0.0/24), så det annonseras inte.",
+                    "Nätet \"{}\" i {name} går inte att tolka (t.ex. 10.1.0.0/24 eller fd00:1::/64), så det annonseras inte.",
+                    net.trim()
+                ));
+            } else if !b.neighbors.is_empty() && !has(v6) {
+                let family = if v6 { "IPv6" } else { "IPv4" };
+                warn(format!(
+                    "Nätet {} i {name} är {family} men ingen BGP-granne har en {family}-adress, så det annonseras inte till någon.",
                     net.trim()
                 ));
             }
         }
         for x in &b.neighbors {
             let text = x.address.trim();
-            let Ok(ip) = text.parse::<Ipv4Addr>() else {
-                warn(format!("BGP-grannen \"{text}\" i {name} är ingen IPv4-adress."));
+            let Some(ip) = bgp_address(text) else {
+                warn(if text.parse::<Ipv6Addr>().is_ok() {
+                    format!("BGP-grannen {text} i {name} är länklokal. Använd grannens vanliga IPv6-adress.")
+                } else {
+                    format!("BGP-grannen \"{text}\" i {name} är ingen IP-adress.")
+                });
                 continue;
             };
+            // eBGP går bara mellan direkt anslutna.
+            let connected = |a: &String| match ip {
+                IpAddr::V4(v) => a.trim().split_once('/').is_some_and(|(_, len)| {
+                    len.parse::<u32>().is_ok_and(|l| {
+                        let mask = u32::MAX.checked_shl(32 - l.min(32)).unwrap_or(0);
+                        prefix_of(a).is_some_and(|(net, _)| u32::from(v) & mask == u32::from(net))
+                    })
+                }),
+                IpAddr::V6(v) => prefix6_of(a).is_some_and(|(net, len)| {
+                    let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+                    u128::from(v) & mask == u128::from(net)
+                }),
+            };
+            if x.remote_as != b.asn && !interfaces(t, n).iter().flat_map(|(_, a)| a).any(connected) {
+                warn(format!(
+                    "BGP-grannen {ip} ligger inte på något nät som {name} är direkt ansluten till, så eBGP-sessionen kommer inte upp."
+                ));
+            }
             let Some((peer, _)) = owner_of(t, ip) else {
                 warn(format!(
                     "Ingen enhet i ritningen har BGP-grannen {ip} som {name} pekar på."
@@ -962,9 +1266,12 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
             }
             let mine = interfaces(t, n);
             let back = pb.neighbors.iter().any(|y| {
-                mine.iter()
-                    .flat_map(|(_, a)| a)
-                    .any(|a| a.trim().split('/').next() == Some(y.address.trim()))
+                let theirs = bgp_address(&y.address);
+                theirs.is_some_and(|y| y.is_ipv6() == ip.is_ipv6())
+                    && mine
+                        .iter()
+                        .flat_map(|(_, a)| a)
+                        .any(|a| a.trim().split('/').next().and_then(|a| a.parse().ok()) == theirs)
             });
             if !back {
                 warn(format!(
@@ -1293,5 +1600,186 @@ mod tests {
         let s = serde_json::to_string(&t).unwrap();
         let back: Topology = serde_json::from_str(&s).unwrap();
         assert_eq!(back, t);
+    }
+
+    /// Triangelns två routrar, men med IPv6 bredvid (eller i stället för) IPv4.
+    fn v6_lab(dual: bool) -> (Topology, NodeId, NodeId) {
+        let (mut t, r1) = lab();
+        let r2 = t.nodes[1].id;
+        let l = t.links[0].id;
+        let l = t.link_mut(l).unwrap();
+        for (end, host) in [(&mut l.a, 1), (&mut l.b, 2)] {
+            if !dual {
+                end.iface.addrs.clear();
+            }
+            end.iface.addrs.push(format!("fd00:12::{host}/64"));
+            end.iface.addrs.push("fe80::99/64".into());
+        }
+        for id in [r1, r2] {
+            let n = t.node_mut(id).unwrap();
+            n.ns.disable_ipv6 = false;
+            n.ns.forwarding = true;
+        }
+        t.node_mut(r2).unwrap().name = "r2".into();
+        (t, r1, r2)
+    }
+
+    fn names(t: &Topology, id: NodeId) -> Vec<&'static str> {
+        configs(t, t.node(id).unwrap()).iter().map(|c| c.0).collect()
+    }
+
+    #[test]
+    fn ospfv3_och_ripng_startas_bara_nar_det_finns_ipv6() {
+        let (mut t, r1) = lab();
+        t.node_mut(r1).unwrap().ns.routing.rip = Some(rip_defaults(&t, t.node(r1).unwrap()));
+        assert_eq!(names(&t, r1), ["zebra", "ospfd", "ripd"]);
+
+        let (mut t, r1, _) = v6_lab(true);
+        t.node_mut(r1).unwrap().ns.routing.rip = Some(rip_defaults(&t, t.node(r1).unwrap()));
+        assert_eq!(names(&t, r1), ["zebra", "ospfd", "ospf6d", "ripd", "ripngd"]);
+        t.node_mut(r1).unwrap().ns.disable_ipv6 = true;
+        assert_eq!(names(&t, r1), ["zebra", "ospfd", "ripd"]);
+
+        let (mut t, r1, _) = v6_lab(false);
+        t.node_mut(r1).unwrap().ns.routing.rip = Some(rip_defaults(&t, t.node(r1).unwrap()));
+        assert_eq!(names(&t, r1), ["zebra", "ospf6d", "ripngd"]);
+    }
+
+    #[test]
+    fn ospfv3_har_samma_installningar_och_harlett_router_id() {
+        let (mut t, r1, _) = v6_lab(false);
+        let id = derived_router_id(t.node(r1).unwrap());
+        let n = t.node(r1).unwrap();
+        assert_eq!(router_id(&t, n), Some(id));
+        assert_eq!(router_id_hint(&t, n), Some(id));
+        assert_eq!(
+            ospf6d_conf(&t, n, n.ns.routing.ospf.as_ref().unwrap()),
+            format!(
+                "! Nätlabb: OSPFv3 på r1.\nhostname r1\ninterface eth0\n ipv6 ospf6 area 0.0.0.1\n \
+                 ipv6 ospf6 cost 5\n ipv6 ospf6 hello-interval 2\n ipv6 ospf6 dead-interval 8\n \
+                 ipv6 ospf6 passive\nexit\nrouter ospf6\n ospf6 router-id {id}\n \
+                 default-information originate\nexit\n"
+            )
+        );
+        t.node_mut(r1)
+            .unwrap()
+            .ns
+            .routing
+            .ospf
+            .as_mut()
+            .unwrap()
+            .router_id = "1.2.3.4".into();
+        let n = t.node(r1).unwrap();
+        assert!(ospf6d_conf(&t, n, n.ns.routing.ospf.as_ref().unwrap()).contains("router-id 1.2.3.4"));
+    }
+
+    #[test]
+    fn bgp_ipv6_familjen_och_ripng_konfigurationen() {
+        let (mut t, r1, _) = v6_lab(true);
+        let neighbor = |address: &str| BgpNeighbor {
+            address: address.into(),
+            remote_as: 65002,
+            next_hop_self: false,
+        };
+        let n = t.node_mut(r1).unwrap();
+        n.ns.routing = Routing {
+            bgp: Some(Bgp {
+                asn: 65001,
+                neighbors: vec![neighbor("10.0.12.2"), neighbor("fd00:12::2"), neighbor("fe80::1")],
+                networks: vec!["10.1.0.0/24".into(), "fd00:1::5/64".into()],
+                redistribute_ospf: true,
+                ..Bgp::default()
+            }),
+            rip: Some(Rip {
+                ifaces: vec![RipIface {
+                    iface: "eth0".into(),
+                    passive: true,
+                }],
+                update: 0,
+            }),
+            ..Routing::default()
+        };
+        let n = t.node(r1).unwrap();
+        let c = configs(&t, n);
+        let get = |d: &str| c.iter().find(|x| x.0 == d).unwrap().1.clone();
+        let bgp = get("bgpd");
+        assert!(!bgp.contains("fe80"), "{bgp}");
+        assert!(
+            bgp.ends_with(
+                " address-family ipv4 unicast\n  network 10.1.0.0/24\n  redistribute ospf\n  \
+                 no neighbor fd00:12::2 activate\n exit-address-family\n address-family ipv6 unicast\n  \
+                 network fd00:1::/64\n  redistribute ospf6\n  neighbor fd00:12::2 activate\n \
+                 exit-address-family\nexit\n"
+            ),
+            "{bgp}"
+        );
+        assert_eq!(
+            get("ripngd"),
+            "! Nätlabb: RIPng på r1.\nhostname r1\nrouter ripng\n network eth0\n passive-interface eth0\nexit\n"
+        );
+        assert_eq!(
+            protocols(&["zebra", "ospfd", "ospf6d", "ripngd"]),
+            "OSPF, OSPFv3, RIPng"
+        );
+    }
+
+    #[test]
+    fn varningar_for_ipv6_grannar_och_nat() {
+        let (mut t, r1, r2) = v6_lab(true);
+        let neighbor = |address: &str, remote_as| BgpNeighbor {
+            address: address.into(),
+            remote_as,
+            next_hop_self: false,
+        };
+        t.node_mut(r1).unwrap().ns.routing = Routing {
+            bgp: Some(Bgp {
+                asn: 65001,
+                neighbors: vec![
+                    neighbor("fd00:12::2", 65002),
+                    neighbor("fd00:99::1", 65002),
+                    neighbor("fe80::1", 65002),
+                ],
+                networks: vec!["10.1.0.0/24".into()],
+                ..Bgp::default()
+            }),
+            ..Routing::default()
+        };
+        t.node_mut(r2).unwrap().ns.routing.bgp = Some(Bgp {
+            asn: 65002,
+            neighbors: vec![neighbor("10.0.12.1", 65001)],
+            ..Bgp::default()
+        });
+        let all: String = problems(&t).into_iter().map(|p| p.1 + "\n").collect();
+        for text in [
+            "fe80::1 i r1 är länklokal",
+            "fd00:99::1 ligger inte på något nät",
+            "är IPv4 men ingen BGP-granne har en IPv4-adress",
+            "r2 har inte r1 som BGP-granne",
+        ] {
+            assert!(all.contains(text), "{text}: {all}");
+        }
+    }
+
+    #[test]
+    fn ipv6_grannar_tolkas() {
+        let n = parse_neighbors6(
+            r#"{"neighbors":[{"neighborId":"10.255.0.2","state":"Full","ifState":"DR","interfaceName":"eth1"}]}"#,
+        );
+        assert_eq!(
+            (n[0].router_id.as_str(), n[0].state.as_str(), n[0].iface.as_str()),
+            ("10.255.0.2", "Full/DR", "eth1")
+        );
+        let r = parse_ripng_status(
+            "  Routing Information Sources:\n    Gateway          BadPackets BadRoutes  Distance Last Update\n    \
+             fe80::c84c:baff:fecc:d797 \n                        0          0        120      00:00:02\n",
+        );
+        assert_eq!(
+            (r.len(), r[0].address.as_str(), r[0].last_update.as_str()),
+            (1, "fe80::c84c:baff:fecc:d797", "00:00:02")
+        );
+        let p = parse_bgp_summary(
+            r#"{"ipv6Unicast":{"peers":{"fd00::2":{"remoteAs":65002,"state":"Established","pfxRcd":1}}}}"#,
+        );
+        assert_eq!((p[0].address.as_str(), p[0].prefixes), ("fd00::2", 1));
     }
 }

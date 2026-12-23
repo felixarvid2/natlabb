@@ -276,14 +276,6 @@ impl If3 {
     }
 }
 
-/// Adressen som IPv4, eller `None` för IPv6.
-fn v4_of(a: &(IpAddr, u8)) -> Option<(Ipv4Addr, u8)> {
-    match a.0 {
-        IpAddr::V4(x) => Some((x, a.1)),
-        IpAddr::V6(_) => None,
-    }
-}
-
 fn parse_addrs(v: &[String]) -> Vec<(IpAddr, u8)> {
     v.iter().filter_map(|a| parse_cidr(a)).collect()
 }
@@ -854,8 +846,15 @@ impl<'a> Ctx<'a> {
                 routing::Port {
                     node: f.node,
                     name: f.name.clone(),
-                    // Routingprotokollen räknas bara för IPv4.
-                    addrs: f.addrs.iter().filter_map(v4_of).collect(),
+                    addrs: f
+                        .addrs
+                        .iter()
+                        .copied()
+                        .filter(|a| match a.0 {
+                            IpAddr::V4(_) => true,
+                            IpAddr::V6(x) => !x.is_unicast_link_local() && !self.v6_off(f.node),
+                        })
+                        .collect(),
                     up: f.up && f.live_down.is_none() && peer_up,
                     seg: self.seg_of.get(&f.key()).copied(),
                 }
@@ -872,18 +871,11 @@ impl<'a> Ctx<'a> {
                     .0
                     .into_iter()
                     .filter(|r| r.tunnel.is_none() && ports[r.egress].up)
-                    .filter_map(|r| {
-                        let IpAddr::V4(net) = r.net else { return None };
-                        Some(routing::Base {
-                            net: u32::from(net),
-                            len: r.len,
-                            via: match r.via {
-                                Some(IpAddr::V4(v)) => Some(v),
-                                Some(IpAddr::V6(_)) => return None,
-                                None => None,
-                            },
-                            port: r.egress,
-                        })
+                    .map(|r| routing::Base {
+                        net: r.net,
+                        len: r.len,
+                        via: r.via,
+                        port: r.egress,
                     })
                     .collect();
                 (n.id, routes)
@@ -924,11 +916,11 @@ impl<'a> Ctx<'a> {
     /// adressen på dess gränssnitt. Bara routrar vars gränssnitt (och bevakade
     /// gränssnitt) är uppe kan vinna. Har nätet byggts vinner den som har
     /// adressen i kärnan, annars högst prioritet och sedan högst adress.
-    fn elect_vrrp(&mut self, live: &HashSet<(usize, Ipv4Addr)>) {
+    fn elect_vrrp(&mut self, live: &HashSet<(usize, IpAddr)>) {
         let up = |f: &If3| f.up && f.live_down.is_none();
-        // (segment, VRRP-id) -> (kärnans adress, prioritet, egen adress, gränssnitt, adressen)
-        type Best = (bool, u8, Ipv4Addr, usize, (Ipv4Addr, u8));
-        let mut groups: BTreeMap<(usize, u8), Best> = BTreeMap::new();
+        // (segment, VRRP-id, IPv6) -> (kärnans adress, prioritet, egen adress, gränssnitt, adressen)
+        type Best = (bool, u8, IpAddr, usize, (IpAddr, u8));
+        let mut groups: BTreeMap<(usize, u8, bool), Best> = BTreeMap::new();
         for node in self.t.nodes.iter().filter(|n| crate::vrrp::enabled(n)) {
             if self.ns_missing(node.id) {
                 continue;
@@ -943,16 +935,21 @@ impl<'a> Ctx<'a> {
                 let Some(i) = find(v.iface.trim()) else { continue };
                 let track = v.track.trim();
                 let tracked_up = track.is_empty() || find(track).is_some_and(|t| up(&self.ifs[t]));
-                if !up(&self.ifs[i]) || !tracked_up {
+                let v6 = vip.0.is_ipv6();
+                if !up(&self.ifs[i]) || !tracked_up || (v6 && self.v6_off(node.id)) {
                     continue;
                 }
                 let Some(&seg) = self.seg_of.get(&self.ifs[i].key()) else {
                     continue;
                 };
-                let own = first_v4(&self.ifs[i].addrs).unwrap_or(Ipv4Addr::UNSPECIFIED);
+                let own = self.ifs[i]
+                    .addrs
+                    .iter()
+                    .find(|a| a.0.is_ipv6() == v6)
+                    .map_or(unspecified(v6), |a| a.0);
                 let cand = (live.contains(&(i, vip.0)), v.priority, own, i, vip);
                 groups
-                    .entry((seg, v.vrid))
+                    .entry((seg, v.vrid, v6))
                     .and_modify(|best| {
                         if (cand.0, cand.1, cand.2) > (best.0, best.1, best.2) {
                             *best = cand;
@@ -962,14 +959,14 @@ impl<'a> Ctx<'a> {
             }
         }
         for (_, _, _, i, vip) in groups.into_values() {
-            if !self.ifs[i].addrs.iter().any(|a| a.0 == IpAddr::V4(vip.0)) {
-                self.ifs[i].addrs.push((vip.0.into(), vip.1));
+            if !self.ifs[i].addrs.iter().any(|a| a.0 == vip.0) {
+                self.ifs[i].addrs.push(vip);
             }
         }
     }
 
     /// Ger de virtuella adresser som fanns i kärnan, per gränssnitt.
-    fn apply_live(&mut self) -> HashSet<(usize, Ipv4Addr)> {
+    fn apply_live(&mut self) -> HashSet<(usize, IpAddr)> {
         let mut vips = HashSet::new();
         let mut extra = Vec::new();
         for i in 0..self.ifs.len() {
@@ -998,10 +995,9 @@ impl<'a> Ctx<'a> {
                 .map(|n| crate::vrrp::virtual_addrs(n, &f.name))
                 .unwrap_or_default();
             live_addrs.retain(|a| {
-                let Some(v4) = v4_of(a) else { return true };
-                let is_vip = virtual_addrs.contains(&v4) && !f.addrs.contains(a);
+                let is_vip = virtual_addrs.contains(a) && !f.addrs.contains(a);
                 if is_vip {
-                    vips.insert((i, v4.0));
+                    vips.insert((i, a.0));
                 }
                 !is_vip
             });
@@ -1322,6 +1318,29 @@ impl<'a> Ctx<'a> {
             .unwrap_or(node.ns.forwarding)
     }
 
+    /// Den vanliga IPv6-adressen hos den granne på `i`s nät som har den
+    /// länklokala adressen `ll` i det byggda nätet.
+    fn link_local_owner(&self, i: usize, ll: Ipv6Addr) -> Option<Ipv6Addr> {
+        let f = &self.ifs[i];
+        let seg = *self.seg_of.get(&f.key())?;
+        let owner = self.segs[seg].ends.iter().find_map(|e| {
+            let o = self.ifs.iter().find(|x| x.key() == *e && x.node != f.node)?;
+            let ns = self.live_ns(o.node)?;
+            ns.links
+                .iter()
+                .find(|l| l.name == o.name)?
+                .link_local
+                .iter()
+                .any(|a| a.parse() == Ok(ll))
+                .then_some(o)
+        })?;
+        // Adressen i samma nät som den egna.
+        owner.addrs.iter().find_map(|a| match a.0 {
+            IpAddr::V6(x) if f.addrs.iter().any(|m| contains(m.0, m.1, a.0)) => Some(x),
+            _ => None,
+        })
+    }
+
     /// Rutter i noden: de avlästa om nätet är byggt, annars från ritningen.
     /// Andra värdet: rutter i ritningen vars gateway inte går att nå.
     fn routes(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, IpAddr)>) {
@@ -1353,11 +1372,17 @@ impl<'a> Ctx<'a> {
                 let dev = (!r.dev.is_empty()).then_some(r.dev.as_str());
                 // Rutter ur en annons pekar på routerns länklokala adress;
                 // byt till dess vanliga adress i nätet, som går att följa.
-                if matches!(via, Some(IpAddr::V6(v)) if v.is_unicast_link_local())
-                    && let Some((_, _, gw)) = mine
+                // En granne som ett routingprotokoll lärt ut hittas på sin
+                // länklokala adress.
+                if let Some(IpAddr::V6(v)) = via
+                    && v.is_unicast_link_local()
+                    && let Some(i) = mine
                         .iter()
-                        .find(|i| Some(self.ifs[**i].name.as_str()) == dev)
-                        .and_then(|i| self.advertiser(*i, None))
+                        .copied()
+                        .find(|i| Some(self.ifs[*i].name.as_str()) == dev)
+                    && let Some(gw) = self
+                        .link_local_owner(i, v)
+                        .or_else(|| self.advertiser(i, None).map(|x| x.2))
                 {
                     via = Some(gw.into());
                 }
@@ -1414,7 +1439,7 @@ impl<'a> Ctx<'a> {
         }
         let (mut rts, bad) = self.model_table(n);
         for l in self.learned.get(&n).into_iter().flatten() {
-            let net = IpAddr::V4(Ipv4Addr::from(l.net));
+            let net = l.net;
             let dst = if l.len == 0 {
                 "default".to_string()
             } else {
@@ -1423,7 +1448,7 @@ impl<'a> Ctx<'a> {
             rts.push(Rt {
                 net,
                 len: l.len,
-                via: Some(l.via.into()),
+                via: Some(l.via),
                 egress: l.port,
                 label: format!("rutt {dst} via {} ({})", l.via, l.proto.to_ascii_uppercase()),
                 connected: false,
@@ -5385,6 +5410,7 @@ mod tests {
             "".into(),
             NsState {
                 links: vec![LinkInfo {
+                    link_local: Vec::new(),
                     name: iface.into(),
                     admin_up: up,
                     oper_up: up,
@@ -5863,6 +5889,7 @@ mod tests {
 
     fn live_link(name: &str, addr: &str) -> LinkInfo {
         LinkInfo {
+            link_local: Vec::new(),
             name: name.into(),
             admin_up: true,
             oper_up: true,

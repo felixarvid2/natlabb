@@ -2648,6 +2648,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::vrrp::show_script(), Script::VrrpShow),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
+            (crate::frr::neighbors6_script(), Script::FrrShow),
+            (crate::frr::ripng_status_script(), Script::FrrShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -4158,7 +4160,14 @@ mod tests {
                 crate::frr::neighbors_argv("r1"),
                 crate::frr::bgp_summary_argv("r1"),
                 crate::frr::rip_status_argv("r1"),
+                crate::frr::neighbors6_argv("r1"),
+                crate::frr::ripng_status_argv("r1"),
+                sh(setup, &["natlabb-frr", dir, "ospf6d", "aGVq", "ripngd", "aGVq"]),
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
+                s(sh(
+                    start,
+                    &["natlabb-frr-start", dir, "zebra", "ospf6d", "ripngd"],
+                )),
                 v("rm -rf /run/natlabb/frr/r1"),
                 v("rm -rf /run/natlabb/frr"),
             ],
@@ -4183,6 +4192,12 @@ mod tests {
                 crate::frr::rip_status_script(),
                 &["natlabb-frr-show", dir, "show run"],
             ),
+            sh(crate::frr::neighbors6_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(
+                crate::frr::ripng_status_script(),
+                &["natlabb-frr-show", dir, "show run"],
+            ),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "ripng"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),

@@ -15,14 +15,21 @@
 //!
 //! Stoppas `keepalived` på vanligt sätt tar den bort den virtuella adressen
 //! och säger till de andra att ta över direkt.
+//!
+//! En IPv6-adress ger en egen VRRPv3-instans (keepalived blandar inte
+//! familjerna). Den första adressen i en sådan instans ska vara länklokal
+//! (RFC 5798), så anges en vanlig adress läggs [`virtual_link_local`] före.
+//! Den är densamma på alla routrar i gruppen. keepalived lägger adresserna
+//! utan grannkontroll (`nodad`) och skickar oombedda grannannonser när den
+//! blir MASTER, så adressen går att använda direkt efter ett byte.
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
 use crate::addressing;
-use crate::frr::{iface_name_ok, interfaces};
+use crate::frr::{iface_name_ok, interfaces, is_link_local};
 use crate::model::{Node, NodeId, Topology};
 use crate::services::base64;
 
@@ -49,7 +56,8 @@ pub struct VrrpInstance {
     pub vrid: u8,
     /// 1-254, högst vinner.
     pub priority: u8,
-    /// Den virtuella adressen med prefix, t.ex. `10.0.0.254/24`.
+    /// Den virtuella adressen med prefix, t.ex. `10.0.0.254/24` eller
+    /// `fd00:10::254/64`.
     pub address: String,
     /// Routern tar inte tillbaka rollen när den kommer tillbaka (`nopreempt`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -81,13 +89,39 @@ fn is_zero(v: &u8) -> bool {
     *v == 0
 }
 
-/// Adressen och prefixet, om fältet är en användbar IPv4-adress.
-pub fn parse_address(s: &str) -> Option<(Ipv4Addr, u8)> {
+/// Adressen och prefixet, om fältet är en användbar IPv4- eller IPv6-adress.
+pub fn parse_address(s: &str) -> Option<(IpAddr, u8)> {
     let (ip, len) = s.trim().split_once('/')?;
-    let ip: Ipv4Addr = ip.parse().ok()?;
+    let ip: IpAddr = ip.parse().ok()?;
     let len: u8 = len.parse().ok()?;
-    ((1..=32).contains(&len) && !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast())
-        .then_some((ip, len))
+    let ok = match ip {
+        IpAddr::V4(x) => (1..=32).contains(&len) && !x.is_broadcast(),
+        IpAddr::V6(x) => (1..=128).contains(&len) && !x.is_loopback(),
+    };
+    (ok && !ip.is_unspecified() && !ip.is_multicast()).then_some((ip, len))
+}
+
+/// Den länklokala adress som Nätlabb lägger till i en IPv6-grupp:
+/// `fe80::200:5eff:fe00:2<vrid>`, efter VRRP:s virtuella MAC-adress
+/// `00:00:5e:00:02:<vrid>`.
+pub fn virtual_link_local(vrid: u8) -> Ipv6Addr {
+    Ipv6Addr::new(0xfe80, 0, 0, 0, 0x200, 0x5eff, 0xfe00, 0x200 | u16::from(vrid))
+}
+
+/// Är instansen en IPv6-instans (VRRPv3)?
+pub fn is_v6(i: &VrrpInstance) -> bool {
+    parse_address(&i.address).is_some_and(|a| a.0.is_ipv6())
+}
+
+/// Adresserna instansen lägger på gränssnittet, i keepaliveds ordning.
+pub fn addresses(i: &VrrpInstance) -> Vec<(IpAddr, u8)> {
+    match parse_address(&i.address) {
+        Some((IpAddr::V6(x), len)) if !is_link_local(x) => {
+            vec![(virtual_link_local(i.vrid).into(), 64), (x.into(), len)]
+        }
+        Some(a) => vec![a],
+        None => Vec::new(),
+    }
 }
 
 /// Går instansen att skriva i konfigurationen? Felet är en mening på svenska.
@@ -106,7 +140,7 @@ pub fn check(i: &VrrpInstance) -> Result<(), String> {
     }
     if parse_address(&i.address).is_none() {
         return Err(format!(
-            "\"{}\" är ingen virtuell adress med prefix, t.ex. 10.0.0.254/24.",
+            "\"{}\" är ingen virtuell adress med prefix, t.ex. 10.0.0.254/24 eller fd00:10::254/64.",
             i.address.trim()
         ));
     }
@@ -125,11 +159,11 @@ pub fn enabled(n: &Node) -> bool {
 }
 
 /// De virtuella adresserna som nodens `iface` kan få.
-pub fn virtual_addrs(n: &Node, iface: &str) -> Vec<(Ipv4Addr, u8)> {
+pub fn virtual_addrs(n: &Node, iface: &str) -> Vec<(IpAddr, u8)> {
     n.ns.vrrp
         .iter()
         .filter(|i| i.iface.trim() == iface && check(i).is_ok())
-        .filter_map(|i| parse_address(&i.address))
+        .flat_map(addresses)
         .collect()
 }
 
@@ -147,14 +181,15 @@ pub fn conf(n: &Node) -> String {
          dynamic_interfaces\n}}\n"
     );
     for (nr, i) in n.ns.vrrp.iter().enumerate() {
-        let (Ok(()), Some((ip, len))) = (check(i), parse_address(&i.address)) else {
+        if check(i).is_err() {
             continue;
-        };
+        }
         let iface = i.iface.trim();
         // Alla börjar som BACKUP, så att den med högst prioritet väljs och
         // `nopreempt` går att använda.
+        let version = if is_v6(i) { "version 3\n    " } else { "" };
         out.push_str(&format!(
-            "vrrp_instance VI_{} {{\n    state BACKUP\n    interface {iface}\n    virtual_router_id {}\n    \
+            "vrrp_instance VI_{} {{\n    {version}state BACKUP\n    interface {iface}\n    virtual_router_id {}\n    \
              priority {}\n    advert_int {}\n",
             nr + 1,
             i.vrid,
@@ -168,9 +203,11 @@ pub fn conf(n: &Node) -> String {
         if !track.is_empty() {
             out.push_str(&format!("    track_interface {{\n        {track}\n    }}\n"));
         }
-        out.push_str(&format!(
-            "    virtual_ipaddress {{\n        {ip}/{len} dev {iface}\n    }}\n}}\n"
-        ));
+        out.push_str("    virtual_ipaddress {\n");
+        for (ip, len) in addresses(i) {
+            out.push_str(&format!("        {ip}/{len} dev {iface}\n"));
+        }
+        out.push_str("    }\n}\n");
     }
     out
 }
@@ -342,10 +379,13 @@ pub fn parse_status(out: &str, n: &Node) -> Status {
                 if !running {
                     return State::Stopped;
                 }
-                let vip = parse_address(&i.address).map(|(ip, len)| format!("{ip}/{len}"));
-                let has = links
-                    .iter()
-                    .any(|l| l.name == i.iface.trim() && l.addrs.iter().any(|a| Some(a) == vip.as_ref()));
+                let vip = parse_address(&i.address);
+                let has = vip.is_some_and(|(ip, len)| {
+                    links.iter().filter(|l| l.name == i.iface.trim()).any(|l| {
+                        l.addrs.iter().any(|a| parse_address(a) == Some((ip, len)))
+                            || l.link_local.iter().any(|a| a.parse() == Ok(ip))
+                    })
+                });
                 // keepalived skriver "Entering FAULT STATE" vid byten men
                 // "entering FAULT state" vid start.
                 let mark = format!("(vi_{}) entering ", nr + 1);
@@ -380,7 +420,7 @@ pub fn start_line(argv: &[String]) -> Option<String> {
 struct Member<'a> {
     node: &'a Node,
     i: &'a VrrpInstance,
-    vip: (Ipv4Addr, u8),
+    vip: (IpAddr, u8),
 }
 
 /// Varningarna om VRRP.
@@ -407,7 +447,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
         }
     }
     // Alla riktiga adresser i ritningen.
-    let real: Vec<(Ipv4Addr, &str)> = t
+    let real: Vec<(IpAddr, &str)> = t
         .nodes
         .iter()
         .flat_map(|n| {
@@ -419,7 +459,8 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
         })
         .collect();
 
-    let mut groups: BTreeMap<usize, Vec<Member>> = BTreeMap::new();
+    // Per segment och adressfamilj: IPv4 och IPv6 är egna grupper.
+    let mut groups: BTreeMap<(usize, bool), Vec<Member>> = BTreeMap::new();
     for n in t.nodes.iter().filter(|n| !n.ns.vrrp.is_empty()) {
         let name = &n.name;
         let mut warn = |m: String| out.push((n.id, m));
@@ -459,9 +500,10 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
             let Some(vip) = parse_address(&i.address) else {
                 continue;
             };
+            let v6 = vip.0.is_ipv6();
             if n.ns.vrrp[..nr]
                 .iter()
-                .any(|o| o.iface.trim() == iface && o.vrid == i.vrid)
+                .any(|o| o.iface.trim() == iface && o.vrid == i.vrid && is_v6(o) == v6)
             {
                 warn(format!("{name} har VRRP-id {} två gånger på {iface}.", i.vrid));
             }
@@ -483,12 +525,16 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                 ));
                 continue;
             };
-            let mask = |len: u8| u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
             let inside = addrs
                 .iter()
                 .filter_map(|a| parse_address(a))
-                .any(|(ip, len)| u32::from(ip) & mask(len) == u32::from(vip.0) & mask(len) && len == vip.1);
-            if !inside {
+                .any(|(ip, len)| len == vip.1 && same_net(ip, vip.0, len));
+            if matches!(vip.0, IpAddr::V6(x) if is_link_local(x)) {
+                warn(format!(
+                    "Den virtuella adressen {} i {name} är länklokal och går inte att ange som IPv6-gateway. Skriv en vanlig adress, så läggs den länklokala till av sig själv.",
+                    vip.0
+                ));
+            } else if !inside {
                 warn(format!(
                     "Den virtuella adressen {}/{} ligger inte i samma nät (med samma prefix) som {iface} i {name}.",
                     vip.0, vip.1
@@ -507,7 +553,10 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                 ));
             }
             if let Some(&seg) = seg_of.get(&(n.id, iface.to_string())) {
-                groups.entry(seg).or_default().push(Member { node: n, i, vip });
+                groups
+                    .entry((seg, v6))
+                    .or_default()
+                    .push(Member { node: n, i, vip });
             }
         }
     }
@@ -580,15 +629,36 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     out
 }
 
-fn in_dhcp_pool(t: &Topology, ip: Ipv4Addr) -> bool {
-    t.nodes.iter().flat_map(|n| &n.ns.dhcp_servers).any(|s| {
-        match (
-            s.pool_start.trim().parse::<Ipv4Addr>(),
-            s.pool_end.trim().parse::<Ipv4Addr>(),
-        ) {
-            (Ok(a), Ok(b)) => (a..=b).contains(&ip),
-            _ => false,
+/// Ligger adresserna i samma nät med `len` bitars prefix?
+fn same_net(a: IpAddr, b: IpAddr, len: u8) -> bool {
+    match (a, b) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            let m = u32::MAX.checked_shl(32 - u32::from(len.min(32))).unwrap_or(0);
+            u32::from(a) & m == u32::from(b) & m
         }
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            let m = u128::MAX.checked_shl(128 - u32::from(len.min(128))).unwrap_or(0);
+            u128::from(a) & m == u128::from(b) & m
+        }
+        _ => false,
+    }
+}
+
+/// Ligger adressen i en DHCP-pool (IPv4) eller en DHCPv6-pool?
+fn in_dhcp_pool(t: &Topology, ip: IpAddr) -> bool {
+    let inside = |start: &str, end: &str| match (start.trim().parse::<IpAddr>(), end.trim().parse::<IpAddr>())
+    {
+        (Ok(a), Ok(b)) => a.is_ipv4() == ip.is_ipv4() && (a..=b).contains(&ip),
+        _ => false,
+    };
+    t.nodes.iter().any(|n| {
+        n.ns.dhcp_servers
+            .iter()
+            .any(|s| inside(&s.pool_start, &s.pool_end))
+            || n.ns
+                .ra
+                .iter()
+                .any(|r| r.dhcp6 && inside(&r.pool_start, &r.pool_end))
     })
 }
 
@@ -739,5 +809,69 @@ mod tests {
         let s = serde_json::to_string(&t).unwrap();
         assert!(!s.contains("nopreempt") && !s.contains("\"track\""));
         assert_eq!(serde_json::from_str::<Topology>(&s).unwrap(), t);
+    }
+
+    /// Paret med en IPv6-grupp bredvid IPv4-gruppen, med samma VRRP-id.
+    fn dual() -> (Topology, NodeId, NodeId) {
+        let (mut t, r1, r2) = lab();
+        for (id, host) in [(r1, 2), (r2, 3)] {
+            let l = t.links.iter_mut().find(|l| l.b.node == id).unwrap();
+            l.b.iface.addrs.push(format!("fd00::{host}/64"));
+            let n = t.node_mut(id).unwrap();
+            n.ns.disable_ipv6 = false;
+            let mut v = n.ns.vrrp[0].clone();
+            v.address = "fd00::254/64".into();
+            n.ns.vrrp.push(v);
+        }
+        (t, r1, r2)
+    }
+
+    #[test]
+    fn ipv6_instansen_ar_vrrpv3_med_en_lanklokal_forst() {
+        let (t, r1, _) = dual();
+        assert_eq!(texts(&t), "");
+        let c = conf(t.node(r1).unwrap());
+        assert!(
+            c.contains(
+                "vrrp_instance VI_2 {\n    version 3\n    state BACKUP\n    interface eth0\n    \
+                 virtual_router_id 10\n    priority 150\n    advert_int 1\n    virtual_ipaddress {\n        \
+                 fe80::200:5eff:fe00:20a/64 dev eth0\n        fd00::254/64 dev eth0\n    }\n}\n"
+            ),
+            "{c}"
+        );
+        assert_eq!(c.matches("version 3").count(), 1);
+        assert_eq!(virtual_addrs(t.node(r1).unwrap(), "eth0").len(), 3);
+    }
+
+    #[test]
+    fn vagsparningen_ger_ipv6_adressen_till_master() {
+        let (t, r1, r2) = dual();
+        let owner = |t: &Topology| crate::pathtrace::resolve_target(t, "fd00::254").unwrap().1;
+        assert_eq!(owner(&t), Some(r1));
+        let mut t = t;
+        t.node_mut(r2).unwrap().ns.vrrp[1].priority = 200;
+        assert_eq!(owner(&t), Some(r2));
+    }
+
+    #[test]
+    fn varningar_for_ipv6_adresser() {
+        let (mut t, r1, r2) = dual();
+        t.node_mut(r2).unwrap().ns.vrrp[1].priority = 150;
+        assert!(texts(&t).contains("samma prioritet"), "{}", texts(&t));
+        t.node_mut(r1).unwrap().ns.vrrp[1].address = "fe80::1/64".into();
+        assert!(texts(&t).contains("går inte att ange som IPv6-gateway"));
+        t.node_mut(r1).unwrap().ns.vrrp[1].address = "fd00:9::254/64".into();
+        assert!(texts(&t).contains("inte i samma nät"));
+        t.node_mut(r1).unwrap().ns.vrrp[1].address = "fd00::3/64".into();
+        assert!(texts(&t).contains("används redan av r2"));
+    }
+
+    #[test]
+    fn ipv6_tillstandet_lases_ur_adresserna() {
+        let (t, r1, _) = dual();
+        let out = "kör\n[{\"ifname\":\"eth0\",\"addr_info\":[{\"family\":\"inet6\",\"local\":\"fd00::254\",\
+                   \"prefixlen\":64,\"scope\":\"global\"}]}]\n--- logg ---\n";
+        let s = parse_status(out, t.node(r1).unwrap());
+        assert_eq!(s.states, [State::Backup, State::Master]);
     }
 }

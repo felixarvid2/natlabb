@@ -34,6 +34,8 @@ impl RouteEntry {
             "ospf" => "OSPF",
             "bgp" => "BGP",
             "rip" => "RIP",
+            // RIPng; en del `ip` saknar namnet och skriver numret.
+            "ripng" | "190" => "RIPng",
             _ => self.kind.label(),
         }
     }
@@ -55,9 +57,8 @@ impl RouteKind {
         match proto {
             "kernel" => RouteKind::Connected,
             "static" | "boot" | "" => RouteKind::Static,
-            "dhcp" | "ra" | "ospf" | "bgp" | "rip" | "zebra" | "bird" | "babel" | "isis" | "eigrp" => {
-                RouteKind::Dynamic
-            }
+            "dhcp" | "ra" | "ospf" | "bgp" | "rip" | "ripng" | "190" | "zebra" | "bird" | "babel"
+            | "isis" | "eigrp" => RouteKind::Dynamic,
             _ => RouteKind::Other,
         }
     }
@@ -355,6 +356,10 @@ pub struct LinkInfo {
     pub oper_up: bool,
     /// IPv4-adresser med prefix.
     pub addrs: Vec<String>,
+    /// Länklokala IPv6-adresser (utan prefix). Behövs för att följa rutter
+    /// vars nästa hopp är en sådan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub link_local: Vec<String>,
     pub mtu: u32,
     pub mac: String,
     /// Bryggan gränssnittet sitter i, om någon.
@@ -387,7 +392,8 @@ pub fn parse_links(json: &str) -> Result<Vec<LinkInfo>> {
                 a.iter()
                     .filter(|x| match x.get("family").and_then(|f| f.as_str()) {
                         Some("inet") => true,
-                        // Länklokala adresser finns av sig själva och visas inte.
+                        // Länklokala adresser finns av sig själva och visas inte
+                        // (de står för sig i `link_local`).
                         Some("inet6") => x.get("scope").and_then(|f| f.as_str()) != Some("link"),
                         _ => false,
                     })
@@ -406,6 +412,15 @@ pub fn parse_links(json: &str) -> Result<Vec<LinkInfo>> {
             admin_up,
             oper_up,
             addrs,
+            link_local: e
+                .get("addr_info")
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+                .filter(|x| x.get("scope").and_then(|f| f.as_str()) == Some("link"))
+                .filter(|x| x.get("family").and_then(|f| f.as_str()) == Some("inet6"))
+                .filter_map(|x| Some(x.get("local")?.as_str()?.to_string()))
+                .collect(),
             mtu: e.get("mtu").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
             mac: jstr(&e, "address").to_lowercase(),
             master: jstr(&e, "master"),
@@ -590,6 +605,14 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             let neighbors = run(&crate::frr::neighbors_argv(&n.name))
                 .map(|o| crate::frr::parse_neighbors(&o))
                 .unwrap_or_default();
+            let mut neighbors = neighbors;
+            if crate::frr::runs(t, n, "ospf6d") {
+                neighbors.extend(
+                    run(&crate::frr::neighbors6_argv(&n.name))
+                        .map(|o| crate::frr::parse_neighbors6(&o))
+                        .unwrap_or_default(),
+                );
+            }
             live.ospf.insert(n.name.clone(), neighbors);
         }
         if n.ns.routing.bgp.is_some() {
@@ -602,6 +625,14 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             let sources = run(&crate::frr::rip_status_argv(&n.name))
                 .map(|o| crate::frr::parse_rip_status(&o))
                 .unwrap_or_default();
+            let mut sources = sources;
+            if crate::frr::runs(t, n, "ripngd") {
+                sources.extend(
+                    run(&crate::frr::ripng_status_argv(&n.name))
+                        .map(|o| crate::frr::parse_ripng_status(&o))
+                        .unwrap_or_default(),
+                );
+            }
             live.rip.insert(n.name.clone(), sources);
         }
     }

@@ -2259,6 +2259,7 @@ impl Topology {
     pub fn uses_ipv6(&self, id: NodeId) -> bool {
         let Some(n) = self.node(id) else { return false };
         !n.ns.ra.is_empty()
+            || n.ns.vrrp.iter().any(|v| is_v6(&v.address))
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)
             || n.ns.routes.iter().any(|r| is_v6(&r.dest) || is_v6(&r.via))

@@ -8,7 +8,14 @@ use crate::model::Node;
 
 /// Sektionerna för en nod. `ifaces` är nodens gränssnitt och `defaults` det
 /// protokollen får när de slås på.
-pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String], defaults: &Routing) {
+pub(super) fn settings(
+    ui: &mut egui::Ui,
+    n: &mut Node,
+    id: NodeId,
+    ifaces: &[String],
+    defaults: &Routing,
+    router_id: Option<std::net::Ipv4Addr>,
+) {
     let router = n.kind == NodeKind::Router;
     if !n.creates_netns() || !(router || n.ns.forwarding || !n.ns.routing.is_empty()) {
         return;
@@ -22,7 +29,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
     ui.horizontal(|ui| {
         if ui
             .checkbox(&mut on[0], "OSPF")
-            .on_hover_text("Routrarna lär sig varandras nät med FRR (zebra och ospfd).")
+            .on_hover_text("Routrarna lär sig varandras nät med FRR (zebra och ospfd, och ospf6d för IPv6).")
             .changed()
         {
             n.ns.forwarding |= on[0];
@@ -30,7 +37,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         }
         if ui
             .checkbox(&mut on[1], "BGP")
-            .on_hover_text("Utbyter nät med utvalda grannar, mellan eller inom autonoma system (bgpd).")
+            .on_hover_text("Utbyter nät med utvalda grannar, mellan eller inom autonoma system (bgpd). IPv4 och IPv6 har var sina grannar.")
             .changed()
         {
             n.ns.forwarding |= on[1];
@@ -38,15 +45,15 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         }
         if ui
             .checkbox(&mut on[2], "RIP")
-            .on_hover_text("RIP version 2: det enklaste protokollet, räknar antalet routrar (ripd).")
+            .on_hover_text("Det enklaste protokollet, räknar antalet routrar (RIP version 2 i ripd, RIPng för IPv6 i ripngd).")
             .changed()
         {
             n.ns.forwarding |= on[2];
             n.ns.routing.rip = defaults.rip.clone().filter(|_| on[2]);
         }
     });
-    ospf_settings(ui, n, id, ifaces);
-    bgp_settings(ui, n, id);
+    ospf_settings(ui, n, id, ifaces, router_id);
+    bgp_settings(ui, n, id, router_id);
     rip_settings(ui, n, id, ifaces);
 }
 
@@ -69,7 +76,13 @@ fn iface_label(ifaces: &[String], name: &String) -> String {
     }
 }
 
-fn ospf_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
+fn ospf_settings(
+    ui: &mut egui::Ui,
+    n: &mut Node,
+    id: NodeId,
+    ifaces: &[String],
+    router_id: Option<std::net::Ipv4Addr>,
+) {
     let Some(o) = &mut n.ns.routing.ospf else {
         return;
     };
@@ -82,7 +95,7 @@ fn ospf_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String])
             ui.add(
                 egui::TextEdit::singleline(&mut o.router_id)
                     .desired_width(190.0)
-                    .hint_text("automatiskt"),
+                    .hint_text(id_hint(router_id)),
             );
             ui.end_row();
             ui.label("Hello-tid (s)");
@@ -146,7 +159,15 @@ pub(super) fn auto<'a>(
         .custom_formatter(move |v, _| if v == 0.0 { text.into() } else { format!("{v:.0}") })
 }
 
-fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
+/// Texten i ett tomt router-id-fält.
+fn id_hint(derived: Option<std::net::Ipv4Addr>) -> String {
+    match derived {
+        Some(a) => format!("automatiskt: {a}"),
+        None => "automatiskt".into(),
+    }
+}
+
+fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<std::net::Ipv4Addr>) {
     let Some(b) = &mut n.ns.routing.bgp else {
         return;
     };
@@ -163,7 +184,7 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
             ui.add(
                 egui::TextEdit::singleline(&mut b.router_id)
                     .desired_width(150.0)
-                    .hint_text("automatiskt"),
+                    .hint_text(id_hint(router_id)),
             );
             ui.end_row();
         });
@@ -182,7 +203,8 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                         egui::TextEdit::singleline(&mut x.address)
                             .desired_width(110.0)
                             .hint_text("10.0.0.2"),
-                    );
+                    )
+                    .on_hover_text("IPv4- eller IPv6-adress. En granne bär bara sin egen adressfamilj.");
                     ui.add(egui::DragValue::new(&mut x.remote_as).range(1..=u32::MAX - 1));
                     ui.checkbox(&mut x.next_hop_self, "")
                         .on_hover_text("Den här noden blir nästa hopp. Behövs oftast mot iBGP-grannar.");
@@ -210,7 +232,8 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                 egui::TextEdit::singleline(net)
                     .desired_width(130.0)
                     .hint_text("10.1.0.0/24"),
-            );
+            )
+            .on_hover_text("Nät i IPv4 eller IPv6 (fd00:1::/64).");
             if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
                 del = Some(i);
             }
@@ -284,9 +307,9 @@ pub(super) fn live_section(
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
-    let protocols: [Protocol; 3] = [
+    let protocols: [Protocol; 5] = [
         (
-            r.ospf.is_some(),
+            frr::runs(topo, n, "ospfd"),
             "OSPF",
             "OSPF-grannar",
             "ospfd",
@@ -302,12 +325,28 @@ pub(super) fn live_section(
             bgp_peers,
         ),
         (
-            r.rip.is_some(),
+            frr::runs(topo, n, "ripd"),
             "RIP",
             "RIP-grannar",
             "ripd",
             frr::rip_status_argv(&n.name),
             rip_sources,
+        ),
+        (
+            frr::runs(topo, n, "ospf6d"),
+            "OSPF",
+            "OSPFv3-grannar (IPv6)",
+            "ospf6d",
+            frr::neighbors6_argv(&n.name),
+            ospf6_neighbors,
+        ),
+        (
+            frr::runs(topo, n, "ripngd"),
+            "RIPng",
+            "RIPng-grannar (IPv6)",
+            "ripngd",
+            frr::ripng_status_argv(&n.name),
+            ripng_sources,
         ),
     ];
     for (on, label, title, daemon, argv, show) in protocols {
@@ -355,8 +394,13 @@ pub(super) fn live_section(
                 };
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("Rutter från {label}")).strong());
-                let proto = label.to_ascii_lowercase();
-                let learned: Vec<_> = routes.iter().filter(|r| r.proto == proto).collect();
+                // OSPF:s kärnrutter för båda familjerna heter `ospf`.
+                let learned: Vec<_> = routes
+                    .iter()
+                    .filter(|r| {
+                        r.source() == label && (label != "OSPF" || (daemon == "ospf6d") == is_v6(&r.dst))
+                    })
+                    .collect();
                 if learned.is_empty() {
                     ui.weak("Inga än.");
                 }
@@ -402,6 +446,38 @@ fn ospf_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
         &["Router-id", "Tillstånd", "Adress", "Gränssnitt"],
         rows,
     );
+}
+
+fn is_v6(dst: &str) -> bool {
+    dst.contains(':')
+}
+
+fn ospf6_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
+    let list = frr::parse_neighbors6(text);
+    if list.is_empty() {
+        ui.weak("Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.");
+        return;
+    }
+    let rows = list
+        .into_iter()
+        .map(|x| vec![x.router_id, x.state, x.iface])
+        .collect();
+    table(
+        ui,
+        ("ospf6_neighbors", id),
+        &["Router-id", "Tillstånd", "Gränssnitt"],
+        rows,
+    );
+}
+
+fn ripng_sources(ui: &mut egui::Ui, id: NodeId, text: &str) {
+    let list = frr::parse_ripng_status(text);
+    if list.is_empty() {
+        ui.weak("Inga grannar än. Uppdateringarna kommer var 30:e sekund med standardtiden.");
+        return;
+    }
+    let rows = list.into_iter().map(|x| vec![x.address, x.last_update]).collect();
+    table(ui, ("ripng_sources", id), &["Adress", "Senast hörd"], rows);
 }
 
 fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str) {
