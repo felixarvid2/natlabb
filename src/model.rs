@@ -390,10 +390,12 @@ pub enum ServiceKind {
     Vpn,
     /// Ett intrångsdetekterings- och skyddssystem med Suricata eller Snort.
     Ids,
+    /// En tidsserver (NTP) med chrony.
+    Ntp,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 7] = [
+    pub const ALL: [ServiceKind; 8] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -401,6 +403,7 @@ impl ServiceKind {
         ServiceKind::Proxy,
         ServiceKind::Vpn,
         ServiceKind::Ids,
+        ServiceKind::Ntp,
     ];
 
     pub fn label(self) -> &'static str {
@@ -412,6 +415,7 @@ impl ServiceKind {
             ServiceKind::Proxy => "proxyservern",
             ServiceKind::Vpn => "VPN-gatewayn",
             ServiceKind::Ids => "IDS/IPS-tjänsten",
+            ServiceKind::Ntp => "tidsservern",
         }
     }
 
@@ -426,6 +430,7 @@ impl ServiceKind {
             ServiceKind::Vpn => 51820,
             // IDS/IPS lyssnar inte på någon port.
             ServiceKind::Ids => 0,
+            ServiceKind::Ntp => 123,
         }
     }
 }
@@ -457,10 +462,12 @@ pub enum ServiceEngine {
     Suricata,
     /// IDS/IPS-tjänsten Snort.
     Snort,
+    /// Tidsservern chrony (`chronyd`).
+    Chrony,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 13] = [
+    pub const ALL: [ServiceEngine; 14] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -474,6 +481,7 @@ impl ServiceEngine {
         ServiceEngine::Strongswan,
         ServiceEngine::Suricata,
         ServiceEngine::Snort,
+        ServiceEngine::Chrony,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -493,6 +501,7 @@ impl ServiceEngine {
             ServiceEngine::Strongswan => "swanctl",
             ServiceEngine::Suricata => "suricata",
             ServiceEngine::Snort => "snort",
+            ServiceEngine::Chrony => "chronyd",
         }
     }
 
@@ -512,6 +521,7 @@ impl ServiceEngine {
             ServiceEngine::Strongswan => "strongswan-swanctl",
             ServiceEngine::Suricata => "suricata",
             ServiceEngine::Snort => "snort",
+            ServiceEngine::Chrony => "chrony",
         }
     }
 
@@ -530,6 +540,7 @@ impl ServiceEngine {
             ServiceEngine::Strongswan => "IPsec (strongSwan)",
             ServiceEngine::Suricata => "Suricata",
             ServiceEngine::Snort => "Snort",
+            ServiceEngine::Chrony => "chrony",
         }
     }
 
@@ -554,6 +565,7 @@ impl ServiceEngine {
             ServiceEngine::Squid | ServiceEngine::Tinyproxy => ServiceKind::Proxy,
             ServiceEngine::Wireguard | ServiceEngine::Openvpn | ServiceEngine::Strongswan => ServiceKind::Vpn,
             ServiceEngine::Suricata | ServiceEngine::Snort => ServiceKind::Ids,
+            ServiceEngine::Chrony => ServiceKind::Ntp,
         }
     }
 
@@ -571,6 +583,7 @@ impl ServiceEngine {
                 kind == ServiceKind::Vpn
             }
             ServiceEngine::Suricata | ServiceEngine::Snort => kind == ServiceKind::Ids,
+            ServiceEngine::Chrony => kind == ServiceKind::Ntp,
         }
     }
 
@@ -1164,6 +1177,10 @@ pub struct NsConfig {
     /// namnrymd; datorns egen `/etc/resolv.conf` rörs aldrig. Tomt = ingen.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nameservers: Vec<String>,
+    /// Tidsservrar (IPv4) noden synkar mot med en egen `chronyd`, som aldrig
+    /// ändrar klockan. Se `crate::ntp`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ntp_servers: Vec<String>,
     /// Tjänster som körs i nodens namnrymd (t.ex. en webbserver). De startas
     /// efter adresserna och rutterna, se `crate::services`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1230,6 +1247,7 @@ impl Default for NsConfig {
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
             nameservers: Vec::new(),
+            ntp_servers: Vec::new(),
             services: Vec::new(),
         }
     }

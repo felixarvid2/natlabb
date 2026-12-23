@@ -22,6 +22,10 @@ use crate::nat;
 use crate::portsecurity;
 use crate::services;
 
+#[path = "inspector_mon.rs"]
+mod mon;
+pub(super) use mon::client_section;
+
 /// Utdata från en avläsning.
 #[derive(Clone, Debug, Default)]
 pub struct ReadOut {
@@ -1008,6 +1012,7 @@ pub(super) fn services_section(
                 ServiceKind::Proxy => proxy_fields(ui, s),
                 ServiceKind::Vpn => vpn_fields(ui, s, id, i),
                 ServiceKind::Ids => ids_fields(ui, s, id, i),
+                ServiceKind::Ntp => mon::ntp_fields(ui, s),
             }
 
             // Läget: pid-filen svarar bara när tjänsten kör.
@@ -1083,6 +1088,10 @@ pub(super) fn services_section(
             // räknarna, med `swanctl --list-sas` mot nodens vici-socket.
             if crate::ipsec::is_ipsec(s) {
                 ipsec_live(ui, s, id, i, &node, info, actions);
+            }
+
+            if crate::ntp::is_ntp(s) {
+                mon::ntp_live(ui, &node, i, info, actions);
             }
 
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
@@ -1178,6 +1187,18 @@ pub(super) fn services_section(
                 n.ns.services.push(Service {
                     kind: ServiceKind::Proxy,
                     engine: ServiceEngine::Squid,
+                    ..Service::default()
+                });
+            }
+            if ui
+                .button("Tidsserver")
+                .on_hover_text("NTP med chrony. Datorns klocka ändras aldrig.")
+                .clicked()
+            {
+                ui.close();
+                n.ns.services.push(Service {
+                    kind: ServiceKind::Ntp,
+                    engine: ServiceEngine::Chrony,
                     ..Service::default()
                 });
             }

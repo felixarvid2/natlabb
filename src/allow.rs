@@ -2230,6 +2230,9 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    NtpSetup,
+    NtpStart,
+    NtpShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2359,6 +2362,22 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::IpsecSas,
+        );
+        add(
+            ["sh", "-c", crate::ntp::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpSetup,
+        );
+        add(
+            ["sh", "-c", crate::ntp::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::NtpStart,
+        );
+        add(
+            ["sh", "-c", crate::ntp::show_script()].map(String::from).to_vec(),
+            Script::NtpShow,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2861,6 +2880,24 @@ fn script_args(kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
+        },
+        Script::NtpSetup => match rest {
+            [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
+            _ => Err("chrony-skriptet tar en tjänstekatalog och konfigurationen".into()),
+        },
+        Script::NtpStart => match rest {
+            [n, dir] if n == crate::ntp::START_NAME && crate::ntp::dir_ok(dir) => Ok(()),
+            _ => Err("chronys startskript tar en tjänstekatalog".into()),
+        },
+        Script::NtpShow => match rest {
+            [n, dir, q]
+                if n == crate::ntp::SHOW_NAME
+                    && crate::ntp::dir_ok(dir)
+                    && crate::ntp::QUERIES.contains(&q.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("chrony-skriptet tar en tjänstekatalog och sources eller tracking".into()),
         },
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {

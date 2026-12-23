@@ -387,6 +387,13 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
     table(&mut b, &["Enhet", "Namnservrar"], &resolvers);
+    let clocks: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.ntp_servers.is_empty())
+        .map(|n| vec![n.name.clone(), addrs(&n.ns.ntp_servers)])
+        .collect();
+    table(&mut b, &["Enhet", "Tidsservrar"], &clocks);
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -595,6 +602,7 @@ fn service_details(s: &Service) -> Vec<String> {
                 .collect();
             push("regler", rules.join(", "));
         }
+        ServiceKind::Ntp => push("tillåtna nät", addrs(&s.allowed_networks)),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }

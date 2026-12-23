@@ -259,6 +259,9 @@ pub enum Edit {
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
         nameservers: Option<Vec<String>>,
+        /// Bara för en nod med namnrymd: tidsservrarna (IPv4) noden synkar mot.
+        /// Ersätter listan; tom lista = ingen tidssynk.
+        ntp_servers: Option<Vec<String>>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -743,6 +746,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ipsec_psk,
             ipsec_proposal,
             nameservers,
+            ntp_servers,
         } => {
             let id = find_node(t, name)?;
             let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
@@ -767,12 +771,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let proxy_fields =
                 service_blocked_domains.is_some() || (service_allowed_networks.is_some() && proxy_engine);
+            // En tidsserver har också tillåtna nät.
+            let ntp_nets = service_allowed_networks.is_some()
+                && match service_engine {
+                    Some(e) => e.kind() == ServiceKind::Ntp,
+                    None => existing_kind == Some(ServiceKind::Ntp),
+                };
             let ids_fields =
                 service_ids_mode.is_some() || service_ids_iface.is_some() || service_ids_rules.is_some();
             let db_fields = service_database.is_some()
                 || service_db_user.is_some()
                 || service_db_password.is_some()
-                || (service_allowed_networks.is_some() && !proxy_fields)
+                || (service_allowed_networks.is_some() && !proxy_fields && !ntp_nets)
                 || service_sql.is_some();
             if (engine.is_some()
                 || image.is_some()
@@ -920,6 +930,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "nameservers gäller en nod med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(list) = &ntp_servers {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "ntp_servers gäller en nod med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                for a in list {
+                    let a = a.trim();
+                    if !a.is_empty() && a.parse::<std::net::Ipv4Addr>().is_err() {
+                        bail!("Tidsservern \"{a}\" är ingen IPv4-adress.");
+                    }
+                }
             }
             if let Some(e) = service_engine
                 && dns_fields
@@ -1356,7 +1380,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "namnservrar".into()
                 });
             }
-            if service_engine.is_some()
+            if let Some(list) = ntp_servers {
+                n.ns.ntp_servers = list
+                    .iter()
+                    .map(|a| a.trim().to_string())
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                parts.push("tidsservrar".into());
+            }
+            if ntp_nets
+                || service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
                 || dns_fields
@@ -1464,6 +1497,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 {
                     s.ids_rules = crate::ids::default_rules();
                     parts.push("standardreglerna".into());
+                }
+                if ntp_nets && let Some(nets) = service_allowed_networks {
+                    s.allowed_networks = nets
+                        .iter()
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect();
+                    parts.push("tidsserverns tillåtna nät".into());
                 }
                 if let Some(p) = service_port {
                     s.port = *p;
@@ -3171,6 +3212,32 @@ mod tests {
         .to_string();
         assert!(e.contains("service_engine"), "{e}");
         assert!(node(&t, "sw").ns.services.is_empty());
+    }
+
+    #[test]
+    fn set_device_tidsserver() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "tid"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "service_engine": "chrony"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "service_allowed_networks": ["10.0.0.0/24"],
+                   "ntp_servers": ["10.9.0.1", " "]}),
+        )
+        .unwrap();
+        let n = node(&t, "tid");
+        assert_eq!(n.ns.services[0].kind, ServiceKind::Ntp);
+        assert_eq!(n.ns.services[0].allowed_networks, ["10.0.0.0/24"]);
+        assert_eq!(n.ns.ntp_servers, ["10.9.0.1"]);
+        let e = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "tid", "ntp_servers": ["ntp.se"]}),
+        );
+        assert!(e.unwrap_err().to_string().contains("IPv4"));
     }
 
     #[test]

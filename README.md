@@ -540,6 +540,21 @@ sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
 Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
 som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
 
+## Tidsserver och tidssynk (NTP)
+
+**+ Lägg till tjänst → Tidsserver** på en dator eller router startar en NTP-server med chrony
+(`"ntp"` med motorn `"chrony"` i labbfilen). **Tillåtna nät** begränsar vilka som får fråga den; utan
+nät får alla fråga. Under **Tidssynk** i inspektorn anger du på övriga datorer vilka tidsservrar de ska
+synka mot (`ntp_servers`). Liveinfon visar den valda källan, `chronyc sources` och den uppmätta
+skillnaden.
+
+En namnrymd har ingen egen klocka, så `chronyd` körs alltid med `-x`: **datorns tid ändras aldrig**,
+varken av servern eller klienten. Varje instans får egna filer under `/run/natlabb/svc/<nod>/` och körs
+i en egen mountnamnrymd, så att chronys AppArmor-profil gäller utan ändringar i `/etc`.
+
+Via CLI och MCP sätter `set_device` fälten `service_engine: "chrony"`, `service_allowed_networks` och
+`ntp_servers`. Paketet heter `chrony`.
+
 ## Linux-router (NAT och brandvägg)
 
 Palettposten **Linux-router** skapar en router med vidarebefordran, källNAT och en

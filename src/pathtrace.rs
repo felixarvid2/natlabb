@@ -522,6 +522,7 @@ fn set_device(
         ipsec_psk: None,
         ipsec_proposal: None,
         nameservers: None,
+        ntp_servers: None,
     }
 }
 

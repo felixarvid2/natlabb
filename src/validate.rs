@@ -1373,6 +1373,20 @@ struct DIf {
 /// Tjänster (t.ex. en webbserver) på en nod.
 fn check_services(t: &Topology, out: &mut Vec<Problem>) {
     for n in &t.nodes {
+        for message in crate::ntp::problems(n) {
+            warning(out, Some(n.id), None, message);
+        }
+        if !n.ns.ntp_servers.is_empty() && !crate::services::installed(crate::model::ServiceEngine::Chrony) {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "chrony är inte installerat, så tidssynken på {} startar inte. Installera paketet chrony.",
+                    n.name
+                ),
+            );
+        }
         if n.ns.services.is_empty() {
             continue;
         }

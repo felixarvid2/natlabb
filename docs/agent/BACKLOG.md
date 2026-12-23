@@ -822,10 +822,13 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter
   godkänd inloggning. Ska fungera ihop med port security. Liveinfo, CLI/MCP, mall och README.
   Riktigt test: rätt lösenord släpps in och fel nekas.
-- [ ] (claimed: claude) Tidsserver (NTP med chrony).
+- [x] Tidsserver (NTP med chrony).
   Tjänst "Tidsserver", och en klientinställning på datorer. En namnrymd har inte en egen klocka, så
   varken server eller klient får ändra datorns tid (`chronyd -x`); liveinfon visar
   i stället källan och den uppmätta skillnaden. CLI/MCP, README och riktigt test.
+  Klart: `src/ntp.rs` (tjänsten Tidsserver, `ntp_servers` per nod, `chronyd -x` i egen mountnamnrymd,
+  källa och uppmätt skillnad i inspektorn). Bara IPv4-adresser till servrar. Riktiga testet
+  `tests/real_ntp.rs` körde och gick igenom (kärna 6.8 med AppArmor).
 - [ ] (claimed: claude) Syslog-server.
   Tjänst "Loggserver" (rsyslog) som samlar loggar från noderna, och en inställning per nod för vart den
   skickar. Tjänsternas egna loggar kan skickas dit. Liveinfon visar raderna med filter på nod.

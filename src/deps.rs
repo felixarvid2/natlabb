@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 36] = [
+static TOOLS: [Tool; 37] = [
     tool(
         "ip",
         "iproute2",
@@ -152,6 +152,12 @@ static TOOLS: [Tool; 36] = [
         "charon",
         "strongswan-charon",
         "kör VPN-gatewayns IPsec-tunnlar (strongSwan, IKEv2)",
+        false,
+    ),
+    tool(
+        "chronyd",
+        "chrony",
+        "kör tidsservern och tidssynken (NTP) i labben",
         false,
     ),
     tool(

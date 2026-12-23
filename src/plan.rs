@@ -17,6 +17,7 @@ use crate::model::{
     Vxlan,
 };
 use crate::netem;
+use crate::ntp;
 use crate::portsecurity;
 use crate::services;
 use crate::vpn;
@@ -308,9 +309,9 @@ fn has_dhcp(t: &Topology, n: &Node) -> bool {
             || !dhcp_client_ifaces(t, n).is_empty())
 }
 
-/// Kör noden några tjänster (t.ex. en webbserver)?
+/// Kör noden några tjänster (t.ex. en webbserver) eller en tidssynk?
 fn has_services(n: &Node) -> bool {
-    n.creates_netns() && !n.ns.services.is_empty()
+    n.creates_netns() && (!n.ns.services.is_empty() || !n.ns.ntp_servers.is_empty())
 }
 
 /// Första adressen (med prefix) på gränssnittet `ifname` i noden, även för
@@ -1180,6 +1181,20 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Tjänster", c));
 
+    // Klientinställningarna sist, när alla servrar är igång.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| has_services(n) && (sel.node(n.id) || sel.svc.contains(&n.id)))
+    {
+        if ntp::has_client(n) {
+            c.push(cmd_v(ntp::client_setup_argv(n)));
+            c.push(in_ns_v(n.netns(), ntp::client_start_argv(n)));
+        }
+    }
+    steps.extend(step("Tidssynk", c));
+
     Plan {
         steps,
         restore: Vec::new(),
@@ -1303,7 +1318,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 }
                 // Tjänsterna startas om när inställningarna ändras, inte noden.
                 o2.ns.services = n.ns.services.clone();
-                if o.ns.services != n.ns.services {
+                o2.ns.ntp_servers = n.ns.ntp_servers.clone();
+                if o.ns.services != n.ns.services || o.ns.ntp_servers != n.ns.ntp_servers {
                     svc_changed.insert(o.id);
                 }
                 // Bryggan i en värd finns bara om något kopplas till den.
@@ -1568,6 +1584,9 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
             } else {
                 c.push(ign(cmd_v(stop)));
             }
+        }
+        if ntp::has_client(n) {
+            c.push(ign(cmd_v(ntp::client_stop_argv(&n.name))));
         }
         c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
         // Bind9 skriver under /var/cache/bind i stället för /run/natlabb/svc.
