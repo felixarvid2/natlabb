@@ -178,6 +178,22 @@ fn answer_text(events: &[Event]) -> String {
 }
 
 #[test]
+fn en_upptagen_tjanst_far_ett_nytt_forsok() {
+    let (url, seen) = fake_model(|n| match n {
+        0 => Reply::Status(429, r#"{"error":{"message":"slow down"}}"#.into()),
+        1 => Reply::Stream(vec![text_chunk("Hej."), done_chunk("stop")]),
+        _ => Reply::Status(401, r#"{"error":{"message":"bad key"}}"#.into()),
+    });
+    let (engine, rx) = start(direct(&url, None), Arc::new(Mutex::new(Lab::default())));
+    engine.send(Command::Prompt("hej".into()));
+    assert_eq!(answer_text(&until_end(&rx)), "Hej.");
+    // Ett nej som inte går över upprepas inte.
+    engine.send(Command::Prompt("igen".into()));
+    assert!(matches!(until_end(&rx).last(), Some(Event::PromptFailed(e)) if e.contains("401")));
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[test]
 fn ett_helt_samtal_andrar_ritningen_utan_att_lacka_hemligheter() {
     let (url, seen) = fake_model(|n| match n {
         0 => Reply::Stream(call_chunks("c1", "natlabb_get_network", &json!({}))),

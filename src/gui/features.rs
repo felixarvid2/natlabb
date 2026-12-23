@@ -708,6 +708,7 @@ impl App {
                 }
                 WelcomeAction::Empty => self.request(After::New),
                 WelcomeAction::OpenAcademy => self.acad.win.open = true,
+                WelcomeAction::AskAi => self.ask_ai(""),
                 WelcomeAction::InstallPackages(p) => self.install_deps(p),
             }
             self.feat.welcome = false;
@@ -1104,6 +1105,13 @@ impl App {
                     ));
                 };
                 let ns = applied.node_ns(node.id);
+                // På värden skulle curl nå datorns egna tjänster och nät.
+                if ns.is_none() && argv.first().is_some_and(|c| c == "curl") {
+                    return p.reply(resp(
+                        false,
+                        "curl får bara köras i en enhet med egen namnrymd, inte på datorn själv.",
+                    ));
+                }
                 let Some(exec) = self.live_exec() else {
                     return p.reply(resp(
                         false,

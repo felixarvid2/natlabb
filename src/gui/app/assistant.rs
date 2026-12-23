@@ -47,6 +47,8 @@ pub(super) struct AssistantState {
     snapshots: HashMap<u64, (Topology, Topology)>,
     /// Bygg inte den här bildens ändring av sig självt (läget Bygg direkt).
     pub(super) hold_build: bool,
+    /// Erbjud ett bygge när svaret är slut, om assistenten inte bett om det själv.
+    offer_build: bool,
     /// Inställningarna som gäller för motorn, för att märka ändringar.
     saved: Option<Settings>,
 }
@@ -64,6 +66,7 @@ impl Default for AssistantState {
             waiting: HashMap::new(),
             snapshots: HashMap::new(),
             hold_build: false,
+            offer_build: false,
             saved: None,
         }
     }
@@ -77,6 +80,9 @@ fn answer(ok: bool, message: impl Into<String>) -> Response {
     }
 }
 
+/// Annars provar modellen gärna det gamla nätet, särskilt i läget Bygg direkt.
+const NOT_BUILT: &str = "Ändringen finns bara i ritningen: nätet byggs inte förrän du anropar natlabb_build \
+och användaren säger ja. Gör det innan du provar något i nätet, om användaren vill ha det byggt.";
 const CANCELLED: &str = "Avbrutet av användaren.";
 
 /// Verktygen för en motor: varje förfrågan går till gränssnittet och väntar.
@@ -483,6 +489,12 @@ impl App {
                 Msg::Models(..) | Msg::Tested(..) => {}
             }
         }
+        if self.asst.offer_build && !self.asst.panel.conv.busy() {
+            self.asst.offer_build = false;
+            if self.mode == Mode::Direct && !self.asst_built() {
+                self.asst_offer_build();
+            }
+        }
         if self.asst.panel.conv.busy() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -590,7 +602,7 @@ impl App {
                 Some((_, list)) if !list.is_empty() => return list.push(pending),
                 // Erbjudandet ersätts av den här frågan.
                 Some((id, _)) => {
-                    self.asst.panel.conv.close_question(id, "Ersatt av frågan nedan");
+                    self.asst.panel.conv.close_question(id, assistant_panel::REPLACED);
                     self.asst.waiting.remove(&id);
                 }
                 None => {}
@@ -639,13 +651,13 @@ impl App {
         let changes_net = !direct::same_net(&before, &self.topo);
         self.asst.snapshots.insert(id, (before, self.topo.clone()));
         let note = if self.mode != Mode::Direct {
-            "Nätet är inte ombyggt: anropa natlabb_build om användaren vill det."
+            NOT_BUILT
         } else if self.asst.panel.build_no_ask {
             "Ritningen byggs automatiskt."
         } else if changes_net {
             self.asst.hold_build = true;
-            self.asst_offer_build();
-            "Ritningen byggs inte förrän användaren säger ja i panelen."
+            self.asst.offer_build = true;
+            NOT_BUILT
         } else {
             ""
         };

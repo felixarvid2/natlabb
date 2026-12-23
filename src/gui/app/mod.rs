@@ -126,10 +126,10 @@ impl eframe::App for App {
         self.assistant_panel(ui, panel);
         let mut ins_actions = Vec::new();
         let missing_wg = self.wg_missing();
-        // I ett smalt fönster viker inspektören för assistenten tills något markeras.
+        // Utan plats för båda viker inspektören för assistenten tills något markeras.
         let hide_inspector = self.prefs.ai_panel
             && self.canvas.selection == Selection::None
-            && ui.available_width() < 270.0 + 320.0;
+            && ui.available_width() < 320.0 + 640.0;
         if !hide_inspector {
             egui::Panel::right("inspector")
                 .resizable(true)

@@ -111,7 +111,7 @@ fn rita_direkt_ett_angrasteg_utan_bygge() {
     let t = lab.ask(add_pc());
     let r = lab.reply(t);
     assert!(r.ok, "{}", r.message);
-    assert!(r.message.contains("byggs inte förrän"), "{}", r.message);
+    assert!(r.message.contains("natlabb_build"), "{}", r.message);
     assert_eq!(lab.app.topo.nodes.len(), 1);
     assert_eq!(lab.app.undo.len(), 1);
     // Bygg direkt får inte bygga av sig självt; frågan står i panelen.

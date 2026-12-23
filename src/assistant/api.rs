@@ -89,7 +89,7 @@ fn turn(
             &cfg.model
         };
         let body = json!({"model": model, "messages": messages, "tools": tool_specs(), "stream": true});
-        let answer = match ask(cfg, body.to_string(), out, cancel) {
+        let answer = match ask_again(cfg, &body.to_string(), out, cancel) {
             Ok(Some(a)) => a,
             Ok(None) => break,
             Err(e) => {
@@ -409,13 +409,56 @@ pub(crate) fn refusal(status: u16, body: &[u8]) -> String {
     }
 }
 
+/// Väntan före varje nytt försök när tjänsten är överbelastad.
+const RETRIES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
+
+/// Som `ask`, men försöker igen när tjänsten säger 429 eller 5xx. Då har inget
+/// av svaret kommit än, så inget visas två gånger.
+fn ask_again(
+    cfg: &Config,
+    body: &str,
+    out: &dyn Fn(Event),
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<Answer>, String> {
+    let mut waits = RETRIES.iter();
+    loop {
+        match ask(cfg, body.to_string(), out, cancel) {
+            Err(Fault { text, busy }) => match waits.next().filter(|_| busy) {
+                None => return Err(text),
+                Some(wait) => {
+                    let until = std::time::Instant::now() + *wait;
+                    while std::time::Instant::now() < until {
+                        if cancel.load(Ordering::SeqCst) {
+                            return Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            },
+            Ok(a) => return Ok(a),
+        }
+    }
+}
+
+/// Ett fel, och om tjänsten bara är upptagen för stunden.
+struct Fault {
+    text: String,
+    busy: bool,
+}
+
+impl From<String> for Fault {
+    fn from(text: String) -> Self {
+        Fault { text, busy: false }
+    }
+}
+
 /// Skickar frågan och läser svaret. `Ok(None)`: avbruten.
 fn ask(
     cfg: &Config,
     body: String,
     out: &dyn Fn(Event),
     cancel: &Arc<AtomicBool>,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, Fault> {
     cfg.provider.check()?;
     let url = format!("{}/chat/completions", cfg.provider.base);
     let agent = agent(&cfg.provider);
@@ -462,7 +505,10 @@ fn ask(
         }
     });
     let key = cfg.key.as_deref();
-    let answer = read_answer(&rx, out, cancel).map_err(|e| scrub(&e, key))?;
+    let answer = read_answer(&rx, out, cancel).map_err(|e| Fault {
+        text: scrub(&e.text, key),
+        ..e
+    })?;
     Ok(answer)
 }
 
@@ -470,7 +516,7 @@ fn read_answer(
     rx: &Receiver<Part>,
     out: &dyn Fn(Event),
     cancel: &AtomicBool,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, Fault> {
     let mut answer = Answer::default();
     let mut lines = Lines::default();
     let mut whole = Vec::new();
@@ -493,20 +539,23 @@ fn read_answer(
                 }
             }
             Ok(Part::End) => break,
-            Ok(Part::Fail(e)) => return Err(e),
+            Ok(Part::Fail(e)) => return Err(e.into()),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err("Anslutningen bröts.".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("Anslutningen bröts.".to_string().into()),
         }
     }
     if head.0 != 200 {
-        return Err(refusal(head.0, &whole));
+        return Err(Fault {
+            text: refusal(head.0, &whole),
+            busy: head.0 == 429 || (500..=599).contains(&head.0),
+        });
     }
     if !head.1 {
         let v: Value = serde_json::from_slice(&whole)
             .map_err(|_| "Svaret gick inte att läsa. Är adressen rätt?".to_string())?;
         answer.event(&v, out)?;
     }
-    answer.complete().map(Some)
+    Ok(Some(answer.complete()?))
 }
 
 /// Delar en bytström i datafälten av server-sent events. Ett stycke kan sluta

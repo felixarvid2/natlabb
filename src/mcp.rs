@@ -491,7 +491,7 @@ fn tool_list() -> Vec<Value> {
         tool("natlabb_teardown", "Tear down the built network.", json!({}), &[]),
         tool(
             "natlabb_diagnose",
-            "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
+            "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), curl [-i|-I|-k|-m SEC] http(s)://... (one page, to test a web server), dig [@server] name [type], traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
             json!({
                 "device": {"type": "string", "description": "Device name"},
                 "command": {"type": "string", "description": "e.g. \"ping -c 3 10.10.110.20\" or \"ip -br addr\""}

@@ -165,6 +165,9 @@ pub fn suggestions(topo: &Topology) -> [&'static str; 4] {
     }
 }
 
+/// Svaret på en fråga som en nyare fråga har ersatt. Den visas inte.
+pub const REPLACED: &str = "Ersatt av frågan nedan";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Span {
     Plain(String),
@@ -178,8 +181,44 @@ pub enum Block {
     /// Indrag, märke (punkt eller nummer) och text.
     Item(usize, String, Vec<Span>),
     Code(String),
+    /// Rader med celler; den första är rubrikraden.
+    Table(Vec<Vec<Vec<Span>>>),
     Text(Vec<Span>),
+    Rule,
     Gap,
+}
+
+/// Cellerna i en tabellrad (`| a | b |`).
+fn cells(line: &str) -> Option<Vec<&str>> {
+    let inner = line.trim().strip_prefix('|')?;
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    Some(inner.split('|').map(str::trim).collect())
+}
+
+/// Tecken som programmets typsnitt saknar blir ord eller tecken som finns, i
+/// stället för tomma rutor. Språkmodeller skriver gärna pilar och emoji.
+fn readable(text: &str, mut known: impl FnMut(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() || known(c) {
+            out.push(c);
+            continue;
+        }
+        out.push_str(match c {
+            '\u{2192}' | '\u{21d2}' | '\u{27f6}' | '\u{279c}' => "->",
+            '\u{2190}' | '\u{21d0}' => "<-",
+            '\u{2194}' | '\u{21d4}' | '\u{27f7}' => "<->",
+            '\u{2713}' | '\u{2714}' | '\u{2705}' => "OK",
+            '\u{2717}' | '\u{2718}' | '\u{274c}' => "Nej",
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => "-",
+            '\u{2248}' => "ca",
+            '\u{2264}' => "<=",
+            '\u{2265}' => ">=",
+            '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' => " ",
+            _ => "",
+        });
+    }
+    out
 }
 
 fn spans(line: &str) -> Vec<Span> {
@@ -242,7 +281,24 @@ pub fn markdown(text: &str) -> Vec<Block> {
         let number = (digits > 0)
             .then(|| trimmed[digits..].strip_prefix(". "))
             .flatten();
-        if trimmed.is_empty() {
+        if let Some(c) = cells(trimmed) {
+            // Strecket under rubrikraden (|---|:--:|) är ingen rad.
+            let ruler = c
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|c| "-: ".contains(c)));
+            let row = || c.iter().map(|c| spans(c)).collect();
+            match out.last_mut() {
+                Some(Block::Table(_)) if ruler => {}
+                Some(Block::Table(rows)) => rows.push(row()),
+                _ => out.push(Block::Table(vec![row()])),
+            }
+        } else if trimmed.len() >= 3
+            && ["-", "*", "_"]
+                .iter()
+                .any(|m| trimmed.replace(m, "").trim().is_empty())
+        {
+            out.push(Block::Rule);
+        } else if trimmed.is_empty() {
             if !matches!(out.last(), None | Some(Block::Gap)) {
                 out.push(Block::Gap);
             }
@@ -273,8 +329,9 @@ fn line(ui: &mut Ui, spans: &[Span], size: f32, strong: bool) {
             Span::Plain(t) | Span::Bold(t) => (t, FontId::proportional(size), bold, Default::default()),
             Span::Code(t) => (t, FontId::monospace(size - 1.0), bold, code_bg),
         };
+        let text = ui.fonts_mut(|f| readable(text, |c| f.has_glyph(&font, c)));
         job.append(
-            text,
+            &text,
             0.0,
             TextFormat {
                 font_id: font,
@@ -288,8 +345,8 @@ fn line(ui: &mut Ui, spans: &[Span], size: f32, strong: bool) {
 }
 
 fn answer_text(ui: &mut Ui, text: &str) {
-    for block in markdown(text) {
-        match block {
+    for (i, block) in markdown(text).into_iter().enumerate() {
+        ui.push_id(i, |ui| match block {
             Block::Heading(level, s) => line(ui, &s, if level < 3 { 16.0 } else { 14.5 }, true),
             Block::Item(indent, mark, s) => {
                 ui.horizontal_top(|ui| {
@@ -308,9 +365,30 @@ fn answer_text(ui: &mut Ui, text: &str) {
                         ui.add(egui::Label::new(RichText::new(code).monospace()).wrap());
                     });
             }
+            Block::Table(rows) => {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    egui::Grid::new("table")
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            for (i, row) in rows.iter().enumerate() {
+                                for cell in row {
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(190.0);
+                                        line(ui, cell, 13.0, i == 0);
+                                    });
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
             Block::Text(s) => line(ui, &s, 13.5, false),
+            Block::Rule => {
+                ui.separator();
+            }
             Block::Gap => ui.add_space(4.0),
-        }
+        });
     }
 }
 
@@ -777,7 +855,7 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
                         RichText::new(format!("{title}: misslyckades")).color(ui.visuals().warn_fg_color)
                     }
                 };
-                ui.add(egui::Label::new(text.small()).wrap());
+                ui.add(egui::Label::new(text.size(12.0)).wrap());
             }
             Entry::Changes { id, lines, undone } => {
                 card(ui, "Ritningen ändrades", lines, |ui| {
@@ -788,6 +866,8 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
                     }
                 });
             }
+            // Erbjudandet som en ny byggfråga har tagit över.
+            Entry::Question(q) if q.answer.as_deref() == Some(REPLACED) => {}
             Entry::Question(q) => question_card(ui, q, &mut state.build_no_ask, actions),
             Entry::Note(n) => {
                 ui.add(egui::Label::new(RichText::new(n).weak()).wrap());
@@ -1016,6 +1096,28 @@ mod tests {
         );
         // Ensamma markörer är vanlig text.
         assert_eq!(spans("a ** b `"), vec![Span::Plain("a ** b `".into())]);
+    }
+
+    #[test]
+    fn tabeller_streck_och_tecken_som_saknas() {
+        let plain = |t: &str| vec![Span::Plain(t.into())];
+        assert_eq!(
+            markdown("| Enhet | Adress |\n|---|:--:|\n| pc1 | 10.0.0.2 |\n---\nklart"),
+            vec![
+                Block::Table(vec![
+                    vec![plain("Enhet"), plain("Adress")],
+                    vec![plain("pc1"), plain("10.0.0.2")],
+                ]),
+                Block::Rule,
+                Block::Text(plain("klart")),
+            ]
+        );
+        let known = |c| "åäö".contains(c);
+        assert_eq!(
+            readable("pc1 \u{2194} pc2 når \u{2705}\u{1f680}", known),
+            "pc1 <-> pc2 når OK"
+        );
+        assert_eq!(readable("\u{2192}", |_| true), "\u{2192}");
     }
 
     #[test]

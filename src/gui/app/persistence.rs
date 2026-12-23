@@ -91,6 +91,26 @@ pub(super) fn state_path(backend: Backend) -> Option<PathBuf> {
         .map(|d| d.join("natlabb").join("applied.json"))
 }
 
+/// Vilken start av datorn som nätet byggdes under, bredvid `applied.json`.
+fn boot_path(state: &Path) -> PathBuf {
+    state.with_extension("boot")
+}
+
+fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// Det sparade nätet, och om det försvann när datorn startades om. Namnrymder
+/// och kablar överlever ingen omstart, så då är inget byggt längre.
+pub(super) fn load_state(p: &Path) -> Option<(Topology, bool)> {
+    let t = Topology::from_json(&std::fs::read_to_string(p).ok()?).ok()?;
+    let built = std::fs::read_to_string(boot_path(p)).ok();
+    let gone = matches!((built, boot_id()), (Some(a), Some(b)) if a.trim() != b);
+    Some((t, gone))
+}
+
 pub(super) fn lab_dir() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -133,10 +153,14 @@ impl App {
                 }
                 if let Ok(s) = t.to_json() {
                     let _ = std::fs::write(&p, s);
+                    if let Some(id) = boot_id() {
+                        let _ = std::fs::write(boot_path(&p), id);
+                    }
                 }
             }
             None => {
                 let _ = std::fs::remove_file(&p);
+                let _ = std::fs::remove_file(boot_path(&p));
             }
         }
     }
@@ -149,6 +173,22 @@ mod tests {
     #[test]
     fn dry_run_never_uses_saved_network() {
         assert_eq!(state_path(Backend::DryRun), None);
+    }
+
+    #[test]
+    fn sparat_nat_ar_borta_efter_en_omstart() {
+        let dir = std::env::temp_dir().join(format!("natlabb-boot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("applied.json");
+        assert!(load_state(&p).is_none());
+        std::fs::write(&p, Topology::default().to_json().unwrap()).unwrap();
+        // Filer från äldre versioner säger inget om starten.
+        assert!(!load_state(&p).unwrap().1);
+        std::fs::write(boot_path(&p), boot_id().unwrap()).unwrap();
+        assert!(!load_state(&p).unwrap().1);
+        std::fs::write(boot_path(&p), "en-annan-start").unwrap();
+        assert!(load_state(&p).unwrap().1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
