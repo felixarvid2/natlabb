@@ -180,8 +180,15 @@ fn pidfile(a: &[&str]) -> Option<String> {
     None
 }
 
+/// Namnet på processen bakom en pid-fil. Tjänsternas filer heter alla
+/// `service.pid`, så där får enheten och tjänstens nummer (`web1/s0`) vara med.
 fn base(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_string()
+    let mut parts = p.rsplit('/');
+    let file = parts.next().unwrap_or(p);
+    match (file, parts.next(), parts.next()) {
+        ("service.pid", Some(service), Some(node)) => format!("{node}/{service}"),
+        _ => file.to_string(),
+    }
 }
 
 fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {

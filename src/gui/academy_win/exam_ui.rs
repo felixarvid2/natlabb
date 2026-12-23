@@ -214,7 +214,7 @@ impl ExamUi {
                     ))
                     .color(color),
                 );
-                ui.label(RichText::new(&q.scenario.solution).small().weak());
+                ui.weak(&q.scenario.solution);
             }
             let mut leave = false;
             ui.horizontal(|ui| {

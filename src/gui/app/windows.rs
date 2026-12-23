@@ -276,12 +276,14 @@ impl App {
         }
     }
 
-    /// Ersättningen är godkänd. Den gamla ritningen blir ett ångra-steg.
+    /// Ersättningen är godkänd, så frågan om det byggda nätet ställs inte en
+    /// gång till (ändringen granskas ändå innan den byggs). Den gamla ritningen
+    /// blir ett ångra-steg.
     pub(super) fn academy_do_replace(&mut self, t: Topology) {
         if !self.topo.nodes.is_empty() {
             self.keep_undo = Some(self.topo.clone());
         }
-        self.replace_confirm(t, None);
+        self.do_replace(t, None);
     }
 
     /// Användaren sade nej till att ersätta ritningen.

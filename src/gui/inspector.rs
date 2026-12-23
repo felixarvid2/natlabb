@@ -659,7 +659,8 @@ fn nothing_view(
             ui.colored_label(color, "Inga problem hittades");
         });
     } else {
-        ui.label(format!("{errors} fel, {warnings} varningar"));
+        let word = if warnings == 1 { "varning" } else { "varningar" };
+        ui.label(format!("{errors} fel, {warnings} {word}"));
         for p in info.problems.iter().take(6) {
             let (icon, c) = match p.severity {
                 Severity::Error => ("Fel", red(ui)),
@@ -1437,8 +1438,8 @@ fn stp_port_fields(ui: &mut egui::Ui, key: (LinkId, NodeId), iface: &mut Iface) 
             ui.label("STP-kostnad");
             let mut c = iface.stp_cost.unwrap_or(0);
             if ui
-                .add(egui::DragValue::new(&mut c).range(0..=65535))
-                .on_hover_text("Vägen med lägst kostnad till roten används. 0 = efter hastigheten.")
+                .add(routing::auto(&mut c, 65535, "auto"))
+                .on_hover_text("Vägen med lägst kostnad till roten används. Auto: efter hastigheten.")
                 .changed()
             {
                 iface.stp_cost = (c > 0).then_some(c);

@@ -1072,6 +1072,10 @@ pub(super) fn services_section(
                         ui.end_row();
                         return;
                     }
+                    // Övervakaren frågar andra och lyssnar inte själv.
+                    if s.kind == ServiceKind::Monitor {
+                        return;
+                    }
                     ui.label(if s.kind == ServiceKind::Balancer {
                         "Frontend-port"
                     } else {

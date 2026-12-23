@@ -873,28 +873,30 @@ pub fn show(
         }
     }
 
-    // Bond (på gruppens första kabel) och kabelegenskaper som en liten etikett
-    // mitt på kabeln.
-    let bonds = crate::bond::groups(topo);
-    let netem_labels: Vec<(Pos2, String)> = topo
-        .links
-        .iter()
-        .zip(&polys)
-        .filter(|_| z >= 0.45)
-        .filter_map(|(l, poly)| {
-            let poly = poly.as_ref()?;
-            let bond = bonds
+    // Kabelegenskaper som en liten etikett mitt på kabeln, och bondets läge
+    // mitt emellan kablarna som ingår i det.
+    let middle = |poly: &Poly| poly.at(poly.len() / 2.0).0;
+    let mut cable_labels: Vec<(Pos2, String)> = Vec::new();
+    if z >= 0.45 {
+        for (l, poly) in topo.links.iter().zip(&polys) {
+            if let (Some(poly), Some(n)) = (poly, l.netem_active()) {
+                cable_labels.push((middle(poly), n.label()));
+            }
+        }
+        for g in crate::bond::groups(topo) {
+            let at: Vec<Pos2> = topo
+                .links
                 .iter()
-                .find(|g| g.primary() == l.id)
-                .map(|g| format!("bond: {}", g.mode.label()));
-            let text = [bond, l.netem_active().map(|n| n.label())]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(", ");
-            (!text.is_empty()).then(|| (poly.at(poly.len() / 2.0).0, text))
-        })
-        .collect();
+                .zip(&polys)
+                .filter(|(l, _)| g.links.contains(&l.id))
+                .filter_map(|(_, poly)| poly.as_ref().map(middle))
+                .collect();
+            if !at.is_empty() {
+                let sum = at.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2());
+                cable_labels.push(((sum / at.len() as f32).to_pos2(), g.mode.label().to_string()));
+            }
+        }
+    }
 
     // VXLAN-tunnlar under enheterna.
     let (vx_pairs, vx_rest) = vxlan_pairs(topo);
@@ -1205,7 +1207,7 @@ pub fn show(
             k += 1.0;
         }
     }
-    for (pos, text) in netem_labels {
+    for (pos, text) in cable_labels {
         pill(
             &painter,
             theme,
