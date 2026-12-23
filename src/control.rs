@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::bond::{self, BondMode};
 use crate::model::{
     Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId, NodeKind,
     PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
@@ -117,6 +118,13 @@ pub enum Edit {
         /// Procent, högst två decimaler.
         loss_percent: Option<f64>,
         rate_kbit: Option<u32>,
+    },
+    /// Länkaggregering: alla kablar mellan två enheter blir ett bond
+    /// (`lacp` eller `active-backup`), eller vanliga kablar igen (`off`).
+    SetBond {
+        a: String,
+        b: String,
+        mode: String,
     },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
@@ -529,6 +537,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
+        Edit::SetBond { a, b, mode } => {
+            let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
+            let mode = match mode.trim() {
+                "lacp" => Some(BondMode::Lacp),
+                "active-backup" => Some(BondMode::ActiveBackup),
+                "off" => None,
+                other => bail!("Okänt läge \"{other}\": välj lacp, active-backup eller off."),
+            };
+            let n = bond::set(t, ia, ib, mode)?;
+            Ok(match mode {
+                Some(m) => format!(
+                    "{n} kablar mellan \"{a}\" och \"{b}\" är nu ett bond, {}.",
+                    m.label()
+                ),
+                None => format!("Kablarna mellan \"{a}\" och \"{b}\" är inte längre ett bond."),
+            })
+        }
         Edit::SetInterface {
             device,
             iface,
@@ -544,7 +569,33 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             port_security_action,
         } => {
             let id = find_node(t, device)?;
-            let (lid, is_a) = find_end(t, id, iface)?;
+            // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
+            // första kabeln.
+            let whole = bond::groups(t)
+                .into_iter()
+                .find(|g| (g.a == id || g.b == id) && bond::iface_name(t, id, g.primary()) == iface.trim());
+            let (lid, is_a) = match &whole {
+                Some(g) => (g.primary(), t.link(g.primary()).unwrap().a.node == id),
+                None => find_end(t, id, iface)?,
+            };
+            let member_of = bond::group_of(t, lid);
+            if let Some(g) = &member_of
+                && g.primary() != lid
+                && (addrs.is_some()
+                    || mtu.is_some()
+                    || vlan.is_some()
+                    || bridged.is_some()
+                    || port_security.is_some()
+                    || port_security_max_macs.is_some()
+                    || port_security_allowed.is_some()
+                    || port_security_sticky.is_some()
+                    || port_security_action.is_some())
+            {
+                bail!(
+                    "{device} {iface} ingår i ett bond. Ställ in det på bondet ({}); bara av och på gäller en enskild kabel.",
+                    bond::iface_name(t, id, g.primary())
+                );
+            }
             let target_node = {
                 let l = t.link(lid).unwrap();
                 if is_a { l.a.node } else { l.b.node }
@@ -627,6 +678,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     };
                     if !allowed.contains(&m) {
                         allowed.push(m);
+                    }
+                }
+            }
+            // Av och på för bondet självt gäller alla dess kablar.
+            if let (Some(g), Some(u)) = (&whole, up) {
+                for other in &g.links[1..] {
+                    if let Some(l) = t.link_mut(*other) {
+                        let ep = if l.a.node == id { &mut l.a } else { &mut l.b };
+                        ep.iface.up = *u;
                     }
                 }
             }
@@ -2681,6 +2741,46 @@ mod tests {
         apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).unwrap();
         assert!(apply(&mut t, json!({"op": "disconnect", "a": "pc1", "b": "sw"})).is_err());
         assert_eq!(t.links.len(), 3);
+    }
+
+    #[test]
+    fn set_bond_och_bondets_granssnitt() {
+        let mut t = Topology::default();
+        for (k, n) in [("switch", "s1"), ("pc", "pc1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "s1"})).unwrap();
+        let bad = json!({"op": "set_bond", "a": "pc1", "b": "s1", "mode": "lacp"});
+        assert!(apply(&mut t, bad.clone()).is_err());
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "s1"})).unwrap();
+        apply(&mut t, bad).unwrap();
+        let bond_name = format!("bond{}", t.links[0].id);
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": bond_name, "addrs": ["10.0.0.1/24"], "up": false}),
+        )
+        .unwrap();
+        assert_eq!(t.links[0].a.iface.addrs, ["10.0.0.1/24"]);
+        assert!(t.links.iter().all(|l| !l.a.iface.up));
+        // Adresser på en av de andra kablarna nekas, men den går att stänga av.
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_interface", "device": "pc1", "iface": "eth1", "addrs": []})
+            )
+            .is_err()
+        );
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": "eth1", "up": true}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_bond", "a": "s1", "b": "pc1", "mode": "off"}),
+        )
+        .unwrap();
+        assert!(t.links.iter().all(|l| l.bond.is_none()));
     }
 
     #[test]

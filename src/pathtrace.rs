@@ -2981,6 +2981,9 @@ fn node_by_name(t: &Topology, name: &str) -> Option<NodeId> {
 /// VLAN-subgränssnitt), standardgateway, egna rutter och en antagen
 /// standardrutt från DHCP. Samma regler som [`trace`] använder.
 pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let c = Ctx::new(t, None);
     let (rts, bad) = c.routes(id);
     let mut out: Vec<RouteEntry> = rts
@@ -3041,6 +3044,9 @@ pub fn resolve_target_live(
     target: &str,
     live: Option<&LiveState>,
 ) -> Result<(String, Option<NodeId>)> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let target = target.trim();
     // Med DHCP-klienternas adresser (avlästa eller antagna), så att de också går att peka ut.
     let ifs = Ctx::new(t, live).ifs;
@@ -3084,6 +3090,9 @@ fn trace_with(
     live: Option<&LiveState>,
     established: bool,
 ) -> Result<Trace> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }
@@ -3197,6 +3206,9 @@ fn max_macs_text(n: u16) -> String {
 /// sitt nät, gränssnitt nere, olika nätmasker i ett segment, routrar utan
 /// vidarebefordran, VLAN som inte möts, modell och verklighet som skiljer sig.
 pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
+    // Varje bond är en enda kabel.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let ctx = Ctx::new(t, live);
     let mut out: Vec<Finding> = Vec::new();
 
@@ -5371,5 +5383,25 @@ mod tests {
                 "{engine:?}: {all:#?}"
             );
         }
+    }
+
+    #[test]
+    fn ett_bond_ar_en_kabel() {
+        let mut t = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "bond")
+            .unwrap()
+            .build)();
+        let pc = t.nodes.iter().find(|n| n.name == "pc1").unwrap().id;
+        let ok = |t: &Topology| trace(t, pc, "10.0.0.10", None).unwrap().outcome == Outcome::Reached;
+        assert!(ok(&t));
+        assert!(troubleshoot(&t, None).is_empty(), "{:?}", troubleshoot(&t, None));
+        // En urdragen kabel märks inte, men utan någon går inget igenom.
+        let first = t.links[0].id;
+        t.link_mut(first).unwrap().a.iface.up = false;
+        assert!(ok(&t));
+        let second = t.links[1].id;
+        t.link_mut(second).unwrap().a.iface.up = false;
+        assert!(!ok(&t));
     }
 }

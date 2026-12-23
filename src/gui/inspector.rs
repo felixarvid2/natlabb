@@ -11,6 +11,7 @@ use crate::balance;
 
 #[path = "inspector_live.rs"]
 mod live;
+use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
     Placement, Route, SubIface, Topology, VlanMode, Vxlan,
@@ -517,6 +518,7 @@ fn yellow(ui: &egui::Ui) -> Color32 {
 
 /// Gränssnittsnamnen i noden (för listrutor).
 fn node_ifnames(topo: &Topology, id: NodeId) -> Vec<String> {
+    let topo = bond::logical(topo);
     let mut v = Vec::new();
     for l in topo.links_of(id) {
         if let Some((own, peer)) = l.ends_for(id)
@@ -1049,6 +1051,8 @@ fn link_view(
         return;
     };
     title(ui, "Kabel");
+    bond_fields(ui, topo, id);
+    live::bond_status(ui, topo, id, info, actions);
     for node in [a, b] {
         let title = end_title(topo, id, node, false);
         end_editor(ui, topo, id, node, info, &title, false, actions);
@@ -1058,6 +1062,44 @@ fn link_view(
     ui.add_space(10.0);
     if ui.button("Ta bort kabeln").clicked() {
         actions.push(InspectorAction::RemoveLink(id));
+    }
+}
+
+/// Länkaggregering: alla kablar mellan samma två enheter blir ett bond.
+fn bond_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    let Some(l) = topo.link(id) else { return };
+    let (a, b, mut mode) = (l.a.node, l.b.node, l.bond);
+    let cables = topo.links_of(a).filter(|l| l.other(a) == b).count();
+    if mode.is_none() && (cables < 2 || !bond::can_bond(topo, a, b)) {
+        return;
+    }
+    let before = mode;
+    heading(ui, "Länkaggregering");
+    let text = |m: Option<BondMode>| m.map_or("av", BondMode::label);
+    egui::ComboBox::from_id_salt(("bond", id))
+        .selected_text(text(mode))
+        .show_ui(ui, |ui| {
+            for m in std::iter::once(None).chain(BondMode::ALL.map(Some)) {
+                ui.selectable_value(&mut mode, m, text(m));
+            }
+        });
+    ui.weak(format!(
+        "Gäller alla {cables} kablar mellan enheterna. Adresser och VLAN ligger på bondet."
+    ));
+    if mode != before {
+        // Går bara att slå på med minst två kablar; valet visas inte annars.
+        let _ = bond::set(topo, a, b, mode);
+    }
+}
+
+/// En av de andra kablarna i ett bond: bara av och på, resten hör till bondet.
+fn member_editor(ui: &mut egui::Ui, topo: &mut Topology, lid: LinkId, node: NodeId, title: &str) {
+    let name = topo.node(node).map(|n| n.name.clone()).unwrap_or_default();
+    ui.label(RichText::new(title).strong());
+    ui.weak("Ingår i ett bond. Adresser och VLAN ställs in på bondets första kabel.");
+    if let Some(l) = topo.link_mut(lid) {
+        let ep = if l.a.node == node { &mut l.a } else { &mut l.b };
+        ui.checkbox(&mut ep.iface.up, format!("{} på {name} är på", ep.iface.name));
     }
 }
 
@@ -1182,6 +1224,10 @@ fn end_editor(
     delegate: bool,
     actions: &mut Vec<InspectorAction>,
 ) {
+    if bond::group_of(topo, lid).is_some_and(|g| g.primary() != lid) {
+        member_editor(ui, topo, lid, node, title);
+        return;
+    }
     let Some(l) = topo.link(lid) else { return };
     let Some((own, peer)) = l.ends_for(node) else {
         return;

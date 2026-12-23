@@ -13,6 +13,7 @@
 //!   men placeringen och inställningarna (adresser, brygga, VLAN) tas från
 //!   den andra ändens `Iface`.
 
+use crate::bond::BondMode;
 use crate::netem::Netem;
 use serde::{Deserialize, Serialize};
 
@@ -1591,6 +1592,10 @@ pub struct Link {
     /// `None` = en vanlig kabel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netem: Option<Netem>,
+    /// Kabeln ingår i ett bond med de andra kablarna mellan samma enheter, se
+    /// `crate::bond`. `None` = en egen kabel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<BondMode>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1885,6 +1890,7 @@ impl Topology {
     }
 
     pub fn remove_link(&mut self, id: LinkId) {
+        crate::bond::before_remove(self, id);
         self.links.retain(|l| l.id != id);
     }
 
@@ -1912,9 +1918,11 @@ impl Topology {
         };
         let a_bridged = bridged(self, a, b);
         let b_bridged = bridged(self, b, a);
+        let bond = crate::bond::inherited(self, a, b);
         self.links.push(Link {
             id,
             netem: None,
+            bond,
             a: Endpoint {
                 node: a,
                 iface: Iface {

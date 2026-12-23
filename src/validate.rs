@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use crate::bond;
 use crate::model::{
     Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode, Vxlan,
     mac_normalized,
@@ -29,6 +30,10 @@ pub struct Problem {
 /// Alla problem i topologin, fel först.
 pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
+    check_bonds(t, &mut out);
+    // Resten ser varje bond som en enda kabel.
+    let logical = bond::logical(t);
+    let t: &Topology = &logical;
     check_node_names(t, &mut out);
     check_links(t, &mut out);
     if t.links.iter().any(|l| l.netem_active().is_some()) && !netem::kernel_has_netem() {
@@ -194,6 +199,148 @@ fn check_netem(out: &mut Vec<Problem>, link: LinkId, q: &Netem, a: &Node, b: &No
         return;
     };
     warning(out, Some(a.id), Some(link), format!("{between}: {note}"));
+}
+
+/// Länkaggregeringen, på ritningen som den är (alla kablar).
+fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
+    if t.links.iter().all(|l| l.bond.is_none()) {
+        return;
+    }
+    let name = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let groups = bond::groups(t);
+    for l in t.links.iter().filter(|l| l.bond.is_some()) {
+        if t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
+            continue;
+        }
+        let between = format!("`{}` och `{}`", name(l.a.node), name(l.b.node));
+        if !bond::can_bond(t, l.a.node, l.b.node) {
+            error(
+                out,
+                None,
+                Some(l.id),
+                format!(
+                    "Kabeln mellan {between} kan inte ingå i ett bond: en virtuell maskin, en Azure-VM och ett befintligt gränssnitt har bara ett gränssnitt."
+                ),
+            );
+        } else if !groups.iter().any(|g| g.links.contains(&l.id)) {
+            warning(
+                out,
+                None,
+                Some(l.id),
+                format!(
+                    "Bondet mellan {between} har bara en kabel, så den byggs som en vanlig kabel. Lägg till en kabel till."
+                ),
+            );
+        }
+    }
+    // Alla namn i kärnan, med varje bonds gränssnitt, för dubbletter.
+    let mut used: BTreeMap<(Option<String>, String), u32> = BTreeMap::new();
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            if let Some(p) = t.placement(ep, peer) {
+                *used.entry((p.ns, p.ifname)).or_default() += 1;
+            }
+        }
+    }
+    for g in &groups {
+        let between = format!("`{}` och `{}`", name(g.a), name(g.b));
+        let links: Vec<_> = g.links.iter().filter_map(|id| t.link(*id)).collect();
+        if links.iter().any(|l| l.bond != Some(g.mode)) {
+            error(
+                out,
+                None,
+                Some(g.primary()),
+                format!("Kablarna i bondet mellan {between} har olika lägen. Välj samma på alla."),
+            );
+        }
+        if t.links.iter().any(|l| {
+            l.bond.is_none() && ((l.a.node, l.b.node) == (g.a, g.b) || (l.b.node, l.a.node) == (g.a, g.b))
+        }) {
+            warning(
+                out,
+                None,
+                Some(g.primary()),
+                format!("Mellan {between} finns en kabel utanför bondet, som blir en loop bredvid det."),
+            );
+        }
+        for node in [g.a, g.b] {
+            let ns = t.node(node).and_then(|n| n.netns().map(String::from));
+            let own = bond::iface_name(t, node, g.primary());
+            if used.contains_key(&(ns.clone(), own.clone())) {
+                error(
+                    out,
+                    Some(node),
+                    Some(g.primary()),
+                    format!(
+                        "Gränssnittsnamnet `{own}` behövs för bondet i `{}`. Döp om det andra.",
+                        name(node)
+                    ),
+                );
+            }
+            for l in &links {
+                let Some((ep, peer)) = l.ends_for(node) else {
+                    continue;
+                };
+                if ep.iface.port_security.is_some() && t.node(node).is_some_and(|n| n.kind.is_switch()) {
+                    error(
+                        out,
+                        Some(node),
+                        Some(l.id),
+                        format!(
+                            "Port security går inte att ha på en port i ett bond (`{}`).",
+                            name(node)
+                        ),
+                    );
+                }
+                // Den första kabelns namn kontrolleras inte i den logiska
+                // ritningen, så alla medlemmar kontrolleras här.
+                let Some(p) = t.placement(ep, peer) else {
+                    continue;
+                };
+                if let Some(why) = ifname_problem(&p.ifname) {
+                    error(
+                        out,
+                        Some(node),
+                        Some(l.id),
+                        format!("Gränssnittet `{}` är ogiltigt: {why}.", p.ifname),
+                    );
+                }
+                if used
+                    .get(&(p.ns.clone(), p.ifname.clone()))
+                    .is_some_and(|n| *n > 1)
+                {
+                    error(
+                        out,
+                        Some(node),
+                        Some(l.id),
+                        format!(
+                            "Gränssnittsnamnet `{}` används flera gånger i `{}`.",
+                            p.ifname,
+                            name(node)
+                        ),
+                    );
+                }
+            }
+        }
+        for l in links.iter().skip(1) {
+            if let (Some(q), Some(na), Some(nb)) = (l.netem_active(), t.node(l.a.node), t.node(l.b.node)) {
+                check_netem(out, l.id, &q, na, nb);
+            }
+        }
+    }
+    // Open vSwitch har egna bond-portar; annars behövs kärnans modul.
+    if groups
+        .iter()
+        .any(|g| !bond::is_ovs(t, g.a) || !bond::is_ovs(t, g.b))
+        && !bond::kernel_has_bonding()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar modulen `bonding`, så länkaggregeringen går inte att bygga. I Ubuntu finns den i paketet linux-modules-extra för kärnan.".into(),
+        );
+    }
 }
 
 fn check_links(t: &Topology, out: &mut Vec<Problem>) {

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use crate::azure::{self, Overlay};
+use crate::bond::{self, BondMode};
 use crate::container;
 use crate::dhcp;
 use crate::dns;
@@ -572,8 +573,17 @@ pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
 }
 
 /// `build_plan`, men bara för de noder och länkar `sel` pekar ut.
-fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
+fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut steps = Vec::new();
+    // Kablarna och deras köer byggs från `phys`. Allt annat ser varje bond som
+    // en enda kabel med bondets gränssnitt.
+    let logical = bond::logical(phys);
+    let t: &Topology = &logical;
+    let bonds: Vec<bond::Group> = bond::groups(phys)
+        .into_iter()
+        .filter(|g| sel.link(g.primary()))
+        .collect();
+    let bonded: HashSet<LinkId> = bonds.iter().flat_map(|g| g.links.iter().copied()).collect();
 
     // Containrar som Nätlabb skapar (befintliga kopplas bara in, se "Namnrymder").
     let mut c = Vec::new();
@@ -698,10 +708,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Kablar
     let mut c = Vec::new();
     let mut ifaces: Vec<KIface> = Vec::new();
-    for l in t.links.iter().filter(|l| sel.link(l.id)) {
-        match classify(t, &l.a, &l.b) {
+    for l in phys.links.iter().filter(|l| sel.link(l.id)) {
+        match classify(phys, &l.a, &l.b) {
             LinkKind::Veth(a, b) => {
-                let (Some(pa), Some(pb)) = (t.placement(a, b), t.placement(b, a)) else {
+                let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
                 };
                 let mut argv: Vec<String> = ["ip", "link", "add", "name", &pa.ifname]
@@ -715,6 +725,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     argv.extend(["netns".to_string(), ns.clone()]);
                 }
                 c.push(cmd_v(argv));
+                // Ett bonds gränssnitt får sina inställningar på bondet.
+                if bonded.contains(&l.id) {
+                    continue;
+                }
                 ifaces.push(KIface {
                     ns: pa.ns,
                     name: pa.ifname,
@@ -768,6 +782,84 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Kablar", c));
+
+    // Bond: enheten skapas (eller Open vSwitchs egen bond-port), och kablarna
+    // läggs in medan de är nere.
+    let mut c = Vec::new();
+    for g in &bonds {
+        let Some(l) = t.link(g.primary()) else {
+            continue;
+        };
+        for node in [g.a, g.b] {
+            let (Some(n), Some((ep, peer))) = (t.node(node), l.ends_for(node)) else {
+                continue;
+            };
+            let Some(p) = t.placement(ep, peer) else {
+                continue;
+            };
+            let ns = p.ns.as_deref();
+            let members = bond::members(phys, g, node);
+            if n.kind == NodeKind::OvsSwitch {
+                c.push(cmd_v(ovs_add_bond(&n.name, &p.ifname, &members, g.mode, ep)));
+                if let Some(m) = ep.iface.mtu {
+                    for (dev, _) in &members {
+                        c.push(cmd(&["ip", "link", "set", dev, "mtu", &m.to_string()]));
+                    }
+                }
+            } else {
+                let mut a = vec!["ip", "link", "add", "name", &p.ifname, "type", "bond", "mode"];
+                match g.mode {
+                    BondMode::Lacp => a.extend([
+                        "802.3ad",
+                        "miimon",
+                        "100",
+                        "lacp_rate",
+                        "fast",
+                        "xmit_hash_policy",
+                        "layer3+4",
+                    ]),
+                    BondMode::ActiveBackup => a.extend(["active-backup", "miimon", "100"]),
+                }
+                c.push(in_ns(ns, &a));
+                for (dev, _) in &members {
+                    c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &p.ifname]));
+                }
+            }
+            for (dev, up) in &members {
+                if opts.ovs_userspace
+                    && ns.is_some()
+                    && phys.nodes.iter().any(|n| n.kind == NodeKind::OvsSwitch)
+                {
+                    c.push(ign(in_ns(ns, &["ethtool", "-K", dev, "tx", "off"])));
+                }
+                if *up {
+                    c.push(in_ns(ns, &["ip", "link", "set", dev, "up"]));
+                }
+            }
+        }
+    }
+    // Bondens gränssnitt ställs in som vilken kabelände som helst. I Open
+    // vSwitch finns ingen enhet i kärnan för bondet, bara porten ovan.
+    for l in t
+        .links
+        .iter()
+        .filter(|l| sel.link(l.id) && bonded.contains(&l.id))
+    {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            if bond::is_ovs(t, ep.node) {
+                continue;
+            }
+            if let Some(p) = t.placement(ep, peer) {
+                ifaces.push(KIface {
+                    ns: p.ns,
+                    name: p.ifname,
+                    cfg: &ep.iface,
+                    node: ep.node,
+                });
+            }
+        }
+    }
+    steps.extend(step("Länkaggregering", c));
 
     // Gränssnitt
     let mut c = Vec::new();
@@ -971,9 +1063,9 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
-    for l in t.links.iter().filter(|l| sel.link(l.id) && !opts.no_netem) {
+    for l in phys.links.iter().filter(|l| sel.link(l.id) && !opts.no_netem) {
         let Some(n) = l.netem_active() else { continue };
-        for p in netem_ends(t, l) {
+        for p in netem_ends(phys, l) {
             c.push(in_ns_v(p.ns.as_deref(), netem::replace_argv(&p.ifname, &n)));
         }
     }
@@ -1186,6 +1278,33 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
 }
 
+/// `ovs-vsctl add-bond`, med samma VLAN på bond-porten som på en vanlig port.
+fn ovs_add_bond(
+    bridge: &str,
+    name: &str,
+    members: &[(String, bool)],
+    mode: BondMode,
+    ep: &Endpoint,
+) -> Vec<String> {
+    let mut a: Vec<String> = ["ovs-vsctl", "--may-exist", "add-bond", bridge, name]
+        .map(String::from)
+        .to_vec();
+    a.extend(members.iter().map(|m| m.0.clone()));
+    match mode {
+        BondMode::Lacp => a.extend(
+            [
+                "bond_mode=balance-tcp",
+                "lacp=active",
+                "other_config:lacp-time=fast",
+            ]
+            .map(String::from),
+        ),
+        BondMode::ActiveBackup => a.push("bond_mode=active-backup".into()),
+    }
+    a.extend(vlan_arg(&ep.iface.vlan));
+    a
+}
+
 const NETEM_STEP: &str = "Kabelegenskaper";
 
 /// Gränssnitten som får kabelns netem-kö: båda ändarna av ett veth-par, och
@@ -1336,6 +1455,20 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     for l in &new.links {
         if !same_cable(old.link(l.id), l) || touches(l) {
             dl.insert(l.id);
+        }
+    }
+    // Ett bond byggs om i sin helhet: ändras en kabel i det, eller byter det
+    // medlemmar, rivs och byggs alla dess kablar.
+    let all_groups: Vec<bond::Group> = bond::groups(old).into_iter().chain(bond::groups(new)).collect();
+    loop {
+        let before = dl.len();
+        for g in &all_groups {
+            if g.links.iter().any(|id| dl.contains(id)) {
+                dl.extend(g.links.iter().copied());
+            }
+        }
+        if dl.len() == before {
+            break;
         }
     }
     // Orörda switchar vars port security ändras (en port får eller tappar
@@ -1502,8 +1635,10 @@ pub fn teardown_plan(t: &Topology) -> Plan {
     p
 }
 
-fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
+fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut steps = Vec::new();
+    let logical = bond::logical(phys);
+    let t: &Topology = &logical;
     let dirty = |id: NodeId| sel.node(id);
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
@@ -1640,10 +1775,10 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
     // En containers namnrymd lever kvar när den kopplas ur, och tar inte med sig
     // veth-ändar och TAP:ar. De tas bort här, före `ip netns del`.
     let mut c = Vec::new();
-    for l in t.links.iter().filter(|l| sel.link(l.id)) {
-        match classify(t, &l.a, &l.b) {
+    for l in phys.links.iter().filter(|l| sel.link(l.id)) {
+        match classify(phys, &l.a, &l.b) {
             LinkKind::Veth(a, b) => {
-                let (Some(pa), Some(pb)) = (t.placement(a, b), t.placement(b, a)) else {
+                let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
                 };
                 // Att ta bort ena änden tar bort båda.
@@ -1709,6 +1844,30 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         .collect();
     steps.extend(step("Containrar", c));
 
+    // Bondet tas bort före sina kablar. I en namnrymd som tas bort försvinner
+    // det av sig självt; en containers namnrymd lever kvar.
+    let mut c = Vec::new();
+    for g in bond::groups(phys).iter().filter(|g| sel.link(g.primary())) {
+        for node in [g.a, g.b] {
+            let Some(n) = t.node(node) else { continue };
+            let name = bond::iface_name(t, node, g.primary());
+            if n.kind == NodeKind::OvsSwitch {
+                if !dirty(node) {
+                    c.push(ign(cmd(&[
+                        "ovs-vsctl",
+                        "--if-exists",
+                        "del-port",
+                        &n.name,
+                        &name,
+                    ])));
+                }
+            } else if !(dirty(node) && n.creates_netns() && !n.attaches_netns()) {
+                c.push(ign(in_ns(n.netns(), &["ip", "link", "del", &name])));
+            }
+        }
+    }
+    steps.extend(step("Länkaggregering", c));
+
     // En ände i en namnrymd som tas bort försvinner av sig själv.
     let gone = |e: &Endpoint| dirty(e.node) && t.node(e.node).is_some_and(|n| n.creates_netns());
     // En port i en orörd Open vSwitch måste lösgöras innan kabeln tas bort.
@@ -1719,10 +1878,10 @@ fn teardown_sel(t: &Topology, sel: &Sel) -> Plan {
         }
     };
     let mut c = Vec::new();
-    for l in t.links.iter().filter(|l| sel.link(l.id)) {
-        match classify(t, &l.a, &l.b) {
+    for l in phys.links.iter().filter(|l| sel.link(l.id)) {
+        match classify(phys, &l.a, &l.b) {
             LinkKind::Veth(a, b) => {
-                let (Some(pa), Some(pb)) = (t.placement(a, b), t.placement(b, a)) else {
+                let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
                 };
                 ovs_port(&mut c, a, &pa.ifname);
@@ -3032,6 +3191,63 @@ mod tests {
             delay_ms,
             ..netem::Netem::default()
         })
+    }
+
+    /// pc - sw1 = sw2 (två kablar i ett LACP-bond).
+    fn bond_topo(sw2: NodeKind) -> (Topology, NodeId, NodeId) {
+        let mut t = Topology::default();
+        let a = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let b = t.add_node(sw2, [0.0, 0.0]);
+        t.add_link(a, b);
+        t.add_link(a, b);
+        bond::set(&mut t, a, b, Some(BondMode::Lacp)).unwrap();
+        (t, a, b)
+    }
+
+    #[test]
+    fn bond_byggs_av_medlemmarna() {
+        let (t, _, _) = bond_topo(NodeKind::OvsSwitch);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let p = t.links[0].id;
+        let pos = |x: &str| {
+            v.iter()
+                .position(|l| l.starts_with(x))
+                .unwrap_or_else(|| panic!("{x}: {v:#?}"))
+        };
+        let add = pos(&format!("ip link add name nlbond{p}a type bond mode 802.3ad"));
+        let member = pos(&format!("ip link set v-sw1 master nlbond{p}a"));
+        assert!(add < member && member < pos("ip link set v-sw1 up"));
+        assert!(member < pos(&format!("ip link set nlbond{p}a master br1")));
+        assert!(v.iter().any(|l| {
+            l.starts_with(&format!("ovs-vsctl --may-exist add-bond sw1 nlbond{p}b v-br1"))
+                && l.contains("lacp=active")
+        }));
+        // Kablarna läggs aldrig som egna portar.
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("add-port") || l.starts_with("ip link set v-sw1 master br1"))
+        );
+        let down = lines(&teardown_plan(&t));
+        let del = down
+            .iter()
+            .position(|l| *l == format!("ip link del nlbond{p}a"))
+            .unwrap();
+        assert!(del < down.iter().position(|l| l == "ip link del v-sw1").unwrap());
+    }
+
+    #[test]
+    fn bond_byggs_om_i_sin_helhet() {
+        let (old, a, b) = bond_topo(NodeKind::Switch);
+        let mut new = old.clone();
+        bond::set(&mut new, a, b, Some(BondMode::ActiveBackup)).unwrap();
+        let v = lines(&diff_plan(&old, &new, &PlanOptions::default()));
+        assert_eq!(v.iter().filter(|l| l.contains("type veth")).count(), 2, "{v:#?}");
+        assert!(v.iter().any(|l| l.contains("mode active-backup")));
+        // En tredje kabel går med i bondet, och allt byggs om.
+        let mut three = old.clone();
+        three.add_link(a, b);
+        let v = lines(&diff_plan(&old, &three, &PlanOptions::default()));
+        assert_eq!(v.iter().filter(|l| l.contains("type veth")).count(), 3, "{v:#?}");
     }
 
     #[test]

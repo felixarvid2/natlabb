@@ -443,7 +443,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ovs-ofctl" => ovs_ofctl(ctx, args),
         "ovs-appctl" => match args {
             [c, br] if c == "fdb/show" => need_name("Bryggan", br),
-            _ => Err("ovs-appctl får bara köras som `fdb/show BRYGGA`".into()),
+            [c, port] if c == "bond/show" => need_name("Porten", port),
+            _ => Err("ovs-appctl får bara köras som `fdb/show BRYGGA` eller `bond/show PORT`".into()),
         },
         "wireguard-go" => match args {
             [n] => need_name("Gränssnittet", n),
@@ -1076,6 +1077,22 @@ fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
                 need_name("Porten", port)?;
                 protect_attach(ctx, port, "ovs-vsctl add-port")?;
                 opts.iter().try_for_each(|a| need_tok(a))?;
+            }
+            "add-bond" => {
+                let [br, bond, opts @ ..] = rest else {
+                    return Err("add-bond tar brygga, port och gränssnitt".into());
+                };
+                need_name("Bryggan", br)?;
+                need_name("Porten", bond)?;
+                let members: Vec<&String> = opts.iter().take_while(|a| !a.contains('=')).collect();
+                if members.len() < 2 {
+                    return Err("add-bond behöver minst två gränssnitt".into());
+                }
+                for m in &members {
+                    need_name("Gränssnittet", m)?;
+                    protect_attach(ctx, m, "ovs-vsctl add-bond")?;
+                }
+                opts[members.len()..].iter().try_for_each(|a| need_tok(a))?;
             }
             "del-port" => {
                 let (br, port) = match rest {

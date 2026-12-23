@@ -701,6 +701,22 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
                 ]));
             }
         }
+        ("add-bond", [br, p, ..]) => {
+            i.res = Some(Resource::new(ResKind::OvsPort, p, None));
+            i.effect = Effect::Create;
+            if !st.covered(None, br) {
+                i.undo = Some(s(&["ovs-vsctl", "--if-exists", "del-port", br, p]));
+            }
+            if let Some(m) = mark {
+                c.argv.extend(s(&[
+                    "--",
+                    "set",
+                    "port",
+                    p,
+                    &format!("external_ids:natlabb={}", ovs_value(m)),
+                ]));
+            }
+        }
         ("del-br", [b]) => {
             i.res = Some(Resource::new(ResKind::OvsBridge, b, None));
             i.effect = Effect::Delete;

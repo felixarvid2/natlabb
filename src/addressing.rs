@@ -163,6 +163,9 @@ type End3 = (LinkId, NodeId, Option<u16>);
 /// Segmenten och, för varje, punkten de hör till. Med `subifs` ingår också
 /// VLAN-subgränssnitt (router på en pinne), var och ett i sitt VLAN.
 fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
+    // Ett bond är en enda kabel: dess andra kablar får inga egna nät.
+    let logical = crate::bond::logical(t);
+    let t: &Topology = &logical;
     let vids = all_vlan_ids(t);
     let mut dsu = Dsu::default();
     let mut ends: Vec<(End3, V)> = Vec::new();

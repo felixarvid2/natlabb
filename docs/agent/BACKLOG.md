@@ -798,11 +798,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
   Riktigt test: klienten når målet även efter att den aktiva routern stängts av.
-- [ ] (claimed: claude) Länkaggregering (bonding och LACP).
+- [x] Länkaggregering (bonding och LACP).
   Flera kablar mellan två switchar, eller mellan en dator och en switch, slås ihop till ett bond-gränssnitt
   (lägena `802.3ad` och `active-backup`); för Open vSwitch används dess egna bond-portar. Validering,
   inspektor, liveinfo (vilka länkar som är aktiva), CLI/MCP, mall och README. Riktigt test: trafiken
   fortsätter när en av kablarna stängs av.
+  Klart: bond per par av enheter (`Link::bond`, src/bond.rs) med LACP eller aktiv/reserv, kärnans bond och Open vSwitchs
+  bond-portar, inspektor, liveinfo, CLI/MCP (`set_bond`), mall och README. Begränsningar: ett bond går bara mellan två
+  enheter (ingen MLAG), inga VM:ar, befintliga gränssnitt eller port security på bondets portar. Riktiga testet
+  (tests/real_bond.rs) kördes och gick igenom på Ubuntus 6.8-kärna i en VM; inte i CI ännu.
 - [ ] (claimed: claude) Spanning Tree: status, inställningar och loopuppdrag.
   Kryssrutan för STP finns redan. Lägg till bryggprioritet och portkostnad, RSTP för Open
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`

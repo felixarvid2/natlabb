@@ -67,6 +67,56 @@ pub(super) fn netem_status(
     }
 }
 
+/// Bondets kablar och vilka som bär trafik just nu, i ett byggt nät.
+pub(super) fn bond_status(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(g) = crate::bond::group_of(topo, id) else {
+        return;
+    };
+    if !info.applied {
+        return;
+    }
+    ui.label(RichText::new("Bondet just nu").italics());
+    for node in [g.a, g.b] {
+        let Some(n) = topo.node(node) else { continue };
+        let name = crate::bond::iface_name(topo, node, g.primary());
+        let ovs = crate::bond::is_ovs(topo, node);
+        let argv = if ovs {
+            crate::bond::ovs_show_argv(&name)
+        } else {
+            crate::bond::links_argv(n.netns())
+        };
+        let key = format!("bond:{}", argv.join(" "));
+        want(actions, key.clone(), argv, 2_000);
+        let text = match info.reads.get(&key) {
+            None => "läser ...".to_string(),
+            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
+            Some(o) => {
+                let members = if ovs {
+                    crate::bond::parse_ovs(&o.text)
+                } else {
+                    crate::bond::parse_links(&o.text, &name)
+                };
+                if members.is_empty() {
+                    "bondet finns inte".to_string()
+                } else {
+                    members
+                        .iter()
+                        .map(|m| format!("{} {}", m.name, if m.active { "aktiv" } else { "inte aktiv" }))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            }
+        };
+        ui.weak(format!("{} {name}: {text}", n.name));
+    }
+}
+
 /// IPv4-adress med prefix → (adress, prefix).
 fn parse_v4(s: &str) -> Option<(Ipv4Addr, u8)> {
     let (a, p) = s.split_once('/')?;
@@ -83,6 +133,7 @@ fn net_of(ip: Ipv4Addr, p: u8) -> (u32, u32) {
 
 /// Gränssnitt med adresser på en nod: (namn i kärnan, adresser), inklusive VLAN-subgränssnitt.
 pub(super) fn l3_ifaces(topo: &Topology, id: NodeId) -> Vec<(String, Vec<String>)> {
+    let topo = crate::bond::logical(topo);
     let mut v: Vec<(String, Vec<String>)> = Vec::new();
     for l in topo.links_of(id) {
         let Some((own, peer)) = l.ends_for(id) else {

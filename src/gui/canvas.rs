@@ -868,15 +868,26 @@ pub fn show(
         }
     }
 
-    // Kabelegenskaper som en liten etikett mitt på kabeln.
+    // Bond (på gruppens första kabel) och kabelegenskaper som en liten etikett
+    // mitt på kabeln.
+    let bonds = crate::bond::groups(topo);
     let netem_labels: Vec<(Pos2, String)> = topo
         .links
         .iter()
         .zip(&polys)
         .filter(|_| z >= 0.45)
         .filter_map(|(l, poly)| {
-            let (poly, n) = (poly.as_ref()?, l.netem_active()?);
-            Some((poly.at(poly.len() / 2.0).0, n.label()))
+            let poly = poly.as_ref()?;
+            let bond = bonds
+                .iter()
+                .find(|g| g.primary() == l.id)
+                .map(|g| format!("bond: {}", g.mode.label()));
+            let text = [bond, l.netem_active().map(|n| n.label())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+            (!text.is_empty()).then(|| (poly.at(poly.len() / 2.0).0, text))
         })
         .collect();
 

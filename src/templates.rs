@@ -1,5 +1,6 @@
 //! Färdiga topologier som motsvarar labbarna.
 
+use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, FirewallAction, FirewallProto,
     FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind, PortSecurity,
@@ -94,6 +95,12 @@ pub fn all() -> Vec<Template> {
             build: portsecurity,
         },
         Template {
+            id: "bond",
+            title: "Länkaggregering med LACP",
+            description: "Två switchar med två kablar i ett LACP-bond och en server med två kablar i aktiv/reserv. Dra ur en kabel och se att trafiken fortsätter.",
+            build: lankaggregering,
+        },
+        Template {
             id: "foretagsnat",
             title: "Företagsnät",
             description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
@@ -122,6 +129,42 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     let i = end(t, link, node);
     i.name = name.into();
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+/// Två switchar med LACP emellan, en dator på ena sidan och en server med två
+/// kablar (aktiv/reserv) på den andra.
+fn lankaggregering() -> Topology {
+    let mut t = Topology {
+        name: "Länkaggregering med LACP".into(),
+        notes: "Kablarna mellan sw1 och sw2 är ett LACP-bond, och servern sitter med två kablar \
+                i aktiv/reserv. Bygg nätet, pinga 10.0.0.10 från pc1 och stäng av en av \
+                kablarna: trafiken fortsätter."
+            .into(),
+        ..Topology::default()
+    };
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [250.0, 200.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [500.0, 200.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [100.0, 380.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv1", [650.0, 380.0]);
+    for (name_a, name_b) in [("s1-s2a", "s2-s1a"), ("s1-s2b", "s2-s1b")] {
+        let l = t.add_link(sw1, sw2);
+        set(&mut t, l, sw1, name_a, None);
+        set(&mut t, l, sw2, name_b, None);
+    }
+    let l = t.add_link(sw1, pc);
+    set(&mut t, l, sw1, "s1-pc1", None);
+    set(&mut t, l, pc, "eth0", Some("10.0.0.1/24"));
+    for (port, eth, addr) in [
+        ("s2-srva", "eth0", Some("10.0.0.10/24")),
+        ("s2-srvb", "eth1", None),
+    ] {
+        let l = t.add_link(sw2, srv);
+        set(&mut t, l, sw2, port, None);
+        set(&mut t, l, srv, eth, addr);
+    }
+    let _ = bond::set(&mut t, sw1, sw2, Some(BondMode::Lacp));
+    let _ = bond::set(&mut t, sw2, srv, Some(BondMode::ActiveBackup));
+    t
 }
 
 fn lab_01a() -> Topology {
@@ -918,6 +961,7 @@ mod tests {
                 "brandvagg",
                 "vpn",
                 "portsecurity",
+                "bond",
                 "foretagsnat"
             ]
         );
@@ -942,6 +986,8 @@ mod tests {
             let ps: Vec<_> = validate(&(tpl.build)())
                 .into_iter()
                 .filter(|p| !p.message.contains("är inte installerat"))
+                // Detsamma för en kärna som saknar modulen.
+                .filter(|p| !p.message.contains("Kärnan saknar modulen"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }
