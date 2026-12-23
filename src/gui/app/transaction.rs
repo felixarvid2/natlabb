@@ -186,6 +186,7 @@ impl App {
     }
 
     fn on_preview(&mut self, r: PreviewReady) {
+        let approved = self.asst.approved_build.take().is_some_and(|t| t == r.desired);
         if r.preview.is_empty() {
             // Inget att köra: det byggda är ändå som ritningen.
             let changed = r
@@ -210,7 +211,9 @@ impl App {
         let show = match r.purpose {
             TxPurpose::Direct => risky,
             TxPurpose::Build => {
-                risky || r.preview.needs_confirmation || r.current.is_some() || !self.prefs.skip_plain_preview
+                risky
+                    || r.preview.needs_confirmation
+                    || (!approved && (r.current.is_some() || !self.prefs.skip_plain_preview))
             }
         };
         if show {

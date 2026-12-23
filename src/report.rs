@@ -366,7 +366,12 @@ fn ospf(t: &Topology) -> Vec<Vec<String>> {
         for i in &ospf.ifaces {
             rows.push(vec![
                 n.name.clone(),
-                addr(&ospf.router_id).unwrap_or_else(|| "automatiskt".into()),
+                addr(&ospf.router_id).unwrap_or_else(|| {
+                    // Utan IPv4 härleds id:t, så det visas.
+                    crate::frr::router_id(t, n)
+                        .filter(|id| *id == crate::frr::derived_router_id(n))
+                        .map_or_else(|| "automatiskt".into(), |id| format!("{id} (härlett)"))
+                }),
                 name(&i.iface).unwrap_or_default(),
                 crate::frr::area_of(&i.area)
                     .map(|a| a.to_string())
@@ -395,7 +400,13 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
                     name(&v.iface).unwrap_or_default(),
                     v.vrid.to_string(),
                     v.priority.to_string(),
-                    addr(&v.address).unwrap_or_default(),
+                    // I en IPv6-grupp visas även den länklokala som läggs till.
+                    addr(&v.address)
+                        .map(|a| match crate::vrrp::addresses(v)[..] {
+                            [(ll, _), _] => format!("{a} och {ll}"),
+                            _ => a,
+                        })
+                        .unwrap_or_default(),
                     name(&v.track).unwrap_or_default(),
                 ]
             })

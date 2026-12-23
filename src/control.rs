@@ -323,7 +323,8 @@ pub enum Edit {
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
         ospf: Option<bool>,
-        /// Router-id, t.ex. `1.1.1.1` (tom = nodens högsta adress).
+        /// Router-id, t.ex. `1.1.1.1` (tom = nodens högsta IPv4-adress, utan
+        /// sådan ett som härleds ur noden).
         ospf_router_id: Option<String>,
         /// Gränssnitten som deltar i OSPF. Ersätter listan.
         ospf_ifaces: Option<Vec<crate::frr::OspfIface>>,
@@ -343,11 +344,11 @@ pub enum Edit {
         bgp_router_id: Option<String>,
         /// Grannarna. Ersätter listan.
         bgp_neighbors: Option<Vec<crate::frr::BgpNeighbor>>,
-        /// Näten som annonseras. Ersätter listan.
+        /// Näten som annonseras, IPv4 eller IPv6. Ersätter listan.
         bgp_networks: Option<Vec<String>>,
         bgp_redistribute_connected: Option<bool>,
         bgp_redistribute_ospf: Option<bool>,
-        /// RIP version 2 på eller av. `rip_ifaces` och `rip_update` slår också på RIP.
+        /// RIP (version 2, och RIPng för gränssnitt med IPv6) på eller av. `rip_ifaces` och `rip_update` slår också på RIP.
         rip: Option<bool>,
         /// Gränssnitten som deltar i RIP. Ersätter listan.
         rip_ifaces: Option<Vec<crate::frr::RipIface>>,
@@ -1561,16 +1562,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Router-id \"{}\" är ingen IPv4-adress, t.ex. 1.1.1.1.", r.trim());
             }
             for x in bgp_neighbors.iter().flatten() {
-                if x.address.trim().parse::<std::net::Ipv4Addr>().is_err() || x.remote_as == 0 {
+                if crate::frr::bgp_address(&x.address).is_none() || x.remote_as == 0 {
                     bail!(
-                        "BGP-grannen \"{}\" behöver en IPv4-adress och ett AS-nummer från 1.",
+                        "BGP-grannen \"{}\" behöver en IPv4- eller IPv6-adress (inte länklokal) och ett AS-nummer från 1.",
                         x.address.trim()
                     );
                 }
             }
             for net in bgp_networks.iter().flatten() {
-                if crate::frr::prefix_of(net).is_none() {
-                    bail!("Nätet \"{}\" går inte att tolka (t.ex. 10.1.0.0/24).", net.trim());
+                if crate::frr::prefix_of(net).is_none() && crate::frr::prefix6_of(net).is_none() {
+                    bail!(
+                        "Nätet \"{}\" går inte att tolka (t.ex. 10.1.0.0/24 eller fd00:1::/64).",
+                        net.trim()
+                    );
                 }
             }
             for i in rip_ifaces.iter().flatten() {

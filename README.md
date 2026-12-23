@@ -824,7 +824,7 @@ visar liveinfon att inga paket har loggats, och du slår på det med
 
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
-En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
+En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`, för IPv6 även `ospf6d` och `ripngd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
 
 I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
 
@@ -838,13 +838,15 @@ I labbfilen ligger inställningarna i nodens `ns.routing.ospf`:
 ```
 
 - `ifaces` är gränssnitten som deltar. `area` är 0 om inget annat sägs, `cost` 0 betyder att OSPF räknar ut kostnaden och `passive` annonserar nätet utan att söka grannar.
-- `router_id` tomt betyder nodens högsta adress.
+- `router_id` tomt betyder nodens högsta IPv4-adress. Har noden bara IPv6 härleds `10.255.x.y` ur nodens nummer i ritningen; inspektorn och rapporten visar det.
 - `default_originate` annonserar nodens egen standardrutt till grannarna.
 - `hello` är sekunder mellan hello-paketen (dead-tiden blir fyra gånger så lång). 0 är OSPF:s standard, 10 och 40 sekunder, och då tar det omkring 40 sekunder innan två routrar blir grannar.
 
 Nätlabb startar `zebra` och `ospfd` direkt i nodens namnrymd, med konfiguration, pid-filer, loggar och sockets under `/run/natlabb/frr/<nod>/`. Demonerna körs i en egen mountnamnrymd, så datorns `/etc/frr` och `/run/frr` rörs inte. Statiska rutter ligger kvar och går före OSPF-rutterna (`proto ospf`, metrik 20). Ändras bara OSPF-inställningarna startas demonerna om, inte routern. Mallen **OSPF med tre routrar** har tre routrar i en triangel och en dator bakom två av dem.
 
 I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då deltar alla gränssnitt med adress, och du kan ändra router-id, hello-tid, standardrutten och per gränssnitt area, kostnad och passivt läge. **OSPF-grannar** visar varje granne med tillstånd (`Full` betyder att de utbytt sina tabeller) och rutterna som OSPF gett. Routingtabellen märker dem med **OSPF**, även i `natlabb routes`. Med `natlabb mcp` sätts samma saker med `set_device`: `ospf`, `ospf_router_id`, `ospf_ifaces`, `ospf_default_originate` och `ospf_hello`.
+
+Har ett deltagande gränssnitt en IPv6-adress (inte länklokal) körs också **OSPFv3** (`ospf6d`) för det, med samma area, kostnad, hello-tid, passiva läge och standardrutt. Det behövs inga egna fält, och en labb med bara IPv4 byggs exakt som förut. **OSPFv3-grannar (IPv6)** visar grannarna.
 
 ### BGP
 
@@ -861,6 +863,8 @@ I inspektorn kryssar du i **OSPF** under **Dynamisk routing** på en router. Då
 
 Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som det egna ger iBGP, annars eBGP mellan direkt anslutna routrar. eBGP kräver ingen route-map i labbet (`no bgp ebgp-requires-policy`), och näten under `networks` annonseras även utan egen rutt (`no bgp network import-check`). Mot iBGP-grannar behöver du oftast `next_hop_self`, annars pekar de inlärda rutterna på en adress de inte når.
 
+Grannens adress får vara IPv6 (inte länklokal). En IPv4-granne bär bara IPv4-nät och en IPv6-granne bara IPv6-nät, så för dual stack anger du en granne av varje sort. IPv6-nät under `networks` (`fd00:1::/64`) och omfördelningen av anslutna nät och OSPF(v3) gäller då i IPv6-familjen.
+
 ### RIP
 
 ```json
@@ -870,15 +874,17 @@ Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som de
 } }
 ```
 
-RIP version 2 räknar antalet routrar (högst 15). `update` är sekunder mellan uppdateringarna; 0 är standarden 30 s.
+RIP version 2 räknar antalet routrar (högst 15). `update` är sekunder mellan uppdateringarna; 0 är standarden 30 s. Gränssnitt med IPv6 kör dessutom **RIPng** (`ripngd`) med samma passiva läge och tider.
 
 Varje nod startar bara de demoner den behöver, och protokollen kan köras bredvid varandra. Vid samma nät vinner statiska rutter, sedan eBGP, OSPF, RIP och iBGP. I inspektorn visar **BGP-sessioner** tillstånd (`Established` är uppe) och **RIP-grannar** vilka routrar som hörts av. Med `natlabb mcp` sätts fälten med `bgp`, `bgp_asn`, `bgp_router_id`, `bgp_neighbors`, `bgp_networks`, `bgp_redistribute_connected`, `bgp_redistribute_ospf`, `rip`, `rip_ifaces` och `rip_update`. Mallen **BGP mellan två AS** har två routrar i var sitt AS.
 
 Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns, avstängd vidarebefordran och BGP-grannar som inte kan komma upp.
 
-**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar. Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
+**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar, för IPv4 och IPv6 var för sig (nästa hopp visas som grannens vanliga adress, medan kärnan använder den länklokala). Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
 
-Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen.
+Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen. `tests/real_routing6.rs` gör motsvarande för OSPFv3, RIPng och BGP över IPv6, i dual stack och med bara IPv6.
+
+Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 
 ## Redundant gateway (VRRP med keepalived)
 
@@ -893,6 +899,8 @@ Varje virtuell adress har ett gränssnitt (även ett VLAN-undergränssnitt som `
 Nätlabb startar `keepalived` i routerns namnrymd, bara med VRRP-delen och utan skript, syslog eller mejl. Konfiguration, pid-filer och logg ligger i `/run/natlabb/vrrp/<nod>/`, och datorns egen keepalived rörs inte. Ändras bara VRRP-inställningarna startas keepalived om, inte routern.
 
 I inspektorn lägger du till adresser under **Redundant gateway (VRRP)**, och **VRRP-status** visar MASTER, BACKUP eller FAULT och de sista loggraderna. Ritningen visar inte vem som är MASTER. Vägspårning och felsökning skickar paket till den virtuella adressen till den MASTER som ritningen (eller det byggda nätet) ger. Med `natlabb mcp` sätts adresserna med `set_device` och `vrrp`, en lista med `iface`, `vrid`, `priority`, `address`, `nopreempt`, `advert` och `track`.
+
+Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VRRPv3, och den länklokala adressen `fe80::200:5eff:fe00:2<vrid>` (samma på alla i gruppen) läggs först, som VRRPv3 kräver. Datorerna anger den vanliga virtuella adressen som **IPv6-gateway**. keepalived lägger adresserna utan grannkontroll (DAD) och annonserar dem direkt vid ett byte. IPv4 och IPv6 är egna instanser (med samma VRRP-id om du vill), så dual stack har två poster. Slå på IPv6 i routrarna och datorerna. Riktigt test i `tests/real_vrrp.rs`.
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 

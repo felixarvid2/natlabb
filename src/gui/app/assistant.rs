@@ -49,6 +49,8 @@ pub(super) struct AssistantState {
     pub(super) hold_build: bool,
     /// Erbjud ett bygge när svaret är slut, om assistenten inte bett om det själv.
     offer_build: bool,
+    /// Ritningen som godkändes för bygge i panelen: den granskas bara om det finns risker.
+    pub(super) approved_build: Option<Topology>,
     /// Inställningarna som gäller för motorn, för att märka ändringar.
     saved: Option<Settings>,
 }
@@ -67,6 +69,7 @@ impl Default for AssistantState {
             snapshots: HashMap::new(),
             hold_build: false,
             offer_build: false,
+            approved_build: None,
             saved: None,
         }
     }
@@ -548,7 +551,12 @@ impl App {
             self.asst.panel.build_no_ask,
         );
         match gate {
-            Gate::Pass => self.serve_request(pending),
+            Gate::Pass => {
+                if matches!(pending.request, Request::Build) {
+                    self.asst.approved_build = Some(self.topo.clone());
+                }
+                self.serve_request(pending)
+            }
             Gate::Refuse(why) => pending.reply(answer(false, why)),
             Gate::Apply | Gate::AskEdits => {
                 let (edits, reason) = match pending.request.clone() {
@@ -699,7 +707,10 @@ impl App {
                     for p in list {
                         p.reply(answer(false, "Användaren sa nej."));
                     }
-                } else if list.is_empty() {
+                    return;
+                }
+                self.asst.approved_build = Some(self.topo.clone());
+                if list.is_empty() {
                     if self.mode == Mode::Direct {
                         self.pending_since = Some(Instant::now() - Duration::from_secs(1));
                     } else {

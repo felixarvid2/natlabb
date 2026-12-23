@@ -27,8 +27,16 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                         .desired_width(190.0)
                         .hint_text("10.0.0.254/24"),
                 )
-                .on_hover_text("Datorerna har den som gateway.");
+                .on_hover_text(
+                    "IPv4 eller IPv6 (fd00:10::254/64). Datorerna har den som gateway. Dual stack: en adress av varje.",
+                );
                 ui.end_row();
+                if let [(ll, _), _] = vrrp::addresses(v)[..] {
+                    ui.label("Länklokal");
+                    ui.label(RichText::new(ll.to_string()).monospace())
+                        .on_hover_text("VRRPv3 kräver en länklokal adress. Den läggs till av sig själv.");
+                    ui.end_row();
+                }
                 ui.label("VRRP-id");
                 ui.add(egui::DragValue::new(&mut v.vrid).range(1..=255))
                     .on_hover_text("Samma på alla routrar som delar adressen.");

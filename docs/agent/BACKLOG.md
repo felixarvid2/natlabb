@@ -942,9 +942,17 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Klart: `src/report.rs`, `natlabb report FIL [--ut UTFIL]` och menyvalet. Tillåtlista av fält; nya
   tjänsteslag visas med slag, program och port tills deras fält läggs till i `service_details`.
   Felsökningen körs på ritningen, inte på ett byggt nät. Enhetstester; inget riktigt test behövs.
-- [ ] (claimed: claude) IPv6 i routingprotokollen och VRRP.
+- [x] IPv6 i routingprotokollen och VRRP.
   OSPFv3 (`ospf6d`), IPv6 i BGP, RIPng (`ripngd`) och VRRPv3 med IPv6-adresser i keepalived, bredvid IPv4 på samma
   gränssnitt. Modell, plan, kontroll, vägspårning, inspektor, liveinfo, CLI/MCP, rapport, README och riktiga tester.
+  Klart: OSPFv3 (`ospf6d`) och RIPng (`ripngd`) startas av sig själva för deltagande gränssnitt med IPv6,
+  BGP tar IPv6-grannar och IPv6-nät i IPv6-familjen, och VRRPv3 med länklokal adress som läggs till
+  automatiskt. Vägspårning, validering, inspektor, liveinfo, CLI/MCP, rapport och README. En labb med bara
+  IPv4 får samma plan som förut. Riktiga tester kördes i VM (inget hoppat över): `real_routing6` (4),
+  `real_vrrp` (2), `real_frr` (5), `real_ipv6` (3) och `real_ra` (3). Begränsningar: länklokala
+  BGP-grannar går inte, modellen räknar bara adresser som står i ritningen (inte SLAAC/DHCPv6 på routern),
+  Academy och uppdragens koll av att målet nås gäller bara IPv4, ingen mall för IPv6-routing, och inte
+  provat med FRR 10.
 - [ ] (claimed: claude) 802.1X på Open vSwitch.
   Samma funktion som på Linuxbryggor: porten släpper bara fram EAPOL tills hostapd har godkänt datorn, och bara den
   datorns MAC-adress efteråt. Riktigt test med rätt och fel lösenord.
