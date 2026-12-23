@@ -266,6 +266,8 @@ impl App {
                             ("Ctrl+Z", "Ångra"),
                             ("Ctrl+Y / Ctrl+Skift+Z", "Gör om"),
                             ("F5", "Bygg nätet"),
+                            ("Ctrl+J", "Öppna eller stäng AI-assistenten"),
+                            ("Enter / Skift+Enter", "Skicka till assistenten / ny rad"),
                             ("Dubbelklick på enhet", "Öppna konsol"),
                             ("Högerklick", "Fler val (terminal, ping, fångst ...)"),
                             ("Upp / Ner i konsolen", "Bläddra i kommandohistoriken"),
@@ -507,6 +509,7 @@ enum FailAct {
     Rollback,
     Rebuild,
     Log,
+    Ask,
     Close,
 }
 
@@ -707,6 +710,13 @@ impl App {
                     if ui.button("Visa logg").clicked() {
                         act = Some(FailAct::Log);
                     }
+                    if ui
+                        .button("Fråga AI:n")
+                        .on_hover_text("Fyller i assistentens textfält. Inget skickas förrän du trycker.")
+                        .clicked()
+                    {
+                        act = Some(FailAct::Ask);
+                    }
                     if ui.button("Stäng").clicked() {
                         act = Some(FailAct::Close);
                     }
@@ -722,6 +732,16 @@ impl App {
             Some(FailAct::Log) => {
                 let id = self.tx.failed.as_ref().and_then(|f| f.result.run_id);
                 self.open_journal(id);
+            }
+            Some(FailAct::Ask) => {
+                if let Some(x) = self.tx.failed.as_ref().and_then(|f| f.result.failures.first()) {
+                    let text = super::super::assistant_panel::failure_question(
+                        &x.step_title,
+                        &plan::cmd_line(&x.argv),
+                        &x.stderr,
+                    );
+                    self.ask_ai(&text);
+                }
             }
             Some(FailAct::Close) => self.tx.failed = None,
             None => {}

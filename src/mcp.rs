@@ -16,7 +16,7 @@ const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DISABLED_MSG: &str =
     "Nätlabb är öppet men AI-styrning är avstängd. Slå på den under Hjälp → Koppla en AI (MCP).";
 
-const INSTRUCTIONS: &str = "\
+pub(crate) const INSTRUCTIONS: &str = "\
 Nätlabb är ett grafiskt program (som Packet Tracer) som bygger RIKTIGA virtuella nät i Linux: namnrymder, veth-kablar, bryggor, Open vSwitch, VXLAN och riktiga VM. Du ritar nätet i fönstret; användaren ser dina ändringar direkt.
 Nätlabb is a Packet-Tracer-like GUI that builds REAL Linux virtual networks (network namespaces, veth cables, bridges, Open vSwitch, VXLAN, real VMs). Your edits appear live on the user's canvas.
 
@@ -356,8 +356,50 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
     })
 }
 
+/// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
+/// läget smart_approve.
+const READ_ONLY: [&str; 14] = [
+    "natlabb_get_network",
+    "natlabb_list_device_kinds",
+    "natlabb_list_templates",
+    "natlabb_list_vm_images",
+    "natlabb_list_containers",
+    "natlabb_routes",
+    "natlabb_mac_table",
+    "natlabb_neighbors",
+    "natlabb_trace_path",
+    "natlabb_troubleshoot",
+    "natlabb_check",
+    "natlabb_diagnose",
+    "natlabb_azure_status",
+    "natlabb_azure_list_vms",
+];
+
+/// Verktyg som kan ta bort eller stoppa något.
+const DESTRUCTIVE: [&str; 6] = [
+    "natlabb_edit",
+    "natlabb_propose_edits",
+    "natlabb_teardown",
+    "natlabb_reset_port",
+    "natlabb_azure_disconnect",
+    "natlabb_azure_power",
+];
+
 /// Alla verktyg med scheman.
 pub fn tools() -> Vec<Value> {
+    let mut all = tool_list();
+    for t in &mut all {
+        let name = t["name"].as_str().unwrap_or_default().to_string();
+        let read = READ_ONLY.contains(&name.as_str());
+        t["annotations"] = json!({
+            "readOnlyHint": read,
+            "destructiveHint": DESTRUCTIVE.contains(&name.as_str()),
+        });
+    }
+    all
+}
+
+fn tool_list() -> Vec<Value> {
     vec![
         tool(
             "natlabb_get_network",
@@ -449,7 +491,7 @@ pub fn tools() -> Vec<Value> {
         tool("natlabb_teardown", "Tear down the built network.", json!({}), &[]),
         tool(
             "natlabb_diagnose",
-            "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
+            "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), curl [-i|-I|-k|-m SEC] http(s)://... (one page, to test a web server), dig [@server] name [type], traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
             json!({
                 "device": {"type": "string", "description": "Device name"},
                 "command": {"type": "string", "description": "e.g. \"ping -c 3 10.10.110.20\" or \"ip -br addr\""}
@@ -732,7 +774,7 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 }
 
 /// Svar på en förfrågan, eller `None` för en notifikation.
-fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<Response>) -> Option<Value> {
+pub(crate) fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<Response>) -> Option<Value> {
     let Some(id) = msg.get("id").filter(|i| !i.is_null()).cloned() else {
         return None; // notifikation (t.ex. notifications/initialized)
     };
@@ -867,6 +909,24 @@ mod tests {
         assert_eq!(r[1]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r[2]["result"], json!({}));
         assert_eq!(r[2]["id"], 3);
+    }
+
+    #[test]
+    fn alla_verktyg_har_annoteringar() {
+        let all = tools();
+        for name in READ_ONLY.iter().chain(&DESTRUCTIVE) {
+            assert!(all.iter().any(|t| t["name"] == *name), "{name}");
+        }
+        for t in &all {
+            let a = &t["annotations"];
+            let (read, destructive) = (a["readOnlyHint"].as_bool(), a["destructiveHint"].as_bool());
+            assert!(read.is_some() && destructive.is_some(), "{}", t["name"]);
+            assert!(
+                !(read == Some(true) && destructive == Some(true)),
+                "{}",
+                t["name"]
+            );
+        }
     }
 
     #[test]

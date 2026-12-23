@@ -7,8 +7,10 @@ impl App {
         let typing = ctx.egui_wants_keyboard_input();
         let (mut save, mut new, mut open, mut redo, mut undo, mut f5, mut arrange) =
             (false, false, false, false, false, false, false);
+        let mut assistant = false;
         ctx.input_mut(|i| {
             save = i.consume_key(Modifiers::COMMAND, Key::S);
+            assistant = i.consume_key(Modifiers::COMMAND, Key::J);
             if !typing {
                 new = i.consume_key(Modifiers::COMMAND, Key::N);
                 open = i.consume_key(Modifiers::COMMAND, Key::O);
@@ -19,6 +21,9 @@ impl App {
                 arrange = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
             }
         });
+        if assistant {
+            self.asst_toggle();
+        }
         if save {
             self.do_save();
         }

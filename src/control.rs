@@ -2912,15 +2912,18 @@ fn free_pos(t: &Topology, kind: NodeKind) -> [f32; 2] {
 /// högst 10), `traceroute`, `tracepath`, `ip` med `-br`/`-s`/`-d` och
 /// `addr|link|route|neigh` + `show`/`list` (eller utan verb), `bridge fdb|link|vlan show`,
 /// `ovs-vsctl show|list-br|list-ports`, `ovs-appctl fdb/show`, `nft list ...`,
-/// `tcpdump` med `-c` högst 50, `cat /proc/sys/net/...`, `sysctl net....` utan `-w`.
+/// `curl` av en http- eller https-adress, `dig`, `tcpdump` med `-c` högst 50, `cat /proc/sys/net/...`, `sysctl net....` utan `-w`.
 /// Returnerar argv om det är tillåtet, annars ett fel som förklarar varför.
 pub fn diag_allowed(command: &str) -> Result<Vec<String>, String> {
     let argv = shell_words::split(command).map_err(|e| format!("Kommandot gick inte att tolka: {e}."))?;
     let Some(prog) = argv.first() else {
         return Err("Kommandot är tomt.".into());
     };
+    if prog == "curl" {
+        return diag_curl(&argv[1..]);
+    }
     for a in &argv {
-        if !safe_word(a) {
+        if !safe_word(a.strip_prefix('@').filter(|_| prog == "dig").unwrap_or(a)) {
             return Err(format!(
                 "\"{a}\" innehåller tecken som inte är tillåtna (skalsyntax som ; | & > $ och citattecken kan inte användas)."
             ));
@@ -2929,6 +2932,7 @@ pub fn diag_allowed(command: &str) -> Result<Vec<String>, String> {
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     let ok = match prog.as_str() {
         "ping" => diag_ping(&args),
+        "dig" => diag_dig(&args),
         "traceroute" => diag_traceroute(&args, true),
         "tracepath" => diag_traceroute(&args, false),
         "ip" => diag_ip(&args),
@@ -2950,7 +2954,7 @@ pub fn diag_allowed(command: &str) -> Result<Vec<String>, String> {
         },
         "sysctl" => diag_sysctl(&args),
         other => Err(format!(
-            "Kommandot \"{other}\" är inte tillåtet. Tillåtet: ping, traceroute, tracepath, ip (visa), bridge (visa), ovs-vsctl show/list-br/list-ports, ovs-appctl fdb/show, nft list, tcpdump -c, cat /proc/sys/net/..., sysctl net....",
+            "Kommandot \"{other}\" är inte tillåtet. Tillåtet: ping, curl (hämta en sida), dig, traceroute, tracepath, ip (visa), bridge (visa), ovs-vsctl show/list-br/list-ports, ovs-appctl fdb/show, nft list, tcpdump -c, cat /proc/sys/net/..., sysctl net....",
         )),
     };
     ok.map(|_| argv)
@@ -2974,6 +2978,67 @@ fn num_in(a: &str, lo: u32, hi: u32, what: &str) -> Result<u32, String> {
             "{what} måste vara ett tal mellan {lo} och {hi} (fick \"{a}\")."
         )),
     }
+}
+
+/// Hämtar en sida. Kommandot byggs här, så att inget annat än flaggorna nedan
+/// kommer med: inga filer, inga andra protokoll, inga omdirigeringar.
+fn diag_curl(args: &[String]) -> Result<Vec<String>, String> {
+    let usage = "curl får bara hämta en http- eller https-adress, t.ex. `curl -i http://10.0.0.2/` (flaggor: -s, -S, -i, -I, -k, -v, -m SEKUNDER).";
+    let mut out: Vec<String> = ["curl", "-q", "-sS", "--noproxy", "*", "--proto", "=http,https"]
+        .map(String::from)
+        .to_vec();
+    let mut seconds = 10;
+    let mut url = None;
+    let mut it = args.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        match a {
+            "-s" | "-S" | "-sS" => {}
+            "-i" | "-I" | "-k" | "-v" => out.push(a.into()),
+            "-m" | "--max-time" => {
+                seconds = num_in(it.next().unwrap_or(""), 1, 20, "Tiden efter -m")?;
+            }
+            u if url.is_none() && web_address(u) => url = Some(u),
+            _ => return Err(usage.into()),
+        }
+    }
+    let url = url.ok_or(usage)?;
+    out.extend(["--max-time".into(), seconds.to_string(), "-g".into(), url.into()]);
+    Ok(out)
+}
+
+fn web_address(u: &str) -> bool {
+    let Some(rest) = u.strip_prefix("http://").or_else(|| u.strip_prefix("https://")) else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host_ok = !host.is_empty()
+        && !host.starts_with(['-', ':'])
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    host_ok
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/=?%+~,:".contains(c))
+}
+
+/// `dig [@server] namn [typ] [+short]`.
+fn diag_dig(args: &[&str]) -> Result<(), String> {
+    let mut names = 0;
+    for a in args {
+        match *a {
+            "+short" | "-4" | "-6" => {}
+            a if a.strip_prefix('@').unwrap_or(a).is_empty() || !word(a.strip_prefix('@').unwrap_or(a)) => {
+                return Err("dig får bara köras som `dig [@SERVER] NAMN [TYP] [+short]`.".into());
+            }
+            a if a.starts_with('@') => {}
+            _ => names += 1,
+        }
+    }
+    if names == 0 || names > 2 {
+        return Err("dig behöver ett namn, t.ex. `dig @10.0.0.53 www.labb.lan`.".into());
+    }
+    Ok(())
 }
 
 fn diag_ping(args: &[&str]) -> Result<(), String> {
@@ -3304,13 +3369,31 @@ pub struct ControlServer {
     path: PathBuf,
 }
 
+/// Vem som frågar.
+#[derive(Clone, Debug, Default)]
+pub enum Origin {
+    /// `natlabb mcp` över socketen: reglerna under "Koppla en AI" gäller.
+    #[default]
+    External,
+    /// Assistenten i programmet. Programmet lägger ritningens hemligheter i
+    /// listan så att de kan strykas ur svaret.
+    Assistant(Arc<Mutex<Vec<String>>>),
+}
+
 /// En förfrågan som väntar på svar från programmet.
 pub struct Pending {
     pub request: Request,
+    pub origin: Origin,
     tx: Sender<Response>,
 }
 
 impl Pending {
+    /// En förfrågan inifrån programmet; svaret kommer på mottagaren.
+    pub fn new(request: Request, origin: Origin) -> (Pending, Receiver<Response>) {
+        let (tx, rx) = mpsc::channel();
+        (Pending { request, origin, tx }, rx)
+    }
+
     /// Skickar svaret till klienten. Kan anropas senare (t.ex. när ett bygge är klart).
     pub fn reply(self, r: Response) {
         let _ = self.tx.send(r);
@@ -3531,7 +3614,12 @@ fn serve_client(stream: UnixStream, tx: Sender<Pending>, max_request: usize) {
             Err(e) => error_reply(format!("Ogiltig förfrågan: {e}")),
             Ok(request) => {
                 let (rtx, rrx) = mpsc::channel();
-                if tx.send(Pending { request, tx: rtx }).is_err() {
+                let p = Pending {
+                    request,
+                    origin: Origin::External,
+                    tx: rtx,
+                };
+                if tx.send(p).is_err() {
                     error_reply("Nätlabb håller på att stängas.")
                 } else {
                     rrx.recv()
@@ -5477,6 +5565,8 @@ mod tests {
             "ovs-appctl fdb/show sw0",
             "nft list ruleset",
             "nft list table inet nordvik",
+            "dig @10.0.0.53 www.labb.lan",
+            "dig www.labb.lan AAAA +short",
             "tcpdump -n -c 5 -i eth0 icmp",
             "tcpdump -c 50 port 80",
             "cat /proc/sys/net/ipv4/ip_forward",
@@ -5518,12 +5608,57 @@ mod tests {
             "sysctl net.ipv4.ip_forward=1",
             "sysctl kernel.hostname",
             "bash -c ls",
+            "dig",
+            "dig @ x",
+            "dig -f /etc/shadow",
+            "dig a b c",
+            "curl",
+            "curl file:///etc/shadow",
+            "curl http://",
+            "curl http://-x/",
+            "curl http://u:p@10.0.0.2/",
+            "curl http://10.0.0.2/ http://10.0.0.3/",
+            "curl -o /etc/x http://10.0.0.2/",
+            "curl -d @/etc/shadow http://10.0.0.2/",
+            "curl -T /etc/shadow http://10.0.0.2/",
+            "curl -L http://10.0.0.2/",
+            "curl -K /etc/x http://10.0.0.2/",
+            "curl -m 100 http://10.0.0.2/",
+            "curl 'http://10.0.0.2/;id'",
             "ping -c 3 'a b'",
             "ping -c 3 \"unterminated",
         ];
         for c in bad {
             let e = diag_allowed(c).expect_err(c);
             assert!(!e.is_empty(), "{c}");
+        }
+    }
+
+    #[test]
+    fn curl_byggs_om_och_gar_genom_hjalpen() {
+        for (given, end) in [
+            ("curl http://10.0.0.2", "--max-time 10 -g http://10.0.0.2"),
+            (
+                "curl -s -i -m 5 https://10.0.0.2:8443/a/b?c=1",
+                "-i --max-time 5 -g https://10.0.0.2:8443/a/b?c=1",
+            ),
+            (
+                "curl -I http://[fd00::2]/",
+                "-I --max-time 10 -g http://[fd00::2]/",
+            ),
+        ] {
+            let argv = diag_allowed(given).unwrap_or_else(|e| panic!("{given}: {e}"));
+            let line = argv.join(" ");
+            assert!(
+                line.starts_with("curl -q -sS --noproxy * --proto =http,https ") && line.ends_with(end),
+                "{line}"
+            );
+            let full: Vec<String> = ["ip", "netns", "exec", "pc1"]
+                .into_iter()
+                .map(String::from)
+                .chain(argv)
+                .collect();
+            crate::allow::check(&full).unwrap_or_else(|e| panic!("{line}: {e}"));
         }
     }
 

@@ -118,6 +118,8 @@ pub enum CanvasAction {
     FollowPath(NodeId),
     /// Öppna Paketflöde med enheten som avsändare.
     AnimatePing(NodeId),
+    /// Fråga AI-assistenten om enheten.
+    AskAi(NodeId),
     /// Öppna ett skal i containern (`docker exec`) i ett terminalfönster.
     ContainerConsole(NodeId),
     /// Visa containerns logg.
@@ -699,6 +701,9 @@ pub fn show(
                 }
                 if menu_item(ui, "Animera en ping härifrån…", true) {
                     actions.push(CanvasAction::AnimatePing(id));
+                }
+                if menu_item(ui, "Fråga AI:n", true) {
+                    actions.push(CanvasAction::AskAi(id));
                 }
                 if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
                     actions.push(CanvasAction::StartVm(id));

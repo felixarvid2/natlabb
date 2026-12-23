@@ -189,6 +189,8 @@ pub struct App {
     pub(super) tx: TxState,
     /// Nätverksöversikten, temat och exporten av bild.
     pub(super) ov: overview::OvState,
+    /// Den inbyggda AI-assistenten (se `assistant.rs`).
+    pub(super) asst: assistant::AssistantState,
 }
 
 impl App {
@@ -198,9 +200,10 @@ impl App {
             .and_then(|s| eframe::get_value(s, PREFS_KEY))
             .unwrap_or_default();
         let backend = Backend::detect();
-        let applied = state_path(backend)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| Topology::from_json(&s).ok());
+        let (mut applied, gone) = match state_path(backend).and_then(|p| load_state(&p)) {
+            Some((t, gone)) => (Some(t), gone),
+            None => (None, false),
+        };
         let (mut topo, mut path) = (Topology::default(), None);
         let mode = prefs.mode;
         let candidate = file.or_else(|| {
@@ -218,6 +221,10 @@ impl App {
         {
             topo = a.clone();
             want_fit = true;
+        }
+        // Efter en omstart av datorn finns inget kvar av det byggda.
+        if gone {
+            applied = None;
         }
         if let Some(p) = candidate
             && let Ok(t) = Topology::load(&p)
@@ -293,12 +300,23 @@ impl App {
             keep_undo: None,
             tx: TxState::default(),
             ov: overview::OvState::default(),
+            asst: assistant::AssistantState::default(),
         };
+        if gone {
+            app.bottom.push_log(
+                "Datorn har startats om sedan nätet byggdes, så det finns inte kvar. Bygg det igen.".into(),
+                LogStatus::Info,
+            );
+            app.toast("Datorn har startats om, så nätet behöver byggas igen.");
+        }
         if auto_connect {
             app.connect = Some((Then::Nothing, 0));
         }
-        app.auto_update_check();
-        app.init_features();
+        // Testerna ska varken nå nätet eller ta styrsocketen.
+        if !cfg!(test) {
+            app.auto_update_check();
+            app.init_features();
+        }
         app
     }
 

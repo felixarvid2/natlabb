@@ -25,5 +25,9 @@ eframe = { optional = true, version = "0.37.0", default-features = false, featur
 # Snygga fönsterknappar (stäng/förstora/minimera) på Wayland, t.ex. GNOME.
 # Utan den här ritar winit bara vita fyrkanter som knappar.
 winit = { optional = true, version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+toml = "1.2.3"
+regex = "1.13.2"
 
 [dev-dependencies]

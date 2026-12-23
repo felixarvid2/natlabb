@@ -7,6 +7,7 @@ pub mod academy;
 pub mod addressing;
 pub mod allow;
 pub mod annotate;
+pub mod assistant;
 pub mod azure;
 pub mod backend;
 pub mod balance;
