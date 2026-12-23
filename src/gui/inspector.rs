@@ -13,6 +13,8 @@ use crate::balance;
 mod live;
 #[path = "inspector_routing.rs"]
 mod routing;
+#[path = "inspector_vrrp.rs"]
+mod vrrp;
 use crate::model::{
     Appliance, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME, NodeId, NodeKind,
     Placement, Route, SubIface, Topology, VlanMode, Vxlan,
@@ -830,6 +832,7 @@ fn node_view(
             }
 
             routing::settings(ui, n, id, &ospf_ifaces, &ospf_defaults);
+            vrrp::settings(ui, n, id, &ospf_ifaces);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -995,6 +998,7 @@ fn node_view(
     live::dhcp_section(ui, topo, id, info, actions);
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
+    vrrp::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);

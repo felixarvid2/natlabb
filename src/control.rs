@@ -276,6 +276,9 @@ pub enum Edit {
         ospf_default_originate: Option<bool>,
         /// Sekunder mellan hello-paketen (0 = standard 10 s).
         ospf_hello: Option<u16>,
+        /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
+        /// tom lista = av. När den sätts slås vidarebefordran på.
+        vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
         /// Bara för en nod med namnrymd: namnservrarna i nodens egen
         /// `resolv.conf` (`/etc/netns/<nod>/resolv.conf`). Ersätter listan;
         /// tom lista = ta bort filen. Datorns egen `/etc/resolv.conf` rörs aldrig.
@@ -787,6 +790,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_ifaces,
             ospf_default_originate,
             ospf_hello,
+            vrrp,
             nameservers,
             ntp_servers,
             syslog_server,
@@ -1096,6 +1100,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Arean \"{}\" går inte att tolka (t.ex. 0 eller 0.0.0.1).",
                         i.area.trim()
                     );
+                }
+            }
+            if let Some(list) = &vrrp {
+                if !list.is_empty() && !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "VRRP gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                for v in list {
+                    if let Err(e) = crate::vrrp::check(v) {
+                        bail!("{e}");
+                    }
                 }
             }
             if nameservers.is_some() && !t.node(id).unwrap().creates_netns() {
@@ -1618,6 +1635,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(h) = ospf_hello {
                     o.hello = *h;
                     parts.push(format!("OSPF:s hello-tid {h} s"));
+                }
+            }
+            if let Some(list) = vrrp {
+                n.ns.vrrp = list
+                    .iter()
+                    .map(|v| crate::vrrp::VrrpInstance {
+                        iface: v.iface.trim().to_string(),
+                        address: v.address.trim().to_string(),
+                        track: v.track.trim().to_string(),
+                        ..v.clone()
+                    })
+                    .collect();
+                if n.ns.vrrp.is_empty() {
+                    parts.push("VRRP av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    parts.push("VRRP".into());
                 }
             }
             if let Some(ns) = nameservers {
@@ -4365,6 +4399,38 @@ mod tests {
             let e = apply(&mut t, change).unwrap_err().to_string();
             assert!(e.contains(expected), "{e}");
         }
+    }
+
+    #[test]
+    fn set_device_vrrp() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "r1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r1",
+                   "vrrp": [{"iface": "eth0", "vrid": 10, "priority": 150,
+                             "address": "10.0.0.254/24", "track": "eth1"}]}),
+        )
+        .unwrap();
+        let r = &t.nodes[0];
+        assert!(r.ns.forwarding);
+        let v = &r.ns.vrrp[0];
+        assert_eq!((v.vrid, v.priority, v.advert, v.nopreempt), (10, 150, 0, false));
+        for bad in [
+            json!([{"address": "10.0.0.254"}]),
+            json!([{"address": "10.0.0.254/24", "vrid": 0}]),
+            json!([{"address": "10.0.0.254/24", "priority": 255}]),
+            json!([{"address": "10.0.0.254/24", "iface": "eth0\nx"}]),
+        ] {
+            let op = json!({"op": "set_device", "name": "r1", "vrrp": bad});
+            assert!(apply(&mut t, op.clone()).is_err(), "{op}");
+        }
+        apply(&mut t, json!({"op": "set_device", "name": "r1", "vrrp": []})).unwrap();
+        assert!(t.nodes[0].ns.vrrp.is_empty());
     }
 
     #[test]

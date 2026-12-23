@@ -782,6 +782,22 @@ Validatorn varnar för delade router-id, olika area eller hello-tid på samma n�
 
 Riktigt test (`tests/real_frr.rs`): tre routrar i en triangel lär sig varandras nät, och trafiken går den andra vägen när en länk stängs av.
 
+## Redundant gateway (VRRP med keepalived)
+
+Två eller fler routrar kan dela en virtuell IP-adress. Datorerna har den som gateway, routern med högst prioritet svarar på den (MASTER), och går den ner tar nästa (BACKUP) över inom några sekunder. Det kräver paketet `keepalived`.
+
+Varje virtuell adress har ett gränssnitt (även ett VLAN-undergränssnitt som `eth0.10`), ett VRRP-id (1-255, samma i hela gruppen), en prioritet (1-254), adressen med prefix, och valfritt:
+
+- **Ta tillbaka rollen** (på som förval, `nopreempt` i filen): routern med högst prioritet blir MASTER igen när den kommer tillbaka.
+- **Annonsering**: sekunder mellan VRRP-paketen (1 om inget anges). Samma i hela gruppen.
+- **Bevaka**: ett annat gränssnitt, oftast upplänken. Går det ner blir routern FAULT och lämnar ifrån sig adressen. Utan bevakning stannar gatewayen kvar hos en router som inte längre når ut.
+
+Nätlabb startar `keepalived` i routerns namnrymd, bara med VRRP-delen och utan skript, syslog eller mejl. Konfiguration, pid-filer och logg ligger i `/run/natlabb/vrrp/<nod>/`, och datorns egen keepalived rörs inte. Ändras bara VRRP-inställningarna startas keepalived om, inte routern.
+
+I inspektorn lägger du till adresser under **Redundant gateway (VRRP)**, och **VRRP-status** visar MASTER, BACKUP eller FAULT och de sista loggraderna. Ritningen visar inte vem som är MASTER. Vägspårning och felsökning skickar paket till den virtuella adressen till den MASTER som ritningen (eller det byggda nätet) ger. Med `natlabb mcp` sätts adresserna med `set_device` och `vrrp`, en lista med `iface`, `vrid`, `priority`, `address`, `nopreempt`, `advert` och `track`.
+
+Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` eller upplänken `eth1` på r1 medan pc1 pingar 203.0.113.10. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
@@ -923,6 +939,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-med-frr) |
+| vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 
 ## Egna skript och nät som redan finns
 

@@ -173,7 +173,9 @@ pub fn preview_with(
     let services: Vec<String> = commands
         .iter()
         .filter_map(|c| {
-            crate::services::start_line(desired, &c.argv).or_else(|| crate::frr::start_line(&c.argv))
+            crate::services::start_line(desired, &c.argv)
+                .or_else(|| crate::frr::start_line(&c.argv))
+                .or_else(|| crate::vrrp::start_line(&c.argv))
         })
         .collect();
 

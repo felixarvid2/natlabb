@@ -806,10 +806,16 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Routern skickar router advertisements och delar vid behov ut adresser med DHCPv6 (dnsmasq, i
   `src/dhcp.rs`). Datorernas gränssnitt kan välja SLAAC eller DHCPv6. Liveinfon visar adresserna som
   delats ut. Mall "Dual stack" (IPv4 och IPv6), CLI/MCP, README och ett riktigt test för båda sätten.
-- [ ] (claimed: claude) Redundant gateway med VRRP (keepalived).
+- [x] Redundant gateway med VRRP (keepalived).
   Två eller fler routrar delar en virtuell IP. Fält: VRRP-id, prioritet, virtuell adress och gränssnitt.
   Liveinfon visar vilken router som är MASTER och BACKUP. Validering, CLI/MCP, mall och README.
   Riktigt test: klienten når målet även efter att den aktiva routern stängts av.
+  Klart: `NsConfig.vrrp` och `src/vrrp.rs` (keepalived per nod under `/run/natlabb/vrrp/<nod>/`), plan med
+  undo, diff och nedrivning, `allow.rs`, varningar, inspektor med MASTER/BACKUP/FAULT, vägspårning och
+  paketflöde, CLI/MCP (`set_device vrrp`), mallen `vrrp`, rapport och README. `tests/real_vrrp.rs` kördes i VM
+  (keepalived 2.2.8, inte hoppat över). Begränsningar: bara IPv4 och VRRPv2 utan lösenord, inga
+  synkgrupper eller delade NAT-tabeller, ritningen visar inte vem som är MASTER. Gränssnittet är inte
+  provat för hand.
 - [ ] (claimed: claude) Länkaggregering (bonding och LACP).
   Flera kablar mellan två switchar, eller mellan en dator och en switch, slås ihop till ett bond-gränssnitt
   (lägena `802.3ad` och `active-backup`); för Open vSwitch används dess egna bond-portar. Validering,

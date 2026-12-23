@@ -496,6 +496,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::RUN_PARENT
                     || d == crate::services::BIND_DIR
                     || d == crate::frr::RUN_DIR
+                    || d == crate::vrrp::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || crate::portsecurity::path_ok(d)
@@ -1931,6 +1932,8 @@ fn rm(args: &[String]) -> R {
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::frr::RUN_DIR
                     || crate::frr::dir_ok(d)
+                    || d == crate::vrrp::RUN_DIR
+                    || crate::vrrp::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)) =>
@@ -2250,6 +2253,10 @@ enum Script {
     FrrStart,
     FrrStop,
     FrrShow,
+    VrrpSetup,
+    VrrpStart,
+    VrrpStop,
+    VrrpShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2461,6 +2468,10 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::start_script(), Script::FrrStart),
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
+            (crate::vrrp::setup_script(), Script::VrrpSetup),
+            (crate::vrrp::start_script(), Script::VrrpStart),
+            (crate::vrrp::stop_script(), Script::VrrpStop),
+            (crate::vrrp::show_script(), Script::VrrpShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -2560,6 +2571,18 @@ fn frr_dir(d: &str) -> R {
             "FRR-katalogen {} ligger inte under {}",
             short(d),
             crate::frr::RUN_DIR
+        ))
+    }
+}
+
+fn vrrp_dir(d: &str) -> R {
+    if crate::vrrp::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "keepalived-katalogen {} ligger inte under {}",
+            short(d),
+            crate::vrrp::RUN_DIR
         ))
     }
 }
@@ -3148,6 +3171,32 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             [n, dir] if n == crate::frr::SHOW_NAME => frr_dir(dir),
             _ => Err("FRR:s skript för grannarna tar nodens katalog".into()),
         },
+        Script::VrrpSetup => match rest {
+            [n, dir, conf] if n == crate::vrrp::SETUP_NAME => {
+                vrrp_dir(dir)?;
+                base64_ok(conf)
+            }
+            _ => Err("keepalived-skriptet tar nodens katalog och konfigurationen".into()),
+        },
+        Script::VrrpStart => {
+            // Startar en demon i en namnrymd, aldrig på datorn själv.
+            need_ns(ctx, "keepaliveds startskript")?;
+            match rest {
+                [n, dir] if n == crate::vrrp::START_NAME => vrrp_dir(dir),
+                _ => Err("keepaliveds startskript tar nodens katalog".into()),
+            }
+        }
+        Script::VrrpStop => match rest {
+            [n, dir] if n == crate::vrrp::STOP_NAME => vrrp_dir(dir),
+            _ => Err("keepaliveds stoppskript tar nodens katalog".into()),
+        },
+        Script::VrrpShow => {
+            need_ns(ctx, "keepaliveds skript för tillståndet")?;
+            match rest {
+                [n, dir] if n == crate::vrrp::SHOW_NAME => vrrp_dir(dir),
+                _ => Err("keepaliveds skript för tillståndet tar nodens katalog".into()),
+            }
+        }
         Script::PsGuard => {
             let [n, mode, br, iface, pid] = rest else {
                 return Err("port security-vaktens skript tar läge, brygga, gränssnitt och pid-fil".into());
@@ -3692,6 +3741,50 @@ mod tests {
                     check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn vrrp_skripten_tillats_bara_i_sina_former() {
+        let dir = "/run/natlabb/vrrp/r1";
+        let sh = |script: &str, rest: &[&str]| {
+            let mut a = vec!["sh".to_string(), "-c".into(), script.into()];
+            a.extend(rest.iter().map(|x| x.to_string()));
+            a
+        };
+        let s = |a: Vec<String>| {
+            let mut x: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+            x.extend(a);
+            x
+        };
+        let setup = crate::vrrp::setup_script();
+        let start = crate::vrrp::start_script();
+        let stop = crate::vrrp::stop_script();
+        let show = crate::vrrp::show_script();
+        for ok in [
+            sh(setup, &["natlabb-vrrp", dir, "aGVq"]),
+            s(sh(start, &["natlabb-vrrp-start", dir])),
+            sh(stop, &["natlabb-vrrp-stop", dir]),
+            crate::vrrp::show_argv("r1"),
+            v("rm -rf /run/natlabb/vrrp/r1"),
+            v("rm -rf /run/natlabb/vrrp"),
+        ] {
+            assert!(check(&ok).is_ok(), "{ok:?}: {:?}", check(&ok));
+        }
+        for no in [
+            sh(setup, &["natlabb-vrrp", "/etc/keepalived", "aGVq"]),
+            sh(setup, &["natlabb-vrrp", "/run/natlabb/vrrp/..", "aGVq"]),
+            sh(setup, &["natlabb-vrrp", dir, "inte base64"]),
+            sh(setup, &["natlabb-vrrp", dir]),
+            sh(start, &["natlabb-vrrp-start", dir]),
+            s(sh(start, &["natlabb-vrrp-start", "/tmp/x"])),
+            s(sh(start, &["natlabb-vrrp-start", dir, "-x"])),
+            sh(stop, &["natlabb-vrrp-stop", "/run"]),
+            sh(show, &["natlabb-vrrp-show", dir]),
+            s(sh(show, &["natlabb-vrrp-show", "/etc"])),
+            v("rm -rf /run/natlabb/vrrp/r1/../.."),
+        ] {
+            assert!(check(&no).is_err(), "{no:?}");
         }
     }
 

@@ -26,7 +26,7 @@
 //! ha ett förslag på åtgärd som ändringar (`control::Edit`), som användaren
 //! godkänner innan de görs.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 
 use anyhow::{Result, bail};
@@ -530,6 +530,7 @@ fn set_device(
         ospf_ifaces: None,
         ospf_default_originate: None,
         ospf_hello: None,
+        vrrp: None,
         nameservers: None,
         ntp_servers: None,
         syslog_server: None,
@@ -682,8 +683,9 @@ impl<'a> Ctx<'a> {
             dhcp_gw: HashMap::new(),
             vpns,
         };
-        c.apply_live();
+        let live_vips = c.apply_live();
         c.assume_dhcp();
+        c.elect_vrrp(&live_vips);
         c
     }
 
@@ -715,7 +717,57 @@ impl<'a> Ctx<'a> {
         self.ns_state(n).filter(|s| !s.links.is_empty())
     }
 
-    fn apply_live(&mut self) {
+    /// Väljer vem som svarar på varje virtuell adress (VRRP) och lägger
+    /// adressen på dess gränssnitt. Bara routrar vars gränssnitt (och bevakade
+    /// gränssnitt) är uppe kan vinna. Har nätet byggts vinner den som har
+    /// adressen i kärnan, annars högst prioritet och sedan högst adress.
+    fn elect_vrrp(&mut self, live: &HashSet<(usize, Ipv4Addr)>) {
+        let up = |f: &If3| f.up && f.live_down.is_none();
+        // (segment, VRRP-id) -> (kärnans adress, prioritet, egen adress, gränssnitt, adressen)
+        type Best = (bool, u8, Ipv4Addr, usize, (Ipv4Addr, u8));
+        let mut groups: BTreeMap<(usize, u8), Best> = BTreeMap::new();
+        for node in self.t.nodes.iter().filter(|n| crate::vrrp::enabled(n)) {
+            if self.ns_missing(node.id) {
+                continue;
+            }
+            for v in node.ns.vrrp.iter().filter(|v| crate::vrrp::check(v).is_ok()) {
+                let Some(vip) = crate::vrrp::parse_address(&v.address) else {
+                    continue;
+                };
+                let find = |name: &str| {
+                    (0..self.ifs.len()).find(|&i| self.ifs[i].node == node.id && self.ifs[i].name == name)
+                };
+                let Some(i) = find(v.iface.trim()) else { continue };
+                let track = v.track.trim();
+                let tracked_up = track.is_empty() || find(track).is_some_and(|t| up(&self.ifs[t]));
+                if !up(&self.ifs[i]) || !tracked_up {
+                    continue;
+                }
+                let Some(&seg) = self.seg_of.get(&self.ifs[i].key()) else {
+                    continue;
+                };
+                let own = self.ifs[i].addrs.first().map_or(Ipv4Addr::UNSPECIFIED, |a| a.0);
+                let cand = (live.contains(&(i, vip.0)), v.priority, own, i, vip);
+                groups
+                    .entry((seg, v.vrid))
+                    .and_modify(|best| {
+                        if (cand.0, cand.1, cand.2) > (best.0, best.1, best.2) {
+                            *best = cand;
+                        }
+                    })
+                    .or_insert(cand);
+            }
+        }
+        for (_, _, _, i, vip) in groups.into_values() {
+            if !self.ifs[i].addrs.iter().any(|a| a.0 == vip.0) {
+                self.ifs[i].addrs.push(vip);
+            }
+        }
+    }
+
+    /// Ger de virtuella adresser som fanns i kärnan, per gränssnitt.
+    fn apply_live(&mut self) -> HashSet<(usize, Ipv4Addr)> {
+        let mut vips = HashSet::new();
         let mut extra = Vec::new();
         for i in 0..self.ifs.len() {
             let f = self.ifs[i].clone();
@@ -735,7 +787,20 @@ impl<'a> Ctx<'a> {
                 );
                 continue;
             };
-            let live_addrs = parse_addrs(&li.addrs);
+            let mut live_addrs = parse_addrs(&li.addrs);
+            // En virtuell adress (VRRP) är ingen främmande adress.
+            let virtual_addrs = self
+                .t
+                .node(f.node)
+                .map(|n| crate::vrrp::virtual_addrs(n, &f.name))
+                .unwrap_or_default();
+            live_addrs.retain(|a| {
+                let is_vip = virtual_addrs.contains(a) && !f.addrs.contains(a);
+                if is_vip {
+                    vips.insert((i, a.0));
+                }
+                !is_vip
+            });
             let me = &mut self.ifs[i];
             if !(li.admin_up && li.oper_up) {
                 me.live_down = Some(if li.admin_up {
@@ -780,6 +845,7 @@ impl<'a> Ctx<'a> {
             }
         }
         self.extra.extend(extra);
+        vips
     }
 
     /// DHCP-server som svarar en klient: (servernod, server, prefix, via relä).
@@ -3944,6 +4010,64 @@ mod tests {
     }
 
     // ---- mallarna ----
+
+    fn hops(t: &Topology) -> Vec<String> {
+        let tr = trace(t, id(t, "pc1"), "203.0.113.10", None).unwrap();
+        tr.hops
+            .iter()
+            .map(|h| t.node(h.node).unwrap().name.clone())
+            .collect()
+    }
+
+    /// Stänger av gränssnittet `iface` i noden `name`.
+    fn down(t: &mut Topology, name: &str, iface: &str) {
+        let n = id(t, name);
+        for l in &mut t.links {
+            for ep in [&mut l.a, &mut l.b] {
+                if ep.node == n && ep.iface.name == iface {
+                    ep.iface.up = false;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vrrp_adressen_svarar_hos_den_med_hogst_prioritet_som_ar_uppe() {
+        let t = tpl("vrrp");
+        assert_eq!(hops(&t), ["pc1", "r1", "isp", "srv"]);
+        for iface in ["eth0", "eth1"] {
+            let mut t = tpl("vrrp");
+            down(&mut t, "r1", iface);
+            assert_eq!(hops(&t), ["pc1", "r2", "isp", "srv"], "{iface} nere på r1");
+        }
+        let mut t = tpl("vrrp");
+        down(&mut t, "r1", "eth0");
+        down(&mut t, "r2", "eth0");
+        let tr = trace(&t, id(&t, "pc1"), "203.0.113.10", None).unwrap();
+        assert!(tr.hops.len() == 1, "{tr:?}");
+    }
+
+    #[test]
+    fn vrrp_adressen_i_karnan_ar_ingen_avvikelse_och_avgor_master() {
+        let t = tpl("vrrp");
+        let mut live = live_of(&t);
+        // r2 har adressen i kärnan, t.ex. för att r1 inte tar tillbaka rollen.
+        let eth0 = live
+            .ns
+            .get_mut("r2")
+            .unwrap()
+            .links
+            .iter_mut()
+            .find(|l| l.name == "eth0")
+            .unwrap();
+        eth0.addrs.push("10.50.0.254/24".into());
+        let tr = trace(&t, id(&t, "pc1"), "203.0.113.10", Some(&live)).unwrap();
+        assert_eq!(t.node(tr.hops[1].node).unwrap().name, "r2", "{tr:?}");
+        assert!(
+            !tr.findings.iter().any(|f| f.message.contains("skiljer sig")),
+            "{tr:?}"
+        );
+    }
 
     #[test]
     fn templates_route_end_to_end() {

@@ -118,6 +118,12 @@ pub fn all() -> Vec<Template> {
             description: "Tre routrar i en triangel som lär sig varandras nät med OSPF, och en dator bakom två av dem.",
             build: ospf,
         },
+        Template {
+            id: "vrrp",
+            title: "Redundant gateway",
+            description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
+            build: vrrp,
+        },
     ]
 }
 
@@ -182,6 +188,65 @@ fn ospf() -> Topology {
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Två Linux-routrar med en gemensam virtuell gatewayadress (VRRP) mot ett
+/// nät med två datorer. Båda har en egen upplänk och NAT:ar ut genom den, så
+/// svaren går tillbaka genom den router som skickade.
+fn vrrp() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [70.0, 140.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [70.0, 360.0]);
+    let sw = node(&mut t, NodeKind::Switch, "br0", [220.0, 250.0]);
+    let r1 = t.add_appliance(Appliance::Linuxrouter, [370.0, 120.0]);
+    t.node_mut(r1).unwrap().name = "r1".into();
+    let r2 = t.add_appliance(Appliance::Linuxrouter, [370.0, 380.0]);
+    t.node_mut(r2).unwrap().name = "r2".into();
+    let isp = node(&mut t, NodeKind::Router, "isp", [560.0, 250.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv", [720.0, 250.0]);
+    for (pc, name, addr) in [(pc1, "v-pc1", "10.50.0.11/24"), (pc2, "v-pc2", "10.50.0.12/24")] {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, name, None);
+        set(&mut t, l, pc, "eth0", Some(addr));
+        t.node_mut(pc).unwrap().ns.gateway = "10.50.0.254".into();
+    }
+    for (r, port, addr) in [(r1, "v-r1", "10.50.0.2/24"), (r2, "v-r2", "10.50.0.3/24")] {
+        let l = t.add_link(sw, r);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, r, "eth0", Some(addr));
+    }
+    for (r, isp_if, mine, theirs) in [
+        (r1, "eth0", "100.64.1.2/30", "100.64.1.1/30"),
+        (r2, "eth1", "100.64.2.2/30", "100.64.2.1/30"),
+    ] {
+        let l = t.add_link(r, isp);
+        set(&mut t, l, r, "eth1", Some(mine));
+        set(&mut t, l, isp, isp_if, Some(theirs));
+    }
+    let l = t.add_link(isp, srv);
+    set(&mut t, l, isp, "eth2", Some("203.0.113.1/24"));
+    set(&mut t, l, srv, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
+    t.node_mut(isp).unwrap().ns.forwarding = true;
+    for (r, gw, priority) in [(r1, "100.64.1.1", 150), (r2, "100.64.2.1", 100)] {
+        let n = t.node_mut(r).unwrap();
+        n.ns.gateway = gw.into();
+        n.ns.vrrp = vec![crate::vrrp::VrrpInstance {
+            vrid: 10,
+            priority,
+            address: "10.50.0.254/24".into(),
+            track: "eth1".into(),
+            ..crate::vrrp::VrrpInstance::default()
+        }];
+    }
+    t.name = "Redundant gateway".into();
+    t.notes = "r1 och r2 delar gatewayen 10.50.0.254 med VRRP (keepalived). r1 har högst prioritet och är \
+               MASTER. Starta nätet, vänta några sekunder och kör ping 203.0.113.10 från pc1. Stäng sedan av \
+               eth0 på r1: r2 tar över och pingen fortsätter. Slå på det igen, så tar r1 tillbaka rollen. Båda \
+               bevakar sin upplänk eth1, så r2 tar över även när bara upplänken på r1 går ner. Liveinfon \
+               visar vem som är MASTER. Kräver paketet keepalived."
         .into();
     t
 }
@@ -1076,7 +1141,8 @@ mod tests {
                 "overvakning",
                 "portsecurity",
                 "foretagsnat",
-                "ospf"
+                "ospf",
+                "vrrp"
             ]
         );
     }

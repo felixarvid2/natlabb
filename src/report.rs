@@ -349,6 +349,26 @@ fn ospf(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per virtuell gatewayadress (VRRP).
+fn vrrp(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .flat_map(|n| {
+            n.ns.vrrp.iter().map(|v| {
+                vec![
+                    n.name.clone(),
+                    name(&v.iface).unwrap_or_default(),
+                    v.vrid.to_string(),
+                    v.priority.to_string(),
+                    addr(&v.address).unwrap_or_default(),
+                    name(&v.track).unwrap_or_default(),
+                ]
+            })
+        })
+        .collect()
+}
+
 fn routing(o: &mut String, t: &Topology) {
     let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
     for n in &t.nodes {
@@ -451,6 +471,18 @@ fn routing(o: &mut String, t: &Topology) {
         &mut b,
         &["Enhet", "OSPF router-id", "Gränssnitt", "Area", "Kostnad", "Läge"],
         &ospf(t),
+    );
+    table(
+        &mut b,
+        &[
+            "Enhet",
+            "Gränssnitt",
+            "VRRP-id",
+            "Prioritet",
+            "Virtuell adress",
+            "Bevakar",
+        ],
+        &vrrp(t),
     );
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
