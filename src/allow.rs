@@ -2178,6 +2178,8 @@ enum Script {
     IpsecSas,
     MailSetup,
     MailStart,
+    LdapSetup,
+    LdapStart,
     Pcap,
     Fdb,
     AzInstall,
@@ -2319,6 +2321,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::MailStart,
+        );
+        add(
+            ["sh", "-c", crate::ldap::setup_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LdapSetup,
+        );
+        add(
+            ["sh", "-c", crate::ldap::start_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LdapStart,
         );
         add(crate::azure::install_argv(), Script::AzInstall);
         add(
@@ -2800,6 +2814,37 @@ fn script_args(kind: Script, rest: &[String]) -> R {
         Script::MailStart => match rest {
             [n, dir] if n == crate::mail::START_NAME && crate::services::dir_ok(dir) => Ok(()),
             _ => Err("e-postserverns startskript tar en tjänstekatalog".into()),
+        },
+        Script::LdapSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("katalogskriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::ldap::SETUP_NAME {
+                return Err("katalogskriptet har fel skriptnamn".into());
+            }
+            if !crate::services::dir_ok(dir) {
+                return Err(format!(
+                    "katalogskriptets katalog {} ligger inte under {}",
+                    short(dir),
+                    crate::services::RUN_DIR
+                ));
+            }
+            if pairs.len() % 2 != 0 {
+                return Err("katalogskriptet tar par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::ldap::file_ok(&pair[0]) {
+                    return Err(format!("katalogskriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::LdapStart => match rest {
+            [n, dir, port] if n == crate::ldap::START_NAME && crate::services::dir_ok(dir) => {
+                need_num("Porten", port)
+            }
+            _ => Err("katalogserverns startskript tar en tjänstekatalog och en port".into()),
         },
         Script::IpsecSetup => {
             let [n, dir, strongswan, swanctl] = rest else {
@@ -4687,6 +4732,29 @@ mod tests {
         assert!(check(&bad).is_err());
         let mut bad = start;
         *bad.last_mut().unwrap() = "/var/spool/postfix".into();
+        assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn ldap_commands_are_allowed() {
+        let mut t = postgres_lab();
+        let n = t.nodes.iter_mut().find(|n| n.name == "db1").unwrap();
+        n.ns.services = vec![crate::model::Service {
+            kind: crate::model::ServiceKind::Ldap,
+            engine: crate::model::ServiceEngine::Slapd,
+            ..crate::model::Service::default()
+        }];
+        let n = n.clone();
+        let setup = crate::ldap::setup_argv(&n, 0);
+        let start = in_ns("db1", crate::ldap::start_argv(&n, 0));
+        all_ok("katalog", &[setup.clone(), start.clone()]);
+        for (i, value) in [(4, "/var/lib/ldap"), (5, "../slapd.conf"), (2, "rm -rf /")] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = start;
+        *bad.last_mut().unwrap() = "389; rm".into();
         assert!(check(&bad).is_err());
     }
 

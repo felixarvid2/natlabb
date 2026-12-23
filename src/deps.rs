@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 38] = [
+static TOOLS: [Tool; 40] = [
     tool(
         "ip",
         "iproute2",
@@ -188,6 +188,18 @@ static TOOLS: [Tool; 38] = [
         "dovecot",
         "dovecot-imapd",
         "kör e-postserverns IMAP (Dovecot) i labben",
+        false,
+    ),
+    tool(
+        "slapd",
+        "slapd",
+        "kör katalogserver-tjänsten (OpenLDAP) i labben",
+        false,
+    ),
+    tool(
+        "ldapsearch",
+        "ldap-utils",
+        "loggar in och söker i katalogservern",
         false,
     ),
     tool(

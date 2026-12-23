@@ -26,6 +26,7 @@ pub mod inspect;
 pub mod ipsec;
 pub mod journal;
 pub mod layout;
+pub mod ldap;
 pub mod mail;
 pub mod mcp;
 pub mod model;

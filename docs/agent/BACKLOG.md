@@ -814,10 +814,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   bara till e-postservrarnas domäner och adresser i ritningen. Begränsningar: SMTP 25 och IMAP
   143 kan inte ändras, ingen TLS, högst 20 brevlådor, brevlådorna töms vid ombyggnad.
   `tests/real_mail.rs` kördes i VM:en (Ubuntu 24.04) utan `SKIPPAR`.
-- [ ] (claimed: claude) Katalogtjänst (OpenLDAP).
+- [x] Katalogtjänst (OpenLDAP).
   Tjänst och enhetstyp "Katalogserver" med bas-DN, användare och grupper som redigeras i inspektorn.
   Lösenord hanteras som i databasservern. CLI/MCP, README och ett riktigt test som loggar in och söker
   från en annan dator.
+  Klart: `ServiceKind::Ldap`, `src/ldap.rs` och palettposten "Katalogserver". slapd körs i en egen
+  mountnamnrymd (tjänstens filer över `/var/lib/ldap`), så AppArmor-profilen gäller.
+  Begränsningar: ingen TLS, inget administratörskonto, högst 20 användare och 10 grupper,
+  katalogen byggs om från labbfilen vid varje start. `tests/real_ldap.rs` kördes i VM:en
+  (Ubuntu 24.04, slapd under AppArmor) utan `SKIPPAR`.
 - [ ] (claimed: claude) RADIUS och 802.1X på switchportar.
   Tjänst "RADIUS-server" (FreeRADIUS) med användare, och 802.1X på portar i en Linux-brygga
   (hostapd med wired-drivrutinen, wpa_supplicant på klienten). Porten släpper trafik först efter

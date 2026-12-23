@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{
-    Account, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LinkId, MAX_IFNAME, NodeId,
-    NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode, Zone,
-    mac_normalized,
+    Account, Backend, BalanceAlgorithm, DnsRecord, Engine, IdsMode, IdsRule, LdapGroup, LinkId, MAX_IFNAME,
+    NodeId, NodeKind, PortSecurityAction, Service, ServiceEngine, ServiceKind, Topology, VlanMode, VpnMode,
+    Zone, mac_normalized,
 };
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -212,8 +212,13 @@ pub enum Edit {
         service_blocked_domains: Option<Vec<String>>,
         /// Bara för en e-postserver: domänen, t.ex. `norr.lab` (tom = `natlabb.lab`).
         service_mail_domain: Option<String>,
-        /// Bara för en e-postserver: brevlådorna (namn och lösenord). Ersätter listan.
+        /// Bara för en e-postserver eller katalogserver: brevlådorna eller
+        /// användarna (namn, fullständigt namn och lösenord). Ersätter listan.
         service_accounts: Option<Vec<Account>>,
+        /// Bara för en katalogserver: bas-DN, t.ex. `dc=skolan,dc=lab`.
+        service_base_dn: Option<String>,
+        /// Bara för en katalogserver: grupperna med medlemmar. Ersätter listan.
+        service_groups: Option<Vec<LdapGroup>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -672,6 +677,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_sql,
             service_mail_domain,
             service_accounts,
+            service_base_dn,
+            service_groups,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -713,7 +720,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_db_password.is_some()
                 || (service_allowed_networks.is_some() && !proxy_fields)
                 || service_sql.is_some();
-            let mail_fields = service_mail_domain.is_some() || service_accounts.is_some();
+            // `service_accounts` gäller både e-post och katalog: motorn eller den
+            // befintliga tjänsten avgör vilket.
+            let ldap_service = match service_engine {
+                Some(e) => e.kind() == ServiceKind::Ldap,
+                None => existing_kind == Some(ServiceKind::Ldap),
+            };
+            let ldap_fields = service_base_dn.is_some()
+                || service_groups.is_some()
+                || (service_accounts.is_some() && ldap_service);
+            let mail_fields = service_mail_domain.is_some() || (service_accounts.is_some() && !ldap_fields);
             if (engine.is_some()
                 || image.is_some()
                 || command.is_some()
@@ -765,12 +781,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ids_fields
                 || vpn_fields
                 || ipsec_fields
-                || mail_fields)
+                || mail_fields
+                || ldap_fields)
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
                     "service_engine, service_port, service_page, DNS-fälten, \
-                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten och e-postfälten gäller en \
+                     lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten och katalogfälten gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
@@ -806,6 +823,54 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 if let Some(accounts) = &service_accounts {
                     check_accounts(accounts)?;
+                }
+            }
+            if ldap_fields {
+                if let Some(e) = service_engine
+                    && e.kind() != ServiceKind::Ldap
+                {
+                    bail!(
+                        "service_base_dn och service_groups gäller en katalogserver, men \
+                         service_engine är {}.",
+                        e.label()
+                    );
+                }
+                if mail_fields
+                    || dns_fields
+                    || balancer_fields
+                    || db_fields
+                    || proxy_fields
+                    || ids_fields
+                    || vpn_fields
+                    || ipsec_fields
+                {
+                    bail!(
+                        "Katalogfälten kan inte sättas i samma ändring som fälten för en annan \
+                         tjänst, eftersom en tjänst bara är ett slags tjänst."
+                    );
+                }
+                if let Some(d) = &service_base_dn
+                    && !d.trim().is_empty()
+                    && !crate::ldap::base_dn_ok(d.trim())
+                {
+                    bail!(
+                        "\"{}\" är inget giltigt bas-DN (t.ex. dc=skolan,dc=lab).",
+                        d.trim()
+                    );
+                }
+                if let Some(accounts) = &service_accounts {
+                    check_accounts(accounts)?;
+                }
+                if let Some(groups) = &service_groups {
+                    if groups.len() > crate::ldap::MAX_GROUPS {
+                        bail!("Högst {} grupper.", crate::ldap::MAX_GROUPS);
+                    }
+                    if let Some(g) = groups.iter().find(|g| !crate::mail::account_ok(g.name.trim())) {
+                        bail!(
+                            "\"{}\" är inget giltigt gruppnamn (gemener, siffror och . _ -).",
+                            g.name.trim()
+                        );
+                    }
                 }
             }
             if ipsec_fields {
@@ -1341,6 +1406,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || vpn_fields
                 || ipsec_fields
                 || mail_fields
+                || ldap_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -1530,7 +1596,25 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         parts.push("VPN-gatewayn".into());
                     }
                 }
-                if mail_fields {
+                if ldap_fields {
+                    if s.kind != ServiceKind::Ldap {
+                        s.kind = ServiceKind::Ldap;
+                        s.engine = ServiceEngine::Slapd;
+                        parts.push("tjänsten blir en katalogserver".into());
+                    }
+                    if let Some(d) = service_base_dn {
+                        s.base_dn = d.trim().to_string();
+                        parts.push("bas-DN".into());
+                    }
+                    if let Some(g) = service_groups {
+                        s.groups = g.clone();
+                        parts.push("grupperna".into());
+                    }
+                    if let Some(a) = service_accounts {
+                        s.accounts = a.clone();
+                        parts.push("användarna".into());
+                    }
+                } else if mail_fields {
                     if s.kind != ServiceKind::Mail {
                         s.kind = ServiceKind::Mail;
                         s.engine = ServiceEngine::Postfix;
@@ -3852,6 +3936,47 @@ mod tests {
             ),
         ] {
             let mut change = json!({"op": "set_device", "name": "post1"});
+            change
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let e = apply(&mut t, change).unwrap_err().to_string();
+            assert!(e.contains(expected), "{e}");
+        }
+    }
+
+    #[test]
+    fn set_device_ldap() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Pc", "name": "kat1"})).unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "kat1", "service_base_dn": "dc=skolan,dc=lab",
+                   "service_accounts": [{"name": "anna", "full_name": "Anna", "password": "hemlig"}],
+                   "service_groups": [{"name": "larare", "members": ["anna"]}]}),
+        )
+        .unwrap();
+        assert!(!msg.contains("hemlig"), "{msg}");
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!((s.kind, s.engine), (ServiceKind::Ldap, ServiceEngine::Slapd));
+        assert_eq!(s.groups[0].members, ["anna"]);
+        // Kontona hör till katalogen när tjänsten redan är en sådan.
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "kat1", "service_accounts": [{"name": "bo"}]}),
+        )
+        .unwrap();
+        let s = &t.nodes[0].ns.services[0];
+        assert_eq!((s.kind, s.accounts[0].name.as_str()), (ServiceKind::Ldap, "bo"));
+        for (fields, expected) in [
+            (json!({"service_base_dn": "o=x"}), "bas-DN"),
+            (json!({"service_groups": [{"name": "A"}]}), "gruppnamn"),
+            (
+                json!({"service_base_dn": "dc=a", "service_mail_domain": "a.lab"}),
+                "Katalogfälten",
+            ),
+        ] {
+            let mut change = json!({"op": "set_device", "name": "kat1"});
             change
                 .as_object_mut()
                 .unwrap()

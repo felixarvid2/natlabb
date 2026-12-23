@@ -455,6 +455,22 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
+        ["sh", "-c", script, ..] if *script == crate::ldap::setup_script() => {
+            // Skriptet skriver katalogserverns filer.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, ..] if *script == crate::ldap::start_script() => {
+            let pid = a
+                .get(4)
+                .map(|d| format!("{d}/service.pid"))
+                .unwrap_or_else(|| format!("{}/service.pid", crate::services::RUN_DIR));
+            i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
         ["sh", "-c", script, ..] if *script == crate::mail::setup_script() => {
             // Skriptet skriver e-postserverns filer och kataloger.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);

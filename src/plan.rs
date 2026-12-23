@@ -12,6 +12,7 @@ use crate::dhcp;
 use crate::dns;
 use crate::ids;
 use crate::ipsec;
+use crate::ldap;
 use crate::mail;
 use crate::model::{
     Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology, VlanMode,
@@ -1154,6 +1155,10 @@ fn build_sel(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     c.push(cmd_v(mail::setup_argv(t, n, i)));
                     c.push(in_ns_v(n.netns(), mail::start_argv(n, i)));
                 }
+                continue;
+            }
+            // Katalogservern hoppas över när slapd saknas (validate varnar).
+            if ldap::is_ldap(&n.ns.services[i]) && !ldap::installed() {
                 continue;
             }
             // PostgreSQL ger inget kommando när programmet saknas (validate varnar).
