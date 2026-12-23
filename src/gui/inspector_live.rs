@@ -687,6 +687,42 @@ pub(super) fn firewall_live_section(
         });
 }
 
+/// Rotbrygga och porttillstånd för en switch med spanning tree.
+pub(super) fn stp_section(ui: &mut egui::Ui, topo: &Topology, id: NodeId, info: &InspectorInfo<'_>) {
+    let Some(n) = topo.node(id) else { return };
+    if !info.applied || !n.kind.is_switch() || !n.switch.stp {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new("Spanning tree just nu").strong())
+        .id_salt(("stp", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            let Some(b) = info.stp.get(&n.name) else {
+                ui.weak("Inte avläst än.");
+                return;
+            };
+            if b.is_root {
+                ui.label("Den här switchen är rot.");
+            } else {
+                ui.label(format!("Rotbrygga: {}", b.root));
+            }
+            egui::Grid::new(("stp_ports", id))
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    for p in &b.ports {
+                        ui.monospace(&p.name);
+                        if crate::stp::is_blocked(&p.state) {
+                            ui.colored_label(red(ui), p.label());
+                        } else {
+                            ui.label(p.label());
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 /// Switchens MAC-adresstabell.
 pub(super) fn mac_section(
     ui: &mut egui::Ui,

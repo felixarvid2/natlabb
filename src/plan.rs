@@ -20,6 +20,7 @@ use crate::model::{
 use crate::netem;
 use crate::portsecurity;
 use crate::services;
+use crate::stp;
 use crate::vpn;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -641,9 +642,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         match n.kind {
             NodeKind::Switch => {
                 let mut a = vec!["ip", "link", "add", "name", &n.name, "type", "bridge"];
-                if n.switch.stp {
-                    a.extend(["stp_state", "1"]);
-                }
+                let extra = stp::bridge_args(&n.switch);
+                a.extend(extra.iter().map(String::as_str));
                 c.push(cmd(&a));
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
@@ -664,7 +664,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     c.push(cmd(&["ovs-vsctl", "--may-exist", "add-br", &n.name]));
                 }
                 if n.switch.stp {
-                    c.push(cmd(&["ovs-vsctl", "set", "bridge", &n.name, "stp_enable=true"]));
+                    let mut a = vec!["ovs-vsctl", "set", "bridge", &n.name];
+                    let extra = stp::ovs_bridge_args(&n.switch);
+                    a.extend(extra.iter().map(String::as_str));
+                    c.push(cmd(&a));
                 }
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
@@ -969,6 +972,29 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Gränssnitt", c));
 
+    // Spanning tree på portarna, när de sitter i sina switchar.
+    let mut c = Vec::new();
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(n) = t.node(ep.node) else { continue };
+            if !n.kind.is_switch() || !n.switch.stp || !(sel.link(l.id) || sel.node(n.id)) {
+                continue;
+            }
+            // Ett VM-gränssnitt eller befintligt kort ställs in på den här änden.
+            let Some(p) = t.placement(ep, peer) else { continue };
+            for argv in stp::port_argv(
+                n.kind,
+                n.switch.rstp,
+                &p.ifname,
+                ep.iface.stp_cost,
+                ep.iface.stp_priority,
+            ) {
+                c.push(cmd_v(argv));
+            }
+        }
+    }
+    steps.extend(step("Spanning tree", c));
+
     // Port security på switchportar. Switchen ligger i värdens namnrymd, så
     // reglerna skrivs dit (inte i en nodnamnrymd). Skriptet skapar nftables-
     // tabellen och tömmer den, och Open vSwitch-flödena börjar med att ta
@@ -1063,8 +1089,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
+    // En loop utan spanning tree stryps, så att stormen inte tar datorn.
+    let loops = stp::unprotected_loops(phys);
     for l in phys.links.iter().filter(|l| sel.link(l.id) && !opts.no_netem) {
-        let Some(n) = l.netem_active() else { continue };
+        let Some(n) = stp::effective_netem(phys, &loops, l.id) else {
+            continue;
+        };
         for p in netem_ends(phys, l) {
             c.push(in_ns_v(p.ns.as_deref(), netem::replace_argv(&p.ifname, &n)));
         }
@@ -1330,11 +1360,13 @@ pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::mod
 /// bort, och kabeln rörs inte. Ångra ger tillbaka det gamla värdet.
 fn netem_changes(old: &Topology, new: &Topology, rebuilt: &HashSet<LinkId>) -> Vec<Cmd> {
     let mut c = Vec::new();
+    let (old_loops, new_loops) = (stp::unprotected_loops(old), stp::unprotected_loops(new));
     for l in new.links.iter().filter(|l| !rebuilt.contains(&l.id)) {
-        let Some(before) = old.link(l.id).map(|o| o.netem_active()) else {
+        if old.link(l.id).is_none() {
             continue;
-        };
-        let after = l.netem_active();
+        }
+        let before = stp::effective_netem(old, &old_loops, l.id);
+        let after = stp::effective_netem(new, &new_loops, l.id);
         if before == after {
             continue;
         }

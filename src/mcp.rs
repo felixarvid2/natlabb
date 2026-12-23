@@ -37,7 +37,7 @@ Services: a computer, router or host with its own network namespace can run a we
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address and ports 1-65535). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Bonding: with two or more cables between the same two devices, set_bond makes them one bond (LACP or active-backup); addresses and VLAN then belong to the bond interface (bond<id> in a namespace, nlbond<id>a/b on a switch), and new cables between the pair join it.
-Cables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
+Spanning tree: set_switch turns STP on or off per switch (RSTP only on OvsSwitch) with bridge priority (lowest becomes root) and forward delay; set_interface has stp_cost and stp_priority. A loop without STP is warned about, fails in natlabb_ping, and is throttled to 1 Mbit/s when built.\nCables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 DNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.
 Text shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).";
@@ -188,6 +188,13 @@ fn edit_schema() -> Value {
                 "b_iface": {"type": "string", "description": "Interface name on b (max 15 chars)"}
             }), &["a", "b"]),
             op("disconnect", "Remove the cable(s) between two devices.", json!({"a": name, "b": {"type": "string"}}), &["a", "b"]),
+            op("set_switch", "Spanning tree settings on a Switch or OvsSwitch. Omitted fields are left alone.", json!({
+                "name": name,
+                "stp": {"type": "boolean"},
+                "rstp": {"type": "boolean", "description": "Rapid spanning tree (OvsSwitch only); also turns STP on"},
+                "priority": {"type": "integer", "minimum": 0, "maximum": 61440, "description": "Bridge priority, step 4096; lowest becomes root"},
+                "forward_delay": {"type": "integer", "minimum": 0, "maximum": 30, "description": "Seconds (4-30, 0 = default 15)"}
+            }), &["name"]),
             op("set_bond", "Link aggregation: make all cables between two devices one bond (at least two cables), or ordinary cables again. Not for Vm, Azure or External devices. Addresses and VLAN of the first cable become the bond's.", json!({
                 "a": name, "b": {"type": "string"},
                 "mode": {"type": "string", "enum": ["lacp", "active-backup", "off"], "description": "lacp (802.3ad, all cables carry traffic), active-backup (one at a time), or off"}
@@ -212,7 +219,9 @@ fn edit_schema() -> Value {
                 "port_security_max_macs": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "On a switch port: maximum number of MAC addresses (static ones included)"},
                 "port_security_allowed": {"type": "array", "items": {"type": "string"}, "description": "On a switch port: allowed MAC addresses, e.g. [\"02:00:00:00:00:aa\"]; replaces the list, an empty list clears it"},
                 "port_security_sticky": {"type": "boolean", "description": "On a switch port: learned addresses stay (sticky); otherwise they are forgotten after a while without traffic"},
-                "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"}
+                "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"},
+                "stp_cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "On a switch port: spanning tree path cost (0 = default)"},
+                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"}
             }), &["device", "iface"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
@@ -867,7 +876,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 12);
+        assert_eq!(ops.len(), 13);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops

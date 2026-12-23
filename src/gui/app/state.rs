@@ -3,6 +3,7 @@
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
 use super::*;
+use std::collections::BTreeMap;
 
 pub(super) const MAX_UNDO: usize = 100;
 
@@ -71,6 +72,8 @@ pub(super) enum Route {
     Console(u64),
     Capture(u64),
     Poll(Option<String>),
+    /// Spanning tree-läget: `None` = kärnans bryggor, annars en Open vSwitch.
+    Stp(Option<String>),
     Log(u64),
     Script,
     /// Installation av en ny version (loggpostens nyckel).
@@ -94,6 +97,7 @@ pub(super) struct PollRound {
     pub(super) pending: HashMap<JobId, Option<String>>,
     pub(super) buf: HashMap<JobId, String>,
     pub(super) map: StatusMap,
+    pub(super) stp: BTreeMap<String, crate::stp::Bridge>,
     pub(super) started: Instant,
 }
 
@@ -132,6 +136,8 @@ pub struct App {
     pub(super) bottom: BottomState,
     pub(super) problems: Vec<Problem>,
     pub(super) status: StatusMap,
+    /// Rot och porttillstånd per switch med spanning tree.
+    pub(super) stp: BTreeMap<String, crate::stp::Bridge>,
     pub(super) activity: HashMap<LinkId, f32>,
     pub(super) prev_counters: HashMap<LinkId, u64>,
     pub(super) routes: HashMap<JobId, Route>,
@@ -239,6 +245,7 @@ impl App {
             bottom: BottomState::default(),
             problems,
             status: StatusMap::new(),
+            stp: BTreeMap::new(),
             activity: HashMap::new(),
             prev_counters: HashMap::new(),
             routes: HashMap::new(),

@@ -148,6 +148,24 @@ pub enum Edit {
         port_security_sticky: Option<bool>,
         /// Bara för en port i en switch: åtgärden vid en överträdelse.
         port_security_action: Option<PortSecurityAction>,
+        /// Bara för en port i en switch: kostnaden i spanning tree
+        /// (1-65535, 0 = standard).
+        #[serde(default)]
+        stp_cost: Option<u32>,
+        /// Bara för en port i en switch: prioriteten i spanning tree
+        /// (0-240 i steg om 16).
+        #[serde(default)]
+        stp_priority: Option<u8>,
+    },
+    /// Spanning tree på en switch (fält som är `None` lämnas).
+    SetSwitch {
+        name: String,
+        stp: Option<bool>,
+        rstp: Option<bool>,
+        /// 0-61440 i steg om 4096.
+        priority: Option<u16>,
+        /// Sekunder, 4-30. 0 = standard (15).
+        forward_delay: Option<u8>,
     },
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
@@ -537,6 +555,55 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
+        Edit::SetSwitch {
+            name,
+            stp,
+            rstp,
+            priority,
+            forward_delay,
+        } => {
+            let id = find_node(t, name)?;
+            let n = t.node_mut(id).unwrap();
+            if !n.kind.is_switch() {
+                bail!("{name} är inte en switch.");
+            }
+            if priority.is_some_and(|p| p % crate::stp::PRIORITY_STEP != 0 || p > crate::stp::PRIORITY_MAX) {
+                bail!("Bryggprioriteten måste vara 0-61440 i steg om 4096.");
+            }
+            if forward_delay.is_some_and(|d| d != 0 && !crate::stp::FORWARD_DELAY.contains(&d)) {
+                bail!("Forward delay måste vara 4-30 sekunder (0 = standard).");
+            }
+            if *rstp == Some(true) && n.kind != NodeKind::OvsSwitch {
+                bail!("RSTP finns bara i Open vSwitch; en Linuxbrygga har bara STP.");
+            }
+            let s = &mut n.switch;
+            let mut parts = Vec::new();
+            if let Some(v) = *rstp {
+                s.rstp = v;
+                s.stp |= v;
+                parts.push(if v { "RSTP".to_string() } else { "inte RSTP".into() });
+            }
+            if let Some(v) = *stp {
+                s.stp = v;
+                parts.push(if v { "STP på".to_string() } else { "STP av".into() });
+            }
+            if let Some(p) = *priority {
+                s.priority = Some(p);
+                parts.push(format!("prioritet {p}"));
+            }
+            if let Some(d) = *forward_delay {
+                s.forward_delay = (d > 0).then_some(d);
+                parts.push(format!("forward delay {d} s"));
+            }
+            Ok(format!(
+                "Ändrade {name}: {}.",
+                if parts.is_empty() {
+                    "inget".into()
+                } else {
+                    parts.join(", ")
+                }
+            ))
+        }
         Edit::SetBond { a, b, mode } => {
             let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
             let mode = match mode.trim() {
@@ -567,6 +634,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             port_security_allowed,
             port_security_sticky,
             port_security_action,
+            stp_cost,
+            stp_priority,
         } => {
             let id = find_node(t, device)?;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
@@ -639,6 +708,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && vs.iter().any(|v| !(1..=4094).contains(v))
             {
                 bail!("VLAN-id i trunken måste vara 1-4094.");
+            }
+            if (stp_cost.is_some() || stp_priority.is_some()) && !tkind.is_switch() {
+                bail!("Portkostnad och portprioritet sätts på en port i en switch.");
+            }
+            if stp_cost.is_some_and(|c| c > 65535) {
+                bail!("Portkostnaden måste vara 1-65535 (0 = standard).");
+            }
+            if stp_priority.is_some_and(|p| p % 16 != 0 || p > 240) {
+                bail!("Portprioriteten måste vara 0-240 i steg om 16.");
             }
             let ps_fields = port_security.is_some()
                 || port_security_max_macs.is_some()
@@ -713,6 +791,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     "inte kopplat till bryggan".into()
                 });
+            }
+            if let Some(c) = *stp_cost {
+                ep.iface.stp_cost = (c > 0).then_some(c);
+                parts.push(format!("portkostnad {c}"));
+            }
+            if let Some(p) = *stp_priority {
+                ep.iface.stp_priority = Some(p);
+                parts.push(format!("portprioritet {p}"));
             }
             if *port_security == Some(false) {
                 ep.iface.port_security = None;
@@ -2781,6 +2867,35 @@ mod tests {
         )
         .unwrap();
         assert!(t.links.iter().all(|l| l.bond.is_none()));
+    }
+
+    #[test]
+    fn set_switch_och_portfalt() {
+        let mut t = Topology::default();
+        for (k, n) in [("ovsswitch", "sw1"), ("switch", "br1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "sw1", "b": "br1"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_switch", "name": "sw1", "rstp": true, "priority": 4096, "forward_delay": 4}),
+        )
+        .unwrap();
+        assert!(t.nodes[0].switch.stp && t.nodes[0].switch.rstp);
+        assert!(apply(&mut t, json!({"op": "set_switch", "name": "br1", "rstp": true})).is_err());
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_switch", "name": "br1", "priority": 100})
+            )
+            .is_err()
+        );
+        let port = t.links[0].b.iface.name.clone();
+        apply(&mut t, json!({"op": "set_interface", "device": "br1", "iface": port, "stp_cost": 50, "stp_priority": 16})).unwrap();
+        assert_eq!(
+            (t.links[0].b.iface.stp_cost, t.links[0].b.iface.stp_priority),
+            (Some(50), Some(16))
+        );
     }
 
     #[test]

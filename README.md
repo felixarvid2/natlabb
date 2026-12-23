@@ -101,6 +101,23 @@ Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den f
 
 Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en server i aktiv/reserv. Riktigt test i `tests/real_bond.rs` bygger båda lägena i Linux-bryggor och Open vSwitch, drar ur kablarna en i taget och kontrollerar att pingen går fram.
 
+## Spanning tree
+
+Kryssa i **Spanning tree (STP)** på en switch. Då går det också att sätta:
+
+- **Bryggprioritet** (0 till 61440 i steg om 4096). Switchen med lägst prioritet blir rot.
+- **Forward delay** (4 till 30 sekunder, standard 15). Med 4 sekunder öppnar portarna snabbt i ett labb.
+- **Rapid spanning tree (RSTP)**, bara i Open vSwitch. Linuxbryggan har bara STP.
+- Per port: **STP-kostnad** och **STP-prioritet**.
+
+I ett byggt nät visar switchens panel rotbryggan och varje ports tillstånd, och spärrade portar markeras på ritytan.
+
+En ring av switchar utan spanning tree ger en broadcaststorm på din egen dator. Nätlabb varnar för den, spårningen säger att inget kommer fram och kablarna i ringen stryps till 1 Mbit/s när nätet byggs (kräver kärnmodulen `sch_netem`). En Open vSwitch utan STP skickar inte vidare de andras BPDU:er, så en ring med en sådan i räknas också som oskyddad.
+
+CLI och MCP: `{"op":"set_switch","name":"sw1","stp":true,"priority":4096,"forward_delay":4}` (och `rstp`), samt `stp_cost` och `stp_priority` i `set_interface`.
+
+Mallen **Spanning tree i en triangel** visar det, och felsökningsuppdraget **Loop utan STP** stänger av STP eller kopplar in en kabel för mycket. Riktigt test i `tests/real_stp.rs`.
+
 ## Enhetstyper
 
 Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper med förinställda tjänster. Varje typ har ett eget avsnitt nedan:

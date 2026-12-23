@@ -444,7 +444,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ovs-appctl" => match args {
             [c, br] if c == "fdb/show" => need_name("Bryggan", br),
             [c, port] if c == "bond/show" => need_name("Porten", port),
-            _ => Err("ovs-appctl får bara köras som `fdb/show BRYGGA` eller `bond/show PORT`".into()),
+            [c, br] if c == "stp/show" || c == "rstp/show" => need_name("Bryggan", br),
+            _ => Err("ovs-appctl får bara visa fdb, bond, stp eller rstp".into()),
         },
         "wireguard-go" => match args {
             [n] => need_name("Gränssnittet", n),
@@ -959,6 +960,9 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
         _ => return Err("bridge får bara visa fdb, link, vlan eller mdb".into()),
     };
     i += 1;
+    if obj == "link" && args.get(i).map(String::as_str) == Some("set") {
+        return bridge_link_set(ctx, &args[i + 1..]);
+    }
     if matches!(args.get(i).map(String::as_str), Some("show" | "list")) {
         i += 1;
     } else if obj == "vlan" {
@@ -972,6 +976,19 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
         }
     }
     Ok(())
+}
+
+/// `bridge link set dev PORT cost|priority N`: spanning tree på en port.
+fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["dev", dev, "cost" | "priority", n] => {
+            need_name("Gränssnittet", dev)?;
+            need_num("Värdet", n)?;
+            protect(ctx, dev, "bridge link set")
+        }
+        _ => Err("bridge link set får bara sätta cost eller priority på en port".into()),
+    }
 }
 
 /// `bridge vlan add|del dev PORT vid N [pvid] [untagged]`: VLAN på en port i
@@ -3361,6 +3378,54 @@ mod tests {
         let mut v = vec!["ip".into(), "netns".into(), "exec".into(), ns.into()];
         v.extend(a);
         v
+    }
+
+    #[test]
+    fn spanning_tree_planen_godkanns() {
+        use crate::model::{NodeKind, Topology};
+        for (kind, rstp) in [
+            (NodeKind::Switch, false),
+            (NodeKind::OvsSwitch, false),
+            (NodeKind::OvsSwitch, true),
+        ] {
+            let mut t = Topology::default();
+            let ids: Vec<_> = (0..3).map(|i| t.add_node(kind, [i as f32, 0.0])).collect();
+            for i in 0..3 {
+                let s = &mut t.node_mut(ids[i]).unwrap().switch;
+                (s.stp, s.rstp) = (true, rstp);
+                (s.priority, s.forward_delay) = (Some(4096), Some(4));
+                t.add_link(ids[i], ids[(i + 1) % 3]);
+            }
+            t.links[0].a.iface.stp_cost = Some(100);
+            t.links[0].a.iface.stp_priority = Some(64);
+            let p = crate::plan::build_plan(&t, &crate::plan::PlanOptions::default());
+            let all: Vec<String> = p.cmds().map(|c| c.argv.join(" ")).collect();
+            assert!(all.iter().any(|c| c.contains("cost")), "{all:?}");
+            for c in p.cmds() {
+                check_with(&c.argv, &fake()).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            }
+        }
+    }
+
+    #[test]
+    fn spanning_tree_och_bond() {
+        ok("bridge link set dev v-pc1 cost 10");
+        ok("bridge link set dev v-pc1 priority 16");
+        ok("ovs-appctl stp/show sw1");
+        ok("ovs-appctl rstp/show sw1");
+        ok("ovs-appctl bond/show nlbond3a");
+        ok("ovs-vsctl --may-exist add-bond sw1 nlbond3a v-a v-b bond_mode=balance-tcp lacp=active");
+        for bad in [
+            "bridge link set dev eth0 cost 10",
+            "bridge link set dev v-pc1 cost 10 guard on",
+            "bridge link set dev v-pc1 state 3",
+            "ovs-appctl stp/tcn sw1",
+            "ovs-appctl exit",
+            "ovs-vsctl add-bond sw1 b0 eth0 v-b",
+            "ovs-vsctl add-bond sw1 b0 v-a",
+        ] {
+            deny(bad);
+        }
     }
 
     #[test]

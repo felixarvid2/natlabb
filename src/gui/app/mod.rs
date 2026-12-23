@@ -133,6 +133,7 @@ impl eframe::App for App {
                 let info = InspectorInfo {
                     applied: self.applied.is_some(),
                     status: &self.status,
+                    stp: &self.stp,
                     problems: &self.problems,
                     reads: &self.live.out,
                     az: azure_feat::az_ui(&self.az, missing_wg, self.mode == Mode::Manual),
@@ -186,6 +187,7 @@ impl eframe::App for App {
                 let live = LiveView {
                     applied: self.applied.is_some(),
                     status: &self.status,
+                    stp: &self.stp,
                     activity: &self.activity,
                     problems: &self.problems,
                     running_vms: &self.feat.run_set,

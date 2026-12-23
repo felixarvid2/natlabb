@@ -101,6 +101,12 @@ pub fn all() -> Vec<Template> {
             build: lankaggregering,
         },
         Template {
+            id: "stp",
+            title: "Spanning tree i en triangel",
+            description: "Tre switchar i en ring med STP: en port spärras, och går en kabel sönder öppnas den igen.",
+            build: spanning_tree,
+        },
+        Template {
             id: "foretagsnat",
             title: "Företagsnät",
             description: "Ett helt företagsnät: Linux-router med NAT mot internet, IDS, brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och VPN till ett filialkontor.",
@@ -164,6 +170,48 @@ fn lankaggregering() -> Topology {
     }
     let _ = bond::set(&mut t, sw1, sw2, Some(BondMode::Lacp));
     let _ = bond::set(&mut t, sw2, srv, Some(BondMode::ActiveBackup));
+    t
+}
+
+/// Tre switchar i en ring. `sw1` har lägst prioritet och blir rot, så porten
+/// mellan `sw2` och `sw3` spärras.
+fn spanning_tree() -> Topology {
+    let mut t = Topology {
+        name: "Spanning tree i en triangel".into(),
+        notes: "Tre switchar i en ring med spanning tree. sw1 blir rot. Bygg nätet, vänta \
+                tio sekunder, markera en switch och se vilken port som är spärrad. Pinga \
+                10.0.0.2 från pc1 och stäng av kabeln som används."
+            .into(),
+        ..Topology::default()
+    };
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [380.0, 80.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [220.0, 260.0]);
+    let sw3 = node(&mut t, NodeKind::Switch, "sw3", [540.0, 260.0]);
+    for (id, priority) in [(sw1, 4096), (sw2, 32768), (sw3, 32768)] {
+        let s = &mut t.node_mut(id).expect("switchen finns").switch;
+        s.stp = true;
+        s.priority = Some(priority);
+        s.forward_delay = Some(4);
+    }
+    for (a, name_a, b, name_b) in [
+        (sw1, "s1-s2", sw2, "s2-s1"),
+        (sw1, "s1-s3", sw3, "s3-s1"),
+        (sw2, "s2-s3", sw3, "s3-s2"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, name_a, None);
+        set(&mut t, l, b, name_b, None);
+    }
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [100.0, 400.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 400.0]);
+    for (sw, port, pc, addr) in [
+        (sw2, "s2-pc1", pc1, "10.0.0.1/24"),
+        (sw3, "s3-pc2", pc2, "10.0.0.2/24"),
+    ] {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
     t
 }
 
@@ -962,6 +1010,7 @@ mod tests {
                 "vpn",
                 "portsecurity",
                 "bond",
+                "stp",
                 "foretagsnat"
             ]
         );

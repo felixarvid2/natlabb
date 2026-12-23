@@ -807,11 +807,12 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   bond-portar, inspektor, liveinfo, CLI/MCP (`set_bond`), mall och README. Begränsningar: ett bond går bara mellan två
   enheter (ingen MLAG), inga VM:ar, befintliga gränssnitt eller port security på bondets portar. Riktiga testet
   (tests/real_bond.rs) kördes och gick igenom på Ubuntus 6.8-kärna i en VM; inte i CI ännu.
-- [ ] (claimed: claude) Spanning Tree: status, inställningar och loopuppdrag.
+- [x] Spanning Tree: status, inställningar och loopuppdrag.
   Kryssrutan för STP finns redan. Lägg till bryggprioritet och portkostnad, RSTP för Open
   vSwitch, och visa rotbrygga och varje ports tillstånd i liveinfon och på ritytan. `validate`
   varnar för en loop utan STP. Nytt felsökningsuppdrag med en loop; det riktiga testet får inte
   dränka datorn i trafik, så begränsa stormen och riv alltid nätet. CLI/MCP och README.
+  Klart: bryggprioritet, forward delay, portkostnad och portprioritet, RSTP för Open vSwitch, rotbrygga och porttillstånd i inspektorn, spärrade portar på ritytan, varning och spårningsfynd för oskyddad loop, felsökningsuppdraget Loop utan STP, mallen stp, `set_switch` i CLI/MCP. Kablar i en oskyddad loop stryps till 1 Mbit/s vid bygge (kräver sch_netem). Gränser: Linuxbryggor har bara STP (ingen mstpd), ingen PVST per VLAN, liveinfon är bara i programfönstret. `tests/real_stp.rs` har körts i VM (Ubuntu 6.8), inte i CI ännu; panelen och ritytan är inte sedda i ett fönster.
 - [ ] (claimed: claude) E-postserver (Postfix och Dovecot).
   Tjänst och enhetstyp "E-postserver" med domän och brevlådor. Den samspelar med DNS-serverns
   MX-poster. Lösenord loggas aldrig och visas inte i förhandsgranskningen. Mall med två domäner, CLI/MCP

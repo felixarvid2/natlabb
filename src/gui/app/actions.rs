@@ -254,6 +254,7 @@ impl App {
         self.path = None;
         self.save_state();
         self.status.clear();
+        self.stp.clear();
         self.activity.clear();
         self.prev_counters.clear();
         for n in &d.notes {

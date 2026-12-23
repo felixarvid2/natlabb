@@ -9,6 +9,7 @@ use crate::model::{
     mac_normalized,
 };
 use crate::netem::{self, Netem};
+use crate::stp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -46,6 +47,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     }
     check_interface_names(t, &mut out);
     check_trunk_vlans(t, &mut out);
+    check_stp(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_services(t, &mut out);
@@ -339,6 +341,90 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
             None,
             None,
             "Kärnan saknar modulen `bonding`, så länkaggregeringen går inte att bygga. I Ubuntu finns den i paketet linux-modules-extra för kärnan.".into(),
+        );
+    }
+}
+
+/// Spanning tree: inställningarna och loopar som inget bryter.
+fn check_stp(t: &Topology, out: &mut Vec<Problem>) {
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch() && n.switch.stp) {
+        let s = &n.switch;
+        if s.priority
+            .is_some_and(|p| p % stp::PRIORITY_STEP != 0 || p > stp::PRIORITY_MAX)
+        {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Bryggprioriteten på `{}` måste vara 0 till 61440 i steg om 4096.",
+                    n.name
+                ),
+            );
+        }
+        if s.forward_delay.is_some_and(|d| !stp::FORWARD_DELAY.contains(&d)) {
+            error(
+                out,
+                Some(n.id),
+                None,
+                format!("Forward delay på `{}` måste vara 4 till 30 sekunder.", n.name),
+            );
+        }
+        if s.rstp && n.kind == NodeKind::Switch {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Linuxbryggan `{}` har bara STP; RSTP finns i Open vSwitch.",
+                    n.name
+                ),
+            );
+        }
+    }
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            if ep.iface.stp_cost.is_some_and(|c| !(1..=65535).contains(&c)) {
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!("Portkostnaden på `{}` måste vara 1 till 65535.", ep.iface.name),
+                );
+            }
+            if ep
+                .iface
+                .stp_priority
+                .is_some_and(|p| p % stp::PORT_PRIORITY_STEP != 0 || p > stp::PORT_PRIORITY_MAX)
+            {
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!(
+                        "Portprioriteten på `{}` måste vara 0 till 240 i steg om 16.",
+                        ep.iface.name
+                    ),
+                );
+            }
+        }
+    }
+    let loops = stp::unprotected_loops(t);
+    if let Some(first) = loops.first().copied() {
+        let names: Vec<String> = stp::switches_of(t, &loops)
+            .into_iter()
+            .filter_map(|n| t.node(n).map(|n| format!("`{}`", n.name)))
+            .collect();
+        warning(
+            out,
+            None,
+            Some(first),
+            format!(
+                "Kablarna mellan {} bildar en loop utan spanning tree: en broadcast snurrar runt och \
+                 nätet dränks (broadcaststorm). Slå på STP på switcharna eller ta bort en kabel. Byggs \
+                 nätet ändå stryps kablarna i loopen till 1 Mbit/s.",
+                names.join(", ")
+            ),
         );
     }
 }
