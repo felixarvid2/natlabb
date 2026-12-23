@@ -148,6 +148,8 @@ pub struct App {
     pub(super) file_dialog: Option<FileDialog>,
     pub(super) ask_save: Option<After>,
     pub(super) quit_ok: bool,
+    /// Dialogen Exportera rapport: sökvägen.
+    pub(super) report_path: Option<String>,
     pub(super) script: Option<bool>,
     pub(super) help: Option<Help>,
     pub(super) ping: Option<PingDlg>,
@@ -254,6 +256,7 @@ impl App {
             file_dialog: None,
             ask_save: None,
             quit_ok: false,
+            report_path: None,
             script: None,
             help: None,
             ping: None,

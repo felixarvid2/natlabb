@@ -1,0 +1,910 @@
+//! Labbrapporten: en fristående HTML-fil om ett nät, som går att skriva ut till PDF.
+//!
+//! Filen har bilden som inbäddad SVG och sin stil i `<style>`; inga skript och inga hämtningar.
+//!
+//! Lösenord och nycklar får aldrig med. Rapporten bygger därför bara på uttryckligen valda fält
+//! (en tillåtlista): ett nytt fält i modellen syns inte förrän det läggs till här. Fritext som
+//! kan innehålla vad som helst (anteckningar, webbsidor, SQL, QEMU-argument, containerkommandon,
+//! IDS-mönster) tas aldrig med, nft-reglerna rensas på kommentarer och texter, och felsökningens
+//! meddelanden rensas från modellens hemligheter. Alla värden HTML-kodas.
+
+use std::fmt::Write;
+use std::net::IpAddr;
+use std::path::Path;
+
+use anyhow::Context;
+
+use crate::export::{self, SvgOpts, SvgTheme, xml_escape as esc};
+use crate::model::{Link, Node, NodeKind, Service, ServiceKind, Topology, VlanMode};
+use crate::{firewall, pathtrace, validate};
+
+const STYLE: &str = "\
+body{font-family:sans-serif;color:#1c2430;background:#fff;max-width:960px;margin:24px auto;padding:0 16px;line-height:1.4}
+h1{margin-bottom:4px}h2{border-bottom:2px solid #d8dde5;padding-bottom:3px;margin-top:28px}h3{margin-bottom:4px}
+table{border-collapse:collapse;width:100%;margin:6px 0 12px;font-size:13px}
+th,td{border:1px solid #c8ced8;padding:3px 7px;text-align:left;vertical-align:top;overflow-wrap:break-word}
+th{background:#eef1f5}.muted{color:#667085}svg{max-width:100%;height:auto;border:1px solid #c8ced8}
+pre{background:#f4f6f8;border:1px solid #c8ced8;padding:8px;font-size:12px;white-space:pre-wrap}
+@page{size:A4;margin:14mm}
+@media print{body{margin:0;max-width:none;padding:0}h2,h3{break-after:avoid}tr,figure{break-inside:avoid}
+th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+";
+
+/// Hela rapporten. `created` är datumet som skrivs under rubriken.
+pub fn html(t: &Topology, created: &str) -> String {
+    let title = if t.name.trim().is_empty() {
+        "Nätlabb"
+    } else {
+        t.name.trim()
+    };
+    let mut o = String::new();
+    let _ = write!(
+        o,
+        "<!DOCTYPE html>\n<html lang=\"sv\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>Labbrapport: {title}</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n\
+         <h1>{title}</h1>\n<p class=\"muted\">Labbrapport från Nätlabb, skapad {created}. \
+         Lösenord och nycklar tas inte med.</p>\n",
+        title = esc(title),
+        created = esc(created),
+    );
+    figure(&mut o, t);
+    devices(&mut o, t);
+    addresses(&mut o, t);
+    vlans(&mut o, t);
+    routing(&mut o, t);
+    dhcp(&mut o, t);
+    firewalls(&mut o, t);
+    services(&mut o, t);
+    diagnosis(&mut o, t);
+    o.push_str("</body>\n</html>\n");
+    o
+}
+
+/// Skriver rapporten till `out`. Labbfilen `lab` skrivs aldrig över.
+pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()> {
+    let same = |a: &Path, b: &Path| {
+        a == b
+            || matches!(
+                (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    };
+    if lab.is_some_and(|l| same(l, out)) {
+        anyhow::bail!("Rapporten får inte skriva över labbfilen.");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    std::fs::write(out, html(t, &crate::exam::local_time(now)))
+        .with_context(|| format!("kunde inte skriva {}", out.display()))
+}
+
+// ---------------------------------------------------------------- tillåtna värden
+
+/// En IPv4- eller IPv6-adress, med eller utan prefix, eller `default`. Allt annat lämnas bort.
+fn addr(s: &str) -> Option<String> {
+    let s = s.trim();
+    if s == "default" {
+        return Some(s.to_string());
+    }
+    let ip = match s.split_once('/') {
+        Some((ip, len)) => {
+            len.parse::<u8>().ok().filter(|l| *l <= 128)?;
+            ip
+        }
+        None => s,
+    };
+    ip.parse::<IpAddr>().ok()?;
+    Some(s.to_string())
+}
+
+/// Ett värd-, domän- eller gränssnittsnamn, eller en adress.
+fn name(s: &str) -> Option<String> {
+    let s = s.trim();
+    let ok =
+        !s.is_empty() && s.len() <= 253 && s.chars().all(|c| c.is_alphanumeric() || "._-@*:/".contains(c));
+    ok.then(|| s.to_string())
+}
+
+fn addrs(list: &[String]) -> String {
+    list.iter().filter_map(|a| addr(a)).collect::<Vec<_>>().join(", ")
+}
+
+fn names(list: &[String]) -> String {
+    list.iter().filter_map(|a| name(a)).collect::<Vec<_>>().join(", ")
+}
+
+// ---------------------------------------------------------------- tabeller
+
+/// En tabell; inget skrivs om den saknar rader. Cellerna är ren text och kodas här.
+fn table(o: &mut String, head: &[&str], rows: &[Vec<String>]) {
+    if rows.is_empty() {
+        return;
+    }
+    o.push_str("<table>\n<thead><tr>");
+    for h in head {
+        let _ = write!(o, "<th>{}</th>", esc(h));
+    }
+    o.push_str("</tr></thead>\n<tbody>\n");
+    for r in rows {
+        o.push_str("<tr>");
+        for c in r {
+            let _ = write!(o, "<td>{}</td>", esc(c));
+        }
+        o.push_str("</tr>\n");
+    }
+    o.push_str("</tbody>\n</table>\n");
+}
+
+fn section(o: &mut String, title: &str, body: String) {
+    let _ = writeln!(o, "<h2>{}</h2>", esc(title));
+    if body.is_empty() {
+        o.push_str("<p class=\"muted\">Inget att visa.</p>\n");
+    } else {
+        o.push_str(&body);
+    }
+}
+
+fn kind_label(n: &Node) -> &'static str {
+    if n.appliance.is_none() {
+        n.kind.label()
+    } else {
+        n.appliance.label()
+    }
+}
+
+fn node_name(t: &Topology, id: u32) -> String {
+    t.node(id).map(|n| n.name.clone()).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- avsnitten
+
+fn figure(o: &mut String, t: &Topology) {
+    let svg = export::to_svg(
+        t,
+        &SvgOpts {
+            theme: SvgTheme::Light,
+            ..SvgOpts::default()
+        },
+    );
+    // Inbäddad SVG behöver varken XML-deklaration eller namnrymd.
+    let svg =
+        svg.find("<svg")
+            .map_or("", |i| &svg[i..])
+            .replacen(" xmlns=\"http://www.w3.org/2000/svg\"", "", 1);
+    let _ = write!(
+        o,
+        "<h2>Ritning</h2>\n<figure style=\"margin:0\">\n{svg}\n</figure>\n"
+    );
+}
+
+fn devices(o: &mut String, t: &Topology) {
+    let rows: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .map(|n| {
+            let cables = t.links_of(n.id).count();
+            vec![n.name.clone(), kind_label(n).to_string(), cables.to_string()]
+        })
+        .collect();
+    let mut b = String::new();
+    table(&mut b, &["Enhet", "Typ", "Kablar"], &rows);
+    section(o, "Enheter", b);
+}
+
+fn vlan_text(m: &VlanMode, native: Option<u16>) -> String {
+    match m {
+        VlanMode::None => String::new(),
+        VlanMode::Access(v) => format!("access {v}"),
+        VlanMode::Trunk(ids) => {
+            let ids: Vec<String> = ids.iter().map(u16::to_string).collect();
+            let native = native.map(|v| format!(", otaggat {v}")).unwrap_or_default();
+            format!("trunk {}{native}", ids.join(","))
+        }
+    }
+}
+
+/// Kabelns två ändar, var och en med sin motpart.
+fn ends(l: &Link) -> [(&crate::model::Endpoint, &crate::model::Endpoint); 2] {
+    [(&l.a, &l.b), (&l.b, &l.a)]
+}
+
+fn ifname(t: &Topology, ep: &crate::model::Endpoint, peer: &crate::model::Endpoint) -> String {
+    t.placement(ep, peer)
+        .map(|p| p.ifname)
+        .unwrap_or_else(|| ep.iface.name.clone())
+}
+
+fn addresses(o: &mut String, t: &Topology) {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for n in &t.nodes {
+        for l in &t.links {
+            for (ep, peer) in ends(l) {
+                // VM-, kort- och Azure-sidan har inget eget gränssnitt.
+                if ep.node != n.id || n.kind.is_single_iface() {
+                    continue;
+                }
+                let port = ifname(t, ep, peer);
+                let to = format!("{} ({})", node_name(t, peer.node), ifname(t, peer, ep));
+                let mut address = addrs(&ep.iface.addrs);
+                if ep.iface.dhcp {
+                    address = "hämtas med DHCP".into();
+                }
+                let state = if ep.iface.up { "" } else { "avstängt" };
+                let vlan = vlan_text(&ep.iface.vlan, ep.iface.native_vlan);
+                // En switchport utan VLAN syns redan från den andra änden.
+                if n.kind.is_switch() && vlan.is_empty() && address.is_empty() && state.is_empty() {
+                    continue;
+                }
+                rows.push(vec![
+                    n.name.clone(),
+                    port.clone(),
+                    address,
+                    vlan,
+                    to.clone(),
+                    state.into(),
+                ]);
+                for s in &ep.iface.vlans {
+                    rows.push(vec![
+                        n.name.clone(),
+                        s.name(&port),
+                        addrs(&s.addrs),
+                        format!("VLAN {}", s.vid),
+                        to.clone(),
+                        state.into(),
+                    ]);
+                }
+            }
+        }
+        let guest = match n.kind {
+            NodeKind::Vm => addrs(&n.vm.addrs),
+            NodeKind::Azure => addrs(&n.azure.addrs),
+            _ => String::new(),
+        };
+        if !guest.is_empty() {
+            rows.push(vec![
+                n.name.clone(),
+                "gästen".into(),
+                guest,
+                String::new(),
+                String::new(),
+                String::new(),
+            ]);
+        }
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &["Enhet", "Gränssnitt", "Adresser", "VLAN", "Ansluten till", "Läge"],
+        &rows,
+    );
+    section(o, "Adressplan", b);
+}
+
+fn vlans(o: &mut String, t: &Topology) {
+    let mut by_vid: std::collections::BTreeMap<u16, Vec<String>> = Default::default();
+    for l in &t.links {
+        for (ep, peer) in ends(l) {
+            let port = format!("{} {}", node_name(t, ep.node), ifname(t, ep, peer));
+            match &ep.iface.vlan {
+                VlanMode::Access(v) => by_vid.entry(*v).or_default().push(format!("{port} (access)")),
+                VlanMode::Trunk(ids) => {
+                    for v in ids {
+                        by_vid.entry(*v).or_default().push(format!("{port} (trunk)"));
+                    }
+                }
+                VlanMode::None => {}
+            }
+            for s in &ep.iface.vlans {
+                by_vid.entry(s.vid).or_default().push(format!("{port} (taggat)"));
+            }
+        }
+    }
+    let rows: Vec<Vec<String>> = by_vid
+        .into_iter()
+        .map(|(v, ports)| vec![v.to_string(), ports.join(", ")])
+        .collect();
+    let mut b = String::new();
+    table(&mut b, &["VLAN", "Portar"], &rows);
+    section(o, "VLAN", b);
+}
+
+fn routing(o: &mut String, t: &Topology) {
+    let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
+    for n in &t.nodes {
+        let mut add = |dest: String, via: String, dev: String| {
+            routes.push(vec![n.name.clone(), dest, via, dev]);
+        };
+        if n.is_l3() {
+            if let Some(g) = addr(&n.ns.gateway) {
+                add("default".into(), g, String::new());
+            }
+            for r in &n.ns.routes {
+                add(
+                    addr(&r.dest).unwrap_or_default(),
+                    addr(&r.via).unwrap_or_default(),
+                    name(&r.dev).unwrap_or_default(),
+                );
+            }
+            if !n.ns.nat_iface.trim().is_empty() {
+                let std = if n.ns.firewall {
+                    " med standardbrandvägg"
+                } else {
+                    ""
+                };
+                nat.push(vec![
+                    n.name.clone(),
+                    format!(
+                        "källNAT ut genom {}{std}",
+                        name(&n.ns.nat_iface).unwrap_or_default()
+                    ),
+                ]);
+            }
+            for f in &n.ns.forwards {
+                nat.push(vec![
+                    n.name.clone(),
+                    format!(
+                        "port {}/{} vidarebefordras till {} port {}",
+                        f.external,
+                        f.proto.program(),
+                        addr(&f.to).unwrap_or_default(),
+                        f.port()
+                    ),
+                ]);
+            }
+        }
+        let vx = if n.kind.is_switch() {
+            &n.switch.vxlans
+        } else {
+            &n.ns.vxlans
+        };
+        for v in vx {
+            tunnels.push(vec![
+                n.name.clone(),
+                name(&v.name).unwrap_or_default(),
+                v.vni.to_string(),
+                addr(&v.local).unwrap_or_default(),
+                addr(&v.remote).unwrap_or_default(),
+            ]);
+        }
+    }
+    let mut b = String::new();
+    table(&mut b, &["Enhet", "Mål", "Nästa hopp", "Gränssnitt"], &routes);
+    let routers: Vec<&str> = t
+        .nodes
+        .iter()
+        .filter(|n| n.is_l3() && n.ns.forwarding)
+        .map(|n| n.name.as_str())
+        .collect();
+    if !routers.is_empty() {
+        let _ = writeln!(b, "<p>Vidarebefordrar paket: {}.</p>", esc(&routers.join(", ")));
+    }
+    let resolvers: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.nameservers.is_empty())
+        .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
+        .collect();
+    table(&mut b, &["Enhet", "Namnservrar"], &resolvers);
+    table(&mut b, &["Enhet", "NAT"], &nat);
+    table(
+        &mut b,
+        &["Enhet", "VXLAN", "VNI", "Lokal adress", "Fjärradress"],
+        &tunnels,
+    );
+    section(o, "Rutter, NAT och tunnlar", b);
+}
+
+fn dhcp(o: &mut String, t: &Topology) {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        for d in &n.ns.dhcp_servers {
+            rows.push(vec![
+                n.name.clone(),
+                name(&d.iface).unwrap_or_default(),
+                format!(
+                    "{} till {}",
+                    addr(&d.pool_start).unwrap_or_default(),
+                    addr(&d.pool_end).unwrap_or_default()
+                ),
+                addr(&d.gateway).unwrap_or_default(),
+                addrs(&d.dns),
+            ]);
+        }
+        if let Some(r) = &n.ns.dhcp_relay {
+            rows.push(vec![
+                n.name.clone(),
+                names(&r.ifaces),
+                format!("relä till {}", addr(&r.server).unwrap_or_default()),
+                String::new(),
+                String::new(),
+            ]);
+        }
+    }
+    if rows.is_empty() {
+        return;
+    }
+    let mut b = String::new();
+    table(&mut b, &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS"], &rows);
+    section(o, "DHCP", b);
+}
+
+/// nft-text utan kommentarer och utan texter i citattecken, utom namnen på nätets gränssnitt.
+fn clean_nft(text: &str, ifaces: &[String]) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut kept = String::new();
+        let mut rest = line;
+        while let Some(i) = rest.find(['"', '#']) {
+            kept.push_str(&rest[..i]);
+            if rest.as_bytes()[i] == b'#' {
+                rest = "";
+                break;
+            }
+            let Some(len) = rest[i + 1..].find('"') else {
+                rest = "";
+                break;
+            };
+            let word = &rest[i + 1..i + 1 + len];
+            if kept.trim_end().ends_with("comment") {
+                kept.truncate(kept.trim_end().len() - "comment".len());
+            } else if ifaces.iter().any(|x| x == word) {
+                let _ = write!(kept, "\"{word}\"");
+            } else {
+                kept.push_str("\"…\"");
+            }
+            rest = &rest[i + len + 2..];
+        }
+        kept.push_str(rest);
+        if !kept.trim().is_empty() {
+            out.push_str(kept.trim_end());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn firewalls(o: &mut String, t: &Topology) {
+    let ifaces: Vec<String> = t
+        .links
+        .iter()
+        .flat_map(ends)
+        .flat_map(|(ep, peer)| {
+            let port = ifname(t, ep, peer);
+            let subs: Vec<String> = ep.iface.vlans.iter().map(|s| s.name(&port)).collect();
+            std::iter::once(port).chain(subs)
+        })
+        .collect();
+    let mut b = String::new();
+    for n in &t.nodes {
+        let nft = clean_nft(&n.ns.nft, &ifaces);
+        if n.ns.firewall_zones.is_empty() && n.ns.firewall_rules.is_empty() && nft.is_empty() {
+            continue;
+        }
+        let _ = writeln!(b, "<h3>{}</h3>", esc(&n.name));
+        let zones: Vec<Vec<String>> =
+            n.ns.firewall_zones
+                .iter()
+                .map(|z| {
+                    vec![
+                        name(&z.name).unwrap_or_default(),
+                        names(&z.ifaces),
+                        z.policy.label().to_string(),
+                    ]
+                })
+                .collect();
+        table(&mut b, &["Zon", "Gränssnitt", "Standardåtgärd"], &zones);
+        let rules: Vec<Vec<String>> =
+            n.ns.firewall_rules
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    // Beskrivningen byggs av kontrollerade värden.
+                    let mut safe = r.clone();
+                    safe.in_zone = name(&r.in_zone).unwrap_or_default();
+                    safe.out_zone = name(&r.out_zone).unwrap_or_default();
+                    vec![
+                        firewall::describe(&safe, i + 1),
+                        addr(&r.source).unwrap_or_default(),
+                        addr(&r.destination).unwrap_or_default(),
+                    ]
+                })
+                .collect();
+        table(&mut b, &["Regel", "Källa", "Mål"], &rules);
+        if !nft.is_empty() {
+            let _ = writeln!(b, "<pre>{}</pre>", esc(&nft));
+        }
+    }
+    section(o, "Brandväggsregler", b);
+}
+
+/// Uppgifterna om en tjänst som får visas, per slag.
+fn service_details(s: &Service) -> Vec<String> {
+    let mut d = Vec::new();
+    let mut push = |label: &str, value: String| {
+        if !value.is_empty() {
+            d.push(format!("{label}: {value}"));
+        }
+    };
+    match s.kind {
+        ServiceKind::Dns => {
+            push("lyssnar på", addr(&s.listen).unwrap_or_default());
+            push("vidarebefordrar till", addrs(&s.forwarders));
+            for z in &s.zones {
+                let records: Vec<String> = z
+                    .records
+                    .iter()
+                    .filter_map(|r| {
+                        Some(format!(
+                            "{} {} {}",
+                            name(&r.name)?,
+                            r.kind.label(),
+                            name(&r.value)?
+                        ))
+                    })
+                    .collect();
+                if let Some(zone) = name(&z.name) {
+                    push(&format!("zon {zone}"), records.join("; "));
+                }
+            }
+        }
+        ServiceKind::Balancer => {
+            let backends: Vec<String> = s
+                .backends
+                .iter()
+                .filter_map(|b| Some(format!("{} port {}", addr(&b.address)?, b.port())))
+                .collect();
+            push("backends", backends.join(", "));
+            push("metod", s.algorithm.label().to_string());
+        }
+        ServiceKind::Database => {
+            push("databas", name(&s.database).unwrap_or_default());
+            push("tillåtna nät", addrs(&s.allowed_networks));
+        }
+        ServiceKind::Proxy => {
+            push("tillåtna nät", addrs(&s.allowed_networks));
+            push("blockerade domäner", names(&s.blocked_domains));
+        }
+        ServiceKind::Vpn => {
+            push("läge", s.vpn_mode.label().to_string());
+            push("tunneladress", addr(&s.vpn_address).unwrap_or_default());
+            push("nät", addrs(&s.vpn_networks));
+            push("gateway", name(&s.vpn_gateway).unwrap_or_default());
+        }
+        ServiceKind::Ids => {
+            push("läge", s.ids_mode.label().to_string());
+            push("gränssnitt", name(&s.ids_iface).unwrap_or_default());
+            let rules: Vec<String> = s
+                .ids_rules
+                .iter()
+                .filter(|r| r.enabled)
+                .filter_map(|r| {
+                    let port = if r.port == 0 {
+                        String::new()
+                    } else {
+                        format!(" {}", r.port)
+                    };
+                    Some(format!(
+                        "{} ({} {}{port})",
+                        name(&r.name)?,
+                        r.action.label(),
+                        r.proto.label()
+                    ))
+                })
+                .collect();
+            push("regler", rules.join(", "));
+        }
+        // Övriga slag visas bara med motor och port.
+        _ => {}
+    }
+    d
+}
+
+fn services(o: &mut String, t: &Topology) {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        for s in &n.ns.services {
+            let port = if s.port == 0 { s.engine.port() } else { s.port };
+            rows.push(vec![
+                n.name.clone(),
+                s.kind.label().to_string(),
+                s.engine.label().to_string(),
+                if port == 0 {
+                    String::new()
+                } else {
+                    port.to_string()
+                },
+                service_details(s).join(" | "),
+            ]);
+        }
+    }
+    let mut b = String::new();
+    table(
+        &mut b,
+        &["Enhet", "Tjänst", "Program", "Port", "Inställningar"],
+        &rows,
+    );
+    section(o, "Tjänster", b);
+}
+
+/// Modellens hemligheter och fritext, att stryka ur felsökningens meddelanden.
+fn secrets(t: &Topology) -> Vec<String> {
+    let mut v = Vec::new();
+    for n in &t.nodes {
+        for s in &n.ns.services {
+            v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
+            v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
+        }
+        v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
+        v.extend(n.container.command.iter().cloned());
+    }
+    v.push(t.notes.clone());
+    // Standardlösenordet är ingen hemlighet, och mycket korta värden träffar vanlig text.
+    let mut v: Vec<String> = v
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.chars().count() >= 4 && s != "natlabb")
+        .collect();
+    v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    v
+}
+
+fn diagnosis(o: &mut String, t: &Topology) {
+    let secrets = secrets(t);
+    let clean = |s: &str| {
+        secrets
+            .iter()
+            .fold(s.to_string(), |s, x| s.replace(x.as_str(), "[dolt]"))
+    };
+    let checks: Vec<Vec<String>> = validate::validate(t)
+        .iter()
+        .map(|p| {
+            let level = if p.severity == validate::Severity::Error {
+                "Fel"
+            } else {
+                "Varning"
+            };
+            let what = p.node.map(|id| node_name(t, id)).unwrap_or_default();
+            vec![level.to_string(), what, clean(&p.message)]
+        })
+        .collect();
+    let findings: Vec<Vec<String>> = pathtrace::troubleshoot(t, None)
+        .iter()
+        .map(|f| {
+            let what = f.node.map(|id| node_name(t, id)).unwrap_or_default();
+            vec![what, clean(&f.message), clean(&f.fix_text)]
+        })
+        .collect();
+    let mut b = String::new();
+    if checks.is_empty() {
+        b.push_str("<p>Kontrollen av ritningen hittade inga problem.</p>\n");
+    }
+    table(&mut b, &["Nivå", "Enhet", "Kontroll"], &checks);
+    if findings.is_empty() {
+        b.push_str("<p>Felsökningen hittade inga fel.</p>\n");
+    }
+    table(&mut b, &["Enhet", "Fynd", "Förslag"], &findings);
+    b.push_str("<p class=\"muted\">Resultatet bygger på ritningen, inte på ett byggt nät.</p>\n");
+    section(o, "Felsökning", b);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Appliance, DnsRecord, DnsRecordKind, FirewallRule, IdsRule, Route, ServiceEngine, VpnMode, Zone,
+    };
+    use crate::templates;
+
+    fn no_external(h: &str) {
+        for bad in [
+            "<script", "src=", "href=", "url(", "@import", "<link", "http://", "https://",
+        ] {
+            assert!(!h.contains(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_template_gives_a_standalone_report() {
+        for tpl in templates::all() {
+            let t = (tpl.build)();
+            let h = html(&t, "2026-01-02 03:04");
+            assert!(
+                h.starts_with("<!DOCTYPE html>") && h.ends_with("</html>\n"),
+                "{}",
+                tpl.id
+            );
+            for s in [
+                "<svg",
+                "Adressplan",
+                "VLAN",
+                "Rutter",
+                "Brandväggsregler",
+                "Tjänster",
+                "Felsökning",
+            ] {
+                assert!(h.contains(s), "{}: {s}", tpl.id);
+            }
+            assert!(!h.contains("<?xml"));
+            no_external(&h);
+            for n in &t.nodes {
+                assert!(
+                    h.contains(&format!("<td>{}</td>", n.name)),
+                    "{}: {}",
+                    tpl.id,
+                    n.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn content_of_the_company_network() {
+        let t = (templates::all()
+            .into_iter()
+            .find(|x| x.id == "foretagsnat")
+            .unwrap()
+            .build)();
+        let h = html(&t, "idag");
+        for s in [
+            "10.80.1.100/24",
+            "192.0.2.10/24",
+            "10.80.1.0/24",
+            "port 80/tcp vidarebefordras till 10.80.2.10 port 80",
+            "zon foretag.se",
+            "www A 10.80.2.10",
+            "backends: 10.80.2.11 port 80, 10.80.2.12 port 80",
+            "tunneladress: 10.99.0.1/24",
+            "outside -&gt; dmz TCP 80",
+        ] {
+            assert!(h.contains(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn the_lab_file_is_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("natlabb-rapport-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lab = dir.join("lab.json");
+        std::fs::write(&lab, "original").unwrap();
+        let t = Topology::default();
+        assert!(write(&t, &lab, Some(&lab)).is_err());
+        assert_eq!(std::fs::read_to_string(&lab).unwrap(), "original");
+        let out = dir.join("lab.html");
+        write(&t, &out, Some(&lab)).unwrap();
+        assert!(std::fs::read_to_string(&out).unwrap().contains("Labbrapport"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn everything_is_escaped() {
+        let mut t = Topology {
+            name: "<script>alert(1)</script> & \"x\"".into(),
+            ..Topology::default()
+        };
+        let a = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let b = t.add_node(NodeKind::Pc, [100.0, 0.0]);
+        t.node_mut(a).unwrap().name = "<img onerror=x>".into();
+        let l = t.add_link(a, b);
+        t.link_mut(l).unwrap().a.iface.name = "<b>".into();
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["<i>10.0.0.1".into()];
+        t.node_mut(a).unwrap().ns.gateway = "<u>".into();
+        t.node_mut(a).unwrap().ns.nft = "add rule <s> drop".into();
+        let h = html(&t, "<em>");
+        for bad in ["<script", "<img", "<b>", "<i>", "<u>", "<s>", "<em>"] {
+            assert!(!h.contains(bad), "{bad}");
+        }
+        assert!(h.contains("&lt;script&gt;alert(1)"));
+    }
+
+    /// Varje fält i modellen som kan bära ett lösenord, en nyckel eller egen text får en
+    /// igenkännlig hemlighet. Ingen av dem får finnas i rapporten.
+    #[test]
+    fn secrets_never_appear() {
+        let mut t = Topology::default();
+        let mut n = 0;
+        let mut secret = || {
+            n += 1;
+            format!("HEMLIG{n:02}x")
+        };
+        let mut planted = Vec::new();
+        let mut plant = |s: &mut String, v: String| {
+            planted.push(v.clone());
+            *s = v;
+        };
+        let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        plant(&mut t.notes, secret());
+        let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
+        let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
+        let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
+        let gw2 = t.add_appliance(Appliance::Vpn, [300.0, 100.0]);
+        let ids = t.add_appliance(Appliance::Ids, [400.0, 0.0]);
+        let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
+        let ct = t.add_node(NodeKind::Container, [600.0, 0.0]);
+        let az = t.add_node(NodeKind::Azure, [700.0, 0.0]);
+        for (i, id) in [db, web, gw, gw2, ids, vm, ct, az].into_iter().enumerate() {
+            let l = t.add_link(sw, id);
+            t.link_mut(l).unwrap().b.iface.addrs = vec![format!("10.0.0.{}/24", i + 1)];
+        }
+        {
+            let s = &mut t.node_mut(db).unwrap().ns.services[0];
+            plant(&mut s.db_password, secret());
+            plant(&mut s.sql, format!("CREATE ROLE a PASSWORD '{}';", secret()));
+        }
+        plant(&mut t.node_mut(web).unwrap().ns.services[0].page, secret());
+        // Olika IPsec-nycklar ger ett fynd i felsökningen; en ogiltig ger ett i kontrollen.
+        for (id, key) in [(gw, secret()), (gw2, "kort".to_string() + &secret() + " \"")] {
+            let s = &mut t.node_mut(id).unwrap().ns.services[0];
+            s.engine = ServiceEngine::Strongswan;
+            s.vpn_mode = VpnMode::SiteToSite;
+            plant(&mut s.ipsec_psk, key);
+            plant(&mut s.ipsec_proposal, secret());
+        }
+        let mut pattern = String::new();
+        plant(&mut pattern, secret());
+        t.node_mut(ids).unwrap().ns.services[0].ids_rules.push(IdsRule {
+            name: "regel".into(),
+            pattern,
+            ..IdsRule::default()
+        });
+        let v = &mut t.node_mut(vm).unwrap().vm;
+        plant(&mut v.password, secret());
+        plant(&mut v.extra_args, format!("-object secret,data={}", secret()));
+        plant(&mut v.disk, format!("/tmp/{}.qcow2", secret()));
+        let mut arg = String::new();
+        plant(&mut arg, format!("--token={}", secret()));
+        t.node_mut(ct).unwrap().container.command = vec![arg];
+        let a = &mut t.node_mut(az).unwrap().azure;
+        plant(&mut a.subscription, secret());
+        plant(&mut a.remote_pubkey, secret());
+        let nft = format!(
+            "table inet x {{ # {}\n chain c {{ log prefix \"{}\" drop comment \"{}\"\n  iifname \"eth0\" accept\n }}\n}}",
+            secret(),
+            secret(),
+            secret()
+        );
+        planted.extend(
+            nft.split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| w.starts_with("HEMLIG"))
+                .map(String::from),
+        );
+        t.node_mut(gw).unwrap().ns.nft = nft;
+        // Vanliga fält finns kvar.
+        t.node_mut(web).unwrap().ns.routes.push(Route {
+            dest: "10.9.0.0/24".into(),
+            via: "10.0.0.3".into(),
+            dev: String::new(),
+        });
+        t.node_mut(gw)
+            .unwrap()
+            .ns
+            .firewall_rules
+            .push(FirewallRule::default());
+        t.node_mut(db).unwrap().ns.services.push(Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Dnsmasq,
+            zones: vec![Zone {
+                name: "lab.se".into(),
+                records: vec![DnsRecord {
+                    kind: DnsRecordKind::A,
+                    name: "www".into(),
+                    value: "10.0.0.2".into(),
+                    priority: 0,
+                }],
+                ..Zone::default()
+            }],
+            ..Service::default()
+        });
+
+        let h = html(&t, "idag");
+        assert!(planted.len() >= 18, "{}", planted.len());
+        for s in &planted {
+            assert!(!h.contains(s.as_str()), "{s} läckte");
+        }
+        // Inte heller någon del med märket, i någon form.
+        assert!(!h.contains("HEMLIG"));
+        assert!(h.contains("iifname &quot;eth0&quot; accept"));
+        assert!(h.contains("10.9.0.0/24") && h.contains("www A 10.0.0.2"));
+    }
+}
