@@ -8,7 +8,8 @@
 //! testerna inte krockar med varandra eller med nät som redan finns.
 #![allow(dead_code)]
 
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::Duration;
 
 use natlabb::model::{Iface, LinkId, NodeId, NodeKind, Topology};
@@ -391,4 +392,38 @@ pub fn alias_of(ns_name: Option<&str>, link: &str) -> Option<String> {
 /// Finns OVS-bryggan?
 pub fn ovs_bridge_exists(name: &str) -> bool {
     run(&["ovs-vsctl", "--timeout=10", "br-exists", name]).ok
+}
+
+/// En `tcpdump` som har börjat lyssna.
+pub struct Dump {
+    child: Child,
+    err: BufReader<ChildStderr>,
+    head: String,
+}
+
+/// Väntar tills `tcpdump` har börjat lyssna, så att trafiken efteråt syns även
+/// på en långsam dator. Processen måste ha stdout och stderr som rör.
+pub fn listening(mut child: Child) -> Dump {
+    let mut err = BufReader::new(child.stderr.take().expect("stderr saknas"));
+    let mut head = String::new();
+    while err.read_line(&mut head).unwrap_or(0) > 0 {
+        if head.contains("listening on") {
+            return Dump { child, err, head };
+        }
+    }
+    let _ = child.wait();
+    panic!("tcpdump startade inte: {head}");
+}
+
+impl Dump {
+    /// Väntar tills `tcpdump` är klar och ger allt den skrev.
+    pub fn text(mut self) -> String {
+        let mut out = String::new();
+        if let Some(mut o) = self.child.stdout.take() {
+            let _ = o.read_to_string(&mut out);
+        }
+        let _ = self.err.read_to_string(&mut self.head);
+        let _ = self.child.wait();
+        out + &self.head
+    }
 }

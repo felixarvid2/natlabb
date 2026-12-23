@@ -106,16 +106,10 @@ fn nat_hides_the_lan_and_forwards_a_port() {
     assert!(ping.ok, "datorn bakom NAT nådde inte servern: {}", ping.text());
 
     // 2. Servern ser routerns WAN-adress, inte den privata adressen.
-    let dump = capture_icmp(&format!("{p}s"), "eth0");
-    std::thread::sleep(std::time::Duration::from_millis(400));
+    let dump = listening(capture_icmp(&format!("{p}s"), "eth0"));
     let ping = ping_ok(&format!("{p}c"), "203.0.113.10");
     assert!(ping.ok, "datorn bakom NAT nådde inte servern: {}", ping.text());
-    let o = dump.wait_with_output().unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
+    let text = dump.text();
     assert!(
         text.contains("203.0.113.1 > 203.0.113.10"),
         "servern såg inte routerns WAN-adress: {text}"

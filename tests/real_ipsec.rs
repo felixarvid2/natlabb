@@ -349,16 +349,10 @@ fn ipsec_tunnel_carries_esp_between_two_gateways() {
 
     // Trafiken gick genom tunneln, inte förbi den: på kabeln syns ESP, inte
     // ICMP-paketet.
-    let dump = capture("ipsecgw1", "eth1");
-    std::thread::sleep(Duration::from_millis(400));
+    let dump = listening(capture("ipsecgw1", "eth1"));
     let p = ping_ok("ipsecpc1", "10.87.2.10");
     assert!(p.ok, "pc1 når inte pc2 genom tunneln: {}\n{}", p.text(), diag(&t));
-    let o = dump.wait_with_output().unwrap();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
+    let text = dump.text();
     assert!(
         text.contains("ESP"),
         "kabeln visade inget ESP-paket: {text}\n{}",

@@ -118,8 +118,11 @@ fn wait_alerts(
 /// Finns kö-regeln i routerns namnrymd, som nft-tabellen `natlabb_ids` eller
 /// (när kärnan saknar `nft_queue`) som iptables-kedjan `NATLABB_IDS`?
 fn queue_rule_exists(router: &str) -> bool {
+    nft_rule_exists(router) || ns(router, &["iptables", "-w", "-S", "NATLABB_IDS"]).ok
+}
+
+fn nft_rule_exists(router: &str) -> bool {
     ns(router, &["nft", "list", "table", "ip", ids::TABLE]).ok
-        || ns(router, &["iptables", "-w", "-S", "NATLABB_IDS"]).ok
 }
 
 /// Kontrollerar IDS-läget och IPS-läget för en motor.
@@ -181,6 +184,14 @@ fn check_engine(test: &str, prefix: &str, engine: ServiceEngine) {
         queue_rule_exists(&router),
         "{label} (IPS): kö-regeln saknas i {router}"
     );
+    // Reservvägen med iptables får inte dölja att nft-regeln inte gick in: på
+    // en dator utan iptables skulle IPS då inte fungera alls.
+    if run(&["modprobe", "nft_queue"]).ok {
+        assert!(
+            nft_rule_exists(&router),
+            "{label} (IPS): kärnan har nft_queue, men regeln ligger inte i nft-tabellen"
+        );
+    }
     assert!(
         ping_fails(&client, "10.77.2.2"),
         "{label} (IPS): pingen ska stoppas"

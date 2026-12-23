@@ -3,6 +3,7 @@
 ## Kommande
 
 - På system utan `apt` visar Nätlabb vilka program du behöver installera själv, i stället för att köra `apt-get` och misslyckas. Är Nätlabb installerat med `lpkg` står det hur du uppdaterar.
+- Rättat: IPS (Suricata och Snort) fungerar även på datorer utan `iptables`. Regeln för `nft` var felskriven, så bara reservvägen med `iptables` fungerade.
 
 ## 0.8.0
 
