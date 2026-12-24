@@ -174,6 +174,7 @@ pub struct App {
     pub(super) ai: ai_feat::AiState,
     pub(super) tr: trace_feat::TraceState,
     pub(super) speed: speedtest_feat::SpeedState,
+    pub(super) term: kommandorad_feat::TermState,
     pub(super) cap: capture_feat::CapState,
     pub(super) mode: Mode,
     /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
@@ -296,6 +297,7 @@ impl App {
             ai: ai_feat::AiState::default(),
             tr: trace_feat::TraceState::default(),
             speed: Default::default(),
+            term: Default::default(),
             cap: capture_feat::CapState::default(),
             mode,
             pending_since,

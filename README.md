@@ -1458,6 +1458,185 @@ AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `n
 
 Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara assistenten du själv kopplar in läser uppgifterna. Vad [AI-assistenten](#ai-assistenten) i programmet skickar står ovan.
 
+## Kommandorad (IOS-lik)
+
+Routrar och switchar har en kommandorad som beter sig ungefär som den på nätutrustning. Öppna den genom att högerklicka på enheten och välja **Kommandorad**, med knappen **Kommandorad** i inspektorn, eller i ett skal:
+
+```
+sudo natlabb kommandorad lab.json r1            # skriv kommandon; Tab, ? och pil upp fungerar
+sudo natlabb kommandorad lab.json r1 < kommandon.txt
+```
+
+Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#`) och underlägena för gränssnitt, undergränssnitt, VLAN, `router ospf|bgp|rip`, DHCP-pool, VRF och linje. `enable`, `disable`, `configure terminal`, `exit`, `end`, `do` och `no` fungerar, entydiga förkortningar likaså (`sh ip int br`), `?` hjälper var som helst på raden och Tab skriver ut ordet. `| include`, `| exclude`, `| begin` och `| section` filtrerar. Ett helt block går att klistra in; fel rapporteras med radnummer.
+
+- `show` läser det **byggda** nätet. Är inget byggt säger kommandot det; `show running-config` kommer ur ritningen och fungerar ändå. Lösenord visas som `[dold]`. `ping` och `traceroute` körs från enheten (inte från en switch, som saknar adress).
+- `configure` ändrar **ritningen**, med samma kontroller som inspektorn. I fönstret är en konfigurationssession ett ångra-steg (Ctrl+Z), och i läget Bygg direkt byggs ändringen. I skalet sparas filen vid `write memory`; med `--bygg` byggs skillnaden också i nätet. Skalet utgår från att det byggda nätet (om enheten finns) stämmer med filen när det startar. `--yes` godkänner riskfyllda ändringar utan fråga. `--lasning` öppnar kommandoraden för bara läsning.
+- Gränssnitten heter som i Nätlabb (`eth0`, `v-pc1`) men går också att skriva `Gi0/0`, `Fa0/0` eller `e0/0`: `ethN` är `Gi0/N`, övriga portar får de lägsta lediga numren i namnordning. Bond heter `Po1`, `Po2`.
+- Det som inte finns svarar `Stöds inte i Nätlabb`. Bland annat access-listor (Nätlabbs brandvägg håller reda på förbindelser, så en access-lista går inte att översätta troget; `show access-lists` visar brandväggens regler), VLAN-namn, `description`, SVI:er på switchar, `standby`/`vrrp`, VPN och lösenord för kommandoraden. `ip nat inside source list` NAT:ar all trafik ut genom gränssnittet, oavsett listan. Ett spanning tree gäller hela switchen.
+
+<!-- kommandon: genereras ur src/ios/table.rs; testet ios::tests::readme_tabellen_ar_aktuell kontrollerar -->
+| Kommando | Läge | Enhet | Vad det gör |
+| --- | --- | --- | --- |
+| `enable` | >, # | båda | Privilegierat läge (#) |
+| `disable` | # | båda | Tillbaka till användarläget (>) |
+| `configure terminal` | # | båda | Ändra ritningen |
+| `exit` | >, # | båda | Stäng kommandoraden |
+| `logout` | >, # | båda | Stäng kommandoraden |
+| `exit` | alla config-lägen | båda | Ett läge upp |
+| `end` | alla config-lägen | båda | Tillbaka till # |
+| `do <line>` | alla config-lägen | båda | Kör ett kommando från # härifrån |
+| `write [memory]` | # | båda | Spara labbfilen |
+| `copy running-config startup-config` | # | båda | Spara labbfilen |
+| `terminal length <num>` | >, # | båda | Ingen verkan: allt visas på en gång |
+| `ping <host> [repeat <num>]` | >, # | båda | Skicka ICMP från enheten |
+| `traceroute <host>` | >, # | båda | Visa vägen till en adress |
+| `show version` | >, # | båda | Enheten och programmets version |
+| `show history` | >, # | båda | Raderna du har skrivit |
+| `show running-config` | # | båda | Ritningens inställningar för enheten |
+| `show ip interface brief` | >, # | båda | Gränssnitt, adresser och läge |
+| `show ipv6 interface brief` | >, # | båda | Gränssnitt och IPv6-adresser |
+| `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
+| `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
+| `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |
+| `show ip route [vrf <name>]` | >, # | router | Routingtabellen |
+| `show ipv6 route` | >, # | router | Routingtabellen för IPv6 |
+| `show arp` | >, # | router | ARP-tabellen |
+| `show ip arp` | >, # | router | ARP-tabellen |
+| `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
+| `show vlan [brief]` | >, # | switch | VLAN och deras portar |
+| `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
+| `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
+| `show ip bgp summary` | >, # | router | BGP-sessionerna |
+| `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
+| `show etherchannel summary` | >, # | båda | Bond och deras kablar |
+| `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
+| `show access-lists` | >, # | router | Brandväggens regler |
+| `show ip access-lists` | >, # | router | Brandväggens regler |
+| `show standby [brief]` | >, # | router | VRRP-grupperna (virtuell gateway) |
+| `show vrrp [brief]` | >, # | router | VRRP-grupperna |
+| `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
+| `show ip dhcp pool` | >, # | router | DHCP-poolerna |
+| `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
+| `show monitor session` | >, # | switch | Portspeglingen |
+| `show vrf` | >, # | router | VRF:erna och deras gränssnitt |
+| `hostname <name>` | config | båda | Byt namn på enheten |
+| `interface <if>` | config | båda | Ställ in ett gränssnitt |
+| `vlan <num>` | config | switch | VLAN (finns när en port använder det) |
+| `ip route <ip> <ip> <ip>` | config | router | Statisk rutt via nästa hopp |
+| `ip route <ip> <ip> <if>` | config | router | Statisk rutt ut genom ett gränssnitt |
+| `no ip route <ip> <ip>` | config | router | Ta bort rutter till nätet |
+| `no ip route <ip> <ip> <ip>` | config | router | Ta bort en statisk rutt |
+| `no ip route <ip> <ip> <if>` | config | router | Ta bort en statisk rutt |
+| `ipv6 route <prefix6> <ip6>` | config | router | Statisk IPv6-rutt |
+| `no ipv6 route <prefix6> <ip6>` | config | router | Ta bort en IPv6-rutt |
+| `ip routing` | config | router | Vidarebefordra IPv4 mellan näten |
+| `no ip routing` | config | router | Vidarebefordra inte |
+| `ipv6 unicast-routing` | config | router | Slå på IPv6 och vidarebefordran |
+| `ip default-gateway <ip>` | config | router | Standardgateway |
+| `no ip default-gateway` | config | router | Ta bort standardgatewayen |
+| `router ospf <num>` | config | router | OSPF |
+| `no router ospf <num>` | config | router | Stäng av OSPF |
+| `router bgp <num>` | config | router | BGP |
+| `no router bgp <num>` | config | router | Stäng av BGP |
+| `router rip` | config | router | RIP version 2 |
+| `no router rip` | config | router | Stäng av RIP |
+| `vrf definition <name>` | config | router | Skapa en VRF |
+| `ip vrf <name>` | config | router | Skapa en VRF |
+| `no vrf definition <name>` | config | router | Ta bort en VRF |
+| `no ip vrf <name>` | config | router | Ta bort en VRF |
+| `ip nat inside source list <name> interface <if> overload` | config | router | NAT ut genom gränssnittet |
+| `no ip nat inside source list <name> interface <if> overload` | config | router | Stäng av NAT |
+| `ip nat inside source static {tcp\|udp} <ip> <num> interface <if> <num>` | config | router | Portvidarebefordran in |
+| `no ip nat inside source static {tcp\|udp} <ip> <num> interface <if> <num>` | config | router | Ta bort en portvidarebefordran |
+| `ip dhcp pool <name>` | config | router | DHCP-pool |
+| `no ip dhcp pool <name>` | config | router | Ta bort DHCP-poolen |
+| `ip dhcp excluded-address <ip> [<ip>]` | config | router | Adresser poolen inte delar ut |
+| `ip dhcp snooping` | config | switch | Kasta DHCP-svar från obetrodda portar |
+| `no ip dhcp snooping` | config | switch | Stäng av DHCP snooping |
+| `ip name-server <ip> [<ip>]` | config | router | Enhetens namnservrar |
+| `no ip name-server` | config | router | Inga namnservrar |
+| `ntp server <ip>` | config | router | Synka mot en tidsserver |
+| `no ntp server <ip>` | config | router | Sluta synka mot servern |
+| `logging host <ip>` | config | router | Skicka loggar till servern |
+| `no logging host` | config | router | Skicka inga loggar |
+| `spanning-tree mode {pvst\|rapid-pvst}` | config | switch | STP eller RSTP |
+| `spanning-tree vlan <vlans>` | config | switch | Slå på spanning tree |
+| `no spanning-tree vlan <vlans>` | config | switch | Stäng av spanning tree |
+| `spanning-tree vlan <vlans> priority <num>` | config | switch | Bryggprioritet |
+| `spanning-tree vlan <vlans> forward-time <num>` | config | switch | Forward delay i sekunder |
+| `monitor session <num> source interface <if> [{rx\|tx\|both}]` | config | switch | Spegla en port |
+| `monitor session <num> destination interface <if>` | config | switch | Porten som får kopiorna |
+| `no monitor session <num>` | config | switch | Ta bort speglingen |
+| `line {console\|vty} <num> [<num>]` | config | båda | Linje (inget går att ställa in där) |
+| `ip address <ip> <ip> [secondary]` | config-if | router | Adress och nätmask |
+| `no ip address` | config-if | router | Ta bort IPv4-adresserna |
+| `ipv6 address <prefix6>` | config-if | router | IPv6-adress med prefix |
+| `no ipv6 address` | config-if | router | Ta bort IPv6-adresserna |
+| `shutdown` | config-if | båda | Stäng av porten |
+| `no shutdown` | config-if | båda | Slå på porten |
+| `mtu <num>` | config-if | båda | MTU i byte |
+| `vrf forwarding <name>` | config-if | router | Lägg gränssnittet i en VRF |
+| `ip vrf forwarding <name>` | config-if | router | Lägg gränssnittet i en VRF |
+| `no vrf forwarding` | config-if | router | Tillbaka till den vanliga tabellen |
+| `no ip vrf forwarding` | config-if | router | Tillbaka till den vanliga tabellen |
+| `encapsulation dot1q <num>` | config-if | router | Undergränssnittets VLAN |
+| `ip helper-address <ip>` | config-if | router | Skicka DHCP vidare till servern |
+| `no ip helper-address <ip>` | config-if | router | Sluta skicka DHCP vidare |
+| `ip ospf cost <num>` | config-if | router | Kostnad i OSPF |
+| `ip ospf <num> area <host>` | config-if | router | Gränssnittet i en OSPF-area |
+| `ip nat {inside\|outside}` | config-if | router | Behövs inte: se ip nat inside source |
+| `switchport mode {access\|trunk}` | config-if | switch | Access- eller trunkport |
+| `no switchport mode` | config-if | switch | Portens vanliga VLAN-läge |
+| `switchport access vlan <num>` | config-if | switch | Portens VLAN |
+| `no switchport access vlan` | config-if | switch | Tillbaka till VLAN 1 |
+| `switchport trunk allowed vlan <vlans>` | config-if | switch | VLAN som får gå i trunken |
+| `switchport trunk allowed vlan {add\|remove} <vlans>` | config-if | switch | Lägg till eller ta bort VLAN i trunken |
+| `switchport trunk native vlan <num>` | config-if | switch | Otaggat VLAN i trunken |
+| `no switchport trunk native vlan` | config-if | switch | Inget otaggat VLAN |
+| `switchport port-security` | config-if | switch | Bara kända MAC-adresser |
+| `switchport port-security maximum <num>` | config-if | switch | Högst så många adresser |
+| `switchport port-security mac-address sticky` | config-if | switch | Lärda adresser ligger kvar |
+| `switchport port-security mac-address <mac>` | config-if | switch | En tillåten adress |
+| `switchport port-security violation {protect\|restrict\|shutdown}` | config-if | switch | Vad en främmande adress leder till |
+| `no switchport port-security` | config-if | switch | Stäng av port security |
+| `spanning-tree cost <num>` | config-if | switch | Portens kostnad |
+| `spanning-tree port-priority <num>` | config-if | switch | Portens prioritet |
+| `channel-group <num> mode {active\|passive}` | config-if | båda | LACP-bond med kablarna mot samma enhet |
+| `no channel-group` | config-if | båda | Vanliga kablar igen |
+| `dot1x port-control auto` | config-if | switch | Kräv 802.1X-inloggning |
+| `no dot1x port-control` | config-if | switch | Inget krav på inloggning |
+| `ip dhcp snooping trust` | config-if | switch | Betrodd port |
+| `no ip dhcp snooping trust` | config-if | switch | Obetrodd port |
+| `ip dhcp snooping limit rate <num>` | config-if | switch | Paket per sekund (gäller hela switchen) |
+| `network <ip> <ip> area <host>` | router ospf | router | Gränssnitten i nätet deltar |
+| `no network <ip> <ip> area <host>` | router ospf | router | Gränssnitten i nätet deltar inte |
+| `router-id <ip>` | router ospf | router | Router-id |
+| `passive-interface <if>` | router ospf | router | Annonsera men sök inga grannar |
+| `no passive-interface <if>` | router ospf | router | Sök grannar igen |
+| `default-information originate` | router ospf | router | Annonsera standardrutten |
+| `no default-information originate` | router ospf | router | Annonsera inte standardrutten |
+| `neighbor <host> remote-as <num>` | router bgp | router | Grannens AS |
+| `neighbor <host> next-hop-self` | router bgp | router | Sätt egen adress som nästa hopp |
+| `neighbor <host> password <name>` | router bgp | router | Sessionens lösenord |
+| `no neighbor <host>` | router bgp | router | Ta bort grannen |
+| `network <ip> mask <ip>` | router bgp | router | Annonsera nätet |
+| `no network <ip> mask <ip>` | router bgp | router | Sluta annonsera nätet |
+| `network <prefix6>` | router bgp | router | Annonsera IPv6-nätet |
+| `bgp router-id <ip>` | router bgp | router | Router-id |
+| `redistribute {connected\|ospf}` | router bgp | router | Annonsera anslutna nät eller OSPF:s |
+| `no redistribute {connected\|ospf}` | router bgp | router | Sluta annonsera dem |
+| `network <ip>` | router rip | router | Gränssnitten i nätet deltar |
+| `no network <ip>` | router rip | router | Gränssnitten i nätet deltar inte |
+| `passive-interface <if>` | router rip | router | Annonsera men skicka inget här |
+| `no passive-interface <if>` | router rip | router | Skicka uppdateringar här igen |
+| `timers basic <num>` | router rip | router | Sekunder mellan uppdateringarna |
+| `version 2` | router rip | router | Alltid version 2 här |
+| `no auto-summary` | router rip | router | Näten slås aldrig ihop här |
+| `network <ip> <ip>` | dhcp-config | router | Poolens nät och mask |
+| `default-router <ip>` | dhcp-config | router | Klienternas gateway |
+| `dns-server <ip> [<ip>]` | dhcp-config | router | Klienternas DNS-servrar |
+| `lease <num> [<num>] [<num>]` | dhcp-config | router | Lånetid: dagar, timmar, minuter |
+
 ## Kommandoraden
 
 ```
@@ -1483,6 +1662,7 @@ natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
+natlabb kommandorad FIL ENHET        # Kommandorad (IOS-lik) mot en router eller switch
 natlabb mcp                          # MCP-server för AI-assistenter (se ovan)
 natlabb ai FIL "FRÅGA"               # AI-assistenten på en topologifil (se ovan)
 natlabb azure status|login|list      # Azure: inloggning och dina VM:ar

@@ -98,6 +98,8 @@ pub struct AzureUi<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
+    /// Kommandoraden (IOS-lik) på en router eller switch.
+    Kommandorad(NodeId),
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -1195,6 +1197,14 @@ fn node_view(
     }
 
     ui.add_space(10.0);
+    if topo.node(id).is_some_and(|n| crate::ios::has_cli(n.kind))
+        && ui
+            .button("Kommandorad")
+            .on_hover_text("Kommandorad (IOS-lik)")
+            .clicked()
+    {
+        actions.push(InspectorAction::Kommandorad(id));
+    }
     if ui.button("Ta bort enheten").clicked() {
         remove = true;
     }

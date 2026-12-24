@@ -277,6 +277,25 @@ enum Command {
         #[arg(long, requires = "handledare")]
         lektion: Option<String>,
     },
+    /// Kommandorad (IOS-lik) mot en router eller switch i FIL.
+    ///
+    /// På en terminal fungerar Tab, ? och pil upp; annars läses kommandona
+    /// från stdin. show läser det byggda nätet (kräver sudo), configure
+    /// ändrar ritningen, och filen sparas vid write memory.
+    #[command(verbatim_doc_comment)]
+    Kommandorad {
+        file: PathBuf,
+        device: String,
+        /// Bara läsning: configure och write nekas.
+        #[arg(long = "lasning")]
+        read_only: bool,
+        /// Bygg ändringen i det byggda nätet vid write memory (kräver root).
+        #[arg(long = "bygg", conflicts_with = "read_only")]
+        build: bool,
+        /// Med --bygg: godkänn riskfyllda och borttagande ändringar utan att fråga.
+        #[arg(long, requires = "build")]
+        yes: bool,
+    },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
@@ -1199,6 +1218,22 @@ mod natlabb_cli {
                     None => println!("{json}"),
                 }
                 Ok(())
+            }
+            Command::Kommandorad {
+                file,
+                device,
+                read_only,
+                build,
+                yes,
+            } => {
+                let mut apply_from =
+                    |old: &Topology| apply(&file, false, false, false, Some(old.clone()), yes);
+                natlabb::ios_shell::run(
+                    &file,
+                    &device,
+                    natlabb::ios_shell::Options { read_only },
+                    build.then_some(&mut apply_from),
+                )
             }
             Command::Mcp => natlabb::mcp::run(),
             Command::Ai {

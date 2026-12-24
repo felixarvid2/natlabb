@@ -1159,6 +1159,7 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   variabler), Arkiv-menyn, `natlabb export|import` och MCP-verktyget natlabb_export. Testat med tur och retur, egna
   exempelfiler, alla mallar och läckagetest. Varken containerlab eller ansible-playbook finns här: exporten är inte körd mot
   dem (--syntax-check körs i testet om ansible-playbook finns). Inget kärnberoende, så inget riktigt test.
-- [ ] (claimed: claude) Cisco-lik kommandorad.
+- [x] Cisco-lik kommandorad.
   Terminal på routrar och switchar med lägena user, privileged och config, förkortningar, `?` och Tab. `show` läser det byggda
   nätet, och `configure` ändrar ritningen (går att ångra). Kommandon som inte stöds säger det.
+  Klart: Kommandorad (IOS-lik) på routrar och switchar: motorn i `src/ios/` (en kommandotabell för hjälp, Tab, körning och README), `show` mot det byggda nätet, `configure` som ändrar ritningen (ett ångra-steg per session), fönster i programmet och `natlabb kommandorad FIL ENHET`. Gränser: access-listor, VLAN-namn, `description`, SVI, `standby`/`vrrp` (bara `show`), VRF-routing, DHCP-klient och linjelösenord svarar "Stöds inte"; skalet utgår från att ett befintligt nät stämmer med filen. `tests/real_ios.rs` har körts med `NATLABB_REAL=1` på kärna 6.8 och 7.0 (router på en pinne, show, ändring byggd som diff och via skalet); OSPF/BGP/RIP-, NAT-, bond- och DHCP-visningarna är bara enhetstestade. Fönstret är provat under Xvfb (högerklick, show, konfiguration, Tab, Ctrl+Z); inklistring är bara enhetstestad.
