@@ -306,7 +306,7 @@ fn var_name(what: &str, node: &str, nr: usize) -> String {
 
 fn node_ifaces(t: &Topology, n: &Node) -> BTreeSet<String> {
     let mut v = BTreeSet::new();
-    for l in t.links_of(n.id) {
+    for l in t.links_of(n.id).filter(|l| !l.is_radio()) {
         let Some((e, _)) = l.ends_for(n.id) else { continue };
         if !ifname_ok(&e.iface.name) {
             continue;
@@ -323,7 +323,7 @@ fn node_ifaces(t: &Topology, n: &Node) -> BTreeSet<String> {
 /// tolkade och skrivs om, så ingen fri text når skalet.
 fn net_script(t: &Topology, n: &Node, nft: bool) -> String {
     let mut x = format!("#!/bin/sh\n# Nätlabb: nätet på {}.\nset -e\n", n.name);
-    for l in t.links_of(n.id) {
+    for l in t.links_of(n.id).filter(|l| !l.is_radio()) {
         let Some((e, _)) = l.ends_for(n.id) else { continue };
         let i = &e.iface;
         if !ifname_ok(&i.name) {
@@ -707,11 +707,8 @@ fn add_services(
     let daemons = frr::configs(t, n);
     if !daemons.is_empty() {
         p.packages.insert("frr".into());
-        let secret =
-            n.ns.routing
-                .bgp
-                .iter()
-                .any(|b| b.neighbors.iter().any(|x| !x.password.is_empty()));
+        let secret = crate::vrf::bgp_instances(n).any(|b| b.neighbors.iter().any(|x| !x.password.is_empty()));
+        let isis_secret = n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty());
         for (daemon, conf) in daemons {
             if daemon != "zebra" {
                 let restart = p.handler("frr");
@@ -734,7 +731,7 @@ fn add_services(
                 c,
                 "0640",
                 "frr",
-                secret && daemon == "bgpd",
+                (secret && daemon == "bgpd") || (isis_secret && daemon == "isisd"),
             );
             p.service.push(task);
         }
@@ -755,8 +752,14 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             ifaces().any(|i| i.dhcp || !i.auto6.is_off()),
         ),
         ("802.1X", ifaces().any(|i| i.eap.is_some())),
+        ("PPPoE", n.ns.pppoe.is_some() || n.ns.pppoe_server.is_some()),
+        ("trådlös accesspunkt", n.ns.ap.is_some()),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
+        (
+            "internetlänkar och regler",
+            n.ns.wan.is_some() || !n.ns.policy.is_empty(),
+        ),
         ("namnservrar", !n.ns.nameservers.is_empty()),
         ("VXLAN", !n.ns.vxlans.is_empty()),
     ]
@@ -772,6 +775,25 @@ pub fn export(t: &Topology) -> Bundle {
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
     let mut secrets: Vec<(String, String)> = Vec::new();
+    // Playbooken sätter inte upp EVPN (bryggorna och VXLAN): det tas bort och
+    // sägs.
+    for n in &mut work.nodes {
+        if n.ns.routing.evpn.take().is_some() {
+            skipped.push(format!(
+                "{}: EVPN (bryggor, VXLAN och BGP EVPN följde inte med)",
+                n.name
+            ));
+        }
+    }
+    // Playbooken sätter inte upp VRF: det tas bort och sägs.
+    let ids: Vec<_> = work.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
+    for (id, name) in ids {
+        if crate::vrf::strip(&mut work, id) {
+            skipped.push(format!(
+                "{name}: VRF (gränssnitten i VRF:er får ingen adress, VRF-rutter och routing per VRF följde inte med)"
+            ));
+        }
+    }
     for n in &mut work.nodes {
         let name = n.name.clone();
         let mut mark = |v: &mut String, what: &str, nr: usize| {
@@ -783,6 +805,11 @@ pub fn export(t: &Topology) -> Bundle {
             if crate::monitor::is_agent(svc) {
                 mark(&mut svc.community, "snmp_community", i);
             }
+        }
+        if let Some(i) = &mut n.ns.routing.isis
+            && !i.password.is_empty()
+        {
+            mark(&mut i.password, "isis_losenord", 0);
         }
         for (i, x) in
             n.ns.routing

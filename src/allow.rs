@@ -446,9 +446,17 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
-    // Det här programmet självt, bara som RSTP- eller snoopingtjänsten och bara
-    // på datorn.
+    // Det här programmet självt: som RSTP- eller snoopingtjänsten på datorn,
+    // eller för att skapa och ta bort simulerade radiokort i en nods namnrymd.
     if *first == crate::rstpd::exe() {
+        if argv.get(1).is_some_and(|c| c == crate::wifi::COMMAND) {
+            need_ns(ctx, "radiokort")?;
+            return if crate::wifi::args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("wifi-radio tar add eller del och ett radiokort som heter nl-NOD".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -514,6 +522,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // Feltestet stoppar en routingdemon i en nods namnrymd.
             [f, p] if f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             [z, f, p] if z == "-0" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
+            // ... eller kraschar den.
+            [k, f, p] if k == "-9" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             _ => Err(
                 "pkill får bara köras som `pkill -F PID-FIL` eller `pkill -0 -F PID-FIL` mot en pid-fil under /run/natlabb/dhcp eller /run/natlabb/svc"
                     .into(),
@@ -529,9 +539,12 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::BIND_DIR
                     || d == crate::frr::RUN_DIR
                     || d == crate::vrrp::RUN_DIR
+                    || d == crate::wan::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || d == crate::dot1x::RUN_DIR
+                    || d == crate::pppoe::RUN_DIR
+                    || d == crate::wifi::RUN_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
@@ -669,6 +682,7 @@ fn deny_flags(prog: &str, args: &[String], deny: &[&str]) -> R {
 // ---------------------------------------------------------------- ip
 
 const LINK_TYPES: &[&str] = &[
+    "vrf",
     "veth",
     "bridge",
     "vxlan",
@@ -715,6 +729,7 @@ fn ip(ctx: Ctx, args: &[String]) -> R {
         "route" | "r" | "ro" | "rou" | "rout" => ip_route(ctx, rest),
         "neigh" | "neighbor" | "neighbour" | "n" | "nei" | "neig" => ip_neigh(ctx, rest),
         "tuntap" | "tap" => ip_tuntap(ctx, rest),
+        "rule" => ip_rule(ctx, rest),
         other => Err(format!("ip {} är inte tillåtet", short(other))),
     }
 }
@@ -810,6 +825,9 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
             if !rest.iter().any(|a| a == "type") {
                 return Err("ip link add saknar type".into());
             }
+            if rest.iter().any(|a| a == "vrf") {
+                return ip_vrf_add(ctx, rest);
+            }
             Ok(())
         }
         "del" | "delete" => {
@@ -848,6 +866,22 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
     }
 }
 
+/// En VRF skapas bara i en namnrymd, i den form planen skriver och med ett
+/// tabellnummer ur VRF:ernas område.
+fn ip_vrf_add(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ["name", name, "type", "vrf", "table", table] = a.as_slice() else {
+        return Err("en VRF skapas som `ip link add name NAMN type vrf table NUMMER`".into());
+    };
+    need_ns(ctx, "en VRF")?;
+    crate::vrf::check_name(name)?;
+    let range = crate::vrf::FIRST_TABLE..=crate::vrf::LAST_TABLE;
+    if !table.parse::<u32>().is_ok_and(|t| range.contains(&t)) {
+        return Err(format!("VRF-tabellen {} är inte tillåten", short(table)));
+    }
+    Ok(())
+}
+
 fn ip_addr(ctx: Ctx, args: &[String]) -> R {
     let verb = args.first().map(String::as_str).unwrap_or("show");
     let rest = if args.is_empty() { args } else { &args[1..] };
@@ -875,6 +909,58 @@ fn ip_addr(ctx: Ctx, args: &[String]) -> R {
         }
         other => Err(format!("ip addr {} är inte tillåtet", short(other))),
     }
+}
+
+/// `ip rule`: läsa var som helst, men lägga till och ta bort bara i en
+/// namnrymd och bara i de former planen skriver (egna tabeller och
+/// prioriteter).
+fn ip_rule(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let rest = match a.as_slice() {
+        [] => return Ok(()),
+        ["show" | "list" | "ls", rest @ ..] => {
+            return rest.iter().try_for_each(|t| need_tok(t));
+        }
+        ["add" | "del", rest @ ..] => rest,
+        _ => return Err("ip rule tar show, add eller del".into()),
+    };
+    need_ns(ctx, "ip rule")?;
+    let bad = || "den här formen av ip rule är inte tillåten".to_string();
+    let number = |v: &str, range: std::ops::Range<u32>| v.parse::<u32>().is_ok_and(|n| range.contains(&n));
+    let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_RULES as u32;
+    let uplink = crate::wan::UPLINK_TABLE..crate::wan::UPLINK_TABLE + crate::wan::MAX_UPLINKS as u32;
+    if rest.len() % 2 != 0 {
+        return Err(bad());
+    }
+    let (mut prio, mut table) = (false, false);
+    for pair in rest.chunks(2) {
+        let (key, value) = (pair[0], pair[1]);
+        let ok = match key {
+            "priority" => {
+                prio = number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
+                prio
+            }
+            "from" | "to" => {
+                let (ip, len) = value.split_once('/').map_or((value, None), |(i, l)| (i, Some(l)));
+                ip.parse::<std::net::IpAddr>().is_ok() && len.is_none_or(|l| number(l, 0..129))
+            }
+            "iif" => crate::frr::iface_name_ok(value),
+            "fwmark" => number(value, uplink.clone()),
+            "ipproto" => matches!(value, "tcp" | "udp" | "icmp" | "ipv6-icmp"),
+            "dport" => number(value, 1..65536),
+            "table" => {
+                table = value == "main" || number(value, policy.clone()) || number(value, uplink.clone());
+                table
+            }
+            "suppress_prefixlength" => value == "0",
+            _ => false,
+        };
+        if !ok {
+            return Err(bad());
+        }
+    }
+    // Utan egen prioritet och tabell träffar `del` andra regler.
+    if prio && table { Ok(()) } else { Err(bad()) }
 }
 
 fn is_default_dest(t: &str) -> bool {
@@ -1016,6 +1102,12 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
 fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
+        // En VXLAN-port med EVPN ska inte lära sig adresser själv.
+        ["dev", dev, "learning", "off"] => {
+            need_name("Gränssnittet", dev)?;
+            need_ns(ctx, "bridge link set learning")?;
+            protect(ctx, dev, "bridge link set")
+        }
         ["dev", dev, "cost" | "priority", n] => {
             need_name("Gränssnittet", dev)?;
             need_num("Värdet", n)?;
@@ -2094,6 +2186,12 @@ fn rm(args: &[String]) -> R {
                     || crate::frr::dir_ok(d)
                     || d == crate::vrrp::RUN_DIR
                     || crate::vrrp::dir_ok(d)
+                    || d == crate::wan::RUN_DIR
+                    || crate::wan::dir_ok(d)
+                    || d == crate::pppoe::RUN_DIR
+                    || crate::pppoe::node_dir_ok(d)
+                    || d == crate::wifi::RUN_DIR
+                    || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2534,6 +2632,19 @@ enum Script {
     VrrpStart,
     VrrpStop,
     VrrpShow,
+    PppoeSetup,
+    PppoeServer,
+    PppoeClient,
+    PppoeStop,
+    PppoeShow,
+    WifiCheck,
+    WifiSetup,
+    WifiMove,
+    WifiIface,
+    WifiAp,
+    WifiSta,
+    WifiStop,
+    WifiShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2548,6 +2659,12 @@ enum Script {
     FaultGuard,
     FaultStatus,
     FaultStop,
+    WanWatch,
+    WanStop,
+    WanShow,
+    FaultProbe,
+    VrrpCrash,
+    VrrpClean,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -2809,14 +2926,35 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::start_script(), Script::FrrStart),
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
+            (crate::isis::neighbors_script(), Script::FrrShow),
+            (crate::evpn::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
             (crate::vrrp::show_script(), Script::VrrpShow),
+            (crate::pppoe::setup_script(), Script::PppoeSetup),
+            (crate::pppoe::server_script(), Script::PppoeServer),
+            (crate::pppoe::client_script(), Script::PppoeClient),
+            (crate::pppoe::stop_script(), Script::PppoeStop),
+            (crate::pppoe::show_script(), Script::PppoeShow),
+            (crate::wifi::preflight_script(), Script::WifiCheck),
+            (crate::wifi::setup_script(), Script::WifiSetup),
+            (crate::wifi::move_script(), Script::WifiMove),
+            (crate::wifi::iface_script(), Script::WifiIface),
+            (crate::wifi::ap_script(), Script::WifiAp),
+            (crate::wifi::sta_script(), Script::WifiSta),
+            (crate::wifi::stop_script(), Script::WifiStop),
+            (crate::wifi::show_script(), Script::WifiShow),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
             (crate::frr::neighbors6_script(), Script::FrrShow),
+            (crate::frr::neighbors_vrf_script(), Script::FrrShow),
+            (crate::frr::neighbors6_vrf_script(), Script::FrrShow),
+            (crate::frr::bgp_summary_vrf_script(), Script::FrrShow),
             (crate::frr::ripng_status_script(), Script::FrrShow),
+            (crate::wan::watch_script(), Script::WanWatch),
+            (crate::wan::stop_script(), Script::WanStop),
+            (crate::wan::show_script(), Script::WanShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -2825,6 +2963,9 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::faulttest::guard_script(), Script::FaultGuard),
             (crate::faulttest::status_script(), Script::FaultStatus),
             (crate::faulttest::stop_script(), Script::FaultStop),
+            (crate::faulttest::probe::probe_script(), Script::FaultProbe),
+            (crate::faulttest::probe::crash_script(), Script::VrrpCrash),
+            (crate::faulttest::probe::clean_script(), Script::VrrpClean),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -2949,6 +3090,18 @@ fn vrrp_dir(d: &str) -> R {
     }
 }
 
+fn wan_dir(d: &str) -> R {
+    if crate::wan::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "katalogen {} ligger inte under {}",
+            short(d),
+            crate::wan::RUN_DIR
+        ))
+    }
+}
+
 fn frr_daemon(d: &str) -> R {
     if crate::frr::DAEMONS.contains(&d) {
         Ok(())
@@ -3002,6 +3155,45 @@ fn fault_guard(ctx: Ctx, rest: &[String]) -> R {
 fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
     match kind {
         Script::FaultGuard => fault_guard(ctx, rest),
+        Script::FaultProbe => match rest {
+            [n, kind, addr, port, secs]
+                if ctx.in_ns
+                    && n == crate::faulttest::probe::PROBE_NAME
+                    && (kind == "tcp" || kind == "udp")
+                    && addr.parse::<std::net::IpAddr>().is_ok()
+                    && is_num(port)
+                    && port.parse::<u16>().is_ok_and(|p| p > 0)
+                    && is_num(secs)
+                    && secs
+                        .parse::<u64>()
+                        .is_ok_and(|s| s <= u64::from(crate::faulttest::MAX_SECS) + 60) =>
+            {
+                Ok(())
+            }
+            _ => Err("tjänsteproben tar slag, adress, port och tid i en namnrymd".into()),
+        },
+        Script::VrrpCrash => match rest {
+            [n, dir] if ctx.in_ns && n == crate::faulttest::probe::CRASH_NAME && crate::vrrp::dir_ok(dir) => {
+                Ok(())
+            }
+            _ => Err("kraschen tar bara keepaliveds katalog".into()),
+        },
+        Script::VrrpClean => match rest {
+            [n, dir, pairs @ ..]
+                if ctx.in_ns
+                    && n == crate::faulttest::probe::CLEAN_NAME
+                    && crate::vrrp::dir_ok(dir)
+                    && pairs.len() % 2 == 0
+                    && pairs.chunks(2).all(|p| {
+                        p[0].split_once('/')
+                            .is_some_and(|(a, len)| a.parse::<std::net::IpAddr>().is_ok() && is_num(len))
+                            && crate::frr::iface_name_ok(&p[1])
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err("städningen tar katalogen och par av adress och gränssnitt".into()),
+        },
         Script::FaultStatus | Script::FaultStop => {
             let name = if kind == Script::FaultStatus {
                 crate::faulttest::STATUS_NAME
@@ -3791,6 +3983,42 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 _ => Err("keepaliveds startskript tar nodens katalog".into()),
             }
         }
+        Script::WanWatch => {
+            need_ns(ctx, "vakten för internetlänkarna")?;
+            match rest {
+                [n, dir, every, fail, ok, mode, links @ ..]
+                    if n == crate::wan::WATCH_NAME
+                        && !links.is_empty()
+                        && links.len() <= crate::wan::MAX_UPLINKS =>
+                {
+                    wan_dir(dir)?;
+                    for (v, max) in [(every, 60u32), (fail, 20), (ok, 20)] {
+                        if !v.parse::<u32>().is_ok_and(|x| (1..=max).contains(&x)) {
+                            return Err("vaktens tider och antal ligger utanför gränserna".into());
+                        }
+                    }
+                    if !matches!(mode.as_str(), "failover" | "balance") {
+                        return Err("vaktens läge är varken failover eller balance".into());
+                    }
+                    if !links.iter().all(|l| crate::wan::link_arg_ok(l)) {
+                        return Err("en länk till vakten går inte att tolka".into());
+                    }
+                    Ok(())
+                }
+                _ => Err("vakten för internetlänkarna har fel argument".into()),
+            }
+        }
+        Script::WanStop => match rest {
+            [n, dir] if n == crate::wan::STOP_NAME => wan_dir(dir),
+            _ => Err("stoppskriptet för internetlänkarna tar nodens katalog".into()),
+        },
+        Script::WanShow => {
+            need_ns(ctx, "skriptet för internetlänkarnas tillstånd")?;
+            match rest {
+                [n, dir] if n == crate::wan::SHOW_NAME => wan_dir(dir),
+                _ => Err("skriptet för internetlänkarna tar nodens katalog".into()),
+            }
+        }
         Script::VrrpStop => match rest {
             [n, dir] if n == crate::vrrp::STOP_NAME => vrrp_dir(dir),
             _ => Err("keepaliveds stoppskript tar nodens katalog".into()),
@@ -3800,6 +4028,134 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             match rest {
                 [n, dir] if n == crate::vrrp::SHOW_NAME => vrrp_dir(dir),
                 _ => Err("keepaliveds skript för tillståndet tar nodens katalog".into()),
+            }
+        }
+        Script::PppoeSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("PPPoE-skriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::pppoe::SETUP_NAME || !crate::pppoe::dir_ok(dir) || pairs.len() % 2 != 0 {
+                return Err("PPPoE-skriptet tar en sidas katalog och par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::pppoe::file_ok(&pair[0]) {
+                    return Err(format!("PPPoE-skriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::PppoeServer => {
+            need_ns(ctx, "PPPoE-serverns startskript")?;
+            match rest {
+                [n, dir, iface, local, first, count]
+                    if n == crate::pppoe::SERVER_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && dir.ends_with("/server")
+                        && local.parse::<std::net::Ipv4Addr>().is_ok()
+                        && first.parse::<std::net::Ipv4Addr>().is_ok()
+                        && count
+                            .parse::<u16>()
+                            .is_ok_and(|c| (1..=crate::pppoe::MAX_POOL).contains(&c)) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("PPPoE-serverns startskript tar katalog, gränssnitt, adresser och antal".into()),
+            }
+        }
+        Script::PppoeClient => {
+            need_ns(ctx, "PPPoE-klientens startskript")?;
+            match rest {
+                [n, dir]
+                    if n == crate::pppoe::CLIENT_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && dir.ends_with("/client") =>
+                {
+                    Ok(())
+                }
+                _ => Err("PPPoE-klientens startskript tar nodens katalog".into()),
+            }
+        }
+        Script::PppoeStop => match rest {
+            [n, dir] if n == crate::pppoe::STOP_NAME && crate::pppoe::dir_ok(dir) => Ok(()),
+            _ => Err("PPPoE-stoppskriptet tar en sidas katalog".into()),
+        },
+        Script::PppoeShow => {
+            need_ns(ctx, "PPPoE-skriptet för tillståndet")?;
+            match rest {
+                [n, dir, log]
+                    if n == crate::pppoe::SHOW_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && matches!(log.as_str(), "client.log" | "session.log") =>
+                {
+                    Ok(())
+                }
+                _ => Err("PPPoE-skriptet för tillståndet tar en sidas katalog och loggen".into()),
+            }
+        }
+        Script::WifiCheck => match rest {
+            [n] if n == crate::wifi::PREFLIGHT_NAME && !ctx.in_ns => Ok(()),
+            _ => Err("kontrollen av trådlöst tar inga argument och körs på datorn".into()),
+        },
+        Script::WifiSetup => match rest {
+            [n, dir, file, data]
+                if n == crate::wifi::SETUP_NAME
+                    && crate::wifi::dir_ok(dir)
+                    && matches!(file.as_str(), "hostapd.conf" | "wpa.conf") =>
+            {
+                base64_ok(data)
+            }
+            _ => Err("det trådlösa skriptet tar nodens katalog, filnamn och innehåll".into()),
+        },
+        // Radiokorten flyttas och får gränssnitt bara inne i en namnrymd;
+        // skripten kontrollerar att kortet är simulerat.
+        Script::WifiMove => {
+            need_ns(ctx, "skriptet som flyttar radiokort")?;
+            match rest {
+                [n, phy, ns] if n == crate::wifi::MOVE_NAME && crate::wifi::phy_ok(phy) => {
+                    need_name("Namnrymden", ns)
+                }
+                _ => Err("flytten tar radiokortet nl-NOD och namnrymden".into()),
+            }
+        }
+        Script::WifiIface => match rest {
+            [n, phy, iface] if n == crate::wifi::IFACE_NAME && crate::wifi::phy_ok(phy) => {
+                need_ns(ctx, "trådlösa gränssnitt")?;
+                need_name("Gränssnittet", iface)
+            }
+            _ => Err("skriptet tar radiokortet nl-NOD och gränssnittet".into()),
+        },
+        Script::WifiAp => {
+            need_ns(ctx, "accesspunktens startskript")?;
+            match rest {
+                [n, dir] if n == crate::wifi::AP_NAME && crate::wifi::dir_ok(dir) => Ok(()),
+                _ => Err("accesspunktens startskript tar nodens katalog".into()),
+            }
+        }
+        Script::WifiSta => {
+            need_ns(ctx, "den trådlösa datorns startskript")?;
+            match rest {
+                [n, dir, iface] if n == crate::wifi::STA_NAME && crate::wifi::dir_ok(dir) => {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("startskriptet tar nodens katalog och gränssnittet".into()),
+            }
+        }
+        Script::WifiStop => match rest {
+            [n, dir] if n == crate::wifi::STOP_NAME && crate::wifi::dir_ok(dir) => Ok(()),
+            _ => Err("det trådlösa stoppskriptet tar nodens katalog".into()),
+        },
+        Script::WifiShow => {
+            need_ns(ctx, "skriptet för det trådlösa läget")?;
+            match rest {
+                [n, dir, iface, role]
+                    if n == crate::wifi::SHOW_NAME
+                        && crate::wifi::dir_ok(dir)
+                        && matches!(role.as_str(), "ap" | "sta") =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("skriptet tar nodens katalog, gränssnittet och ap eller sta".into()),
             }
         }
         Script::PsGuard => {
@@ -4634,6 +4990,40 @@ mod tests {
     }
 
     #[test]
+    fn vrf_bara_i_planens_former() {
+        let mut t = crate::model::Topology::default();
+        let r = t.add_node(crate::model::NodeKind::Router, [0.0, 0.0]);
+        let n = t.node_mut(r).unwrap();
+        n.name = "r1".into();
+        crate::vrf::set_names(n, &["rod".into(), "bla".into()]);
+        let cmds: Vec<Vec<String>> = crate::vrf::create_argv(t.node(r).unwrap(), true)
+            .into_iter()
+            .map(|a| in_ns("r1", a))
+            .collect();
+        all_ok("vrf", &cmds);
+        all_ok(
+            "vrf-anslut",
+            &[
+                in_ns("r1", v("ip link set eth0 master rod")),
+                in_ns(
+                    "r1",
+                    v("ip route add 10.0.0.0/24 via 10.0.1.1 vrf rod proto static"),
+                ),
+            ],
+        );
+        for bad in [
+            v("ip link add name rod type vrf table 1000"),
+            in_ns("r1", v("ip link add name rod type vrf table 254")),
+            in_ns("r1", v("ip link add name rod type vrf table 51820")),
+            in_ns("r1", v("ip link add name 1rod type vrf table 1000")),
+            in_ns("r1", v("ip link add rod type vrf table 1000")),
+            in_ns("r1", v("ip link add name rod type vrf table 1000 up")),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
+        }
+    }
+
+    #[test]
     fn frr_skripten_tillats_bara_i_sina_former() {
         let dir = "/run/natlabb/frr/r1";
         let sh = |script: &str, rest: &[&str]| -> Vec<String> {
@@ -4657,6 +5047,9 @@ mod tests {
                 crate::frr::bgp_summary_argv("r1"),
                 crate::frr::rip_status_argv("r1"),
                 crate::frr::neighbors6_argv("r1"),
+                sh(crate::frr::neighbors_vrf_script(), &["natlabb-frr-show", dir]),
+                sh(crate::frr::neighbors6_vrf_script(), &["natlabb-frr-show", dir]),
+                sh(crate::frr::bgp_summary_vrf_script(), &["natlabb-frr-show", dir]),
                 crate::frr::ripng_status_argv("r1"),
                 sh(setup, &["natlabb-frr", dir, "ospf6d", "aGVq", "ripngd", "aGVq"]),
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
@@ -4694,7 +5087,7 @@ mod tests {
                 &["natlabb-frr-show", dir, "show run"],
             ),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "ripng"])),
-            s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "ldpd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),

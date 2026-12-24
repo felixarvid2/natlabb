@@ -110,10 +110,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        let changed_since_build = self.applied.as_ref().map_or_else(
-            || !self.topo.nodes.is_empty(),
-            |a| !direct::same_net(a, &self.topo),
-        );
+        let changed_since_build = self
+            .applied
+            .as_ref()
+            .map_or(!self.topo.nodes.is_empty(), |a| !direct::same_net(a, &self.topo));
 
         let panel = egui::Frame::side_top_panel(ui.style());
         egui::Panel::top("menu")

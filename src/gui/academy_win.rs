@@ -46,24 +46,46 @@ pub enum AcademyAction {
     ExamTask(Topology),
     /// Lägg tillbaka ritningen som fanns före provet (efter den vanliga frågan).
     RestoreDrawing(Topology),
+    /// Pröva uppgiftens mål i det byggda nätet och svara med `set_probe_results`.
+    Probe(crate::uppdrag::Task),
 }
 
 /// Id för ett uppdrag som användaren skapat själv (inte en lektion).
 pub const FREE: &str = "~free";
 
+mod editor;
 mod exam_ui;
+mod own_ui;
+use editor::Editor;
 use exam_ui::ExamUi;
+use own_ui::OwnUi;
+
+/// Sidan för egna uppdrag, prov och slumpade fel (inte en lektion).
+pub const OWN: &str = "~egna";
 
 impl AcademyWindow {
     /// Pågår ett prov? Då ska felsökningshjälp, filer och mallar vara stängda.
     pub fn exam_active(&self) -> bool {
-        self.exam.active()
+        self.exam.active() || self.own.exam_active()
     }
 
     /// Sant en gång när ett nytt provuppdrag har kommit in i ritningen (appen tömmer då
     /// ångra-listan, så att den inte går att backa till ett annat nät).
     pub fn take_exam_loaded(&mut self) -> bool {
-        self.exam.take_loaded()
+        self.exam.take_loaded() | self.own.take_exam_loaded()
+    }
+
+    /// Svaret på `AcademyAction::Probe`: `None` = nätet är inte byggt. `stale` = det byggda
+    /// nätet är inte det i ritningen.
+    pub fn set_probe_results(&mut self, results: Option<BTreeMap<usize, bool>>, stale: bool) {
+        self.own.probed(results, stale);
+    }
+
+    /// Öppnar fönstret på egna uppdrag och slumpade fel.
+    pub fn open_own(&mut self) {
+        self.selected = Some(OWN.to_string());
+        self.open = true;
+        self.exam.leave();
     }
 }
 
@@ -94,6 +116,8 @@ pub struct AcademyWindow {
     last_topo: Option<Topology>,
     dirty_at: Option<f64>,
     exam: ExamUi,
+    own: OwnUi,
+    editor: Editor,
 }
 
 impl Default for AcademyWindow {
@@ -140,6 +164,8 @@ impl AcademyWindow {
             last_topo: None,
             dirty_at: None,
             exam: ExamUi::default(),
+            own: OwnUi::default(),
+            editor: Editor::default(),
         }
     }
 
@@ -154,6 +180,9 @@ impl AcademyWindow {
 
     /// Det handledaren rättar: pågående uppdrag, annars den laddade lektionen.
     pub fn exercise(&self) -> Exercise {
+        if let Some(task) = self.own.task() {
+            return Exercise::Custom(Box::new(task.clone()));
+        }
         if let Some((_, s)) = &self.scen {
             return Exercise::Scenario(Box::new(s.clone()));
         }
@@ -198,6 +227,7 @@ impl AcademyWindow {
         self.loaded = None;
         self.scen = None;
         self.exam.cancel();
+        self.own.cancel();
     }
 
     /// Öppnar fönstret på en viss lektion.
@@ -254,6 +284,13 @@ impl AcademyWindow {
     ) -> Option<AcademyAction> {
         // Provet rättas och tiden går även när fönstret är stängt.
         self.exam.tick(ctx, topo, progress, unix_now());
+        self.own.tick(ctx, topo, progress, unix_now());
+        // Redigeraren visar ledtrådar och mål: den finns inte under ett prov.
+        if !self.exam_active()
+            && let Some(a) = self.editor.ui(ctx, topo)
+        {
+            return Some(a);
+        }
         if !self.open {
             return None;
         }
@@ -294,7 +331,18 @@ impl AcademyWindow {
                     if matches!(action, Some(AcademyAction::StartExam(_))) {
                         self.loaded = None;
                         self.scen = None;
+                        self.own.leave();
                     }
+                    return;
+                }
+                if self.own.exam_active() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("acad_own_exam")
+                        .auto_shrink([false, false])
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            action = self.own.ui(ui, topo, progress, &mut self.editor, unix_now());
+                        });
                     return;
                 }
                 ui.horizontal_top(|ui| {
@@ -306,6 +354,9 @@ impl AcademyWindow {
                             .show(ui, |ui| {
                                 if ui.button("Gör ett prov…").clicked() {
                                     self.exam.open_setup();
+                                }
+                                if ui.button("Egna uppdrag och slumpade fel").clicked() {
+                                    self.selected = Some(OWN.to_string());
                                 }
                                 ui.add_space(6.0);
                                 self.left(ui, &courses, progress);
@@ -427,6 +478,7 @@ impl AcademyWindow {
     }
 
     fn begin_scenario(&mut self, lesson_id: &str, s: &Scenario) {
+        self.own.leave();
         self.scen = Some((lesson_id.to_string(), s.clone()));
         self.scen_hints = 0;
         self.scen_gave_up = false;
@@ -452,6 +504,15 @@ impl AcademyWindow {
             ui.label("Välj en lektion till vänster. Varje lektion börjar med en kort förklaring och några uppgifter. Programmet kontrollerar själv när en uppgift är löst.");
             return None;
         };
+        if sel == OWN {
+            let a = self.own.ui(ui, topo, progress, &mut self.editor, unix_now());
+            // Uppdraget tar över ritningen: lektionen ligger inte kvar.
+            if matches!(a, Some(AcademyAction::StartExam(_))) {
+                self.loaded = None;
+                self.scen = None;
+            }
+            return a;
+        }
         if sel == FREE {
             ui.heading("Slumpat felsökningsuppdrag");
             if self.scen.as_ref().is_some_and(|(id, _)| id == FREE) {
@@ -494,6 +555,7 @@ impl AcademyWindow {
                 .all(|t| matches!(t.goal, Goal::SubnetQuiz { .. }))
                 && ui.button(load_text).clicked()
             {
+                self.own.leave();
                 self.loaded = Some(lesson.id.clone());
                 self.scen = None;
                 self.dirty_at = Some(0.0);
@@ -509,6 +571,7 @@ impl AcademyWindow {
                         .on_hover_text("Kontrollerar stegen mot ritningen, utan att ersätta den.")
                         .clicked()
                 {
+                    self.own.leave();
                     self.loaded = Some(lesson.id.clone());
                     self.scen = None;
                     self.dirty_at = Some(0.0);
@@ -520,6 +583,7 @@ impl AcademyWindow {
                         .clicked()
                     && let Ok(t) = Topology::from_json(&progress.network)
                 {
+                    self.own.leave();
                     self.loaded = Some(lesson.id.clone());
                     self.scen = None;
                     self.dirty_at = Some(0.0);

@@ -76,6 +76,14 @@ pub fn parse_kind(s: &str) -> Option<NodeKind> {
         .find(|k| format!("{k:?}").to_lowercase() == norm)
 }
 
+/// Värdet för `isis` i `set_device`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum IsisSet {
+    On(bool),
+    Config(Box<crate::isis::Isis>),
+}
+
 /// En ändring av ritningen. Enheter anges med namn, så att en AI kan använda dem.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -140,6 +148,8 @@ pub enum Edit {
     SetInterface {
         device: String,
         iface: String,
+        /// VRF:en gränssnittet hör till (tom = den vanliga tabellen).
+        vrf: Option<String>,
         addrs: Option<Vec<String>>,
         mtu: Option<u32>,
         up: Option<bool>,
@@ -167,6 +177,13 @@ pub enum Edit {
         dot1x_identity: Option<String>,
         /// Lösenordet för 802.1X-inloggningen (tomt = `natlabb`).
         dot1x_password: Option<String>,
+        /// Bara för en dator eller router vars länk går till en accesspunkt:
+        /// trådlöst (sant) eller kabel (falskt).
+        #[serde(default)]
+        wifi: Option<bool>,
+        /// Datorns trådlösa lösenord (tomt = accesspunktens).
+        #[serde(default)]
+        wifi_password: Option<String>,
         /// Bara för en port i en switch: kostnaden i spanning tree
         /// (1-65535, 0 = standard).
         #[serde(default)]
@@ -193,6 +210,25 @@ pub enum Edit {
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
         name: String,
+        /// Bara för en nod med egen namnrymd: VRF:erna (skilda routingtabeller).
+        /// Ersätter listan; en tom lista tar bort dem.
+        vrfs: Option<Vec<String>>,
+        /// OSPF och BGP per VRF. Ersätter listan.
+        vrf_routing: Option<Vec<crate::vrf::VrfRouting>>,
+        /// Statiska rutter i VRF:er. Ersätter dem; rutterna i den vanliga
+        /// tabellen lämnas.
+        vrf_routes: Option<Vec<crate::model::Route>>,
+        /// Bara för en nod med egen namnrymd: internetlänkar med hälsokontroll.
+        /// En tom länklista tar bort dem.
+        wan: Option<crate::wan::Wan>,
+        /// Regler för policybaserad routing. Ersätter listan.
+        policy: Option<Vec<crate::wan::PolicyRule>>,
+        /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
+        /// gränssnitt deltar alla).
+        isis: Option<IsisSet>,
+        /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
+        /// tom `loopback` stänger av.
+        evpn: Option<crate::evpn::Evpn>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -368,6 +404,12 @@ pub enum Edit {
         /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
         /// tom lista = av. När den sätts slås vidarebefordran på.
         vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// PPPoE-uppringning (kundrouter). Tomt `iface` = av.
+        pppoe: Option<crate::pppoe::PppoeClient>,
+        /// PPPoE-leverantör. Tomt `iface` = av.
+        pppoe_server: Option<crate::pppoe::PppoeServer>,
+        /// Trådlös accesspunkt på en värd. Tomt `ssid` = av.
+        ap: Option<crate::wifi::ApConfig>,
         /// BGP (FRR) på eller av. Något av de andra `bgp_`-fälten slår också
         /// på BGP. Utan `bgp_asn` blir AS-numret 65001.
         bgp: Option<bool>,
@@ -488,6 +530,9 @@ pub enum Request {
         mellan: Vec<String>,
         #[serde(default)]
         sekunder: Option<u32>,
+        /// Tjänster att också prova, "enhet:tjänst".
+        #[serde(default)]
+        tjanster: Vec<String>,
     },
     /// Kör ett felsökningskommando i en enhet och vänta på svaret. Bara läsande
     /// kommandon är tillåtna (se `diag_allowed`).
@@ -824,6 +869,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetInterface {
             device,
             iface,
+            vrf,
             addrs,
             mtu,
             up,
@@ -838,11 +884,38 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x,
             dot1x_identity,
             dot1x_password,
+            wifi,
+            wifi_password,
             stp_cost,
             stp_priority,
             qos,
         } => {
             let id = find_node(t, device)?;
+            // Trådlöst byter gränssnittets namn (wlanN respektive ethN).
+            let mut iface = iface.clone();
+            if let Some(on) = *wifi {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let changed = crate::wifi::set_radio(t, lid, on);
+                let link = t.link(lid).unwrap();
+                if !changed && link.is_radio() != on {
+                    bail!("Bara en länk mellan en dator eller router och en accesspunkt kan vara trådlös.");
+                }
+                let end = if is_a { &link.a } else { &link.b };
+                iface = end.iface.name.clone();
+            }
+            if let Some(password) = wifi_password {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let link = t.link_mut(lid).unwrap();
+                let end = if is_a { &mut link.a } else { &mut link.b };
+                let Some(login) = &mut end.iface.wifi else {
+                    bail!("{device} {iface} är inte trådlöst.");
+                };
+                if !password.is_empty() && !crate::wifi::password_ok(password) {
+                    bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
+                }
+                login.password = password.clone();
+            }
+            let iface = &iface;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
             // första kabeln.
             let whole = bond::all_parts(t)
@@ -1020,8 +1093,25 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                 }
             }
+            if let Some(v) = vrf
+                && !v.trim().is_empty()
+                && !t.node(id).is_some_and(|n| crate::vrf::defined(n, v.trim()))
+            {
+                bail!(
+                    "{device} har ingen VRF som heter \"{}\". Lägg till den med set_device vrfs först.",
+                    v.trim()
+                );
+            }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
+            if let Some(v) = vrf {
+                ep.iface.vrf = v.trim().to_string();
+                parts.push(if ep.iface.vrf.is_empty() {
+                    "ingen VRF".into()
+                } else {
+                    format!("VRF {}", ep.iface.vrf)
+                });
+            }
             if let Some(on) = dot1x {
                 ep.iface.dot1x = *on;
                 parts.push(if *on {
@@ -1141,6 +1231,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         }
         Edit::SetDevice {
             name,
+            vrfs,
+            vrf_routing,
+            vrf_routes,
+            wan,
+            policy,
+            isis,
+            evpn,
             gateway,
             gateway6,
             ipv6,
@@ -1212,6 +1309,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_default_originate,
             ospf_hello,
             vrrp,
+            pppoe,
+            pppoe_server,
+            ap,
             bgp,
             bgp_asn,
             bgp_router_id,
@@ -1696,6 +1796,36 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                 }
             }
+            let dials = pppoe.as_ref().is_some_and(|c| !c.iface.trim().is_empty());
+            let serves = pppoe_server.as_ref().is_some_and(|s| !s.iface.trim().is_empty());
+            if (dials || serves) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "PPPoE gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(c) = pppoe.as_ref().filter(|_| dials)
+                && (!crate::mail::account_ok(c.username.trim()) || !crate::pppoe::password_ok(&c.password))
+            {
+                bail!("PPPoE-uppringningens användarnamn eller lösenord går inte att använda.");
+            }
+            if let Some(a) = ap.as_ref().filter(|a| !a.ssid.trim().is_empty()) {
+                if kind != NodeKind::Host || !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "En accesspunkt är en värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if !crate::wifi::ssid_ok(a.ssid.trim())
+                    || !crate::wifi::CHANNELS.contains(&a.channel)
+                    || (!a.password.is_empty() && !crate::wifi::password_ok(&a.password))
+                    || a.vlan.is_some_and(|v| !(1..=4094).contains(&v))
+                {
+                    bail!(
+                        "Accesspunktens SSID, kanal, lösenord (8 till 63 tecken) eller VLAN går inte att använda."
+                    );
+                }
+            }
             let bgp_fields = bgp_asn.is_some()
                 || bgp_router_id.is_some()
                 || bgp_neighbors.is_some()
@@ -1744,6 +1874,81 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "Nätet \"{}\" går inte att tolka (t.ex. 10.1.0.0/24 eller fd00:1::/64).",
                         net.trim()
                     );
+                }
+            }
+            check_vrf_edit(
+                t.node(id).unwrap(),
+                vrfs.as_deref(),
+                vrf_routing.as_deref(),
+                vrf_routes.as_deref(),
+            )?;
+            if (wan.is_some() || policy.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "wan och policy gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if isis.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(e) = evpn
+                && !e.loopback.is_empty()
+            {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!("evpn gäller en router med egen namnrymd, inte {}.", kind.label());
+                }
+                if crate::evpn::loopback(e).is_none() {
+                    bail!("evpn.loopback ska vara en IPv4-adress.");
+                }
+                if e.peers
+                    .iter()
+                    .any(|p| p.trim().parse::<std::net::Ipv4Addr>().is_err())
+                {
+                    bail!("evpn.peers ska vara IPv4-adresser.");
+                }
+                if e.vnis.iter().any(|v| {
+                    !(1..=crate::evpn::MAX_VNI).contains(&v.vni)
+                        || v.ifaces.iter().any(|i| !crate::frr::iface_name_ok(i.trim()))
+                }) {
+                    bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
+                }
+            }
+            if let Some(IsisSet::Config(c)) = isis {
+                if crate::isis::area_of(&c.area).is_none() {
+                    bail!("IS-IS-arean ska se ut som 49.0001.");
+                }
+                if crate::isis::levels(&c.level).is_none()
+                    || c.ifaces.iter().any(|x| crate::isis::levels(&x.level).is_none())
+                {
+                    bail!("IS-IS-nivån ska vara 1, 2 eller tom.");
+                }
+                if !crate::isis::password_ok(&c.password) {
+                    bail!("IS-IS-lösenordet får bara ha synliga ASCII-tecken utan blanksteg.");
+                }
+                if c.ifaces
+                    .iter()
+                    .any(|x| !crate::frr::iface_name_ok(x.iface.trim()))
+                {
+                    bail!("Ogiltigt gränssnittsnamn i isis.");
+                }
+            }
+            let isis_defaults = crate::isis::defaults(t, t.node(id).unwrap());
+            if let Some(IsisSet::Config(c)) = isis
+                && !c.system_id.trim().is_empty()
+                && crate::isis::system_id(t.node(id).unwrap(), c).is_none()
+            {
+                bail!("IS-IS system-id ska se ut som 0000.0000.0001.");
+            }
+            if let Some(w) = wan {
+                for u in &w.uplinks {
+                    if !crate::frr::iface_name_ok(u.iface.trim())
+                        || u.gateway.trim().parse::<std::net::Ipv4Addr>().is_err()
+                    {
+                        bail!("Varje internetlänk behöver iface (t.ex. eth1) och en IPv4-gateway.");
+                    }
                 }
             }
             for i in rip_ifaces.iter().flatten() {
@@ -2386,6 +2591,47 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push("VRRP".into());
                 }
             }
+            if let Some(c) = pppoe {
+                n.ns.pppoe = (!c.iface.trim().is_empty()).then(|| crate::pppoe::PppoeClient {
+                    iface: c.iface.trim().to_string(),
+                    username: c.username.trim().to_string(),
+                    ..c.clone()
+                });
+                n.ns.forwarding |= n.ns.pppoe.is_some();
+                parts.push(
+                    if n.ns.pppoe.is_some() {
+                        "PPPoE-uppringning"
+                    } else {
+                        "PPPoE-uppringning av"
+                    }
+                    .into(),
+                );
+            }
+            if let Some(a) = ap {
+                let on = !a.ssid.trim().is_empty();
+                n.ns.ap = on.then(|| crate::wifi::ApConfig {
+                    ssid: a.ssid.trim().to_string(),
+                    ..a.clone()
+                });
+                if on {
+                    n.appliance = crate::model::Appliance::Accesspunkt;
+                } else if n.appliance == crate::model::Appliance::Accesspunkt {
+                    n.appliance = crate::model::Appliance::None;
+                }
+                parts.push(if on { "accesspunkt" } else { "accesspunkt av" }.into());
+            }
+            if let Some(s) = pppoe_server {
+                n.ns.pppoe_server = (!s.iface.trim().is_empty()).then(|| s.clone());
+                n.ns.forwarding |= n.ns.pppoe_server.is_some();
+                parts.push(
+                    if n.ns.pppoe_server.is_some() {
+                        "PPPoE-leverantör"
+                    } else {
+                        "PPPoE-leverantör av"
+                    }
+                    .into(),
+                );
+            }
             if *bgp == Some(false) {
                 n.ns.routing.bgp = None;
                 parts.push("BGP av".into());
@@ -2451,6 +2697,73 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     r.update = *u;
                     parts.push(format!("RIP:s uppdateringstid {u} s"));
                 }
+            }
+            if let Some(list) = vrfs {
+                let names: Vec<String> = list.iter().map(|x| x.trim().to_string()).collect();
+                crate::vrf::set_names(n, &names);
+                parts.push(if names.is_empty() {
+                    "VRF:erna borttagna".into()
+                } else {
+                    format!("VRF {}", names.join(", "))
+                });
+            }
+            if let Some(list) = vrf_routing {
+                if list.iter().any(|x| x.ospf.is_some() || x.bgp.is_some()) {
+                    n.ns.forwarding = true;
+                }
+                n.ns.routing.vrfs = list.clone();
+                parts.push("routing per VRF".into());
+            }
+            if let Some(list) = vrf_routes {
+                n.ns.routes.retain(|r| r.vrf.is_empty());
+                n.ns.routes.extend(list.iter().cloned());
+                parts.push("VRF-rutter".into());
+            }
+            if let Some(e) = evpn {
+                if e.loopback.is_empty() {
+                    n.ns.routing.evpn = None;
+                    parts.push("EVPN av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    n.ns.routing.evpn = Some(e.clone());
+                    parts.push(format!("EVPN med {} VNI", e.vnis.len()));
+                }
+            }
+            match isis {
+                Some(IsisSet::On(false)) => {
+                    n.ns.routing.isis = None;
+                    parts.push("IS-IS av".into());
+                }
+                Some(IsisSet::On(true)) => {
+                    n.ns.forwarding = true;
+                    n.ns.routing.isis.get_or_insert(isis_defaults);
+                    parts.push("IS-IS på".into());
+                }
+                Some(IsisSet::Config(c)) => {
+                    let mut c = (**c).clone();
+                    if c.ifaces.is_empty() {
+                        c.ifaces = isis_defaults.ifaces;
+                    }
+                    n.ns.forwarding = true;
+                    n.ns.routing.isis = Some(c);
+                    parts.push("IS-IS inställt".into());
+                }
+                None => {}
+            }
+            if let Some(w) = wan {
+                if w.uplinks.is_empty() {
+                    n.ns.wan = None;
+                    parts.push("internetlänkarna borttagna".into());
+                } else {
+                    n.ns.forwarding = true;
+                    n.ns.wan = Some(w.clone());
+                    parts.push(format!("{} internetlänkar", w.uplinks.len()));
+                }
+            }
+            if let Some(list) = policy {
+                n.ns.forwarding |= !list.is_empty();
+                n.ns.policy = list.clone();
+                parts.push(format!("{} regler", list.len()));
             }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
@@ -2902,6 +3215,92 @@ fn node_name(t: &Topology, id: NodeId) -> String {
         .unwrap_or_else(|| format!("#{id}"))
 }
 
+/// Kontrollerar VRF-fälten i `set_device`.
+fn check_vrf_edit(
+    n: &crate::model::Node,
+    vrfs: Option<&[String]>,
+    routing: Option<&[crate::vrf::VrfRouting]>,
+    routes: Option<&[crate::model::Route]>,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, bail};
+    if vrfs.is_none() && routing.is_none() && routes.is_none() {
+        return Ok(());
+    }
+    if !n.creates_netns() {
+        bail!(
+            "VRF gäller en dator, router eller värd med egen namnrymd, inte {}.",
+            n.kind.label()
+        );
+    }
+    let names: Vec<&str> = match vrfs {
+        Some(list) => list.iter().map(|x| x.trim()).collect(),
+        None => n.ns.vrfs.iter().map(|v| v.name.as_str()).collect(),
+    };
+    for (i, name) in names.iter().enumerate() {
+        if let Err(e) = crate::vrf::check_name(name) {
+            bail!("{e}");
+        }
+        if names[..i].contains(name) {
+            bail!("VRF:en {name} står två gånger.");
+        }
+    }
+    let known = |vrf: &str| {
+        if names.contains(&vrf) {
+            Ok(())
+        } else {
+            Err(anyhow!("Det finns ingen VRF som heter \"{vrf}\"."))
+        }
+    };
+    for x in routing.unwrap_or_default() {
+        known(&x.vrf)?;
+        for i in x.ospf.iter().flat_map(|o| &o.ifaces) {
+            if !crate::frr::iface_name_ok(i.iface.trim()) || crate::frr::area_of(&i.area).is_none() {
+                bail!(
+                    "OSPF-gränssnittet \"{}\" eller dess area går inte att tolka.",
+                    i.iface
+                );
+            }
+        }
+        if let Some(b) = &x.bgp {
+            if b.asn == 0 {
+                bail!("AS-numret måste vara 1 eller större.");
+            }
+            for p in &b.neighbors {
+                if crate::frr::bgp_address(&p.address).is_none() || p.remote_as == 0 {
+                    bail!(
+                        "BGP-grannen \"{}\" behöver en IP-adress och ett AS-nummer från 1.",
+                        p.address
+                    );
+                }
+                if let Some(e) = crate::bgppol::problems(p).first() {
+                    bail!("BGP-grannen {}: {e}.", p.address);
+                }
+            }
+        }
+    }
+    for r in routes.unwrap_or_default() {
+        if r.vrf.is_empty() {
+            bail!("vrf_routes är rutter i VRF:er: ange vrf i varje rutt.");
+        }
+        known(&r.vrf)?;
+        let dest = r.dest.trim();
+        if dest != "default"
+            && crate::frr::prefix_of(dest).is_none()
+            && crate::frr::prefix6_of(dest).is_none()
+        {
+            bail!("Målet \"{dest}\" går inte att tolka (default eller t.ex. 10.1.0.0/24).");
+        }
+        let via = r.via.trim();
+        if !via.is_empty() && via.parse::<std::net::IpAddr>().is_err() {
+            bail!("Nästa hopp \"{via}\" är ingen IP-adress.");
+        }
+        if via.is_empty() && r.dev.trim().is_empty() {
+            bail!("Rutten till {dest} behöver via eller dev.");
+        }
+    }
+    Ok(())
+}
+
 /// En routingtabell som JSON (för `Request::Routes`).
 pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
     serde_json::json!(
@@ -2910,6 +3309,7 @@ pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
             .map(|r| serde_json::json!({
                 "dst": r.dst, "via": r.via, "dev": r.dev, "src": r.src,
                 "proto": r.proto, "source": r.source(), "metric": r.metric,
+                "vrf": if r.table == "main" { "" } else { r.table.as_str() },
             }))
             .collect::<Vec<_>>()
     )
@@ -5579,6 +5979,35 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes[0].switch.dot1x.is_none());
+    }
+
+    #[test]
+    fn set_device_pppoe() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "r1"}),
+        )
+        .unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r1",
+                   "pppoe": {"iface": "eth0", "username": "anna", "password": "Hemlig-77"},
+                   "pppoe_server": {"iface": "eth1", "accounts": [{"name": "bo"}]}}),
+        )
+        .unwrap();
+        assert!(!msg.contains("Hemlig"), "{msg}");
+        assert_eq!(t.nodes[0].ns.pppoe.as_ref().unwrap().username, "anna");
+        assert_eq!(t.nodes[0].ns.pppoe_server.as_ref().unwrap().local, "10.64.0.1");
+        let bad = json!({"op": "set_device", "name": "r1",
+                         "pppoe": {"iface": "eth0", "username": "anna", "password": "a\"b"}});
+        assert!(apply(&mut t, bad).is_err());
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r1", "pppoe": {"iface": ""}, "pppoe_server": {"iface": ""}}),
+        )
+        .unwrap();
+        assert!(t.nodes[0].ns.pppoe.is_none() && t.nodes[0].ns.pppoe_server.is_none());
     }
 
     #[test]

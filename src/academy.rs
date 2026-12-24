@@ -1794,6 +1794,33 @@ pub fn courses() -> Vec<Course> {
                         ),
                     ],
                 ),
+                lesson(
+                    "isis-1",
+                    "IS-IS: grannar och areor",
+                    "IS-IS liknar OSPF men delar nätet i nivå 1 (inom en area) och nivå 2 (mellan areor). \
+                     Routrar i olika areor blir grannar bara på nivå 2, och en router på bara nivå 1 når resten \
+                     genom en standardrutt. r1 (area 49.0001) kör redan IS-IS. Markera r2, kryssa i IS-IS och \
+                     sätt arean 49.0002.",
+                    Start::Build(isis_start),
+                    vec![
+                        task(
+                            "isis-1.t1",
+                            "r1 ska lära sig nätet 10.2.0.0/24 med IS-IS.",
+                            "Slå på IS-IS på r2, på båda nivåerna.",
+                            learns("r1", "10.2.0.0/24", "isis", None),
+                            "Kryssa i IS-IS på r2.",
+                            Some(enable_isis),
+                        ),
+                        task(
+                            "isis-1.t2",
+                            "pc1 ska nå pc2 utan några statiska rutter i routrarna.",
+                            "Båda routrarna behöver lära sig näten av varandra.",
+                            reach("pc1", "pc2"),
+                            "Kryssa i IS-IS på r2.",
+                            Some(enable_isis),
+                        ),
+                    ],
+                ),
             ],
         },
     ]
@@ -1830,6 +1857,27 @@ fn ospf_area_start() -> Topology {
     let mut t = routing_template("ospf");
     ospf_iface(&mut t, "r2", "eth1", |i| i.area = "1".into());
     named(t, "OSPF: areor", "Trafiken går omvägen genom r3. Varför?")
+}
+
+fn isis_start() -> Topology {
+    let mut t = routing_template("isis");
+    if let Some(n) = node_mut(&mut t, "r2") {
+        n.ns.routing = Default::default();
+    }
+    named(t, "IS-IS: grannar och areor", "Slå på IS-IS på r2.")
+}
+
+fn enable_isis(t: &mut Topology) {
+    let Some(id) = node_id(t, "r2") else { return };
+    let Some(mut i) = t.node(id).map(|n| crate::isis::defaults(t, n)) else {
+        return;
+    };
+    i.area = "49.0002".into();
+    i.hello = 1;
+    if let Some(n) = t.node_mut(id) {
+        n.ns.forwarding = true;
+        n.ns.routing.isis = Some(i);
+    }
 }
 
 fn bgp_start() -> Topology {
@@ -1909,11 +1957,13 @@ fn set_router_subifs(t: &mut Topology) {
                 vid: 10,
                 addrs: vec!["192.168.10.1/24".into()],
                 mtu: None,
+                vrf: String::new(),
             },
             SubIface {
                 vid: 20,
                 addrs: vec!["192.168.20.1/24".into()],
                 mtu: None,
+                vrf: String::new(),
             },
         ];
     }
@@ -1925,6 +1975,7 @@ fn add_route(t: &mut Topology, node: &str, dest: &str, via: &str) {
             dest: dest.into(),
             via: via.into(),
             dev: String::new(),
+            vrf: String::new(),
         });
     }
 }

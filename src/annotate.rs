@@ -324,6 +324,20 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 _ => i.effect = Effect::Delete,
             }
         }
+        ["ip", "rule", "add", rest @ ..] | ["ip", "-6", "rule", "add", rest @ ..] => {
+            let six = argv.get(1).is_some_and(|a| *a == "-6");
+            i.res = res(ResKind::Route, &format!("regel {}", rest.join(" ")));
+            i.effect = Effect::Create;
+            if !in_created {
+                let mut u = if six {
+                    vec!["ip", "-6", "rule", "del"]
+                } else {
+                    vec!["ip", "rule", "del"]
+                };
+                u.extend(rest);
+                i.undo = Some(in_ns(ns, &u));
+            }
+        }
         ["sysctl", "-w", first, ..] => {
             let key = first.split('=').next().unwrap_or(first);
             i.res = res(ResKind::Sysctl, key);
@@ -456,6 +470,61 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 None,
             ));
             i.effect = Effect::Delete;
+        }
+        ["sh", "-c", script, ..] if *script == crate::pppoe::setup_script() => {
+            // Skriptet skriver nodens PPPoE-filer.
+            let dir = a.get(4).copied().unwrap_or(crate::pppoe::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::pppoe::server_script() || *script == crate::pppoe::client_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("pppoe {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::pppoe::stop_script(),
+                crate::pppoe::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::pppoe::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("pppoe {dir}"), None));
+            i.effect = Effect::Delete;
+        }
+        ["sh", "-c", script, _, dir, file, ..] if *script == crate::wifi::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, &format!("{dir}/{file}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::wifi::ap_script() || *script == crate::wifi::sta_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::wifi::stop_script(),
+                crate::wifi::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::wifi::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
+            i.effect = Effect::Delete;
+        }
+        [exe, crate::wifi::COMMAND, action @ ("add" | "del"), phy] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("radiokort {phy}"), None));
+            if *action == "add" {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &[exe, crate::wifi::COMMAND, "del", phy]));
+            } else {
+                i.effect = Effect::Delete;
+            }
         }
         ["sh", "-c", script, ..] if *script == crate::vrrp::setup_script() => {
             // Skriptet skriver nodens keepalived-konfiguration.

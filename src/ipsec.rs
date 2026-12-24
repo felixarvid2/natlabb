@@ -38,8 +38,9 @@
 //! En kabel mellan två IPsec-gateways är tunneln: gatewayernas adresser på
 //! kabeln är IKE-ändpunkterna, `vpn_networks` på varje gateway är näten bakom
 //! den (trafikväljarna, `local_ts` och `remote_ts`), och den andra sidans nät
-//! routas genom tunneln. Den med lägst nod-id kopplar upp sig (`start`), den
-//! andra svarar (`trap`). Autentisering sker med en förhandsdelad nyckel
+//! routas genom tunneln. Den med lägst nod-id kopplar upp sig (`trap|start`),
+//! den andra svarar (`trap`). Fällan (`trap`) gör att trafik tar upp tunneln
+//! igen när förhandlingen har nekats eller den andra sidan har startats om. Autentisering sker med en förhandsdelad nyckel
 //! (`ipsec_psk`, annars skapar planen en slumpmässig per par vid varje bygge)
 //! eller med certifikat (`ipsec_auth`, se `crate::ipsec_cert`). Krypteringsförslaget (`ipsec_proposal`) gäller både
 //! IKE och ESP och har ett säkert standardvärde (AES-256, SHA-256, MODP-2048).
@@ -208,7 +209,7 @@ pub struct Peer {
     /// Näten bakom den andra gatewayn.
     pub remote_ts: Vec<String>,
     pub psk: String,
-    /// Den här sidan kopplar upp sig (`start`); annars svarar den (`trap`).
+    /// Den här sidan kopplar upp sig (`trap|start`); annars svarar den (`trap`).
     pub initiator: bool,
     /// Identiteterna (egen och den väntade) vid inloggning med certifikat.
     pub cert_ids: Option<(String, String)>,
@@ -378,6 +379,7 @@ pub fn swanctl_conf(n: &Node, index: usize, peers: &[Peer]) -> String {
              \x20       remote_addrs = {remote}\n\
              \x20       proposals = {proposal}\n\
              \x20       mobike = no\n\
+             \x20       dpd_delay = 30s\n\
              \x20       local {{\n\
              {local_auth}\
              \x20       }}\n\
@@ -399,7 +401,7 @@ pub fn swanctl_conf(n: &Node, index: usize, peers: &[Peer]) -> String {
             remote = p.remote,
             lts = p.local_ts.join(","),
             rts = p.remote_ts.join(","),
-            action = if p.initiator { "start" } else { "trap" },
+            action = if p.initiator { "trap|start" } else { "trap" },
         ));
     }
     out.push_str("}\nsecrets {\n");
@@ -888,7 +890,8 @@ mod tests {
         assert!(conf_a.contains("esp_proposals = aes256-sha256-modp2048"));
         assert!(conf_a.contains("local_ts = 10.1.0.0/24"));
         assert!(conf_a.contains("remote_ts = 10.2.0.0/24"));
-        assert!(conf_a.contains("start_action = start"));
+        assert!(conf_a.contains("start_action = trap|start"));
+        assert!(conf_a.contains("dpd_delay = 30s"));
         assert!(conf_a.contains("auth = psk"));
         assert!(conf_a.contains("secret = \"slumpmassig1234\""));
         assert!(conf_a.contains("id-1 = 10.98.0.1"));

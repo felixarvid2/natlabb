@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 54] = [
+static TOOLS: [Tool; 59] = [
     tool(
         "ip",
         "iproute2",
@@ -61,6 +61,18 @@ static TOOLS: [Tool; 54] = [
         false,
     ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
+    tool(
+        "nc",
+        "netcat-openbsd",
+        "prövar ett uppdrags portmål i det byggda nätet",
+        false,
+    ),
+    tool(
+        "dig",
+        "bind9-dnsutils",
+        "prövar ett uppdrags namnmål i det byggda nätet",
+        false,
+    ),
     tool(
         "iperf3",
         "iperf3",
@@ -195,6 +207,14 @@ static TOOLS: [Tool; 54] = [
         "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
         false,
     ),
+    tool(
+        "pppd",
+        "ppp",
+        "PPPoE-uppringningen (och sessionerna hos leverantören)",
+        false,
+    ),
+    tool("pppoe-server", "pppoe", "PPPoE-leverantören i labbet", false),
+    tool("iw", "iw", "det trådlösa nätet (accesspunkter)", false),
     tool(
         "keepalived",
         "keepalived",

@@ -44,11 +44,12 @@ use serde::{Deserialize, Serialize};
 use crate::bgppol;
 use crate::model::{Node, NodeId, Topology};
 use crate::services::base64;
+use crate::vrf::{self, VrfRouting};
 
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 6] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd"];
+pub const DAEMONS: [&str; 7] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd"];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
 /// Samma skript när konfigurationen har lösenord, så att den inte visas.
@@ -76,20 +77,42 @@ pub struct Routing {
     /// RIP version 2. `None` = av.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rip: Option<Rip>,
+    /// BGP EVPN med VXLAN. Se `crate::evpn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evpn: Option<crate::evpn::Evpn>,
+    /// IS-IS. `None` = av. Se `crate::isis`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isis: Option<crate::isis::Isis>,
+    /// OSPF och BGP i VRF:er (`ospf` och `bgp` ovan gäller den vanliga
+    /// tabellen). RIP körs bara i den vanliga.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vrfs: Vec<VrfRouting>,
 }
 
 impl Routing {
     /// Är inget protokoll påslaget?
     pub fn is_empty(&self) -> bool {
-        self.ospf.is_none() && self.bgp.is_none() && self.rip.is_none()
+        self.ospf.is_none()
+            && self.bgp.is_none()
+            && self.rip.is_none()
+            && self.isis.is_none()
+            && self.evpn.is_none()
+            && !self.has_vrf()
+    }
+
+    /// Körs OSPF eller BGP i någon VRF?
+    fn has_vrf(&self) -> bool {
+        self.vrfs.iter().any(|v| v.ospf.is_some() || v.bgp.is_some())
     }
 
     /// De påslagna protokollens namn, t.ex. `OSPF, BGP`.
     pub fn labels(&self) -> String {
         [
-            self.ospf.is_some().then_some("OSPF"),
-            self.bgp.is_some().then_some("BGP"),
+            (self.ospf.is_some() || self.vrfs.iter().any(|v| v.ospf.is_some())).then_some("OSPF"),
+            (self.bgp.is_some() || self.vrfs.iter().any(|v| v.bgp.is_some())).then_some("BGP"),
             self.rip.is_some().then_some("RIP"),
+            self.isis.is_some().then_some("IS-IS"),
+            self.evpn.is_some().then_some("EVPN"),
         ]
         .into_iter()
         .flatten()
@@ -301,9 +324,18 @@ pub fn interfaces(t: &Topology, n: &Node) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// Den högsta IPv4-adressen på nodens gränssnitt.
-fn highest_addr(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
-    interfaces(t, n)
+/// Gränssnitten i VRF:en `vrf` (tom = den vanliga tabellen).
+pub fn interfaces_in(t: &Topology, n: &Node, vrf: &str) -> Vec<(String, Vec<String>)> {
+    vrf::ifaces(t, n)
+        .into_iter()
+        .filter(|x| vrf::effective(n, &x.1) == vrf)
+        .map(|x| (x.0, x.2))
+        .collect()
+}
+
+/// Den högsta IPv4-adressen på gränssnitten i VRF:en `vrf`.
+fn highest_addr(t: &Topology, n: &Node, vrf: &str) -> Option<Ipv4Addr> {
+    interfaces_in(t, n, vrf)
         .iter()
         .flat_map(|(_, addrs)| addrs.iter())
         .filter_map(|a| a.trim().split('/').next()?.parse().ok())
@@ -320,10 +352,10 @@ pub fn derived_router_id(n: &Node) -> Ipv4Addr {
 /// Det angivna router-id:t, annars nodens högsta IPv4-adress, annars (bara
 /// IPv6) det härledda. `None` om noden varken har ett giltigt id eller någon
 /// adress.
-fn chosen_id(t: &Topology, n: &Node, id: &str) -> Option<Ipv4Addr> {
+fn chosen_id(t: &Topology, n: &Node, id: &str, vrf: &str) -> Option<Ipv4Addr> {
     let id = id.trim();
     if id.is_empty() {
-        highest_addr(t, n).or_else(|| (!v6_ifaces(t, n).is_empty()).then(|| derived_router_id(n)))
+        highest_addr(t, n, vrf).or_else(|| (!v6_ifaces(t, n).is_empty()).then(|| derived_router_id(n)))
     } else {
         id.parse().ok()
     }
@@ -331,17 +363,22 @@ fn chosen_id(t: &Topology, n: &Node, id: &str) -> Option<Ipv4Addr> {
 
 /// Router-id som skrivs i OSPF-konfigurationen.
 pub fn router_id(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
-    chosen_id(t, n, &n.ns.routing.ospf.as_ref()?.router_id)
+    chosen_id(t, n, &n.ns.routing.ospf.as_ref()?.router_id, "")
+}
+
+/// Router-id för en instans (`id` är det angivna) i VRF:en `vrf`.
+pub fn router_id_in(t: &Topology, n: &Node, id: &str, vrf: &str) -> Option<Ipv4Addr> {
+    chosen_id(t, n, id, vrf)
 }
 
 /// Det router-id som ett tomt fält ger en nod utan IPv4-adress, för visning.
 pub fn router_id_hint(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
-    (highest_addr(t, n).is_none() && !v6_ifaces(t, n).is_empty()).then(|| derived_router_id(n))
+    (highest_addr(t, n, "").is_none() && !v6_ifaces(t, n).is_empty()).then(|| derived_router_id(n))
 }
 
 /// Router-id som skrivs i BGP-konfigurationen.
 pub fn bgp_router_id(t: &Topology, n: &Node) -> Option<Ipv4Addr> {
-    chosen_id(t, n, &n.ns.routing.bgp.as_ref()?.router_id)
+    chosen_id(t, n, &n.ns.routing.bgp.as_ref()?.router_id, "")
 }
 
 /// Får gränssnittsnamnet stå i konfigurationen?
@@ -360,17 +397,50 @@ fn host_name(name: &str) -> String {
         .collect()
 }
 
+/// ` vrf X` efter `router ...`, tomt för den vanliga tabellen.
+fn vrf_arg(vrf: &str) -> String {
+    if vrf.is_empty() {
+        String::new()
+    } else {
+        format!(" vrf {vrf}")
+    }
+}
+
 /// `ospfd.conf`. Bara värden som går att tolka skrivs, så att labbfilens text
 /// aldrig blir egna konfigurationsrader.
-pub fn ospfd_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
+pub fn ospfd_conf(t: &Topology, n: &Node) -> String {
     let mut out = format!(
         "! Nätlabb: OSPF på {name}.\nhostname {name}\n",
         name = host_name(&n.name)
     );
+    for (vrf, o, _) in vrf::instances(n) {
+        if let Some(o) = o {
+            if vrf.is_empty() {
+                out.push_str(&ospf_loopback(n, o));
+            }
+            out.push_str(&ospf_instance(t, n, o, vrf));
+        }
+    }
+    out
+}
+
+/// EVPN:s loopback annonseras i underlaget av sig själv, i första gränssnittets
+/// area.
+fn ospf_loopback(n: &Node, o: &Ospf) -> String {
+    let area = o.ifaces.iter().find_map(|i| area_of(&i.area));
+    match (crate::evpn::of(n).and_then(crate::evpn::loopback), area) {
+        (Some(_), Some(area)) => format!("interface lo\n ip ospf area {area}\nexit\n"),
+        _ => String::new(),
+    }
+}
+
+/// `router ospf [vrf X]` med sina gränssnitt.
+fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
+    let mut out = String::new();
     for i in &o.ifaces {
         let name = i.iface.trim();
         let Some(area) = area_of(&i.area) else { continue };
-        if !iface_name_ok(name) {
+        if !iface_name_ok(name) || vrf::of_iface(t, n, name) != vrf {
             continue;
         }
         out.push_str(&format!("interface {name}\n ip ospf area {area}\n"));
@@ -389,8 +459,8 @@ pub fn ospfd_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
         }
         out.push_str("exit\n");
     }
-    out.push_str("router ospf\n");
-    if let Some(id) = router_id(t, n) {
+    out.push_str(&format!("router ospf{}\n", vrf_arg(vrf)));
+    if let Some(id) = chosen_id(t, n, &o.router_id, vrf) {
         out.push_str(&format!(" ospf router-id {id}\n"));
     }
     if o.default_originate {
@@ -402,16 +472,27 @@ pub fn ospfd_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
 
 /// `ospf6d.conf`: samma area, kostnad, hello-tid och passivt läge som i
 /// OSPFv2, för gränssnitten med IPv6.
-pub fn ospf6d_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
+pub fn ospf6d_conf(t: &Topology, n: &Node) -> String {
     let mut out = format!(
         "! Nätlabb: OSPFv3 på {name}.\nhostname {name}\n",
         name = host_name(&n.name)
     );
+    for (vrf, o, _) in vrf::instances(n) {
+        if let Some(o) = o {
+            out.push_str(&ospf6_instance(t, n, o, vrf));
+        }
+    }
+    out
+}
+
+/// `router ospf6 [vrf X]` med sina gränssnitt.
+fn ospf6_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
+    let mut out = String::new();
     let have = v6_ifaces(t, n);
     for i in &o.ifaces {
         let name = i.iface.trim();
         let Some(area) = area_of(&i.area) else { continue };
-        if !iface_name_ok(name) || !have.iter().any(|x| x == name) {
+        if !iface_name_ok(name) || !have.iter().any(|x| x == name) || vrf::of_iface(t, n, name) != vrf {
             continue;
         }
         out.push_str(&format!("interface {name}\n ipv6 ospf6 area {area}\n"));
@@ -430,8 +511,8 @@ pub fn ospf6d_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
         }
         out.push_str("exit\n");
     }
-    out.push_str("router ospf6\n");
-    if let Some(id) = router_id(t, n) {
+    out.push_str(&format!("router ospf6{}\n", vrf_arg(vrf)));
+    if let Some(id) = chosen_id(t, n, &o.router_id, vrf) {
         out.push_str(&format!(" ospf6 router-id {id}\n"));
     }
     if o.default_originate {
@@ -443,16 +524,36 @@ pub fn ospf6d_conf(t: &Topology, n: &Node, o: &Ospf) -> String {
 
 /// `bgpd.conf`. Policykravet för eBGP är avstängt, så att grannar utan
 /// route-map utbyter rutter, och `network` annonseras även utan egen rutt.
-pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
+pub fn bgpd_conf(t: &Topology, n: &Node) -> String {
     let mut out = format!(
         "! Nätlabb: BGP på {name}.\nhostname {name}\n",
         name = host_name(&n.name)
     );
+    for (vrf, _, b) in vrf::instances(n) {
+        if let Some(b) = b {
+            out.push_str(&bgp_instance(t, n, b, vrf));
+        }
+    }
+    out
+}
+
+/// `router bgp AS [vrf X]` med sina route-maps.
+fn bgp_instance(t: &Topology, n: &Node, b: &Bgp, vrf: &str) -> String {
+    let mut out = String::new();
     if b.asn == 0 {
         return out;
     }
-    out.push_str(&format!("router bgp {}\n", b.asn));
-    if let Some(id) = bgp_router_id(t, n) {
+    out.push_str(&format!("router bgp {}{}\n", b.asn, vrf_arg(vrf)));
+    // Route-maps i olika instanser får inte heta lika.
+    let map_name = |i: usize, outward: bool| {
+        let name = bgppol::map_name(i, outward);
+        if vrf.is_empty() {
+            name
+        } else {
+            format!("{name}-{vrf}")
+        }
+    };
+    if let Some(id) = chosen_id(t, n, &b.router_id, vrf) {
         out.push_str(&format!(" bgp router-id {id}\n"));
     }
     out.push_str(" no bgp ebgp-requires-policy\n no bgp network import-check\n");
@@ -471,7 +572,7 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
         for (i, a, x) in listed.iter().filter(|x| x.1.is_ipv6() == v6) {
             for (rules, outward, way) in [(&x.rules_in, false, "in"), (&x.rules_out, true, "out")] {
                 if !rules.is_empty() {
-                    let name = bgppol::map_name(*i, outward);
+                    let name = map_name(*i, outward);
                     out.push_str(&format!("  neighbor {a} route-map {name} {way}\n"));
                 }
             }
@@ -533,7 +634,7 @@ pub fn bgpd_conf(t: &Topology, n: &Node, b: &Bgp) -> String {
     out.push_str("exit\n");
     for (i, a, x) in &listed {
         for (rules, outward) in [(&x.rules_in, false), (&x.rules_out, true)] {
-            let name = bgppol::map_name(*i, outward);
+            let name = map_name(*i, outward);
             out.push_str(&bgppol::config(&name, rules, a.is_ipv6(), b.asn));
         }
     }
@@ -610,17 +711,25 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
         name = host_name(&n.name)
     );
     let mut out = vec![("zebra", zebra)];
-    if let Some(o) = &n.ns.routing.ospf {
-        let (v4, v6) = families(t, n, o.ifaces.iter().map(|i| i.iface.as_str()));
+    let instances = vrf::instances(n);
+    let ospf_ifaces: Vec<&str> = instances
+        .iter()
+        .filter_map(|i| i.1)
+        .flat_map(|o| o.ifaces.iter().map(|i| i.iface.as_str()))
+        .collect();
+    if instances.iter().any(|i| i.1.is_some()) {
+        let (v4, v6) = families(t, n, ospf_ifaces.into_iter());
         if v4 {
-            out.push(("ospfd", ospfd_conf(t, n, o)));
+            out.push(("ospfd", ospfd_conf(t, n)));
         }
         if v6 {
-            out.push(("ospf6d", ospf6d_conf(t, n, o)));
+            out.push(("ospf6d", ospf6d_conf(t, n)));
         }
     }
-    if let Some(b) = &n.ns.routing.bgp {
-        out.push(("bgpd", bgpd_conf(t, n, b)));
+    if instances.iter().any(|i| i.2.is_some()) {
+        out.push(("bgpd", bgpd_conf(t, n)));
+    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n) {
+        out.push(("bgpd", conf));
     }
     if let Some(r) = &n.ns.routing.rip {
         let (v4, v6) = families(t, n, r.ifaces.iter().map(|i| i.iface.as_str()));
@@ -630,6 +739,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
         if v6 {
             out.push(("ripngd", ripngd_conf(t, n, r)));
         }
+    }
+    if let Some(conf) = crate::isis::conf(t, n) {
+        out.push(("isisd", conf));
     }
     out
 }
@@ -800,12 +912,10 @@ pub fn setup_argv(t: &Topology, n: &Node) -> Vec<String> {
     if files.is_empty() {
         return Vec::new();
     }
-    let secret =
-        n.ns.routing
-            .bgp
-            .iter()
-            .flat_map(|b| &b.neighbors)
-            .any(|x| !x.password.is_empty());
+    let secret = vrf::bgp_instances(n)
+        .flat_map(|b| &b.neighbors)
+        .any(|x| !x.password.is_empty())
+        || n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty());
     let script_name = if secret { SECRET_SETUP_NAME } else { SETUP_NAME };
     let mut a = script_argv(setup_script(), script_name, &n.name);
     for (daemon, conf) in files {
@@ -852,6 +962,64 @@ pub fn bgp_summary_argv(node: &str) -> Vec<String> {
     script_argv(bgp_summary_script(), SHOW_NAME, node)
 }
 
+/// Skriptet som frågar om OSPF-grannarna i alla VRF:er. `$1` är katalogen.
+pub fn neighbors_vrf_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser OSPF-grannarna i alla VRF:er från nodens ospfd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ip ospf vrf all neighbor json"
+"#
+}
+
+/// Samma för OSPFv3.
+pub fn neighbors6_vrf_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser OSPFv3-grannarna i alla VRF:er från nodens ospf6d.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show ipv6 ospf6 vrf all neighbor json"
+"#
+}
+
+/// Samma för BGP-sessionerna.
+pub fn bgp_summary_vrf_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: läser BGP-sessionerna i alla VRF:er från nodens bgpd.
+VTYSH_PAGER=cat exec vtysh --vty_socket "$1" -c "show bgp vrf all summary json"
+"#
+}
+
+/// Har noden OSPF eller BGP i någon VRF?
+fn vrf_routing(n: &Node) -> bool {
+    vrf::instances(n)
+        .iter()
+        .any(|i| !i.0.is_empty() && (i.1.is_some() || i.2.is_some()))
+}
+
+/// [`neighbors_argv`], för alla VRF:er när noden har routing i någon.
+pub fn neighbors_argv_for(n: &Node) -> Vec<String> {
+    if vrf_routing(n) {
+        script_argv(neighbors_vrf_script(), SHOW_NAME, &n.name)
+    } else {
+        neighbors_argv(&n.name)
+    }
+}
+
+/// [`neighbors6_argv`] med samma regel.
+pub fn neighbors6_argv_for(n: &Node) -> Vec<String> {
+    if vrf_routing(n) {
+        script_argv(neighbors6_vrf_script(), SHOW_NAME, &n.name)
+    } else {
+        neighbors6_argv(&n.name)
+    }
+}
+
+/// [`bgp_summary_argv`] med samma regel.
+pub fn bgp_summary_argv_for(n: &Node) -> Vec<String> {
+    if vrf_routing(n) {
+        script_argv(bgp_summary_vrf_script(), SHOW_NAME, &n.name)
+    } else {
+        bgp_summary_argv(&n.name)
+    }
+}
+
 /// argv som läser RIP-läget.
 pub fn rip_status_argv(node: &str) -> Vec<String> {
     script_argv(rip_status_script(), SHOW_NAME, node)
@@ -873,11 +1041,14 @@ pub struct BgpPeer {
     pub rules_in: usize,
     /// Antal regler i ritningen för det som skickas.
     pub rules_out: usize,
+    /// VRF:en, tom för den vanliga.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 /// Lägger ritningens lösenord (ja eller nej) och regler på sessionerna.
-pub fn annotate_peers(peers: &mut [BgpPeer], b: &Bgp) {
-    for p in peers {
+pub fn annotate_peers(peers: &mut [BgpPeer], vrf: &str, b: &Bgp) {
+    for p in peers.iter_mut().filter(|p| p.vrf == vrf) {
         let ip = bgp_address(&p.address);
         if let Some(x) = b.neighbors.iter().find(|x| bgp_address(&x.address) == ip) {
             p.password = !bgppol::password(x).is_empty();
@@ -889,25 +1060,27 @@ pub fn annotate_peers(peers: &mut [BgpPeer], b: &Bgp) {
 
 /// Tolkar `show bgp summary json`.
 pub fn parse_bgp_summary(out: &str) -> Vec<BgpPeer> {
-    let Some(v) = json_in(out) else {
-        return Vec::new();
-    };
-    let mut list: Vec<BgpPeer> = ["ipv4Unicast", "ipv6Unicast"]
-        .iter()
-        .filter_map(|family| v[*family]["peers"].as_object())
-        .flatten()
-        .map(|(address, e)| BgpPeer {
-            address: address.clone(),
-            remote_as: e["remoteAs"].as_u64().unwrap_or_default(),
-            state: e["state"].as_str().unwrap_or_default().to_string(),
-            uptime: e["peerUptime"].as_str().unwrap_or_default().to_string(),
-            prefixes: e["pfxRcd"].as_u64().unwrap_or_default(),
-            password: false,
-            rules_in: 0,
-            rules_out: 0,
-        })
-        .collect();
-    list.sort_by(|a, b| a.address.cmp(&b.address));
+    let mut list = Vec::new();
+    for (vrf, v) in per_vrf(out, &["ipv4Unicast", "ipv6Unicast"]) {
+        list.extend(
+            ["ipv4Unicast", "ipv6Unicast"]
+                .iter()
+                .filter_map(|family| v[*family]["peers"].as_object())
+                .flatten()
+                .map(|(address, e)| BgpPeer {
+                    vrf: vrf.clone(),
+                    address: address.clone(),
+                    remote_as: e["remoteAs"].as_u64().unwrap_or_default(),
+                    state: e["state"].as_str().unwrap_or_default().to_string(),
+                    uptime: e["peerUptime"].as_str().unwrap_or_default().to_string(),
+                    prefixes: e["pfxRcd"].as_u64().unwrap_or_default(),
+                    password: false,
+                    rules_in: 0,
+                    rules_out: 0,
+                }),
+        );
+    }
+    list.sort_by(|a, b| (&a.vrf, &a.address).cmp(&(&b.vrf, &b.address)));
     list
 }
 
@@ -934,17 +1107,13 @@ pub fn parse_ripng_status(out: &str) -> Vec<RipSource> {
 
 /// Tolkar `show ipv6 ospf6 neighbor json`. Utskriften saknar grannens adress.
 pub fn parse_neighbors6(out: &str) -> Vec<Neighbor> {
-    let Some(v) = json_in(out) else {
-        return Vec::new();
-    };
-    let mut list: Vec<Neighbor> = v["neighbors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|e| {
+    let mut list = Vec::new();
+    for (vrf, v) in per_vrf(out, &["neighbors"]) {
+        list.extend(v["neighbors"].as_array().into_iter().flatten().map(|e| {
             let get = |k: &str| e[k].as_str().unwrap_or_default().to_string();
             let (state, role) = (get("state"), get("ifState"));
             Neighbor {
+                vrf: vrf.clone(),
                 router_id: get("neighborId"),
                 state: if role.is_empty() {
                     state
@@ -954,8 +1123,8 @@ pub fn parse_neighbors6(out: &str) -> Vec<Neighbor> {
                 address: "IPv6 (OSPFv3)".into(),
                 iface: get("interfaceName"),
             }
-        })
-        .collect();
+        }));
+    }
     list.sort_by(|a, b| (&a.iface, &a.router_id).cmp(&(&b.iface, &b.router_id)));
     list
 }
@@ -983,8 +1152,33 @@ pub fn parse_rip_status(out: &str) -> Vec<RipSource> {
         .collect()
 }
 
-fn json_in(out: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(&out[out.find('{')?..]).ok()
+/// Delarna av en `show ... json`-utskrift, med VRF-namnet (tomt för den
+/// vanliga). Med `vrf all` ligger varje VRF under sitt namn, eller så kommer
+/// ett objekt per VRF efter varandra. `keys` är nycklarna som en del har.
+fn per_vrf(out: &str, keys: &[&str]) -> Vec<(String, serde_json::Value)> {
+    let Some(start) = out.find('{') else {
+        return Vec::new();
+    };
+    let name = |v: &str| match v {
+        "default" => String::new(),
+        v => v.to_string(),
+    };
+    let has = |v: &serde_json::Value| keys.iter().any(|k| !v[*k].is_null());
+    let mut parts = Vec::new();
+    for doc in serde_json::Deserializer::from_str(&out[start..]).into_iter::<serde_json::Value>() {
+        let Ok(doc) = doc else { break };
+        if has(&doc) {
+            let vrf = doc["vrfName"].as_str().map_or_else(String::new, name);
+            parts.push((vrf, doc));
+        } else if let serde_json::Value::Object(map) = doc {
+            parts.extend(
+                map.into_iter()
+                    .filter(|(_, v)| has(v))
+                    .map(|(k, v)| (name(&k), v)),
+            );
+        }
+    }
+    parts
 }
 
 /// En OSPF-granne enligt `show ip ospf neighbor json`.
@@ -997,16 +1191,23 @@ pub struct Neighbor {
     pub address: String,
     /// Det egna gränssnittet.
     pub iface: String,
+    /// VRF:en, tom för den vanliga.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 /// Tolkar `show ip ospf neighbor json`. Text före JSON (varningar från
 /// `vtysh`) hoppas över.
 pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
-    let Some(v) = json_in(out) else {
-        return Vec::new();
-    };
     let mut list = Vec::new();
-    for (router_id, entries) in v["neighbors"].as_object().into_iter().flatten() {
+    let docs = per_vrf(out, &["neighbors"]);
+    for (vrf, router_id, entries) in docs.iter().flat_map(|(vrf, v)| {
+        v["neighbors"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(move |(id, e)| (vrf, id, e))
+    }) {
         for e in entries.as_array().into_iter().flatten() {
             // FRR 8 och 10 har olika namn på en del fält.
             let get = |keys: [&str; 2]| {
@@ -1017,6 +1218,7 @@ pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
             };
             let iface = get(["ifaceName", "interface"]);
             list.push(Neighbor {
+                vrf: vrf.clone(),
                 router_id: router_id.clone(),
                 state: get(["nbrState", "state"]),
                 address: get(["ifaceAddress", "address"]),
@@ -1077,6 +1279,7 @@ fn protocols(daemons: &[&str]) -> String {
             "bgpd" => Some("BGP"),
             "ripd" => Some("RIP"),
             "ripngd" => Some("RIPng"),
+            "isisd" => Some("IS-IS"),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -1099,6 +1302,40 @@ pub fn start_line(argv: &[String]) -> Option<String> {
 
 /// Ett aktivt OSPF-gränssnitt: nod, area och hello-tid.
 type End = (NodeId, Ipv4Addr, u16);
+/// Ett nät: adress, prefix och L2-segment (0 utan VRF).
+type Net = (IpAddr, u8, usize);
+
+/// L2-segmentet (räknat från 1) för varje gränssnitt, bara när ritningen har
+/// VRF:er.
+fn segments(t: &Topology) -> BTreeMap<(NodeId, String), usize> {
+    let mut out = BTreeMap::new();
+    if !vrf::used(t) {
+        return out;
+    }
+    for (i, seg) in crate::addressing::l2_segments(t).iter().enumerate() {
+        for &(link, node, vid) in &seg.ends {
+            let Some((me, peer)) = t.link(link).and_then(|l| l.ends_for(node)) else {
+                continue;
+            };
+            let Some(p) = t.placement(me, peer) else { continue };
+            let name = match vid {
+                Some(v) => format!("{}.{v}", p.ifname),
+                None => p.ifname,
+            };
+            out.insert((node, name), i + 1);
+        }
+    }
+    out
+}
+
+/// ` (VRF x)` i en varning, tomt för den vanliga tabellen.
+fn in_vrf(vrf: &str) -> String {
+    if vrf.is_empty() {
+        String::new()
+    } else {
+        format!(" (VRF {vrf})")
+    }
+}
 
 /// Varningarna om routingen: det som inte skrivs till FRR, router-id som
 /// delas, grannar som inte kan bli grannar och gränssnitt som saknas.
@@ -1106,9 +1343,11 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     let mut out = Vec::new();
     // Router-id och vem som har det.
     let mut ids: Vec<(Ipv4Addr, &str)> = Vec::new();
-    // Aktiva OSPF-gränssnitt per nät, och de passiva.
-    let mut nets: BTreeMap<(IpAddr, u8), Vec<End>> = BTreeMap::new();
-    let mut passive: Vec<(NodeId, (IpAddr, u8), String)> = Vec::new();
+    // Aktiva OSPF-gränssnitt per nät, och de passiva. Med VRF kan samma nät
+    // finnas på flera ställen, så då skiljer segmentet dem åt.
+    let mut nets: BTreeMap<Net, Vec<End>> = BTreeMap::new();
+    let mut passive: Vec<(NodeId, Net, String)> = Vec::new();
+    let segments = segments(t);
     for n in &t.nodes {
         if n.ns.routing.is_empty() {
             continue;
@@ -1139,62 +1378,74 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
                 "{name} kör {labels} men vidarebefordrar inte trafik. Slå på vidarebefordran."
             ));
         }
-        let Some(o) = &n.ns.routing.ospf else { continue };
-        let id = o.router_id.trim();
-        if !id.is_empty() && id.parse::<Ipv4Addr>().is_err() {
-            warn(format!(
-                "Router-id \"{id}\" i {name} är ingen IPv4-adress, så FRR väljer ett själv."
-            ));
-        }
-        if let Some(id) = router_id(t, n) {
-            if let Some((_, other)) = ids.iter().find(|(x, _)| *x == id) {
+        for (vrf, o, _) in vrf::instances(n) {
+            let Some(o) = o else { continue };
+            let id = o.router_id.trim();
+            if !id.is_empty() && id.parse::<Ipv4Addr>().is_err() {
                 warn(format!(
-                    "{name} och {other} har samma router-id ({id}). Ge dem olika."
+                    "Router-id \"{id}\" i {name} är ingen IPv4-adress, så FRR väljer ett själv."
                 ));
             }
-            ids.push((id, name));
-        }
-        if o.ifaces.is_empty() {
-            warn(format!(
-                "OSPF i {name} har inga gränssnitt. Välj vilka som ska delta."
-            ));
-        }
-        let have = interfaces(t, n);
-        for i in &o.ifaces {
-            let ifname = i.iface.trim();
-            let area = area_of(&i.area);
-            if area.is_none() {
+            if let Some(id) = router_id_in(t, n, &o.router_id, vrf) {
+                if let Some((_, other)) = ids.iter().find(|(x, o)| *x == id && o != name) {
+                    warn(format!(
+                        "{name} och {other} har samma router-id ({id}). Ge dem olika."
+                    ));
+                }
+                ids.push((id, name));
+            }
+            if o.ifaces.is_empty() {
                 warn(format!(
-                    "Arean \"{}\" på {ifname} i {name} går inte att tolka, så gränssnittet utelämnas.",
-                    i.area.trim()
+                    "OSPF i {name}{} har inga gränssnitt. Välj vilka som ska delta.",
+                    in_vrf(vrf)
                 ));
             }
-            let Some((_, addrs)) = have.iter().find(|(x, _)| x == ifname) else {
-                warn(format!(
-                    "OSPF i {name} pekar på gränssnittet \"{ifname}\", som inte finns."
-                ));
-                continue;
-            };
-            let Some(area) = area else { continue };
-            for a in addrs {
-                let v6 = prefix6_of(a)
-                    .filter(|(ip, len)| !n.ns.disable_ipv6 && !is_link_local(*ip) && *len > 0)
-                    .map(|(ip, len)| (IpAddr::V6(ip), len));
-                if let Some(net) = prefix_of(a).map(|(ip, len)| (IpAddr::V4(ip), len)).or(v6) {
-                    if i.passive {
-                        passive.push((n.id, net, ifname.to_string()));
-                    } else {
-                        nets.entry(net).or_default().push((n.id, area, o.hello));
+            let have = interfaces(t, n);
+            for i in &o.ifaces {
+                let ifname = i.iface.trim();
+                let area = area_of(&i.area);
+                if area.is_none() {
+                    warn(format!(
+                        "Arean \"{}\" på {ifname} i {name} går inte att tolka, så gränssnittet utelämnas.",
+                        i.area.trim()
+                    ));
+                }
+                let Some((_, addrs)) = have.iter().find(|(x, _)| x == ifname) else {
+                    warn(format!(
+                        "OSPF i {name} pekar på gränssnittet \"{ifname}\", som inte finns."
+                    ));
+                    continue;
+                };
+                let Some(area) = area else { continue };
+                if vrf::of_iface(t, n, ifname) != vrf {
+                    warn(format!(
+                        "OSPF i {name}{} pekar på {ifname}, som ligger i en annan VRF, så det utelämnas.",
+                        in_vrf(vrf)
+                    ));
+                    continue;
+                }
+                let seg = segments.get(&(n.id, ifname.to_string())).copied();
+                for a in addrs {
+                    let v6 = prefix6_of(a)
+                        .filter(|(ip, len)| !n.ns.disable_ipv6 && !is_link_local(*ip) && *len > 0)
+                        .map(|(ip, len)| (IpAddr::V6(ip), len));
+                    if let Some((ip, len)) = prefix_of(a).map(|(ip, len)| (IpAddr::V4(ip), len)).or(v6) {
+                        let net = (ip, len, seg.unwrap_or(0));
+                        if i.passive {
+                            passive.push((n.id, net, ifname.to_string()));
+                        } else {
+                            nets.entry(net).or_default().push((n.id, area, o.hello));
+                        }
                     }
                 }
             }
         }
     }
-    for ((net, p), ends) in &nets {
+    for ((net, p, _), ends) in &nets {
         let net = format!("{net}/{p}");
         let first = &ends[0];
         let node_name = |id: NodeId| t.node(id).map_or("?", |n| n.name.as_str()).to_string();
-        for e in ends.iter().skip(1) {
+        for e in ends.iter().skip(1).filter(|e| e.0 != first.0) {
             if e.1 != first.1 {
                 out.push((
                     e.0,
@@ -1234,6 +1485,13 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     }
     out.extend(bgp_problems(t));
     out.extend(rip_problems(t));
+    out.extend(crate::isis::problems(t));
+    out.extend(
+        crate::evpn::problems(t)
+            .into_iter()
+            .filter(|p| !p.0)
+            .map(|p| (p.1, p.2)),
+    );
     out
 }
 
@@ -1242,20 +1500,28 @@ pub fn owner_of(t: &Topology, ip: IpAddr) -> Option<(&Node, String)> {
     t.nodes.iter().filter(|n| n.creates_netns()).find_map(|n| {
         interfaces(t, n)
             .into_iter()
-            .find(|(_, addrs)| {
-                addrs
-                    .iter()
-                    .any(|a| a.trim().split('/').next().and_then(|x| x.parse().ok()) == Some(ip))
-            })
+            .find(|(_, addrs)| has_addr(addrs, ip))
             .map(|(name, _)| (n, name))
     })
+}
+
+/// Har listan adressen `ip`?
+fn has_addr(addrs: &[String], ip: IpAddr) -> bool {
+    addrs
+        .iter()
+        .any(|a| a.trim().split('/').next().and_then(|x| x.parse().ok()) == Some(ip))
 }
 
 fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
     let mut out = Vec::new();
     let mut ids: Vec<(Ipv4Addr, &str)> = Vec::new();
-    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
-        let Some(b) = &n.ns.routing.bgp else { continue };
+    let segments = segments(t);
+    let speakers = t.nodes.iter().filter(|n| n.creates_netns()).flat_map(|n| {
+        vrf::instances(n)
+            .into_iter()
+            .filter_map(move |(vrf, _, b)| Some((n, vrf, b?)))
+    });
+    for (n, vrf, b) in speakers {
         let name = &n.name;
         let mut warn = |m: String| out.push((n.id, m));
         if b.asn == 0 {
@@ -1267,8 +1533,8 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
                 "Router-id \"{id}\" i {name} är ingen IPv4-adress, så FRR väljer ett själv."
             ));
         }
-        if let Some(id) = bgp_router_id(t, n) {
-            if let Some((_, other)) = ids.iter().find(|(x, _)| *x == id) {
+        if let Some(id) = router_id_in(t, n, &b.router_id, vrf) {
+            if let Some((_, other)) = ids.iter().find(|(x, o)| *x == id && *o != name) {
                 warn(format!(
                     "{name} och {other} har samma BGP router-id ({id}). Ge dem olika."
                 ));
@@ -1276,7 +1542,7 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
             ids.push((id, name));
         }
         if b.neighbors.is_empty() {
-            warn(format!("BGP i {name} har inga grannar."));
+            warn(format!("BGP i {name}{} har inga grannar.", in_vrf(vrf)));
         }
         let has = |v6: bool| {
             b.neighbors
@@ -1325,18 +1591,42 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
                     u128::from(v) & mask == u128::from(net)
                 }),
             };
-            if x.remote_as != b.asn && !interfaces(t, n).iter().flat_map(|(_, a)| a).any(connected) {
+            if x.remote_as != b.asn
+                && !interfaces_in(t, n, vrf)
+                    .iter()
+                    .flat_map(|(_, a)| a)
+                    .any(connected)
+            {
                 warn(format!(
                     "BGP-grannen {ip} ligger inte på något nät som {name} är direkt ansluten till, så eBGP-sessionen kommer inte upp."
                 ));
             }
-            let Some((peer, _)) = owner_of(t, ip) else {
+            // Med överlappande adresser väljs den som sitter på samma segment.
+            let mine = interfaces_in(t, n, vrf);
+            let ours: Vec<usize> = mine
+                .iter()
+                .filter_map(|(i, _)| segments.get(&(n.id, i.clone())).copied())
+                .collect();
+            let near = t.nodes.iter().filter(|p| p.creates_netns()).find_map(|p| {
+                interfaces(t, p)
+                    .into_iter()
+                    .find(|(i, a)| {
+                        has_addr(a, ip) && segments.get(&(p.id, i.clone())).is_some_and(|s| ours.contains(s))
+                    })
+                    .map(|(i, _)| (p, i))
+            });
+            let Some((peer, peer_iface)) = near.or_else(|| owner_of(t, ip)) else {
                 warn(format!(
                     "Ingen enhet i ritningen har BGP-grannen {ip} som {name} pekar på."
                 ));
                 continue;
             };
-            let Some(pb) = &peer.ns.routing.bgp else {
+            let theirs_vrf = vrf::of_iface(t, peer, &peer_iface);
+            let pb = vrf::instances(peer)
+                .into_iter()
+                .find(|i| i.0 == theirs_vrf)
+                .and_then(|i| i.2);
+            let Some(pb) = pb else {
                 warn(format!(
                     "{name} har {} ({ip}) som BGP-granne, men den kör inte BGP.",
                     peer.name
@@ -1349,7 +1639,6 @@ fn bgp_problems(t: &Topology) -> Vec<(NodeId, String)> {
                     x.remote_as, peer.name, pb.asn
                 ));
             }
-            let mine = interfaces(t, n);
             let back = pb.neighbors.iter().find(|y| {
                 let theirs = bgp_address(&y.address);
                 theirs.is_some_and(|y| y.is_ipv6() == ip.is_ipv6())
@@ -1446,7 +1735,7 @@ mod tests {
         let (t, r1) = lab();
         let n = t.node(r1).unwrap();
         assert_eq!(
-            ospfd_conf(&t, n, n.ns.routing.ospf.as_ref().unwrap()),
+            ospfd_conf(&t, n),
             "! Nätlabb: OSPF på r1.\nhostname r1\ninterface eth0\n ip ospf area 0.0.0.1\n \
              ip ospf cost 5\n ip ospf hello-interval 2\n ip ospf dead-interval 8\n \
              ip ospf passive\nexit\nrouter ospf\n ospf router-id 10.0.12.1\n \
@@ -1472,7 +1761,7 @@ mod tests {
             },
         ];
         let n = t.node(r1).unwrap();
-        let c = ospfd_conf(&t, n, n.ns.routing.ospf.as_ref().unwrap());
+        let c = ospfd_conf(&t, n);
         assert!(
             !c.contains("interface") && !c.contains("vty") && !c.contains("bgp"),
             "{c}"
@@ -1798,7 +2087,7 @@ mod tests {
         assert_eq!(router_id(&t, n), Some(id));
         assert_eq!(router_id_hint(&t, n), Some(id));
         assert_eq!(
-            ospf6d_conf(&t, n, n.ns.routing.ospf.as_ref().unwrap()),
+            ospf6d_conf(&t, n),
             format!(
                 "! Nätlabb: OSPFv3 på r1.\nhostname r1\ninterface eth0\n ipv6 ospf6 area 0.0.0.1\n \
                  ipv6 ospf6 cost 5\n ipv6 ospf6 hello-interval 2\n ipv6 ospf6 dead-interval 8\n \
@@ -1815,7 +2104,7 @@ mod tests {
             .unwrap()
             .router_id = "1.2.3.4".into();
         let n = t.node(r1).unwrap();
-        assert!(ospf6d_conf(&t, n, n.ns.routing.ospf.as_ref().unwrap()).contains("router-id 1.2.3.4"));
+        assert!(ospf6d_conf(&t, n).contains("router-id 1.2.3.4"));
     }
 
     #[test]

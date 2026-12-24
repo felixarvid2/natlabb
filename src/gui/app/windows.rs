@@ -201,6 +201,8 @@ pub(super) struct AcademyState {
     pub(super) live: Option<LiveState>,
     live_rx: Option<Receiver<Option<LiveState>>>,
     ping_rx: Vec<Receiver<(String, String, bool)>>,
+    /// Väntande prövning av ett uppdrags mål, och om det byggda nätet var inaktuellt.
+    probe_rx: Option<Receiver<(std::collections::BTreeMap<usize, bool>, bool)>>,
     pub ask: Option<AcademyAsk>,
 }
 
@@ -227,6 +229,12 @@ impl App {
             self.acad.live = l;
             self.acad.win.live_ready(&self.prefs.progress);
         }
+        if let Some(rx) = &self.acad.probe_rx
+            && let Ok((results, stale)) = rx.try_recv()
+        {
+            self.acad.probe_rx = None;
+            self.acad.win.set_probe_results(Some(results), stale);
+        }
         let mut got = Vec::new();
         self.acad.ping_rx.retain(|rx| match rx.try_recv() {
             Ok(r) => {
@@ -239,7 +247,7 @@ impl App {
         for (from, to, ok) in got {
             self.acad.win.set_ping_result(&from, &to, ok);
         }
-        if self.acad.live_rx.is_some() || !self.acad.ping_rx.is_empty() {
+        if self.acad.live_rx.is_some() || self.acad.probe_rx.is_some() || !self.acad.ping_rx.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         // Avläsningen gäller bara så länge nätet är byggt.
@@ -257,6 +265,7 @@ impl App {
             Some(AcademyAction::StartExam(t)) => self.academy_replace(t),
             Some(AcademyAction::ExamTask(t)) => self.academy_do_replace(t),
             Some(AcademyAction::RestoreDrawing(t)) => self.academy_replace(t),
+            Some(AcademyAction::Probe(task)) => self.academy_probe(task),
             None => {}
         }
         // Ett nytt provuppdrag: ingen väg tillbaka till ett annat nät med Ctrl+Z.
@@ -334,6 +343,27 @@ impl App {
         self.acad.live_rx = Some(rx);
         std::thread::spawn(move || {
             let _ = tx.send(ai_feat::live_state(&topo, applied.as_ref(), exec.as_ref()));
+        });
+    }
+
+    /// Prövar målen i det byggda nätet (bara läsande kommandon, se `uppdrag::probe`).
+    fn academy_probe(&mut self, task: crate::uppdrag::Task) {
+        let (Some(applied), Some(exec)) = (self.applied.clone(), self.live_exec()) else {
+            self.acad.win.set_probe_results(None, false);
+            return;
+        };
+        let stale = applied != self.topo;
+        let (tx, rx) = channel();
+        self.acad.probe_rx = Some(rx);
+        std::thread::spawn(move || {
+            let results = crate::uppdrag::probes(&applied, &task)
+                .into_iter()
+                .map(|(i, p)| {
+                    let out = exec.run_blocking(p.argv.clone(), Duration::from_secs(10));
+                    (i, p.passed(out.ok().then_some(out.stdout.as_str())))
+                })
+                .collect();
+            let _ = tx.send((results, stale));
         });
     }
 

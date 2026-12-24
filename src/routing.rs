@@ -27,6 +27,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::bgppol::{self, Attrs, Rule};
 use crate::frr::{self, BgpNeighbor};
+use crate::isis;
 use crate::model::{NodeId, Topology};
 
 /// Ett gränssnitt med adresser, som `pathtrace` ser det.
@@ -74,7 +75,7 @@ type Edges = HashMap<(Ipv4Addr, NodeId), Vec<(NodeId, u32, IpAddr, usize)>>;
 const DEFAULT_COST: u32 = 10;
 
 /// `ip` med bara nätdelen.
-fn masked(ip: IpAddr, len: u8) -> IpAddr {
+pub(crate) fn masked(ip: IpAddr, len: u8) -> IpAddr {
     match ip {
         IpAddr::V4(a) => {
             let m = u32::MAX
@@ -309,6 +310,125 @@ fn ospf(t: &Topology, ports: &[Port], base: &HashMap<NodeId, Vec<Base>>, v6: boo
         // Vägar inom en area går före vägar mellan areor.
         for (p, v) in inter {
             table.entry(p).or_insert(v);
+        }
+        table.retain(|_, v| !v.1.is_empty());
+        out.insert(node, table);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- IS-IS
+
+/// SPF per nivå med samma algoritm som för OSPF: nivå 2 får nyckeln `0.0.0.0`
+/// och varje nivå 1-area en egen. Nivå 1 går före nivå 2, och nivå 1-nät förs
+/// inte över till nivå 2 (som i FRR 8).
+fn isis(t: &Topology, ports: &[Port], base: &HashMap<NodeId, Vec<Base>>, v6: bool) -> Tables {
+    let port_of = |node: NodeId, name: &str| {
+        ports
+            .iter()
+            .position(|p| p.node == node && p.name == name && p.up && !p.addrs.is_empty())
+    };
+    let active = isis::active(t, &port_of);
+    let mut areas: Vec<&str> = active.iter().map(|a| a.area.as_str()).collect();
+    areas.sort_unstable();
+    areas.dedup();
+    let key = |area: &str| Ipv4Addr::from(areas.iter().position(|x| *x == area).map_or(1, |i| i as u32 + 1));
+    let backbone = Ipv4Addr::UNSPECIFIED;
+    let mut edges = Edges::new();
+    // Vem som har en nivå 2-granne i en annan area (sätter "attached").
+    let mut attached = BTreeSet::new();
+    for a in &active {
+        for b in &active {
+            if a.node == b.node {
+                continue;
+            }
+            let Some(via) = peer_addr(&ports[a.port], &ports[b.port]) else {
+                continue;
+            };
+            let (l1, l2) = isis::adjacent(t, a, b);
+            if l1 {
+                edges
+                    .entry((key(&a.area), a.node))
+                    .or_default()
+                    .push((b.node, a.metric, via, a.port));
+            }
+            if l2 {
+                edges
+                    .entry((backbone, a.node))
+                    .or_default()
+                    .push((b.node, a.metric, via, a.port));
+                if a.area != b.area {
+                    attached.insert(a.node);
+                }
+            }
+        }
+    }
+    let mut stubs: HashMap<(Ipv4Addr, NodeId), Vec<(Prefix, u32)>> = HashMap::new();
+    let mut levels: BTreeMap<NodeId, (Option<Ipv4Addr>, bool)> = BTreeMap::new();
+    for a in &active {
+        let nets: Vec<(Prefix, u32)> = ports[a.port]
+            .addrs
+            .iter()
+            .map(|x| (net_of(*x), a.metric))
+            .collect();
+        let have = levels.entry(a.node).or_default();
+        if a.l1 {
+            have.0 = Some(key(&a.area));
+            stubs
+                .entry((key(&a.area), a.node))
+                .or_default()
+                .extend(nets.clone());
+        }
+        if a.l2 {
+            have.1 = true;
+            stubs.entry((backbone, a.node)).or_default().extend(nets);
+        }
+    }
+    // Omfördelade nät.
+    for (&node, &(l1, l2)) in &levels {
+        let Some(i) = t.node(node).and_then(isis::of) else {
+            continue;
+        };
+        let mine = base.get(&node).map(Vec::as_slice).unwrap_or_default();
+        let extra: Vec<(Prefix, u32)> = mine
+            .iter()
+            .filter(|r| r.net.is_ipv6() == v6)
+            .filter(|r| {
+                (r.len > 0 && i.redistribute_connected && r.via.is_none())
+                    || (r.len > 0 && i.redistribute_static && r.via.is_some())
+                    || (r.len == 0 && i.default_originate)
+            })
+            .map(|r| ((r.net, r.len), 0))
+            .collect();
+        for level in l1.into_iter().chain(l2.then_some(backbone)) {
+            stubs.entry((level, node)).or_default().extend(extra.clone());
+        }
+    }
+    let mut out = Tables::new();
+    for (&node, &(l1, l2)) in &levels {
+        let mut table = Table::new();
+        for level in l1.into_iter().chain(l2.then_some(backbone)) {
+            let dist = spf(level, node, &edges);
+            let mut found = Table::new();
+            for (other, (d, hops)) in &dist {
+                if *other == node {
+                    continue;
+                }
+                for &(p, cost) in stubs.get(&(level, *other)).into_iter().flatten() {
+                    offer(&mut found, p, d + cost, hops);
+                }
+            }
+            // En router bara på nivå 1 går till närmaste "attached" router.
+            if level != backbone && !l2 {
+                for other in &attached {
+                    if let Some((d, hops)) = dist.get(other) {
+                        offer(&mut found, default_net(v6), *d, hops);
+                    }
+                }
+            }
+            for (p, v) in found {
+                table.entry(p).or_insert(v);
+            }
         }
         table.retain(|_, v| !v.1.is_empty());
         out.insert(node, table);
@@ -687,6 +807,7 @@ fn learned_family(
     let ports = &ports[..];
     let ospf = ospf(t, ports, base, v6);
     let rip = rip(t, ports);
+    let isis = isis(t, ports, base, v6);
     let bgp = bgp(t, ports, base, &ospf, &rip, v6);
     let mut out = HashMap::new();
     for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
@@ -700,6 +821,9 @@ fn learned_family(
         for (p, (_, hops)) in ospf.get(&n.id).into_iter().flatten() {
             add(*p, 110, "ospf", hops.clone());
         }
+        for (p, (_, hops)) in isis.get(&n.id).into_iter().flatten() {
+            add(*p, 115, "isis", hops.clone());
+        }
         for (p, (_, hops)) in rip.get(&n.id).into_iter().flatten() {
             add(*p, 120, "rip", hops.clone());
         }
@@ -707,7 +831,11 @@ fn learned_family(
             if path.local {
                 continue;
             }
-            if let Some(hop) = resolve(path.next_hop, base.get(&n.id), &[ospf.get(&n.id), rip.get(&n.id)]) {
+            if let Some(hop) = resolve(
+                path.next_hop,
+                base.get(&n.id),
+                &[ospf.get(&n.id), isis.get(&n.id), rip.get(&n.id)],
+            ) {
                 add(*p, if path.ibgp { 200 } else { 20 }, "bgp", vec![hop]);
             }
         }
@@ -858,6 +986,7 @@ mod tests {
             dest: "10.2.0.0/24".into(),
             via: "10.0.13.1".into(),
             dev: String::new(),
+            vrf: String::new(),
         });
         assert!(!learned(&t, "r3").iter().any(|r| r.starts_with("10.2.0.0/24")));
     }

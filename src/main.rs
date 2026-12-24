@@ -104,6 +104,26 @@ enum Command {
         #[command(subcommand)]
         cmd: ImportCmd,
     },
+    /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
+    Uppdrag {
+        #[command(subcommand)]
+        cmd: UppdragCmd,
+    },
+    /// Slumpa ett felsökningsuppdrag och skriv det som en uppdragsfil.
+    Ovning {
+        /// latt, medel eller svar.
+        #[arg(long = "svarighet", default_value = "latt")]
+        level: String,
+        /// Fröet: samma frö och svårighet ger samma uppdrag. Utan: slumpas.
+        #[arg(long = "fro")]
+        seed: Option<u64>,
+        /// Bygg på den här mallen (se natlabb template) i stället för en som fröet väljer.
+        #[arg(long = "mall")]
+        template: Option<String>,
+        /// Skriv uppdraget hit (skriver inte över).
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: PathBuf,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -193,8 +213,9 @@ enum Command {
     ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
     ///
     /// Fel: `kabel ENHET:PORT`, `kabel A-B`, `switch NAMN`, `router NAMN` eller
-    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). Felet återställs
-    /// efter feltiden, även om kommandot avbryts.
+    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). keepalived kraschar
+    /// (SIGKILL) om inte `stoppa ENHET:vrrp` anges; `krascha ENHET:ospfd` kraschar
+    /// en routingdemon. Felet återställs efter feltiden, även om kommandot avbryts.
     #[command(verbatim_doc_comment)]
     Faulttest {
         file: PathBuf,
@@ -204,6 +225,10 @@ enum Command {
         /// Enheterna som ska nå varandra, t.ex. pc1,pc2 (kan anges flera gånger).
         #[arg(long)]
         mellan: Vec<String>,
+        /// Prova också en tjänst, t.ex. srv:nginx (kan anges flera gånger). Stoppade tjänster
+        /// provas alltid.
+        #[arg(long)]
+        tjanst: Vec<String>,
         /// Så många sekunder felet är kvar.
         #[arg(long, default_value_t = natlabb::faulttest::DEFAULT_SECS)]
         sekunder: u32,
@@ -296,6 +321,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: skapar eller tar bort ett simulerat radiokort.
+    #[command(hide = true, name = "wifi-radio")]
+    WifiRadio { args: Vec<String> },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -316,6 +344,31 @@ enum AzureCmd {
     Connect { file: PathBuf, device: String },
     /// Ta bort tunneln för enheten DEVICE i FIL, i Azure och i filen.
     Disconnect { file: PathBuf, device: String },
+}
+
+#[derive(Subcommand)]
+enum UppdragCmd {
+    /// Visa vad uppdraget går ut på och vad ett bygge av det kör. Ledtrådar visas inte.
+    Visa { file: PathBuf },
+    /// Skriv uppgiftens startnät som labbfil (skriver inte över).
+    Start {
+        file: PathBuf,
+        out: PathBuf,
+        /// Vilken uppgift, från 1.
+        #[arg(long = "uppgift", default_value_t = 1)]
+        task: usize,
+    },
+    /// Rätta labbfilen LAB mot uppgiftens mål.
+    Check {
+        file: PathBuf,
+        lab: PathBuf,
+        /// Vilken uppgift, från 1.
+        #[arg(long = "uppgift", default_value_t = 1)]
+        task: usize,
+        /// Pröva också i det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
+    },
 }
 
 /// Kommandon för ögonblicksbilder. Bilderna ligger i `<FIL>.ogonblick/`.
@@ -424,7 +477,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd, UppdragCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -632,7 +685,9 @@ mod natlabb_cli {
     }
 
     pub fn routes_table(routes: &[natlabb::inspect::RouteEntry]) -> String {
-        let rows: Vec<Vec<String>> = routes
+        // VRF-kolumnen visas bara när någon rutt ligger i en VRF.
+        let vrfs = routes.iter().any(|r| !r.table.is_empty() && r.table != "main");
+        let mut rows: Vec<Vec<String>> = routes
             .iter()
             .map(|r| {
                 vec![
@@ -648,7 +703,18 @@ mod natlabb_cli {
                 ]
             })
             .collect();
-        text_table(&["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"], &rows)
+        let mut head = vec!["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"];
+        if vrfs {
+            head.push("VRF");
+            for (row, r) in rows.iter_mut().zip(routes) {
+                row.push(if r.table == "main" {
+                    "-".into()
+                } else {
+                    r.table.clone()
+                });
+            }
+        }
+        text_table(&head, &rows)
     }
 
     pub fn fdb_table(fdb: &[natlabb::inspect::FdbEntry]) -> String {
@@ -1140,17 +1206,33 @@ mod natlabb_cli {
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
+            Command::Uppdrag { cmd } => uppdrag_cmd(cmd),
+            Command::Ovning {
+                level,
+                seed,
+                template,
+                out,
+            } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
             Command::Import { cmd } => import_cmd(cmd),
             Command::Faulttest {
                 file,
                 fel,
                 mellan,
+                tjanst,
                 sekunder,
                 json,
                 spara,
                 rapport,
-            } => faulttest(&file, &fel, &mellan, sekunder, json, spara.as_deref(), rapport),
+            } => faulttest(
+                &file,
+                &fel,
+                (&mellan, &tjanst),
+                sekunder,
+                json,
+                spara.as_deref(),
+                rapport,
+            ),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -1226,6 +1308,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
     }
 
@@ -1239,7 +1322,7 @@ mod natlabb_cli {
     fn faulttest(
         file: &std::path::Path,
         fel: &[String],
-        mellan: &[String],
+        (mellan, tjanst): (&[String], &[String]),
         seconds: u32,
         json: bool,
         save: Option<&str>,
@@ -1264,6 +1347,10 @@ mod natlabb_cli {
                 .map(|s| faulttest::parse_pair(s))
                 .collect::<anyhow::Result<_>>()?,
             seconds,
+            services: tjanst
+                .iter()
+                .map(|s| faulttest::parse_service(&t, s))
+                .collect::<anyhow::Result<_>>()?,
         };
         if !is_root() {
             bail!("Kör med sudo: sudo natlabb faulttest FIL --fel ... --mellan ...");
@@ -1497,6 +1584,114 @@ mod natlabb_cli {
         if !r.ok {
             bail!("bygget misslyckades");
         }
+        Ok(())
+    }
+
+    fn write_new(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .with_context(|| format!("kunde inte skriva {}", path.display()))
+    }
+
+    fn uppdrag_task(e: &natlabb::uppdrag::Exercise, n: usize) -> anyhow::Result<&natlabb::uppdrag::Task> {
+        n.checked_sub(1)
+            .and_then(|i| e.tasks.get(i))
+            .with_context(|| format!("uppgift {n} finns inte; filen har {}", e.tasks.len()))
+    }
+
+    fn uppdrag_cmd(cmd: UppdragCmd) -> anyhow::Result<()> {
+        use natlabb::uppdrag::{self, Exercise};
+        match cmd {
+            UppdragCmd::Visa { file } => {
+                let e = Exercise::load(&file)?;
+                let kind = if e.exam { "Prov" } else { "Uppdrag" };
+                println!("{kind}: {}", e.title);
+                if !e.description.is_empty() {
+                    println!("{}", e.description);
+                }
+                if let Some(m) = e.minutes {
+                    println!("Tidsgräns: {m} minuter");
+                }
+                println!("Poäng: {}", e.max_points());
+                for (i, t) in e.tasks.iter().enumerate() {
+                    println!("\nUppgift {}: {} ({} p)", i + 1, t.title, t.points);
+                    if !t.instructions.is_empty() {
+                        println!("{}", t.instructions);
+                    }
+                    println!("Mål:");
+                    for g in &t.goals {
+                        println!("  - {}", g.text());
+                    }
+                }
+                println!("\nDet här körs om nätet byggs:");
+                for c in uppdrag::contents(&e) {
+                    println!("  {c}");
+                }
+                Ok(())
+            }
+            UppdragCmd::Start { file, out, task } => {
+                let e = Exercise::load(&file)?;
+                let t = uppdrag_task(&e, task)?.start_topology();
+                write_new(&out, &t.to_json()?)?;
+                println!("Skrev {}", out.display());
+                Ok(())
+            }
+            UppdragCmd::Check {
+                file,
+                lab,
+                task,
+                live,
+            } => {
+                let e = Exercise::load(&file)?;
+                let t = uppdrag_task(&e, task)?;
+                let topo = Topology::load(&lab)?;
+                let mut results = std::collections::BTreeMap::new();
+                if live {
+                    if !is_root() {
+                        bail!("Kör med sudo för att pröva i det byggda nätet.");
+                    }
+                    for (i, p) in uppdrag::probes(&topo, t) {
+                        let out = local_run(&p.argv).ok();
+                        results.insert(i, p.passed(out.as_deref()));
+                    }
+                }
+                let graded = uppdrag::grade(t, &topo, &results);
+                for g in &graded {
+                    println!("{} {}", if g.ok { "godkänd  " } else { "underkänd" }, g.text);
+                    if !g.why.is_empty() {
+                        println!("          {}", g.why);
+                    }
+                }
+                if !uppdrag::passed(&graded) {
+                    bail!("uppgiften är inte löst");
+                }
+                println!("Uppgiften är löst ({} p).", t.points);
+                Ok(())
+            }
+        }
+    }
+
+    fn ovning(
+        level: &str,
+        seed: Option<u64>,
+        template: Option<&str>,
+        out: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        use natlabb::slump::{self, Level};
+        let level = Level::parse(level).context("svårigheten ska vara latt, medel eller svar")?;
+        let seed = seed.unwrap_or_else(slump::random_seed);
+        let g = match template {
+            Some(id) => slump::generate_on(level, seed, id, None)?,
+            None => slump::generate(level, seed)?,
+        };
+        write_new(out, &g.exercise.to_json()?)?;
+        println!("{}", g.exercise.title);
+        println!("Skrev {}. Börja med:", out.display());
+        println!("  natlabb uppdrag start {} labb.json", out.display());
         Ok(())
     }
 
@@ -1899,6 +2094,7 @@ mod tests {
             dest: "10.9.0.0/16".into(),
             via: "10.0.1.1".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let routes = natlabb::pathtrace::model_routes(&t, a);
         assert_eq!(routes.len(), 3);

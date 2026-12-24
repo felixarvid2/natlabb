@@ -1057,10 +1057,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Fönster, `natlabb faulttest` och MCP. Riktigt test med RSTP eller VRRP.
   Klart: fönstret Feltest (Nät-menyn och högerklick på kabel, switch eller router) med tidslinje, jämförelse och
   labbrapport, `natlabb faulttest` och `natlabb_faulttest` (frågar som bygge). En vakt som root återställer felet även
-  om programmet eller hjälpprocessen dödas (då först när feltiden gått ut). Riktiga test (VRRP, utan redundans,
-  dödat program, stoppad ospfd och OSPF-omläggning) gick igenom på kärna 6.8 och 7.0; RSTP, bond och MLAG har bara
-  enhetstester.
-  Gränser: tjänster mäts bara med ping, DHCP-server och WireGuard erbjuds inte, fönstret är inte provat för hand.
+  om programmet eller hjälpprocessen dödas (då först när feltiden gått ut). Stoppade eller valda tjänster provas med
+  TCP-anslutningar eller DNS-frågor på egna rader. keepalived och routingdemoner kan kraschas (SIGKILL, förval för
+  keepalived). För spanning tree namnges porten som tog över. Riktiga test (VRRP, utan redundans, dödat program,
+  ospfd, tjänster, RSTP i Open vSwitch) gick igenom på kärna 6.8 och 7.0; bond och MLAG har bara enhetstester.
+  Gränser: en kraschad keepalived lämnar adresserna kvar, så ping märker ofta inget; DHCP-server erbjuds inte som fel;
+  VPN, NTP, SNMP, syslog, IDS och RADIUS mäts bara med ping; fönstret är inte provat för hand.
 - [x] Hastighetstest mellan två enheter.
   `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
   tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.
@@ -1102,18 +1104,33 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
   datorn. Rättas automatiskt.
-- [ ] (claimed: claude) Egna uppdrag och prov, och slumpade fel.
+- [x] Egna uppdrag och prov, och slumpade fel.
   Skapa ett uppdrag eller prov i programmet (text, startnät, mål, tid) och dela det som en fil. Slumpade
   felsökningsuppdrag med svårighetsgrad, som går att spela om med samma frö.
-- [ ] (claimed: claude) VRF.
+  Klart: uppdragsredigerare, filformatet `.natuppdrag` (versionerat, strikt kontrollerat vid läsning, visar vad ett bygge
+  kör, frågar om lösenord), rättning mot ritningen och (ping, TCP-port, namn, tjänsteport) mot det byggda nätet,
+  slumpade fel i tre svårigheter med frö, CLI `natlabb uppdrag` och `natlabb ovning`, exempel i `docs/exempel/`.
+  Begränsningar: UDP-portar och inställningsmål rättas bara mot ritningen; mål mot en DHCP-klient prövas inte i det byggda
+  nätet; klienter behåller sitt lån när en DHCP-server rättas (bygg om); prov rättas mot ritningen; ingen
+  MCP-funktion för att skapa uppdrag; fönstret är inte provkört för hand. `tests/real_uppdrag.rs` är körd i VM
+  med kärna 6.8 och 7.0.
+- [x] VRF.
   Flera skilda routingtabeller i en router: VRF per gränssnitt, statiska rutter och OSPF/BGP per VRF. Spårning och
   routingtabell visar VRF. Riktigt test med överlappande adresser.
-- [ ] (claimed: claude) Policybaserad routing och två internetleverantörer.
+  Klart: VRF:er på noden (tabell 1000-1999), VRF per gränssnitt och VLAN, rutter, OSPF och BGP per VRF i FRR,
+  diff, validering, Följ vägen, tabeller, rapport, ögonblicksbild, styrning/MCP och gränssnitt. Saknar VRF:
+  NAT, brandvägg, zoner, VRRP, DHCP, RA, RIP, VXLAN, tjänster, containrar och Ansible/containerlab-export
+  (valideringen och exporten säger det). `set_interface vrf` gäller inte VLAN-undergränssnitt. Riktigt test
+  `tests/real_vrf.rs` kört och godkänt på kärna 6.8 och 7.0 (kärnmodul `vrf`).
+- [x] Policybaserad routing och två internetleverantörer.
   Regler (källa, mål, port) som väljer nästa hopp, och två WAN med hälsokontroll och automatisk växling. Riktigt test.
-- [ ] (claimed: claude) EVPN med VXLAN.
+  Klart: `src/wan.rs` (regler med `ip rule` i tabell 2000+, länkar i 3000+, vakt som pingar genom varje länk, växling eller lastdelning, `ct mark`, NAT), mallen "Två internetleverantörer", inspektor, `set_device wan/policy`, ögonblicksbild och rapport. Begränsningar: varje länk kräver en IPv4-gateway (IPv6 provas för sig), inga VRF:er, ingen brandvägg eller portvidarebefordran på länkarna, vägspårningen tar inte med port och protokoll, inte med i Ansible/containerlab. Riktigt test `tests/real_multiwan.rs` (IPv4, IPv6 med egen hälsokontroll och regel, lastdelning av många förbindelser) har gått i VM med kärna 6.8 och 7.0.
+- [x] EVPN med VXLAN.
   BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
-- [ ] (claimed: claude) IS-IS.
+  Klart: `src/evpn.rs` (leaf och spine är routrar, loopback som VTEP, brygga och VXLAN utan inlärning per VNI, iBGP l2vpn evpn med route reflector, underlag med OSPF eller IS-IS), inspektor, live och ögonblicksbild, rapport, `set_device evpn`, mallen "Spine och leaf med EVPN". Finns inte: distribuerad gateway (IRB, L3VNI, typ 5), ARP-undertryckning, eBGP-överlägg, EVPN i switchenheterna, Ansible/containerlab-export. Riktigt test `tests/real_evpn.rs` har gått i VM med kärna 6.8 och 7.0.
+- [x] IS-IS.
   `isisd` i samma ramverk som OSPF, för IPv4 och IPv6, med nivå 1 och 2.
+  Klart: `src/isis.rs` (area, system-id, nivå per router och gränssnitt, metrik, passivt, MD5-lösenord, omfördelning), inspektor, grannar live och i ögonblicksbilden, vägspårning, rapport, `set_device isis`, Ansible, mallen "IS-IS med två areor" och en lektion. Begränsningar: inte i VRF:er, och FRR 8 för inte nivå 1-nät till nivå 2 (ritningen varnar). Riktigt test `tests/real_isis.rs` har gått i VM med kärna 6.8 och 7.0.
 - [x] QoS.
   Klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Riktigt test
   där en prioriterad ström behåller sin fördröjning under last.
@@ -1130,13 +1147,26 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   `ipsec-certifikat`. CA och nycklar skapas om vid varje bygge (CA-nyckeln sparas inte), alltid för båda
   sidor. Begränsningar: CA:n går inte att återanvända mellan byggen, och inga mellanliggande CA:er eller
   hämtning av spärrlistan över nätet. `tests/real_ipsec_cert.rs` kördes i VM (kärna 6.8 och 7.0).
-- [ ] (claimed: claude) Trådlöst nät.
+- [x] Trådlöst nät.
   Accesspunkt och klienter med WPA2 eller WPA3 på `mac80211_hwsim`. Datorns egna wifi-kort får aldrig röras. Riktigt
   test med rätt och fel lösenord.
+  Klart: accesspunkten är en värd med `NsConfig::ap` (palett, ikon), datorns länk blir trådlös (`Iface::wifi`, prickad),
+  WPA2, WPA3 med PMF och öppet, kanal, VLAN, `natlabb wifi-radio` (generiskt netlink) som skapar korten i
+  accesspunktens namnrymd, plan med undo och diff, inspektor med anslutna och signal, MCP, rapport, mallen "Trådlöst
+  nät" och README. `tests/real_wifi.rs` (WPA2, sedan WPA3 i VLAN 30, rätt och fel lösenord) kördes i VM (kärna 6.8
+  och 7.0). Öppet nät är inte provat mot kärnan. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
+  accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
+  eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
 - [ ] (claimed: claude) Multicast.
   IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
-- [ ] (claimed: claude) PPPoE.
+- [x] PPPoE.
   En leverantörsrouter med inloggning och en kundrouter som ringer upp och får adress och NAT. Riktigt test.
+  Klart: `NsConfig::pppoe` och `pppoe_server`, `src/pppoe.rs` (pppoe-server och pppd i egen mountnamnrymd med eget
+  `/etc/ppp` och `/run`, CHAP, fast adress eller pool, MTU 1492, NAT och MSS-klämning), plan med undo och diff,
+  inspektor med status och upptid, MCP, rapport och README. `tests/real_pppoe.rs` kördes i VM (kärna 6.8 och 7.0).
+  Gränser: bara IPv4 och ett gränssnitt per sida; vägspårning och paketflöde räknar inte med PPPoE; lösenorden går
+  som i övriga tjänster base64-kodade i argumentet till det fasta skriptet som skriver filerna (maskade i logg,
+  journal och förhandsgranskning), aldrig till `pppd` eller `pppoe-server`; ingen mall.
 - [x] Import och export mot containerlab, och export till Ansible.
   `.clab.yml` åt båda hållen för det som har en motsvarighet, med en lista över det som inte följde med. Ansible:
   inventory och en playbook utan lösenord i klartext.

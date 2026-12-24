@@ -237,10 +237,16 @@ impl<'a> TrafficGraph<'a> {
                 ui.visuals().text_color(),
             );
         }
-        for (i, (name, color)) in [(self.names[0], RX_COLOR), (self.names[1], TX_COLOR)]
-            .into_iter()
-            .enumerate()
-        {
+        // En serie utan värden nämns inte när den andra har några.
+        let only = |a: &[f32], b: &[f32]| a.is_empty() && !b.is_empty();
+        let legend = [
+            (self.names[0], RX_COLOR, only(self.rx, self.tx)),
+            (self.names[1], TX_COLOR, only(self.tx, self.rx)),
+        ];
+        for (i, (name, color, hidden)) in legend.into_iter().enumerate() {
+            if hidden {
+                continue;
+            }
             let x = rect.right() - 8.0 - (2 - i) as f32 * 72.0;
             painter.circle_filled(pos2(x, rect.top() + 9.0), 3.5, color);
             painter.text(
