@@ -108,7 +108,7 @@ Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skilln
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
 
 - **LACP (802.3ad)**: båda ändarna förhandlar och trafiken delas mellan kablarna (på adresser och portar, `xmit_hash_policy layer3+4`).
-- **aktiv/reserv**: en kabel i taget, nästa tar över när den går ner. Båda sidor föredrar den första kabeln.
+- **aktiv/reserv**: en kabel i taget, nästa tar över när den går ner. Båda sidor föredrar den första kabeln. En Linux-ände tar emot på alla kablarna (`all_slaves_active`), så den bryr sig inte om vilken den andra änden valt. Open vSwitch kastar däremot det som kommer på en reservkabel och väljer reserv på måfå, så med tre kablar eller fler och en Open vSwitch i någon ände håller en fast vaktslinga (`natlabb-bond-watch`) båda ändar på samma kabel: den första i ritningens ordning som har länk, satt som `primary`. Dör vakten ligger det senaste valet kvar, och först nästa fel på den valda kabeln kan ge olika val tills nätet byggs om.
 
 Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den första kabeln). I en namnrymd heter det `bond<n>`, på en switch `nlbond<n>a` och `nlbond<n>b`. Linux-bryggor och datorer får kärnans bond (`ip link add ... type bond`), Open vSwitch sina egna bond-portar (`ovs-vsctl add-bond`, `balance-tcp` med LACP). En ny kabel mellan två enheter med bond går med i det. Spårning, validering och automatisk adressering ser bondet som en enda kabel.
 
@@ -118,30 +118,33 @@ Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den f
 - Begränsningar: virtuella maskiner, Azure-VM:ar och befintliga gränssnitt kan inte ingå, inte heller switchportar med port security. Mot två olika enheter går bondet bara när de två är switchar, se nedan.
 - Kräver kärnmodulen `bonding` (på vissa Ubuntu-kärnor i `linux-modules-extra-...`) utom mellan två Open vSwitch.
 
-Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en server i aktiv/reserv. Riktigt test i `tests/real_bond.rs` bygger båda lägena i Linux-bryggor och Open vSwitch, drar ur kablarna en i taget och kontrollerar att pingen går fram.
+Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en server i aktiv/reserv. Riktigt test i `tests/real_bond.rs` bygger båda lägena i Linux-bryggor och Open vSwitch, drar ur kablarna en i taget och kontrollerar att pingen går fram, också med tre kablar i aktiv/reserv (var och en och två i taget, utan dubbla ramar).
 
 ### Mot två switchar (MLAG)
 
 En dator, router eller switch kan bonda kablar till **två** switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. Markera en av kablarna och välj i **Mot två switchar** vilken kabel den ska slås ihop med. De två switcharna behöver en kabel (eller ett bond) direkt mellan sig. Mallen **Länkaggregering mot två switchar** har en server med LACP och en dator på varje switch.
 
-- **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går bara med Linux-switchar utan STP.
-- **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln.
+- **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går inte med STP eller RSTP.
+- **LACP med Open vSwitch** (två eller en ihop med en Linux-switch): porten mot enheten (bondet, eller med en enda kabel gränssnittet självt) kör LACP med samma `lacp-system-id`, `lacp-system-priority` och `lacp-aggregation-key` (räknad så att den blir samma som Linuxbryggans) och ett eget `lacp-port-id` per kabel. Open vSwitch kan inte sålla bort utportar i sina flöden, så filtret är en nftables-tabell (`netdev natlabb_mlag_<id>`): ramar märks när de kommer från den andra switchen och kastas på väg ut till enheten. Inlärningen kan inte heller stängas av per port, så vakten lägger in enhetens MAC-adress som fast post på switchens egen port (`ovs-appctl fdb/add`) så länge den bär trafik. Därför får enhetens bond en fast MAC-adress, och enheten måste vara en dator eller router (inte en switch eller en värd med bryggad nätport). Kräver kärnmodulen `openvswitch` (inte användarläget).
+- **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln. Switchen med högst id har samma vakt för avbrott på kabeln mellan switcharna.
 - Panelen för en av kablarna visar vilka kablar som bär trafik på enheten och på switcharna.
 - CLI och MCP: `{"op":"set_mlag","device":"srv1","switch_a":"sw1","switch_b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
+
+Går kabeln mellan switcharna av men båda lever stänger switchen med högst id sina portar mot enheten, så att den bara använder den andra och nätet inte delas. Portarna öppnas när kabeln är tillbaka och filtret ligger på plats. Är den andra switchen död (bryggan nere, eller dess bond eller port utan länk) blir portarna kvar, och det avgörs per enhet. Datorer som bara sitter på den stängda switchen når inte enheten så länge kabeln är av. Vakten skriver stängda portar i en fil (`closed`): den öppnar dem när den avslutas, stoppskriptet (rivning och ombyggnad) gör det om den dödats, och en ny vakt tar över filen. Dödas vakten med `kill -9` och inget görs ligger portarna kvar nere.
 
 Vid fel väljer filtret hellre att släppa fram: dör vaktslingan går posterna ut efter tio sekunder. Då, och under bråkdelen av en sekund när en kabel just kommit tillbaka, kan enheten få dubbla ramar. En loop kan det aldrig bli, eftersom enheten inte skickar vidare mellan sina egna bondkablar.
 
 Stöds inte:
 
 - Fler än två switchar i en grupp, eller två switchpar mot varandra.
-- LACP med Open vSwitch som en av de två switcharna.
+- LACP med Open vSwitch i användarläge, eller med en switch eller bryggad värd som enhet.
 - STP eller RSTP på de två switcharna tillsammans med LACP.
 - 802.1X och port security på switcharnas portar i gruppen eller mellan dem.
-- Går kabeln mellan switcharna sönder når deras datorer inte varandra, och en del av enhetens trafik kan hamna på fel switch.
+- Går kabeln mellan switcharna sönder når datorer på var sin switch inte varandra.
 - En switch räknas som nere när dess länk eller bond går ner. Stängs bara bryggan av (`ip link set sw1 down`) med länkarna kvar märker enheten ingenting.
 - Mellan datorer på var sin switch flödas trafiken (porten mellan switcharna lär sig inget).
 
-Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere och en död vaktslinga.
+Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere, en död vaktslinga och avbruten kabel mellan switcharna (också med vakten dödad medan portarna är stängda), och LACP med två Open vSwitch och en blandning med Linux.
 
 ## Spanning tree
 
@@ -1384,7 +1387,7 @@ Så här fungerar det:
 - `hostapd` körs där, och `tc` flyttar bara portens EAPOL-ramar dit. En nftables-tabell (`bridge natlabb_1x_<id>`) kastar allt annat till och från porten tills inloggningen är godkänd, och öppnar den då för datorns MAC-adress. Utan adress, server eller `hostapd` förblir porten spärrad. En vaktslinga frågar `hostapd` två gånger i sekunden och håller öppningen vid liv i 30 sekunder i taget, så porten stängs även om `hostapd` eller slingan dör.
 - I Open vSwitch går trafiken förbi bryggans nftables-hakar. Där ligger spärren i stället på portens eget gränssnitt (`netdev natlabb_1x_<id>`, en kedja in och en ut), så att inte heller flödad eller inlärd trafik når en spärrad port. Dessutom läggs OpenFlow-flöden med en egen kaka som kastar allt från porten och släpper in den godkända adressen i 30 sekunder i taget. Managementbenet är en accessport i bryggan, och `hostapd` kopplas aldrig in i den.
 - Med Open vSwitch i användarläge (utan kärnmodulen) läser switchen ramarna före nftables, och då är det flödena som spärrar inkommande trafik. Bryggan får `fail_mode=secure`, så den öppnas inte om `ovs-vswitchd` startas om, men den måste då byggas om för att skicka trafik igen (en ändring av 802.1X lägger tillbaka 802.1X-flödena, inte port security). Att slå på eller av 802.1X på en sådan switch bygger om hela bryggan.
-- På ett länkaggregat (bond) spärras alla kablar, och de öppnas och stängs tillsammans. Kryssa i 802.1X på bondets första kabel: switchen får en `hostapd` per bond och datorn loggar in på bondets gränssnitt. I en Linuxbrygga spärras bondet självt. I Open vSwitch har bondet ingen enhet i kärnan, så varje kabel får egna kedjor och flöden med gemensamma mängder, och EAPOL från switchen skickas ut på alla kablar. Före inloggningen går bara EAPOL fram, och i ett LACP-bond även LACP (ethertype `0x8809` till `01:80:c2:00:00:02`), som bondet behöver för att komma upp. Ändras bondets kablar byggs bondet och spärren om och datorn loggar in på nytt. Med fler än två kablar i aktiv/reserv kan ändarna välja olika reservkabel när den första går ner; det gäller bondet även utan 802.1X.
+- På ett länkaggregat (bond) spärras alla kablar, och de öppnas och stängs tillsammans. Kryssa i 802.1X på bondets första kabel: switchen får en `hostapd` per bond och datorn loggar in på bondets gränssnitt. I en Linuxbrygga spärras bondet självt. I Open vSwitch har bondet ingen enhet i kärnan, så varje kabel får egna kedjor och flöden med gemensamma mängder, och EAPOL från switchen skickas ut på alla kablar. Före inloggningen går bara EAPOL fram, och i ett LACP-bond även LACP (ethertype `0x8809` till `01:80:c2:00:00:02`), som bondet behöver för att komma upp. Ändras bondets kablar byggs bondet och spärren om och datorn loggar in på nytt.
 - Datorn loggar in med `wpa_supplicant` (PEAP med MSCHAPv2). Serverns certifikat är nytt för varje bygge och kontrolleras inte.
 - Port security kan vara på samtidigt. Spärren ligger före, så en dator som inte loggat in lärs inte in.
 - När kabeln är markerad visas portens läge och datorns inloggningslogg. RADIUS-loggen visas under tjänsten.

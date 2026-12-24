@@ -393,11 +393,7 @@ fn run_case(test: &str, kind: Switch, mode: BondMode) {
         let rules = run(&["nft", "list", "ruleset"]).stdout;
         assert!(rules.contains("device \"v-bxpc2\""), "{rules}");
     }
-    // Med tre kablar i aktiv/reserv väljer ändarna reserv var för sig när den
-    // första dras ur (bondets egen gräns, även utan 802.1X), så då dras bara
-    // de andra.
-    let skip = usize::from(mode == BondMode::ActiveBackup);
-    pull_each(&t2, &ids, &switch_devs(&t2, ids.sw, ids.good)[skip..]);
+    pull_each(&t2, &ids, &switch_devs(&t2, ids.sw, ids.good));
     // Och bort igen.
     lab.apply_diff(&t2, &t);
     assert!(reaches("bxpc", 120), "två kablar igen\n{}", logs(&t, &ids));

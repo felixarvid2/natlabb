@@ -36,25 +36,54 @@ fn have_bonding() -> bool {
 /// emellan. `mla` sitter bara på `mls1` och `mlb` bara på `mls2`. Switchportarna
 /// mot servrarna heter `mlh1`, `mlh2`, `mlg1` och `mlg2`.
 fn lab(mode: BondMode) -> Topology {
+    lab_first(mode, false)
+}
+
+/// Som [`lab`], med servrarnas första kabel (aktiv i aktiv/reserv) till `mls2`
+/// om `second_first`.
+fn lab_first(mode: BondMode, second_first: bool) -> Topology {
+    lab_kinds(mode, second_first, [NodeKind::Switch; 2], 0)
+}
+
+/// Som [`lab_first`], med switchar av slagen `kinds` och `extra` kablar till
+/// från `mlh` till `mls1` (`mlh3` och uppåt).
+fn lab_kinds(mode: BondMode, second_first: bool, kinds: [NodeKind; 2], extra: usize) -> Topology {
     let mut t = Topology::default();
-    let s1 = node(&mut t, NodeKind::Switch, "mls1");
-    let s2 = node(&mut t, NodeKind::Switch, "mls2");
+    let s1 = node(&mut t, kinds[0], "mls1");
+    let s2 = node(&mut t, kinds[1], "mls2");
     let h = node(&mut t, NodeKind::Pc, "mlh");
     let g = node(&mut t, NodeKind::Pc, "mlg");
     let a = node(&mut t, NodeKind::Pc, "mla");
     let b = node(&mut t, NodeKind::Pc, "mlb");
     for (host, name, ip) in [(h, "mlh", H), (g, "mlg", H2)] {
         let addr = format!("{ip}/24");
+        let (first, a, second, b) = if second_first {
+            (s2, 2, s1, 1)
+        } else {
+            (s1, 1, s2, 2)
+        };
         cable(
             &mut t,
             (host, "eth0", Some(&addr)),
-            (s1, &format!("{name}1"), None),
+            (first, &format!("{name}{a}"), None),
         );
-        cable(&mut t, (host, "eth1", None), (s2, &format!("{name}2"), None));
+        cable(
+            &mut t,
+            (host, "eth1", None),
+            (second, &format!("{name}{b}"), None),
+        );
     }
     cable(&mut t, (s1, "mlpeer1", None), (s2, "mlpeer2", None));
     cable(&mut t, (s1, "ml-a", None), (a, "eth0", Some("10.75.1.1/24")));
     cable(&mut t, (s2, "ml-b", None), (b, "eth0", Some("10.75.1.2/24")));
+    for i in 0..extra {
+        let n = i + 2;
+        cable(
+            &mut t,
+            (h, &format!("eth{n}"), None),
+            (s1, &format!("mlh{}", i + 3), None),
+        );
+    }
     for host in [h, g] {
         bond::set_dual(&mut t, host, s1, s2, Some(mode)).unwrap();
     }
@@ -113,10 +142,17 @@ fn wait_filters(t: &Topology) {
     for _ in 0..120 {
         let missing = mlag::guards(t).into_iter().any(|(sw, pairs)| {
             let table = mlag::table_name(sw);
-            last = run(&["nft", "list", "set", "bridge", &table, "up"]).stdout;
-            pairs
-                .iter()
-                .any(|p| !last.contains(&format!("\"{}\" . \"{}\"", p.peer, p.member)))
+            let ovs = bond::is_ovs(t, sw);
+            let family = if ovs { "netdev" } else { "bridge" };
+            last = run(&["nft", "list", "set", family, &table, "up"]).stdout;
+            pairs.iter().any(|p| {
+                let e = if ovs {
+                    format!("\"{}\"", p.member)
+                } else {
+                    format!("\"{}\" . \"{}\"", p.peer, p.member)
+                };
+                !last.contains(&e)
+            })
         });
         if !missing {
             return;
@@ -202,6 +238,16 @@ impl Count {
 /// Utsändningar kommer fram exakt en gång till alla andra och aldrig tillbaka
 /// till avsändaren.
 fn broadcast_once(t: &Topology, from: &str) {
+    let all: Vec<&str> = ["mla", "mlb", "mlh", "mlg"]
+        .into_iter()
+        .filter(|n| *n != from)
+        .collect();
+    broadcast(t, from, &all);
+}
+
+/// En utsändning från `from` kommer fram exakt en gång till var och en i
+/// `reached`, och inte alls till de andra.
+fn broadcast(t: &Topology, from: &str, reached: &[&str]) {
     let listeners: Vec<(&str, Count)> = ["mla", "mlb", "mlh", "mlg"]
         .into_iter()
         .map(|n| {
@@ -228,7 +274,7 @@ fn broadcast_once(t: &Topology, from: &str) {
     std::thread::sleep(Duration::from_secs(2));
     let counts: Vec<(&str, usize)> = listeners.into_iter().map(|(n, c)| (n, c.stop())).collect();
     for (n, c) in &counts {
-        let want = if *n == from { 0 } else { 3 };
+        let want = if reached.contains(n) { 3 } else { 0 };
         assert_eq!(*c, want, "utsändning från {from}: {counts:?}\n{}", state());
     }
 }
@@ -412,5 +458,348 @@ fn aktiv_reserv_mot_tva_switchar_och_byte_av_lage() {
     healthy(&t, 1);
 
     lab_.teardown();
+    torn_down(&t);
+}
+
+fn is_up(dev: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{dev}/flags"))
+        .ok()
+        .and_then(|f| u32::from_str_radix(f.trim().trim_start_matches("0x"), 16).ok())
+        .is_some_and(|f| f & 1 == 1)
+}
+
+/// Väntar tills alla portarna är uppe respektive nere.
+fn wait_ports(ports: &[&str], up: bool) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        if ports.iter().all(|p| is_up(p) == up) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let now: Vec<_> = ports.iter().map(|p| (p, is_up(p))).collect();
+    panic!("väntade på portar uppe={up}: {now:?}\n{}", state());
+}
+
+/// Portarna ska vara uppe hela tiden.
+fn stay_up(ports: &[&str]) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        assert!(ports.iter().all(|p| is_up(p)), "{ports:?}\n{}", state());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn prerequisites(test: &str) -> bool {
+    if !real(test) {
+        return false;
+    }
+    if !have_bonding() || !run(&["nft", "--version"]).ok || !run(&["tcpdump", "--version"]).ok {
+        eprintln!("SKIPPAR {test}: bonding, nft eller tcpdump saknas");
+        return false;
+    }
+    true
+}
+
+/// Kabeln mellan switcharna går av: `mls2` (högst id) stänger sina portar mot
+/// servrarna, som använder `mls1`, och öppnar dem när kabeln är tillbaka.
+fn peer_cable_lost(t: &Topology, active: usize) {
+    healthy(t, active);
+    link("mlpeer1", "down");
+    wait_ports(&["mlh2", "mlg2"], false);
+    for host in ["mlh", "mlg"] {
+        wait_active(t, host, 1);
+    }
+    assert!(is_up("mlh1") && is_up("mlg1"), "{}", state());
+    for (from, ip) in [("mla", H), ("mla", H2), ("mlh", A), ("mlg", A), ("mlh", H2)] {
+        reaches(from, ip);
+        clean_ping(from, ip);
+    }
+    broadcast(t, "mla", &["mlh", "mlg"]);
+    broadcast(t, "mlh", &["mla", "mlg"]);
+    // Det som bara sitter på den stängda switchen är avskuret, och portarna
+    // förblir stängda.
+    assert!(ping_fails("mlb", H), "{}", state());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!is_up("mlh2") && !is_up("mlg2"), "{}", state());
+
+    link("mlpeer1", "up");
+    wait_ports(&["mlh2", "mlg2"], true);
+    healthy(t, active);
+}
+
+#[test]
+fn lacp_kabeln_mellan_switcharna_av() {
+    if !prerequisites("lacp_kabeln_mellan_switcharna_av") {
+        return;
+    }
+    let t = lab(BondMode::Lacp);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    peer_cable_lost(&t, 2);
+    lab.teardown();
+    torn_down(&t);
+}
+
+#[test]
+fn aktiv_reserv_kabeln_mellan_switcharna_av() {
+    if !prerequisites("aktiv_reserv_kabeln_mellan_switcharna_av") {
+        return;
+    }
+    // Servrarnas aktiva kabel går till den switch som stänger.
+    let t = lab_first(BondMode::ActiveBackup, true);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    peer_cable_lost(&t, 1);
+    lab.teardown();
+    torn_down(&t);
+}
+
+/// En död switch (bryggan och alla portar nere) är inget avbrott på kabeln:
+/// den andra behåller sina portar.
+fn dead_switch(t: &Topology, active: usize, lacp: bool) {
+    let by_ports = !lacp || t.nodes.iter().any(|n| n.kind == NodeKind::OvsSwitch);
+    healthy(t, active);
+    for (dead, alive, from, keep) in [
+        ("mls1", "mls2", "mlb", ["mlh2", "mlg2"]),
+        ("mls2", "mls1", "mla", ["mlh1", "mlg1"]),
+    ] {
+        let d = id(t, dead);
+        let n = &dead[3..];
+        let mut links: Vec<String> = if !by_ports {
+            bond::all_parts(t)
+                .into_iter()
+                .filter(|(_, p)| p.node == d)
+                .map(|(_, p)| bond::iface_name(t, d, p.primary()))
+                .collect()
+        } else {
+            vec![format!("mlh{n}"), format!("mlg{n}")]
+        };
+        // Kabeln mellan dem går också av när switchen dör.
+        links.extend([format!("mlpeer{n}"), dead.to_string()]);
+        for l in &links {
+            link(l, "down");
+        }
+        stay_up(&keep);
+        if lacp {
+            for host in ["mlh", "mlg"] {
+                wait_active(t, host, 1);
+            }
+        }
+        reaches(from, H);
+        clean_ping(from, H);
+        for l in links.iter().rev() {
+            link(l, "up");
+        }
+        eprintln!("{dead} död, {alive} behöll portarna");
+        healthy(t, active);
+    }
+}
+
+#[test]
+fn lacp_hel_switch_nere_portarna_kvar() {
+    if !prerequisites("lacp_hel_switch_nere_portarna_kvar") {
+        return;
+    }
+    let t = lab(BondMode::Lacp);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    dead_switch(&t, 2, true);
+    lab.teardown();
+    torn_down(&t);
+}
+
+#[test]
+fn aktiv_reserv_hel_switch_nere_portarna_kvar() {
+    if !prerequisites("aktiv_reserv_hel_switch_nere_portarna_kvar") {
+        return;
+    }
+    let t = lab(BondMode::ActiveBackup);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    dead_switch(&t, 1, false);
+    lab.teardown();
+    torn_down(&t);
+}
+
+#[test]
+fn lacp_vakten_dor_med_stangda_portar() {
+    if !prerequisites("lacp_vakten_dor_med_stangda_portar") {
+        return;
+    }
+    let t = lab(BondMode::Lacp);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    healthy(&t, 2);
+    let s2 = id(&t, "mls2");
+    let watcher = mlag::watchers(&t).into_iter().find(|w| w.id == s2).unwrap();
+    let start = mlag::watch_argv(&watcher);
+    let start: Vec<&str> = start.iter().map(String::as_str).collect();
+    let kill_watcher = || {
+        let pid = std::fs::read_to_string(format!("{}/watch.pid", mlag::switch_dir(s2))).unwrap();
+        assert!(run(&["kill", "-9", "--", &format!("-{}", pid.trim())]).ok);
+    };
+
+    link("mlpeer1", "down");
+    wait_ports(&["mlh2", "mlg2"], false);
+    // Dödas vakten ligger portarna kvar nere, tills stoppskriptet öppnar dem.
+    kill_watcher();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!is_up("mlh2") && !is_up("mlg2"), "{}", state());
+    let stop = mlag::stop_argv(s2);
+    let stop: Vec<&str> = stop.iter().map(String::as_str).collect();
+    assert!(run(&stop).ok);
+    assert!(is_up("mlh2") && is_up("mlg2"), "{}", state());
+
+    // En ny vakt stänger igen, och en som tar över efter en dödad öppnar när
+    // kabeln är tillbaka.
+    assert!(run(&start).ok);
+    wait_ports(&["mlh2", "mlg2"], false);
+    kill_watcher();
+    link("mlpeer1", "up");
+    assert!(!is_up("mlh2"), "{}", state());
+    assert!(run(&start).ok);
+    wait_ports(&["mlh2", "mlg2"], true);
+    healthy(&t, 2);
+
+    // Stoppas vakten ordentligt öppnar den själv.
+    link("mlpeer1", "down");
+    wait_ports(&["mlh2", "mlg2"], false);
+    let pid = std::fs::read_to_string(format!("{}/watch.pid", mlag::switch_dir(s2))).unwrap();
+    assert!(run(&["kill", "-TERM", "--", &format!("-{}", pid.trim())]).ok);
+    wait_ports(&["mlh2", "mlg2"], true);
+
+    // Och rivningen med stängda portar lämnar inget kvar.
+    assert!(run(&start).ok);
+    wait_ports(&["mlh2", "mlg2"], false);
+    lab.teardown();
+    torn_down(&t);
+}
+
+/// Open vSwitch finns och går att bygga mot.
+fn ovs_prerequisites(test: &str) -> bool {
+    if !prerequisites(test) {
+        return false;
+    }
+    if !have_ovs() || natlabb::plan::ovs_needs_userspace() {
+        eprintln!("SKIPPAR {test}: Open vSwitch eller modulen openvswitch saknas");
+        return false;
+    }
+    true
+}
+
+fn ovs_lab(second: NodeKind) -> Topology {
+    lab_kinds(BondMode::Lacp, false, [NodeKind::OvsSwitch, second], 0)
+}
+
+/// LACP med Open vSwitch: allt i nätet, en urdragen kabel, en hel switch nere
+/// och en död vaktslinga.
+fn ovs_case(t: &Topology) {
+    let mut lab = Lab::new();
+    lab.apply(t);
+    healthy(t, 2);
+    for port in ["mlh1", "mlh2"] {
+        link(port, "down");
+        wait_active(t, "mlh", 1);
+        still_reaches(port, &["mla", "mlb"]);
+        reaches("mlh", A);
+        reaches("mlh", B);
+        broadcast_once(t, "mla");
+        link(port, "up");
+        healthy(t, 2);
+    }
+    // Vaktslingan död på mls2: posterna går ut och trafiken släpps igenom.
+    let pid_file = format!("{}/watch.pid", mlag::switch_dir(id(t, "mls2")));
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(run(&["kill", "-9", "--", &format!("-{}", pid.trim())]).ok);
+    link("mlh1", "down");
+    reaches("mla", H);
+    link("mlh1", "up");
+    lab.teardown();
+    torn_down(t);
+    for name in ["mls1", "mls2"] {
+        assert!(!run(&["ovs-vsctl", "br-exists", name]).ok);
+    }
+}
+
+#[test]
+fn lacp_mot_tva_open_vswitch() {
+    if !ovs_prerequisites("lacp_mot_tva_open_vswitch") {
+        return;
+    }
+    ovs_case(&ovs_lab(NodeKind::OvsSwitch));
+}
+
+#[test]
+fn lacp_mot_open_vswitch_och_linuxbrygga() {
+    if !ovs_prerequisites("lacp_mot_open_vswitch_och_linuxbrygga") {
+        return;
+    }
+    ovs_case(&ovs_lab(NodeKind::Switch));
+}
+
+#[test]
+fn lacp_mot_open_vswitch_i_vlan_med_tva_kablar_till_en_switch() {
+    if !ovs_prerequisites("lacp_mot_open_vswitch_i_vlan_med_tva_kablar_till_en_switch") {
+        return;
+    }
+    let mut t = lab_kinds(BondMode::Lacp, false, [NodeKind::OvsSwitch; 2], 1);
+    let switches: Vec<u32> = ["mls1", "mls2"].iter().map(|n| id(&t, n)).collect();
+    for l in &mut t.links {
+        for (ep, other) in [(l.a.node, l.b.node), (l.b.node, l.a.node)] {
+            // Portarna mot datorerna i VLAN 10; kabeln mellan switcharna bär alla.
+            if switches.contains(&ep) && !switches.contains(&other) {
+                let e = if l.a.node == ep { &mut l.a } else { &mut l.b };
+                e.iface.vlan = natlabb::model::VlanMode::Access(10);
+            }
+        }
+    }
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    wait_active(&t, "mlh", 3);
+    wait_active(&t, "mlg", 2);
+    wait_filters(&t);
+    for (from, ip) in [("mla", H), ("mlb", H), ("mlh", A), ("mlh", B), ("mlg", A)] {
+        reaches(from, ip);
+        clean_ping(from, ip);
+    }
+    broadcast_once(&t, "mla");
+    broadcast_once(&t, "mlh");
+    for port in ["mlh1", "mlh3"] {
+        link(port, "down");
+        wait_active(&t, "mlh", 2);
+        still_reaches(port, &["mla", "mlb"]);
+        broadcast_once(&t, "mlb");
+        link(port, "up");
+        wait_active(&t, "mlh", 3);
+    }
+    lab.teardown();
+    torn_down(&t);
+    assert!(link_gone("mlh3"));
+}
+
+#[test]
+fn lacp_open_vswitch_kabeln_mellan_switcharna_av() {
+    if !ovs_prerequisites("lacp_open_vswitch_kabeln_mellan_switcharna_av") {
+        return;
+    }
+    let t = ovs_lab(NodeKind::OvsSwitch);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    peer_cable_lost(&t, 2);
+    lab.teardown();
+    torn_down(&t);
+}
+
+#[test]
+fn lacp_open_vswitch_hel_switch_nere() {
+    if !ovs_prerequisites("lacp_open_vswitch_hel_switch_nere") {
+        return;
+    }
+    let t = ovs_lab(NodeKind::OvsSwitch);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    dead_switch(&t, 2, true);
+    lab.teardown();
     torn_down(&t);
 }

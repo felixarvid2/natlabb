@@ -96,8 +96,15 @@ pub(super) fn bond_status(
         return;
     }
     ui.label(RichText::new("Bondet just nu").italics());
+    let mut ports = g.second.is_some() && g.mode == crate::bond::BondMode::ActiveBackup;
     for part in crate::bond::parts(topo, &g) {
         let node = part.node;
+        // En switch mot två med en enda kabel i Open vSwitch har inget bond,
+        // bara en port med LACP.
+        if g.second.is_some() && part.links.len() == 1 && crate::bond::is_ovs(topo, node) {
+            ports = true;
+            continue;
+        }
         let Some(n) = topo.node(node) else { continue };
         let name = crate::bond::iface_name(topo, node, part.primary());
         let ovs = crate::bond::is_ovs(topo, node);
@@ -130,12 +137,12 @@ pub(super) fn bond_status(
         };
         ui.weak(format!("{} {name}: {text}", n.name));
     }
-    if g.second.is_some() && g.mode == crate::bond::BondMode::ActiveBackup {
+    if ports {
         dual_ports(ui, topo, &g, info, actions);
     }
 }
 
-/// Aktiv/reserv mot två switchar: switcharnas vanliga portar och deras länk.
+/// Mot två switchar: switcharnas portar mot enheten och deras länk.
 fn dual_ports(
     ui: &mut egui::Ui,
     topo: &Topology,
