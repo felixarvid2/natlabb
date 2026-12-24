@@ -443,6 +443,14 @@ pub enum Request {
     /// avvisade (`ok = false`, "Användaren sa nej"). Ritningen ändras aldrig
     /// utan ett godkännande. Att föredra framför `Edit` när ett fel åtgärdas.
     ProposeEdits { edits: Vec<Edit>, reason: String },
+    /// Hastighetstest med iperf3 mellan två enheter i det byggda nätet
+    /// (`data` = `speedtest::Report`, `message` = sammanfattningen).
+    Speedtest {
+        from: String,
+        to: String,
+        #[serde(default)]
+        options: crate::speedtest::Options,
+    },
     /// Kontrollera ritningen (validate).
     Check,
     /// Bygg nu (i läget Bygg med knappen; i Bygg direkt väntar den tills bygget är klart).

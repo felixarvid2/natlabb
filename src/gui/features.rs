@@ -1113,6 +1113,7 @@ impl App {
         let read = match &p.request {
             Request::GetNetwork => Some("ritningen".to_string()),
             Request::Check => Some("kontroll av ritningen".to_string()),
+            Request::Speedtest { from, to, .. } => Some(format!("hastighetstest {from} till {to}")),
             Request::Diagnose { device, command } => Some(format!("{command} i {device}")),
             Request::AzureStatus => Some("Azure-status".to_string()),
             Request::AzureListVms { .. } => Some("Azure-VM:ar".to_string()),
@@ -1226,6 +1227,7 @@ impl App {
                 });
                 self.feat.diag.push((rx, p));
             }
+            Request::Speedtest { from, to, options } => self.speedtest_request(from, to, options, p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, "Nätet är inte byggt än."));

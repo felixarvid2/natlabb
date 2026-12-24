@@ -1045,9 +1045,14 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Välj ett fel (dra ur en kabel, stäng av en switch eller router, döda en tjänst) och vilka enheter som ska nå varandra.
   Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet, även om programmet avbryts.
   Fönster, `natlabb faulttest` och MCP. Riktigt test med RSTP eller VRRP.
-- [ ] (claimed: claude) Hastighetstest mellan två enheter.
+- [x] Hastighetstest mellan två enheter.
   `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
   tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.
+  Klart: `src/speedtest.rs` och fönstret Mät hastighet (högerklick och Nät-menyn), `natlabb speedtest` och
+  `natlabb_speedtest`. TCP eller UDP, framåt, bakåt eller båda (två körningar), 1-16 strömmar, 3-60 s, ping
+  utan och under last, smalaste kabeln enligt ritningen. `tests/real_speedtest.rs` kördes i VM (kärna 6.8 och
+  7.0). Begränsningar: grafen ritas när körningen är klar, inte medan den pågår; den smalaste gränsen räknar
+  bara kablarnas `rate_kbit`; `iperf3` tillåts som förut även för egna kommandon i konsolen.
 - [ ] (claimed: claude) Ögonblicksbilder och jämförelse.
   Spara ritningen och nätets läge (gränssnitt, adresser, rutter, grannar, MAC-tabeller, regler) med ett namn. Jämför två
   bilder, eller en bild med läget nu, som en lista på svenska. Återställ ritningen (går att ångra) och bygg om skillnaden.

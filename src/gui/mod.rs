@@ -11,6 +11,7 @@ mod graphs;
 mod inspector;
 mod overview_win;
 pub mod packetflow_win;
+pub mod speedtest_win;
 mod tables;
 mod troubleshoot_win;
 mod tutorial;

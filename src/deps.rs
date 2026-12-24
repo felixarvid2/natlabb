@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 53] = [
+static TOOLS: [Tool; 54] = [
     tool(
         "ip",
         "iproute2",
@@ -61,6 +61,12 @@ static TOOLS: [Tool; 53] = [
         false,
     ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
+    tool(
+        "iperf3",
+        "iperf3",
+        "hastighetstestet mellan två enheter (version 3.12 eller nyare)",
+        false,
+    ),
     tool(
         "nft",
         "nftables",
