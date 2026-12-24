@@ -464,6 +464,14 @@ pub fn stop_argv(pidfile: &str) -> Vec<String> {
     ["pkill", "-F", pidfile].map(String::from).to_vec()
 }
 
+/// argv som genast avslutar dnsmasq. Med SIGTERM kan den leva kvar i tre
+/// sekunder (den pingar en adress innan den erbjuds) och tar till sist bort sin
+/// pid-fil, som då kan höra till servern i nästa bygge. Den servern gick sedan
+/// inte att stoppa.
+pub fn kill_argv(pidfile: &str) -> Vec<String> {
+    ["pkill", "-9", "-F", pidfile].map(String::from).to_vec()
+}
+
 fn parse_v4(s: &str, what: &str) -> Result<u32> {
     match s.trim().parse::<Ipv4Addr>() {
         Ok(a) => Ok(u32::from(a)),
@@ -752,6 +760,7 @@ mod tests {
         assert!(u.windows(2).any(|w| w == ["-i", "eth0"]) && u.contains(&"-b".to_string()));
         assert!(client_argv(Client::Dhcpcd, "pc1", "eth0")[2].contains("dhcpcd -4 -b"));
         assert_eq!(stop_argv("/x.pid"), ["pkill", "-F", "/x.pid"]);
+        assert_eq!(kill_argv("/x.pid"), ["pkill", "-9", "-F", "/x.pid"]);
         // Skriptet rör aldrig resolv.conf.
         assert!(
             !CLIENT_SCRIPT

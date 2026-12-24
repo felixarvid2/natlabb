@@ -23,6 +23,7 @@
 - **EVPN med VXLAN:** spine och leaf där samma nät finns bakom flera routrar. MAC-adresserna sprids med BGP. Mallen "Spine och leaf med EVPN" visar det. Ingen distribuerad gateway: trafik mellan två VNI:er går genom en router som sitter i båda.
 - **AI:n som handledare:** ledtrådar i tre steg och rättning i stället för svar. Den kan bara läsa och prova, inte ändra.
 - **Lösenord döljs för externa AI-klienter (MCP)** på samma sätt som för den inbyggda assistenten. Skickar klienten tillbaka `[dold]` behålls det riktiga värdet.
+- Rättat: en DHCP-server kunde bli kvar efter rivning när nätet revs och byggdes om direkt.
 - Rättat: OpenVPN-nyckeln syntes base64-kodad i visade kommandorader.
 
 ## 0.9.0

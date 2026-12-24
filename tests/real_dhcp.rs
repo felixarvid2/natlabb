@@ -117,3 +117,52 @@ fn client_gets_address_and_default_route() {
     }
     assert!(!std::path::Path::new(dhcp::RUN_DIR).exists());
 }
+
+/// `dnsmasq` pingar en adress i tre sekunder innan den erbjuds. Rivs nätet just
+/// då och byggs igen ska den nya serverns pid-fil vara kvar, så att servern går
+/// att stoppa.
+#[test]
+fn dhcp_server_is_stopped_after_a_quick_rebuild() {
+    let test = "dhcp_server_is_stopped_after_a_quick_rebuild";
+    if !real(test) {
+        return;
+    }
+    if let Some(p) = ["dnsmasq", "dhclient"]
+        .iter()
+        .find(|p| deps::find_in_path(p).is_none())
+    {
+        eprintln!("SKIPPAR {test}: `{p}` saknas");
+        return;
+    }
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "dh2c");
+    let r = node(&mut t, NodeKind::Router, "dh2r");
+    let l = cable(&mut t, (pc, "eth0", None), (r, "eth0", Some("10.64.1.1/24")));
+    end(&mut t, l, pc).dhcp = true;
+    t.node_mut(r).unwrap().ns.dhcp_servers = vec![DhcpServer {
+        iface: "eth0".into(),
+        pool_start: "10.64.1.100".into(),
+        pool_end: "10.64.1.110".into(),
+        ..Default::default()
+    }];
+    let (pid, _, log) = dhcp::server_paths("dh2r");
+    let servers = || run(&["pgrep", "-f", &format!("pid-file={pid}")]).stdout;
+
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    // Klienten har frågat, och servern pingar adressen.
+    wait("klientens fråga", || {
+        std::fs::read_to_string(&log).is_ok_and(|s| s.contains("available DHCP range"))
+    });
+    lab.teardown();
+    lab.apply(&t);
+    std::thread::sleep(Duration::from_secs(5));
+    let running = servers();
+    assert_eq!(running.lines().count(), 1, "{running}");
+    assert_eq!(
+        std::fs::read_to_string(&pid).unwrap_or_default().trim(),
+        running.trim()
+    );
+    lab.teardown();
+    wait("att servern slutar", || servers().is_empty());
+}

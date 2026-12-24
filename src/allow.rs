@@ -527,6 +527,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
             [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
             [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
+            // dnsmasq avslutas genast vid rivning (se `dhcp::kill_argv`).
+            [k, f, p] if k == "-9" && f == "-F" && run_path_ok(p) && p.ends_with(".pid") => Ok(()),
             // Feltestet stoppar en routingdemon i en nods namnrymd.
             [f, p] if f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             [z, f, p] if z == "-0" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
@@ -5225,6 +5227,7 @@ mod tests {
         }
         cmds.push(dhcp::setup_argv());
         cmds.push(dhcp::stop_argv("/run/natlabb/dhcp/r1.pid"));
+        cmds.push(dhcp::kill_argv("/run/natlabb/dhcp/r1.pid"));
         let p = crate::capture::Point {
             ns: Some("pc1".into()),
             iface: "eth0".into(),
@@ -5465,6 +5468,8 @@ mod tests {
         deny("/usr/bin/../../tmp/ip link");
         deny("chmod 777 /etc/passwd");
         deny("pkill -9 sshd");
+        deny("pkill -9 -F /run/sshd.pid");
+        deny("pkill -9 -F /run/natlabb/svc/pc1/s0/service.pid");
         deny("pkill -F /etc/passwd");
         deny("python3 -c 1");
         deny("dd if=/dev/zero of=/dev/sda");

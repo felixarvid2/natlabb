@@ -893,7 +893,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &name, None));
             i.effect = Effect::Delete;
         }
-        ["pkill", "-F", f] => {
+        ["pkill", "-F", f] | ["pkill", "-9", "-F", f] => {
             i.res = Some(Resource::new(ResKind::Process, &base(f), None));
             i.effect = Effect::Delete;
         }

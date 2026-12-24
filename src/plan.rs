@@ -3060,28 +3060,28 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             all = false;
             continue;
         }
-        let mut stop = |pid: String, rest: &[String]| {
-            c.push(ign(cmd_v(dhcp::stop_argv(&pid))));
+        let mut stop = |argv: fn(&str) -> Vec<String>, pid: String, rest: &[String]| {
+            c.push(ign(cmd_v(argv(&pid))));
             files.push(pid);
             files.extend(rest.iter().cloned());
         };
         if !n.ns.dhcp_servers.is_empty() {
             let (pid, leases, log) = dhcp::server_paths(&n.name);
-            stop(pid, &[leases, log]);
+            stop(dhcp::kill_argv, pid, &[leases, log]);
         }
         if n.ns.dhcp_relay.is_some() {
             let (pid, log) = dhcp::relay_paths(&n.name);
-            stop(pid, &[log]);
+            stop(dhcp::kill_argv, pid, &[log]);
         }
         if client != dhcp::Client::Dhclient {
             for i in dhcp_client_ifaces(t, n) {
                 let (pid, leases) = dhcp::client_paths(&n.name, &i);
-                stop(pid, &[leases]);
+                stop(dhcp::stop_argv, pid, &[leases]);
             }
         }
         if !n.ns.ra.is_empty() {
             let (pid, leases, log) = dhcp::ra_paths(&n.name);
-            stop(pid, &[leases, log]);
+            stop(dhcp::kill_argv, pid, &[leases, log]);
         }
         // `dhclient` och hjälpslingan stoppas av ett eget skript, som också
         // tar bort deras filer.
@@ -5706,7 +5706,7 @@ mod tests {
         let first_ns = v.iter().position(|x| x.starts_with("ip netns del")).unwrap();
         let stop_srv = v
             .iter()
-            .position(|x| x == "pkill -F /run/natlabb/dhcp/dt-r.pid")
+            .position(|x| x == "pkill -9 -F /run/natlabb/dhcp/dt-r.pid")
             .unwrap();
         let stop_cli = v.iter().position(|x| is_client_stop(x)).unwrap();
         assert!(stop_srv < first_ns && stop_cli < first_ns);
@@ -5736,7 +5736,7 @@ mod tests {
         new.node_mut(r).unwrap().ns.dhcp_servers[0].pool_end = "192.168.10.120".into();
         let v = dp(&old, &new);
         // Servern stoppas och startas om; ingenting annat rörs.
-        assert!(v.contains(&"pkill -F /run/natlabb/dhcp/dt-r.pid".to_string()));
+        assert!(v.contains(&"pkill -9 -F /run/natlabb/dhcp/dt-r.pid".to_string()));
         assert!(
             v.iter()
                 .any(|x| x.starts_with("ip netns exec dt-r dnsmasq ") && x.contains("192.168.10.120"))
