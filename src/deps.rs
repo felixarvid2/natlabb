@@ -204,7 +204,7 @@ static TOOLS: [Tool; 59] = [
     tool(
         "zebra",
         "frr",
-        "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
+        "dynamisk routing (OSPF, BGP, RIP, PIM) på labbets routrar, med FRR",
         false,
     ),
     tool(
@@ -293,7 +293,12 @@ static TOOLS: [Tool; 59] = [
         "kör RADIUS-server-tjänsten (FreeRADIUS) i labben",
         false,
     ),
-    tool("openssl", "openssl", "gör RADIUS-serverns certifikat", false),
+    tool(
+        "openssl",
+        "openssl",
+        "gör RADIUS-serverns och IPsec-gatewayernas certifikat",
+        false,
+    ),
     tool(
         "hostapd",
         "hostapd",

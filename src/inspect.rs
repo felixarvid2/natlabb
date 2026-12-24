@@ -481,6 +481,8 @@ pub struct IpsecLive {
     pub ike: u32,
     /// Antal CHILD-SA:er (ESP) som är installerade.
     pub child: u32,
+    /// Senaste orsaken i charons logg till att inloggningen misslyckades.
+    pub reason: Option<String>,
 }
 
 /// Nätets tillstånd just nu.
@@ -507,6 +509,10 @@ pub struct LiveState {
     pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
     /// EVPN:s VNI:er, VTEP:ar och MAC-adresser per nod.
     pub evpn: BTreeMap<String, Vec<crate::evpn::VniLive>>,
+    /// PIM-läget per router.
+    pub pim: BTreeMap<String, crate::pim::PimLive>,
+    /// IGMP snooping per switch med egna inställningar.
+    pub mcast: BTreeMap<String, crate::mcast::SwitchLive>,
     /// Routrarna som RIP har hört av, per nod.
     pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
 }
@@ -598,6 +604,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         let mut v = IpsecLive::default();
         if let Ok(o) = run(&argv) {
             v.running = true;
+            v.reason = crate::ipsec_cert::failure_reason(&o);
             for l in o.lines().map(str::trim) {
                 if l.contains("ESTABLISHED") && l.contains("IKEv") {
                     v.ike += 1;
@@ -605,6 +612,9 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 if l.contains("INSTALLED") && l.contains("ESP") {
                     v.child += 1;
                 }
+            }
+            if v.ike > 0 {
+                v.reason = None;
             }
         }
         live.ipsec.insert(n.name.clone(), v);
@@ -619,6 +629,12 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 .map(|o| crate::evpn::parse_show(&o))
                 .unwrap_or_default();
             live.evpn.insert(n.name.clone(), vnis);
+        }
+        if crate::frr::runs(t, n, "pimd") {
+            let pim = run(&crate::pim::show_argv(&n.name))
+                .map(|o| crate::pim::parse_show(&o))
+                .unwrap_or_default();
+            live.pim.insert(n.name.clone(), pim);
         }
         if crate::frr::runs(t, n, "isisd") {
             let neighbors = run(&crate::isis::neighbors_argv(&n.name))
@@ -1077,7 +1093,8 @@ mod tests {
             IpsecLive {
                 running: true,
                 ike: 1,
-                child: 1
+                child: 1,
+                reason: None,
             }
         );
         // Svarar inte charon blir tillståndet "kör inte".

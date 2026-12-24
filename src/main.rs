@@ -157,6 +157,15 @@ enum Command {
         #[arg(long)]
         live: bool,
     },
+    /// Visa en IPsec-gateways certifikat i det byggda nätet, och spara labbets CA-certifikat (kräver root).
+    IpsecCa {
+        file: PathBuf,
+        /// IPsec-gatewayn.
+        device: String,
+        /// Skriv CA-certifikatet (offentligt) till filen.
+        #[arg(long = "ut", value_name = "FIL")]
+        out: Option<PathBuf>,
+    },
     /// Visa byte och tappade paket per QoS-klass i det byggda nätet (kräver root).
     Qos { file: PathBuf },
     /// Mät hastigheten mellan två enheter i det byggda nätet med iperf3 (kräver root).
@@ -330,6 +339,33 @@ enum Command {
     Snoopd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Intern: sänder eller tar emot en multicastström (se `natlabb multicast`).
+    #[command(hide = true)]
+    Mcast {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Sänd en multicastström i det byggda nätet och räkna vad mottagarna får (kräver root).
+    Multicast {
+        file: PathBuf,
+        /// Enheten som sänder.
+        #[arg(long = "fran", value_name = "ENHET")]
+        from: String,
+        /// Enheterna som tar emot, med komma emellan.
+        #[arg(long = "till", value_name = "ENHET", value_delimiter = ',', required = true)]
+        to: Vec<String>,
+        /// Gruppen (239/8, 232/8 eller 224.0.1.x).
+        #[arg(long = "grupp", default_value = natlabb::stream::DEFAULT_GROUP)]
+        group: String,
+        /// Paket per sekund (1-1000).
+        #[arg(long = "takt", default_value_t = 50)]
+        pps: u32,
+        /// Sekunder (1-60).
+        #[arg(long = "tid", default_value_t = 10)]
+        seconds: u32,
+        #[arg(long)]
+        json: bool,
     },
     /// Intern: skapar eller tar bort ett simulerat radiokort.
     #[command(hide = true, name = "wifi-radio")]
@@ -1072,6 +1108,32 @@ mod natlabb_cli {
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
             Command::Troubleshoot { file, live } => troubleshoot(&file, live),
+            Command::IpsecCa { file, device, out } => {
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb ipsec-ca FIL ENHET");
+                }
+                let t = Topology::load(&file)?;
+                let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
+                    bail!("Det finns ingen enhet som heter {device}.");
+                };
+                let Some(i) = natlabb::ipsec::service_index(n) else {
+                    bail!("{device} är ingen IPsec-gateway.");
+                };
+                let text = local_run(&natlabb::ipsec::list_sas_argv(&n.name, &n.ns.services[i], i))?;
+                let Some(c) = natlabb::ipsec_cert::cert_info(&text) else {
+                    bail!("{device} har inget certifikat. Välj inloggning med certifikat och bygg nätet.");
+                };
+                println!("Ämne: {}\nUtfärdare: {}", c.subject, c.issuer);
+                println!("Giltigt till: {}\nSHA-256: {}", c.not_after, c.fingerprint);
+                if let Some(why) = natlabb::ipsec_cert::failure_reason(&text) {
+                    println!("Senaste fel: {why}");
+                }
+                if let Some(path) = out {
+                    std::fs::write(&path, c.ca_pem)?;
+                    println!("CA-certifikatet sparat i {}.", path.display());
+                }
+                Ok(())
+            }
             Command::Qos { file } => {
                 if !is_root() {
                     bail!("Kör med sudo: sudo natlabb qos FIL");
@@ -1308,6 +1370,41 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Multicast {
+                file,
+                from,
+                to,
+                group,
+                pps,
+                seconds,
+                json,
+            } => {
+                use natlabb::stream;
+                // SAFETY: geteuid rör inget minne.
+                if unsafe { libc::geteuid() } != 0 {
+                    bail!("Kör med sudo: sudo natlabb multicast FIL --fran A --till B");
+                }
+                let t = Topology::load(&file)?;
+                let options = stream::Options { group, pps, seconds };
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let r = stream::test(
+                    &natlabb::speedtest::run_local,
+                    &t,
+                    &from,
+                    &to,
+                    &options,
+                    &never,
+                    &|p| eprintln!("{p}"),
+                )
+                .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    println!("{}", r.lines().join("\n"));
+                }
+                Ok(())
+            }
             Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
     }

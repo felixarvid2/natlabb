@@ -120,6 +120,10 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             confirm(format!("Mäta hastigheten från {from} till {to}?"))
         }
         Request::Speedtest { .. } => return Gate::Pass,
+        Request::Multicast { from, to, .. } if !no_ask => {
+            confirm(format!("Sända multicast från {from} till {}?", to.join(", ")))
+        }
+        Request::Multicast { .. } => return Gate::Pass,
         Request::FaultTest { fel, .. } => confirm(format!(
             "Göra ett feltest ({}) i det byggda nätet?",
             fel.join(", ")

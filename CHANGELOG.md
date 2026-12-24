@@ -4,6 +4,9 @@
 
 - **Academy-kursen Säkerhet:** en falsk DHCP-server, två enheter med gatewayens adress och en obehörig dator på en port. Du hittar felet och skyddar porten med DHCP snooping, ARP-inspektion eller port security.
 - ARP-inspektionen släpper inte längre fram en adress från en obetrodd port om samma adress finns bakom en betrodd port.
+- **IPsec med certifikat:** labbet får en egen CA och varje gateway ett certifikat; utgånget, annan CA, spärrat och fel identitet går att prova. Ny mall: `ipsec-certifikat`. `natlabb ipsec-ca`.
+- IPsec-tunneln kommer upp igen när förhandlingen har nekats vid start eller den andra gatewayn har startats om.
+- **Multicast:** IGMP snooping på switchar (med querier, fast leave och fasta grupper i Linuxbryggor), PIM-SM mellan routrar, och Prova multicast som visar mottagna och förlorade paket per mottagare. Ny mall: `multicast`.
 - **Feltest med ett klick:** välj ett fel (dra ur en kabel, stäng av en switch eller router, stoppa eller krascha en tjänst eller routingdemon) och vilka som ska nå varandra. Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet. Nät → Feltest, `natlabb faulttest` eller genom en AI.
 - **Mät hastighet** mellan två enheter med `iperf3`: TCP eller UDP, riktning, antal strömmar och tid, med graf, fördröjning under last och förlust. Högerklicka på en enhet, eller `natlabb speedtest`.
 - **QoS:** klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Ny mall: `qos`.

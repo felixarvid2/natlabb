@@ -20,6 +20,7 @@ use crate::ids;
 use crate::ipsec;
 use crate::ldap;
 use crate::mail;
+use crate::mcast;
 use crate::mlag;
 use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
@@ -1319,6 +1320,17 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Port Security", c));
 
+    // IGMP snooping: bryggan, och sedan portarnas fast leave och fasta grupper.
+    let mut c = Vec::new();
+    for n in phys.nodes.iter().filter(|n| n.kind.is_switch()) {
+        if sel.node(n.id) {
+            c.extend(mcast::bridge_argv(n).into_iter().map(|a| in_ns_v(n.netns(), a)));
+        }
+        let ports = mcast::port_argv(phys, n, |p| sel.node(n.id) || p.link.is_some_and(|l| sel.link(l)));
+        c.extend(ports.into_iter().map(|a| in_ns_v(n.netns(), a)));
+    }
+    steps.extend(step("Multicast", c));
+
     // Snoopingens flöden i Open vSwitch och tjänsten som lär sig bindningarna,
     // innan DHCP-klienterna startar.
     let mut c = Vec::new();
@@ -1734,6 +1746,20 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         Vec::new()
     };
     let mut c = Vec::new();
+    // IPsec med certifikat: labbets CA och alla gatewayers certifikat skapas i
+    // ett svep, innan gatewayerna startas.
+    let pki = crate::ipsec_cert::pki_argv(t, &|id| {
+        ipsec::charon_path().is_some()
+            && t.node(id).is_some_and(has_services)
+            && (sel.node(id) || sel.svc.contains(&id))
+    });
+    if !pki.is_empty() {
+        c.push(cmd_v(pki));
+    }
+    // IPsec-gatewayerna startas sist, den med högst id först: den med lägst id
+    // kopplar upp sig när den startar, och svarar den andra sidan innan den har
+    // läst in sin anslutning nekas förhandlingen.
+    let mut ipsec_starts: Vec<(NodeId, Cmd, Cmd)> = Vec::new();
     for n in t
         .nodes
         .iter()
@@ -1773,8 +1799,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let setup = ipsec::setup_argv(t, n, i, &ipsec_keys);
                 let start = ipsec::start_argv(n, i);
                 if !setup.is_empty() && !start.is_empty() {
-                    c.push(cmd_v(setup));
-                    c.push(in_ns_v(n.netns(), start));
+                    ipsec_starts.push((n.id, cmd_v(setup), in_ns_v(n.netns(), start)));
                 }
                 continue;
             }
@@ -1822,6 +1847,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
     }
+    ipsec_starts.sort_by_key(|x| std::cmp::Reverse(x.0));
+    c.extend(
+        ipsec_starts
+            .into_iter()
+            .flat_map(|(_, setup, start)| [setup, start]),
+    );
     steps.extend(step("Tjänster", c));
 
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
@@ -6213,7 +6244,9 @@ mod tests {
         // Konfigurationen skrivs före starten, och starten körs i nodens
         // namnrymd med charon direkt från /usr/lib.
         assert!(pos("natlabb-ipsec") < pos("natlabb-ipsec-start"));
-        assert!(v[pos("natlabb-ipsec-start")].starts_with("ip netns exec vpn-gw1 sh -c"));
+        // gw2 (högst id) svarar och startar därför före gw1.
+        assert!(v[pos("natlabb-ipsec-start")].starts_with("ip netns exec vpn-gw2 sh -c"));
+        assert!(pos("ip netns exec vpn-gw2 sh -c") < pos("ip netns exec vpn-gw1 sh -c"));
         assert!(v[pos("natlabb-ipsec-start")].contains(" /usr/lib/ipsec/charon"));
         // Båda sidorna skriver var sin konfiguration i sin egen katalog.
         let setups: Vec<_> = p
@@ -6226,7 +6259,7 @@ mod tests {
         assert_eq!(setups[0].res.as_ref().unwrap().kind, ResKind::File);
         assert_eq!(
             setups[0].undo.as_deref(),
-            Some(&["rm", "-rf", "/run/natlabb/svc/vpn-gw1/s0"].map(String::from)[..])
+            Some(&["rm", "-rf", "/run/natlabb/svc/vpn-gw2/s0"].map(String::from)[..])
         );
         // Starten kan ångras med `pkill -F` mot pid-filen.
         let start = p
@@ -6236,7 +6269,7 @@ mod tests {
         assert_eq!(start.res.as_ref().unwrap().kind, ResKind::Process);
         assert_eq!(
             start.undo.as_deref(),
-            Some(&["pkill", "-F", "/run/natlabb/svc/vpn-gw1/s0/service.pid"].map(String::from)[..])
+            Some(&["pkill", "-F", "/run/natlabb/svc/vpn-gw2/s0/service.pid"].map(String::from)[..])
         );
         // Nedrivningen stoppar charon före namnrymden och tar bort filerna.
         let down = teardown_plan(&t);
@@ -6248,6 +6281,41 @@ mod tests {
         let del = d.iter().position(|x| x == "ip netns del vpn-gw1").unwrap();
         assert!(stop < del);
         assert!(d.iter().any(|x| x.contains("rm -rf /run/natlabb/svc/vpn-gw1")));
+    }
+
+    #[test]
+    fn ipsec_med_certifikat_skapar_ca_fore_gatewayerna() {
+        if crate::ipsec::charon_path().is_none() {
+            return;
+        }
+        let (mut t, gw1, gw2) = ipsec_topo();
+        let psk = build_plan(&t, &PlanOptions::default());
+        assert!(
+            psk.cmds()
+                .all(|c| !c.argv.iter().any(|a| a == crate::ipsec_cert::PKI_NAME))
+        );
+        for id in [gw1, gw2] {
+            t.node_mut(id).unwrap().ns.services[0].ipsec_auth = crate::model::IpsecAuth::Certificate;
+        }
+        let v: Vec<String> = build_plan(&t, &PlanOptions::default())
+            .cmds()
+            .map(|c| cmd_line(&c.argv))
+            .collect();
+        let pos = |what: &str| v.iter().position(|x| x.contains(what)).unwrap();
+        assert!(pos(crate::ipsec_cert::PKI_NAME) < pos(crate::ipsec::START_NAME));
+        assert!(!v.join("\n").contains("PRIVATE KEY"));
+        // Den som svarar (högst id) startar före den som kopplar upp sig.
+        assert!(pos("ip netns exec vpn-gw2 sh -c") < pos("ip netns exec vpn-gw1 sh -c"));
+        // En ändring på en sida utfärdar båda certifikaten på nytt.
+        let mut new = t.clone();
+        new.node_mut(gw2).unwrap().ns.services[0].ipsec_cert = crate::model::IpsecCert::Expired;
+        let diff = diff_plan(&t, &new, &PlanOptions::default());
+        let pki = diff
+            .cmds()
+            .find(|c| c.argv.iter().any(|a| a == crate::ipsec_cert::PKI_NAME))
+            .expect("inga nya certifikat");
+        assert_eq!(pki.argv.len(), 10);
+        assert!(pki.argv.contains(&"expired".to_string()));
     }
 
     #[test]

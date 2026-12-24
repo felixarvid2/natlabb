@@ -1148,9 +1148,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   DSCP-märkning), plan med undo och diff utan ombyggnad, validering, inspektor med räknare, `natlabb qos`,
   MCP, rapport och mallen `qos`. `tests/real_qos.rs` kördes i VM (kärna 6.8 och 7.0). Begränsningar: inte
   på bond eller switchportar; VLAN-taggad trafik på en trunk är inte provad; DSCP sätts bara på IPv4.
-- [ ] (claimed: claude) IPsec med certifikat.
+- [x] IPsec med certifikat.
   En egen certifikatutfärdare i labbet och certifikat per gateway, som val i stället för delad nyckel. Nycklarna
   stannar på datorn och syns aldrig i logg, rapport eller verktygssvar. Riktigt test med rätt och fel certifikat.
+  Klart: `ipsec_auth`/`ipsec_cert` och `src/ipsec_cert.rs` (ett fast rootskript med `openssl`, ECDSA P-256,
+  identitet `<enhet>.natlabb`), tillstånden utgånget, annan CA, spärrat och fel identitet, validering,
+  spårning och felsökning, inspektor med certifikatuppgifter, `natlabb ipsec-ca`, MCP och mallen
+  `ipsec-certifikat`. CA och nycklar skapas om vid varje bygge (CA-nyckeln sparas inte), alltid för båda
+  sidor. Begränsningar: CA:n går inte att återanvända mellan byggen, och inga mellanliggande CA:er eller
+  hämtning av spärrlistan över nätet. `tests/real_ipsec_cert.rs` kördes i VM (kärna 6.8 och 7.0).
 - [x] Trådlöst nät.
   Accesspunkt och klienter med WPA2 eller WPA3 på `mac80211_hwsim`. Datorns egna wifi-kort får aldrig röras. Riktigt
   test med rätt och fel lösenord.
@@ -1161,8 +1167,9 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   och 7.0), liksom ett öppet nät med en trådlös router. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
   accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
   eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
-- [ ] (claimed: claude) Multicast.
+- [x] Multicast.
   IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
+  Klart: `src/mcast.rs` (snooping i Linuxbrygga med querier, fast leave och fasta grupper; OVS av/på), `src/pim.rs` (pimd, statisk RP, IGMP), `src/stream.rs` (`natlabb multicast`, fönster och MCP), mallen "Multicast med PIM". Finns inte: IPv6-PIM, SSM mellan routrar, querier i OVS, spårning av multicast. Riktigt test `tests/real_multicast.rs` har gått i VM med kärna 6.8 och 7.0.
 - [x] PPPoE.
   En leverantörsrouter med inloggning och en kundrouter som ringer upp och får adress och NAT. Riktigt test.
   Klart: `NsConfig::pppoe` och `pppoe_server`, `src/pppoe.rs` (pppoe-server och pppd i egen mountnamnrymd med eget

@@ -104,6 +104,9 @@
 //!   skriver konfigurationen är fast och får bara en sådan katalog och
 //!   base64-kodat innehåll till `strongswan.conf` och `swanctl/swanctl.conf`.
 //!   Ett tredje fast skript listar SA:erna och får bara en tjänstekatalog.
+//!   Skriptet för certifikaten får för varje gateway en tjänstekatalog, en
+//!   identitet (`<namn>.natlabb`) och ett av fyra tillstånd; `openssl` får
+//!   inte köras direkt.
 //!   Skripten kör `mount --bind` och `nsenter` i charons egen mountnamnrymd,
 //!   så `swanctl`, `nsenter` och `mount` får aldrig köras direkt.
 //! - **IDS/IPS.** Suricata och Snort startas bara av ett fast skript som får
@@ -454,6 +457,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("wifi-radio tar add eller del och ett radiokort som heter nl-NOD".into())
             };
         }
+        if argv.get(1).is_some_and(|c| c == crate::stream::COMMAND) {
+            need_ns(ctx, "multicasttestet")?;
+            return if crate::stream::args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -474,7 +485,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ovs-vsctl" => ovs_vsctl(ctx, args),
         "ovs-ofctl" => ovs_ofctl(ctx, args),
         "ovs-appctl" => match args {
-            [c, br] if c == "fdb/show" => need_name("Bryggan", br),
+            [c, br] if c == "fdb/show" || c == "mdb/show" => need_name("Bryggan", br),
             [c, port] if c == "bond/show" => need_name("Porten", port),
             [c, br] if c == "stp/show" || c == "rstp/show" => need_name("Bryggan", br),
             _ => Err("ovs-appctl får bara visa fdb, bond, stp eller rstp".into()),
@@ -1085,6 +1096,19 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
     } else if obj == "vlan" {
         return bridge_vlan(ctx, &args[i..]);
     }
+    // `bridge mdb add dev BR port PORT grp GRUPP permanent`: en fast grupp.
+    if obj == "mdb" && args.get(i - 1).map(String::as_str) != Some("show") && i < args.len() {
+        let a: Vec<&str> = args[i..].iter().map(String::as_str).collect();
+        if let ["add", "dev", br, "port", port, "grp", group, "permanent"] = a.as_slice() {
+            need_name("Bryggan", br)?;
+            need_name("Porten", port)?;
+            crate::mcast::group_ok(group).ok_or("bridge mdb: ogiltig multicastgrupp")?;
+            return protect(ctx, br, "bridge mdb add");
+        }
+        if matches!(a.first(), Some(&("add" | "del" | "replace" | "flush"))) {
+            return Err("bridge mdb får bara lägga in en fast grupp".into());
+        }
+    }
     let rest = &args[i..];
     for (k, t) in rest.iter().enumerate() {
         need_tok(t)?;
@@ -1103,6 +1127,10 @@ fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
         ["dev", dev, "learning", "off"] => {
             need_name("Gränssnittet", dev)?;
             need_ns(ctx, "bridge link set learning")?;
+            protect(ctx, dev, "bridge link set")
+        }
+        ["dev", dev, "fastleave", "on"] => {
+            need_name("Gränssnittet", dev)?;
             protect(ctx, dev, "bridge link set")
         }
         ["dev", dev, "cost" | "priority", n] => {
@@ -1326,6 +1354,10 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
                 }
             }
         }
+        "show" => match rest {
+            [br] => need_name("Bryggan", br),
+            _ => Err("ovs-ofctl show tar en brygga".into()),
+        },
         // Läsa flöden ändrar inget (liveinfon använder det).
         "--names" => match rest {
             [d, br] if d == "dump-flows" => need_name("Bryggan", br),
@@ -2600,6 +2632,7 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    IpsecPki,
     NtpSetup,
     NtpStart,
     NtpShow,
@@ -2787,6 +2820,12 @@ fn scripts() -> &'static [(String, Script)] {
             Script::IpsecSas,
         );
         add(
+            ["sh", "-c", crate::ipsec_cert::pki_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IpsecPki,
+        );
+        add(
             ["sh", "-c", crate::ntp::setup_script()]
                 .map(String::from)
                 .to_vec(),
@@ -2919,6 +2958,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::neighbors_script(), Script::FrrShow),
             (crate::isis::neighbors_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
+            (crate::pim::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -3826,6 +3866,28 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
+        },
+        Script::IpsecPki => match rest {
+            [n, gws @ ..] if n == crate::ipsec_cert::PKI_NAME && !gws.is_empty() && gws.len() % 3 == 0 => {
+                for g in gws.chunks(3) {
+                    if !crate::services::dir_ok(&g[0]) {
+                        return Err(format!(
+                            "IPsec-gatewayns katalog {} ligger inte under {}",
+                            short(&g[0]),
+                            crate::services::RUN_DIR
+                        ));
+                    }
+                    if !crate::ipsec_cert::identity_ok(&g[1]) || !crate::ipsec_cert::state_ok(&g[2]) {
+                        return Err(
+                            "IPsec-certifikatskriptet fick en ogiltig identitet eller tillstånd".into(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                Err("IPsec-certifikatskriptet tar katalog, identitet och tillstånd för varje gateway".into())
+            }
         },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
@@ -7351,6 +7413,39 @@ mod tests {
             );
             all_ok("ipsec", &cmds);
         }
+    }
+
+    #[test]
+    fn ipsec_certificate_script_is_locked_down() {
+        let mut t = vpn_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.engine = crate::model::ServiceEngine::Strongswan;
+                s.ipsec_auth = crate::model::IpsecAuth::Certificate;
+            }
+        }
+        let pki = crate::ipsec_cert::pki_argv(&t, &|_| true);
+        assert_eq!(pki.len(), 4 + 2 * 3);
+        check_with(&pki, &fake()).unwrap();
+        for (i, v) in [
+            (3, "annat"),
+            (4, "/etc"),
+            (4, "/run/natlabb/svc/../../etc"),
+            (5, "a/CN=x.natlabb"),
+            (5, "gw1.example.com"),
+            (6, "normal; id"),
+        ] {
+            let mut bad = pki.clone();
+            bad[i] = v.into();
+            assert!(check(&bad).is_err(), "{i} {v}");
+        }
+        assert!(check(&pki[..6]).is_err(), "ofullständig gateway");
+        assert!(check(&pki[..4]).is_err(), "ingen gateway");
+        let mut bad = pki.clone();
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        deny("openssl genpkey -algorithm EC -out /etc/nyckel");
+        deny("openssl x509 -in /etc/ssl/private/x.key -noout -text");
     }
 
     #[test]

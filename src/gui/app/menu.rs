@@ -119,6 +119,10 @@ impl App {
                     self.tr.win.open = true;
                     ui.close();
                 }
+                if ui.button("Prova multicast…").clicked() {
+                    self.mcast.open = true;
+                    ui.close();
+                }
                 if ui.button("Mät hastighet…").clicked() {
                     self.speed.win.open_from(None);
                     ui.close();

@@ -489,6 +489,12 @@ fn ipsec_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
             let Some(pi) = ipsec::service_index(pn) else {
                 continue;
             };
+            let own = ipsec::service_index(n).map(|i| &n.ns.services[i]);
+            if own.is_some_and(|s| {
+                crate::ipsec_cert::auth_problem((&n.name, s), (&pn.name, &pn.ns.services[pi])).is_some()
+            }) {
+                continue;
+            }
             if out.iter().any(|v| v.node == n.id && v.peer == pn.id) {
                 continue;
             }
@@ -565,6 +571,8 @@ fn set_device(
         policy: None,
         isis: None,
         evpn: None,
+        pim: None,
+        multicast: None,
         name: name.into(),
         gateway,
         gateway6: None,
@@ -629,6 +637,8 @@ fn set_device(
         service_vpn_gateway: None,
         ipsec_psk: None,
         ipsec_proposal: None,
+        ipsec_auth: None,
+        ipsec_cert: None,
         ospf: None,
         ospf_router_id: None,
         ospf_ifaces: None,
@@ -3182,7 +3192,7 @@ impl<'a> Ctx<'a> {
         let node = self.t.node(cur)?;
         let nm = &node.name;
         let live = self.live?.ipsec.get(nm)?;
-        let (why, evidence, fix) = if !live.running {
+        let (mut why, evidence, fix) = if !live.running {
             (
                 format!("charon i {nm} svarar inte"),
                 format!("{nm}: `swanctl --list-sas` fick inget svar från vici-socketen"),
@@ -3207,6 +3217,9 @@ impl<'a> Ctx<'a> {
         } else {
             return None;
         };
+        if let Some(r) = &live.reason {
+            why.push_str(&format!(" (charons logg: {r})"));
+        }
         Some(
             verified(
                 Problem::VpnDown,
@@ -3214,6 +3227,33 @@ impl<'a> Ctx<'a> {
                 format!("Tunneln mellan {nm} och {peer} är inte uppe: {why}."),
             )
             .with(vec![evidence], &fix, vec![]),
+        )
+    }
+
+    /// Fyndet när certifikaten eller inloggningssättet gör att tunneln aldrig
+    /// kommer upp.
+    fn ipsec_auth_finding(
+        &self,
+        a: (NodeId, &crate::model::Service),
+        b: (NodeId, &crate::model::Service),
+    ) -> Option<Finding> {
+        let (an, bn) = (&self.t.node(a.0)?.name, &self.t.node(b.0)?.name);
+        let why = crate::ipsec_cert::auth_problem((an, a.1), (bn, b.1))?;
+        Some(
+            verified(
+                Problem::VpnKey,
+                Some(a.0),
+                format!("Tunneln mellan {an} och {bn} blir aldrig uppe: {why}."),
+            )
+            .with(
+                vec![
+                    format!("{an}: {}, {}", a.1.ipsec_auth.label(), a.1.ipsec_cert.label()),
+                    format!("{bn}: {}, {}", b.1.ipsec_auth.label(), b.1.ipsec_cert.label()),
+                ],
+                "Välj samma inloggning på båda gatewayerna och ett giltigt certifikat, och bygg \
+                 nätet igen.",
+                vec![],
+            ),
         )
     }
 
@@ -3265,6 +3305,9 @@ impl<'a> Ctx<'a> {
                         vec![],
                     ),
                 );
+            }
+            if let Some(f) = self.ipsec_auth_finding((cur, s), (pn.id, ps)) {
+                return Some(f);
             }
             // Den andra sidan måste ha nätet bland näten bakom sig, annars
             // matchar inte trafikväljarna och paketet skyddas inte.
@@ -3373,9 +3416,11 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 if n.id < pn.id {
+                    out.extend(self.ipsec_auth_finding((n.id, s), (pn.id, ps)));
                     let (a, b) = (s.ipsec_psk.trim(), ps.ipsec_psk.trim());
+                    let psk = s.ipsec_auth.is_psk() && ps.ipsec_auth.is_psk();
                     let mut ev = Vec::new();
-                    if ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
+                    if psk && ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
                         ev.push("de förhandsdelade nycklarna är olika".to_string());
                     }
                     if ipsec::proposal(s) != ipsec::proposal(ps) {
@@ -3405,7 +3450,9 @@ impl<'a> Ctx<'a> {
                         );
                     }
                 }
-                if let Some(f) = self.ipsec_down(n.id, &pn.name) {
+                if crate::ipsec_cert::auth_problem((&n.name, s), (&pn.name, ps)).is_none()
+                    && let Some(f) = self.ipsec_down(n.id, &pn.name)
+                {
                     out.push(f);
                 }
                 // Varje nät bakom n med datorer som inte är bland näten bakom
@@ -3936,6 +3983,12 @@ fn trace_with(
     let t: &Topology = &logical;
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
+    }
+    if to.trim().parse::<IpAddr>().is_ok_and(|a| a.is_multicast()) {
+        bail!(
+            "Multicast spåras inte: vägen beror på vilka som har anmält sig. Prova med `natlabb multicast` \
+             eller Nät, Prova multicast, och se grupper och mroutes i inspektorn."
+        );
     }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let dst: IpAddr = to_ip.parse()?;
@@ -6172,6 +6225,22 @@ mod tests {
     }
 
     #[test]
+    fn ipsec_utganget_certifikat_rapporteras() {
+        let (mut t, _, gw1, gw2, ..) = vpn_net(ServiceEngine::Strongswan);
+        for id in [gw1, gw2] {
+            t.node_mut(id).unwrap().ns.services[0].ipsec_auth = crate::model::IpsecAuth::Certificate;
+        }
+        t.node_mut(gw2).unwrap().ns.services[0].ipsec_cert = crate::model::IpsecCert::Expired;
+        let found = troubleshoot(&t, None);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.message.contains("blir aldrig uppe") && f.message.contains("gått ut")),
+            "{found:#?}"
+        );
+    }
+
+    #[test]
     fn ipsec_live_sa_visar_om_tunneln_ar_uppe() {
         use crate::inspect::IpsecLive;
         let (t, _, gw1, _, _) = vpn_net(ServiceEngine::Strongswan);
@@ -6193,6 +6262,7 @@ mod tests {
             running: true,
             ike: 0,
             child: 0,
+            reason: None,
         });
         assert!(
             f.iter().any(|f| f.message.contains("ingen IKE-SA är uppe")),
@@ -6203,12 +6273,14 @@ mod tests {
             running: true,
             ike: 1,
             child: 0,
+            reason: None,
         });
         assert!(f.iter().any(|f| f.message.contains("ingen CHILD-SA")), "{f:#?}");
         let f = down(IpsecLive {
             running: true,
             ike: 1,
             child: 1,
+            reason: None,
         });
         assert!(f.is_empty(), "{f:#?}");
     }

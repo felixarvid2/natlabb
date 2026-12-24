@@ -16,6 +16,8 @@ use crate::bond::{self, BondMode};
 mod evpn_ui;
 #[path = "inspector_isis.rs"]
 mod isis_ui;
+#[path = "inspector_mcast.rs"]
+mod mcast_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -786,6 +788,7 @@ fn node_view(
         rip: Some(crate::frr::rip_defaults(topo, node)),
         isis: Some(crate::isis::defaults(topo, node)),
         evpn: Some(crate::evpn::Evpn::default()),
+        pim: Some(crate::pim::Pim::default()),
         vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
@@ -1129,6 +1132,7 @@ fn node_view(
                 actions,
             );
             super::inspector_switch::snooping_fields(ui, n, &switch_ports, &snoop_suggestion, info, actions);
+            mcast_ui::switch_fields(ui, n, &switch_ports, info, actions);
             ui.add_space(6.0);
             ui.label(RichText::new("VXLAN-tunnlar").strong());
             vxlan_list(
@@ -2600,6 +2604,20 @@ mod tests {
         let (busy, progress, tunnel) = (Default::default(), Default::default(), Default::default());
         for tpl in crate::templates::all() {
             let mut topo = (tpl.build)();
+            // Multicastfälten som upprepas: flera fasta grupper och PIM per gränssnitt.
+            for n in &mut topo.nodes {
+                if let Some(m) = &mut n.switch.multicast {
+                    m.groups = vec![Default::default(), Default::default()];
+                }
+                if let Some(p) = &mut n.ns.routing.pim {
+                    p.ifaces = ["eth0", "eth1"]
+                        .map(|i| crate::pim::PimIface {
+                            iface: i.into(),
+                            igmp: true,
+                        })
+                        .to_vec();
+                }
+            }
             let nodes: Vec<_> = topo.nodes.iter().map(|n| Selection::Node(n.id)).collect();
             let links: Vec<_> = topo.links.iter().map(|l| Selection::Link(l.id)).collect();
             for selection in nodes.into_iter().chain(links) {

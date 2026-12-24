@@ -146,6 +146,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_diagnose" => format!("Kör {} i {dev}", s("command")),
         "natlabb_start_vm" => format!("Startar {dev}"),
         "natlabb_speedtest" => format!("Mäter hastigheten från {} till {}", s("from"), s("to")),
+        "natlabb_multicast" => format!("Sänder multicast från {}", s("from")),
         "natlabb_azure_status" => "Kontrollerar Azure".into(),
         "natlabb_azure_list_vms" => "Listar VM:ar i Azure".into(),
         "natlabb_azure_connect" => format!("Ansluter {dev} till Azure"),

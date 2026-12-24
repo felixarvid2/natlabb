@@ -16,8 +16,8 @@ use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
     Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
-    LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
-    ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer,
+    Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::model::{Mirror, Snooping};
 use crate::netem;
@@ -74,6 +74,22 @@ pub fn parse_kind(s: &str) -> Option<NodeKind> {
         .iter()
         .copied()
         .find(|k| format!("{k:?}").to_lowercase() == norm)
+}
+
+/// Värdet för `pim` i `set_device`: `false` stänger av, annars inställningarna.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum PimSet {
+    Off(bool),
+    Config(crate::pim::Pim),
+}
+
+/// Värdet för `multicast` i `set_device` på en switch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum McastSet {
+    Off(bool),
+    Config(crate::mcast::McastSwitch),
 }
 
 /// Värdet för `isis` i `set_device`.
@@ -229,6 +245,10 @@ pub enum Edit {
         /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
         /// tom `loopback` stänger av.
         evpn: Option<crate::evpn::Evpn>,
+        /// PIM-SM på en router (IPv4). `false` stänger av.
+        pim: Option<PimSet>,
+        /// IGMP snooping på en switch. `false` tar bort inställningen.
+        multicast: Option<McastSet>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -383,6 +403,11 @@ pub enum Edit {
         /// Bara för en IPsec-gateway: krypteringsförslaget för IKE och ESP, t.ex.
         /// `aes256-sha256-modp2048`. Tom = standardförslaget.
         ipsec_proposal: Option<String>,
+        /// Bara för en IPsec-gateway: inloggningen, `psk` eller `certificate`.
+        ipsec_auth: Option<IpsecAuth>,
+        /// Bara för en IPsec-gateway med certifikat: `normal`, `expired`,
+        /// `wrong-ca`, `revoked` eller `wrong-identity`.
+        ipsec_cert: Option<IpsecCert>,
         /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
@@ -538,6 +563,13 @@ pub enum Request {
         to: String,
         #[serde(default)]
         options: crate::speedtest::Options,
+    },
+    /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
+    Multicast {
+        from: String,
+        to: Vec<String>,
+        #[serde(default)]
+        options: crate::stream::Options,
     },
     /// Kontrollera ritningen (validate).
     Check,
@@ -1395,6 +1427,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             policy,
             isis,
             evpn,
+            pim,
+            multicast,
             gateway,
             gateway6,
             ipv6,
@@ -1458,6 +1492,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_vpn_gateway,
             ipsec_psk,
             ipsec_proposal,
+            ipsec_auth,
+            ipsec_cert,
             ospf,
             ospf_router_id,
             ospf_ifaces,
@@ -1485,7 +1521,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_targets,
         } => {
             let id = find_node(t, name)?;
-            let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
+            let ipsec_fields = ipsec_psk.is_some()
+                || ipsec_proposal.is_some()
+                || ipsec_auth.is_some()
+                || ipsec_cert.is_some();
             let kind = t.node(id).unwrap().kind;
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
@@ -2067,6 +2106,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }) {
                     bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
                 }
+            }
+            if pim.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!("pim gäller en router med egen namnrymd, inte {}.", kind.label());
+            }
+            if let Some(PimSet::Config(p)) = pim
+                && (crate::pim::rp(p).is_none()
+                    || crate::pim::range(p).is_none()
+                    || p.ifaces
+                        .iter()
+                        .any(|i| !crate::frr::iface_name_ok(i.iface.trim())))
+            {
+                bail!("pim kräver rp (en IPv4-adress), ett giltigt range och giltiga gränssnittsnamn.");
+            }
+            if multicast.is_some() && !kind.is_switch() {
+                bail!("multicast gäller en switch, inte {}.", kind.label());
+            }
+            if let Some(McastSet::Config(m)) = multicast
+                && m.groups.iter().any(|g| {
+                    crate::mcast::group_ok(&g.group).is_none() || !crate::frr::iface_name_ok(&g.port)
+                })
+            {
+                bail!("multicast.groups behöver en multicastgrupp och en port.");
             }
             if let Some(IsisSet::Config(c)) = isis {
                 if crate::isis::area_of(&c.area).is_none() {
@@ -2881,6 +2942,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("EVPN med {} VNI", e.vnis.len()));
                 }
             }
+            match pim {
+                Some(PimSet::Off(on)) => {
+                    n.ns.routing.pim = on.then(crate::pim::Pim::default);
+                    parts.push(if *on { "PIM på" } else { "PIM av" }.into());
+                }
+                Some(PimSet::Config(p)) => {
+                    n.ns.forwarding = true;
+                    n.ns.routing.pim = Some(p.clone());
+                    parts.push(format!("PIM med RP {}", p.rp));
+                }
+                None => {}
+            }
+            match multicast {
+                Some(McastSet::Off(on)) => {
+                    n.switch.multicast = on.then(Default::default);
+                    parts.push("multicast ändrad".into());
+                }
+                Some(McastSet::Config(m)) => {
+                    n.switch.multicast = Some(m.clone());
+                    parts.push("multicast ändrad".into());
+                }
+                None => {}
+            }
             match isis {
                 Some(IsisSet::On(false)) => {
                     n.ns.routing.isis = None;
@@ -2998,6 +3082,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(p) = ipsec_proposal {
                     s.ipsec_proposal = p.trim().to_string();
                     parts.push("krypteringsförslag".into());
+                }
+                if let Some(a) = ipsec_auth {
+                    s.ipsec_auth = *a;
+                    parts.push(format!("IPsec-inloggning ({})", a.label()));
+                }
+                if let Some(c) = ipsec_cert {
+                    s.ipsec_cert = *c;
+                    parts.push(format!("certifikat ({})", c.label()));
                 }
                 if dns_fields && (s.kind != ServiceKind::Dns || s.engine.kind() != ServiceKind::Dns) {
                     // DNS-fälten gör tjänsten till en DNS-server (Bind9) när
@@ -6339,6 +6431,39 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
+    }
+
+    #[test]
+    fn set_device_ipsec_certifikat() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "gw1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_auth": "certificate",
+                   "ipsec_cert": "wrong-ca"}),
+        )
+        .unwrap();
+        let s = &node(&t, "gw1").ns.services[0];
+        assert!(crate::ipsec::is_ipsec(s));
+        assert_eq!(s.ipsec_auth, IpsecAuth::Certificate);
+        assert_eq!(s.ipsec_cert, IpsecCert::WrongCa);
+        // Valen sparas, och standardvärdena syns inte i labbfilen.
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"ipsec_auth\":\"certificate\""), "{json}");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_auth": "psk", "ipsec_cert": "normal"}),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(
+            !json.contains("ipsec_auth") && !json.contains("ipsec_cert"),
+            "{json}"
+        );
     }
 
     #[test]

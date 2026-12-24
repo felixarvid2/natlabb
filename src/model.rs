@@ -956,6 +956,69 @@ impl VpnMode {
     }
 }
 
+/// Hur en IPsec-gateway loggar in mot den andra sidan.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum IpsecAuth {
+    /// Förhandsdelad nyckel.
+    #[default]
+    Psk,
+    /// Certifikat från labbets egen CA. Se `crate::ipsec_cert`.
+    Certificate,
+}
+
+impl IpsecAuth {
+    pub const ALL: [IpsecAuth; 2] = [IpsecAuth::Psk, IpsecAuth::Certificate];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IpsecAuth::Psk => "delad nyckel",
+            IpsecAuth::Certificate => "certifikat",
+        }
+    }
+
+    pub fn is_psk(&self) -> bool {
+        *self == IpsecAuth::Psk
+    }
+}
+
+/// Vilket certifikat en IPsec-gateway får, för att visa vad som händer när det
+/// är fel.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum IpsecCert {
+    #[default]
+    Normal,
+    Expired,
+    WrongCa,
+    Revoked,
+    WrongIdentity,
+}
+
+impl IpsecCert {
+    pub const ALL: [IpsecCert; 5] = [
+        IpsecCert::Normal,
+        IpsecCert::Expired,
+        IpsecCert::WrongCa,
+        IpsecCert::Revoked,
+        IpsecCert::WrongIdentity,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IpsecCert::Normal => "giltigt",
+            IpsecCert::Expired => "utgånget",
+            IpsecCert::WrongCa => "annan CA",
+            IpsecCert::Revoked => "spärrat",
+            IpsecCert::WrongIdentity => "fel identitet",
+        }
+    }
+
+    pub fn is_normal(&self) -> bool {
+        *self == IpsecCert::Normal
+    }
+}
+
 /// Läget för en IDS/IPS-tjänst.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1154,6 +1217,12 @@ pub struct Service {
     /// `aes256-sha256-modp2048`. Tom = standardförslaget.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ipsec_proposal: String,
+    /// För IPsec: inloggning med delad nyckel eller certifikat.
+    #[serde(default, skip_serializing_if = "IpsecAuth::is_psk")]
+    pub ipsec_auth: IpsecAuth,
+    /// För IPsec med certifikat: vilket certifikat gatewayn får.
+    #[serde(default, skip_serializing_if = "IpsecCert::is_normal")]
+    pub ipsec_cert: IpsecCert,
     /// Läget för en IDS/IPS-tjänst: IDS (larm) eller IPS (inline, stoppar).
     #[serde(default, skip_serializing_if = "IdsMode::is_ids")]
     pub ids_mode: IdsMode,
@@ -1219,6 +1288,8 @@ impl Default for Service {
             vpn_gateway: String::new(),
             ipsec_psk: String::new(),
             ipsec_proposal: String::new(),
+            ipsec_auth: IpsecAuth::Psk,
+            ipsec_cert: IpsecCert::Normal,
             ids_mode: IdsMode::default(),
             ids_iface: String::new(),
             ids_rules: Vec::new(),
@@ -1956,6 +2027,10 @@ pub struct SwitchConfig {
     /// DHCP snooping och ARP-inspektion, se `crate::snoop`. `None` = av.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooping: Option<Snooping>,
+    /// IGMP/MLD snooping och querier, se `crate::mcast`. `None` = kärnans
+    /// eller Open vSwitchs standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multicast: Option<crate::mcast::McastSwitch>,
 }
 
 /// DHCP snooping och ARP-inspektion på en switch.
