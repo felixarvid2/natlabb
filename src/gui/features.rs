@@ -1178,6 +1178,18 @@ impl App {
                     data: serde_json::json!(list),
                 });
             }
+            Request::Grade => {
+                if self.acad.win.exam_active() {
+                    return p.reply(resp(false, "Rättningen är avstängd under provet."));
+                }
+                p.reply(crate::assistant::tutor::grade(
+                    &self.acad.win.exercise(),
+                    &self.topo,
+                    self.acad.live.as_ref(),
+                    self.acad.win.pings(),
+                    &self.prefs.progress,
+                ));
+            }
             Request::Build => self.feat.waits.push(AiWait {
                 pending: p,
                 kind: WaitKind::Build,

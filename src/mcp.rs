@@ -664,6 +664,7 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
     Ok(match name {
         "natlabb_get_network" => Request::GetNetwork,
         "natlabb_check" => Request::Check,
+        "natlabb_grade" => Request::Grade,
         "natlabb_build" => Request::Build,
         "natlabb_teardown" => Request::Teardown,
         "natlabb_edit" => Request::Edit {
@@ -781,6 +782,15 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 
 /// Svar på en förfrågan, eller `None` för en notifikation.
 pub(crate) fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<Response>) -> Option<Value> {
+    handle_with(msg, backend, &tools)
+}
+
+/// Som `handle`, men med en annan uppsättning verktyg (handledarläget).
+pub(crate) fn handle_with(
+    msg: &Value,
+    backend: &dyn Fn(&Request) -> anyhow::Result<Response>,
+    toolset: &dyn Fn() -> Vec<Value>,
+) -> Option<Value> {
     let Some(id) = msg.get("id").filter(|i| !i.is_null()).cloned() else {
         return None; // notifikation (t.ex. notifications/initialized)
     };
@@ -805,10 +815,10 @@ pub(crate) fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<R
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => json!({"tools": toolset()}),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if !tools().iter().any(|t| t["name"] == name) {
+            if !toolset().iter().any(|t| t["name"] == name) {
                 return Some(error(&id, -32602, &format!("Unknown tool: {name}")));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));

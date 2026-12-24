@@ -269,3 +269,33 @@ fn extern_klient_dolt_och_tillbaka() {
         db.ns.services[0].db_password
     );
 }
+
+#[test]
+fn handledaren_far_bara_lasa_och_ratta() {
+    let mut lab = Lab::new(EditMode::Direct);
+    lab.app.prefs.assistant_tutor = true;
+    let t = lab.ask(add_pc());
+    let r = lab.reply(t);
+    assert!(!r.ok && r.message.contains("handledarläget"), "{}", r.message);
+    assert!(lab.app.topo.nodes.is_empty());
+    let t = lab.ask(Request::Build);
+    assert!(!lab.reply(t).ok);
+    assert_eq!(lab.question(), None);
+
+    // Rättningen gäller det pågående uppdraget i Academy.
+    lab.app.acad.win.select_lesson("bygg-1");
+    let t = lab.ask(Request::Grade);
+    let r = lab.reply(t);
+    assert!(r.ok && r.data["kriterier"].is_array(), "{}", r.message);
+}
+
+#[test]
+fn handledaren_borjar_ett_nytt_samtal() {
+    let mut lab = Lab::new(EditMode::Direct);
+    lab.app.asst.panel.hint_level = 2;
+    lab.app.asst.panel.conv.push_changes(vec!["La till pc1.".into()]);
+    lab.app.asst_set_tutor(true);
+    assert!(lab.app.prefs.assistant_tutor);
+    assert!(lab.app.asst.panel.conv.entries.is_empty());
+    assert_eq!(lab.app.asst.panel.hint_level, 0);
+}

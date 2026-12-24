@@ -12,6 +12,7 @@ use super::file_host::{self, Lab};
 use super::keys::{self, Keys};
 use super::settings::{EngineKind, Settings};
 use super::tools::Tools;
+use super::tutor::{self, Exercise};
 use super::{Command, Engine, EngineSpec, Event, endpoint, mask, providers};
 use crate::model::Topology;
 
@@ -44,10 +45,10 @@ pub fn settings(provider: Option<&str>, model: Option<&str>) -> anyhow::Result<S
     Ok(s)
 }
 
-fn start(s: &Settings, lab: Arc<Mutex<Lab>>) -> anyhow::Result<(Engine, mpsc::Receiver<Event>)> {
+fn start(s: &Settings, lab: Arc<Mutex<Lab>>, tutor: bool) -> anyhow::Result<(Engine, mpsc::Receiver<Event>)> {
     let keys = Keys::load().map_err(anyhow::Error::msg)?;
     let spec = EngineSpec::from_settings(s, &keys).map_err(anyhow::Error::msg)?;
-    let tools = Arc::new(Tools::new(file_host::host(lab)));
+    let tools = Arc::new(Tools::new(file_host::host(lab)).tutor(tutor));
     let (tx, rx) = mpsc::channel();
     let engine = Engine::start(spec, tools, move |e| {
         let _ = tx.send(e);
@@ -112,7 +113,7 @@ pub fn check(s: &Settings, question: Option<&str>) -> anyhow::Result<()> {
         ..Lab::default()
     }));
     let question = question.map(|q| clean(q, &Topology::default())).transpose()?;
-    let (engine, events) = start(s, lab)?;
+    let (engine, events) = start(s, lab, false)?;
     converse(&engine, &events, question.as_deref(), || Ok(()))
 }
 
@@ -129,7 +130,7 @@ pub fn file(s: &Settings, path: &Path, question: &str, yes: bool) -> anyhow::Res
         topo,
         ..Lab::default()
     }));
-    let (engine, events) = start(s, lab.clone())?;
+    let (engine, events) = start(s, lab.clone(), false)?;
     // Med --yes sparas varje steg, så att ett avbrott inte kastar bort arbetet.
     let mut saved = 0;
     let result = converse(&engine, &events, Some(&question), || {
@@ -162,6 +163,56 @@ pub fn file(s: &Settings, path: &Path, question: &str, yes: bool) -> anyhow::Res
         }
     }
     result
+}
+
+/// `natlabb ai --handledare FIL ["FRÅGA"]`: ledtrådar och rättning av
+/// ritningen i filen, som aldrig ändras. Samtalet fortsätter rad för rad.
+pub fn tutor(s: &Settings, path: &Path, question: Option<&str>, lesson: Option<&str>) -> anyhow::Result<()> {
+    let exercise = match lesson {
+        Some(id) => Exercise::lesson(id).with_context(|| format!("okänd lektion {id}"))?,
+        None => Exercise::Free,
+    };
+    let load = || Topology::load(path).with_context(|| format!("kunde inte läsa {}", path.display()));
+    let lab = Arc::new(Mutex::new(Lab {
+        topo: load()?,
+        exercise,
+        read_only: true,
+        ..Lab::default()
+    }));
+    let (engine, events) = start(s, lab.clone(), true)?;
+    converse(&engine, &events, None, || Ok(()))?;
+    let mut level = 0;
+    let ask = |q: &str| -> anyhow::Result<()> {
+        // Eleven kan ha ändrat och sparat filen sedan sist.
+        let topo = load()?;
+        let q = clean(q, &topo)?;
+        lab.lock().unwrap_or_else(|e| e.into_inner()).topo = topo;
+        engine.send(Command::Prompt(q));
+        converse(&engine, &events, None, || Ok(()))
+    };
+    if let Some(q) = question {
+        ask(q)?;
+        if !std::io::stdin().is_terminal() {
+            return Ok(());
+        }
+    }
+    eprintln!("Skriv en fråga, \"ledtråd\" eller \"rätta\". Tom rad avslutar.");
+    loop {
+        eprint!("> ");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line)? == 0 || line.trim().is_empty() {
+            return Ok(());
+        }
+        match line.trim().to_lowercase().as_str() {
+            "ledtråd" => {
+                level = (level + 1).min(3);
+                ask(&tutor::hint_prompt(level))?;
+            }
+            "rätta" => ask(tutor::GRADE_PROMPT)?,
+            _ => ask(line.trim())?,
+        }
+    }
 }
 
 /// Läser en rad utan att visa den på skärmen.

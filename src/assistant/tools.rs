@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::endpoint;
 use super::mask;
+use super::tutor;
 use crate::control::{Request, Response};
 
 /// Programmets svar och de hemligheter som fanns i ritningen när det gavs.
@@ -32,6 +33,8 @@ Du är den inbyggda assistenten i Nätlabb och pratar med användaren i en panel
 pub struct Tools {
     host: Host,
     masker: mask::Masker,
+    /// Handledarläget: bara läsa och prova, och svaren säger inte vad som är fel.
+    tutor: bool,
 }
 
 impl Tools {
@@ -39,13 +42,40 @@ impl Tools {
         Tools {
             host,
             masker: mask::Masker::default(),
+            tutor: false,
         }
+    }
+
+    pub fn tutor(mut self, on: bool) -> Tools {
+        self.tutor = on;
+        self
+    }
+
+    pub fn is_tutor(&self) -> bool {
+        self.tutor
+    }
+
+    /// Verktygen den här motorn får.
+    pub fn list(&self) -> Vec<Value> {
+        if self.tutor {
+            tutor::tools()
+        } else {
+            crate::mcp::tools()
+        }
+    }
+
+    /// Ett MCP-meddelande mot de här verktygen.
+    pub fn handle(&self, msg: &Value) -> Option<Value> {
+        crate::mcp::handle_with(msg, &|r| self.call(r), &|| self.list())
     }
 
     /// Bakändan till `mcp::handle`.
     pub fn call(&self, req: &Request) -> anyhow::Result<Response> {
         // Utan sekretessregler skickas ingenting.
         let redactor = endpoint::redactor().map_err(anyhow::Error::msg)?;
+        if self.tutor && !tutor::allows(req) {
+            anyhow::bail!(tutor::REFUSED);
+        }
         if let Request::Edit { edits } | Request::ProposeEdits { edits, .. } = req {
             mask::refuse_hidden(edits).map_err(anyhow::Error::msg)?;
         }
@@ -54,6 +84,9 @@ impl Tools {
             secrets,
         } = (self.host)(req.clone());
         self.masker.response(&mut response, secrets, &redactor)?;
+        if self.tutor {
+            tutor::filter(req, &mut response);
+        }
         Ok(response)
     }
 
@@ -61,7 +94,7 @@ impl Tools {
     pub fn run(&self, name: &str, args: &Value) -> (String, bool) {
         let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": args}});
-        let reply = crate::mcp::handle(&msg, &|r| self.call(r)).unwrap_or_default();
+        let reply = self.handle(&msg).unwrap_or_default();
         match reply.get("result") {
             Some(r) => (
                 r["content"][0]["text"].as_str().unwrap_or_default().to_string(),
@@ -106,6 +139,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_troubleshoot" => format!("Letar efter fel kring {dev}"),
         "natlabb_reset_port" => format!("Återställer porten {} i {dev}", s("iface")),
         "natlabb_check" => "Kontrollerar ritningen".into(),
+        "natlabb_grade" => "Rättar din lösning".into(),
         "natlabb_build" => "Bygger nätet".into(),
         "natlabb_teardown" => "River nätet".into(),
         "natlabb_diagnose" => format!("Kör {} i {dev}", s("command")),

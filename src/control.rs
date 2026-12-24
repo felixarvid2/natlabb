@@ -446,6 +446,8 @@ pub enum Request {
     ProposeEdits { edits: Vec<Edit>, reason: String },
     /// Kontrollera ritningen (validate).
     Check,
+    /// Rätta övningen eller uppdraget (`assistant::tutor::grade`).
+    Grade,
     /// Bygg nu (i läget Bygg med knappen; i Bygg direkt väntar den tills bygget är klart).
     Build,
     /// Riv det byggda nätet.

@@ -1034,10 +1034,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   IDS-mönster döljs. OpenVPN-nyckeln syns inte längre i kommandorader. Test som går igenom varje verktyg genom
   MCP-servern och socketen, och en kontroll av att nya hemliga fält inte glöms. Begränsning: värden kortare än
   4 tecken och standardlösenordet `natlabb` töms i fälten men stryks inte ur löpande text.
-- [ ] (claimed: claude) AI:n som handledare.
+- [x] AI:n som handledare.
   Ett läge i AI-panelen, **Handledare**: ledtrådar i stegrande grad i stället för svar, frågor tillbaka och rättning av
   lösningen med Academys och uppdragens egna kontroller. Den får läsa och testa men inte ändra ritningen. Verktygssvaren
   får inte avslöja vilket fel ett uppdrag har lagt in, och läget är avstängt under ett prov.
+  Klart: kryssrutan **Handledare** i panelen med **Ge mig en ledtråd** och **Rätta min lösning**, och
+  `natlabb ai --handledare FIL ["FRÅGA"] [--lektion ID]`. Bara läsande och prövande verktyg (spärrat i koden),
+  `natlabb_grade` med Academys och uppdragens kontroller, avstängt under prov. Kontroll och vägspårning svarar utan
+  förklaringar. Begränsning: modellen ser ritningen och kan själv räkna ut felet; att den inte säger det bygger på
+  instruktionen. Inte provat för hand i fönstret eller mot en riktig AI.
 - [ ] (claimed: claude) Aktiv/reserv med fler än två kablar.
   Ändarna får inte fastna på olika kablar när den aktiva går ner, i Linuxbryggor och Open vSwitch, med och utan 802.1X.
   Riktigt test som drar ur varje kabel i tur och ordning med tre kablar.

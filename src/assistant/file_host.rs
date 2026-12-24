@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::mask;
 use super::tools::{Host, ToolReply};
+use super::tutor;
 use crate::control::{self, Request, Response};
 use crate::model::Topology;
 use crate::{pathtrace, validate};
@@ -16,8 +17,10 @@ pub struct Lab {
     pub topo: Topology,
     /// Beskrivningar av det som ändrats.
     pub changes: Vec<String>,
-    /// Ändringar nekas (för `--check`).
+    /// Ändringar nekas (för `--check` och handledaren).
     pub read_only: bool,
+    /// Vad handledaren rättar.
+    pub exercise: tutor::Exercise,
 }
 
 fn resp(ok: bool, message: impl Into<String>, data: Value) -> Response {
@@ -65,6 +68,13 @@ impl Lab {
                 self.changes.extend(lines);
                 resp(true, message, Value::Null)
             }
+            Request::Grade => tutor::grade(
+                &self.exercise,
+                &self.topo,
+                None,
+                &Default::default(),
+                &Default::default(),
+            ),
             Request::Check => {
                 let problems = validate::validate(&self.topo);
                 let ok = !validate::has_errors(&problems);

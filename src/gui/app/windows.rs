@@ -198,7 +198,7 @@ pub(super) enum AcademyAsk {
 pub(super) struct AcademyState {
     pub win: AcademyWindow,
     /// Senaste avläsningen av det byggda nätet (efter Kontrollera).
-    live: Option<LiveState>,
+    pub(super) live: Option<LiveState>,
     live_rx: Option<Receiver<Option<LiveState>>>,
     ping_rx: Vec<Receiver<(String, String, bool)>>,
     pub ask: Option<AcademyAsk>,

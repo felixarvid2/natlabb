@@ -81,6 +81,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
     let gate = match request {
         Request::GetNetwork
         | Request::Check
+        | Request::Grade
         | Request::Routes { .. }
         | Request::MacTable { .. }
         | Request::Neighbors { .. }
@@ -419,6 +420,10 @@ pub struct PanelState {
     pub build_no_ask: bool,
     /// Sätt markören i textfältet nästa bild.
     pub focus: bool,
+    /// Handledarläget (speglar inställningen).
+    pub tutor: bool,
+    /// Den senaste ledtrådens styrka i samtalet (0 = ingen än).
+    pub hint_level: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -443,6 +448,12 @@ pub enum PanelAction {
     RemoveKey,
     ListModels,
     Test,
+    /// Handledarläget slogs på eller av.
+    Tutor(bool),
+    /// "Ge mig en ledtråd".
+    Hint,
+    /// "Rätta min lösning".
+    Grade,
 }
 
 pub struct View<'a> {
@@ -477,7 +488,11 @@ pub fn show(ui: &mut Ui, state: &mut PanelState, view: View<'_>) -> Vec<PanelAct
     header(ui, state, &mut actions);
     if view.exam {
         ui.separator();
-        ui.label("Assistenten är avstängd under provet, precis som Felsök.");
+        ui.label(if state.tutor {
+            "Handledaren är avstängd under provet: provet görs utan ledtrådar och rättning."
+        } else {
+            "Assistenten är avstängd under provet, precis som Felsök."
+        });
         return actions;
     }
     if state.show_settings {
@@ -487,8 +502,19 @@ pub fn show(ui: &mut Ui, state: &mut PanelState, view: View<'_>) -> Vec<PanelAct
             .show(ui, |ui| settings_view(ui, state, &mut actions));
         return actions;
     }
+    let mut tutor = state.tutor;
+    if ui
+        .checkbox(&mut tutor, "Handledare")
+        .on_hover_text("Ledtrådar och frågor i stället för svar. Får läsa och prova men inte ändra.")
+        .changed()
+    {
+        actions.push(PanelAction::Tutor(tutor));
+    }
+    if state.tutor {
+        ui.weak("Ledtrådar i stället för svar. Ritningen ändrar du själv.");
+    }
     ui.horizontal_wrapped(|ui| {
-        for m in EditMode::ALL {
+        for m in EditMode::ALL.into_iter().filter(|_| !state.tutor) {
             if ui
                 .selectable_label(*view.mode == m, m.label())
                 .on_hover_text(m.hint())
@@ -801,6 +827,11 @@ fn model_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAc
 }
 
 fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &mut Vec<PanelAction>) {
+    if state.conv.entries.is_empty() && state.tutor {
+        ui.add_space(8.0);
+        ui.label("Fråga om det du kör fast på, eller använd knapparna nedan. Jag svarar med ledtrådar och frågor, inte med lösningen.");
+        return;
+    }
     if state.conv.entries.is_empty() {
         ui.add_space(8.0);
         ui.label("Skriv vad du vill göra, så ritar, förklarar och felsöker jag. Till exempel:");
@@ -982,6 +1013,22 @@ fn input(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     }
     let busy = state.conv.busy();
     let ready = !busy && !state.input.trim().is_empty();
+    if state.tutor {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Ge mig en ledtråd"))
+                .clicked()
+            {
+                actions.push(PanelAction::Hint);
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Rätta min lösning"))
+                .clicked()
+            {
+                actions.push(PanelAction::Grade);
+            }
+        });
+    }
     ui.horizontal(|ui| {
         let send = ui.add_enabled(ready, design::primary(ui, "Skicka")).clicked();
         if (send || enter) && ready {
@@ -1005,6 +1052,33 @@ pub fn failure_question(step: &str, command: &str, error: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::{NodeKind, Topology};
+
+    #[test]
+    fn handledaren_ritas() {
+        let ctx = egui::Context::default();
+        let mut state = PanelState {
+            tutor: true,
+            ..PanelState::default()
+        };
+        let topo = Topology::default();
+        let mut mode = EditMode::Direct;
+        for exam in [false, true] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let view = View {
+                    topo: &topo,
+                    mode: &mut mode,
+                    exam,
+                };
+                assert!(show(ui, &mut state, view).is_empty());
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(gate(&Request::Grade, EditMode::Read, false, false), Gate::Pass);
+        assert!(matches!(
+            gate(&Request::Grade, EditMode::Direct, true, false),
+            Gate::Refuse(_)
+        ));
+    }
 
     #[test]
     fn besluten_per_lage() {
