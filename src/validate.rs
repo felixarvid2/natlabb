@@ -197,7 +197,13 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         .iter()
         .flat_map(|l| [&l.a.iface, &l.b.iface])
         .any(|i| i.qos.is_some());
-    let needs: [(bool, &str, &[&'static str]); 3] = [
+    let ipsec = t
+        .nodes
+        .iter()
+        .flat_map(|n| &n.ns.services)
+        .any(|s| s.engine == crate::model::ServiceEngine::Strongswan);
+    let needs: [(bool, &str, &[&'static str]); 4] = [
+        (ipsec, "IPsec-tunneln", &["esp4"]),
         (
             mirrors,
             "portspeglingen",

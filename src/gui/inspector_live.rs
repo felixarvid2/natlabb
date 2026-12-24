@@ -2174,7 +2174,7 @@ fn ipsec_live(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("SA:er").strong());
         if !info.applied {
             ui.weak("Bygg nätet för att se SA:erna.");
