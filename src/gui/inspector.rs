@@ -728,6 +728,7 @@ fn node_view(
         .into_iter()
         .map(|p| p.name)
         .collect();
+    let snoop_suggestion = crate::snoop::suggest(topo, id);
     let mut copy_qemu = false;
     let mut copy_xml = false;
     let mut start_vm = false;
@@ -1011,6 +1012,7 @@ fn node_view(
                 info,
                 actions,
             );
+            super::inspector_switch::snooping_fields(ui, n, &switch_ports, &snoop_suggestion, info, actions);
             ui.add_space(6.0);
             ui.label(RichText::new("VXLAN-tunnlar").strong());
             vxlan_list(

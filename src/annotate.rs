@@ -379,6 +379,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                     .or_else(|| name.strip_prefix(crate::rstpd::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::mlag::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::span::PREFIX))
+                    .or_else(|| name.strip_prefix(crate::snoop::TABLE_PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -494,6 +495,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Create;
                 if let Ok(id) = id.parse() {
                     i.undo = Some(crate::rstpd::stop_argv(id));
+                }
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
+        [_, crate::snoop::COMMAND, action @ ("start" | "stop"), id, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("snoopd {id}"), None));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                if let Ok(id) = id.parse() {
+                    i.undo = Some(crate::snoop::stop_argv(id));
                 }
             } else {
                 i.effect = Effect::Delete;
@@ -1012,7 +1024,7 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
 /// resurs, så att förhandsgranskningen visar dem tillsammans med den.
 fn ovs_ofctl(i: &mut Info, r: &[&str]) {
     match r {
-        ["dump-flows", ..] => i.effect = Effect::Read,
+        ["dump-flows", ..] | ["--names", "dump-flows", ..] => i.effect = Effect::Read,
         ["add-flow", br, ..] | ["del-flows", br, ..] => {
             i.res = Some(Resource::new(ResKind::OvsBridge, br, None));
             // 802.1X:s spärrflöde tas bort för sig när ett bygge misslyckas.
@@ -1022,6 +1034,12 @@ fn ovs_ofctl(i: &mut Info, r: &[&str]) {
                 && let Some(port) = port.strip_suffix(" actions=drop")
             {
                 let filter = crate::dot1x::drop_flow_filter(port);
+                i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
+            }
+            if let ["add-flow", _, flow] = r
+                && crate::snoop::flow_ok(flow)
+            {
+                let filter = crate::snoop::clear_filter();
                 i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
             }
         }

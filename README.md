@@ -164,6 +164,7 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | Linux-switch | Switch (brygga) med VLAN på portarna | [Linux-switch](#linux-switch-brygga) |
 | Port security | MAC-begränsning per switchport | [Port security](#port-security-på-switchar) |
 | Portspegling | Kopior av portarnas trafik till en målport | [Portspegling](#portspegling-span) |
+| DHCP snooping och ARP-inspektion | Skydd mot falska DHCP-servrar och ARP-förgiftning | [Snooping](#dhcp-snooping-och-arp-inspektion) |
 | Lastbalanserare | HAProxy eller Nginx framför flera webbservrar | [Lastbalanserare](#lastbalanserare) |
 | DNS-server | Bind9 eller dnsmasq med zoner och poster | [DNS-server](#dns-server) |
 | Webbserver | Nginx eller Apache | [Webbserver](#webbserver-tjänster) |
@@ -228,6 +229,35 @@ Valideringen stoppar en målport som också är källport, ligger i ett bond, g�
 Begränsningar: Trafik mellan två källportar som båda speglas **in och ut** kommer fram två gånger till målporten (en gång när den går in och en gång när den går ut), som på en riktig switch. Ramar som 802.1X eller port security sedan kastar speglas ändå på vägen in i en Linuxbrygga. Spegling till en annan switch (RSPAN) finns inte.
 
 En AI-assistent sätter samma sak med `natlabb_edit` och `set_device` `mirrors`: `[{"sources":[{"port":"v-pc1","direction":"both"}],"target":"v-ids1"}]`. Mallen **Portspegling till en IDS** har två datorer, en switch och en IDS utan adress. Riktigt test: `tests/real_span.rs`.
+
+## DHCP snooping och ARP-inspektion
+
+Markera switchen och slå på **DHCP snooping och ARP-inspektion**. Varje port är betrodd eller obetrodd. Betrodda är portarna mot DHCP-servern, DHCP-reläet och upplänken; **Föreslå** kryssar i dem efter ritningen.
+
+På en obetrodd port:
+
+- kastas allt en DHCP-server skickar (OFFER, ACK, NAK), så att en falsk server aldrig får svara,
+- släpps ARP bara fram när avsändarens adresser stämmer med tabellen. ARP-sonder (avsändaradress `0.0.0.0`) släpps alltid.
+
+Tabellen har två delar:
+
+- **Utdelade adresser** lärs ur DHCP-svaren som kommer in på betrodda portar: MAC, IP, port, VLAN och lånetid. Förfrågan måste ha kommit från porten, med klientens egen MAC.
+- **Fasta adresser** tas ur ritningen: (port, IP) för allt som ligger bakom porten, även routrarnas virtuella VRRP-adresser. MAC-adresserna är okända innan nätet byggs, så för fasta adresser kontrolleras bara porten och IP-adressen.
+
+Lärandet sköts av tjänsten `natlabb snoopd` (en per switch, root, i `/run/natlabb/snoop/<id>/`). Dör den går bindningarna ut när lånen går ut, och ingenting öppnas. Startas den om läser den tillbaka de bindningar som fortfarande gäller. En Linuxbrygga får reglerna med nftables (`bridge natlabb_snoop_<id>`), en Open vSwitch med OpenFlow-flöden (egen kaka, tabell 210), även i användarläge. På en Linuxbrygga går det dessutom att takbegränsa ARP och DHCP per obetrodd port. Det går att ha samtidigt med port security, 802.1X, VLAN och DHCP-relä.
+
+Inspektorn visar bindningarna och de kastade paketen per port. En AI-assistent sätter `set_device` `snooping`, `snooping_trusted` och `snooping_rate_limit`, och `natlabb_mac_table` ger även bindningarna.
+
+Begränsningar:
+
+- Bara IPv4. DHCPv6, RA och IPv6-grannupptäckt inspekteras inte.
+- En adress som sätts för hand på en enhet i ett byggt nät (och inte står i ritningen) spärras.
+- Adresserna i själva IP-paketen kontrolleras inte (ingen IP source guard), bara ARP.
+- VXLAN-tunnlar räknas som betrodda.
+- Byggs switchen om töms inte tabellen, men en port som blir obetrodd får sin bindning först när klienten begär en ny adress (programmet startar om klienterna bakom porten).
+- Takbegränsningen finns inte i Open vSwitch.
+
+Riktigt test: `tests/real_snooping.rs`.
 
 ## DHCP
 
@@ -1377,6 +1407,7 @@ Källkoden ligger i `src/`:
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
 | `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
+| `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |

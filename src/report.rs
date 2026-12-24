@@ -348,6 +348,29 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Portspegling på", "Källportar", "Målport"], &mirrors);
+    let snooping: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch())
+        .filter_map(|n| {
+            let s = n.switch.snooping.as_ref()?;
+            Some(vec![
+                n.name.clone(),
+                s.trusted.join(", "),
+                s.rate_limit
+                    .map_or_else(|| "ingen".into(), |r| format!("{r} per sekund")),
+            ])
+        })
+        .collect();
+    table(
+        &mut b,
+        &[
+            "DHCP snooping och ARP-inspektion",
+            "Betrodda portar",
+            "Takbegränsning",
+        ],
+        &snooping,
+    );
     section(o, "Adressplan", b);
 }
 

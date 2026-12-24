@@ -1915,6 +1915,20 @@ pub struct SwitchConfig {
     /// Portspeglingssessioner (SPAN), se `crate::span`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrors: Vec<Mirror>,
+    /// DHCP snooping och ARP-inspektion, se `crate::snoop`. `None` = av.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooping: Option<Snooping>,
+}
+
+/// DHCP snooping och ARP-inspektion på en switch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Snooping {
+    /// Portarna (mot DHCP-server, relä eller upplänk) vars trafik får passera.
+    #[serde(default)]
+    pub trusted: Vec<String>,
+    /// Högsta antal ARP- och DHCP-paket per sekund från en obetrodd port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<u32>,
 }
 
 /// Vilken riktning på en källport som speglas, sett från switchen.

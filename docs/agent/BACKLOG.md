@@ -1060,10 +1060,18 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Gränser: ingen RSPAN; trafik mellan två källportar kommer fram två gånger; Open vSwitch reserverar alltid
   målporten. Riktigt test `tests/real_span.rs` (6 tester) körde utan SKIPPAR på 6.8 och 7.0. Suricata kräver
   `-cpu max` i den emulerade VM:en (annars SIGILL i DPDK-biblioteket).
-- [ ] (claimed: claude) DHCP snooping och ARP-inspektion.
+- [x] DHCP snooping och ARP-inspektion.
   Betrodda portar per switch. DHCP-svar från andra portar kastas, och ARP från dem måste stämma med en tabell från
   DHCP-svaren och ritningens fasta adresser. Räknare i liveinfon. Riktigt test med en falsk DHCP-server och en
   förfalskad ARP, i Linuxbryggor och Open vSwitch.
+  Klart: `src/snoop.rs` med `switch.snooping` (betrodda portar, takbegränsning) och tjänsten `natlabb snoopd`
+  (rå socket per port, bindningar ur ACK på betrodda portar). Linuxbrygga: nftables; Open vSwitch:
+  OpenFlow med egen kaka (tabell 210), även användarläge. Inspektor med bindningar och kastade paket,
+  rapport, MCP (`snooping`, `snooping_trusted`, `snooping_rate_limit`, bindningar i `natlabb_mac_table`), README.
+  Gränser: bara IPv4 (ingen DHCPv6/ND-inspektion), ingen IP source guard, fasta adresser kontrolleras på
+  port och IP (inte MAC), VXLAN räknas som betrott, takbegränsning bara på Linuxbrygga. Ihop med port
+  security, 802.1X och relä bara genom flödesprioriteter och validering, inte provat i riktigt nät.
+  Riktigt test `tests/real_snooping.rs` (3 tester) körde utan SKIPPAR på 6.8 och 7.0.
 - [ ] (claimed: claude) Attackövningar.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur

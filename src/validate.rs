@@ -32,7 +32,10 @@ pub struct Problem {
 pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
-    for (node, severity, message) in crate::span::problems(t) {
+    for (node, severity, message) in crate::span::problems(t)
+        .into_iter()
+        .chain(crate::snoop::problems(t))
+    {
         push(&mut out, severity, Some(node), None, message);
     }
     // Resten ser varje bond som en enda kabel.

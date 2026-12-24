@@ -443,13 +443,19 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
-    // Det här programmet självt, bara som RSTP-tjänsten och bara på datorn.
+    // Det här programmet självt, bara som RSTP- eller snoopingtjänsten och bara
+    // på datorn.
     if *first == crate::rstpd::exe() {
-        return match argv.get(1) {
-            Some(c) if c == crate::rstpd::COMMAND && !ctx.in_ns && crate::rstpd::args_ok(&argv[2..]) => {
-                Ok(())
-            }
-            _ => Err("natlabb får bara köras som RSTP-tjänsten med planens argument".into()),
+        let ok = !ctx.in_ns
+            && match argv.get(1) {
+                Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
+                Some(c) if c == crate::snoop::COMMAND => crate::snoop::args_ok(&argv[2..]),
+                _ => false,
+            };
+        return if ok {
+            Ok(())
+        } else {
+            Err("natlabb får bara köras som RSTP- eller snoopingtjänsten med planens argument".into())
         };
     }
     let prog = prog_name(first)?;
@@ -1196,7 +1202,7 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             };
             need_name("Bryggan", br)?;
             protect(ctx, br, "ovs-ofctl add-flow")?;
-            if crate::dot1x::flow_ok(flow) {
+            if crate::dot1x::flow_ok(flow) || crate::snoop::flow_ok(flow) {
                 return Ok(());
             }
             ovs_flow(flow)
@@ -1210,7 +1216,13 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             need_name("Bryggan", br)?;
             protect(ctx, br, "ovs-ofctl del-flows")?;
             match flow {
-                Some(f) if ovs_clear_flow(f) || crate::dot1x::flow_filter_ok(f) => Ok(()),
+                Some(f)
+                    if ovs_clear_flow(f)
+                        || crate::dot1x::flow_filter_ok(f)
+                        || *f == crate::snoop::clear_filter() =>
+                {
+                    Ok(())
+                }
                 Some(_) => Err("ovs-ofctl del-flows får bara ta bort Nätlabbs flöden (kaka \
                      `cookie=0x4e41544c00000000/0xffffffff00000000`)"
                     .into()),
@@ -1220,6 +1232,10 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             }
         }
         // Läsa flöden ändrar inget (liveinfon använder det).
+        "--names" => match rest {
+            [d, br] if d == "dump-flows" => need_name("Bryggan", br),
+            _ => Err("ovs-ofctl --names får bara visa en bryggas flöden".into()),
+        },
         "dump-flows" => match rest {
             [br] => need_name("Bryggan", br),
             _ => Err("ovs-ofctl dump-flows tar en brygga".into()),
@@ -1609,6 +1625,13 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
             return ports.iter().try_for_each(|p| protect(ctx, p, "portspeglingen"));
         }
         if crate::span::delete_ok(script) {
+            return Ok(());
+        }
+        // DHCP snooping och ARP-inspektion.
+        if let Some(ports) = crate::snoop::parse_script(script) {
+            return ports.iter().try_for_each(|p| protect(ctx, p, "DHCP snooping"));
+        }
+        if crate::snoop::delete_ok(script) {
             return Ok(());
         }
         return host_bridge_table(script);
@@ -4280,6 +4303,65 @@ mod tests {
             "ovs-vsctl -- --id=@m get Mirror egen -- remove Bridge br0 mirrors @m",
         ] {
             deny(bad);
+        }
+    }
+
+    #[test]
+    fn snoopingens_planer_klarar_sakerhetsreglerna() {
+        let mut t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "dhcp")
+            .map(|x| (x.build)())
+            .unwrap();
+        let empty = Topology::default();
+        let opts = PlanOptions::default();
+        let switches: Vec<_> = t
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_switch())
+            .map(|n| n.id)
+            .collect();
+        assert!(!switches.is_empty());
+        for ovs in [false, true] {
+            for id in &switches {
+                let trusted = crate::snoop::suggest(&t, *id);
+                let n = t.node_mut(*id).unwrap();
+                n.kind = if ovs {
+                    NodeKind::OvsSwitch
+                } else {
+                    NodeKind::Switch
+                };
+                n.switch.snooping = Some(crate::model::Snooping {
+                    trusted,
+                    rate_limit: Some(30),
+                });
+            }
+            let mut off = t.clone();
+            off.nodes.iter_mut().for_each(|n| n.switch.snooping = None);
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&empty, &t, &opts),
+                plan::diff_plan(&t, &off, &opts),
+                plan::diff_plan(&off, &t, &opts),
+            ] {
+                for c in p.cmds() {
+                    for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                        check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                    }
+                }
+            }
+        }
+        let exe = crate::rstpd::exe();
+        for bad in [
+            format!("{exe} snoopd run 1 linux br0"),
+            format!("{exe} snoopd start 1 linux br0 eth0,u,0,a;b"),
+            format!("ip netns exec pc1 {exe} snoopd stop 1"),
+            "ovs-ofctl del-flows br0 cookie=0x0/0x0".to_string(),
+            "ovs-ofctl --names del-flows br0".to_string(),
+            "nft delete table bridge natlabb_snoop_x".to_string(),
+        ] {
+            deny(&bad);
         }
     }
 

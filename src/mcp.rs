@@ -40,6 +40,7 @@ Bonding: with two or more cables between the same two devices, set_bond makes th
 Two switches (MLAG): set_mlag bonds all cables from one device (computer, router, switch) to two switches; the two switches need a cable directly between them. LACP needs Linux switches (kind switch) without STP, 802.1X or port security on those ports; active-backup also works with OvsSwitch. The template mlag shows it.
 Spanning tree: set_switch turns STP on or off per switch (rstp: rapid spanning tree, on Switch and OvsSwitch; a Linux Switch runs it in a small Natlabb service and recovers from a cable failure in a few seconds) with bridge priority (lowest becomes root) and forward delay; set_interface has stp_cost and stp_priority. A loop without STP is warned about, fails in natlabb_ping, and is throttled to 1 Mbit/s when built.\nCables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
 Port mirroring (SPAN): set_device mirrors on a switch (Switch or OvsSwitch) copies the traffic of source ports (in, out or both) to a target port that by default carries only the copies. A bond is mirrored as one port. The target must go to a device that listens, never to another switch. An IDS in mode ids whose service_ids_iface is cabled to a target port listens there (promiscuous; give that interface no address); an IPS cannot. The template span shows this.
+DHCP snooping and ARP inspection: set_device snooping=true on a switch (Switch or OvsSwitch). DHCP server messages from untrusted ports are dropped, and ARP from an untrusted port only passes when the sender matches a binding learned from DHCP (MAC, IP, port) or a static address in the drawing behind that port. Trust the ports towards the DHCP server, relay and uplink (snooping_trusted). IPv4 only. An address set by hand on a running device that is not in the drawing is blocked. natlabb_mac_table on the switch also returns the binding table.
 
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 
@@ -313,6 +314,9 @@ fn edit_schema() -> Value {
                 "dot1x_secret": {"type": "string", "description": "Switches only: shared secret, must match the server's (empty = natlabb)"},
                 "dot1x_vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "Switches only: VLAN of the management interface, 0 = none"},
                 "mirrors": {"type": "array", "items": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "object", "properties": {"port": {"type": "string", "description": "Interface name of a port on the switch (for a bond, any of its cables)"}, "direction": {"type": "string", "enum": ["in", "out", "both"], "description": "Seen from the switch: in = frames received on the port, out = frames sent out of it (default both)"}}, "required": ["port"]}}, "target": {"type": "string", "description": "Interface name of the switch port that receives the copies"}, "keep_traffic": {"type": "boolean", "description": "Linux switch only: the target port also carries normal traffic (default: only copies)"}}, "required": ["sources", "target"]}, "description": "Switches only: port mirroring (SPAN) sessions; replaces the list, an empty list removes mirroring"},
+                "snooping": {"type": "boolean", "description": "Switches only: DHCP snooping and ARP inspection on or off. Turning it on without snooping_trusted trusts the ports towards the DHCP server or relay"},
+                "snooping_trusted": {"type": "array", "items": {"type": "string"}, "description": "Switches only: interface names of the trusted switch ports (towards DHCP server, relay or uplink); replaces the list"},
+                "snooping_rate_limit": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Linux switch only: ARP and DHCP packets per second accepted from an untrusted port, 0 = no limit"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
                 "service_ids_mode": {"type": "string", "enum": ["ids", "ips"], "description": "IDS/IPS only: ids = listen on an interface and write alerts; ips = inline via NFQUEUE (best in a router or firewall), drops traffic that matches a drop rule. Makes the first service an IDS/IPS (suricata) if no engine is given"},
                 "service_ids_iface": {"type": "string", "description": "IDS/IPS only: interface of the device the IDS listens on (empty = eth0)"},
@@ -1027,6 +1031,9 @@ mod tests {
             "dot1x_secret",
             "dot1x_vlan",
             "mirrors",
+            "snooping",
+            "snooping_trusted",
+            "snooping_rate_limit",
             "service_ids_mode",
             "service_ids_iface",
             "service_ids_rules",

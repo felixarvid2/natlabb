@@ -1,10 +1,11 @@
-//! Inspektorns delar för switchens säkerhets- och mätfunktioner: portspegling.
+//! Inspektorns delar för switchens säkerhets- och mätfunktioner: portspegling
+//! och DHCP snooping.
 
 use eframe::egui::{self, RichText};
 
 use super::inspector::{InspectorAction, InspectorInfo};
-use crate::model::{Mirror, MirrorDirection, MirrorSource, NodeId, NodeKind};
-use crate::span;
+use crate::model::{Mirror, MirrorDirection, MirrorSource, Node, NodeId, NodeKind, Snooping};
+use crate::{snoop, span};
 
 /// En rullista med switchens portar. `value` behålls även när porten saknas.
 fn port_combo(
@@ -109,5 +110,109 @@ pub(super) fn mirror_fields(
     }
     if ui.button("+ Spegling").clicked() {
         mirrors.push(Mirror::default());
+    }
+}
+
+/// DHCP snooping och ARP-inspektion på en switch, med bindningarna och de
+/// kastade paketen i ett byggt nät.
+pub(super) fn snooping_fields(
+    ui: &mut egui::Ui,
+    n: &mut Node,
+    ports: &[String],
+    suggested: &[String],
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.add_space(6.0);
+    let mut on = n.switch.snooping.is_some();
+    if ui
+        .checkbox(&mut on, "DHCP snooping och ARP-inspektion")
+        .on_hover_text("Obetrodda portar får inte svara som DHCP-server, och deras ARP kontrolleras.")
+        .changed()
+    {
+        n.switch.snooping = on.then(|| Snooping {
+            trusted: suggested.to_vec(),
+            rate_limit: None,
+        });
+    }
+    let id = n.id;
+    let kind = n.kind;
+    let argv = snoop::counters_argv(n);
+    let Some(s) = &mut n.switch.snooping else {
+        return;
+    };
+    ui.weak("Betrodda portar (mot DHCP-server, relä, upplänk)");
+    for p in ports {
+        let mut trusted = s.trusted.contains(p);
+        if ui.checkbox(&mut trusted, p).changed() {
+            if trusted {
+                s.trusted.push(p.clone());
+            } else {
+                s.trusted.retain(|x| x != p);
+            }
+        }
+    }
+    if ui
+        .button("Föreslå")
+        .on_hover_text("Portarna mot DHCP-servern eller reläet.")
+        .clicked()
+    {
+        s.trusted = suggested.to_vec();
+    }
+    if kind == NodeKind::Switch {
+        ui.horizontal(|ui| {
+            let mut limit = s.rate_limit.is_some();
+            ui.checkbox(&mut limit, "Takbegränsa");
+            let mut rate = s.rate_limit.unwrap_or(50);
+            if limit {
+                ui.add(egui::DragValue::new(&mut rate).range(1..=snoop::MAX_RATE))
+                    .on_hover_text("ARP- och DHCP-paket per sekund från en obetrodd port.");
+            }
+            s.rate_limit = limit.then_some(rate);
+        });
+    }
+    if !info.applied {
+        return;
+    }
+    let mut read = |key: String, argv: Vec<String>| {
+        actions.push(InspectorAction::Read {
+            key: key.clone(),
+            argv,
+            every_ms: 3_000,
+        });
+        info.reads.get(&key)
+    };
+    let show = read(format!("snoop:{id}"), snoop::show_argv(id));
+    ui.weak("Bindningar (lärda av DHCP)");
+    match show {
+        Some(o) => {
+            let list = snoop::parse_show(&o.text);
+            if list.is_empty() {
+                ui.weak("Inga bindningar än.");
+            }
+            for b in list {
+                ui.label(RichText::new(format!("{}  {}", b.ip, b.port)).monospace())
+                    .on_hover_text(b.mac);
+            }
+            if o.error.is_some() {
+                ui.weak("Snoopingtjänsten kör inte. Bygg om nätet.");
+            }
+        }
+        None => {
+            ui.weak("Läser ...");
+        }
+    }
+    let key = format!("snoop-counters:{id}");
+    let counters = read(key, argv);
+    if let Some(o) = counters.filter(|o| o.error.is_none()) {
+        let counts = if kind == NodeKind::OvsSwitch {
+            snoop::parse_ovs_counters(&o.text)
+        } else {
+            snoop::parse_nft_counters(&o.text)
+        };
+        ui.weak("Kastade paket");
+        for ((port, what), packets) in counts.into_iter().filter(|c| c.1 > 0) {
+            ui.label(RichText::new(format!("{port} {what}: {packets}")).monospace());
+        }
     }
 }
