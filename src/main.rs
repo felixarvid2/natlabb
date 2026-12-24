@@ -94,6 +94,16 @@ enum Command {
         #[command(subcommand)]
         cmd: SnapshotCmd,
     },
+    /// Skriv ritningen för containerlab eller Ansible (lösenord tas inte med).
+    Export {
+        #[command(subcommand)]
+        cmd: ExportCmd,
+    },
+    /// Gör en ritning av en fil från ett annat verktyg.
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -256,6 +266,35 @@ enum SnapshotCmd {
     Delete { file: PathBuf, name: String },
 }
 
+#[derive(Subcommand)]
+enum ExportCmd {
+    /// En containerlab-fil (.clab.yml).
+    Clab {
+        file: PathBuf,
+        /// Skriv hit i stället för till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
+    /// Inventory, playbook och exempelfil för hemligheterna.
+    Ansible {
+        file: PathBuf,
+        /// Katalogen att skriva i. Utan: FIL med ändelsen -ansible.
+        #[arg(long = "ut", short = 'o', value_name = "KATALOG")]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    /// En containerlab-fil. Inget i filen körs.
+    Clab {
+        file: PathBuf,
+        /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
+}
+
 /// Kommandon för sparade data.
 #[derive(Subcommand)]
 enum DataCmd {
@@ -305,7 +344,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd, SnapshotCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -904,6 +943,8 @@ mod natlabb_cli {
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
+            Command::Export { cmd } => export_cmd(cmd),
+            Command::Import { cmd } => import_cmd(cmd),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -1256,6 +1297,70 @@ mod natlabb_cli {
                 println!("Tog bort \"{}\".", name.trim());
             }
         }
+        Ok(())
+    }
+
+    fn left_out(skipped: &[String]) {
+        if !skipped.is_empty() {
+            eprintln!("Följde inte med:");
+            for s in skipped {
+                eprintln!("  {s}");
+            }
+        }
+    }
+
+    fn export_cmd(cmd: ExportCmd) -> anyhow::Result<()> {
+        match cmd {
+            ExportCmd::Clab { file, out } => {
+                let e = natlabb::clab::export(&Topology::load(&file)?);
+                match out {
+                    Some(out) => {
+                        if std::fs::canonicalize(&out).ok() == std::fs::canonicalize(&file).ok() {
+                            bail!("Exporten får inte skriva över labbfilen.");
+                        }
+                        std::fs::write(&out, &e.text)
+                            .with_context(|| format!("kunde inte skriva {}", out.display()))?;
+                        println!("Sparade {}.", out.display());
+                    }
+                    None => print!("{}", e.text),
+                }
+                left_out(&e.skipped);
+            }
+            ExportCmd::Ansible { file, out } => {
+                let b = natlabb::ansible::export(&Topology::load(&file)?);
+                let dir = out.unwrap_or_else(|| {
+                    let mut name = file.file_stem().unwrap_or_default().to_os_string();
+                    name.push("-ansible");
+                    file.with_file_name(name)
+                });
+                natlabb::ansible::write(&b, &dir)?;
+                println!("Sparade playbook och inventory i {}.", dir.display());
+                left_out(&b.skipped);
+            }
+        }
+        Ok(())
+    }
+
+    fn import_cmd(cmd: ImportCmd) -> anyhow::Result<()> {
+        let ImportCmd::Clab { file, out } = cmd;
+        let i = natlabb::clab::load(&file)?;
+        let json = i.topo.to_json()?;
+        match out {
+            Some(out) => {
+                use std::io::Write;
+                std::fs::File::create_new(&out)
+                    .and_then(|mut f| f.write_all(json.as_bytes()))
+                    .with_context(|| format!("kunde inte skapa {}", out.display()))?;
+                println!(
+                    "Sparade {} ({} enheter, {} kablar).",
+                    out.display(),
+                    i.topo.nodes.len(),
+                    i.topo.links.len()
+                );
+            }
+            None => println!("{json}"),
+        }
+        left_out(&i.skipped);
         Ok(())
     }
 

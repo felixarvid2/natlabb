@@ -1166,6 +1166,10 @@ impl App {
                     data: serde_json::json!(list),
                 });
             }
+            Request::Export { format } => {
+                let r = control::export_reply(&self.topo, format);
+                p.reply(r);
+            }
             Request::SnapshotSave { .. }
             | Request::SnapshotList
             | Request::SnapshotDiff { .. }

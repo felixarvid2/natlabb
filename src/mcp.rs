@@ -364,7 +364,8 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 16] = [
+const READ_ONLY: [&str; 17] = [
+    "natlabb_export",
     "natlabb_snapshot_list",
     "natlabb_snapshot_diff",
     "natlabb_get_network",
@@ -559,6 +560,12 @@ fn tool_list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "natlabb_export",
+            "Export the drawing as a containerlab topology file or as an Ansible inventory + playbook for real Linux machines. Returns the file contents and what was left out; passwords are never included (Ansible gets variables). Writes no files and changes nothing.",
+            json!({"format": {"type": "string", "enum": ["containerlab", "ansible"]}}),
+            &["format"],
+        ),
+        tool(
             "natlabb_snapshot_save",
             "Save the drawing, and the live state of the built network (links, addresses, routes, neighbours, MAC tables, nftables/OVS rules, services), as a named snapshot next to the lab file. The lab must have been saved to a file. Changes nothing in the network. Take one before changing something so you can compare afterwards.",
             json!({"name": {"type": "string", "description": "A name that is not already used"}}),
@@ -738,6 +745,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             }
         }
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
+        "natlabb_export" => Request::Export {
+            format: serde_json::from_value(json!(s("format")?))
+                .map_err(|_| "format måste vara \"containerlab\" eller \"ansible\".".to_string())?,
+        },
         "natlabb_snapshot_save" => Request::SnapshotSave { name: s("name")? },
         "natlabb_snapshot_list" => Request::SnapshotList,
         "natlabb_snapshot_diff" => Request::SnapshotDiff {
@@ -1007,6 +1018,7 @@ mod tests {
                 "natlabb_azure_power",
                 "natlabb_list_containers",
                 "natlabb_list_vm_images",
+                "natlabb_export",
                 "natlabb_snapshot_save",
                 "natlabb_snapshot_list",
                 "natlabb_snapshot_diff",

@@ -1,5 +1,6 @@
 //! Menyraden.
 
+use super::interop;
 use super::*;
 
 impl App {
@@ -44,6 +45,18 @@ impl App {
                 }
                 if ui.button("Exportera rapport…").clicked() {
                     self.open_report_export();
+                    ui.close();
+                }
+                if ui.button("Importera containerlab…").clicked() {
+                    self.open_interop(interop::Kind::Import);
+                    ui.close();
+                }
+                if ui.button("Exportera containerlab…").clicked() {
+                    self.open_interop(interop::Kind::Clab);
+                    ui.close();
+                }
+                if ui.button("Exportera Ansible…").clicked() {
+                    self.open_interop(interop::Kind::Ansible);
                     ui.close();
                 }
                 if ui.button("Ögonblicksbilder…").clicked() {

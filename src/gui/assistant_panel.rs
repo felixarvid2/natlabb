@@ -91,6 +91,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::AzureListVms { .. }
         | Request::ListContainers { .. }
         // Sparar en fil bredvid labbet; nätet och ritningen rörs inte.
+        | Request::Export { .. }
         | Request::SnapshotSave { .. }
         | Request::SnapshotList
         | Request::SnapshotDiff { .. } => return Gate::Pass,

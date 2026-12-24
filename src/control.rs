@@ -489,6 +489,42 @@ pub enum Request {
     },
     /// Sätt ritningen som den var i bilden. Användaren godkänner först.
     SnapshotRestore { name: String },
+    /// Ritningen som en containerlab-fil eller Ansible-filer (`message`), utan hemligheter.
+    Export { format: ExportFormat },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Containerlab,
+    Ansible,
+}
+
+/// Svaret på [`Request::Export`]: filerna som text och det som inte följde med.
+pub fn export_reply(t: &Topology, format: ExportFormat) -> Response {
+    let (files, skipped) = match format {
+        ExportFormat::Containerlab => {
+            let e = crate::clab::export(t);
+            (vec![("lab.clab.yml", e.text)], e.skipped)
+        }
+        ExportFormat::Ansible => {
+            let b = crate::ansible::export(t);
+            let files = b.files().map(|(n, c)| (n, c.to_string())).to_vec();
+            (files, b.skipped)
+        }
+    };
+    let mut message = String::new();
+    for (name, text) in &files {
+        message.push_str(&format!("### {name}\n{text}\n"));
+    }
+    if !skipped.is_empty() {
+        message.push_str(&format!("Följde inte med:\n{}\n", skipped.join("\n")));
+    }
+    Response {
+        ok: true,
+        message,
+        data: serde_json::json!({ "skipped": skipped }),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

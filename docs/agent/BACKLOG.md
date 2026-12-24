@@ -1092,9 +1092,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
 - [ ] (claimed: claude) PPPoE.
   En leverantörsrouter med inloggning och en kundrouter som ringer upp och får adress och NAT. Riktigt test.
-- [ ] (claimed: claude) Import och export mot containerlab, och export till Ansible.
+- [x] Import och export mot containerlab, och export till Ansible.
   `.clab.yml` åt båda hållen för det som har en motsvarighet, med en lista över det som inte följde med. Ansible:
   inventory och en playbook utan lösenord i klartext.
+  Klart: src/clab.rs (import och export, opålitliga filer, inget körs) och src/ansible.rs (inventory, playbook, hemligheter som
+  variabler), Arkiv-menyn, `natlabb export|import` och MCP-verktyget natlabb_export. Testat med tur och retur, egna
+  exempelfiler, alla mallar och läckagetest. Varken containerlab eller ansible-playbook finns här: exporten är inte körd mot
+  dem (--syntax-check körs i testet om ansible-playbook finns). Inget kärnberoende, så inget riktigt test.
 - [ ] (claimed: claude) Cisco-lik kommandorad.
   Terminal på routrar och switchar med lägena user, privileged och config, förkortningar, `?` och Tab. `show` läser det byggda
   nätet, och `configure` ändrar ritningen (går att ångra). Kommandon som inte stöds säger det.

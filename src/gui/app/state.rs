@@ -2,8 +2,8 @@
 //! (`After`, `Then`, `Route` ...) samt konstruktorn. Här finns inget ritande och ingen logik
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
-use super::snapshots;
 use super::*;
+use super::{interop, snapshots};
 use std::collections::BTreeMap;
 
 pub(super) const MAX_UNDO: usize = 100;
@@ -25,6 +25,8 @@ pub(super) enum After {
     Template(usize),
     /// Ta in det inlästa nätet (efter frågan om att spara).
     Adopt,
+    /// Ta in en importerad fil (efter frågan om att spara).
+    Import,
     /// Starta guiden (efter frågan om att spara).
     Tutorial,
     Quit,
@@ -192,6 +194,8 @@ pub struct App {
     pub(super) ov: overview::OvState,
     /// Den inbyggda AI-assistenten (se `assistant.rs`).
     pub(super) asst: assistant::AssistantState,
+    /// Import och export (se `interop.rs`).
+    pub(super) interop: interop::InteropState,
     /// Ögonblicksbilderna (se `snapshots.rs`).
     pub(super) snap: snapshots::SnapState,
 }
@@ -305,6 +309,7 @@ impl App {
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
             snap: snapshots::SnapState::default(),
+            interop: interop::InteropState::default(),
         };
         if gone {
             app.bottom.push_log(

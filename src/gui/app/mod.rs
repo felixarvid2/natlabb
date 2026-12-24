@@ -52,6 +52,7 @@ mod build;
 mod dialogs;
 mod events;
 mod helpers;
+mod interop;
 mod jobs;
 mod keyboard;
 mod menu;
@@ -224,6 +225,7 @@ impl eframe::App for App {
         self.journal_window(&ctx);
         self.report_dialog(&ctx);
         self.snapshot_windows(&ctx);
+        self.interop_dialog(&ctx);
         self.direct_dialogs(&ctx);
         self.update_windows(&ctx);
         self.poll_update(&ctx);

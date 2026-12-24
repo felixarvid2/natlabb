@@ -1110,6 +1110,24 @@ natlabb snapshot delete lab.json före
 
 `restore` sparar först den tidigare ritningen som "före återställning …". AI-verktygen `natlabb_snapshot_save`, `_list`, `_diff` och `_restore` gör detsamma; återställning kräver att du godkänner.
 
+## Containerlab och Ansible
+
+**Arkiv → Importera containerlab…**, **Exportera containerlab…** och **Exportera Ansible…**. Alla tre listar det som inte följde med.
+
+```sh
+natlabb export clab lab.json -o lab.clab.yml
+natlabb import clab annan.clab.yml -o lab.json   # skriver inte över
+natlabb export ansible lab.json -o ansible/      # inventory.yml, playbook.yml, hemligheter.example.yml
+```
+
+**Containerlab, export:** datorer, routrar och containrar blir `kind: linux` med `exec`-rader för adresser, VLAN-gränssnitt, rutter och vidarebefordran; switchar blir `bridge` eller `ovs-bridge`. Bryggorna måste finnas på värden innan `containerlab deploy`, och portarnas VLAN-kommandon står överst i filen. `eth0` är hanteringsnätet i containerlab, så en enhet med `eth0` får sina gränssnitt flyttade ett steg (`eth1`, …); Nätlabb flyttar tillbaka vid import. Tjänster, brandväggar, NAT och lösenord tas inte med.
+
+**Containerlab, import:** filen behandlas som opålitlig (högst 1 MB, inga YAML-alias, namnen kontrolleras). Noder av slagen `linux`, `bridge` och `ovs-bridge` och kablar i kort eller utökad form tas in. Inga `exec`-rader körs: bara `ip addr`, `ip route`, `ip link` och `sysctl …ip_forward` tolkas in i ritningen. Allt annat listas. Efter import i programmet är direktbygget avslaget, så att du kan granska innan du bygger.
+
+**Ansible:** en play per dator, router och server med paket, adresser, VLAN och rutter (ett skript som startar med maskinen), nftables och de vanliga tjänsterna. Switchar, VXLAN, DHCP-klient, 802.1X och några tjänster konfigureras inte och listas. Byt `ansible_host` och `natlabb_ifaces` i `inventory.yml` till riktiga värden. Standardrutten byts bara om `natlabb_default_route` är `true`, så att du inte tappar kontakten med maskinen. Lösenord blir variabler: kopiera `hemligheter.example.yml` till `hemligheter.yml`, fyll i och kryptera med `ansible-vault`. Playbooken utgår från Debian eller Ubuntu (apt, systemd) och är inte körd mot riktiga maskiner av Nätlabbs tester; kör den med `--check --diff` först.
+
+AI-verktyget `natlabb_export` ger samma filer som text, utan lösenord.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -1269,7 +1287,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
+Det finns 29 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1288,6 +1306,8 @@ natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras,
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
 sudo natlabb teardown FIL [--force] [--dry-run]
 natlabb snapshot save|list|diff|restore|delete FIL …  # ögonblicksbilder
+natlabb export clab|ansible FIL [-o UT]   # containerlab-fil eller Ansible-playbook
+natlabb import clab FIL.clab.yml [-o UT]  # ritning ur en containerlab-fil
 natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
