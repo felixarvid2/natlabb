@@ -491,6 +491,52 @@ fn vrfs(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per internetlänk, den föredragna först.
+fn uplinks(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        let Some(w) = &n.ns.wan else { continue };
+        for (i, u) in w.uplinks.iter().enumerate() {
+            rows.push(vec![
+                n.name.clone(),
+                name(&u.iface).unwrap_or_default(),
+                addr(&u.gateway).unwrap_or_default(),
+                addr(&u.check).unwrap_or_default(),
+                if w.balance {
+                    format!("delar lasten, vikt {}", u.weight.max(1))
+                } else {
+                    format!("nummer {}", i + 1)
+                },
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per regel för policybaserad routing.
+fn policy(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        for r in &n.ns.policy {
+            let any = |v: Option<String>| v.unwrap_or_else(|| "alla".into());
+            let port = match (r.proto.as_str(), r.port) {
+                ("", _) => "alla".into(),
+                (p, 0) => name(p).unwrap_or_default(),
+                (p, port) => format!("{}/{port}", name(p).unwrap_or_default()),
+            };
+            rows.push(vec![
+                n.name.clone(),
+                any(addr(&r.src)),
+                any(addr(&r.dst)),
+                port,
+                any(name(&r.iif)),
+                name(&r.uplink).or_else(|| addr(&r.via)).unwrap_or_default(),
+            ]);
+        }
+    }
+    rows
+}
+
 fn routing(o: &mut String, t: &Topology) {
     let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
     for n in &t.nodes {
@@ -625,6 +671,16 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
+    table(
+        &mut b,
+        &["Enhet", "Internetlänk", "Gateway", "Provmål", "Ordning"],
+        &uplinks(t),
+    );
+    table(
+        &mut b,
+        &["Enhet", "Källa", "Mål", "Protokoll", "In på", "Ut genom"],
+        &policy(t),
+    );
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,

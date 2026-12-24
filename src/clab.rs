@@ -138,6 +138,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("dynamisk routing", !ns.routing.is_empty()),
         ("VRRP", !ns.vrrp.is_empty()),
         (
+            "internetlänkar och regler",
+            ns.wan.is_some() || !ns.policy.is_empty(),
+        ),
+        (
             "brandvägg och NAT",
             !ns.nft.trim().is_empty()
                 || !ns.nat_iface.is_empty()

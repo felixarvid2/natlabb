@@ -753,6 +753,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("802.1X", ifaces().any(|i| i.eap.is_some())),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
+        (
+            "internetlänkar och regler",
+            n.ns.wan.is_some() || !n.ns.policy.is_empty(),
+        ),
         ("namnservrar", !n.ns.nameservers.is_empty()),
         ("VXLAN", !n.ns.vxlans.is_empty()),
     ]

@@ -16,6 +16,8 @@ use crate::bond::{self, BondMode};
 mod routing;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
+#[path = "inspector_wan.rs"]
+mod wan_ui;
 use crate::model::{
     Appliance, Auto6, Dot1x, EapLogin, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME,
     Node, NodeId, NodeKind, Placement, Route, SubIface, SwitchConfig, Topology, VlanMode, Vxlan,
@@ -976,6 +978,7 @@ fn node_view(
                 &vrf_ifaces,
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            wan_ui::settings(ui, n, id, &ospf_ifaces);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -1149,6 +1152,7 @@ fn node_view(
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    wan_ui::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info);

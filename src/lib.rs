@@ -74,6 +74,7 @@ pub mod vm;
 pub mod vpn;
 pub mod vrf;
 pub mod vrrp;
+pub mod wan;
 
 #[cfg(feature = "gui")]
 pub mod gui;

@@ -65,6 +65,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         warning(&mut out, Some(id), None, message);
     }
     check_dns(t, &mut out);
+    out.extend(
+        crate::wan::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     out.extend(crate::vrf::problems(t).into_iter().map(|i| Problem {
         severity: if i.error {
             Severity::Error

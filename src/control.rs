@@ -197,6 +197,11 @@ pub enum Edit {
         /// Statiska rutter i VRF:er. Ersätter dem; rutterna i den vanliga
         /// tabellen lämnas.
         vrf_routes: Option<Vec<crate::model::Route>>,
+        /// Bara för en nod med egen namnrymd: internetlänkar med hälsokontroll.
+        /// En tom länklista tar bort dem.
+        wan: Option<crate::wan::Wan>,
+        /// Regler för policybaserad routing. Ersätter listan.
+        policy: Option<Vec<crate::wan::PolicyRule>>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -1110,6 +1115,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrfs,
             vrf_routing,
             vrf_routes,
+            wan,
+            policy,
             gateway,
             gateway6,
             ipv6,
@@ -1692,6 +1699,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 vrf_routing.as_deref(),
                 vrf_routes.as_deref(),
             )?;
+            if (wan.is_some() || policy.is_some()) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "wan och policy gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(w) = wan {
+                for u in &w.uplinks {
+                    if !crate::frr::iface_name_ok(u.iface.trim())
+                        || u.gateway.trim().parse::<std::net::Ipv4Addr>().is_err()
+                    {
+                        bail!("Varje internetlänk behöver iface (t.ex. eth1) och en IPv4-gateway.");
+                    }
+                }
+            }
             for i in rip_ifaces.iter().flatten() {
                 if !crate::frr::iface_name_ok(i.iface.trim()) {
                     bail!(
@@ -2391,6 +2413,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.routes.retain(|r| r.vrf.is_empty());
                 n.ns.routes.extend(list.iter().cloned());
                 parts.push("VRF-rutter".into());
+            }
+            if let Some(w) = wan {
+                if w.uplinks.is_empty() {
+                    n.ns.wan = None;
+                    parts.push("internetlänkarna borttagna".into());
+                } else {
+                    n.ns.forwarding = true;
+                    n.ns.wan = Some(w.clone());
+                    parts.push(format!("{} internetlänkar", w.uplinks.len()));
+                }
+            }
+            if let Some(list) = policy {
+                n.ns.forwarding |= !list.is_empty();
+                n.ns.policy = list.clone();
+                parts.push(format!("{} regler", list.len()));
             }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns

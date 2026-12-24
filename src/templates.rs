@@ -150,6 +150,12 @@ pub fn all() -> Vec<Template> {
             build: ospf,
         },
         Template {
+            id: "tvaisp",
+            title: "Två internetleverantörer",
+            description: "En router med två internetlänkar, hälsokontroll och automatisk växling, och en regel som väljer länk efter port.",
+            build: two_isps,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -300,6 +306,90 @@ fn spanning_tree() -> Topology {
         set(&mut t, l, sw, port, None);
         set(&mut t, l, pc, "eth0", Some(addr));
     }
+    t
+}
+
+/// En router med två internetleverantörer: hälsokontroll mot en server på
+/// "internet", automatisk växling och en regel som skickar port 8080 genom
+/// den andra leverantören.
+fn two_isps() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [70.0, 180.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [70.0, 340.0]);
+    let sw = node(&mut t, NodeKind::Switch, "br0", [200.0, 260.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [330.0, 260.0]);
+    let isp1 = node(&mut t, NodeKind::Router, "isp1", [480.0, 140.0]);
+    let isp2 = node(&mut t, NodeKind::Router, "isp2", [480.0, 380.0]);
+    let net = node(&mut t, NodeKind::Switch, "br1", [620.0, 260.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [740.0, 260.0]);
+    let cables = [
+        (pc1, "eth0", Some("192.168.10.10/24"), sw, "v-pc1", None),
+        (pc2, "eth0", Some("192.168.10.11/24"), sw, "v-pc2", None),
+        (r1, "eth0", Some("192.168.10.1/24"), sw, "v-r1", None),
+        (
+            r1,
+            "eth1",
+            Some("203.0.113.2/30"),
+            isp1,
+            "eth0",
+            Some("203.0.113.1/30"),
+        ),
+        (
+            r1,
+            "eth2",
+            Some("203.0.113.6/30"),
+            isp2,
+            "eth0",
+            Some("203.0.113.5/30"),
+        ),
+        (isp1, "eth1", Some("198.51.100.1/24"), net, "v-isp1", None),
+        (isp2, "eth1", Some("198.51.100.2/24"), net, "v-isp2", None),
+        (srv, "eth0", Some("198.51.100.10/24"), net, "v-server", None),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, addr_a);
+        set(&mut t, l, b, ib, addr_b);
+    }
+    for pc in [pc1, pc2] {
+        t.node_mut(pc).unwrap().ns.gateway = "192.168.10.1".into();
+    }
+    // Servern svarar de maskerade adresserna genom rätt leverantör.
+    t.node_mut(srv).unwrap().ns.routes = [
+        ("203.0.113.0/30", "198.51.100.1"),
+        ("203.0.113.4/30", "198.51.100.2"),
+    ]
+    .map(|(dest, via)| Route {
+        dest: dest.into(),
+        via: via.into(),
+        ..Route::default()
+    })
+    .to_vec();
+    let uplink = |iface: &str, gateway: &str| crate::wan::Uplink {
+        iface: iface.into(),
+        gateway: gateway.into(),
+        check: "198.51.100.10".into(),
+        ..Default::default()
+    };
+    let n = t.node_mut(r1).unwrap();
+    n.ns.wan = Some(crate::wan::Wan {
+        uplinks: vec![uplink("eth1", "203.0.113.1"), uplink("eth2", "203.0.113.5")],
+        interval: 1,
+        ..Default::default()
+    });
+    n.ns.policy = vec![crate::wan::PolicyRule {
+        src: "192.168.10.0/24".into(),
+        proto: "tcp".into(),
+        port: 8080,
+        uplink: "eth2".into(),
+        ..Default::default()
+    }];
+    t.name = "Två internetleverantörer".into();
+    t.notes = "r1 har två internetleverantörer. Vakten pingar servern genom båda länkarna och använder \
+               eth1 så länge den svarar. Starta nätet, kör ping 198.51.100.10 från pc1 och stäng av eth1 \
+               på isp1: efter några sekunder går trafiken genom isp2, och tillbaka när eth1 slås på. \
+               Trafik till port 8080 går alltid genom isp2 enligt regeln."
+        .into();
     t
 }
 
@@ -1458,6 +1548,7 @@ mod tests {
                 "foretagsnat",
                 "dualstack",
                 "ospf",
+                "tvaisp",
                 "vrrp",
                 "bgp"
             ]

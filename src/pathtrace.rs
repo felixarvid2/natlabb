@@ -558,6 +558,8 @@ fn set_device(
         vrfs: None,
         vrf_routing: None,
         vrf_routes: None,
+        wan: None,
+        policy: None,
         name: name.into(),
         gateway,
         gateway6: None,
@@ -1620,6 +1622,19 @@ impl<'a> Ctx<'a> {
                         add("default", Some(g), None, "gateway", "");
                     }
                 }
+                // Med internetlänkar går standardrutten genom den första vars
+                // gränssnitt är uppe.
+                let links = crate::wan::uplinks(node);
+                for six in [false, true] {
+                    let live = links.iter().find(|u| {
+                        mine.iter()
+                            .any(|i| self.ifs[*i].name == u.iface.trim() && self.ifs[*i].up)
+                    });
+                    let gw = live.map(|u| if six { &u.gateway6 } else { &u.gateway });
+                    if let Some(g) = gw.and_then(|g| g.trim().parse().ok()) {
+                        add("default", Some(g), None, "internetlänk", "");
+                    }
+                }
                 for r in &node.ns.routes {
                     let via = r.via.trim().parse().ok();
                     let dev = (!r.dev.trim().is_empty()).then_some(r.dev.trim());
@@ -1915,8 +1930,7 @@ impl<'a> Ctx<'a> {
     /// är länklokal.
     fn masquerade(&self, n: NodeId, e: usize, v6: bool) -> Option<IpAddr> {
         let node = self.t.node(n)?;
-        let wan = crate::nat::wan_iface(node)?;
-        if self.ifs[e].name != wan || (v6 && !node.ns.nat66) {
+        if !crate::wan::nat_ifaces(node).contains(&self.ifs[e].name.as_str()) || (v6 && !node.ns.nat66) {
             return None;
         }
         self.ifs[e].addrs.iter().map(|a| a.0).find(|a| match a {
@@ -1962,8 +1976,7 @@ impl<'a> Ctx<'a> {
             && self
                 .t
                 .node(n)
-                .and_then(crate::nat::wan_iface)
-                .is_some_and(|w| w == in_name)
+                .is_some_and(|n| crate::wan::nat_ifaces(n).contains(&in_name))
     }
 
     /// Har `n` standardbrandväggen på, och kommer paketet in från WAN?
@@ -2344,6 +2357,30 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .filter(|r| r.vrf == w.vrf && contains(r.net, r.len, dst))
                 .max_by_key(|r| (r.len, r.connected));
+            // En regel går före standardrutten, men inte före andra rutter.
+            let ruled = self
+                .t
+                .node(cur)
+                .filter(|_| w.vrf.is_empty() && best.is_none_or(|r| r.len == 0))
+                .and_then(|n| crate::wan::matching(n, w.src_now, dst, &in_name))
+                .and_then(|(via, table)| {
+                    let egress = self
+                        .node_ifs(cur)
+                        .into_iter()
+                        .find(|i| self.ifs[*i].addrs.iter().any(|a| contains(a.0, a.1, via)))?;
+                    Some(Rt {
+                        net: unspecified(v6),
+                        len: 0,
+                        via: Some(via),
+                        egress,
+                        label: format!("regel (tabell {table}): default via {via}"),
+                        connected: false,
+                        tunnel: None,
+                        learned: None,
+                        vrf: String::new(),
+                    })
+                });
+            let best = ruled.as_ref().or(best);
             let Some(rt) = best else {
                 self.no_route(&mut w, cur, dst, dst_node, &bad, ret);
                 let note = if nat_note.is_empty() {

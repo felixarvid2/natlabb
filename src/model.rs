@@ -1417,6 +1417,12 @@ pub struct NsConfig {
     /// Skilda routingtabeller i noden. Se `crate::vrf`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrfs: Vec<crate::vrf::Vrf>,
+    /// Internetlänkar (två leverantörer). Se `crate::wan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan: Option<crate::wan::Wan>,
+    /// Regler för policybaserad routing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy: Vec<crate::wan::PolicyRule>,
     /// Bryggans namn i en `Host`. Tom = `br0`.
     #[serde(default)]
     pub bridge: String,
@@ -1615,6 +1621,8 @@ impl Default for NsConfig {
             routing: Default::default(),
             vrrp: Vec::new(),
             vrfs: Vec::new(),
+            wan: None,
+            policy: Vec::new(),
         }
     }
 }

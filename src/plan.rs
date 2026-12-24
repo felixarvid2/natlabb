@@ -35,6 +35,7 @@ use crate::syslog;
 use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
+use crate::wan;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -1400,6 +1401,28 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Routing", c));
 
+    // Internetlänkar och regler: egna tabeller, `ip rule`, märkning och NAT,
+    // och sist vakten som väljer standardrutten.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| wan::enabled(n) && sel.node(n.id)) {
+        let ifaces = vrf::ifaces(t, n);
+        let addrs = |i: &str| {
+            ifaces
+                .iter()
+                .find(|x| x.0 == i)
+                .map(|x| x.2.clone())
+                .unwrap_or_default()
+        };
+        for a in wan::plan_argv(n, &addrs) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+        let watch = wan::watch_argv(n);
+        if !watch.is_empty() {
+            c.push(in_ns_v(n.netns(), watch));
+        }
+    }
+    steps.extend(step("Internetlänkar och regler", c));
+
     // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
     // inte rutterna som planen lagt.
     let mut c = Vec::new();
@@ -2121,6 +2144,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dn.insert(n.id);
         }
     }
+    // Regler och länktabeller försvinner med gränssnitten: en nod med dem
+    // byggs om när någon av dess kablar ändras.
+    for n in new.nodes.iter().filter(|n| wan::enabled(n)) {
+        let cables = |t: &Topology| -> Vec<crate::model::Link> {
+            t.links_of(n.id)
+                .map(|l| {
+                    let mut l = l.clone();
+                    l.netem = Default::default();
+                    l
+                })
+                .collect()
+        };
+        if cables(old) != cables(new) {
+            dn.insert(n.id);
+        }
+    }
     let mut dl: HashSet<LinkId> = HashSet::new();
     // Ändrade kabelegenskaper byter bara kön och bygger inte om kabeln.
     let same_cable = |a: Option<&crate::model::Link>, b: &crate::model::Link| {
@@ -2590,6 +2629,26 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    // Vakten för internetlänkarna stoppas före namnrymden.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| dirty(n.id) && !wan::watch_argv(n).is_empty())
+    {
+        c.push(ign(cmd_v(wan::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &wan::node_dir(&n.name)])));
+    }
+    if !c.is_empty()
+        && t.nodes
+            .iter()
+            .all(|n| dirty(n.id) || wan::watch_argv(n).is_empty())
+    {
+        c.push(ign(cmd(&["rm", "-rf", wan::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Internetlänkar och regler", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();

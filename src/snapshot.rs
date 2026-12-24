@@ -78,6 +78,9 @@ pub struct NodeState {
     /// Tjänstens namn och om den kör.
     #[serde(default)]
     pub services: BTreeMap<String, bool>,
+    /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uplinks: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -402,6 +405,14 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             continue;
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
+        if !s.missing
+            && !crate::wan::watch_argv(n).is_empty()
+            && let Ok(out) = run(&crate::wan::show_argv(&n.name))
+        {
+            for u in crate::wan::parse_status(&out).uplinks {
+                s.uplinks.insert(u.iface, u.up);
+            }
+        }
         if !s.missing {
             for (i, svc) in n.ns.services.iter().enumerate() {
                 let up = run(&services::check_argv(n, i)).is_ok();
@@ -998,6 +1009,22 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for l in rules_lines("Open vSwitch-flöden", x.flows.iter(), y.flows.iter(), &oa, &ob) {
             d.add(name, l);
+        }
+        for (iface, up) in &x.uplinks {
+            match y.uplinks.get(iface) {
+                Some(new) if new != up => d.add(
+                    name,
+                    format!(
+                        "internetlänken på {iface} {}",
+                        if *new {
+                            "svarar igen"
+                        } else {
+                            "svarar inte längre"
+                        }
+                    ),
+                ),
+                _ => {}
+            }
         }
         for (s, up) in &x.services {
             match y.services.get(s) {

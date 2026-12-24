@@ -517,6 +517,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::services::BIND_DIR
                     || d == crate::frr::RUN_DIR
                     || d == crate::vrrp::RUN_DIR
+                    || d == crate::wan::RUN_DIR
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || d == crate::dot1x::RUN_DIR
@@ -704,6 +705,7 @@ fn ip(ctx: Ctx, args: &[String]) -> R {
         "route" | "r" | "ro" | "rou" | "rout" => ip_route(ctx, rest),
         "neigh" | "neighbor" | "neighbour" | "n" | "nei" | "neig" => ip_neigh(ctx, rest),
         "tuntap" | "tap" => ip_tuntap(ctx, rest),
+        "rule" => ip_rule(ctx, rest),
         other => Err(format!("ip {} är inte tillåtet", short(other))),
     }
 }
@@ -883,6 +885,58 @@ fn ip_addr(ctx: Ctx, args: &[String]) -> R {
         }
         other => Err(format!("ip addr {} är inte tillåtet", short(other))),
     }
+}
+
+/// `ip rule`: läsa var som helst, men lägga till och ta bort bara i en
+/// namnrymd och bara i de former planen skriver (egna tabeller och
+/// prioriteter).
+fn ip_rule(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let rest = match a.as_slice() {
+        [] => return Ok(()),
+        ["show" | "list" | "ls", rest @ ..] => {
+            return rest.iter().try_for_each(|t| need_tok(t));
+        }
+        ["add" | "del", rest @ ..] => rest,
+        _ => return Err("ip rule tar show, add eller del".into()),
+    };
+    need_ns(ctx, "ip rule")?;
+    let bad = || "den här formen av ip rule är inte tillåten".to_string();
+    let number = |v: &str, range: std::ops::Range<u32>| v.parse::<u32>().is_ok_and(|n| range.contains(&n));
+    let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_RULES as u32;
+    let uplink = crate::wan::UPLINK_TABLE..crate::wan::UPLINK_TABLE + crate::wan::MAX_UPLINKS as u32;
+    if rest.len() % 2 != 0 {
+        return Err(bad());
+    }
+    let (mut prio, mut table) = (false, false);
+    for pair in rest.chunks(2) {
+        let (key, value) = (pair[0], pair[1]);
+        let ok = match key {
+            "priority" => {
+                prio = number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
+                prio
+            }
+            "from" | "to" => {
+                let (ip, len) = value.split_once('/').map_or((value, None), |(i, l)| (i, Some(l)));
+                ip.parse::<std::net::IpAddr>().is_ok() && len.is_none_or(|l| number(l, 0..129))
+            }
+            "iif" => crate::frr::iface_name_ok(value),
+            "fwmark" => number(value, uplink.clone()),
+            "ipproto" => matches!(value, "tcp" | "udp" | "icmp" | "ipv6-icmp"),
+            "dport" => number(value, 1..65536),
+            "table" => {
+                table = value == "main" || number(value, policy.clone()) || number(value, uplink.clone());
+                table
+            }
+            "suppress_prefixlength" => value == "0",
+            _ => false,
+        };
+        if !ok {
+            return Err(bad());
+        }
+    }
+    // Utan egen prioritet och tabell träffar `del` andra regler.
+    if prio && table { Ok(()) } else { Err(bad()) }
 }
 
 fn is_default_dest(t: &str) -> bool {
@@ -2071,6 +2125,8 @@ fn rm(args: &[String]) -> R {
                     || crate::frr::dir_ok(d)
                     || d == crate::vrrp::RUN_DIR
                     || crate::vrrp::dir_ok(d)
+                    || d == crate::wan::RUN_DIR
+                    || crate::wan::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2462,6 +2518,9 @@ enum Script {
     MlagWatch,
     MlagStop,
     Data,
+    WanWatch,
+    WanStop,
+    WanShow,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -2728,6 +2787,9 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::neighbors6_vrf_script(), Script::FrrShow),
             (crate::frr::bgp_summary_vrf_script(), Script::FrrShow),
             (crate::frr::ripng_status_script(), Script::FrrShow),
+            (crate::wan::watch_script(), Script::WanWatch),
+            (crate::wan::stop_script(), Script::WanStop),
+            (crate::wan::show_script(), Script::WanShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -2845,6 +2907,18 @@ fn vrrp_dir(d: &str) -> R {
             "keepalived-katalogen {} ligger inte under {}",
             short(d),
             crate::vrrp::RUN_DIR
+        ))
+    }
+}
+
+fn wan_dir(d: &str) -> R {
+    if crate::wan::dir_ok(d) {
+        Ok(())
+    } else {
+        Err(format!(
+            "katalogen {} ligger inte under {}",
+            short(d),
+            crate::wan::RUN_DIR
         ))
     }
 }
@@ -3605,6 +3679,42 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             match rest {
                 [n, dir] if n == crate::vrrp::START_NAME => vrrp_dir(dir),
                 _ => Err("keepaliveds startskript tar nodens katalog".into()),
+            }
+        }
+        Script::WanWatch => {
+            need_ns(ctx, "vakten för internetlänkarna")?;
+            match rest {
+                [n, dir, every, fail, ok, mode, links @ ..]
+                    if n == crate::wan::WATCH_NAME
+                        && !links.is_empty()
+                        && links.len() <= crate::wan::MAX_UPLINKS =>
+                {
+                    wan_dir(dir)?;
+                    for (v, max) in [(every, 60u32), (fail, 20), (ok, 20)] {
+                        if !v.parse::<u32>().is_ok_and(|x| (1..=max).contains(&x)) {
+                            return Err("vaktens tider och antal ligger utanför gränserna".into());
+                        }
+                    }
+                    if !matches!(mode.as_str(), "failover" | "balance") {
+                        return Err("vaktens läge är varken failover eller balance".into());
+                    }
+                    if !links.iter().all(|l| crate::wan::link_arg_ok(l)) {
+                        return Err("en länk till vakten går inte att tolka".into());
+                    }
+                    Ok(())
+                }
+                _ => Err("vakten för internetlänkarna har fel argument".into()),
+            }
+        }
+        Script::WanStop => match rest {
+            [n, dir] if n == crate::wan::STOP_NAME => wan_dir(dir),
+            _ => Err("stoppskriptet för internetlänkarna tar nodens katalog".into()),
+        },
+        Script::WanShow => {
+            need_ns(ctx, "skriptet för internetlänkarnas tillstånd")?;
+            match rest {
+                [n, dir] if n == crate::wan::SHOW_NAME => wan_dir(dir),
+                _ => Err("skriptet för internetlänkarna tar nodens katalog".into()),
             }
         }
         Script::VrrpStop => match rest {
