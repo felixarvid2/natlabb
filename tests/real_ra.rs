@@ -243,6 +243,7 @@ fn vlan_advertisements_and_a_forwarding_client() {
             vid: 10,
             addrs: vec![addr.into()],
             mtu: None,
+            vrf: String::new(),
         }];
     }
     for id in [r, c, v] {
@@ -253,6 +254,7 @@ fn vlan_advertisements_and_a_forwarding_client() {
         dest: "fd00:61:1::/64".into(),
         via: "fd00:61:2::1".into(),
         dev: String::new(),
+        vrf: String::new(),
     }];
     let ns_r = &mut t.node_mut(r).unwrap().ns;
     ns_r.forwarding = true;

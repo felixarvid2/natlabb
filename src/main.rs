@@ -89,6 +89,21 @@ enum Command {
         #[command(subcommand)]
         cmd: DataCmd,
     },
+    /// Ögonblicksbilder: spara ritningen och nätets läge och jämför senare.
+    Snapshot {
+        #[command(subcommand)]
+        cmd: SnapshotCmd,
+    },
+    /// Skriv ritningen för containerlab eller Ansible (lösenord tas inte med).
+    Export {
+        #[command(subcommand)]
+        cmd: ExportCmd,
+    },
+    /// Gör en ritning av en fil från ett annat verktyg.
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -122,6 +137,36 @@ enum Command {
         #[arg(long)]
         live: bool,
     },
+    /// Visa byte och tappade paket per QoS-klass i det byggda nätet (kräver root).
+    Qos { file: PathBuf },
+    /// Mät hastigheten mellan två enheter i det byggda nätet med iperf3 (kräver root).
+    Speedtest {
+        file: PathBuf,
+        /// Enheten som mäter.
+        #[arg(long = "fran", value_name = "ENHET")]
+        from: String,
+        /// Enheten som tar emot.
+        #[arg(long = "till", value_name = "ENHET")]
+        to: String,
+        /// UDP i stället för TCP.
+        #[arg(long)]
+        udp: bool,
+        /// Åt vilket håll datat skickas: fram, bak eller bada.
+        #[arg(long = "riktning", default_value = "fram", value_parser = ["fram", "bak", "bada"])]
+        direction: String,
+        /// Parallella strömmar (1-16).
+        #[arg(long = "strommar", default_value_t = 1)]
+        streams: u32,
+        /// Sekunder per riktning (3-60).
+        #[arg(long = "tid", default_value_t = 10)]
+        seconds: u32,
+        /// Målhastighet för UDP i Mbit/s, sammanlagt.
+        #[arg(long, default_value_t = 10.0)]
+        mbit: f64,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Leta fel i hela nätet och föreslå åtgärder (ändrar ingenting).
     Troubleshoot {
         file: PathBuf,
@@ -133,6 +178,40 @@ enum Command {
     Azure {
         #[command(subcommand)]
         cmd: AzureCmd,
+    },
+    /// Feltest i det byggda nätet (kräver root): inför ett fel, mät avbrottet och återställ.
+    ///
+    ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
+    ///
+    /// Fel: `kabel ENHET:PORT`, `kabel A-B`, `switch NAMN`, `router NAMN` eller
+    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). keepalived kraschar
+    /// (SIGKILL) om inte `stoppa ENHET:vrrp` anges; `krascha ENHET:ospfd` kraschar
+    /// en routingdemon. Felet återställs efter feltiden, även om kommandot avbryts.
+    #[command(verbatim_doc_comment)]
+    Faulttest {
+        file: PathBuf,
+        /// Felet (kan anges flera gånger). Utan `--fel` listas felen som finns.
+        #[arg(long)]
+        fel: Vec<String>,
+        /// Enheterna som ska nå varandra, t.ex. pc1,pc2 (kan anges flera gånger).
+        #[arg(long)]
+        mellan: Vec<String>,
+        /// Prova också en tjänst, t.ex. srv:nginx (kan anges flera gånger). Stoppade tjänster
+        /// provas alltid.
+        #[arg(long)]
+        tjanst: Vec<String>,
+        /// Så många sekunder felet är kvar.
+        #[arg(long, default_value_t = natlabb::faulttest::DEFAULT_SECS)]
+        sekunder: u32,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+        /// Spara resultatet med det här namnet (bredvid FIL) och jämför med förra.
+        #[arg(long)]
+        spara: Option<String>,
+        /// Med --spara: ta med körningen i labbrapporten.
+        #[arg(long, requires = "spara")]
+        rapport: bool,
     },
     /// Docker- och Podman-containrar som kan vara enheter i labbet.
     Container {
@@ -191,6 +270,12 @@ enum Command {
         /// Med key: ta bort nyckeln.
         #[arg(long)]
         remove: bool,
+        /// Ledtrådar och rättning i stället för svar: FIL ["FRÅGA"]. Ändrar inget.
+        #[arg(long, conflicts_with_all = ["check", "yes", "remove"])]
+        handledare: bool,
+        /// Med --handledare: lektionen i Academy som rättas, t.ex. bygg-1.
+        #[arg(long, requires = "handledare")]
+        lektion: Option<String>,
     },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
@@ -201,6 +286,15 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: tjänsten för DHCP snooping och ARP-inspektion.
+    #[command(hide = true)]
+    Snoopd {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skapar eller tar bort ett simulerat radiokort.
+    #[command(hide = true, name = "wifi-radio")]
+    WifiRadio { args: Vec<String> },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -221,6 +315,63 @@ enum AzureCmd {
     Connect { file: PathBuf, device: String },
     /// Ta bort tunneln för enheten DEVICE i FIL, i Azure och i filen.
     Disconnect { file: PathBuf, device: String },
+}
+
+/// Kommandon för ögonblicksbilder. Bilderna ligger i `<FIL>.ogonblick/`.
+#[derive(Subcommand)]
+enum SnapshotCmd {
+    /// Spara en bild (med sudo tas även det byggda nätets läge med).
+    Save { file: PathBuf, name: String },
+    /// Lista bilderna.
+    List { file: PathBuf },
+    /// Jämför bilden A med bilden B, eller med läget nu.
+    Diff {
+        file: PathBuf,
+        a: String,
+        b: Option<String>,
+    },
+    /// Skriv bildens ritning till FIL (den gamla sparas först som en egen bild).
+    Restore {
+        file: PathBuf,
+        name: String,
+        /// Bygg också skillnaden mot den ritning som FIL hade (kräver root).
+        #[arg(long)]
+        apply: bool,
+        /// Bekräfta utan att fråga.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Ta bort en bild.
+    Delete { file: PathBuf, name: String },
+}
+
+#[derive(Subcommand)]
+enum ExportCmd {
+    /// En containerlab-fil (.clab.yml).
+    Clab {
+        file: PathBuf,
+        /// Skriv hit i stället för till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
+    /// Inventory, playbook och exempelfil för hemligheterna.
+    Ansible {
+        file: PathBuf,
+        /// Katalogen att skriva i. Utan: FIL med ändelsen -ansible.
+        #[arg(long = "ut", short = 'o', value_name = "KATALOG")]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    /// En containerlab-fil. Inget i filen körs.
+    Clab {
+        file: PathBuf,
+        /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
 }
 
 /// Kommandon för sparade data.
@@ -272,7 +423,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -300,6 +451,23 @@ mod natlabb_cli {
             (false, [file, q]) => cli::file(&settings, std::path::Path::new(file), q, yes),
             _ => bail!("ange FIL och \"FRÅGA\", key TJÄNST eller --check [\"FRÅGA\"]"),
         }
+    }
+
+    fn tutor_cmd(
+        args: &[String],
+        provider: Option<&str>,
+        model: Option<&str>,
+        lesson: Option<&str>,
+    ) -> anyhow::Result<()> {
+        use natlabb::assistant::cli;
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (file, question) = match words.as_slice() {
+            [file] => (*file, None),
+            [file, q] => (*file, Some(*q)),
+            _ => bail!("ange FIL och eventuellt \"FRÅGA\""),
+        };
+        let settings = cli::settings(provider, model)?;
+        cli::tutor(&settings, std::path::Path::new(file), question, lesson)
     }
 
     fn update(check: bool) -> anyhow::Result<()> {
@@ -463,7 +631,9 @@ mod natlabb_cli {
     }
 
     pub fn routes_table(routes: &[natlabb::inspect::RouteEntry]) -> String {
-        let rows: Vec<Vec<String>> = routes
+        // VRF-kolumnen visas bara när någon rutt ligger i en VRF.
+        let vrfs = routes.iter().any(|r| !r.table.is_empty() && r.table != "main");
+        let mut rows: Vec<Vec<String>> = routes
             .iter()
             .map(|r| {
                 vec![
@@ -479,7 +649,18 @@ mod natlabb_cli {
                 ]
             })
             .collect();
-        text_table(&["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"], &rows)
+        let mut head = vec!["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"];
+        if vrfs {
+            head.push("VRF");
+            for (row, r) in rows.iter_mut().zip(routes) {
+                row.push(if r.table == "main" {
+                    "-".into()
+                } else {
+                    r.table.clone()
+                });
+            }
+        }
+        text_table(&head, &rows)
     }
 
     pub fn fdb_table(fdb: &[natlabb::inspect::FdbEntry]) -> String {
@@ -827,6 +1008,80 @@ mod natlabb_cli {
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
             Command::Troubleshoot { file, live } => troubleshoot(&file, live),
+            Command::Qos { file } => {
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb qos FIL");
+                }
+                let t = Topology::load(&file)?;
+                let mut found = false;
+                for l in &t.links {
+                    for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+                        let (Some(q), Some(p)) = (&ep.iface.qos, t.placement(ep, peer)) else {
+                            continue;
+                        };
+                        let Some(ns) = p.ns else { continue };
+                        found = true;
+                        let out = local_run(&natlabb::qos::show_argv(&ns, &p.ifname))?;
+                        println!("{ns} {}:", p.ifname);
+                        let rows: Vec<Vec<String>> = natlabb::qos::parse_stats(&out)
+                            .into_iter()
+                            .map(|s| {
+                                vec![
+                                    q.class_name(s.id).unwrap_or("?").to_string(),
+                                    s.bytes.to_string(),
+                                    s.packets.to_string(),
+                                    s.dropped.to_string(),
+                                ]
+                            })
+                            .collect();
+                        print!("{}", text_table(&["Klass", "Byte", "Paket", "Tappade"], &rows));
+                    }
+                }
+                if !found {
+                    println!("Ritningen har ingen QoS.");
+                }
+                Ok(())
+            }
+            Command::Speedtest {
+                file,
+                from,
+                to,
+                udp,
+                direction,
+                streams,
+                seconds,
+                mbit,
+                json,
+            } => {
+                use natlabb::speedtest::{self, Direction, Options};
+                let options = Options {
+                    udp,
+                    direction: match direction.as_str() {
+                        "bak" => Direction::Reverse,
+                        "bada" => Direction::Both,
+                        _ => Direction::Forward,
+                    },
+                    streams,
+                    seconds,
+                    udp_kbit: (mbit * 1000.0) as u32,
+                };
+                options.check().map_err(anyhow::Error::msg)?;
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb speedtest FIL --fran A --till B");
+                }
+                let t = Topology::load(&file)?;
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let r = speedtest::test(&speedtest::run_local, &t, &from, &to, &options, &never, &|p| {
+                    eprintln!("{p}...")
+                })
+                .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    println!("{}", r.lines().join("\n"));
+                }
+                Ok(())
+            }
             Command::Script { file, teardown, sudo } => {
                 let t = Topology::load(&file)?;
                 let p = if teardown {
@@ -863,10 +1118,34 @@ mod natlabb_cli {
                 resume,
                 from,
                 yes,
-            } => apply(&file, dry_run, keep_on_error, resume, from.as_deref(), yes),
+            } => {
+                let old = from.as_deref().map(Topology::load).transpose()?;
+                apply(&file, dry_run, keep_on_error, resume, old, yes)
+            }
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
+            Command::Snapshot { cmd } => snapshot_cmd(cmd),
+            Command::Export { cmd } => export_cmd(cmd),
+            Command::Import { cmd } => import_cmd(cmd),
+            Command::Faulttest {
+                file,
+                fel,
+                mellan,
+                tjanst,
+                sekunder,
+                json,
+                spara,
+                rapport,
+            } => faulttest(
+                &file,
+                &fel,
+                (&mellan, &tjanst),
+                sekunder,
+                json,
+                spara.as_deref(),
+                rapport,
+            ),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -924,15 +1203,104 @@ mod natlabb_cli {
             Command::Mcp => natlabb::mcp::run(),
             Command::Ai {
                 args,
+                provider,
+                model,
+                handledare,
+                lektion,
+                ..
+            } if handledare => tutor_cmd(&args, provider.as_deref(), model.as_deref(), lektion.as_deref()),
+            Command::Ai {
+                args,
                 check,
                 yes,
                 provider,
                 model,
                 remove,
+                ..
             } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
+            Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
+    }
+
+    /// Sätts av Ctrl+C och SIGTERM, så att feltestet hinner återställa innan programmet slutar.
+    static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    extern "C" fn interrupted(_: libc::c_int) {
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn faulttest(
+        file: &std::path::Path,
+        fel: &[String],
+        (mellan, tjanst): (&[String], &[String]),
+        seconds: u32,
+        json: bool,
+        save: Option<&str>,
+        in_report: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::faulttest;
+        let t = load_checked(file)?;
+        if fel.is_empty() {
+            println!("Fel som går att prova (--fel):");
+            for f in faulttest::choices(&t) {
+                println!("  {:<30} {}", faulttest::spec(&t, &f), faulttest::label(&t, &f));
+            }
+            return Ok(());
+        }
+        let req = faulttest::Request {
+            faults: fel
+                .iter()
+                .map(|s| faulttest::parse_fault(&t, s))
+                .collect::<anyhow::Result<_>>()?,
+            pairs: mellan
+                .iter()
+                .map(|s| faulttest::parse_pair(s))
+                .collect::<anyhow::Result<_>>()?,
+            seconds,
+            services: tjanst
+                .iter()
+                .map(|s| faulttest::parse_service(&t, s))
+                .collect::<anyhow::Result<_>>()?,
+        };
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb faulttest FIL --fel ... --mellan ...");
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: hanteraren sätter bara en atomär flagga.
+            unsafe {
+                libc::signal(signal, interrupted as *const () as libc::sighandler_t);
+            }
+        }
+        let run = faulttest::run(
+            &t,
+            &options_for(file),
+            &req,
+            faulttest::local_exec(),
+            &INTERRUPTED,
+            &mut |line| eprintln!("{line}"),
+        )?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&run)?);
+        } else {
+            print!("{}", run.text());
+        }
+        if let Some(name) = save {
+            let before = faulttest::load_saved(file)?
+                .into_iter()
+                .rfind(|s| s.name != name && s.run.specs == run.specs);
+            faulttest::save(file, name, &run, in_report)?;
+            eprintln!("Sparade i {}.", faulttest::saved_path(file).display());
+            if let Some(b) = before {
+                eprintln!("Jämfört med {}:", b.name);
+                for line in faulttest::compare(&b.run, &run) {
+                    eprintln!("  {line}");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn report(file: &std::path::Path, out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
@@ -1052,12 +1420,11 @@ mod natlabb_cli {
         dry_run: bool,
         keep: bool,
         resume: bool,
-        from: Option<&std::path::Path>,
+        old: Option<Topology>,
         yes: bool,
     ) -> anyhow::Result<()> {
         use natlabb::backend::{ApplyMode, DryRunBackend, NetworkBackend, Pos};
         let t = load_checked(file)?;
-        let old = from.map(Topology::load).transpose()?;
         if !dry_run && !is_root() {
             bail!("Kör med sudo: sudo natlabb apply FIL");
         }
@@ -1130,6 +1497,160 @@ mod natlabb_cli {
         if !r.ok {
             bail!("bygget misslyckades");
         }
+        Ok(())
+    }
+
+    /// Läget i det byggda nätet, om det går att läsa och något av det finns.
+    fn snapshot_live(t: &Topology) -> Option<natlabb::snapshot::NetState> {
+        if !is_root() {
+            eprintln!("Obs: utan sudo tas bara ritningen med, inte nätets läge.");
+            return None;
+        }
+        let live = natlabb::snapshot::collect_live(t, &local_run);
+        if live.is_none() {
+            eprintln!("Obs: nätet är inte byggt; bara ritningen tas med.");
+        }
+        live
+    }
+
+    fn snapshot_cmd(cmd: SnapshotCmd) -> anyhow::Result<()> {
+        use natlabb::snapshot;
+        match cmd {
+            SnapshotCmd::Save { file, name } => {
+                let t = Topology::load(&file)?;
+                let s = snapshot::new(&name, &t, snapshot_live(&t))?;
+                let path = snapshot::save(&file, &s)?;
+                println!("Sparade \"{}\" i {}.", s.name, path.display());
+            }
+            SnapshotCmd::List { file } => {
+                let (all, bad) = snapshot::list(&file)?;
+                for b in bad {
+                    eprintln!("Gick inte att läsa {b}");
+                }
+                if all.is_empty() {
+                    println!("Inga ögonblicksbilder.");
+                } else {
+                    let rows: Vec<Vec<String>> = all
+                        .iter()
+                        .map(|s| {
+                            vec![
+                                s.name.clone(),
+                                natlabb::journal::fmt_time(s.time),
+                                if s.live.is_some() { "ja" } else { "nej" }.into(),
+                            ]
+                        })
+                        .collect();
+                    print!("{}", text_table(&["NAMN", "TID (UTC)", "LÄGE"], &rows));
+                }
+            }
+            SnapshotCmd::Diff { file, a, b } => {
+                let first = snapshot::load(&file, &a)?;
+                let second = match b {
+                    Some(b) => snapshot::load(&file, &b)?,
+                    None => {
+                        let t = Topology::load(&file)?;
+                        let live = first.live.is_some().then(|| snapshot_live(&t)).flatten();
+                        snapshot::new("nu", &t, live)?
+                    }
+                };
+                print!("{}", snapshot::compare(&first, &second).text());
+            }
+            SnapshotCmd::Restore {
+                file,
+                name,
+                apply: build,
+                yes,
+            } => {
+                if build && !is_root() {
+                    bail!("Kör med sudo för att bygga: sudo natlabb snapshot restore FIL NAMN --apply");
+                }
+                let s = snapshot::load(&file, &name)?;
+                let old = Topology::load(&file)?;
+                if old == s.topology {
+                    println!("Ritningen är redan som i \"{}\".", s.name);
+                } else {
+                    let backup = format!("före återställning {}", natlabb::journal::now());
+                    snapshot::save(&file, &snapshot::new(&backup, &old, None)?)?;
+                    s.topology.save(&file)?;
+                    println!(
+                        "{} är återställd till \"{}\". Den tidigare ritningen sparades som \"{backup}\".",
+                        file.display(),
+                        s.name
+                    );
+                }
+                if build {
+                    apply(&file, false, false, false, Some(old), yes)?;
+                }
+            }
+            SnapshotCmd::Delete { file, name } => {
+                snapshot::delete(&file, &name)?;
+                println!("Tog bort \"{}\".", name.trim());
+            }
+        }
+        Ok(())
+    }
+
+    fn left_out(skipped: &[String]) {
+        if !skipped.is_empty() {
+            eprintln!("Följde inte med:");
+            for s in skipped {
+                eprintln!("  {s}");
+            }
+        }
+    }
+
+    fn export_cmd(cmd: ExportCmd) -> anyhow::Result<()> {
+        match cmd {
+            ExportCmd::Clab { file, out } => {
+                let e = natlabb::clab::export(&Topology::load(&file)?);
+                match out {
+                    Some(out) => {
+                        if std::fs::canonicalize(&out).ok() == std::fs::canonicalize(&file).ok() {
+                            bail!("Exporten får inte skriva över labbfilen.");
+                        }
+                        std::fs::write(&out, &e.text)
+                            .with_context(|| format!("kunde inte skriva {}", out.display()))?;
+                        println!("Sparade {}.", out.display());
+                    }
+                    None => print!("{}", e.text),
+                }
+                left_out(&e.skipped);
+            }
+            ExportCmd::Ansible { file, out } => {
+                let b = natlabb::ansible::export(&Topology::load(&file)?);
+                let dir = out.unwrap_or_else(|| {
+                    let mut name = file.file_stem().unwrap_or_default().to_os_string();
+                    name.push("-ansible");
+                    file.with_file_name(name)
+                });
+                natlabb::ansible::write(&b, &dir)?;
+                println!("Sparade playbook och inventory i {}.", dir.display());
+                left_out(&b.skipped);
+            }
+        }
+        Ok(())
+    }
+
+    fn import_cmd(cmd: ImportCmd) -> anyhow::Result<()> {
+        let ImportCmd::Clab { file, out } = cmd;
+        let i = natlabb::clab::load(&file)?;
+        let json = i.topo.to_json()?;
+        match out {
+            Some(out) => {
+                use std::io::Write;
+                std::fs::File::create_new(&out)
+                    .and_then(|mut f| f.write_all(json.as_bytes()))
+                    .with_context(|| format!("kunde inte skapa {}", out.display()))?;
+                println!(
+                    "Sparade {} ({} enheter, {} kablar).",
+                    out.display(),
+                    i.topo.nodes.len(),
+                    i.topo.links.len()
+                );
+            }
+            None => println!("{json}"),
+        }
+        left_out(&i.skipped);
         Ok(())
     }
 
@@ -1378,6 +1899,7 @@ mod tests {
             dest: "10.9.0.0/16".into(),
             via: "10.0.1.1".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let routes = natlabb::pathtrace::model_routes(&t, a);
         assert_eq!(routes.len(), 3);

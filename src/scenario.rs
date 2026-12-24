@@ -821,6 +821,7 @@ fn vlan_cands(t: &Topology) -> Vec<Cand> {
                 vid: wrong,
                 addrs: s.addrs.clone(),
                 mtu: s.mtu,
+                vrf: String::new(),
             };
             out.push(Cand {
                 broken: b,
@@ -1820,6 +1821,18 @@ pub fn generate(base: &Topology, kind: Option<FaultKind>, seed: u64) -> Result<S
         Some(k) => bail!("Felet \"{}\" går inte att stoppa in i det här nätet.", k.label()),
         None => bail!("Inget fel går att stoppa in i det här nätet."),
     }
+}
+
+/// (Målparet når fram, ritningen har inga nya fel).
+pub fn criteria(s: &Scenario, current: &Topology) -> (bool, bool) {
+    let (from, dest) = (&s.target.0, &s.target.1);
+    if current.node(*from).is_none() {
+        return (false, false);
+    }
+    (
+        reaches_expected(current, *from, dest, expected_ip(&s.base, *from, dest)),
+        new_errors(&error_messages(&s.base), current).is_empty(),
+    )
 }
 
 /// Är uppdraget löst? Löst = målparet når fram i modellen (hur användaren än rättade) och

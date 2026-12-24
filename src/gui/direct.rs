@@ -80,7 +80,7 @@ impl App {
             return;
         }
         let Some(since) = self.pending_since else { return };
-        if self.running.is_some() || self.tx.busy() {
+        if self.running.is_some() || self.tx.busy() || self.ft.running() {
             return;
         }
         let left = SETTLE.saturating_sub(since.elapsed());

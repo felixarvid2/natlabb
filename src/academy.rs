@@ -1909,11 +1909,13 @@ fn set_router_subifs(t: &mut Topology) {
                 vid: 10,
                 addrs: vec!["192.168.10.1/24".into()],
                 mtu: None,
+                vrf: String::new(),
             },
             SubIface {
                 vid: 20,
                 addrs: vec!["192.168.20.1/24".into()],
                 mtu: None,
+                vrf: String::new(),
             },
         ];
     }
@@ -1925,6 +1927,7 @@ fn add_route(t: &mut Topology, node: &str, dest: &str, via: &str) {
             dest: dest.into(),
             via: via.into(),
             dev: String::new(),
+            vrf: String::new(),
         });
     }
 }

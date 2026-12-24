@@ -12,6 +12,8 @@ pub(super) struct Approval {
     edits: Vec<Edit>,
     reason: String,
     lines: Vec<String>,
+    /// En ögonblicksbild att återställa i stället för ändringar.
+    restore: Option<String>,
 }
 
 fn reply(p: Option<Pending>, r: Response) {
@@ -62,6 +64,7 @@ impl App {
             edits,
             reason,
             lines,
+            restore: None,
         });
     }
 
@@ -83,6 +86,19 @@ impl App {
             edits,
             reason,
             lines,
+            restore: None,
+        });
+    }
+
+    /// En extern AI vill återställa en ögonblicksbild: användaren får godkänna.
+    pub(super) fn ai_ask_restore(&mut self, p: Pending, name: String, lines: Vec<String>) {
+        self.feat_event_ai_waiting();
+        self.ai.approvals.push_back(Approval {
+            pending: Some(p),
+            edits: Vec::new(),
+            reason: format!("Återställ ritningen till ögonblicksbilden \"{name}\"."),
+            lines,
+            restore: Some(name),
         });
     }
 
@@ -177,7 +193,9 @@ impl App {
         if let Some(ok) = decision
             && let Some(a) = self.ai.approvals.pop_front()
         {
-            if ok {
+            if ok && let Some(name) = &a.restore {
+                reply(a.pending, self.snapshot_restore_reply(name));
+            } else if ok {
                 self.ai_apply(a.pending, a.edits, a.lines, &a.reason, false);
             } else {
                 self.bottom
@@ -264,6 +282,10 @@ fn ai_read_blocking(
         match what {
             0 => run(&inspect::routes_argv(ns.as_deref()))
                 .and_then(|o| inspect::parse_routes(&o))
+                .map(|mut r| {
+                    crate::vrf::label_routes(Some(n), &mut r);
+                    r
+                })
                 .map(|r| Response {
                     ok: true,
                     message: format!("{} rutter i {device}.", r.len()),
@@ -275,10 +297,19 @@ fn ai_read_blocking(
                 }
                 run(&inspect::fdb_argv(n))
                     .and_then(|o| inspect::parse_fdb(n, &o))
-                    .map(|r| Response {
-                        ok: true,
-                        message: format!("{} adresser i {device}.", r.len()),
-                        data: control::fdb_json(&r),
+                    .map(|r| {
+                        let mut message = format!("{} adresser i {device}.", r.len());
+                        if crate::snoop::applies(n) {
+                            message.push_str(&match run(&crate::snoop::show_argv(n.id)) {
+                                Ok(o) => crate::snoop::bindings_text(&crate::snoop::parse_show(&o)),
+                                Err(e) => format!("\nDHCP snooping: bindningarna kan inte läsas: {e:#}"),
+                            });
+                        }
+                        Response {
+                            ok: true,
+                            message,
+                            data: control::fdb_json(&r),
+                        }
                     })
             }
             _ => run(&inspect::neigh_argv(ns.as_deref()))

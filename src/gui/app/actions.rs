@@ -82,6 +82,7 @@ impl App {
                     self.adopt(d);
                 }
             }
+            After::Import => self.take_import(),
             After::Tutorial => {
                 self.replace_confirm(Topology::default(), None);
                 self.start_tutorial();

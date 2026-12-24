@@ -1,5 +1,6 @@
 //! Menyraden.
 
+use super::interop;
 use super::*;
 
 impl App {
@@ -44,6 +45,22 @@ impl App {
                 }
                 if ui.button("Exportera rapport…").clicked() {
                     self.open_report_export();
+                    ui.close();
+                }
+                if ui.button("Importera containerlab…").clicked() {
+                    self.open_interop(interop::Kind::Import);
+                    ui.close();
+                }
+                if ui.button("Exportera containerlab…").clicked() {
+                    self.open_interop(interop::Kind::Clab);
+                    ui.close();
+                }
+                if ui.button("Exportera Ansible…").clicked() {
+                    self.open_interop(interop::Kind::Ansible);
+                    ui.close();
+                }
+                if ui.button("Ögonblicksbilder…").clicked() {
+                    self.open_snapshots();
                     ui.close();
                 }
                 ui.separator();
@@ -102,8 +119,16 @@ impl App {
                     self.tr.win.open = true;
                     ui.close();
                 }
+                if ui.button("Mät hastighet…").clicked() {
+                    self.speed.win.open_from(None);
+                    ui.close();
+                }
                 if ui.button("Visa paketets väg (animering)…").clicked() {
                     self.pf.win.open = true;
+                    ui.close();
+                }
+                if ui.button("Feltest…").clicked() {
+                    self.ft.open_with(None);
                     ui.close();
                 }
                 if ui.button("Felsökningsuppdrag…").clicked() {

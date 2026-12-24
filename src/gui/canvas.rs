@@ -114,6 +114,8 @@ pub enum CanvasAction {
     StartVm(NodeId),
     /// Visa ping-dialogen med enheten som källa.
     Ping(NodeId),
+    /// Öppna Mät hastighet med enheten som källa.
+    Speedtest(NodeId),
     /// Öppna Felsök nätet med enheten som avsändare.
     FollowPath(NodeId),
     /// Öppna Paketflöde med enheten som avsändare.
@@ -124,6 +126,8 @@ pub enum CanvasAction {
     ContainerConsole(NodeId),
     /// Visa containerns logg.
     ContainerLogs(NodeId),
+    /// Öppna Feltest med det här felet valt.
+    Faulttest(crate::faulttest::Fault),
 }
 
 const ZOOM_MIN: f32 = 0.3;
@@ -696,6 +700,11 @@ pub fn show(
                 if menu_item(ui, "Pinga härifrån…", on) {
                     actions.push(CanvasAction::Ping(id));
                 }
+                if topo.node(id).is_some_and(|n| n.netns().is_some())
+                    && menu_item(ui, "Mät hastighet härifrån…", on)
+                {
+                    actions.push(CanvasAction::Speedtest(id));
+                }
                 if menu_item(ui, "Följ vägen härifrån…", true) {
                     actions.push(CanvasAction::FollowPath(id));
                 }
@@ -704,6 +713,16 @@ pub fn show(
                 }
                 if menu_item(ui, "Fråga AI:n", true) {
                     actions.push(CanvasAction::AskAi(id));
+                }
+                let off = match kind {
+                    Some(k) if k.is_switch() => Some(crate::faulttest::Fault::Switch(id)),
+                    Some(NodeKind::Router) => Some(crate::faulttest::Fault::Router(id)),
+                    _ => None,
+                };
+                if let Some(f) = off
+                    && menu_item(ui, "Feltest: stäng av…", true)
+                {
+                    actions.push(CanvasAction::Faulttest(f));
                 }
                 if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
                     actions.push(CanvasAction::StartVm(id));
@@ -757,6 +776,9 @@ pub fn show(
                 }
                 if !ends.is_empty() {
                     ui.separator();
+                }
+                if menu_item(ui, "Feltest: dra ur kabeln…", true) {
+                    actions.push(CanvasAction::Faulttest(crate::faulttest::Fault::Cable(id)));
                 }
                 if menu_item(ui, "Ta bort kabel", true) {
                     topo.remove_link(id);
@@ -833,6 +855,14 @@ pub fn show(
                 Stroke::new(width, if selected { accent } else { blue }),
                 9.0 * z.max(0.6),
                 5.0 * z.max(0.6),
+            ));
+        } else if l.is_radio() {
+            // Trådlöst: prickad linje.
+            painter.extend(Shape::dashed_line(
+                &poly.pts,
+                Stroke::new(width, if selected { accent } else { color }),
+                2.0 * z.max(0.6),
+                6.0 * z.max(0.6),
             ));
         } else if crate::vpn::link_is_tunnel(topo, l) {
             // Kabeln mellan två VPN-gateways är tunneln: streckad och lila.
@@ -1738,6 +1768,26 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
                 pts.push(c + vec2(r * a.cos(), h * 0.2 + r * a.sin()));
             }
             painter.add(Shape::line(pts, st));
+        }
+        Appliance::Accesspunkt => {
+            // En dosa med antenn och radiovågor.
+            let s = rect.width().min(rect.height());
+            let c = rect.center();
+            let st = Stroke::new((s * 0.055).max(1.2), color);
+            let body = Rect::from_center_size(c + vec2(0.0, s * 0.2), vec2(s * 0.66, s * 0.22));
+            painter.rect_stroke(body, CornerRadius::same(3), st, StrokeKind::Middle);
+            painter.circle_filled(c + vec2(-s * 0.2, s * 0.2), s * 0.035, color);
+            let top = c - vec2(0.0, s * 0.08);
+            painter.line_segment([c + vec2(0.0, s * 0.09), top], st);
+            for r in [0.13_f32, 0.24] {
+                let pts = (0..=10)
+                    .map(|k| {
+                        let a = std::f32::consts::PI * (1.22 + 0.056 * k as f32);
+                        top + vec2(r * s * a.cos(), r * s * a.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, st));
+            }
         }
         Appliance::Overvakning => {
             // En dator med en pulskurva: övervakningen.

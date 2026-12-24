@@ -19,6 +19,7 @@ impl App {
                 CanvasAction::CapturePcap { link, at } => self.capture_pcap_dialog(link, Some(at)),
                 CanvasAction::StartVm(n) => self.vm_start(n, None),
                 CanvasAction::FollowPath(n) => self.open_trace_from(n),
+                CanvasAction::Speedtest(n) => self.speed.win.open_from(Some(n)),
                 CanvasAction::AnimatePing(n) => self.open_flow_from(n),
                 CanvasAction::AskAi(n) => {
                     if let Some(name) = self.topo.node(n).map(|n| n.name.clone()) {
@@ -27,6 +28,7 @@ impl App {
                         ));
                     }
                 }
+                CanvasAction::Faulttest(f) => self.ft.open_with(Some(f)),
                 CanvasAction::Ping(n) => {
                     self.ping = Some(PingDlg {
                         node: n,

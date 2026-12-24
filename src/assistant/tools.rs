@@ -2,15 +2,14 @@
 //! (`mcp::tools`), men svaren kommer från programmet självt, och allt som går
 //! tillbaka till AI:n rensas från hemligheter.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use super::endpoint;
 use super::mask;
+use super::tutor;
 use crate::control::{Request, Response};
-use crate::model::Topology;
 
 /// Programmets svar och de hemligheter som fanns i ritningen när det gavs.
 pub struct ToolReply {
@@ -33,22 +32,50 @@ Du är den inbyggda assistenten i Nätlabb och pratar med användaren i en panel
 
 pub struct Tools {
     host: Host,
-    /// Alla hemligheter som setts i samtalet, så att även borttagna stryks.
-    seen: Mutex<BTreeSet<String>>,
+    masker: mask::Masker,
+    /// Handledarläget: bara läsa och prova, och svaren säger inte vad som är fel.
+    tutor: bool,
 }
 
 impl Tools {
     pub fn new(host: Host) -> Tools {
         Tools {
             host,
-            seen: Mutex::new(BTreeSet::new()),
+            masker: mask::Masker::default(),
+            tutor: false,
         }
+    }
+
+    pub fn tutor(mut self, on: bool) -> Tools {
+        self.tutor = on;
+        self
+    }
+
+    pub fn is_tutor(&self) -> bool {
+        self.tutor
+    }
+
+    /// Verktygen den här motorn får.
+    pub fn list(&self) -> Vec<Value> {
+        if self.tutor {
+            tutor::tools()
+        } else {
+            crate::mcp::tools()
+        }
+    }
+
+    /// Ett MCP-meddelande mot de här verktygen.
+    pub fn handle(&self, msg: &Value) -> Option<Value> {
+        crate::mcp::handle_with(msg, &|r| self.call(r), &|| self.list())
     }
 
     /// Bakändan till `mcp::handle`.
     pub fn call(&self, req: &Request) -> anyhow::Result<Response> {
         // Utan sekretessregler skickas ingenting.
         let redactor = endpoint::redactor().map_err(anyhow::Error::msg)?;
+        if self.tutor && !tutor::allows(req) {
+            anyhow::bail!(tutor::REFUSED);
+        }
         if let Request::Edit { edits } | Request::ProposeEdits { edits, .. } = req {
             mask::refuse_hidden(edits).map_err(anyhow::Error::msg)?;
         }
@@ -56,24 +83,10 @@ impl Tools {
             mut response,
             secrets,
         } = (self.host)(req.clone());
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        seen.extend(secrets);
-        // Ritningen: töm fälten innan något annat.
-        if let Some(t) = response.data.get_mut("topology") {
-            match serde_json::from_value::<Topology>(t.clone()) {
-                Ok(mut topo) => {
-                    seen.extend(mask::secrets(&topo));
-                    mask::topology(&mut topo);
-                    *t = serde_json::to_value(topo)?;
-                }
-                // Hellre ingen ritning än en orensad.
-                Err(_) => *t = Value::Null,
-            }
+        self.masker.response(&mut response, secrets, &redactor)?;
+        if self.tutor {
+            tutor::filter(req, &mut response);
         }
-        let known: Vec<String> = seen.iter().cloned().collect();
-        drop(seen);
-        response.message = mask::text(&response.message, &known, &redactor);
-        mask::json(&mut response.data, &known, &redactor);
         Ok(response)
     }
 
@@ -81,7 +94,7 @@ impl Tools {
     pub fn run(&self, name: &str, args: &Value) -> (String, bool) {
         let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": args}});
-        let reply = crate::mcp::handle(&msg, &|r| self.call(r)).unwrap_or_default();
+        let reply = self.handle(&msg).unwrap_or_default();
         match reply.get("result") {
             Some(r) => (
                 r["content"][0]["text"].as_str().unwrap_or_default().to_string(),
@@ -126,16 +139,24 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_troubleshoot" => format!("Letar efter fel kring {dev}"),
         "natlabb_reset_port" => format!("Återställer porten {} i {dev}", s("iface")),
         "natlabb_check" => "Kontrollerar ritningen".into(),
+        "natlabb_grade" => "Rättar din lösning".into(),
         "natlabb_build" => "Bygger nätet".into(),
         "natlabb_teardown" => "River nätet".into(),
+        "natlabb_faulttest" => "Gör ett feltest".into(),
         "natlabb_diagnose" => format!("Kör {} i {dev}", s("command")),
         "natlabb_start_vm" => format!("Startar {dev}"),
+        "natlabb_speedtest" => format!("Mäter hastigheten från {} till {}", s("from"), s("to")),
         "natlabb_azure_status" => "Kontrollerar Azure".into(),
         "natlabb_azure_list_vms" => "Listar VM:ar i Azure".into(),
         "natlabb_azure_connect" => format!("Ansluter {dev} till Azure"),
         "natlabb_azure_disconnect" => format!("Kopplar från {dev} i Azure"),
         "natlabb_azure_power" => format!("Startar eller stänger av VM:en bakom {dev}"),
         "natlabb_list_containers" => "Listar containrar".into(),
+        "natlabb_export" => format!("Exporterar ritningen ({})", s("format")),
+        "natlabb_snapshot_save" => format!("Sparar ögonblicksbilden {}", s("name")),
+        "natlabb_snapshot_list" => "Listar ögonblicksbilderna".into(),
+        "natlabb_snapshot_diff" => format!("Jämför med ögonblicksbilden {}", s("a")),
+        "natlabb_snapshot_restore" => format!("Återställer ögonblicksbilden {}", s("name")),
         other => format!("Kör {other}"),
     }
 }
@@ -144,6 +165,8 @@ pub fn label(name: &str, args: &Value) -> String {
 mod tests {
     use super::*;
     use crate::assistant::mask::tests::lab_with_secrets;
+    use crate::model::Topology;
+    use std::sync::Mutex;
 
     pub(crate) fn host(t: Topology) -> (Arc<Tools>, Arc<Mutex<Vec<Request>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));

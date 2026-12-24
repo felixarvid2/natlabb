@@ -11,6 +11,7 @@ use crate::assistant::keys::Keys;
 use crate::assistant::providers::Provider;
 use crate::assistant::settings::{EngineKind, Settings};
 use crate::assistant::tools::{Host, ToolReply, Tools};
+use crate::assistant::tutor;
 use crate::assistant::{Engine, EngineSpec, Event as EngineEvent, QuestionKind, api, endpoint, keys, mask};
 use crate::control::{self, Edit, Origin, Pending, Request, Response};
 
@@ -182,7 +183,7 @@ impl App {
         }
     }
 
-    fn asst_secrets(&self) -> Vec<String> {
+    pub(super) fn asst_secrets(&self) -> Vec<String> {
         let mut v = mask::secrets(&self.topo);
         if let Some(a) = &self.applied {
             v.extend(mask::secrets(a));
@@ -205,6 +206,7 @@ impl App {
         let max = (ui.available_width() - 270.0 - 200.0).max(300.0);
         let mut actions = Vec::new();
         let exam = self.acad.win.exam_active();
+        self.asst.panel.tutor = self.prefs.assistant_tutor;
         let shown = egui::Panel::right("assistant")
             .resizable(true)
             .frame(frame.inner_margin(egui::Margin::symmetric(12, 8)))
@@ -267,6 +269,15 @@ impl App {
             PanelAction::RemoveKey => self.asst_key(false),
             PanelAction::ListModels => self.asst_models(ctx),
             PanelAction::Test => self.asst_test(ctx),
+            PanelAction::Tutor(on) => self.asst_set_tutor(on),
+            PanelAction::Hint => {
+                let level = (self.asst.panel.hint_level + 1).min(3);
+                if !self.asst.panel.conv.busy() {
+                    self.asst.panel.hint_level = level;
+                    self.asst_send_as(ctx, "Ge mig en ledtråd", &tutor::hint_prompt(level));
+                }
+            }
+            PanelAction::Grade => self.asst_send_as(ctx, "Rätta min lösning", tutor::GRADE_PROMPT),
         }
     }
 
@@ -281,10 +292,21 @@ impl App {
         self.asst.panel.conv.status = crate::assistant::Status::Off;
     }
 
+    /// Verktyg och instruktion sätts när motorn startar, så bytet börjar ett
+    /// nytt samtal: det gamla kan redan ha sagt svaren.
+    pub(super) fn asst_set_tutor(&mut self, on: bool) {
+        if self.prefs.assistant_tutor != on {
+            self.prefs.assistant_tutor = on;
+            self.asst.panel.tutor = on;
+            self.asst_reset();
+        }
+    }
+
     pub(super) fn asst_reset(&mut self) {
         self.asst_drop_engine();
         self.asst.panel.conv.clear();
         self.asst.panel.build_no_ask = false;
+        self.asst.panel.hint_level = 0;
         self.asst.snapshots.clear();
     }
 
@@ -394,6 +416,11 @@ impl App {
     }
 
     fn asst_send(&mut self, ctx: &egui::Context, text: &str) {
+        self.asst_send_as(ctx, text, text);
+    }
+
+    /// `shown` visas i samtalet, `text` skickas.
+    fn asst_send_as(&mut self, ctx: &egui::Context, shown: &str, text: &str) {
         self.asst_load();
         if self.acad.win.exam_active() || self.asst.panel.conv.busy() {
             return;
@@ -406,13 +433,14 @@ impl App {
                 Err(e) => {
                     self.asst.panel.show_settings = true;
                     self.asst.panel.form.status = Some(Err(e));
-                    self.asst.panel.input = text.to_string();
+                    self.asst.panel.input = shown.to_string();
                     return;
                 }
             };
             self.asst.generation += 1;
             let generation = self.asst.generation;
-            let tools = Arc::new(Tools::new(host(self.asst.tx.clone(), generation, ctx.clone())));
+            let tools = Tools::new(host(self.asst.tx.clone(), generation, ctx.clone()));
+            let tools = Arc::new(tools.tutor(self.prefs.assistant_tutor));
             let (tx, repaint) = (self.asst.tx.clone(), ctx.clone());
             self.asst.engine = Some(Engine::start(spec, tools, move |e| {
                 let _ = tx.send(Msg::Engine(generation, e));
@@ -424,16 +452,23 @@ impl App {
             Selection::Node(n) => self.topo.node(n).map(|n| n.name.clone()).into_iter().collect(),
             _ => Vec::new(),
         };
-        let context = assistant_panel::context_line(
+        let mut context = assistant_panel::context_line(
             &self.topo,
             self.asst_built(),
             self.mode == Mode::Direct,
-            self.prefs.assistant_mode,
+            if self.prefs.assistant_tutor {
+                assistant_panel::EditMode::Read
+            } else {
+                self.prefs.assistant_mode
+            },
             &selected,
         );
+        if self.prefs.assistant_tutor {
+            context.push_str(" [Handledarläge]");
+        }
         let secrets = self.asst_secrets();
         let command = self.asst.panel.conv.ask(
-            text,
+            shown,
             &format!("{context}\n{text}"),
             &secrets,
             endpoint::redactor(),
@@ -443,7 +478,7 @@ impl App {
         {
             e.send(c);
         }
-        if self.asst.panel.input.trim() == text {
+        if self.asst.panel.input.trim() == shown {
             self.asst.panel.input.clear();
         }
     }
@@ -461,6 +496,22 @@ impl App {
                         && let Some(e) = &self.asst.engine
                     {
                         e.send(c);
+                    }
+                    // Handledaren får inget utanför Nätlabbs läsande verktyg.
+                    if self.prefs.assistant_tutor
+                        && let Some(q) = self.asst.panel.conv.open_question()
+                        && matches!(q.kind, QuestionKind::Permission { .. })
+                    {
+                        let id = q.id;
+                        if let Some(c) = self
+                            .asst
+                            .panel
+                            .conv
+                            .answer_permission(id, crate::assistant::Choice::Deny)
+                            && let Some(e) = &self.asst.engine
+                        {
+                            e.send(c);
+                        }
                     }
                     if self.asst.panel.conv.open_question().is_some() {
                         self.prefs.ai_panel = true;
@@ -540,6 +591,9 @@ impl App {
     fn asst_request(&mut self, mut pending: Pending) {
         if let Origin::Assistant(slot) = &pending.origin {
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = self.asst_secrets();
+        }
+        if self.prefs.assistant_tutor && !tutor::allows(&pending.request) {
+            return pending.reply(answer(false, tutor::REFUSED));
         }
         if let Request::Edit { edits } | Request::ProposeEdits { edits, .. } = &mut pending.request {
             mask::keep_passwords(&self.topo, edits);
@@ -624,6 +678,11 @@ impl App {
                 self.topo.links.len()
             )),
             Request::Teardown => detail.push("Allt som byggts tas bort. Ritningen finns kvar.".into()),
+            Request::FaultTest { mellan, sekunder, .. } => detail.push(format!(
+                "Felet är kvar i {} s medan {} mäts, och återställs sedan.",
+                sekunder.unwrap_or(crate::faulttest::DEFAULT_SECS),
+                mellan.join(" och ")
+            )),
             _ => {}
         }
         if self.backend == Backend::DryRun {

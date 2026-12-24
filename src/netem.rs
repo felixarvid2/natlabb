@@ -153,18 +153,20 @@ pub fn parse_show(out: &str) -> Option<String> {
     Some(rest.split_once(' ')?.1.trim().to_string())
 }
 
-/// Har kärnan `sch_netem` (inbyggd, laddad eller som modul som går att ladda)?
+/// Har kärnan modulen (inbyggd, laddad eller som går att ladda)?
 /// Svaret sparas: frågan ställs vid varje kontroll av ritningen.
-pub fn kernel_has_netem() -> bool {
-    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn kernel_has(module: &'static str) -> bool {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<&str, bool>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     // Debian har `modprobe` i /usr/sbin, som saknas i en vanlig användares PATH.
-    *HAS.get_or_init(|| {
-        std::path::Path::new("/sys/module/sch_netem").exists()
+    *seen.entry(module).or_insert_with(|| {
+        std::path::Path::new("/sys/module").join(module).exists()
             || ["modprobe", "/usr/sbin/modprobe", "/sbin/modprobe"]
                 .iter()
                 .any(|m| {
                     std::process::Command::new(m)
-                        .args(["-n", "sch_netem"])
+                        .args(["-n", module])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -172,6 +174,10 @@ pub fn kernel_has_netem() -> bool {
                         .is_ok_and(|s| s.success())
                 })
     })
+}
+
+pub fn kernel_has_netem() -> bool {
+    kernel_has("sch_netem")
 }
 
 #[cfg(test)]

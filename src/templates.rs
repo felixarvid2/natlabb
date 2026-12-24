@@ -3,10 +3,11 @@
 use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
-    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind,
-    PortSecurity, PortSecurityAction, RaServer, Route, Service, ServiceEngine, ServiceKind, SubIface,
-    Topology, VlanMode, Vxlan, Zone,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, Mirror,
+    MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
+    Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
+use crate::qos::{Qos, QosClass, QosMatch, QosProto};
 
 pub struct Template {
     pub id: &'static str,
@@ -108,6 +109,12 @@ pub fn all() -> Vec<Template> {
             build: portsecurity,
         },
         Template {
+            id: "span",
+            title: "Portspegling till en IDS",
+            description: "En switch speglar två datorers trafik till en IDS som lyssnar på en egen port.",
+            build: span,
+        },
+        Template {
             id: "dot1x",
             title: "802.1X med RADIUS",
             description: "En switch där portarna kräver inloggning: en RADIUS-server, en dator med rätt lösenord och en med fel.",
@@ -150,6 +157,12 @@ pub fn all() -> Vec<Template> {
             build: ospf,
         },
         Template {
+            id: "tvaisp",
+            title: "Två internetleverantörer",
+            description: "En router med två internetlänkar, hälsokontroll och automatisk växling, och en regel som väljer länk efter port.",
+            build: two_isps,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -161,7 +174,56 @@ pub fn all() -> Vec<Template> {
             description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
             build: bgp,
         },
+        Template {
+            id: "qos",
+            title: "QoS: telefoni före nedladdning",
+            description: "En router med QoS på en kabel på 10 Mbit/s: samtalen går före när en dator laddar ner.",
+            build: qos_telefoni,
+        },
+        Template {
+            id: "tradlost",
+            title: "Trådlöst nät",
+            description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
+            build: tradlost,
+        },
     ]
+}
+
+/// Två trådlösa datorer och en kabelansluten server bakom en accesspunkt.
+fn tradlost() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [120.0, 80.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [320.0, 180.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [120.0, 300.0]);
+    let ap = t.add_appliance(Appliance::Accesspunkt, [520.0, 180.0]);
+    t.node_mut(ap).unwrap().name = "ap1".into();
+    let lr = t.add_link(sw1, r1);
+    set(&mut t, lr, r1, "eth0", Some("10.80.0.1/24"));
+    let ls = t.add_link(sw1, srv);
+    set(&mut t, ls, srv, "eth0", Some("10.80.0.10/24"));
+    let la = t.add_link(sw1, ap);
+    end(&mut t, la, ap).name = "eth0".into();
+    for (name, y) in [("pc1", 80.0), ("pc2", 300.0)] {
+        let pc = node(&mut t, NodeKind::Pc, name, [720.0, y]);
+        let l = t.add_link(pc, ap);
+        end(&mut t, l, pc).dhcp = true;
+    }
+    t.node_mut(r1).unwrap().ns.dhcp_servers = vec![DhcpServer {
+        iface: "eth0".into(),
+        pool_start: "10.80.0.100".into(),
+        pool_end: "10.80.0.150".into(),
+        gateway: "10.80.0.1".into(),
+        dns: Vec::new(),
+        lease_secs: 3600,
+    }];
+    t.name = "Trådlöst nät".into();
+    t.notes = "ap1 sänder nätet natlabb (WPA2, lösenord natlabb123) på kanal 6. pc1 och pc2 är \
+               trådlösa och får adress av r1. Starta nätet, se de anslutna datorerna i panelen för \
+               ap1 och pinga server (10.80.0.10) från pc1. Byt skydd till WPA3, eller ge pc2 fel \
+               lösenord på länken, och bygg igen. Radiokorten är simulerade (mac80211_hwsim); datorns \
+               egna wifi rörs inte."
+        .into();
+    t
 }
 
 fn node(t: &mut Topology, kind: NodeKind, name: &str, pos: [f32; 2]) -> NodeId {
@@ -184,6 +246,78 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     let i = end(t, link, node);
     i.name = name.into();
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+/// En telefon och en dator bakom en kabel på 10 Mbit/s, med QoS på routerns
+/// sida så att samtalen går före nedladdningen.
+fn qos_telefoni() -> Topology {
+    let mut t = Topology {
+        name: "QoS: telefoni före nedladdning".into(),
+        notes: "Kabeln mellan r1 och sw1 klarar 10 Mbit/s. Bygg nätet, välj Mät hastighet från \
+                server till dator (nedladdningen) och pinga samtidigt server från telefon: svaren \
+                går före i kön. Ta bort QoS under r1:s gränssnitt mot sw1, bygg igen och jämför."
+            .into(),
+        ..Topology::default()
+    };
+    let server = node(&mut t, NodeKind::Pc, "server", [600.0, 200.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [440.0, 200.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [280.0, 200.0]);
+    let phone = node(&mut t, NodeKind::Pc, "telefon", [120.0, 120.0]);
+    let pc = node(&mut t, NodeKind::Pc, "dator", [120.0, 280.0]);
+    let up = t.add_link(r1, server);
+    set(&mut t, up, r1, "eth0", Some("10.0.2.1/24"));
+    set(&mut t, up, server, "eth0", Some("10.0.2.10/24"));
+    let lan = t.add_link(r1, sw1);
+    set(&mut t, lan, r1, "eth1", Some("10.0.1.1/24"));
+    set(&mut t, lan, sw1, "v-r1", None);
+    for (n, name, addr) in [
+        (phone, "v-telefon", "10.0.1.10/24"),
+        (pc, "v-dator", "10.0.1.20/24"),
+    ] {
+        let l = t.add_link(n, sw1);
+        set(&mut t, l, n, "eth0", Some(addr));
+        set(&mut t, l, sw1, name, None);
+        t.node_mut(n).unwrap().ns.gateway = "10.0.1.1".into();
+    }
+    t.node_mut(server).unwrap().ns.gateway = "10.0.2.1".into();
+    t.link_mut(lan).unwrap().netem = Some(crate::netem::Netem {
+        rate_kbit: 10_000,
+        ..Default::default()
+    });
+    let matches = vec![
+        QosMatch {
+            proto: QosProto::Udp,
+            port: 5004,
+            ..Default::default()
+        },
+        QosMatch {
+            dscp: Some(46),
+            ..Default::default()
+        },
+        QosMatch {
+            proto: QosProto::Icmp,
+            ..Default::default()
+        },
+    ];
+    end(&mut t, lan, r1).qos = Some(Qos {
+        rate_kbit: 0,
+        classes: vec![
+            QosClass {
+                name: "telefoni".into(),
+                min_kbit: 2000,
+                priority: 0,
+                matches,
+                set_dscp: Some(46),
+                ..Default::default()
+            },
+            QosClass {
+                name: "nedladdning".into(),
+                priority: 6,
+                ..Default::default()
+            },
+        ],
+    });
+    t
 }
 
 /// Två switchar med LACP emellan, en dator på ena sidan och en server med två
@@ -229,7 +363,7 @@ fn tva_switchar() -> Topology {
         name: "Länkaggregering mot två switchar".into(),
         notes: "Servern srv1 har en kabel till vardera switchen i ett LACP-bond. Bygg nätet, \
                 pinga 10.0.0.10 från pc1 och pc2 och stäng av en av serverns kablar: trafiken \
-                fortsätter."
+                fortsätter. Nät, Feltest drar ur en kabel och mäter avbrottet."
             .into(),
         ..Topology::default()
     };
@@ -268,7 +402,8 @@ fn spanning_tree() -> Topology {
         name: "Spanning tree i en triangel".into(),
         notes: "Tre switchar i en ring med spanning tree. sw1 blir rot. Bygg nätet, vänta \
                 tio sekunder, markera en switch och se vilken port som är spärrad. Pinga \
-                10.0.0.2 från pc1 och stäng av kabeln som används."
+                10.0.0.2 från pc1 och stäng av kabeln som används. Nät, Feltest mäter hur länge \
+                det tar innan trafiken går den andra vägen."
             .into(),
         ..Topology::default()
     };
@@ -300,6 +435,90 @@ fn spanning_tree() -> Topology {
         set(&mut t, l, sw, port, None);
         set(&mut t, l, pc, "eth0", Some(addr));
     }
+    t
+}
+
+/// En router med två internetleverantörer: hälsokontroll mot en server på
+/// "internet", automatisk växling och en regel som skickar port 8080 genom
+/// den andra leverantören.
+fn two_isps() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [70.0, 180.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [70.0, 340.0]);
+    let sw = node(&mut t, NodeKind::Switch, "br0", [200.0, 260.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [330.0, 260.0]);
+    let isp1 = node(&mut t, NodeKind::Router, "isp1", [480.0, 140.0]);
+    let isp2 = node(&mut t, NodeKind::Router, "isp2", [480.0, 380.0]);
+    let net = node(&mut t, NodeKind::Switch, "br1", [620.0, 260.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [740.0, 260.0]);
+    let cables = [
+        (pc1, "eth0", Some("192.168.10.10/24"), sw, "v-pc1", None),
+        (pc2, "eth0", Some("192.168.10.11/24"), sw, "v-pc2", None),
+        (r1, "eth0", Some("192.168.10.1/24"), sw, "v-r1", None),
+        (
+            r1,
+            "eth1",
+            Some("203.0.113.2/30"),
+            isp1,
+            "eth0",
+            Some("203.0.113.1/30"),
+        ),
+        (
+            r1,
+            "eth2",
+            Some("203.0.113.6/30"),
+            isp2,
+            "eth0",
+            Some("203.0.113.5/30"),
+        ),
+        (isp1, "eth1", Some("198.51.100.1/24"), net, "v-isp1", None),
+        (isp2, "eth1", Some("198.51.100.2/24"), net, "v-isp2", None),
+        (srv, "eth0", Some("198.51.100.10/24"), net, "v-server", None),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, addr_a);
+        set(&mut t, l, b, ib, addr_b);
+    }
+    for pc in [pc1, pc2] {
+        t.node_mut(pc).unwrap().ns.gateway = "192.168.10.1".into();
+    }
+    // Servern svarar de maskerade adresserna genom rätt leverantör.
+    t.node_mut(srv).unwrap().ns.routes = [
+        ("203.0.113.0/30", "198.51.100.1"),
+        ("203.0.113.4/30", "198.51.100.2"),
+    ]
+    .map(|(dest, via)| Route {
+        dest: dest.into(),
+        via: via.into(),
+        ..Route::default()
+    })
+    .to_vec();
+    let uplink = |iface: &str, gateway: &str| crate::wan::Uplink {
+        iface: iface.into(),
+        gateway: gateway.into(),
+        check: "198.51.100.10".into(),
+        ..Default::default()
+    };
+    let n = t.node_mut(r1).unwrap();
+    n.ns.wan = Some(crate::wan::Wan {
+        uplinks: vec![uplink("eth1", "203.0.113.1"), uplink("eth2", "203.0.113.5")],
+        interval: 1,
+        ..Default::default()
+    });
+    n.ns.policy = vec![crate::wan::PolicyRule {
+        src: "192.168.10.0/24".into(),
+        proto: "tcp".into(),
+        port: 8080,
+        uplink: "eth2".into(),
+        ..Default::default()
+    }];
+    t.name = "Två internetleverantörer".into();
+    t.notes = "r1 har två internetleverantörer. Vakten pingar servern genom båda länkarna och använder \
+               eth1 så länge den svarar. Starta nätet, kör ping 198.51.100.10 från pc1 och stäng av eth1 \
+               på isp1: efter några sekunder går trafiken genom isp2, och tillbaka när eth1 slås på. \
+               Trafik till port 8080 går alltid genom isp2 enligt regeln."
+        .into();
     t
 }
 
@@ -341,7 +560,7 @@ fn ospf() -> Topology {
     t.notes = "r1, r2 och r3 kör OSPF och lär sig varandras nät utan statiska rutter. Starta nätet, \
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
-               att trafiken går via r3. Kräver paketet frr."
+               att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
         .into();
     t
 }
@@ -401,7 +620,8 @@ fn vrrp() -> Topology {
                eth0 på r1: r2 tar över och pingen fortsätter. Slå på det igen, så tar r1 tillbaka rollen. Båda \
                bevakar sin upplänk eth1, så r2 tar över även när bara upplänken går ner: prova att stänga av \
                eth0 på isp, som när en kabel dras ur. Liveinfon \
-               visar vem som är MASTER. Kräver paketet keepalived."
+               visar vem som är MASTER. Nät, Feltest kan stänga av r1 och mäta hur länge bytet tar. Kräver \
+               paketet keepalived."
         .into();
     t
 }
@@ -869,6 +1089,7 @@ fn foretagsnat() -> Topology {
         dest: dest.into(),
         via: via.into(),
         dev: String::new(),
+        vrf: String::new(),
     };
     // Rutter: rt1 och ids1 når innernätet och DMZ genom brandväggen.
     for (n, via) in [(rt1, "10.80.0.2"), (ids1, "10.80.10.2")] {
@@ -1036,6 +1257,40 @@ fn dot1x() -> Topology {
                har fel lösenord och når ingenting. Rätta lösenordet i inspektorn (välj kabeln) \
                eller med natlabb_edit set_interface dot1x_password, så öppnas porten. Portens \
                läge syns när kabeln är vald, och RADIUS-loggen under tjänsten på radius1."
+        .into();
+    t
+}
+
+/// En switch som speglar pc1:s trafik till en IDS som inte har någon adress.
+fn span() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let a = node(&mut t, NodeKind::Pc, "pc1", [160.0, 360.0]);
+    let b = node(&mut t, NodeKind::Pc, "pc2", [400.0, 360.0]);
+    let ids = t.add_appliance(Appliance::Ids, [640.0, 360.0]);
+    t.node_mut(ids).unwrap().name = "ids1".into();
+    for (n, addr) in [
+        (a, Some("10.70.0.10/24")),
+        (b, Some("10.70.0.20/24")),
+        (ids, None),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", addr);
+    }
+    t.node_mut(sw).unwrap().switch.mirrors = vec![Mirror {
+        sources: vec![MirrorSource {
+            port: "v-pc1".into(),
+            direction: MirrorDirection::Both,
+        }],
+        target: "v-ids1".into(),
+        keep_traffic: false,
+    }];
+    t.name = "Portspegling till en IDS".into();
+    t.notes = "br0 kopierar allt pc1 skickar och får till porten mot ids1, som lyssnar där utan \
+               adress. Pinga 10.70.0.20 från pc1 och öppna larmen i tjänsten på ids1: pingen går \
+               inte genom ids1 men larmar ändå. Målporten bär bara kopiorna."
         .into();
     t
 }
@@ -1224,6 +1479,7 @@ fn nordvik() -> Topology {
         vid,
         addrs: vec![addr.into()],
         mtu,
+        vrf: String::new(),
     };
     end(&mut t, l, r).vlans = vec![
         sub(10, "192.168.1.1/26", None),
@@ -1299,6 +1555,7 @@ fn lab_dhcp() -> Topology {
         vid,
         addrs: vec![addr.into()],
         mtu: None,
+        vrf: String::new(),
     };
     end(&mut t, lr, r).vlans = vec![sub(10, "192.168.10.1/24"), sub(20, "192.168.20.1/24")];
 
@@ -1389,6 +1646,7 @@ fn dualstack() -> Topology {
         dest: dest.into(),
         via: via.into(),
         dev: String::new(),
+        vrf: String::new(),
     };
     let n = t.node_mut(r1).unwrap();
     n.ns.forwarding = true;
@@ -1447,6 +1705,7 @@ mod tests {
                 "vpn",
                 "overvakning",
                 "portsecurity",
+                "span",
                 "dot1x",
                 "bond",
                 "mlag",
@@ -1454,8 +1713,11 @@ mod tests {
                 "foretagsnat",
                 "dualstack",
                 "ospf",
+                "tvaisp",
                 "vrrp",
-                "bgp"
+                "bgp",
+                "qos",
+                "tradlost"
             ]
         );
     }

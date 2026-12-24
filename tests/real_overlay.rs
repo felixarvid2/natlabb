@@ -90,11 +90,13 @@ fn router_on_a_stick_with_vlan_subinterfaces() {
             vid: 10,
             addrs: vec!["10.64.10.1/24".into()],
             mtu: None,
+            vrf: String::new(),
         },
         SubIface {
             vid: 20,
             addrs: vec!["10.64.20.1/24".into()],
             mtu: None,
+            vrf: String::new(),
         },
     ];
     let mut lab = Lab::new();

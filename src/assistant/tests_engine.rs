@@ -521,3 +521,47 @@ fn goose_far_verktygen_och_ansluter_igen() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn handledaren_far_egen_instruktion_och_kan_inte_andra() {
+    let (url, seen) = fake_model(|n| {
+        Reply::Stream(match n {
+            0 => call_chunks(
+                "c1",
+                "natlabb_edit",
+                &json!({"edits": [{"op": "add_device", "kind": "pc", "name": "nypc"}]}),
+            ),
+            1 => call_chunks("c2", "natlabb_grade", &json!({})),
+            _ => vec![text_chunk("Vad ser du?"), done_chunk("stop")],
+        })
+    });
+    let lab = Arc::new(Mutex::new(Lab::default()));
+    let tools = Arc::new(Tools::new(file_host::host(lab.clone())).tutor(true));
+    let (tx, rx) = channel();
+    let engine = Engine::start(direct(&url, None), tools, move |e| {
+        let _ = tx.send(e);
+    });
+    rx.recv().unwrap();
+    engine.send(Command::Prompt(super::tutor::GRADE_PROMPT.into()));
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::TurnEnded => break,
+            Event::PromptFailed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert!(lab.lock().unwrap().topo.nodes.is_empty());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].body["messages"][0]["content"], super::tutor::INSTRUCTIONS);
+    let names: Vec<&str> = seen[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"natlabb_grade") && !names.contains(&"natlabb_edit"));
+    assert!(!names.contains(&"natlabb_build") && !names.contains(&"natlabb_troubleshoot"));
+    let messages = seen[2].body["messages"].as_array().unwrap();
+    assert!(messages[3]["content"].as_str().unwrap().starts_with("Fel:"));
+    assert!(messages[5]["content"].as_str().unwrap().contains("kriterier"));
+}

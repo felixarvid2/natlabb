@@ -41,6 +41,8 @@ mod direct;
 mod features;
 #[path = "../live_feat.rs"]
 mod live_feat;
+#[path = "../speedtest_feat.rs"]
+mod speedtest_feat;
 #[path = "../trace_feat.rs"]
 mod trace_feat;
 #[path = "../updater.rs"]
@@ -51,7 +53,9 @@ mod assistant;
 mod build;
 mod dialogs;
 mod events;
+mod faulttest;
 mod helpers;
+mod interop;
 mod jobs;
 mod keyboard;
 mod menu;
@@ -59,6 +63,7 @@ mod overview;
 mod panel_actions;
 mod persistence;
 mod report_export;
+mod snapshots;
 mod state;
 mod toolbar;
 mod transaction;
@@ -105,10 +110,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        let changed_since_build = self.applied.as_ref().map_or_else(
-            || !self.topo.nodes.is_empty(),
-            |a| !direct::same_net(a, &self.topo),
-        );
+        let changed_since_build = self
+            .applied
+            .as_ref()
+            .map_or(!self.topo.nodes.is_empty(), |a| !direct::same_net(a, &self.topo));
 
         let panel = egui::Frame::side_top_panel(ui.style());
         egui::Panel::top("menu")
@@ -222,6 +227,8 @@ impl eframe::App for App {
         self.tx_dialogs(&ctx);
         self.journal_window(&ctx);
         self.report_dialog(&ctx);
+        self.snapshot_windows(&ctx);
+        self.interop_dialog(&ctx);
         self.direct_dialogs(&ctx);
         self.update_windows(&ctx);
         self.poll_update(&ctx);
@@ -241,11 +248,13 @@ impl eframe::App for App {
         self.assistant_tick(&ctx);
         self.exam_guard();
         self.trace_windows(&ctx);
+        self.speedtest_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
         self.ct_windows(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
+        self.faulttest_windows(&ctx);
         self.academy_windows(&ctx);
         self.overview_windows(&ctx);
 

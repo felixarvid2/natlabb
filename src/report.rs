@@ -76,8 +76,65 @@ pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()>
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    std::fs::write(out, html(t, &crate::exam::local_time(now)))
-        .with_context(|| format!("kunde inte skriva {}", out.display()))
+    let mut text = html(t, &crate::exam::local_time(now));
+    // Sparade feltest som användaren har valt att ta med.
+    if let Some(lab) = lab {
+        let saved = crate::faulttest::load_saved(lab)?;
+        if let Some(part) = fault_tests(&saved)
+            && let Some(at) = text.rfind("</body>")
+        {
+            text.insert_str(at, &part);
+        }
+    }
+    std::fs::write(out, text).with_context(|| format!("kunde inte skriva {}", out.display()))
+}
+
+/// Avsnittet om feltest, om någon sparad körning ska med.
+fn fault_tests(saved: &[crate::faulttest::Saved]) -> Option<String> {
+    let chosen: Vec<_> = saved.iter().filter(|s| s.in_report).collect();
+    if chosen.is_empty() {
+        return None;
+    }
+    let mut o = String::from("<h2>Feltest</h2>\n");
+    for s in chosen {
+        let run = &s.run;
+        let _ = writeln!(o, "<h3>{}</h3>", esc(&s.name));
+        let _ = writeln!(
+            o,
+            "<p>{} i {} s, {}.</p>",
+            esc(&run.faults.join(" och ")),
+            run.seconds,
+            esc(&crate::exam::local_time(s.when))
+        );
+        let rows: Vec<Vec<String>> = run
+            .directions
+            .iter()
+            .map(|d| {
+                vec![
+                    d.title(),
+                    format!("{} av {}", d.lost, d.sent),
+                    d.duplicates.to_string(),
+                    format!("{:.1} s", d.outage).replace('.', ","),
+                    if d.returned { "ja" } else { "nej" }.to_string(),
+                ]
+            })
+            .collect();
+        table(
+            &mut o,
+            &[
+                "Riktning",
+                "Förlorade paket",
+                "Dubbletter",
+                "Avbrott",
+                "Tillbaka trots felet",
+            ],
+            &rows,
+        );
+        for v in &run.verdict {
+            let _ = writeln!(o, "<p>{}</p>", esc(v));
+        }
+    }
+    Some(o)
 }
 
 // ---------------------------------------------------------------- tillåtna värden
@@ -300,6 +357,39 @@ fn addresses(o: &mut String, t: &Topology) {
         &["Kabel från", "Till", "Egenskaper åt varje håll"],
         &cables,
     );
+    let speed = |k: u32, zero: &str| {
+        if k == 0 {
+            zero.to_string()
+        } else {
+            format!("{k} kbit/s")
+        }
+    };
+    let mut queues: Vec<Vec<String>> = Vec::new();
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(q) = &ep.iface.qos else { continue };
+            for c in &q.classes {
+                let matches: Vec<String> = c.matches.iter().map(|m| m.label()).collect();
+                queues.push(vec![
+                    format!("{} {}", node_name(t, ep.node), ifname(t, ep, peer)),
+                    c.name.clone(),
+                    speed(c.min_kbit, "ingen"),
+                    speed(c.max_kbit, "hela länken"),
+                    c.priority.to_string(),
+                    if matches.is_empty() {
+                        "övrig trafik".into()
+                    } else {
+                        matches.join("; ")
+                    },
+                ]);
+            }
+        }
+    }
+    table(
+        &mut b,
+        &["QoS på", "Klass", "Garanterat", "Högst", "Prioritet", "Trafik"],
+        &queues,
+    );
     let bonds: Vec<Vec<String>> = crate::bond::groups(t)
         .iter()
         .filter_map(|g| {
@@ -332,6 +422,45 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    let mirrors: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch())
+        .flat_map(|n| {
+            n.switch.mirrors.iter().map(move |m| {
+                let sources: Vec<String> = m
+                    .sources
+                    .iter()
+                    .map(|s| format!("{} ({})", s.port, s.direction.label()))
+                    .collect();
+                vec![n.name.clone(), sources.join(", "), m.target.clone()]
+            })
+        })
+        .collect();
+    table(&mut b, &["Portspegling på", "Källportar", "Målport"], &mirrors);
+    let snooping: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch())
+        .filter_map(|n| {
+            let s = n.switch.snooping.as_ref()?;
+            Some(vec![
+                n.name.clone(),
+                s.trusted.join(", "),
+                s.rate_limit
+                    .map_or_else(|| "ingen".into(), |r| format!("{r} per sekund")),
+            ])
+        })
+        .collect();
+    table(
+        &mut b,
+        &[
+            "DHCP snooping och ARP-inspektion",
+            "Betrodda portar",
+            "Takbegränsning",
+        ],
+        &snooping,
+    );
     section(o, "Adressplan", b);
 }
 
@@ -367,13 +496,17 @@ fn vlans(o: &mut String, t: &Topology) {
 fn ospf(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in t.nodes.iter().filter(|n| n.is_l3()) {
-        let Some(ospf) = &n.ns.routing.ospf else { continue };
-        for i in &ospf.ifaces {
+        let instances = crate::vrf::instances(n);
+        for (vrf, ospf, i) in instances
+            .into_iter()
+            .filter_map(|(vrf, o, _)| Some((vrf, o?)))
+            .flat_map(|(vrf, o)| o.ifaces.iter().map(move |i| (vrf, o, i)))
+        {
             rows.push(vec![
-                n.name.clone(),
+                with_vrf(&n.name, vrf),
                 addr(&ospf.router_id).unwrap_or_else(|| {
                     // Utan IPv4 härleds id:t, så det visas.
-                    crate::frr::router_id(t, n)
+                    crate::frr::router_id_in(t, n, "", vrf)
                         .filter(|id| *id == crate::frr::derived_router_id(n))
                         .map_or_else(|| "automatiskt".into(), |id| format!("{id} (härlett)"))
                 }),
@@ -419,14 +552,74 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// PPPoE: kunder och leverantörer, utan lösenord.
+fn pppoe(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        if let Some(c) = &n.ns.pppoe {
+            rows.push(vec![
+                n.name.clone(),
+                "kund".into(),
+                name(&c.iface).unwrap_or_default(),
+                name(&c.username).unwrap_or_default(),
+                if c.no_nat {
+                    "ingen NAT".into()
+                } else {
+                    "NAT ut genom ppp0".into()
+                },
+            ]);
+        }
+        if let Some(s) = &n.ns.pppoe_server {
+            let users: Vec<String> = s.accounts.iter().filter_map(|a| name(&a.name)).collect();
+            rows.push(vec![
+                n.name.clone(),
+                "leverantör".into(),
+                name(&s.iface).unwrap_or_default(),
+                users.join(", "),
+                format!(
+                    "adress {}, pool från {} ({} st)",
+                    addr(&s.local).unwrap_or_default(),
+                    addr(&s.pool_start).unwrap_or_default(),
+                    s.pool_size
+                ),
+            ]);
+        }
+    }
+    rows
+}
+
+/// Accesspunkter och deras trådlösa datorer, utan lösenord.
+fn wifi(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        let Some(c) = &n.ns.ap else { continue };
+        let clients: Vec<String> = crate::wifi::stations(t, n.id)
+            .iter()
+            .filter_map(|s| name(&s.node.name))
+            .collect();
+        rows.push(vec![
+            n.name.clone(),
+            name(&c.ssid).unwrap_or_default(),
+            c.security.label().into(),
+            c.channel.to_string(),
+            c.vlan.map(|v| v.to_string()).unwrap_or_default(),
+            clients.join(", "),
+        ]);
+    }
+    rows
+}
+
 /// BGP-grannarna per router.
 fn bgp(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in t.nodes.iter().filter(|n| n.is_l3()) {
-        let Some(bgp) = &n.ns.routing.bgp else { continue };
-        for p in &bgp.neighbors {
+        for (vrf, bgp, p) in crate::vrf::instances(n)
+            .into_iter()
+            .filter_map(|(vrf, _, b)| Some((vrf, b?)))
+            .flat_map(|(vrf, b)| b.neighbors.iter().map(move |p| (vrf, b, p)))
+        {
             rows.push(vec![
-                n.name.clone(),
+                with_vrf(&n.name, vrf),
                 bgp.asn.to_string(),
                 addr(&p.address).unwrap_or_default(),
                 p.remote_as.to_string(),
@@ -454,6 +647,82 @@ fn rip(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// Enhetens namn, med VRF:en efter när det inte är den vanliga tabellen.
+fn with_vrf(node: &str, vrf: &str) -> String {
+    if vrf.is_empty() {
+        node.to_string()
+    } else {
+        format!("{node} (VRF {vrf})")
+    }
+}
+
+/// En rad per VRF: tabellen och gränssnitten i den.
+fn vrfs(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        for (vrf, table) in crate::vrf::tables(n) {
+            let ifaces: Vec<String> = crate::vrf::ifaces(t, n)
+                .into_iter()
+                .filter(|x| x.1 == vrf)
+                .filter_map(|x| name(&x.0))
+                .collect();
+            rows.push(vec![
+                n.name.clone(),
+                name(vrf).unwrap_or_default(),
+                table.to_string(),
+                ifaces.join(", "),
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per internetlänk, den föredragna först.
+fn uplinks(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        let Some(w) = &n.ns.wan else { continue };
+        for (i, u) in w.uplinks.iter().enumerate() {
+            rows.push(vec![
+                n.name.clone(),
+                name(&u.iface).unwrap_or_default(),
+                addr(&u.gateway).unwrap_or_default(),
+                addr(&u.check).unwrap_or_default(),
+                if w.balance {
+                    format!("delar lasten, vikt {}", u.weight.max(1))
+                } else {
+                    format!("nummer {}", i + 1)
+                },
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per regel för policybaserad routing.
+fn policy(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        for r in &n.ns.policy {
+            let any = |v: Option<String>| v.unwrap_or_else(|| "alla".into());
+            let port = match (r.proto.as_str(), r.port) {
+                ("", _) => "alla".into(),
+                (p, 0) => name(p).unwrap_or_default(),
+                (p, port) => format!("{}/{port}", name(p).unwrap_or_default()),
+            };
+            rows.push(vec![
+                n.name.clone(),
+                any(addr(&r.src)),
+                any(addr(&r.dst)),
+                port,
+                any(name(&r.iif)),
+                name(&r.uplink).or_else(|| addr(&r.via)).unwrap_or_default(),
+            ]);
+        }
+    }
+    rows
+}
+
 fn routing(o: &mut String, t: &Topology) {
     let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
     for n in &t.nodes {
@@ -467,8 +736,9 @@ fn routing(o: &mut String, t: &Topology) {
                 }
             }
             for r in &n.ns.routes {
+                let dest = addr(&r.dest).unwrap_or_default();
                 add(
-                    addr(&r.dest).unwrap_or_default(),
+                    with_vrf(&dest, crate::vrf::effective(n, &r.vrf)),
                     addr(&r.via).unwrap_or_default(),
                     name(&r.dev).unwrap_or_default(),
                 );
@@ -574,6 +844,16 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(
         &mut b,
+        &["Enhet", "PPPoE", "Gränssnitt", "Användare", "Adresser"],
+        &pppoe(t),
+    );
+    table(
+        &mut b,
+        &["Accesspunkt", "SSID", "Skydd", "Kanal", "VLAN", "Datorer"],
+        &wifi(t),
+    );
+    table(
+        &mut b,
         &[
             "Enhet",
             "AS",
@@ -586,6 +866,17 @@ fn routing(o: &mut String, t: &Topology) {
         &bgp(t),
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
+    table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
+    table(
+        &mut b,
+        &["Enhet", "Internetlänk", "Gateway", "Provmål", "Ordning"],
+        &uplinks(t),
+    );
+    table(
+        &mut b,
+        &["Enhet", "Källa", "Mål", "Protokoll", "In på", "Ut genom"],
+        &policy(t),
+    );
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -889,35 +1180,19 @@ fn services(o: &mut String, t: &Topology) {
     section(o, "Tjänster", b);
 }
 
-/// Modellens hemligheter och fritext, att stryka ur felsökningens meddelanden.
+/// Modellens hemligheter (samma lista som för AI:n) och egen text som inte
+/// hör hemma i rapporten, längst först, att stryka ur felsökningens meddelanden.
 fn secrets(t: &Topology) -> Vec<String> {
-    let mut v = Vec::new();
-    for n in &t.nodes {
-        for s in &n.ns.services {
-            v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
-            v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
-            v.push(s.community.clone());
-            v.extend(s.accounts.iter().map(|a| a.password.clone()));
-            v.push(s.radius_secret.clone());
-        }
-        let neighbors = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
-        v.extend(neighbors.map(|x| x.password.clone()));
-        v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
-        v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
-        v.extend(n.container.command.iter().cloned());
-    }
-    for l in &t.links {
-        for ep in [&l.a, &l.b] {
-            v.extend(ep.iface.eap.iter().map(|e| e.password.clone()));
+    let mut v = crate::assistant::mask::secrets(t);
+    for s in t.nodes.iter().flat_map(|n| &n.ns.services) {
+        let own = [&s.ipsec_proposal, &s.page].into_iter();
+        for x in own.chain(s.ids_rules.iter().map(|r| &r.pattern)) {
+            let x = x.trim();
+            if x.chars().count() >= 4 {
+                v.push(x.to_string());
+            }
         }
     }
-    v.push(t.notes.clone());
-    // Standardlösenordet är ingen hemlighet, och mycket korta värden träffar vanlig text.
-    let mut v: Vec<String> = v
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.chars().count() >= 4 && s != "natlabb")
-        .collect();
     v.sort_by_key(|s| std::cmp::Reverse(s.len()));
     v
 }
@@ -1168,6 +1443,16 @@ mod tests {
             plant(&mut s.accounts[0].password, secret());
             plant(&mut s.radius_secret, secret());
         }
+        let mut neighbor = crate::frr::BgpNeighbor::default();
+        plant(&mut neighbor.password, secret());
+        t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
+            vrf: "kund".into(),
+            bgp: Some(crate::frr::Bgp {
+                neighbors: vec![neighbor],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
         let mut dot1x = crate::model::Dot1x {
             address: "10.0.0.250/24".into(),
             server: "10.0.0.99".into(),
@@ -1175,7 +1460,29 @@ mod tests {
         };
         plant(&mut dot1x.secret, secret());
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        {
+            let r = t.add_node(NodeKind::Router, [800.0, 0.0]);
+            let mut c = crate::pppoe::PppoeClient::default();
+            plant(&mut c.password, secret());
+            let mut a = crate::pppoe::PppoeAccount {
+                name: "anna".into(),
+                ..Default::default()
+            };
+            plant(&mut a.password, secret());
+            let mut ap = crate::wifi::ApConfig::default();
+            plant(&mut ap.password, secret());
+            let n = t.node_mut(r).unwrap();
+            n.ns.pppoe = Some(c);
+            n.ns.ap = Some(ap);
+            n.ns.pppoe_server = Some(crate::pppoe::PppoeServer {
+                accounts: vec![a],
+                ..Default::default()
+            });
+        }
+        let mut wifi = crate::wifi::WifiLogin::default();
+        plant(&mut wifi.password, secret());
         let l = t.add_link(sw, radius);
+        t.link_mut(l).unwrap().b.iface.wifi = Some(wifi);
         let mut login = crate::model::EapLogin {
             identity: "anna".into(),
             ..Default::default()
@@ -1251,6 +1558,7 @@ mod tests {
             dest: "10.9.0.0/24".into(),
             via: "10.0.0.3".into(),
             dev: String::new(),
+            vrf: String::new(),
         });
         t.node_mut(gw)
             .unwrap()

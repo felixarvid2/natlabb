@@ -88,6 +88,21 @@ Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** 
 
 För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
 
+## QoS
+
+Ett gränssnitt på en router, dator, värd eller tjänst kan ha **QoS** för det som skickas ut genom det (under gränssnittet i inspektorn). Varje klass har:
+
+- **Garanterat** och **Högst**: bandbredd i kbit/s.
+- **Prioritet** 0-7: 0 går först när klasserna delar på det som blir över.
+- **Villkor**: DSCP, protokoll (TCP, UDP, ICMP), port (käll- eller målport) och käll- eller måladress. Något av villkoren ska stämma, och den första klassen i listan som passar väljs.
+- **Märk DSCP**: sätter värdet på matchande IPv4-trafik.
+
+En klass utan villkor är standardklassen. Finns ingen får övrig trafik lägst prioritet. Prioritet märks bara där det bildas kö: har kabeln en bandbredd (se ovan) används den, annars anger du **Hastighet** på gränssnittet.
+
+Köerna byggs med HTB och `fq_codel`, och `flower`-filter väljer klass. Har kabeln fördröjning eller förlust läggs `netem` under varje klass i stället för `fq_codel`. Ändrar du klasserna byts bara köerna; varken kabeln eller enheten byggs om. Liveinfon visar byte och tappade paket per klass, liksom `sudo natlabb qos LAB.json`. En AI-klient sätter samma sak med `natlabb_edit` och `set_interface` (`qos`). QoS byggs inte på gränssnitt i ett bond eller på switchportar.
+
+Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skillnaden.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -163,6 +178,8 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | Brandvägg | Router med zoner och regler i nftables | [Brandvägg](#brandvägg) |
 | Linux-switch | Switch (brygga) med VLAN på portarna | [Linux-switch](#linux-switch-brygga) |
 | Port security | MAC-begränsning per switchport | [Port security](#port-security-på-switchar) |
+| Portspegling | Kopior av portarnas trafik till en målport | [Portspegling](#portspegling-span) |
+| DHCP snooping och ARP-inspektion | Skydd mot falska DHCP-servrar och ARP-förgiftning | [Snooping](#dhcp-snooping-och-arp-inspektion) |
 | Lastbalanserare | HAProxy eller Nginx framför flera webbservrar | [Lastbalanserare](#lastbalanserare) |
 | DNS-server | Bind9 eller dnsmasq med zoner och poster | [DNS-server](#dns-server) |
 | Webbserver | Nginx eller Apache | [Webbserver](#webbserver-tjänster) |
@@ -209,6 +226,53 @@ Inspektorn visar portens läge, de statiska, sticky och dynamiska adresserna, an
 **Felsök nätet** rapporterar en port som port security har stängt av, med den främmande MAC-adressen som orsak och ett förslag att lägga den bland de tillåtna. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_interface`: `port_security`, `port_security_max_macs`, `port_security_allowed`, `port_security_sticky` och `port_security_action`, och återställa en port med `natlabb_reset_port`. I terminalen gör `sudo natlabb port-reset FIL SWITCH PORT` samma sak.
 
 Mallen **Port security på en switch** har två datorer på en switch där varje port bara får använda en MAC-adress. Riktigt test i `tests/real_l2_l3.rs` visar att en inlärd dator når nätet, att en annan MAC stoppas och att avstängning stänger porten.
+
+## Portspegling (SPAN)
+
+En switch kan kopiera trafiken på valda portar till en målport, till exempel till en IDS eller en dator som fångar paket. Markera switchen och välj **+ Spegling** i högerpanelen:
+
+- **Källportar:** en eller flera portar, var för sig **in** (det switchen tar emot), **ut** (det den skickar) eller **in och ut**. Ett bond speglas som en port, och det räcker att ange en av kablarna.
+- **Målport:** bär bara kopiorna. På en Linuxbrygga kan **Vanlig trafik också** slås på; Open vSwitch reserverar alltid målporten.
+- Flera sessioner kan finnas på samma switch, och en källport kan speglas till flera mål.
+
+En Linuxbrygga bygger speglingen med `tc` (`matchall` och `mirred mirror` på portens `clsact`-kö) och spärrar målporten med nftables (`bridge natlabb_span_<id>`). Open vSwitch får en `Mirror`-post per session. Speglingen går att ha samtidigt med 802.1X (samma `clsact`-kö, EAPOL flyttas före kopieringen) och kabelegenskaper. Ändras bara sessionerna byggs bara speglingen om, och tas den bort återställs portarna. Inspektorn visar hur många ramar och byte som har skickats ut på målporten.
+
+En **IDS** i IDS-läge kan lyssna på en speglad port: dra en kabel från målporten till ett eget gränssnitt i IDS-enheten, ge det ingen adress och välj det under **Lyssnar på**. Gränssnittet blir promiskuöst, utan ARP och IPv6. En IPS kan inte lyssna på en speglad port.
+
+Valideringen stoppar en målport som också är källport, ligger i ett bond, går till en annan switch eller en brygga i en värd (loop), kräver 802.1X eller är mål för två sessioner.
+
+Begränsningar: Trafik mellan två källportar som båda speglas **in och ut** kommer fram två gånger till målporten (en gång när den går in och en gång när den går ut), som på en riktig switch. Ramar som 802.1X eller port security sedan kastar speglas ändå på vägen in i en Linuxbrygga. Spegling till en annan switch (RSPAN) finns inte.
+
+En AI-assistent sätter samma sak med `natlabb_edit` och `set_device` `mirrors`: `[{"sources":[{"port":"v-pc1","direction":"both"}],"target":"v-ids1"}]`. Mallen **Portspegling till en IDS** har två datorer, en switch och en IDS utan adress. Riktigt test: `tests/real_span.rs`.
+
+## DHCP snooping och ARP-inspektion
+
+Markera switchen och slå på **DHCP snooping och ARP-inspektion**. Varje port är betrodd eller obetrodd. Betrodda är portarna mot DHCP-servern, DHCP-reläet och upplänken; **Föreslå** kryssar i dem efter ritningen.
+
+På en obetrodd port:
+
+- kastas allt en DHCP-server skickar (OFFER, ACK, NAK), så att en falsk server aldrig får svara,
+- släpps ARP bara fram när avsändarens adresser stämmer med tabellen. ARP-sonder (avsändaradress `0.0.0.0`) släpps alltid.
+
+Tabellen har två delar:
+
+- **Utdelade adresser** lärs ur DHCP-svaren som kommer in på betrodda portar: MAC, IP, port, VLAN och lånetid. Förfrågan måste ha kommit från porten, med klientens egen MAC.
+- **Fasta adresser** tas ur ritningen: (port, IP) för allt som ligger bakom porten, även routrarnas virtuella VRRP-adresser. MAC-adresserna är okända innan nätet byggs, så för fasta adresser kontrolleras bara porten och IP-adressen.
+
+Lärandet sköts av tjänsten `natlabb snoopd` (en per switch, root, i `/run/natlabb/snoop/<id>/`). Dör den går bindningarna ut när lånen går ut, och ingenting öppnas. Startas den om läser den tillbaka de bindningar som fortfarande gäller. En Linuxbrygga får reglerna med nftables (`bridge natlabb_snoop_<id>`), en Open vSwitch med OpenFlow-flöden (egen kaka, tabell 210), även i användarläge. På en Linuxbrygga går det dessutom att takbegränsa ARP och DHCP per obetrodd port. Det går att ha samtidigt med port security, 802.1X, VLAN och DHCP-relä.
+
+Inspektorn visar bindningarna och de kastade paketen per port. En AI-assistent sätter `set_device` `snooping`, `snooping_trusted` och `snooping_rate_limit`, och `natlabb_mac_table` ger även bindningarna.
+
+Begränsningar:
+
+- Bara IPv4. DHCPv6, RA och IPv6-grannupptäckt inspekteras inte.
+- En adress som sätts för hand på en enhet i ett byggt nät (och inte står i ritningen) spärras.
+- Adresserna i själva IP-paketen kontrolleras inte (ingen IP source guard), bara ARP.
+- VXLAN-tunnlar räknas som betrodda.
+- Byggs switchen om töms inte tabellen, men en port som blir obetrodd får sin bindning först när klienten begär en ny adress (programmet startar om klienterna bakom porten).
+- Takbegränsningen finns inte i Open vSwitch.
+
+Riktigt test: `tests/real_snooping.rs`.
 
 ## DHCP
 
@@ -701,8 +765,8 @@ med IDS/IPS och en webbserver, och visar för båda motorerna att en ping och et
 `/admin` ger ett larm i IDS-läget och går fram, att samma trafik stoppas i IPS-läget (en vanlig
 sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
 
-Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
-som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
+En IDS ser trafiken som passerar ett gränssnitt i sin egen nod. Sätt den i en router som trafiken
+går genom, eller lyssna på en speglad port i en switch, se [Portspegling](#portspegling-span).
 
 ## Tidsserver och tidssynk (NTP)
 
@@ -974,6 +1038,53 @@ Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VR
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
+## VRF (flera routingtabeller)
+
+En router (eller en dator eller värd med egen namnrymd) kan ha flera skilda routingtabeller, en VRF per kund eller nät. Skriv namnen under **VRF** i inspektorn (`kund-a, kund-b`) och välj sedan **VRF** på varje gränssnitt, även VLAN-undergränssnitt, genom att markera kabeln. Varje VRF får ett tabellnummer (1000-1999) som ligger kvar även om listan ändras. Samma adresser får användas i olika VRF:er men inte två gånger i samma.
+
+Kärnan får `ip link add NAMN type vrf table N`, och gränssnittet läggs under VRF:en innan adresserna sätts. En standardrutt av typen `unreachable` hindrar att trafik utan rutt läcker ut i den vanliga tabellen. Statiska rutter har en VRF-kolumn, och **Routing i VRF** ger OSPF och BGP per VRF (`router ospf vrf X`, `router bgp AS vrf X` i FRR). Routingtabellen, rutterna i FRR:s statusvyer, Följ vägen, rapporten och ögonblicksbilder visar VRF:en.
+
+Med `natlabb mcp` sätts VRF:erna med `set_device` och `vrfs`, `vrf_routes` och `vrf_routing`, och gränssnitten med `set_interface` och `vrf`.
+
+Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
+
+## Två internetleverantörer och policybaserad routing
+
+En router (eller en dator eller värd med egen namnrymd) kan ha flera internetlänkar, den föredragna först, och regler som väljer nästa hopp för viss trafik. Båda ställs in under **Internetlänkar och regler** i inspektorn, och mallen **Två internetleverantörer** visar ett färdigt labb.
+
+**Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). IPv6 följer IPv4:s provresultat. Ange ingen vanlig gateway eller WAN-NAT samtidigt.
+
+**Regler** väljer nästa hopp efter källa, mål, protokoll, port och inkommande gränssnitt, mot en internetlänk eller en egen adress. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0` så att vanliga rutter fortfarande gäller. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
+
+**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och regler utan port och protokoll; den räknar inte på hälsokontrollen. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
+
+## Trådlöst nät
+
+Dra in en **Accesspunkt** från paletten, koppla en kabel till en switch och en länk till varje dator. Datorns länk blir trådlös (prickad på ritytan): den får gränssnittet `wlan0` och adresser, DHCP och gateway ställs in precis som på en kabel. En router kan också vara trådlös (kryssa i **Trådlös** på länken). Mallen **Trådlöst nät** visar det. Det kräver paketen `iw`, `hostapd` och `wpasupplicant` och kärnans modul `mac80211_hwsim`.
+
+- Skydd: WPA2-PSK, WPA3-SAE (med PMF) eller öppet. Lösenordet är 8 till 63 tecken, tomt = `natlabb123`. Varje dator kan få ett eget lösenord på länken, till exempel för att visa vad som händer med fel lösenord.
+- Kanal 1-11 (2,4 GHz) eller 36, 40, 44, 48 (5 GHz), och eventuellt ett VLAN på kablarna för nätet.
+- Panelen visar anslutna datorer hos accesspunkten och datorns anslutning och signal. Med `natlabb mcp` sätts det med `set_device ap` och `set_interface wifi`.
+
+**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt hör bara varandra, så olika accesspunkter och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
+
+Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ett SSID per accesspunkt, ingen roaming mellan accesspunkter, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktigt test i `tests/real_wifi.rs`.
+
+## PPPoE (uppringning mot en leverantör)
+
+En router kan spela internetleverantör och en annan kunden som ringer upp, precis som med fiber eller DSL. Det kräver paketen `ppp` och `pppoe` (rp-pppoe) och kärnans modul `pppoe`.
+
+- **Leverantören** (**Tar emot** under **PPPoE** i inspektorn) får ett gränssnitt mot kunderna, routerns adress i sessionerna (`10.64.0.1`), en adresspool (`10.64.0.100`, 50 adresser) och konton med namn, lösenord och eventuellt en fast adress utanför poolen. Inloggningen är CHAP. `pppoe-server` startas i nodens namnrymd.
+- **Kunden** (**Ringer upp**) får ett WAN-gränssnitt utan egen adress, användarnamn och lösenord. `pppd` ringer upp med kärnans PPPoE-modul och ger `ppp0` adressen, standardrutten och MTU 1492. Trafiken från LAN:et maskeras ut genom `ppp0` (går att stänga av) och TCP:s MSS kläms till 1452. Försvinner länken ringer `pppd` upp igen av sig själv.
+
+Ta inte med någon standardgateway på kunden. Lösenord tomma i ritningen blir `natlabb`, och de får inte börja med `@` eller innehålla citattecken eller bakstreck. De står bara i `/run/natlabb/pppoe/<nod>/` (filer med rättigheterna 0600), aldrig på `pppd`:s kommandorad, och visas inte i förhandsgranskningen, loggen eller rapporten.
+
+`pppd` läser alltid `/etc/ppp` (där datorns egna skript startar om tjänster) och skriver pid-filer i `/run`. Nätlabb kör därför programmen i en egen mountnamnrymd, där `/etc/ppp` är nodens egen katalog och `/run` ett eget tmpfs, så att datorns filer och PPPoE-anslutning inte berörs.
+
+**PPPoE-status** visar läget (ansluten, kopplar upp, inloggningen nekades), adressen, upptiden och loggen, och hos leverantören sessionerna. Med `natlabb mcp` sätts det med `set_device` och `pppoe` respektive `pppoe_server`.
+
+Gränser: vägspårningen och paketflödet räknar inte med PPPoE, bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
@@ -1006,6 +1117,48 @@ Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett
 **Läs av det byggda nätet** jämför ritningen med det som finns i datorns kärna just nu. **Kopiera rapporten** lägger texten på urklipp, så du kan klistra in den i en AI.
 
 I terminalen: `natlabb trace FIL FRÅN TILL [--live]` och `natlabb troubleshoot FIL [--live]`. Kommandona ändrar ingenting.
+
+## Hastighetstest mellan två enheter
+
+Högerklicka på en dator, router, värd eller tjänst och välj **Mät hastighet härifrån…** (eller **Nät → Mät hastighet…**). Nätet måste vara byggt och `iperf3` (3.12 eller nyare) installerat.
+
+- Välj mål, TCP eller UDP (med målhastighet), riktning (framåt, bakåt eller båda, en i taget), 1-16 strömmar och 3-60 sekunder.
+- Målet får en engångsserver (`iperf3 -s -1`) på port 47011 i sin namnrymd, och källan kör klienten. Servern stoppas alltid, också när du avbryter.
+- Samtidigt pingas målet, så att fördröjningen utan last kan jämföras med den under last.
+- Resultatet visar en graf över bandbredden per sekund, snittet, omsändningar (TCP) eller jitter och förlust (UDP), och den smalaste bandbreddsgränsen som kablarna på vägen har enligt ritningen.
+- Stoppar en brandvägg i ritningen port 47011 (TCP, och för UDP även UDP) säger testet det. Brandväggen ändras inte.
+
+I terminalen:
+
+```sh
+sudo natlabb speedtest LAB.json --fran pc1 --till pc2 [--udp --mbit 20] [--riktning fram|bak|bada] [--strommar 4] [--tid 10] [--json]
+```
+
+En AI-klient har verktyget `natlabb_speedtest`.
+
+## Feltest
+
+**Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg. För spanning tree läses portarna av före och under felet, så att förklaringen säger vilken port på vilken switch som gick från spärrad till att skicka vidare.
+
+Fel som går att prova:
+
+- **Dra ur en kabel** (en eller flera). Helst stängs switchens port; en ände i en router eller dator förlorar sina statiska rutter när den stängs, och de läggs tillbaka efteråt.
+- **Stäng av en switch** (alla portar och bryggan) eller **en router** (alla gränssnitt).
+- **Stoppa en tjänst.** Utöver ping provas tjänsten med en ny TCP-anslutning (för DNS en fråga över UDP) var tiondels sekund och visas på en egen rad, så en stoppad webbserver syns även när nätet är helt. Det går att prova en tjänst också vid andra fel (kryssruta i fönstret, `--tjanst srv:nginx`). Webbserver, lastbalanserare, databas, proxy, e-post, katalog, filserver och DNS kan provas; övriga (VPN, NTP, SNMP, syslog, IDS, RADIUS) har bara ping, och DHCP-servern går inte att välja som fel.
+- **Krascha eller stoppa keepalived och routingdemoner** (OSPF, BGP, RIP). En krasch (SIGKILL) ger ingen avskedshälsning: grannarna måste själva märka att den är borta. keepalived kraschar som förval, och då ligger de virtuella adresserna kvar på routern tills keepalived startas om, så trafiken behöver inte märka något även om en annan router tar över. Stoppa (`stoppa r1:vrrp`, `tjanst r1:ospfd`) stänger ner snällt.
+
+```sh
+sudo natlabb faulttest lab.json                                   # lista felen
+sudo natlabb faulttest lab.json --fel "kabel sw1:eth1" --mellan pc1,pc2 [--sekunder N] [--json]
+sudo natlabb faulttest lab.json --fel "router r1" --mellan pc1,srv --spara före --rapport
+sudo natlabb faulttest lab.json --fel "krascha r1:ospfd" --mellan pc1,srv --tjanst srv:nginx
+```
+
+Felet **återställs alltid**: en vakt som körs som root i en egen session tar bort felet när feltiden gått ut, även om programmet, hjälpprocessen eller terminalen dödas. Avbryts testet (knappen, stängt fönster, Ctrl+C) återställs det direkt. Bara det labbet har byggt rörs, och det går bara att köra ett feltest åt gången. Når motsatt riktning inte fram ens före felet (till exempel bakom NAT) mäts bara den ena.
+
+Resultat kan sparas med ett namn bredvid labbfilen (`lab.feltest.json`), jämföras med varandra och tas med i [labbrapporten](#labbrapport). AI:n har verktyget `natlabb_faulttest`, som kräver samma godkännande som ett bygge.
+
+Tiderna har en upplösning på ungefär 0,05 s och räknas från att Nätlabb börjar införa felet. Ett ping prövar både vägen dit och tillbaka, så "riktningen" är vem som skickar.
 
 ## Wireshark
 
@@ -1092,6 +1245,42 @@ Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-k
 
 Lösenord och nycklar tas inte med. Rapporten visar bara uttryckligen valda fält; anteckningar, egna webbsidor, SQL, QEMU-argument, containerkommandon och IDS-mönster utelämnas, och nft-regler rensas på kommentarer och texter. Lägg ändå inte hemligheter i namn på enheter eller i adressfält, och titta igenom rapporten innan du delar den.
 
+## Ögonblicksbilder och jämförelse
+
+**Arkiv → Ögonblicksbilder…** sparar ritningen med ett namn, och är nätet byggt även dess läge: länkar uppe eller nere, adresser, rutter med protokoll, grannar, MAC-tabeller, nftables- och Open vSwitch-regler och om tjänsterna kör. Två bilder, eller en bild och läget nu, jämförs som en lista per enhet, till exempel "r1: rutten 10.0.2.0/24 går nu via 10.0.0.2 i stället för via 10.0.1.2". Räknare, åldrar, ordning och MAC-adresser (som byts vid ombygge) räknas inte som skillnader, och grannar och MAC-poster redovisas bara när de har bytt värde. Lösenord visas aldrig, bara att de har ändrats.
+
+**Återställ ritningen** går att ångra med Ctrl+Z. Är nätet byggt erbjuds att bygga skillnaden som vanligt. Har någon ändrat direkt i det byggda nätet (till exempel med `ip route`) utan att ritningen ändrats, riv nätet och bygg om.
+
+Bilderna ligger bredvid labbfilen i `<labbfilen>.ogonblick/` (t.ex. `lab.json.ogonblick/`) och följer med om både filen och katalogen flyttas. Ritningen kan innehålla lösenord, så katalogen har läget 0700 och filerna 0600. En osparad ritning måste sparas först.
+
+```sh
+sudo natlabb snapshot save lab.json före        # utan sudo: bara ritningen
+natlabb snapshot list lab.json
+sudo natlabb snapshot diff lab.json före [efter]  # utan "efter": läget nu
+sudo natlabb snapshot restore lab.json före --apply
+natlabb snapshot delete lab.json före
+```
+
+`restore` sparar först den tidigare ritningen som "före återställning …". AI-verktygen `natlabb_snapshot_save`, `_list`, `_diff` och `_restore` gör detsamma; återställning kräver att du godkänner.
+
+## Containerlab och Ansible
+
+**Arkiv → Importera containerlab…**, **Exportera containerlab…** och **Exportera Ansible…**. Alla tre listar det som inte följde med.
+
+```sh
+natlabb export clab lab.json -o lab.clab.yml
+natlabb import clab annan.clab.yml -o lab.json   # skriver inte över
+natlabb export ansible lab.json -o ansible/      # inventory.yml, playbook.yml, hemligheter.example.yml
+```
+
+**Containerlab, export:** datorer, routrar och containrar blir `kind: linux` med `exec`-rader för adresser, VLAN-gränssnitt, rutter och vidarebefordran; switchar blir `bridge` eller `ovs-bridge`. Bryggorna måste finnas på värden innan `containerlab deploy`, och portarnas VLAN-kommandon står överst i filen. `eth0` är hanteringsnätet i containerlab, så en enhet med `eth0` får sina gränssnitt flyttade ett steg (`eth1`, …); Nätlabb flyttar tillbaka vid import. Tjänster, brandväggar, NAT och lösenord tas inte med.
+
+**Containerlab, import:** filen behandlas som opålitlig (högst 1 MB, inga YAML-alias, namnen kontrolleras). Noder av slagen `linux`, `bridge` och `ovs-bridge` och kablar i kort eller utökad form tas in. Inga `exec`-rader körs: bara `ip addr`, `ip route`, `ip link` och `sysctl …ip_forward` tolkas in i ritningen. Allt annat listas. Efter import i programmet är direktbygget avslaget, så att du kan granska innan du bygger.
+
+**Ansible:** en play per dator, router och server med paket, adresser, VLAN och rutter (ett skript som startar med maskinen), nftables och de vanliga tjänsterna. Switchar, VXLAN, DHCP-klient, 802.1X och några tjänster konfigureras inte och listas. Byt `ansible_host` och `natlabb_ifaces` i `inventory.yml` till riktiga värden. Standardrutten byts bara om `natlabb_default_route` är `true`, så att du inte tappar kontakten med maskinen. Lösenord blir variabler: kopiera `hemligheter.example.yml` till `hemligheter.yml`, fyll i och kryptera med `ansible-vault`. Playbooken utgår från Debian eller Ubuntu (apt, systemd) och är inte körd mot riktiga maskiner av Nätlabbs tester; kör den med `--check --diff` först.
+
+AI-verktyget `natlabb_export` ger samma filer som text, utan lösenord.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -1146,10 +1335,12 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
+| span | Portspegling till en IDS: en switch kopierar en dators trafik till en IDS utan adress, nät 10.70.0.0/24 |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
+| tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 
@@ -1218,6 +1409,12 @@ Vad assistenten får göra med ritningen väljer du överst i panelen:
 
 Att bygga, riva, starta VM:ar, ändra i Azure och återställa en port frågar alltid först. För bygge kan du kryssa i **Fråga inte mer i det här samtalet**. Ett bygge går sedan som vanligt, med förhandsgranskning och riskbedömning. I läget Bygg direkt byggs assistentens ändringar inte av sig själva. Under ett prov i Academy är assistenten avstängd. Inställningarna för externa assistenter (MCP, nedan) är oberoende av den här.
 
+### Handledare
+
+Kryssa i **Handledare** överst i panelen när du vill lära dig i stället för att få svaret. Assistenten ställer frågor och ger ledtrådar som blir starkare i tre steg. **Ge mig en ledtråd** ber om nästa steg och **Rätta min lösning** rättar ritningen med samma kontroller som Academy och felsökningsuppdragen använder, godkänt eller inte per kriterium utan att säga svaret. Utan laddad övning kontrolleras bara att ritningen inte har fel.
+
+Det handlar inte bara om instruktionen till modellen: i handledarläget finns bara verktyg som läser och provar (inte rita, bygga, riva eller starta något), **Felsök** är borta, och kontrollen och vägspårningen säger inte vad som är fel. Ett uppdrags inlagda fel, ledtrådar och lösning lämnas aldrig ut. Modellen ser däremot ritningen och kan själv räkna ut felet; att den inte säger det bygger på instruktionen. Läget börjar ett nytt samtal och är avstängt under ett prov.
+
 **Det här skickas.** Din fråga, en rad om ritningen (antal enheter och kablar, läge, markerad enhet) och det verktygen läser går till den AI du valt: till din egen dator, till systemagenten eller till tjänsten på internet. Lösenord, delade nycklar och privata nycklar byts mot `[dold]` först, och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Ingenting skickas förrän du har valt en AI och skrivit en fråga. API-nycklar sparas i `~/.local/share/natlabb/keys.json` (bara du kan läsa filen); miljövariabler som `OPENROUTER_API_KEY` används om ingen nyckel är sparad.
 
 På kommandoraden:
@@ -1225,6 +1422,8 @@ På kommandoraden:
 ```
 natlabb ai --check ["FRÅGA"]          # provar anslutningen, ändrar inget
 natlabb ai FIL "FRÅGA" [--yes]        # ritar och felsöker i filen (bygger inte), frågar före sparande
+natlabb ai --handledare FIL ["FRÅGA"] [--lektion bygg-1]
+                                      # ledtrådar och rättning, ändrar inget ("ledtråd", "rätta", tom rad slutar)
 natlabb ai key TJÄNST [--remove]      # sparar (eller tar bort) en nyckel utan eko
 ```
 
@@ -1251,9 +1450,11 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
+Det finns 30 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
+
+**Hemligheter.** En extern assistent ser aldrig lösenord, delade nycklar, communitysträngar, databasens SQL, anteckningarna, QEMU-argument eller containerkommandon. Webbsidans HTML och IDS-reglernas mönster ser den, så att den kan ändra dem. Fälten står som `[dold]` i ritningen, värdena stryks ur alla andra verktygssvar (felmeddelanden, diagnoser och byggloggar), och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Det går inte att stänga av. Skickar assistenten tillbaka `[dold]` i en ändring, eller utelämnar lösenordet för ett konto eller en BGP-granne, behålls det riktiga värdet; ett `[dold]` som inte hör till något sparat värde nekas.
 
 Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara assistenten du själv kopplar in läser uppgifterna. Vad [AI-assistenten](#ai-assistenten) i programmet skickar står ovan.
 
@@ -1263,12 +1464,16 @@ Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara 
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
+sudo natlabb faulttest FIL --fel F --mellan A,B   # inför ett fel, mät avbrottet, återställ
 sudo natlabb data list               # sparade filer och brev
 sudo natlabb data clear LABB/ENHET   # ta bort dem (frågar först)
 natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
 sudo natlabb teardown FIL [--force] [--dry-run]
+natlabb snapshot save|list|diff|restore|delete FIL …  # ögonblicksbilder
+natlabb export clab|ansible FIL [-o UT]   # containerlab-fil eller Ansible-playbook
+natlabb import clab FIL.clab.yml [-o UT]  # ritning ur en containerlab-fil
 natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
@@ -1356,6 +1561,8 @@ Källkoden ligger i `src/`:
 | `validate.rs` | Kontrollerna före bygget |
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
+| `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
+| `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |
