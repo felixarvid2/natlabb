@@ -1048,11 +1048,23 @@ Med `natlabb mcp` sätts VRF:erna med `set_device` och `vrfs`, `vrf_routes` och 
 
 Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
 
+## EVPN med VXLAN (spine och leaf)
+
+Kryssa i **EVPN** under Dynamisk routing på de routrar som ska vara leaf och spine (Nätlabbs switchar har ingen egen FRR, så en leaf är en router). Varje router får en **loopback**-adress (VTEP och BGP-adress), sina **grannar** (spine-routrarnas loopbackar på en leaf, leafernas på en spine) och, på en spine, **route reflector**. En leaf får **VNI:er** med portar: gränssnitt (även VLAN-undergränssnitt, t.ex. `eth2.10`) utan egen adress. Programmet skapar en brygga och en VXLAN-enhet utan inlärning per VNI, och FRR lär ut MAC-adresserna (typ 2) och VTEP:arna (typ 3) med iBGP, utan fasta grannlistor för VXLAN.
+
+Underlaget ska nå loopbackarna: OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska rutter. Höj underlagets MTU till minst 1550, annars fragmenteras stora ramar. Inte stött: distribuerad gateway (IRB, L3VNI, typ 5), så trafik mellan VNI:er kräver en router som sitter i båda; ARP-undertryckning (utan gateway på bryggan lär sig leafen inga IP-adresser att svara med); eBGP som överlägg; vanlig BGP i samma router som EVPN; EVPN i VRF; Ansible- och containerlab-export. Inspektorn och ögonblicksbilderna visar VNI:er, VTEP:ar och MAC-adresser. Mallen **Spine och leaf med EVPN** visar det, och `tests/real_evpn.rs` provar det på riktigt.
+
+## IS-IS
+
+Kryssa i **IS-IS** under Dynamisk routing (FRR:s `isisd`, i samma ramverk som OSPF). Varje router har en **area** (t.ex. `49.0001`), ett **system-id** (tomt = ur enhetens nummer), en **nivå** (1, 2 eller båda) och gränssnitt med egen nivå, **metrik** (10) och **passivt** läge. Samma instans bär IPv4 och IPv6. **Lösenord** skyddar hello och LSP:er med MD5 och visas aldrig i förhandsgranskningen eller för AI:n. Anslutna och statiska rutter och standardrutten kan annonseras.
+
+Grannar på nivå 1 kräver samma area. En router på bara nivå 1 får en standardrutt mot närmaste router på båda nivåerna. FRR 8 för **inte** nivå 1-nät till nivå 2: andra areor lär sig bara de nät som nivå 1-2-routrarna själva sitter i, och ritningen varnar när det gör att ett nät inte nås. IS-IS körs inte i VRF:er. Inspektorn och ögonblicksbilderna visar grannarna, och vägspårningen räknar IS-IS-vägarna (avstånd 115, efter OSPF). Med `natlabb mcp` sätts det med `set_device` och `isis`. Mallen **IS-IS med två areor** och en lektion i kursen om dynamisk routing visar det, och `tests/real_isis.rs` provar det på riktigt.
+
 ## Två internetleverantörer och policybaserad routing
 
 En router (eller en dator eller värd med egen namnrymd) kan ha flera internetlänkar, den föredragna först, och regler som väljer nästa hopp för viss trafik. Båda ställs in under **Internetlänkar och regler** i inspektorn, och mallen **Två internetleverantörer** visar ett färdigt labb.
 
-**Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). IPv6 följer IPv4:s provresultat. Ange ingen vanlig gateway eller WAN-NAT samtidigt.
+**Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). Har länken en IPv6-gateway provas IPv6 för sig (eget provmål), och de två familjerna byter länk oberoende av varandra; en länk måste alltid ha en IPv4-gateway, och en länklokal IPv6-gateway kräver ett eget provmål. Vid lastdelning väljs länk efter adresser och portar (`fib_multipath_hash_policy=1`). Ange ingen vanlig gateway eller WAN-NAT samtidigt.
 
 **Regler** väljer nästa hopp efter källa, mål, protokoll, port och inkommande gränssnitt, mot en internetlänk eller en egen adress. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0` så att vanliga rutter fortfarande gäller. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
 
@@ -1372,6 +1384,8 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
+| isis | Tre routrar med IS-IS i två areor, se [IS-IS](#is-is). Kräver paketet frr |
+| spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |

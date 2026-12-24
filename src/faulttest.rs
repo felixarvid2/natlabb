@@ -1101,6 +1101,7 @@ fn protocol(daemon: &str) -> &'static str {
     match daemon {
         "ospfd" | "ospf6d" => "OSPF",
         "bgpd" => "BGP",
+        "isisd" => "IS-IS",
         _ => "RIP",
     }
 }

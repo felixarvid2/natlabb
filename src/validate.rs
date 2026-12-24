@@ -140,6 +140,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_dns(t, &mut out);
     check_wifi(t, &mut out);
     out.extend(
+        crate::evpn::problems(t)
+            .into_iter()
+            .filter(|p| p.0)
+            .map(|(_, node, message)| Problem {
+                severity: Severity::Error,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
         crate::wan::problems(t)
             .into_iter()
             .map(|(error, node, message)| Problem {

@@ -15,6 +15,8 @@
 - **PPPoE:** en leverantör med inloggning och en kundrouter som ringer upp.
 - **Egna uppdrag och prov:** skriv en uppgift med startnät, mål, ledtrådar och tid, dela den som en fil (`.natuppdrag`) och rätta automatiskt. Nät → Egna uppdrag och slumpade fel, eller `natlabb uppdrag`.
 - **Slumpade fel:** felsökningsuppdrag i tre svårighetsgrader. Samma frö ger alltid samma uppdrag. Även `natlabb ovning`.
+- **IS-IS:** nivå 1, 2 eller båda, kostnad, lösenord och IPv6, med grannar och rutter i livevyn.
+- **EVPN med VXLAN:** spine och leaf där samma nät finns bakom flera routrar. MAC-adresserna sprids med BGP. Mallen "Spine och leaf med EVPN" visar det. Ingen distribuerad gateway: trafik mellan två VNI:er går genom en router som sitter i båda.
 - **AI:n som handledare:** ledtrådar i tre steg och rättning i stället för svar. Den kan bara läsa och prova, inte ändra.
 - **Lösenord döljs för externa AI-klienter (MCP)** på samma sätt som för den inbyggda assistenten. Skickar klienten tillbaka `[dold]` behålls det riktiga värdet.
 - Rättat: OpenVPN-nyckeln syntes base64-kodad i visade kommandorader.

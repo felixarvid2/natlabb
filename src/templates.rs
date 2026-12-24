@@ -163,6 +163,18 @@ pub fn all() -> Vec<Template> {
             build: two_isps,
         },
         Template {
+            id: "isis",
+            title: "IS-IS med två areor",
+            description: "Tre routrar med IS-IS: nivå 1 och 2, och en router som bara får en standardrutt. Kräver paketet frr.",
+            build: isis,
+        },
+        Template {
+            id: "spineleaf",
+            title: "Spine och leaf med EVPN",
+            description: "Två spine- och tre leaf-routrar med BGP EVPN och VXLAN, och två L2-nät över olika leafs. Kräver paketet frr.",
+            build: spine_leaf,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -561,6 +573,150 @@ fn ospf() -> Topology {
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// IS-IS med två areor: r1 och r2 på båda nivåerna, och r3 bara på nivå 1
+/// i r1:s area, som får en standardrutt dit.
+fn isis() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [240.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [520.0, 220.0]);
+    let r3 = node(&mut t, NodeKind::Router, "r3", [240.0, 80.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [100.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 380.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+        (r1, "eth2", "10.0.13.1/30", r3, "eth1", "10.0.13.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (id, area, level) in [(r1, "49.0001", ""), (r2, "49.0002", ""), (r3, "49.0001", "1")] {
+        let mut i = crate::isis::defaults(&t, t.node(id).unwrap());
+        i.area = area.into();
+        i.level = level.into();
+        i.hello = 1;
+        // Nätet med datorn annonseras, men där söks inga grannar.
+        for x in i.ifaces.iter_mut().filter(|x| x.iface == "eth0") {
+            x.passive = true;
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.isis = Some(i);
+    }
+    t.name = "IS-IS med två areor".into();
+    t.notes = "r1 (area 49.0001) och r2 (area 49.0002) är grannar på nivå 2, och r3 kör bara nivå 1 i \
+               r1:s area: den lär sig inga nät utifrån utan får en standardrutt till r1. Starta nätet, vänta \
+               tills grannarna syns och kör ping 10.2.0.10 från pc1. Jämför routingtabellerna i r1 och r3. \
+               Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Två spine-routrar och tre leaf-routrar med BGP EVPN och VXLAN, och två
+/// L2-nät som sträcker sig över olika leafs.
+fn spine_leaf() -> Topology {
+    let mut t = Topology::default();
+    let spines: Vec<NodeId> = (1..=2u8)
+        .map(|s| {
+            let x = -80.0 + 320.0 * f32::from(s);
+            node(&mut t, NodeKind::Router, &format!("spine{s}"), [x, 60.0])
+        })
+        .collect();
+    let leafs: Vec<NodeId> = (1..=3u8)
+        .map(|l| {
+            let x = -160.0 + 280.0 * f32::from(l);
+            node(&mut t, NodeKind::Router, &format!("leaf{l}"), [x, 260.0])
+        })
+        .collect();
+    let mut under: std::collections::HashMap<NodeId, Vec<String>> = Default::default();
+    for (s, &spine) in spines.iter().enumerate() {
+        for (l, &leaf) in leafs.iter().enumerate() {
+            let link = t.add_link(spine, leaf);
+            let net = format!("10.0.{}{}", s + 1, l + 1);
+            let (spine_if, leaf_if) = (format!("eth{l}"), format!("eth{s}"));
+            set(&mut t, link, spine, &spine_if, Some(&format!("{net}.1/30")));
+            set(&mut t, link, leaf, &leaf_if, Some(&format!("{net}.2/30")));
+            // VXLAN lägger till 50 byte, så underlaget får större MTU.
+            for n in [spine, leaf] {
+                end(&mut t, link, n).mtu = Some(1600);
+            }
+            under.entry(spine).or_default().push(spine_if);
+            under.entry(leaf).or_default().push(leaf_if);
+        }
+    }
+    // Datorerna: (namn, leaf, leafens port, adress, x).
+    let hosts = [
+        ("h1", 0, "eth2", "192.168.10.1/24", 80.0),
+        ("h2", 1, "eth2", "192.168.10.2/24", 320.0),
+        ("h3", 1, "eth3", "192.168.20.3/24", 480.0),
+        ("h4", 2, "eth2", "192.168.20.4/24", 720.0),
+    ];
+    for (name, leaf, port, addr, x) in hosts {
+        let h = node(&mut t, NodeKind::Pc, name, [x, 420.0]);
+        let link = t.add_link(h, leafs[leaf]);
+        set(&mut t, link, h, "eth0", Some(addr));
+        set(&mut t, link, leafs[leaf], port, None);
+    }
+    let spine_lo = ["10.255.0.1", "10.255.0.2"];
+    let leaf_lo = ["10.255.0.11", "10.255.0.12", "10.255.0.13"];
+    let vni = |vni: u32, port: &str| crate::evpn::Vni {
+        vni,
+        ifaces: vec![port.to_string()],
+    };
+    let vnis = [
+        vec![vni(10010, "eth2")],
+        vec![vni(10010, "eth2"), vni(10020, "eth3")],
+        vec![vni(10020, "eth2")],
+    ];
+    let routers = spines
+        .iter()
+        .zip(spine_lo)
+        .map(|(&id, lo)| (id, lo, &leaf_lo[..], true, Vec::new()))
+        .chain(
+            leafs
+                .iter()
+                .zip(leaf_lo)
+                .zip(vnis)
+                .map(|((&id, lo), v)| (id, lo, &spine_lo[..], false, v)),
+        );
+    for (id, lo, peers, reflector, vnis) in routers {
+        let ospf = crate::frr::Ospf {
+            router_id: lo.into(),
+            hello: 1,
+            ifaces: under[&id]
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: i.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(ospf);
+        n.ns.routing.evpn = Some(crate::evpn::Evpn {
+            loopback: lo.into(),
+            peers: peers.iter().map(|p| p.to_string()).collect(),
+            reflector,
+            vnis,
+            ..Default::default()
+        });
+    }
+    t.name = "Spine och leaf med EVPN".into();
+    t.notes = "leaf1 till leaf3 har två L2-nät över VXLAN (VNI 10010 och 10020). OSPF bär underlaget och \
+               BGP EVPN med spine-routrarna som route reflectors lär ut MAC-adresserna. Starta nätet, vänta \
+               en halv minut och kör ping 192.168.10.2 från h1. Se VNI, VTEP och MAC-adresser i leaf1:s \
+               inspektor, och stäng av en spine: trafiken går genom den andra. Kräver paketet frr."
         .into();
     t
 }
@@ -1714,6 +1870,8 @@ mod tests {
                 "dualstack",
                 "ospf",
                 "tvaisp",
+                "isis",
+                "spineleaf",
                 "vrrp",
                 "bgp",
                 "qos",
