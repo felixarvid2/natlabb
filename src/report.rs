@@ -620,6 +620,40 @@ fn vrfs(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per router med IS-IS.
+fn isis(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let i = n.ns.routing.isis.as_ref()?;
+            let level = match crate::isis::levels(&i.level) {
+                Some((true, false)) => "1",
+                Some((false, true)) => "2",
+                _ => "1 och 2",
+            };
+            let ifaces: Vec<String> = i
+                .ifaces
+                .iter()
+                .filter_map(|x| {
+                    let name = name(&x.iface)?;
+                    Some(if x.passive {
+                        format!("{name} (passivt)")
+                    } else {
+                        name
+                    })
+                })
+                .collect();
+            Some(vec![
+                n.name.clone(),
+                crate::isis::area_of(&i.area).unwrap_or_default(),
+                crate::isis::system_id(n, i).unwrap_or_default(),
+                level.into(),
+                ifaces.join(", "),
+            ])
+        })
+        .collect()
+}
+
 /// En rad per internetlänk, den föredragna först.
 fn uplinks(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -804,6 +838,11 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
+    table(
+        &mut b,
+        &["Enhet", "IS-IS-area", "System-id", "Nivå", "Gränssnitt"],
+        &isis(t),
+    );
     table(
         &mut b,
         &["Enhet", "Internetlänk", "Gateway", "Provmål", "Ordning"],

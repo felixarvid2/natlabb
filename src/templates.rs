@@ -163,6 +163,12 @@ pub fn all() -> Vec<Template> {
             build: two_isps,
         },
         Template {
+            id: "isis",
+            title: "IS-IS med två areor",
+            description: "Tre routrar med IS-IS: nivå 1 och 2, och en router som bara får en standardrutt. Kräver paketet frr.",
+            build: isis,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -518,6 +524,50 @@ fn ospf() -> Topology {
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// IS-IS med två areor: r1 och r2 på båda nivåerna, och r3 bara på nivå 1
+/// i r1:s area, som får en standardrutt dit.
+fn isis() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [240.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [520.0, 220.0]);
+    let r3 = node(&mut t, NodeKind::Router, "r3", [240.0, 80.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [100.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 380.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+        (r1, "eth2", "10.0.13.1/30", r3, "eth1", "10.0.13.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (id, area, level) in [(r1, "49.0001", ""), (r2, "49.0002", ""), (r3, "49.0001", "1")] {
+        let mut i = crate::isis::defaults(&t, t.node(id).unwrap());
+        i.area = area.into();
+        i.level = level.into();
+        i.hello = 1;
+        // Nätet med datorn annonseras, men där söks inga grannar.
+        for x in i.ifaces.iter_mut().filter(|x| x.iface == "eth0") {
+            x.passive = true;
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.isis = Some(i);
+    }
+    t.name = "IS-IS med två areor".into();
+    t.notes = "r1 (area 49.0001) och r2 (area 49.0002) är grannar på nivå 2, och r3 kör bara nivå 1 i \
+               r1:s area: den lär sig inga nät utifrån utan får en standardrutt till r1. Starta nätet, vänta \
+               tills grannarna syns och kör ping 10.2.0.10 från pc1. Jämför routingtabellerna i r1 och r3. \
+               Kräver paketet frr."
         .into();
     t
 }
@@ -1671,6 +1721,7 @@ mod tests {
                 "dualstack",
                 "ospf",
                 "tvaisp",
+                "isis",
                 "vrrp",
                 "bgp",
                 "qos"

@@ -49,7 +49,7 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 6] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd"];
+pub const DAEMONS: [&str; 7] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd"];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
 /// Samma skript när konfigurationen har lösenord, så att den inte visas.
@@ -77,6 +77,9 @@ pub struct Routing {
     /// RIP version 2. `None` = av.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rip: Option<Rip>,
+    /// IS-IS. `None` = av. Se `crate::isis`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isis: Option<crate::isis::Isis>,
     /// OSPF och BGP i VRF:er (`ospf` och `bgp` ovan gäller den vanliga
     /// tabellen). RIP körs bara i den vanliga.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,7 +89,11 @@ pub struct Routing {
 impl Routing {
     /// Är inget protokoll påslaget?
     pub fn is_empty(&self) -> bool {
-        self.ospf.is_none() && self.bgp.is_none() && self.rip.is_none() && !self.has_vrf()
+        self.ospf.is_none()
+            && self.bgp.is_none()
+            && self.rip.is_none()
+            && self.isis.is_none()
+            && !self.has_vrf()
     }
 
     /// Körs OSPF eller BGP i någon VRF?
@@ -100,6 +107,7 @@ impl Routing {
             (self.ospf.is_some() || self.vrfs.iter().any(|v| v.ospf.is_some())).then_some("OSPF"),
             (self.bgp.is_some() || self.vrfs.iter().any(|v| v.bgp.is_some())).then_some("BGP"),
             self.rip.is_some().then_some("RIP"),
+            self.isis.is_some().then_some("IS-IS"),
         ]
         .into_iter()
         .flatten()
@@ -712,6 +720,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
             out.push(("ripngd", ripngd_conf(t, n, r)));
         }
     }
+    if let Some(conf) = crate::isis::conf(t, n) {
+        out.push(("isisd", conf));
+    }
     out
 }
 
@@ -883,7 +894,8 @@ pub fn setup_argv(t: &Topology, n: &Node) -> Vec<String> {
     }
     let secret = vrf::bgp_instances(n)
         .flat_map(|b| &b.neighbors)
-        .any(|x| !x.password.is_empty());
+        .any(|x| !x.password.is_empty())
+        || n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty());
     let script_name = if secret { SECRET_SETUP_NAME } else { SETUP_NAME };
     let mut a = script_argv(setup_script(), script_name, &n.name);
     for (daemon, conf) in files {
@@ -1247,6 +1259,7 @@ fn protocols(daemons: &[&str]) -> String {
             "bgpd" => Some("BGP"),
             "ripd" => Some("RIP"),
             "ripngd" => Some("RIPng"),
+            "isisd" => Some("IS-IS"),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -1452,6 +1465,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     }
     out.extend(bgp_problems(t));
     out.extend(rip_problems(t));
+    out.extend(crate::isis::problems(t));
     out
 }
 

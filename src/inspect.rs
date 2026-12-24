@@ -34,6 +34,7 @@ impl RouteEntry {
             "ospf" => "OSPF",
             "bgp" => "BGP",
             "rip" => "RIP",
+            "isis" => "IS-IS",
             // RIPng; en del `ip` saknar namnet och skriver numret.
             "ripng" | "190" => "RIPng",
             _ => self.kind.label(),
@@ -502,6 +503,8 @@ pub struct LiveState {
     pub ospf: BTreeMap<String, Vec<crate::frr::Neighbor>>,
     /// BGP-sessionerna per nod, på samma sätt.
     pub bgp: BTreeMap<String, Vec<crate::frr::BgpPeer>>,
+    /// IS-IS-grannarna per nod, på samma sätt.
+    pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
     /// Routrarna som RIP har hört av, per nod.
     pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
 }
@@ -608,6 +611,12 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         let Some(ns) = n.netns() else { continue };
         if live.missing_ns.iter().any(|m| m == ns) {
             continue;
+        }
+        if crate::frr::runs(t, n, "isisd") {
+            let neighbors = run(&crate::isis::neighbors_argv(&n.name))
+                .map(|o| crate::isis::parse_neighbors(&o))
+                .unwrap_or_default();
+            live.isis.insert(n.name.clone(), neighbors);
         }
         let instances = crate::vrf::instances(n);
         if instances.iter().any(|i| i.1.is_some()) {

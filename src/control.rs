@@ -76,6 +76,14 @@ pub fn parse_kind(s: &str) -> Option<NodeKind> {
         .find(|k| format!("{k:?}").to_lowercase() == norm)
 }
 
+/// Värdet för `isis` i `set_device`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum IsisSet {
+    On(bool),
+    Config(Box<crate::isis::Isis>),
+}
+
 /// En ändring av ritningen. Enheter anges med namn, så att en AI kan använda dem.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -208,6 +216,9 @@ pub enum Edit {
         wan: Option<crate::wan::Wan>,
         /// Regler för policybaserad routing. Ersätter listan.
         policy: Option<Vec<crate::wan::PolicyRule>>,
+        /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
+        /// gränssnitt deltar alla).
+        isis: Option<IsisSet>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -1174,6 +1185,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrf_routes,
             wan,
             policy,
+            isis,
             gateway,
             gateway6,
             ipv6,
@@ -1785,6 +1797,38 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "wan och policy gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if isis.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(IsisSet::Config(c)) = isis {
+                if crate::isis::area_of(&c.area).is_none() {
+                    bail!("IS-IS-arean ska se ut som 49.0001.");
+                }
+                if crate::isis::levels(&c.level).is_none()
+                    || c.ifaces.iter().any(|x| crate::isis::levels(&x.level).is_none())
+                {
+                    bail!("IS-IS-nivån ska vara 1, 2 eller tom.");
+                }
+                if !crate::isis::password_ok(&c.password) {
+                    bail!("IS-IS-lösenordet får bara ha synliga ASCII-tecken utan blanksteg.");
+                }
+                if c.ifaces
+                    .iter()
+                    .any(|x| !crate::frr::iface_name_ok(x.iface.trim()))
+                {
+                    bail!("Ogiltigt gränssnittsnamn i isis.");
+                }
+            }
+            let isis_defaults = crate::isis::defaults(t, t.node(id).unwrap());
+            if let Some(IsisSet::Config(c)) = isis
+                && !c.system_id.trim().is_empty()
+                && crate::isis::system_id(t.node(id).unwrap(), c).is_none()
+            {
+                bail!("IS-IS system-id ska se ut som 0000.0000.0001.");
             }
             if let Some(w) = wan {
                 for u in &w.uplinks {
@@ -2521,6 +2565,27 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.routes.retain(|r| r.vrf.is_empty());
                 n.ns.routes.extend(list.iter().cloned());
                 parts.push("VRF-rutter".into());
+            }
+            match isis {
+                Some(IsisSet::On(false)) => {
+                    n.ns.routing.isis = None;
+                    parts.push("IS-IS av".into());
+                }
+                Some(IsisSet::On(true)) => {
+                    n.ns.forwarding = true;
+                    n.ns.routing.isis.get_or_insert(isis_defaults);
+                    parts.push("IS-IS på".into());
+                }
+                Some(IsisSet::Config(c)) => {
+                    let mut c = (**c).clone();
+                    if c.ifaces.is_empty() {
+                        c.ifaces = isis_defaults.ifaces;
+                    }
+                    n.ns.forwarding = true;
+                    n.ns.routing.isis = Some(c);
+                    parts.push("IS-IS inställt".into());
+                }
+                None => {}
             }
             if let Some(w) = wan {
                 if w.uplinks.is_empty() {

@@ -708,6 +708,7 @@ fn add_services(
     if !daemons.is_empty() {
         p.packages.insert("frr".into());
         let secret = crate::vrf::bgp_instances(n).any(|b| b.neighbors.iter().any(|x| !x.password.is_empty()));
+        let isis_secret = n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty());
         for (daemon, conf) in daemons {
             if daemon != "zebra" {
                 let restart = p.handler("frr");
@@ -730,7 +731,7 @@ fn add_services(
                 c,
                 "0640",
                 "frr",
-                secret && daemon == "bgpd",
+                (secret && daemon == "bgpd") || (isis_secret && daemon == "isisd"),
             );
             p.service.push(task);
         }
@@ -792,6 +793,11 @@ pub fn export(t: &Topology) -> Bundle {
             if crate::monitor::is_agent(svc) {
                 mark(&mut svc.community, "snmp_community", i);
             }
+        }
+        if let Some(i) = &mut n.ns.routing.isis
+            && !i.password.is_empty()
+        {
+            mark(&mut i.password, "isis_losenord", 0);
         }
         for (i, x) in
             n.ns.routing

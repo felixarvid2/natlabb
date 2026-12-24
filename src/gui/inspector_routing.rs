@@ -27,6 +27,7 @@ pub(super) fn settings(
         n.ns.routing.ospf.is_some(),
         n.ns.routing.bgp.is_some(),
         n.ns.routing.rip.is_some(),
+        n.ns.routing.isis.is_some(),
     ];
     ui.horizontal(|ui| {
         if ui
@@ -53,10 +54,19 @@ pub(super) fn settings(
             n.ns.forwarding |= on[2];
             n.ns.routing.rip = defaults.rip.clone().filter(|_| on[2]);
         }
+        if ui
+            .checkbox(&mut on[3], "IS-IS")
+            .on_hover_text("Länktillståndsprotokoll med areor och två nivåer (isisd), för IPv4 och IPv6.")
+            .changed()
+        {
+            n.ns.forwarding |= on[3];
+            n.ns.routing.isis = defaults.isis.clone().filter(|_| on[3]);
+        }
     });
     ospf_settings(ui, n, id, ifaces, router_id);
     bgp_settings(ui, n, id, router_id);
     rip_settings(ui, n, id, ifaces);
+    super::isis_ui::settings(ui, n, id, ifaces);
     vrf_settings(ui, n, id, defaults, vrf_ifaces);
 }
 
@@ -541,7 +551,15 @@ pub(super) fn live_section(
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
-    let protocols: [Protocol; 5] = [
+    let protocols: [Protocol; 6] = [
+        (
+            frr::runs(topo, n, "isisd"),
+            "IS-IS",
+            "IS-IS-grannar",
+            "isisd",
+            crate::isis::neighbors_argv(&n.name),
+            super::isis_ui::neighbors,
+        ),
         (
             frr::runs(topo, n, "ospfd"),
             "OSPF",

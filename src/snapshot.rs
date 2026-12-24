@@ -78,6 +78,9 @@ pub struct NodeState {
     /// Tjänstens namn och om den kör.
     #[serde(default)]
     pub services: BTreeMap<String, bool>,
+    /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub isis: BTreeSet<String>,
     /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uplinks: BTreeMap<String, bool>,
@@ -405,6 +408,17 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             continue;
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
+        if !s.missing
+            && crate::frr::runs(t, n, "isisd")
+            && let Ok(out) = run(&crate::isis::neighbors_argv(&n.name))
+        {
+            for x in crate::isis::parse_neighbors(&out) {
+                s.isis.insert(format!(
+                    "{} på {}, nivå {}: {}",
+                    x.system, x.iface, x.level, x.state
+                ));
+            }
+        }
         if !s.missing
             && !crate::wan::watch_argv(n).is_empty()
             && let Ok(out) = run(&crate::wan::show_argv(&n.name))
@@ -1012,6 +1026,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for l in rules_lines("Open vSwitch-flöden", x.flows.iter(), y.flows.iter(), &oa, &ob) {
             d.add(name, l);
+        }
+        for gone in x.isis.difference(&y.isis) {
+            d.add(name, format!("IS-IS-granne borta: {gone}"));
+        }
+        for new in y.isis.difference(&x.isis) {
+            d.add(name, format!("IS-IS-granne ny: {new}"));
         }
         for (iface, up) in &x.uplinks {
             match y.uplinks.get(iface) {

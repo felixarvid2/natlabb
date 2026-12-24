@@ -560,6 +560,7 @@ fn set_device(
         vrf_routes: None,
         wan: None,
         policy: None,
+        isis: None,
         name: name.into(),
         gateway,
         gateway6: None,
