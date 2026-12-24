@@ -1146,6 +1146,8 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
                 && run.directions.iter().all(|d| d.service.is_empty())
             {
                 s.push_str(" Ping mäter bara nätet, inte om tjänsten svarar.");
+            } else if !mech.is_empty() {
+                s.push_str(&format!(" Nätet har {} som reserv.", mech.join(" och ")));
             }
         } else if returned {
             s.push_str(&format!(
