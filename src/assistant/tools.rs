@@ -136,6 +136,10 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_azure_disconnect" => format!("Kopplar från {dev} i Azure"),
         "natlabb_azure_power" => format!("Startar eller stänger av VM:en bakom {dev}"),
         "natlabb_list_containers" => "Listar containrar".into(),
+        "natlabb_snapshot_save" => format!("Sparar ögonblicksbilden {}", s("name")),
+        "natlabb_snapshot_list" => "Listar ögonblicksbilderna".into(),
+        "natlabb_snapshot_diff" => format!("Jämför med ögonblicksbilden {}", s("a")),
+        "natlabb_snapshot_restore" => format!("Återställer ögonblicksbilden {}", s("name")),
         other => format!("Kör {other}"),
     }
 }

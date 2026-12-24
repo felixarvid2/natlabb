@@ -2,6 +2,7 @@
 //! (`After`, `Then`, `Route` ...) samt konstruktorn. Här finns inget ritande och ingen logik
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
+use super::snapshots;
 use super::*;
 use std::collections::BTreeMap;
 
@@ -191,6 +192,8 @@ pub struct App {
     pub(super) ov: overview::OvState,
     /// Den inbyggda AI-assistenten (se `assistant.rs`).
     pub(super) asst: assistant::AssistantState,
+    /// Ögonblicksbilderna (se `snapshots.rs`).
+    pub(super) snap: snapshots::SnapState,
 }
 
 impl App {
@@ -301,6 +304,7 @@ impl App {
             tx: TxState::default(),
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
+            snap: snapshots::SnapState::default(),
         };
         if gone {
             app.bottom.push_log(

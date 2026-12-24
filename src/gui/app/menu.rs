@@ -46,6 +46,10 @@ impl App {
                     self.open_report_export();
                     ui.close();
                 }
+                if ui.button("Ögonblicksbilder…").clicked() {
+                    self.open_snapshots();
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Avsluta").clicked() {
                     self.request(After::Quit);

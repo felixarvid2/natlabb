@@ -1048,9 +1048,14 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) Hastighetstest mellan två enheter.
   `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
   tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.
-- [ ] (claimed: claude) Ögonblicksbilder och jämförelse.
+- [x] Ögonblicksbilder och jämförelse.
   Spara ritningen och nätets läge (gränssnitt, adresser, rutter, grannar, MAC-tabeller, regler) med ett namn. Jämför två
   bilder, eller en bild med läget nu, som en lista på svenska. Återställ ritningen (går att ångra) och bygg om skillnaden.
+  Klart: `src/snapshot.rs` (format med version, katalogen `<labbfil>.ogonblick/` med 0700/0600, jämförelse per enhet),
+  fönstret `src/gui/snapshot_win.rs`, `natlabb snapshot save|list|diff|restore|delete`, fyra MCP-verktyg (återställning
+  godkänns av användaren) och README. Gränser: osparade ritningar måste sparas först; grannar och dynamiska MAC-poster
+  redovisas bara när de bytt värde; återställning rättar inte ändringar gjorda direkt i det byggda nätet (riv och bygg
+  om). `tests/real_snapshot.rs` körd i VM med kärna 6.8 och 7.0 (Linuxbrygga och Open vSwitch).
 - [ ] (claimed: claude) Portspegling (SPAN).
   En switch kopierar trafik från valda portar (in, ut eller båda) till en målport, i Linuxbryggor och Open vSwitch. En
   IDS-enhet kan lyssna på en speglad port. Riktigt test där Suricata larmar på trafik som inte går genom den.

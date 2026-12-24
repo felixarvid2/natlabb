@@ -89,6 +89,11 @@ enum Command {
         #[command(subcommand)]
         cmd: DataCmd,
     },
+    /// Ögonblicksbilder: spara ritningen och nätets läge och jämför senare.
+    Snapshot {
+        #[command(subcommand)]
+        cmd: SnapshotCmd,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -223,6 +228,34 @@ enum AzureCmd {
     Disconnect { file: PathBuf, device: String },
 }
 
+/// Kommandon för ögonblicksbilder. Bilderna ligger i `<FIL>.ogonblick/`.
+#[derive(Subcommand)]
+enum SnapshotCmd {
+    /// Spara en bild (med sudo tas även det byggda nätets läge med).
+    Save { file: PathBuf, name: String },
+    /// Lista bilderna.
+    List { file: PathBuf },
+    /// Jämför bilden A med bilden B, eller med läget nu.
+    Diff {
+        file: PathBuf,
+        a: String,
+        b: Option<String>,
+    },
+    /// Skriv bildens ritning till FIL (den gamla sparas först som en egen bild).
+    Restore {
+        file: PathBuf,
+        name: String,
+        /// Bygg också skillnaden mot den ritning som FIL hade (kräver root).
+        #[arg(long)]
+        apply: bool,
+        /// Bekräfta utan att fråga.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Ta bort en bild.
+    Delete { file: PathBuf, name: String },
+}
+
 /// Kommandon för sparade data.
 #[derive(Subcommand)]
 enum DataCmd {
@@ -272,7 +305,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd, SnapshotCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -863,10 +896,14 @@ mod natlabb_cli {
                 resume,
                 from,
                 yes,
-            } => apply(&file, dry_run, keep_on_error, resume, from.as_deref(), yes),
+            } => {
+                let old = from.as_deref().map(Topology::load).transpose()?;
+                apply(&file, dry_run, keep_on_error, resume, old, yes)
+            }
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
+            Command::Snapshot { cmd } => snapshot_cmd(cmd),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -1052,12 +1089,11 @@ mod natlabb_cli {
         dry_run: bool,
         keep: bool,
         resume: bool,
-        from: Option<&std::path::Path>,
+        old: Option<Topology>,
         yes: bool,
     ) -> anyhow::Result<()> {
         use natlabb::backend::{ApplyMode, DryRunBackend, NetworkBackend, Pos};
         let t = load_checked(file)?;
-        let old = from.map(Topology::load).transpose()?;
         if !dry_run && !is_root() {
             bail!("Kör med sudo: sudo natlabb apply FIL");
         }
@@ -1129,6 +1165,96 @@ mod natlabb_cli {
         }
         if !r.ok {
             bail!("bygget misslyckades");
+        }
+        Ok(())
+    }
+
+    /// Läget i det byggda nätet, om det går att läsa och något av det finns.
+    fn snapshot_live(t: &Topology) -> Option<natlabb::snapshot::NetState> {
+        if !is_root() {
+            eprintln!("Obs: utan sudo tas bara ritningen med, inte nätets läge.");
+            return None;
+        }
+        let live = natlabb::snapshot::collect_live(t, &local_run);
+        if live.is_none() {
+            eprintln!("Obs: nätet är inte byggt; bara ritningen tas med.");
+        }
+        live
+    }
+
+    fn snapshot_cmd(cmd: SnapshotCmd) -> anyhow::Result<()> {
+        use natlabb::snapshot;
+        match cmd {
+            SnapshotCmd::Save { file, name } => {
+                let t = Topology::load(&file)?;
+                let s = snapshot::new(&name, &t, snapshot_live(&t))?;
+                let path = snapshot::save(&file, &s)?;
+                println!("Sparade \"{}\" i {}.", s.name, path.display());
+            }
+            SnapshotCmd::List { file } => {
+                let (all, bad) = snapshot::list(&file)?;
+                for b in bad {
+                    eprintln!("Gick inte att läsa {b}");
+                }
+                if all.is_empty() {
+                    println!("Inga ögonblicksbilder.");
+                } else {
+                    let rows: Vec<Vec<String>> = all
+                        .iter()
+                        .map(|s| {
+                            vec![
+                                s.name.clone(),
+                                natlabb::journal::fmt_time(s.time),
+                                if s.live.is_some() { "ja" } else { "nej" }.into(),
+                            ]
+                        })
+                        .collect();
+                    print!("{}", text_table(&["NAMN", "TID (UTC)", "LÄGE"], &rows));
+                }
+            }
+            SnapshotCmd::Diff { file, a, b } => {
+                let first = snapshot::load(&file, &a)?;
+                let second = match b {
+                    Some(b) => snapshot::load(&file, &b)?,
+                    None => {
+                        let t = Topology::load(&file)?;
+                        let live = first.live.is_some().then(|| snapshot_live(&t)).flatten();
+                        snapshot::new("nu", &t, live)?
+                    }
+                };
+                print!("{}", snapshot::compare(&first, &second).text());
+            }
+            SnapshotCmd::Restore {
+                file,
+                name,
+                apply: build,
+                yes,
+            } => {
+                if build && !is_root() {
+                    bail!("Kör med sudo för att bygga: sudo natlabb snapshot restore FIL NAMN --apply");
+                }
+                let s = snapshot::load(&file, &name)?;
+                let old = Topology::load(&file)?;
+                if old == s.topology {
+                    println!("Ritningen är redan som i \"{}\".", s.name);
+                } else {
+                    let backup = format!("före återställning {}", natlabb::journal::now());
+                    snapshot::save(&file, &snapshot::new(&backup, &old, None)?)?;
+                    s.topology.save(&file)?;
+                    println!(
+                        "{} är återställd till \"{}\". Den tidigare ritningen sparades som \"{backup}\".",
+                        file.display(),
+                        s.name
+                    );
+                }
+                if build {
+                    apply(&file, false, false, false, Some(old), yes)?;
+                }
+            }
+            SnapshotCmd::Delete { file, name } => {
+                snapshot::delete(&file, &name)?;
+                println!("Tog bort \"{}\".", name.trim());
+            }
         }
         Ok(())
     }

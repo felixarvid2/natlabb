@@ -364,7 +364,9 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 14] = [
+const READ_ONLY: [&str; 16] = [
+    "natlabb_snapshot_list",
+    "natlabb_snapshot_diff",
     "natlabb_get_network",
     "natlabb_list_device_kinds",
     "natlabb_list_templates",
@@ -382,7 +384,8 @@ const READ_ONLY: [&str; 14] = [
 ];
 
 /// Verktyg som kan ta bort eller stoppa något.
-const DESTRUCTIVE: [&str; 6] = [
+const DESTRUCTIVE: [&str; 7] = [
+    "natlabb_snapshot_restore",
     "natlabb_edit",
     "natlabb_propose_edits",
     "natlabb_teardown",
@@ -555,6 +558,33 @@ fn tool_list() -> Vec<Value> {
             json!({}),
             &[],
         ),
+        tool(
+            "natlabb_snapshot_save",
+            "Save the drawing, and the live state of the built network (links, addresses, routes, neighbours, MAC tables, nftables/OVS rules, services), as a named snapshot next to the lab file. The lab must have been saved to a file. Changes nothing in the network. Take one before changing something so you can compare afterwards.",
+            json!({"name": {"type": "string", "description": "A name that is not already used"}}),
+            &["name"],
+        ),
+        tool(
+            "natlabb_snapshot_list",
+            "List the saved snapshots of the open lab (name, time, whether they include live state).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_snapshot_diff",
+            "Compare two snapshots, or one snapshot with the network as it is now (omit b). Returns the semantic differences per device in Swedish. Secrets are never shown, only that they changed.",
+            json!({
+                "a": {"type": "string", "description": "Snapshot name (the earlier one)"},
+                "b": {"type": "string", "description": "Another snapshot name; omit to compare with now"}
+            }),
+            &["a"],
+        ),
+        tool(
+            "natlabb_snapshot_restore",
+            "Replace the drawing with the drawing in a snapshot (one undo step; the user must approve). If the network is built, call natlabb_build afterwards to build the difference. Compare first with natlabb_snapshot_diff.",
+            json!({"name": {"type": "string"}}),
+            &["name"],
+        ),
     ]
 }
 
@@ -708,6 +738,17 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             }
         }
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
+        "natlabb_snapshot_save" => Request::SnapshotSave { name: s("name")? },
+        "natlabb_snapshot_list" => Request::SnapshotList,
+        "natlabb_snapshot_diff" => Request::SnapshotDiff {
+            a: s("a")?,
+            b: args
+                .get("b")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|v| !v.is_empty()),
+        },
+        "natlabb_snapshot_restore" => Request::SnapshotRestore { name: s("name")? },
         "natlabb_azure_status" => Request::AzureStatus,
         "natlabb_azure_list_vms" => Request::AzureListVms {
             subscription: args
@@ -965,7 +1006,11 @@ mod tests {
                 "natlabb_azure_disconnect",
                 "natlabb_azure_power",
                 "natlabb_list_containers",
-                "natlabb_list_vm_images"
+                "natlabb_list_vm_images",
+                "natlabb_snapshot_save",
+                "natlabb_snapshot_list",
+                "natlabb_snapshot_diff",
+                "natlabb_snapshot_restore"
             ]
         );
         for t in tools {

@@ -1166,6 +1166,10 @@ impl App {
                     data: serde_json::json!(list),
                 });
             }
+            Request::SnapshotSave { .. }
+            | Request::SnapshotList
+            | Request::SnapshotDiff { .. }
+            | Request::SnapshotRestore { .. } => self.snapshot_request(p),
             Request::Build => self.feat.waits.push(AiWait {
                 pending: p,
                 kind: WaitKind::Build,

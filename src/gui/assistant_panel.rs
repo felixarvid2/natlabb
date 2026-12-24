@@ -89,7 +89,11 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::Diagnose { .. }
         | Request::AzureStatus
         | Request::AzureListVms { .. }
-        | Request::ListContainers { .. } => return Gate::Pass,
+        | Request::ListContainers { .. }
+        // Sparar en fil bredvid labbet; nätet och ritningen rörs inte.
+        | Request::SnapshotSave { .. }
+        | Request::SnapshotList
+        | Request::SnapshotDiff { .. } => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,
             // Bara läsa nekas nedan.
@@ -106,6 +110,9 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             }
         }
         Request::Teardown => confirm("Riva det byggda nätet?".into()),
+        Request::SnapshotRestore { name } => {
+            confirm(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?"))
+        }
         Request::StartVm { device } => confirm(format!("Starta VM:en {device}?")),
         Request::ResetPort { device, iface } => confirm(format!("Återställa porten {iface} i {device}?")),
         Request::AzureConnect { device } => confirm(format!(

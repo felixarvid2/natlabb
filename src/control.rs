@@ -477,6 +477,18 @@ pub enum Request {
         #[serde(default)]
         engine: Option<Engine>,
     },
+    /// Spara ritningen (och det byggda nätets läge) som en ögonblicksbild.
+    SnapshotSave { name: String },
+    /// Ögonblicksbilderna bredvid labbfilen (`data` = lista med `name`, `time` och `live`).
+    SnapshotList,
+    /// Skillnaden mellan bilden `a` och bilden `b`, eller läget nu utan `b`.
+    SnapshotDiff {
+        a: String,
+        #[serde(default)]
+        b: Option<String>,
+    },
+    /// Sätt ritningen som den var i bilden. Användaren godkänner först.
+    SnapshotRestore { name: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

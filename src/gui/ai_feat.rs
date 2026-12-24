@@ -12,6 +12,8 @@ pub(super) struct Approval {
     edits: Vec<Edit>,
     reason: String,
     lines: Vec<String>,
+    /// En ögonblicksbild att återställa i stället för ändringar.
+    restore: Option<String>,
 }
 
 fn reply(p: Option<Pending>, r: Response) {
@@ -62,6 +64,7 @@ impl App {
             edits,
             reason,
             lines,
+            restore: None,
         });
     }
 
@@ -83,6 +86,19 @@ impl App {
             edits,
             reason,
             lines,
+            restore: None,
+        });
+    }
+
+    /// En extern AI vill återställa en ögonblicksbild: användaren får godkänna.
+    pub(super) fn ai_ask_restore(&mut self, p: Pending, name: String, lines: Vec<String>) {
+        self.feat_event_ai_waiting();
+        self.ai.approvals.push_back(Approval {
+            pending: Some(p),
+            edits: Vec::new(),
+            reason: format!("Återställ ritningen till ögonblicksbilden \"{name}\"."),
+            lines,
+            restore: Some(name),
         });
     }
 
@@ -177,7 +193,9 @@ impl App {
         if let Some(ok) = decision
             && let Some(a) = self.ai.approvals.pop_front()
         {
-            if ok {
+            if ok && let Some(name) = &a.restore {
+                reply(a.pending, self.snapshot_restore_reply(name));
+            } else if ok {
                 self.ai_apply(a.pending, a.edits, a.lines, &a.reason, false);
             } else {
                 self.bottom

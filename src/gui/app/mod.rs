@@ -59,6 +59,7 @@ mod overview;
 mod panel_actions;
 mod persistence;
 mod report_export;
+mod snapshots;
 mod state;
 mod toolbar;
 mod transaction;
@@ -222,6 +223,7 @@ impl eframe::App for App {
         self.tx_dialogs(&ctx);
         self.journal_window(&ctx);
         self.report_dialog(&ctx);
+        self.snapshot_windows(&ctx);
         self.direct_dialogs(&ctx);
         self.update_windows(&ctx);
         self.poll_update(&ctx);

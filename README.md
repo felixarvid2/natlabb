@@ -1092,6 +1092,24 @@ Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-k
 
 Lösenord och nycklar tas inte med. Rapporten visar bara uttryckligen valda fält; anteckningar, egna webbsidor, SQL, QEMU-argument, containerkommandon och IDS-mönster utelämnas, och nft-regler rensas på kommentarer och texter. Lägg ändå inte hemligheter i namn på enheter eller i adressfält, och titta igenom rapporten innan du delar den.
 
+## Ögonblicksbilder och jämförelse
+
+**Arkiv → Ögonblicksbilder…** sparar ritningen med ett namn, och är nätet byggt även dess läge: länkar uppe eller nere, adresser, rutter med protokoll, grannar, MAC-tabeller, nftables- och Open vSwitch-regler och om tjänsterna kör. Två bilder, eller en bild och läget nu, jämförs som en lista per enhet, till exempel "r1: rutten 10.0.2.0/24 går nu via 10.0.0.2 i stället för via 10.0.1.2". Räknare, åldrar, ordning och MAC-adresser (som byts vid ombygge) räknas inte som skillnader, och grannar och MAC-poster redovisas bara när de har bytt värde. Lösenord visas aldrig, bara att de har ändrats.
+
+**Återställ ritningen** går att ångra med Ctrl+Z. Är nätet byggt erbjuds att bygga skillnaden som vanligt. Har någon ändrat direkt i det byggda nätet (till exempel med `ip route`) utan att ritningen ändrats, riv nätet och bygg om.
+
+Bilderna ligger bredvid labbfilen i `<labbfilen>.ogonblick/` (t.ex. `lab.json.ogonblick/`) och följer med om både filen och katalogen flyttas. Ritningen kan innehålla lösenord, så katalogen har läget 0700 och filerna 0600. En osparad ritning måste sparas först.
+
+```sh
+sudo natlabb snapshot save lab.json före        # utan sudo: bara ritningen
+natlabb snapshot list lab.json
+sudo natlabb snapshot diff lab.json före [efter]  # utan "efter": läget nu
+sudo natlabb snapshot restore lab.json före --apply
+natlabb snapshot delete lab.json före
+```
+
+`restore` sparar först den tidigare ritningen som "före återställning …". AI-verktygen `natlabb_snapshot_save`, `_list`, `_diff` och `_restore` gör detsamma; återställning kräver att du godkänner.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -1269,6 +1287,7 @@ natlabb script FIL [--teardown] [--sudo]
 natlabb plan FIL [--from GAMMAL] [--live]  # förhandsgranskar: skapas, ändras, tas bort, risker, kommandon
 sudo natlabb apply FIL [--dry-run] [--keep-on-error] [--resume] [--from GAMMAL] [--yes]
 sudo natlabb teardown FIL [--force] [--dry-run]
+natlabb snapshot save|list|diff|restore|delete FIL …  # ögonblicksbilder
 natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats och ångrats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
