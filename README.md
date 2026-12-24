@@ -1255,6 +1255,8 @@ Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`,
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
+**Hemligheter.** En extern assistent ser aldrig lösenord, delade nycklar, communitysträngar, webbsidans HTML, databasens SQL eller IDS-reglernas text. Fälten står som `[dold]` i ritningen, värdena stryks ur alla andra verktygssvar (felmeddelanden, diagnoser och byggloggar), och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Det går inte att stänga av. Skickar assistenten tillbaka `[dold]` i en ändring, eller utelämnar lösenordet för ett konto eller en BGP-granne, behålls det riktiga värdet; ett `[dold]` som inte hör till något sparat värde nekas.
+
 Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara assistenten du själv kopplar in läser uppgifterna. Vad [AI-assistenten](#ai-assistenten) i programmet skickar står ovan.
 
 ## Kommandoraden

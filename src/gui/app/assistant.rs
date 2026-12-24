@@ -182,7 +182,7 @@ impl App {
         }
     }
 
-    fn asst_secrets(&self) -> Vec<String> {
+    pub(super) fn asst_secrets(&self) -> Vec<String> {
         let mut v = mask::secrets(&self.topo);
         if let Some(a) = &self.applied {
             v.extend(mask::secrets(a));

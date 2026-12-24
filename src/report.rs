@@ -889,35 +889,10 @@ fn services(o: &mut String, t: &Topology) {
     section(o, "Tjänster", b);
 }
 
-/// Modellens hemligheter och fritext, att stryka ur felsökningens meddelanden.
+/// Modellens hemligheter och fritext (samma lista som för AI:n), längst
+/// först, att stryka ur felsökningens meddelanden.
 fn secrets(t: &Topology) -> Vec<String> {
-    let mut v = Vec::new();
-    for n in &t.nodes {
-        for s in &n.ns.services {
-            v.extend([&s.db_password, &s.ipsec_psk, &s.ipsec_proposal, &s.sql, &s.page].map(String::clone));
-            v.extend(s.ids_rules.iter().map(|r| r.pattern.clone()));
-            v.push(s.community.clone());
-            v.extend(s.accounts.iter().map(|a| a.password.clone()));
-            v.push(s.radius_secret.clone());
-        }
-        let neighbors = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
-        v.extend(neighbors.map(|x| x.password.clone()));
-        v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
-        v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
-        v.extend(n.container.command.iter().cloned());
-    }
-    for l in &t.links {
-        for ep in [&l.a, &l.b] {
-            v.extend(ep.iface.eap.iter().map(|e| e.password.clone()));
-        }
-    }
-    v.push(t.notes.clone());
-    // Standardlösenordet är ingen hemlighet, och mycket korta värden träffar vanlig text.
-    let mut v: Vec<String> = v
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.chars().count() >= 4 && s != "natlabb")
-        .collect();
+    let mut v = crate::assistant::mask::secrets(t);
     v.sort_by_key(|s| std::cmp::Reverse(s.len()));
     v
 }

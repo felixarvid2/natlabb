@@ -19,6 +19,8 @@ pub mod settings;
 pub mod tools;
 
 #[cfg(test)]
+mod external_tests;
+#[cfg(test)]
 mod tests_engine;
 
 use std::collections::HashMap;

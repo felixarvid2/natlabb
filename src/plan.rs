@@ -2906,7 +2906,8 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 11] = [
+const SECRET_SCRIPTS: [&str; 12] = [
+    crate::vpn::OPENVPN_SETUP_NAME,
     crate::frr::SECRET_SETUP_NAME,
     crate::fileserver::SETUP_NAME,
     crate::radius::SETUP_NAME,

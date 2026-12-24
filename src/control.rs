@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
     Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
@@ -2888,7 +2889,7 @@ fn check_cidr(s: &str) -> anyhow::Result<()> {
 /// Hittar kabeländen att ändra för `iface` på enheten. För VM och befintliga
 /// gränssnitt (som bara har ett gränssnitt) bor inställningarna på andra änden.
 /// Returnerar (länk, är a-sidan).
-fn find_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {
+pub(crate) fn find_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {
     let n = t.node(node).unwrap();
     let iface = iface.trim();
     let mut have = Vec::new();
@@ -3418,11 +3419,12 @@ pub struct ControlServer {
 }
 
 /// Vem som frågar.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub enum Origin {
     /// `natlabb mcp` över socketen: reglerna under "Koppla en AI" gäller.
-    #[default]
-    External,
+    /// Programmet lägger ritningens hemligheter i listan så att de kan
+    /// strykas ur svaret.
+    External(Arc<Mutex<Vec<String>>>),
     /// Assistenten i programmet. Programmet lägger ritningens hemligheter i
     /// listan så att de kan strykas ur svaret.
     Assistant(Arc<Mutex<Vec<String>>>),
@@ -3498,6 +3500,7 @@ impl ControlServer {
         let clients = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let (c2, s2) = (clients.clone(), stop.clone());
+        let masker = Arc::new(mask::Masker::default());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if s2.load(Ordering::SeqCst) {
@@ -3518,11 +3521,12 @@ impl ControlServer {
                     continue;
                 }
                 let (tx, guard) = (tx.clone(), ClientSlot(c2.clone()));
+                let masker = masker.clone();
                 std::thread::spawn(move || {
                     let _slot = guard;
                     let _ = stream.set_read_timeout(Some(limits.read_timeout));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-                    serve_client(stream, tx, limits.max_request_bytes);
+                    serve_client(stream, tx, limits.max_request_bytes, &masker);
                 });
             }
         });
@@ -3621,7 +3625,7 @@ fn read_request(reader: &mut BufReader<UnixStream>, max: usize) -> std::io::Resu
     Ok(Req::Line(buf))
 }
 
-fn serve_client(stream: UnixStream, tx: Sender<Pending>, max_request: usize) {
+fn serve_client(stream: UnixStream, tx: Sender<Pending>, max_request: usize, masker: &mask::Masker) {
     let Ok(mut out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
     loop {
@@ -3660,24 +3664,38 @@ fn serve_client(stream: UnixStream, tx: Sender<Pending>, max_request: usize) {
         }
         let resp = match serde_json::from_str::<Request>(&line) {
             Err(e) => error_reply(format!("Ogiltig förfrågan: {e}")),
-            Ok(request) => {
-                let (rtx, rrx) = mpsc::channel();
-                let p = Pending {
-                    request,
-                    origin: Origin::External,
-                    tx: rtx,
-                };
-                if tx.send(p).is_err() {
-                    error_reply("Nätlabb håller på att stängas.")
-                } else {
-                    rrx.recv()
-                        .unwrap_or_else(|_| error_reply("Programmet svarade inte på förfrågan."))
-                }
-            }
+            Ok(request) => forward(&tx, request, masker),
         };
         if !write_reply(&mut out, &resp) {
             return;
         }
+    }
+}
+
+/// Skickar förfrågan till programmet. Allt som går tillbaka till klienten
+/// rensas från hemligheter; utan sekretessregler skickas ingenting.
+fn forward(tx: &Sender<Pending>, request: Request, masker: &mask::Masker) -> Response {
+    let redactor = match endpoint::redactor() {
+        Ok(r) => r,
+        Err(e) => return error_reply(format!("Sekretessreglerna går inte att läsa: {e}")),
+    };
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let (rtx, rrx) = mpsc::channel();
+    let p = Pending {
+        request,
+        origin: Origin::External(found.clone()),
+        tx: rtx,
+    };
+    if tx.send(p).is_err() {
+        return error_reply("Nätlabb håller på att stängas.");
+    }
+    let mut r = rrx
+        .recv()
+        .unwrap_or_else(|_| error_reply("Programmet svarade inte på förfrågan."));
+    let found = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
+    match masker.response(&mut r, found, &redactor) {
+        Ok(()) => r,
+        Err(_) => error_reply("Svaret gick inte att rensa från hemligheter."),
     }
 }
 

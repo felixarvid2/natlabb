@@ -2,15 +2,13 @@
 //! (`mcp::tools`), men svaren kommer från programmet självt, och allt som går
 //! tillbaka till AI:n rensas från hemligheter.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use super::endpoint;
 use super::mask;
 use crate::control::{Request, Response};
-use crate::model::Topology;
 
 /// Programmets svar och de hemligheter som fanns i ritningen när det gavs.
 pub struct ToolReply {
@@ -33,15 +31,14 @@ Du är den inbyggda assistenten i Nätlabb och pratar med användaren i en panel
 
 pub struct Tools {
     host: Host,
-    /// Alla hemligheter som setts i samtalet, så att även borttagna stryks.
-    seen: Mutex<BTreeSet<String>>,
+    masker: mask::Masker,
 }
 
 impl Tools {
     pub fn new(host: Host) -> Tools {
         Tools {
             host,
-            seen: Mutex::new(BTreeSet::new()),
+            masker: mask::Masker::default(),
         }
     }
 
@@ -56,24 +53,7 @@ impl Tools {
             mut response,
             secrets,
         } = (self.host)(req.clone());
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        seen.extend(secrets);
-        // Ritningen: töm fälten innan något annat.
-        if let Some(t) = response.data.get_mut("topology") {
-            match serde_json::from_value::<Topology>(t.clone()) {
-                Ok(mut topo) => {
-                    seen.extend(mask::secrets(&topo));
-                    mask::topology(&mut topo);
-                    *t = serde_json::to_value(topo)?;
-                }
-                // Hellre ingen ritning än en orensad.
-                Err(_) => *t = Value::Null,
-            }
-        }
-        let known: Vec<String> = seen.iter().cloned().collect();
-        drop(seen);
-        response.message = mask::text(&response.message, &known, &redactor);
-        mask::json(&mut response.data, &known, &redactor);
+        self.masker.response(&mut response, secrets, &redactor)?;
         Ok(response)
     }
 
@@ -144,6 +124,8 @@ pub fn label(name: &str, args: &Value) -> String {
 mod tests {
     use super::*;
     use crate::assistant::mask::tests::lab_with_secrets;
+    use crate::model::Topology;
+    use std::sync::Mutex;
 
     pub(crate) fn host(t: Topology) -> (Arc<Tools>, Arc<Mutex<Vec<Request>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));

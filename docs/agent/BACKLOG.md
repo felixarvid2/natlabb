@@ -1025,10 +1025,15 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 validering, förhandsgranskning, `deps.rs`, `Suggests`, inspektor, liveinfo, CLI/MCP, rapport, README, enhetstester och
 ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 
-- [ ] (claimed: claude) Dölj lösenord för externa AI-klienter (MCP).
+- [x] Dölj lösenord för externa AI-klienter (MCP).
   `natlabb_get_network` och alla andra verktygssvar till en extern klient maskerar hemligheter på samma sätt som den
   inbyggda assistenten. Skickar klienten tillbaka en maskerad ritning behålls de riktiga värdena. Test som går igenom
   varje verktyg med hemligheter i alla fält som `report::secrets()` känner till.
+  Klart: samma maskering (`assistant::mask`) för assistenten, externa klienter (i styrsocketen) och rapporten.
+  `[dold]` i en extern klients ändring blir det sparade värdet, annars fel. Även webbsida, IPsec-förslag och
+  IDS-mönster döljs. OpenVPN-nyckeln syns inte längre i kommandorader. Test som går igenom varje verktyg genom
+  MCP-servern och socketen, och en kontroll av att nya hemliga fält inte glöms. Begränsning: värden kortare än
+  4 tecken och standardlösenordet `natlabb` töms i fälten men stryks inte ur löpande text.
 - [ ] (claimed: claude) AI:n som handledare.
   Ett läge i AI-panelen, **Handledare**: ledtrådar i stegrande grad i stället för svar, frågor tillbaka och rättning av
   lösningen med Academys och uppdragens egna kontroller. Den får läsa och testa men inte ändra ritningen. Verktygssvaren

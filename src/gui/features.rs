@@ -972,6 +972,7 @@ impl App {
             });
             ui.add_space(6.0);
             ui.weak("Nätlabb måste vara öppet medan assistenten arbetar.");
+            ui.weak("Lösenord och nycklar i ritningen döljs för assistenten.");
         });
         self.feat.ai_win = open;
     }
@@ -1096,13 +1097,24 @@ impl App {
         None
     }
 
-    fn handle_request(&mut self, p: Pending) {
+    pub(super) fn handle_request(&mut self, mut p: Pending) {
         if !self.prefs.ai_enabled {
             p.reply(resp(
                 false,
                 "AI-styrning är avstängd. Slå på den under Hjälp > Koppla en AI (MCP).",
             ));
             return;
+        }
+        if let control::Origin::External(slot) = &p.origin {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = self.asst_secrets();
+        }
+        // Klienten såg [dold]; skickar den tillbaka det gäller det riktiga värdet.
+        if let Request::Edit { edits } | Request::ProposeEdits { edits, .. } = &mut p.request {
+            let restored = crate::assistant::endpoint::redactor()
+                .and_then(|r| crate::assistant::mask::restore(&self.topo, edits, &r));
+            if let Err(e) = restored {
+                return p.reply(resp(false, e));
+            }
         }
         self.serve_request(p);
     }
