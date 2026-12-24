@@ -23,6 +23,9 @@
 - **Slumpade fel:** felsökningsuppdrag i tre svårighetsgrader. Samma frö ger alltid samma uppdrag. Även `natlabb ovning`.
 - **IS-IS:** nivå 1, 2 eller båda, kostnad, lösenord och IPv6, med grannar och rutter i livevyn.
 - **EVPN med VXLAN:** spine och leaf där samma nät finns bakom flera routrar. MAC-adresserna sprids med BGP. Mallen "Spine och leaf med EVPN" visar det. Ingen distribuerad gateway: trafik mellan två VNI:er går genom en router som sitter i båda.
+- **Länkaggregering mot två Open vSwitch (MLAG med LACP):** eller en Open vSwitch och en Linuxbrygga, för en dator eller router.
+- **MLAG när kabeln mellan switcharna går av:** switchen med högst id stänger sina portar tills kabeln är tillbaka, så att nätet inte delas. Är den andra switchen död är portarna kvar.
+- **Aktiv/reserv med fler än två kablar:** båda ändar byter till samma kabel när den aktiva går ner.
 - **AI:n som handledare:** ledtrådar i tre steg och rättning i stället för svar. Den kan bara läsa och prova, inte ändra.
 - **Lösenord döljs för externa AI-klienter (MCP)** på samma sätt som för den inbyggda assistenten. Skickar klienten tillbaka `[dold]` behålls det riktiga värdet.
 - Rättat: en DHCP-server kunde bli kvar efter rivning när nätet revs och byggdes om direkt.
