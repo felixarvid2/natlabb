@@ -176,6 +176,8 @@ pub fn preview_with(
             crate::services::start_line(desired, &c.argv)
                 .or_else(|| crate::frr::start_line(&c.argv))
                 .or_else(|| crate::vrrp::start_line(&c.argv))
+                .or_else(|| crate::pppoe::start_line(&c.argv))
+                .or_else(|| crate::wifi::start_line(&c.argv))
         })
         .collect();
 
@@ -938,8 +940,9 @@ mod tests {
         assert_eq!(
             p.services,
             [
-                "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw1",
-                "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw2"
+                // Den som svarar (gw2) startas före den som kopplar upp sig.
+                "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw2",
+                "startar VPN-gatewayn (IPsec (strongSwan)) på vpn-gw1"
             ]
         );
     }

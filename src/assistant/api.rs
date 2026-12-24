@@ -29,12 +29,16 @@ pub struct Config {
     pub key: Option<String>,
 }
 
-fn system_prompt() -> String {
+fn system_prompt(tools: &Tools) -> String {
+    if tools.is_tutor() {
+        return super::tutor::INSTRUCTIONS.into();
+    }
     format!("{}\n\n{APP_INSTRUCTIONS}", crate::mcp::INSTRUCTIONS)
 }
 
-fn tool_specs() -> Value {
-    crate::mcp::tools()
+fn tool_specs(tools: &Tools) -> Value {
+    tools
+        .list()
         .into_iter()
         .map(|t| {
             json!({"type": "function", "function": {"name": t["name"],
@@ -81,14 +85,14 @@ fn turn(
             break;
         }
         forget_old_networks(history);
-        let mut messages = vec![json!({"role": "system", "content": system_prompt()})];
+        let mut messages = vec![json!({"role": "system", "content": system_prompt(tools)})];
         messages.extend(history.iter().cloned());
         let model = if cfg.model.is_empty() {
             "default"
         } else {
             &cfg.model
         };
-        let body = json!({"model": model, "messages": messages, "tools": tool_specs(), "stream": true});
+        let body = json!({"model": model, "messages": messages, "tools": tool_specs(tools), "stream": true});
         let answer = match ask_again(cfg, &body.to_string(), out, cancel) {
             Ok(Some(a)) => a,
             Ok(None) => break,

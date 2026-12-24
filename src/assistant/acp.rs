@@ -372,9 +372,7 @@ fn own_tool_in_title(title: &str) -> Option<String> {
 }
 
 fn known_tool(name: &str) -> Option<String> {
-    crate::mcp::tools()
-        .iter()
-        .any(|t| t["name"] == name)
+    (name == super::tutor::GRADE_TOOL || crate::mcp::tools().iter().any(|t| t["name"] == name))
         .then(|| name.to_string())
 }
 

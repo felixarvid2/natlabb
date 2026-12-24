@@ -317,6 +317,12 @@ impl Executor {
     /// Kör ett kommando och väntar på att det blir klart. Händelserna för
     /// jobbet hamnar inte i `poll`.
     pub fn run_blocking(&self, argv: Vec<String>, timeout: Duration) -> Output {
+        self.run_cancellable(argv, timeout, &AtomicBool::new(false))
+    }
+
+    /// Som [`Executor::run_blocking`], men jobbet dödas när `cancel` sätts (eller
+    /// tiden går ut), och anropet väntar tills det verkligen har avslutats.
+    pub fn run_cancellable(&self, argv: Vec<String>, timeout: Duration, cancel: &AtomicBool) -> Output {
         let mut out = Output::default();
         if self.backend() == Backend::DryRun {
             out.code = Some(0);
@@ -335,10 +341,11 @@ impl Executor {
             out.stderr = "hjälpprocessen svarar inte".into();
             return out;
         }
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
+        let mut killed = false;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
+            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
                 Ok(Response::Line { stream, text, .. }) => {
                     let buf = if stream == Stream::Stdout {
                         &mut out.stdout
@@ -349,7 +356,9 @@ impl Executor {
                     buf.push('\n');
                 }
                 Ok(Response::Exit { code, .. }) => {
-                    out.code = code;
+                    if !killed {
+                        out.code = code;
+                    }
                     break;
                 }
                 Ok(Response::Error { message, .. }) => {
@@ -359,11 +368,20 @@ impl Executor {
                 }
                 Ok(Response::Hello { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
-                    self.send(&Request::Kill { id });
-                    lock(&self.inner.shared.blocking).remove(&id);
-                    out.code = None;
-                    out.stderr = "tidsgränsen nåddes".into();
-                    break;
+                    let late = Instant::now() >= deadline;
+                    if !killed && (late || cancel.load(Ordering::SeqCst)) {
+                        self.send(&Request::Kill { id });
+                        killed = true;
+                        deadline = Instant::now() + Duration::from_secs(5);
+                        out.stderr = if late {
+                            "tidsgränsen nåddes".into()
+                        } else {
+                            "avbrutet".into()
+                        };
+                    } else if killed && late {
+                        lock(&self.inner.shared.blocking).remove(&id);
+                        break;
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     out.stderr.push_str("hjälpprocessen dog\n");

@@ -18,6 +18,8 @@ pub struct Segment {
 /// En punkt i L2-grafen. Punkter som slås ihop är samma segment.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum V {
+    /// Ett EVPN-nät.
+    Vni(u32),
     /// Switch, och för Open vSwitch ett VLAN (`None` = otaggat).
     Sw(NodeId, Option<u16>),
     /// Bryggan i en värd.
@@ -294,6 +296,34 @@ fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
                 dsu.union(a.0, b.0);
             }
         }
+    }
+
+    // EVPN: portarna i samma VNI är ett enda nät, och de är bryggportar utan
+    // egna adresser (de hör inte till segmentet).
+    let mut members: HashMap<(NodeId, String), u32> = HashMap::new();
+    for n in &t.nodes {
+        for (vni, ifaces) in crate::evpn::vnis(t, n) {
+            members.extend(ifaces.into_iter().map(|i| ((n.id, i), vni)));
+        }
+    }
+    if !members.is_empty() {
+        ends.retain(|&((link, node, vid), v)| {
+            let name = t
+                .link(link)
+                .and_then(|l| l.ends_for(node))
+                .and_then(|(me, peer)| {
+                    let ifname = t.placement(me, peer)?.ifname;
+                    Some(vid.map_or(ifname.clone(), |v| format!("{ifname}.{v}")))
+                });
+            match name.and_then(|name| members.get(&(node, name))) {
+                Some(&vni) => {
+                    dsu.id(V::Vni(vni));
+                    dsu.union(v, V::Vni(vni));
+                    false
+                }
+                None => true,
+            }
+        });
     }
 
     let mut groups: Vec<(Vec<End3>, V)> = Vec::new();

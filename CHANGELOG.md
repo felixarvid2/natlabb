@@ -1,5 +1,33 @@
 # Ändringslogg
 
+## Kommande
+
+- **Academy-kursen Säkerhet:** en falsk DHCP-server, två enheter med gatewayens adress och en obehörig dator på en port. Du hittar felet och skyddar porten med DHCP snooping, ARP-inspektion eller port security.
+- ARP-inspektionen släpper inte längre fram en adress från en obetrodd port om samma adress finns bakom en betrodd port.
+- **IPsec med certifikat:** labbet får en egen CA och varje gateway ett certifikat; utgånget, annan CA, spärrat och fel identitet går att prova. Ny mall: `ipsec-certifikat`. `natlabb ipsec-ca`.
+- IPsec-tunneln kommer upp igen när förhandlingen har nekats vid start eller den andra gatewayn har startats om.
+- **Multicast:** IGMP snooping på switchar (med querier, fast leave och fasta grupper i Linuxbryggor), PIM-SM mellan routrar, och Prova multicast som visar mottagna och förlorade paket per mottagare. Ny mall: `multicast`.
+- **Feltest med ett klick:** välj ett fel (dra ur en kabel, stäng av en switch eller router, stoppa eller krascha en tjänst eller routingdemon) och vilka som ska nå varandra. Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet. Nät → Feltest, `natlabb faulttest` eller genom en AI.
+- **Mät hastighet** mellan två enheter med `iperf3`: TCP eller UDP, riktning, antal strömmar och tid, med graf, fördröjning under last och förlust. Högerklicka på en enhet, eller `natlabb speedtest`.
+- **QoS:** klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Ny mall: `qos`.
+- **Ögonblicksbilder:** spara ritningen och nätets läge med ett namn, jämför två bilder eller en bild med läget nu, och återställ. Arkiv-menyn eller `natlabb snapshot`.
+- **Import och export:** containerlab (`.clab.yml`) åt båda hållen, och Ansible (inventory och playbook utan lösenord).
+- **Portspegling (SPAN)** i Linuxbryggor och Open vSwitch. En IDS kan lyssna på en speglad port. Ny mall: `span`.
+- **DHCP snooping och ARP-inspektion:** falska DHCP-servrar och förfalskad ARP stoppas på portar som inte är betrodda.
+- **VRF:** flera skilda routingtabeller i en router, med statiska rutter, OSPF och BGP i varje. Samma adresser får finnas i olika VRF:er.
+- **Två internetleverantörer:** hälsokontroll per länk och automatisk växling eller lastdelning, och regler som styr viss trafik till en viss leverantör. Ny mall.
+- **Trådlöst nät:** accesspunkt och trådlösa datorer med WPA2, WPA3 eller öppet nät, på simulerade radiokort. Datorns eget wifi rörs aldrig. Ny mall.
+- **PPPoE:** en leverantör med inloggning och en kundrouter som ringer upp.
+- **Kommandorad som i en Cisco-switch:** `show`, `configure terminal`, frågetecken och Tab för hjälp, på routrar och switchar. Det som skrivs ändrar ritningen, och `show` läser det byggda nätet. Högerklicka → Kommandorad, eller `natlabb kommandorad`.
+- **Egna uppdrag och prov:** skriv en uppgift med startnät, mål, ledtrådar och tid, dela den som en fil (`.natuppdrag`) och rätta automatiskt. Nät → Egna uppdrag och slumpade fel, eller `natlabb uppdrag`.
+- **Slumpade fel:** felsökningsuppdrag i tre svårighetsgrader. Samma frö ger alltid samma uppdrag. Även `natlabb ovning`.
+- **IS-IS:** nivå 1, 2 eller båda, kostnad, lösenord och IPv6, med grannar och rutter i livevyn.
+- **EVPN med VXLAN:** spine och leaf där samma nät finns bakom flera routrar. MAC-adresserna sprids med BGP. Mallen "Spine och leaf med EVPN" visar det. Ingen distribuerad gateway: trafik mellan två VNI:er går genom en router som sitter i båda.
+- **AI:n som handledare:** ledtrådar i tre steg och rättning i stället för svar. Den kan bara läsa och prova, inte ändra.
+- **Lösenord döljs för externa AI-klienter (MCP)** på samma sätt som för den inbyggda assistenten. Skickar klienten tillbaka `[dold]` behålls det riktiga värdet.
+- Rättat: en DHCP-server kunde bli kvar efter rivning när nätet revs och byggdes om direkt.
+- Rättat: OpenVPN-nyckeln syntes base64-kodad i visade kommandorader.
+
 ## 0.9.0
 
 - **Länkaggregering mot två switchar (MLAG):** en dator, router eller switch kan bonda kablar till två switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. LACP mot Linuxbryggor, aktiv/reserv även mot Open vSwitch. Ny mall: `mlag`.

@@ -28,10 +28,82 @@ pub struct Problem {
     pub message: String,
 }
 
+/// QoS på gränssnitten: går den att bygga, och kan den göra någon nytta?
+fn check_qos(t: &Topology, out: &mut Vec<Problem>) {
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            let Some(q) = ep.iface.qos.as_ref().filter(|q| !q.is_empty()) else {
+                continue;
+            };
+            let Some(n) = t.node(ep.node) else { continue };
+            let at = format!("{} {}", n.name, ep.iface.name);
+            let (node, link) = (Some(n.id), Some(l.id));
+            if !crate::qos::applies(n) {
+                warning(
+                    out,
+                    node,
+                    link,
+                    format!(
+                        "QoS på {at} byggs inte: det går bara i en router, dator, värd eller tjänst med egen namnrymd."
+                    ),
+                );
+                continue;
+            }
+            if bond::part_of(t, l.id, n.id).is_some() {
+                warning(
+                    out,
+                    node,
+                    link,
+                    format!("QoS på {at} byggs inte: gränssnittet ingår i ett bond."),
+                );
+                continue;
+            }
+            for p in q.problems() {
+                error(out, node, link, format!("QoS på {at}: {p}."));
+            }
+            let guaranteed: u64 = q.classes.iter().map(|c| u64::from(c.min_kbit)).sum();
+            match q.link_kbit(l.netem_active()) {
+                Some(rate) if guaranteed > u64::from(rate) => warning(
+                    out,
+                    node,
+                    link,
+                    format!(
+                        "QoS på {at}: klasserna är garanterade {guaranteed} kbit/s tillsammans, men länken klarar {rate} kbit/s."
+                    ),
+                ),
+                None if !q.classes.is_empty() => warning(
+                    out,
+                    node,
+                    link,
+                    format!(
+                        "QoS på {at}: varken QoS eller kabeln har någon bandbredd, så det uppstår ingen kö att prioritera i. Ange en hastighet."
+                    ),
+                ),
+                _ => {}
+            }
+            if q.classes.iter().filter(|c| c.matches.is_empty()).count() > 1 {
+                warning(
+                    out,
+                    node,
+                    link,
+                    format!("QoS på {at}: bara den första klassen utan villkor blir standardklass."),
+                );
+            }
+        }
+    }
+}
+
 /// Alla problem i topologin, fel först.
 pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
+    check_qos(t, &mut out);
+    for (node, severity, message) in crate::span::problems(t)
+        .into_iter()
+        .chain(crate::snoop::problems(t))
+    {
+        push(&mut out, severity, Some(node), None, message);
+    }
     // Resten ser varje bond som en enda kabel.
     let logical = bond::logical(t);
     let t: &Topology = &logical;
@@ -45,6 +117,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
             "Kärnan saknar `sch_netem`: kabelegenskaperna sätts inte när nätet byggs. I Ubuntu finns modulen i paketet linux-modules-extra för kärnan.".into(),
         );
     }
+    check_kernel(t, &mut out);
     if t.nodes.iter().any(|n| t.ipv6_on(n.id)) && !std::path::Path::new("/proc/sys/net/ipv6/conf").exists() {
         warning(
             &mut out,
@@ -65,10 +138,52 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         warning(&mut out, Some(id), None, message);
     }
     check_dns(t, &mut out);
+    check_wifi(t, &mut out);
+    out.extend(
+        crate::evpn::problems(t)
+            .into_iter()
+            .filter(|p| p.0)
+            .map(|(_, node, message)| Problem {
+                severity: Severity::Error,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    let multicast = crate::mcast::problems(t)
+        .into_iter()
+        .chain(crate::pim::problems(t));
+    out.extend(multicast.map(|(severity, node, message)| Problem {
+        severity,
+        message,
+        node: Some(node),
+        link: None,
+    }));
+    out.extend(
+        crate::wan::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(crate::vrf::problems(t).into_iter().map(|i| Problem {
+        severity: if i.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        },
+        message: i.message,
+        node: Some(i.node),
+        link: None,
+    }));
     out.extend(
         crate::frr::problems(t)
             .into_iter()
             .chain(crate::vrrp::problems(t))
+            .chain(crate::pppoe::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,
                 message,
@@ -78,6 +193,78 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     );
     out.sort_by_key(|p| p.severity);
     out
+}
+
+/// Funktioner som behöver kärnmoduler, så att det syns före bygget och inte mitt i.
+fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
+    let mirrors = t
+        .nodes
+        .iter()
+        .any(|n| n.kind.is_switch() && !bond::is_ovs(t, n.id) && !n.switch.mirrors.is_empty());
+    let qos = t
+        .links
+        .iter()
+        .flat_map(|l| [&l.a.iface, &l.b.iface])
+        .any(|i| i.qos.is_some());
+    if t.nodes.iter().any(|n| crate::pim::of(n).is_some())
+        && !std::path::Path::new("/proc/net/ip_mr_vif").exists()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar multicastrouting (CONFIG_IP_MROUTE): PIM vidarebefordrar ingenting.".into(),
+        );
+    }
+    let ipsec = t
+        .nodes
+        .iter()
+        .flat_map(|n| &n.ns.services)
+        .any(|s| s.engine == crate::model::ServiceEngine::Strongswan);
+    let needs: [(bool, &str, &[&'static str]); 4] = [
+        (ipsec, "IPsec-tunneln", &["esp4"]),
+        (
+            mirrors,
+            "portspeglingen",
+            &["sch_ingress", "cls_matchall", "act_mirred"],
+        ),
+        (qos, "QoS", &["sch_htb", "sch_fq_codel", "cls_flower"]),
+        (crate::vrf::used(t), "VRF", &["vrf"]),
+    ];
+    for (_, what, modules) in needs.into_iter().filter(|n| n.0) {
+        let missing: Vec<String> = modules
+            .iter()
+            .filter(|m| !netem::kernel_has(m))
+            .map(|m| format!("`{m}`"))
+            .collect();
+        if !missing.is_empty() {
+            warning(
+                out,
+                None,
+                None,
+                format!(
+                    "Kärnan saknar {}, så {what} går inte att bygga. I Ubuntu finns modulerna i paketet linux-modules-extra för kärnan.",
+                    missing.join(", ")
+                ),
+            );
+        }
+    }
+}
+
+/// Trådlöst: modulen, programmen och vad som inte går att kombinera.
+fn check_wifi(t: &Topology, out: &mut Vec<Problem>) {
+    if !t.nodes.iter().any(|n| n.ns.ap.is_some()) && !t.links.iter().any(|l| l.is_radio()) {
+        return;
+    }
+    let found = crate::wifi::problems(t, crate::wifi::module_available(), crate::wifi::installed());
+    for (error, node, message) in found {
+        out.push(Problem {
+            severity: if error { Severity::Error } else { Severity::Warning },
+            message,
+            node: Some(node),
+            link: None,
+        });
+    }
 }
 
 pub fn has_errors(problems: &[Problem]) -> bool {
@@ -728,7 +915,13 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
         }
     }
 
-    for (ip, nodes) in all_addrs {
+    // Med VRF får samma adress finnas i skilda tabeller.
+    let duplicates: Vec<(IpAddr, Vec<NodeId>)> = if crate::vrf::used(t) {
+        crate::vrf::duplicate_addrs(t)
+    } else {
+        all_addrs.into_iter().collect()
+    };
+    for (ip, nodes) in duplicates {
         if nodes.len() > 1 {
             warning(
                 out,
@@ -2756,7 +2949,9 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     }
 
     // Adressen kan också ligga på ett VLAN-undergränssnitt; de ingår i `addrs`.
-    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() && !has_dhcp {
+    // En enhet som bara lyssnar på en speglad port behöver ingen adress.
+    let listens = ifnames.iter().all(|i| crate::span::on_mirror(t, id, i));
+    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() && !has_dhcp && !listens {
         warning(
             out,
             Some(id),
@@ -3425,21 +3620,25 @@ mod tests {
                 dest: "default".into(),
                 via: "10.0.0.1".into(),
                 dev: "eth0".into(),
+                vrf: String::new(),
             },
             Route {
                 dest: "10.1.0.0".into(),
                 via: String::new(),
                 dev: String::new(),
+                vrf: String::new(),
             },
             Route {
                 dest: "10.2.0.0/24".into(),
                 via: "x".into(),
                 dev: String::new(),
+                vrf: String::new(),
             },
             Route {
                 dest: "10.3.0.0/24".into(),
                 via: String::new(),
                 dev: "eth9".into(),
+                vrf: String::new(),
             },
         ];
         let ps = validate(&t);
@@ -3579,6 +3778,7 @@ mod tests {
             vid,
             addrs: vec![a.into()],
             mtu: None,
+            vrf: String::new(),
         };
         t.link_mut(l).unwrap().b.iface.vlans = vec![sub(10, "10.0.10.1/24")];
         t.node_mut(r).unwrap().ns.gateway = "10.0.10.254".into();

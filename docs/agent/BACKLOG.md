@@ -1024,14 +1024,24 @@ CLI/MCP, svensk text, tester och README). Dessutom:
 validering, förhandsgranskning, `deps.rs`, `Suggests`, inspektor, liveinfo, CLI/MCP, rapport, README, enhetstester och
 ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 
-- [ ] (claimed: claude) Dölj lösenord för externa AI-klienter (MCP).
+- [x] Dölj lösenord för externa AI-klienter (MCP).
   `natlabb_get_network` och alla andra verktygssvar till en extern klient maskerar hemligheter på samma sätt som den
   inbyggda assistenten. Skickar klienten tillbaka en maskerad ritning behålls de riktiga värdena. Test som går igenom
   varje verktyg med hemligheter i alla fält som `report::secrets()` känner till.
-- [ ] (claimed: claude) AI:n som handledare.
+  Klart: samma maskering (`assistant::mask`) för assistenten, externa klienter (i styrsocketen) och rapporten.
+  `[dold]` i en extern klients ändring blir det sparade värdet, annars fel. Även webbsida, IPsec-förslag och
+  IDS-mönster döljs. OpenVPN-nyckeln syns inte längre i kommandorader. Test som går igenom varje verktyg genom
+  MCP-servern och socketen, och en kontroll av att nya hemliga fält inte glöms. Begränsning: värden kortare än
+  4 tecken och standardlösenordet `natlabb` töms i fälten men stryks inte ur löpande text.
+- [x] AI:n som handledare.
   Ett läge i AI-panelen, **Handledare**: ledtrådar i stegrande grad i stället för svar, frågor tillbaka och rättning av
   lösningen med Academys och uppdragens egna kontroller. Den får läsa och testa men inte ändra ritningen. Verktygssvaren
   får inte avslöja vilket fel ett uppdrag har lagt in, och läget är avstängt under ett prov.
+  Klart: kryssrutan **Handledare** i panelen med **Ge mig en ledtråd** och **Rätta min lösning**, och
+  `natlabb ai --handledare FIL ["FRÅGA"] [--lektion ID]`. Bara läsande och prövande verktyg (spärrat i koden),
+  `natlabb_grade` med Academys och uppdragens kontroller, avstängt under prov. Kontroll och vägspårning svarar utan
+  förklaringar. Begränsning: modellen ser ritningen och kan själv räkna ut felet; att den inte säger det bygger på
+  instruktionen. Inte provat för hand i fönstret eller mot en riktig AI.
 - [x] Aktiv/reserv med fler än två kablar.
   Ändarna får inte fastna på olika kablar när den aktiva går ner, i Linuxbryggor och Open vSwitch, med och utan 802.1X.
   Riktigt test som drar ur varje kabel i tur och ordning med tre kablar.
@@ -1053,55 +1063,142 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   sina flöden. Inlärningen hålls emot med en fast `fdb`-post för enhetens (fasta) MAC-adress, så enheten måste ha en
   enda adress (dator eller router), och kärnmodulen `openvswitch` behövs. Riktiga testen i `tests/real_mlag.rs`
   kördes i VM.
-- [ ] (claimed: claude) Feltest med ett klick.
+- [x] Feltest med ett klick.
   Välj ett fel (dra ur en kabel, stäng av en switch eller router, döda en tjänst) och vilka enheter som ska nå varandra.
   Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet, även om programmet avbryts.
   Fönster, `natlabb faulttest` och MCP. Riktigt test med RSTP eller VRRP.
-- [ ] (claimed: claude) Hastighetstest mellan två enheter.
+  Klart: fönstret Feltest (Nät-menyn och högerklick på kabel, switch eller router) med tidslinje, jämförelse och
+  labbrapport, `natlabb faulttest` och `natlabb_faulttest` (frågar som bygge). En vakt som root återställer felet även
+  om programmet eller hjälpprocessen dödas (då först när feltiden gått ut). Stoppade eller valda tjänster provas med
+  TCP-anslutningar eller DNS-frågor på egna rader. keepalived och routingdemoner kan kraschas (SIGKILL, förval för
+  keepalived). För spanning tree namnges porten som tog över. Riktiga test (VRRP, utan redundans, dödat program,
+  ospfd, tjänster, RSTP i Open vSwitch) gick igenom på kärna 6.8 och 7.0; bond och MLAG har bara enhetstester.
+  Gränser: en kraschad keepalived lämnar adresserna kvar, så ping märker ofta inget; DHCP-server erbjuds inte som fel;
+  VPN, NTP, SNMP, syslog, IDS och RADIUS mäts bara med ping; fönstret är inte provat för hand.
+- [x] Hastighetstest mellan två enheter.
   `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
   tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.
-- [ ] (claimed: claude) Ögonblicksbilder och jämförelse.
+  Klart: `src/speedtest.rs` och fönstret Mät hastighet (högerklick och Nät-menyn), `natlabb speedtest` och
+  `natlabb_speedtest`. TCP eller UDP, framåt, bakåt eller båda (två körningar), 1-16 strömmar, 3-60 s, ping
+  utan och under last, smalaste kabeln enligt ritningen. `tests/real_speedtest.rs` kördes i VM (kärna 6.8 och
+  7.0). Begränsningar: grafen ritas när körningen är klar, inte medan den pågår; den smalaste gränsen räknar
+  bara kablarnas `rate_kbit`; `iperf3` tillåts som förut även för egna kommandon i konsolen.
+- [x] Ögonblicksbilder och jämförelse.
   Spara ritningen och nätets läge (gränssnitt, adresser, rutter, grannar, MAC-tabeller, regler) med ett namn. Jämför två
   bilder, eller en bild med läget nu, som en lista på svenska. Återställ ritningen (går att ångra) och bygg om skillnaden.
-- [ ] (claimed: claude) Portspegling (SPAN).
+  Klart: `src/snapshot.rs` (format med version, katalogen `<labbfil>.ogonblick/` med 0700/0600, jämförelse per enhet),
+  fönstret `src/gui/snapshot_win.rs`, `natlabb snapshot save|list|diff|restore|delete`, fyra MCP-verktyg (återställning
+  godkänns av användaren) och README. Gränser: osparade ritningar måste sparas först; grannar och dynamiska MAC-poster
+  redovisas bara när de bytt värde; återställning rättar inte ändringar gjorda direkt i det byggda nätet (riv och bygg
+  om). `tests/real_snapshot.rs` körd i VM med kärna 6.8 och 7.0 (Linuxbrygga och Open vSwitch).
+- [x] Portspegling (SPAN).
   En switch kopierar trafik från valda portar (in, ut eller båda) till en målport, i Linuxbryggor och Open vSwitch. En
   IDS-enhet kan lyssna på en speglad port. Riktigt test där Suricata larmar på trafik som inte går genom den.
-- [ ] (claimed: claude) DHCP snooping och ARP-inspektion.
+  Klart: `src/span.rs` och `switch.mirrors` (flera sessioner, in/ut/båda, bond som en port). Linuxbrygga:
+  `tc clsact` med `matchall`/`mirred mirror` och en nft-spärr av målporten; Open vSwitch: `Mirror`-poster.
+  IDS i IDS-läge kan lyssna på en speglad port. Inspektor, rapport, MCP (`mirrors`), mallen `span`, README.
+  Gränser: ingen RSPAN; trafik mellan två källportar kommer fram två gånger; Open vSwitch reserverar alltid
+  målporten. Riktigt test `tests/real_span.rs` (6 tester) körde utan SKIPPAR på 6.8 och 7.0. Suricata kräver
+  `-cpu max` i den emulerade VM:en (annars SIGILL i DPDK-biblioteket).
+- [x] DHCP snooping och ARP-inspektion.
   Betrodda portar per switch. DHCP-svar från andra portar kastas, och ARP från dem måste stämma med en tabell från
   DHCP-svaren och ritningens fasta adresser. Räknare i liveinfon. Riktigt test med en falsk DHCP-server och en
   förfalskad ARP, i Linuxbryggor och Open vSwitch.
-- [ ] (claimed: claude) Attackövningar.
+  Klart: `src/snoop.rs` med `switch.snooping` (betrodda portar, takbegränsning) och tjänsten `natlabb snoopd`
+  (rå socket per port, bindningar ur ACK på betrodda portar). Linuxbrygga: nftables; Open vSwitch:
+  OpenFlow med egen kaka (tabell 210), även användarläge. Inspektor med bindningar och kastade paket,
+  rapport, MCP (`snooping`, `snooping_trusted`, `snooping_rate_limit`, bindningar i `natlabb_mac_table`), README.
+  Gränser: bara IPv4 (ingen DHCPv6/ND-inspektion), ingen IP source guard, fasta adresser kontrolleras på
+  port och IP (inte MAC), VXLAN räknas som betrott, takbegränsning bara på Linuxbrygga. Ihop med port
+  security, VLAN (trunk/undergränssnitt) och relä nu riktigt provat (`tests/real_snoop_combo.rs`, en
+  klient i VLAN bakom en trunk, relä till en annan router, port security på klientens port, en angripare i
+  samma VLAN), i Linuxbrygga och Open vSwitch. 802.1X med port security på samma port är också provat.
+  Riktigt test `tests/real_snooping.rs` (3 tester) och `tests/real_snoop_combo.rs` (4 tester) körde utan
+  SKIPPAR på 6.8 och 7.0.
+- [x] Attackövningar.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
   datorn. Rättas automatiskt.
-- [ ] (claimed: claude) Egna uppdrag och prov, och slumpade fel.
+  Klart (ändrad omfattning): försvarsövningar i stället för attacker. Academy-kursen "Säkerhet"
+  (`src/academy_sakerhet.rs`): falsk DHCP-server (skydd: DHCP snooping), två enheter med gatewayens adress
+  (ARP-inspektion) och obehörig dator på en port (port security). Den obehöriga enheten är bara en felinställd
+  enhet i ritningen; att ta bort den räknas inte. Nya mål `SnoopingOn`, `PortLocked`, `LiveGateway`, `LiveArp`.
+  Snoopingen binder inte längre en adress på en obetrodd port om den finns bakom en betrodd.
+  Medvetet inte med: ARP-förfalskning med påhittade paket, MAC-översvämning, angriparskript och VRRP-övertagande.
+  Riktigt test `tests/real_sakerhet.rs` (3 tester) körde utan SKIPPAR på 6.8 och 7.0. Fönstret är inte provkört.
+- [x] Egna uppdrag och prov, och slumpade fel.
   Skapa ett uppdrag eller prov i programmet (text, startnät, mål, tid) och dela det som en fil. Slumpade
   felsökningsuppdrag med svårighetsgrad, som går att spela om med samma frö.
-- [ ] (claimed: claude) VRF.
+  Klart: uppdragsredigerare, filformatet `.natuppdrag` (versionerat, strikt kontrollerat vid läsning, visar vad ett bygge
+  kör, frågar om lösenord), rättning mot ritningen och (ping, TCP-port, namn, tjänsteport) mot det byggda nätet,
+  slumpade fel i tre svårigheter med frö, CLI `natlabb uppdrag` och `natlabb ovning`, exempel i `docs/exempel/`.
+  Begränsningar: UDP-portar och inställningsmål rättas bara mot ritningen; mål mot en DHCP-klient prövas inte i det byggda
+  nätet; klienter behåller sitt lån när en DHCP-server rättas (bygg om); prov rättas mot ritningen; ingen
+  MCP-funktion för att skapa uppdrag; fönstret är inte provkört för hand. `tests/real_uppdrag.rs` är körd i VM
+  med kärna 6.8 och 7.0.
+- [x] VRF.
   Flera skilda routingtabeller i en router: VRF per gränssnitt, statiska rutter och OSPF/BGP per VRF. Spårning och
   routingtabell visar VRF. Riktigt test med överlappande adresser.
-- [ ] (claimed: claude) Policybaserad routing och två internetleverantörer.
+  Klart: VRF:er på noden (tabell 1000-1999), VRF per gränssnitt och VLAN, rutter, OSPF och BGP per VRF i FRR,
+  diff, validering, Följ vägen, tabeller, rapport, ögonblicksbild, styrning/MCP och gränssnitt. Saknar VRF:
+  NAT, brandvägg, zoner, VRRP, DHCP, RA, RIP, VXLAN, tjänster, containrar och Ansible/containerlab-export
+  (valideringen och exporten säger det). `set_interface vrf` gäller inte VLAN-undergränssnitt. Riktigt test
+  `tests/real_vrf.rs` kört och godkänt på kärna 6.8 och 7.0 (kärnmodul `vrf`).
+- [x] Policybaserad routing och två internetleverantörer.
   Regler (källa, mål, port) som väljer nästa hopp, och två WAN med hälsokontroll och automatisk växling. Riktigt test.
-- [ ] (claimed: claude) EVPN med VXLAN.
+  Klart: `src/wan.rs` (regler med `ip rule` i tabell 2000+, länkar i 3000+, vakt som pingar genom varje länk, växling eller lastdelning, `ct mark`, NAT), mallen "Två internetleverantörer", inspektor, `set_device wan/policy`, ögonblicksbild och rapport. Begränsningar: varje länk kräver en IPv4-gateway (IPv6 provas för sig), inga VRF:er, ingen brandvägg eller portvidarebefordran på länkarna, vägspårningen tar inte med port och protokoll, inte med i Ansible/containerlab. Riktigt test `tests/real_multiwan.rs` (IPv4, IPv6 med egen hälsokontroll och regel, lastdelning av många förbindelser) har gått i VM med kärna 6.8 och 7.0.
+- [x] EVPN med VXLAN.
   BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
-- [ ] (claimed: claude) IS-IS.
+  Klart: `src/evpn.rs` (leaf och spine är routrar, loopback som VTEP, brygga och VXLAN utan inlärning per VNI, iBGP l2vpn evpn med route reflector, underlag med OSPF eller IS-IS), inspektor, live och ögonblicksbild, rapport, `set_device evpn`, mallen "Spine och leaf med EVPN". Finns inte: distribuerad gateway (IRB, L3VNI, typ 5), ARP-undertryckning, eBGP-överlägg, EVPN i switchenheterna, Ansible/containerlab-export. Riktigt test `tests/real_evpn.rs` har gått i VM med kärna 6.8 och 7.0.
+- [x] IS-IS.
   `isisd` i samma ramverk som OSPF, för IPv4 och IPv6, med nivå 1 och 2.
-- [ ] (claimed: claude) QoS.
+  Klart: `src/isis.rs` (area, system-id, nivå per router och gränssnitt, metrik, passivt, MD5-lösenord, omfördelning), inspektor, grannar live och i ögonblicksbilden, vägspårning, rapport, `set_device isis`, Ansible, mallen "IS-IS med två areor" och en lektion. Begränsningar: inte i VRF:er, och FRR 8 för inte nivå 1-nät till nivå 2 (ritningen varnar). Riktigt test `tests/real_isis.rs` har gått i VM med kärna 6.8 och 7.0.
+- [x] QoS.
   Klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Riktigt test
   där en prioriterad ström behåller sin fördröjning under last.
-- [ ] (claimed: claude) IPsec med certifikat.
+  Klart: `Iface::qos` och `src/qos.rs` (HTB, `fq_codel` eller kabelns `netem` i löven, `flower`-filter,
+  DSCP-märkning), plan med undo och diff utan ombyggnad, validering, inspektor med räknare, `natlabb qos`,
+  MCP, rapport och mallen `qos`. `tests/real_qos.rs` kördes i VM (kärna 6.8 och 7.0). Begränsningar: inte
+  på bond eller switchportar; VLAN-taggad trafik på en trunk är inte provad; DSCP sätts bara på IPv4.
+- [x] IPsec med certifikat.
   En egen certifikatutfärdare i labbet och certifikat per gateway, som val i stället för delad nyckel. Nycklarna
   stannar på datorn och syns aldrig i logg, rapport eller verktygssvar. Riktigt test med rätt och fel certifikat.
-- [ ] (claimed: claude) Trådlöst nät.
+  Klart: `ipsec_auth`/`ipsec_cert` och `src/ipsec_cert.rs` (ett fast rootskript med `openssl`, ECDSA P-256,
+  identitet `<enhet>.natlabb`), tillstånden utgånget, annan CA, spärrat och fel identitet, validering,
+  spårning och felsökning, inspektor med certifikatuppgifter, `natlabb ipsec-ca`, MCP och mallen
+  `ipsec-certifikat`. CA och nycklar skapas om vid varje bygge (CA-nyckeln sparas inte), alltid för båda
+  sidor. Begränsningar: CA:n går inte att återanvända mellan byggen, och inga mellanliggande CA:er eller
+  hämtning av spärrlistan över nätet. `tests/real_ipsec_cert.rs` kördes i VM (kärna 6.8 och 7.0).
+- [x] Trådlöst nät.
   Accesspunkt och klienter med WPA2 eller WPA3 på `mac80211_hwsim`. Datorns egna wifi-kort får aldrig röras. Riktigt
   test med rätt och fel lösenord.
-- [ ] (claimed: claude) Multicast.
+  Klart: accesspunkten är en värd med `NsConfig::ap` (palett, ikon), datorns länk blir trådlös (`Iface::wifi`, prickad),
+  WPA2, WPA3 med PMF och öppet, kanal, VLAN, `natlabb wifi-radio` (generiskt netlink) som skapar korten i
+  accesspunktens namnrymd, plan med undo och diff, inspektor med anslutna och signal, MCP, rapport, mallen "Trådlöst
+  nät" och README. `tests/real_wifi.rs` (WPA2, sedan WPA3 i VLAN 30, rätt och fel lösenord) kördes i VM (kärna 6.8
+  och 7.0), liksom ett öppet nät med en trådlös router. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
+  accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
+  eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
+- [x] Multicast.
   IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
-- [ ] (claimed: claude) PPPoE.
+  Klart: `src/mcast.rs` (snooping i Linuxbrygga med querier, fast leave och fasta grupper; OVS av/på), `src/pim.rs` (pimd, statisk RP, IGMP), `src/stream.rs` (`natlabb multicast`, fönster och MCP), mallen "Multicast med PIM". Finns inte: IPv6-PIM, SSM mellan routrar, querier i OVS, spårning av multicast. Riktigt test `tests/real_multicast.rs` har gått i VM med kärna 6.8 och 7.0.
+- [x] PPPoE.
   En leverantörsrouter med inloggning och en kundrouter som ringer upp och får adress och NAT. Riktigt test.
-- [ ] (claimed: claude) Import och export mot containerlab, och export till Ansible.
+  Klart: `NsConfig::pppoe` och `pppoe_server`, `src/pppoe.rs` (pppoe-server och pppd i egen mountnamnrymd med eget
+  `/etc/ppp` och `/run`, CHAP, fast adress eller pool, MTU 1492, NAT och MSS-klämning), plan med undo och diff,
+  inspektor med status och upptid, MCP, rapport och README. `tests/real_pppoe.rs` kördes i VM (kärna 6.8 och 7.0).
+  Vägspårning och paketflöde följer sessionen; mallen "PPPoE mot en leverantör".
+  Gränser: bara IPv4 och ett gränssnitt per sida; lösenorden går
+  som i övriga tjänster base64-kodade i argumentet till det fasta skriptet som skriver filerna (maskade i logg,
+  journal och förhandsgranskning), aldrig till `pppd` eller `pppoe-server`.
+- [x] Import och export mot containerlab, och export till Ansible.
   `.clab.yml` åt båda hållen för det som har en motsvarighet, med en lista över det som inte följde med. Ansible:
   inventory och en playbook utan lösenord i klartext.
-- [ ] (claimed: claude) Cisco-lik kommandorad.
+  Klart: src/clab.rs (import och export, opålitliga filer, inget körs) och src/ansible.rs (inventory, playbook, hemligheter som
+  variabler), Arkiv-menyn, `natlabb export|import` och MCP-verktyget natlabb_export. Testat med tur och retur, egna
+  exempelfiler, alla mallar och läckagetest. Varken containerlab eller ansible-playbook finns här: exporten är inte körd mot
+  dem (--syntax-check körs i testet om ansible-playbook finns). Inget kärnberoende, så inget riktigt test.
+- [x] Cisco-lik kommandorad.
   Terminal på routrar och switchar med lägena user, privileged och config, förkortningar, `?` och Tab. `show` läser det byggda
   nätet, och `configure` ändrar ritningen (går att ångra). Kommandon som inte stöds säger det.
+  Klart: Kommandorad (IOS-lik) på routrar och switchar: motorn i `src/ios/` (en kommandotabell för hjälp, Tab, körning och README), `show` mot det byggda nätet, `configure` som ändrar ritningen (ett ångra-steg per session), fönster i programmet och `natlabb kommandorad FIL ENHET`. Gränser: access-listor, VLAN-namn, `description`, SVI, `standby`/`vrrp` (bara `show`), VRF-routing, DHCP-klient och linjelösenord svarar "Stöds inte"; skalet utgår från att ett befintligt nät stämmer med filen. `tests/real_ios.rs` har körts med `NATLABB_REAL=1` på kärna 6.8 och 7.0 (router på en pinne, show, ändring byggd som diff och via skalet); OSPF/BGP/RIP-, NAT-, bond- och DHCP-visningarna är bara enhetstestade. Fönstret är provat under Xvfb (högerklick, show, konfiguration, Tab, Ctrl+Z); inklistring är bara enhetstestad.

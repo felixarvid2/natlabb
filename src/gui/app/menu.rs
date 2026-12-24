@@ -1,5 +1,6 @@
 //! Menyraden.
 
+use super::interop;
 use super::*;
 
 impl App {
@@ -44,6 +45,22 @@ impl App {
                 }
                 if ui.button("Exportera rapport…").clicked() {
                     self.open_report_export();
+                    ui.close();
+                }
+                if ui.button("Importera containerlab…").clicked() {
+                    self.open_interop(interop::Kind::Import);
+                    ui.close();
+                }
+                if ui.button("Exportera containerlab…").clicked() {
+                    self.open_interop(interop::Kind::Clab);
+                    ui.close();
+                }
+                if ui.button("Exportera Ansible…").clicked() {
+                    self.open_interop(interop::Kind::Ansible);
+                    ui.close();
+                }
+                if ui.button("Ögonblicksbilder…").clicked() {
+                    self.open_snapshots();
                     ui.close();
                 }
                 ui.separator();
@@ -98,18 +115,6 @@ impl App {
                 }
             });
             ui.menu_button("Nät", |ui| {
-                if ui.button("Felsök nätet…").clicked() {
-                    self.tr.win.open = true;
-                    ui.close();
-                }
-                if ui.button("Visa paketets väg (animering)…").clicked() {
-                    self.pf.win.open = true;
-                    ui.close();
-                }
-                if ui.button("Felsökningsuppdrag…").clicked() {
-                    self.acad.win.select_lesson(crate::gui::academy_win::FREE);
-                    ui.close();
-                }
                 if ui
                     .add_enabled(
                         self.running.is_none(),
@@ -128,6 +133,36 @@ impl App {
                     .clicked()
                 {
                     self.teardown();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Felsök nätet…").clicked() {
+                    self.tr.win.open = true;
+                    ui.close();
+                }
+                if ui.button("Visa paketets väg (animering)…").clicked() {
+                    self.pf.win.open = true;
+                    ui.close();
+                }
+                if ui.button("Mät hastighet…").clicked() {
+                    self.speed.win.open_from(None);
+                    ui.close();
+                }
+                if ui.button("Feltest…").clicked() {
+                    self.ft.open_with(None);
+                    ui.close();
+                }
+                if ui.button("Prova multicast…").clicked() {
+                    self.mcast.open = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Felsökningsuppdrag…").clicked() {
+                    self.acad.win.select_lesson(crate::gui::academy_win::FREE);
+                    ui.close();
+                }
+                if ui.button("Egna uppdrag och slumpade fel…").clicked() {
+                    self.acad.win.open_own();
                     ui.close();
                 }
                 ui.separator();

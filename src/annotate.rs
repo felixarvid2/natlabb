@@ -324,6 +324,20 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 _ => i.effect = Effect::Delete,
             }
         }
+        ["ip", "rule", "add", rest @ ..] | ["ip", "-6", "rule", "add", rest @ ..] => {
+            let six = argv.get(1).is_some_and(|a| *a == "-6");
+            i.res = res(ResKind::Route, &format!("regel {}", rest.join(" ")));
+            i.effect = Effect::Create;
+            if !in_created {
+                let mut u = if six {
+                    vec!["ip", "-6", "rule", "del"]
+                } else {
+                    vec!["ip", "rule", "del"]
+                };
+                u.extend(rest);
+                i.undo = Some(in_ns(ns, &u));
+            }
+        }
         ["sysctl", "-w", first, ..] => {
             let key = first.split('=').next().unwrap_or(first);
             i.res = res(ResKind::Sysctl, key);
@@ -332,6 +346,25 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["tc", "qdisc", _, "dev", n, ..] => {
             i.res = res(ResKind::Link, n);
             i.effect = Effect::Change;
+        }
+        [
+            "tc",
+            "filter",
+            action @ ("add" | "del"),
+            "dev",
+            n,
+            dir,
+            "pref",
+            pref,
+            ..,
+        ] => {
+            i.res = res(ResKind::Link, n);
+            if *action == "add" {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &["tc", "filter", "del", "dev", n, dir, "pref", pref]));
+            } else {
+                i.effect = Effect::Delete;
+            }
         }
         ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
@@ -359,6 +392,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                     .or_else(|| name.strip_prefix(crate::dot1x::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::rstpd::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::mlag::TABLE_PREFIX))
+                    .or_else(|| name.strip_prefix(crate::span::PREFIX))
+                    .or_else(|| name.strip_prefix(crate::snoop::TABLE_PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -436,6 +471,61 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, ..] if *script == crate::pppoe::setup_script() => {
+            // Skriptet skriver nodens PPPoE-filer.
+            let dir = a.get(4).copied().unwrap_or(crate::pppoe::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::pppoe::server_script() || *script == crate::pppoe::client_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("pppoe {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::pppoe::stop_script(),
+                crate::pppoe::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::pppoe::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("pppoe {dir}"), None));
+            i.effect = Effect::Delete;
+        }
+        ["sh", "-c", script, _, dir, file, ..] if *script == crate::wifi::setup_script() => {
+            i.res = Some(Resource::new(ResKind::File, &format!("{dir}/{file}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::wifi::ap_script() || *script == crate::wifi::sta_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::wifi::stop_script(),
+                crate::wifi::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::wifi::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("wifi {dir}"), None));
+            i.effect = Effect::Delete;
+        }
+        [exe, crate::wifi::COMMAND, action @ ("add" | "del"), phy] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("radiokort {phy}"), None));
+            if *action == "add" {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &[exe, crate::wifi::COMMAND, "del", phy]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         ["sh", "-c", script, ..] if *script == crate::vrrp::setup_script() => {
             // Skriptet skriver nodens keepalived-konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);
@@ -474,6 +564,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Create;
                 if let Ok(id) = id.parse() {
                     i.undo = Some(crate::rstpd::stop_argv(id));
+                }
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
+        [_, crate::snoop::COMMAND, action @ ("start" | "stop"), id, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("snoopd {id}"), None));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                if let Ok(id) = id.parse() {
+                    i.undo = Some(crate::snoop::stop_argv(id));
                 }
             } else {
                 i.effect = Effect::Delete;
@@ -698,6 +799,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
+        ["sh", "-c", script, ..] if *script == crate::ipsec_cert::pki_script() => {
+            // Certifikaten hamnar i gatewayernas kataloger, som tas bort av
+            // deras egna ångra-kommandon.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+        }
         ["sh", "-c", script, ..] if *script == crate::ipsec::setup_script() => {
             // Skriptet skriver IPsec-gatewayns konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -808,13 +916,22 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &name, None));
             i.effect = Effect::Delete;
         }
-        ["pkill", "-F", f] => {
+        ["pkill", "-F", f] | ["pkill", "-9", "-F", f] => {
             i.res = Some(Resource::new(ResKind::Process, &base(f), None));
             i.effect = Effect::Delete;
         }
         ["rm", .., last] | ["rmdir", last] => {
             i.res = Some(Resource::new(ResKind::File, last, None));
             i.effect = Effect::Delete;
+        }
+        ["ovs-vsctl", ..] if crate::span::parse_ovs(&inner[1..]).is_some() => {
+            let (br, ports) = crate::span::parse_ovs(&inner[1..]).unwrap_or_default();
+            i.res = Some(Resource::new(ResKind::OvsBridge, &br, None));
+            i.effect = if ports.is_empty() {
+                Effect::Delete
+            } else {
+                Effect::Create
+            };
         }
         ["ovs-vsctl", rest @ ..] => ovs(&mut i, st, c, rest, mark),
         ["ovs-ofctl", rest @ ..] => ovs_ofctl(&mut i, rest),
@@ -1006,7 +1123,7 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
 /// resurs, så att förhandsgranskningen visar dem tillsammans med den.
 fn ovs_ofctl(i: &mut Info, r: &[&str]) {
     match r {
-        ["dump-flows", ..] => i.effect = Effect::Read,
+        ["dump-flows", ..] | ["--names", "dump-flows", ..] => i.effect = Effect::Read,
         ["add-flow", br, ..] | ["del-flows", br, ..] => {
             i.res = Some(Resource::new(ResKind::OvsBridge, br, None));
             // 802.1X:s spärrflöde tas bort för sig när ett bygge misslyckas.
@@ -1016,6 +1133,12 @@ fn ovs_ofctl(i: &mut Info, r: &[&str]) {
                 && let Some(port) = port.strip_suffix(" actions=drop")
             {
                 let filter = crate::dot1x::drop_flow_filter(port);
+                i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
+            }
+            if let ["add-flow", _, flow] = r
+                && crate::snoop::flow_ok(flow)
+            {
+                let filter = crate::snoop::clear_filter();
                 i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
             }
         }

@@ -3,6 +3,7 @@
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
 use super::*;
+use super::{interop, snapshots};
 use std::collections::BTreeMap;
 
 pub(super) const MAX_UNDO: usize = 100;
@@ -24,6 +25,8 @@ pub(super) enum After {
     Template(usize),
     /// Ta in det inlästa nätet (efter frågan om att spara).
     Adopt,
+    /// Ta in en importerad fil (efter frågan om att spara).
+    Import,
     /// Starta guiden (efter frågan om att spara).
     Tutorial,
     Quit,
@@ -170,6 +173,9 @@ pub struct App {
     pub(super) ct: container_feat::CtState,
     pub(super) ai: ai_feat::AiState,
     pub(super) tr: trace_feat::TraceState,
+    pub(super) speed: speedtest_feat::SpeedState,
+    pub(super) term: kommandorad_feat::TermState,
+    pub(super) mcast: mcast_win::McastState,
     pub(super) cap: capture_feat::CapState,
     pub(super) mode: Mode,
     /// När ritningens uppbyggnad senast ändrades och ännu inte är byggd.
@@ -191,6 +197,12 @@ pub struct App {
     pub(super) ov: overview::OvState,
     /// Den inbyggda AI-assistenten (se `assistant.rs`).
     pub(super) asst: assistant::AssistantState,
+    /// Import och export (se `interop.rs`).
+    pub(super) interop: interop::InteropState,
+    /// Ögonblicksbilderna (se `snapshots.rs`).
+    pub(super) snap: snapshots::SnapState,
+    /// Feltest med ett klick (se `faulttest.rs`).
+    pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
 }
 
 impl App {
@@ -285,6 +297,9 @@ impl App {
             ct: container_feat::CtState::default(),
             ai: ai_feat::AiState::default(),
             tr: trace_feat::TraceState::default(),
+            speed: Default::default(),
+            term: Default::default(),
+            mcast: Default::default(),
             cap: capture_feat::CapState::default(),
             mode,
             pending_since,
@@ -301,6 +316,9 @@ impl App {
             tx: TxState::default(),
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
+            snap: snapshots::SnapState::default(),
+            interop: interop::InteropState::default(),
+            ft: Default::default(),
         };
         if gone {
             app.bottom.push_log(

@@ -34,6 +34,7 @@ impl RouteEntry {
             "ospf" => "OSPF",
             "bgp" => "BGP",
             "rip" => "RIP",
+            "isis" => "IS-IS",
             // RIPng; en del `ip` saknar namnet och skriver numret.
             "ripng" | "190" => "RIPng",
             _ => self.kind.label(),
@@ -110,15 +111,23 @@ fn json_array(json: &str, what: &str) -> Result<Vec<Value>> {
     }
 }
 
-/// Tolkar `ip -j route show table all`. Bara tabellen `main` behålls (och
-/// bara vanliga rutter, inte `local`/`broadcast`/`multicast`).
+/// Tolkar `ip -j route show table all`. Bara tabellen `main` och VRF:ernas
+/// tabeller behålls (och bara vanliga rutter, inte
+/// `local`/`broadcast`/`multicast`). VRF:ernas tabeller har sina nummer kvar;
+/// [`crate::vrf::label_routes`] ger dem namn.
 pub fn parse_routes(json: &str) -> Result<Vec<RouteEntry>> {
     let mut out = Vec::new();
     for r in json_array(json, "routingtabell")? {
         let table = Some(jstr(&r, "table"))
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "main".into());
-        if table != "main" {
+        let vrf_table = table
+            .parse::<u32>()
+            .is_ok_and(|t| (crate::vrf::FIRST_TABLE..=crate::vrf::LAST_TABLE).contains(&t));
+        // VRF:ens egen spärr mot att läcka till den vanliga tabellen.
+        let fence = jstr(&r, "type") == "unreachable"
+            && r.get("metric").and_then(|m| m.as_u64()) == crate::vrf::UNREACHABLE_METRIC.parse().ok();
+        if (table != "main" && !vrf_table) || fence {
             continue;
         }
         let typ = jstr(&r, "type");
@@ -472,6 +481,8 @@ pub struct IpsecLive {
     pub ike: u32,
     /// Antal CHILD-SA:er (ESP) som är installerade.
     pub child: u32,
+    /// Senaste orsaken i charons logg till att inloggningen misslyckades.
+    pub reason: Option<String>,
 }
 
 /// Nätets tillstånd just nu.
@@ -494,6 +505,14 @@ pub struct LiveState {
     pub ospf: BTreeMap<String, Vec<crate::frr::Neighbor>>,
     /// BGP-sessionerna per nod, på samma sätt.
     pub bgp: BTreeMap<String, Vec<crate::frr::BgpPeer>>,
+    /// IS-IS-grannarna per nod, på samma sätt.
+    pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
+    /// EVPN:s VNI:er, VTEP:ar och MAC-adresser per nod.
+    pub evpn: BTreeMap<String, Vec<crate::evpn::VniLive>>,
+    /// PIM-läget per router.
+    pub pim: BTreeMap<String, crate::pim::PimLive>,
+    /// IGMP snooping per switch med egna inställningar.
+    pub mcast: BTreeMap<String, crate::mcast::SwitchLive>,
     /// Routrarna som RIP har hört av, per nod.
     pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
 }
@@ -585,6 +604,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         let mut v = IpsecLive::default();
         if let Ok(o) = run(&argv) {
             v.running = true;
+            v.reason = crate::ipsec_cert::failure_reason(&o);
             for l in o.lines().map(str::trim) {
                 if l.contains("ESTABLISHED") && l.contains("IKEv") {
                     v.ike += 1;
@@ -592,6 +612,9 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 if l.contains("INSTALLED") && l.contains("ESP") {
                     v.child += 1;
                 }
+            }
+            if v.ike > 0 {
+                v.reason = None;
             }
         }
         live.ipsec.insert(n.name.clone(), v);
@@ -601,26 +624,47 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         if live.missing_ns.iter().any(|m| m == ns) {
             continue;
         }
-        if n.ns.routing.ospf.is_some() {
-            let neighbors = run(&crate::frr::neighbors_argv(&n.name))
+        if crate::evpn::of(n).is_some() {
+            let vnis = run(&crate::evpn::show_argv(&n.name))
+                .map(|o| crate::evpn::parse_show(&o))
+                .unwrap_or_default();
+            live.evpn.insert(n.name.clone(), vnis);
+        }
+        if crate::frr::runs(t, n, "pimd") {
+            let pim = run(&crate::pim::show_argv(&n.name))
+                .map(|o| crate::pim::parse_show(&o))
+                .unwrap_or_default();
+            live.pim.insert(n.name.clone(), pim);
+        }
+        if crate::frr::runs(t, n, "isisd") {
+            let neighbors = run(&crate::isis::neighbors_argv(&n.name))
+                .map(|o| crate::isis::parse_neighbors(&o))
+                .unwrap_or_default();
+            live.isis.insert(n.name.clone(), neighbors);
+        }
+        let instances = crate::vrf::instances(n);
+        if instances.iter().any(|i| i.1.is_some()) {
+            let neighbors = run(&crate::frr::neighbors_argv_for(n))
                 .map(|o| crate::frr::parse_neighbors(&o))
                 .unwrap_or_default();
             let mut neighbors = neighbors;
             if crate::frr::runs(t, n, "ospf6d") {
                 neighbors.extend(
-                    run(&crate::frr::neighbors6_argv(&n.name))
+                    run(&crate::frr::neighbors6_argv_for(n))
                         .map(|o| crate::frr::parse_neighbors6(&o))
                         .unwrap_or_default(),
                 );
             }
             live.ospf.insert(n.name.clone(), neighbors);
         }
-        if n.ns.routing.bgp.is_some() {
-            let mut peers = run(&crate::frr::bgp_summary_argv(&n.name))
+        if instances.iter().any(|i| i.2.is_some()) {
+            let mut peers = run(&crate::frr::bgp_summary_argv_for(n))
                 .map(|o| crate::frr::parse_bgp_summary(&o))
                 .unwrap_or_default();
-            if let Some(b) = &n.ns.routing.bgp {
-                crate::frr::annotate_peers(&mut peers, b);
+            for (vrf, _, b) in instances {
+                if let Some(b) = b {
+                    crate::frr::annotate_peers(&mut peers, vrf, b);
+                }
             }
             live.bgp.insert(n.name.clone(), peers);
         }
@@ -707,6 +751,14 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 ..NsState::default()
             },
         );
+    }
+    // Tabellnumren blir VRF-namn.
+    for n in t.nodes.iter().filter(|n| !n.ns.vrfs.is_empty()) {
+        if let Some(ns) = n.netns()
+            && let Some(state) = live.ns.get_mut(ns)
+        {
+            crate::vrf::label_routes(Some(n), &mut state.routes);
+        }
     }
     live
 }
@@ -1041,7 +1093,8 @@ mod tests {
             IpsecLive {
                 running: true,
                 ike: 1,
-                child: 1
+                child: 1,
+                reason: None,
             }
         );
         // Svarar inte charon blir tillståndet "kör inte".

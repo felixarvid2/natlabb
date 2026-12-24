@@ -30,15 +30,18 @@ Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to cha
 1. natlabb_troubleshoot (whole network or one device) and/or natlabb_trace_path from a device to another device or IP. Then read the evidence: natlabb_routes, natlabb_neighbors, natlabb_mac_table, natlabb_diagnose.
 2. Separate what is VERIFIED (seen in the drawing or in the built network) from HYPOTHESES (plausible but unproven; say what would confirm them). Findings carry a `certainty` field; keep it.
 3. Never change the network to fix a problem without proposing it first: use natlabb_propose_edits with a clear `reason` in plain language (Swedish if the user writes Swedish). The user sees the changes and approves or rejects; if they reject, do not retry the same change. Explain to the user why each change is needed.
-Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services.
+Privacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services. Passwords, shared keys, community strings, database SQL, the user's notes, QEMU arguments and container commands are never shown to you: they read [dold] (or [REDACTED]). Leave such a field out to keep the stored value, or send [dold] back unchanged in natlabb_edit and natlabb_propose_edits and the stored value is kept (an account is matched by its name, a BGP neighbor by its address). A [dold] that matches no stored value is an error. Never write it as a new value.
 Azure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.
 Containers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.
-Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), an IDS/IPS (service_engine suricata|snort, service_ids_mode ids|ips, service_ids_iface, service_ids_rules; IDS listens on an interface and writes alerts, IPS sits inline via NFQUEUE in a router or firewall and drops traffic that matches a drop rule), a VPN gateway (service_engine wireguard|openvpn, service_vpn_mode site-to-site|remote-access, service_vpn_address such as 10.99.0.1/24, service_vpn_networks = the networks behind it that are routed through the tunnel, service_vpn_gateway for remote access; a cable between two VPN gateways is the tunnel, and the keys are made when the network is built) or an IPsec gateway (service_engine strongswan, service_vpn_networks, ipsec_psk, ipsec_proposal: IKEv2 with strongSwan between two routers, firewalls or VPN gateways joined by a cable; the cable addresses are the tunnel endpoints, service_vpn_networks are the networks behind each gateway, and a capture on the cable shows ESP instead of ICMP), or a mail server (service_engine postfix: Postfix on SMTP 25 and Dovecot on IMAP 143, service_mail_domain, service_accounts; give it a static address, add an MX and an A record for the domain in the lab DNS server and set nameservers on the mail servers; clients must log in with SMTP AUTH to send to another domain, mail never leaves the lab, mail is kept when the server is rebuilt or the network is torn down, and only the user can delete it), or a directory server (service_engine slapd: OpenLDAP on port 389, service_base_dn, service_accounts, service_groups; users are uid=NAME,ou=users,BASE, groups cn=NAME,ou=groups,BASE; only a logged-in user may search and passwords can never be read), an NTP server (service_engine chrony, service_allowed_networks; devices sync to it with ntp_servers; chronyd never changes the clock, the live view shows the source and measured offset), a log server (service_engine rsyslog, UDP and TCP 514; devices send to it with syslog_server and syslog_tcp), an SNMP agent (service_engine snmpd, service_community, read-only v2c), monitoring (service_engine netsnmp, service_targets; raises an alarm on the canvas and in the network overview when a target stops answering or a cabled link of it is down; the template overvakning has a monitor, a router and a computer; the palette entry Övervakning is a computer with monitoring), or a file server (service_engine samba: SMB on port 445 with service_shares, service_accounts and service_allowed_networks, no guest access; or ganesha: NFS version 4 on port 2049, no login, restricted by service_allowed_networks; files are kept when the server is rebuilt or the network is torn down, and only the user can delete them, in the inspector or with `natlabb data clear`), or a RADIUS server (service_engine freeradius: service_accounts, service_radius_secret) for 802.1X on switch ports: give the switch dot1x_address, dot1x_server and dot1x_secret, turn on set_interface dot1x on the switch port and set dot1x_identity and dot1x_password on the computer's end of the cable; the port passes no traffic before login), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template epost has two mail domains, a DNS server and a computer on a switch. The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch; the template vpn has two VPN gateways with a computer behind each and a tunnel between the gateways. The template foretagsnat is a whole company network: a Linux router with NAT towards an internet segment, an IDS, a firewall with a DMZ holding a load balancer and two web servers, DNS, a database, a proxy, and a WireGuard tunnel to a branch office. Dynamic routing: set_device ospf, ospf_router_id, ospf_ifaces, ospf_default_originate and ospf_hello run OSPF with FRR (zebra and ospfd) on routers; interfaces with a non-link-local IPv6 address also run OSPFv3 (ospf6d) with the same area, cost, hello, passive and default-route settings, without extra fields; learned routes show as source OSPF in natlabb_get_routes and static routes still win. The template ospf has three routers in a triangle with a computer behind two of them. Redundant gateway: set_device vrrp runs keepalived (VRRP) so that two or more routers on the same segment share a virtual address; hosts use it as gateway, the highest priority is MASTER and another takes over when its interface or tracked interface goes down; the template vrrp has two NAT routers with a shared gateway, two computers and an upstream network. BGP (bgp, bgp_asn, bgp_neighbors, bgp_networks, bgp_redistribute_connected, bgp_redistribute_ospf) and RIP version 2 (rip, rip_ifaces, rip_update; interfaces with IPv6 also run RIPng) are set the same way and can run beside OSPF; both sides of a BGP session must list each other with the right AS number. A neighbor can have a password (the same on both ends) and ordered rules_in and rules_out (permit or deny, match prefixes with ge/le and a community, set local_pref, med, prepend and communities); once a list has rules, everything no rule permits is denied. A rule with IPv6 prefixes only applies to IPv6 neighbors and vice versa. Passwords are secrets, never repeat them. bgp_neighbors replaces the list, so send password again for neighbors that should keep it; where you only see [dold], leave it out and the old one is kept. A BGP neighbor address may be IPv6 (global, not link-local): an IPv4 neighbor carries only IPv4 routes and an IPv6 neighbor only IPv6 routes, so give one of each for dual stack. A vrrp address may be IPv6 (e.g. fd00:10::254/64): keepalived then runs VRRPv3, the link-local address fe80::200:5eff:fe00:2<vrid> is added automatically, and hosts use the global virtual address as gateway6; IPv4 and IPv6 need separate vrrp entries (they may share the vrid). Set ipv6: true on every device that uses IPv6. The template bgp has two routers in two autonomous systems with a computer behind each. The palette entry IDS/IPS is a router with an IDS/IPS service (Suricata) and a few default rules (ICMP, telnet, an HTTP pattern). IPv6: interfaces take IPv6 addresses with prefix (fd00:10::5/64), set_device has gateway6, and static routes may be IPv6 (dest and via of the same family). IPv6 is off in every device by default: also set ipv6: true on each computer and router that uses it. Routers with forwarding on forward both families; NAT masquerades IPv4; IPv6 is only masqueraded when set_device nat66 is true (normally not needed). A router sends router advertisements and DHCPv6 with set_device router_advertisements, and a computer's interface asks for its address with set_interface auto6 (slaac or dhcp6); the template dualstack shows both.
+Services: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), an IDS/IPS (service_engine suricata|snort, service_ids_mode ids|ips, service_ids_iface, service_ids_rules; IDS listens on an interface and writes alerts, IPS sits inline via NFQUEUE in a router or firewall and drops traffic that matches a drop rule), a VPN gateway (service_engine wireguard|openvpn, service_vpn_mode site-to-site|remote-access, service_vpn_address such as 10.99.0.1/24, service_vpn_networks = the networks behind it that are routed through the tunnel, service_vpn_gateway for remote access; a cable between two VPN gateways is the tunnel, and the keys are made when the network is built) or an IPsec gateway (service_engine strongswan, service_vpn_networks, ipsec_psk, ipsec_proposal, ipsec_auth psk|certificate and ipsec_cert: IKEv2 with strongSwan between two routers, firewalls or VPN gateways joined by a cable; the cable addresses are the tunnel endpoints, service_vpn_networks are the networks behind each gateway, and a capture on the cable shows ESP instead of ICMP; with ipsec_auth certificate the lab has its own CA and ipsec_cert makes one gateway's certificate expired, signed by another CA, revoked or for the wrong identity so that no tunnel comes up; the template ipsec-certifikat has two such gateways), or a mail server (service_engine postfix: Postfix on SMTP 25 and Dovecot on IMAP 143, service_mail_domain, service_accounts; give it a static address, add an MX and an A record for the domain in the lab DNS server and set nameservers on the mail servers; clients must log in with SMTP AUTH to send to another domain, mail never leaves the lab, mail is kept when the server is rebuilt or the network is torn down, and only the user can delete it), or a directory server (service_engine slapd: OpenLDAP on port 389, service_base_dn, service_accounts, service_groups; users are uid=NAME,ou=users,BASE, groups cn=NAME,ou=groups,BASE; only a logged-in user may search and passwords can never be read), an NTP server (service_engine chrony, service_allowed_networks; devices sync to it with ntp_servers; chronyd never changes the clock, the live view shows the source and measured offset), a log server (service_engine rsyslog, UDP and TCP 514; devices send to it with syslog_server and syslog_tcp), an SNMP agent (service_engine snmpd, service_community, read-only v2c), monitoring (service_engine netsnmp, service_targets; raises an alarm on the canvas and in the network overview when a target stops answering or a cabled link of it is down; the template overvakning has a monitor, a router and a computer; the palette entry Övervakning is a computer with monitoring), or a file server (service_engine samba: SMB on port 445 with service_shares, service_accounts and service_allowed_networks, no guest access; or ganesha: NFS version 4 on port 2049, no login, restricted by service_allowed_networks; files are kept when the server is rebuilt or the network is torn down, and only the user can delete them, in the inspector or with `natlabb data clear`), or a RADIUS server (service_engine freeradius: service_accounts, service_radius_secret) for 802.1X on switch ports: give the switch dot1x_address, dot1x_server and dot1x_secret, turn on set_interface dot1x on the switch port and set dot1x_identity and dot1x_password on the computer's end of the cable; the port passes no traffic before login), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). The template epost has two mail domains, a DNS server and a computer on a switch. The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch; the template vpn has two VPN gateways with a computer behind each and a tunnel between the gateways. The template foretagsnat is a whole company network: a Linux router with NAT towards an internet segment, an IDS, a firewall with a DMZ holding a load balancer and two web servers, DNS, a database, a proxy, and a WireGuard tunnel to a branch office. Dynamic routing: set_device ospf, ospf_router_id, ospf_ifaces, ospf_default_originate and ospf_hello run OSPF with FRR (zebra and ospfd) on routers; interfaces with a non-link-local IPv6 address also run OSPFv3 (ospf6d) with the same area, cost, hello, passive and default-route settings, without extra fields; learned routes show as source OSPF in natlabb_get_routes and static routes still win. The template ospf has three routers in a triangle with a computer behind two of them. Redundant gateway: set_device vrrp runs keepalived (VRRP) so that two or more routers on the same segment share a virtual address; hosts use it as gateway, the highest priority is MASTER and another takes over when its interface or tracked interface goes down; the template vrrp has two NAT routers with a shared gateway, two computers and an upstream network. PPPoE: set_device pppoe_server on a provider router (iface towards the customer, accounts) and pppoe on a customer router (iface, username, password) connected by a cable or switch; the customer gets its address and default route on ppp0 (the WAN cable has no address of its own, no gateway) and NATs its LAN. Passwords are secrets, never repeat them. The template pppoe has a customer router, a provider with two accounts, a computer on the LAN and a server behind the provider. Wireless: set_device ap on a host makes it an access point (simulated radios with mac80211_hwsim); connect a computer to it and it becomes wireless (interface wlan0, addresses or DHCP as on a cable), a router with set_interface wifi=true; the access point also needs a cable to a switch. The template tradlost shows WPA2 and DHCP. BGP (bgp, bgp_asn, bgp_neighbors, bgp_networks, bgp_redistribute_connected, bgp_redistribute_ospf) and RIP version 2 (rip, rip_ifaces, rip_update; interfaces with IPv6 also run RIPng) are set the same way and can run beside OSPF; both sides of a BGP session must list each other with the right AS number. A neighbor can have a password (the same on both ends) and ordered rules_in and rules_out (permit or deny, match prefixes with ge/le and a community, set local_pref, med, prepend and communities); once a list has rules, everything no rule permits is denied. A rule with IPv6 prefixes only applies to IPv6 neighbors and vice versa. Passwords are secrets, never repeat them. bgp_neighbors replaces the list, so send password again for neighbors that should keep it; where you only see [dold], leave it out and the old one is kept. A BGP neighbor address may be IPv6 (global, not link-local): an IPv4 neighbor carries only IPv4 routes and an IPv6 neighbor only IPv6 routes, so give one of each for dual stack. A vrrp address may be IPv6 (e.g. fd00:10::254/64): keepalived then runs VRRPv3, the link-local address fe80::200:5eff:fe00:2<vrid> is added automatically, and hosts use the global virtual address as gateway6; IPv4 and IPv6 need separate vrrp entries (they may share the vrid). Set ipv6: true on every device that uses IPv6. The template bgp has two routers in two autonomous systems with a computer behind each. The palette entry IDS/IPS is a router with an IDS/IPS service (Suricata) and a few default rules (ICMP, telnet, an HTTP pattern). IPv6: interfaces take IPv6 addresses with prefix (fd00:10::5/64), set_device has gateway6, and static routes may be IPv6 (dest and via of the same family). IPv6 is off in every device by default: also set ipv6: true on each computer and router that uses it. Routers with forwarding on forward both families; NAT masquerades IPv4; IPv6 is only masqueraded when set_device nat66 is true (normally not needed). A router sends router advertisements and DHCPv6 with set_device router_advertisements, and a computer's interface asks for its address with set_interface auto6 (slaac or dhcp6); the template dualstack shows both.
 Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address or an IPv6 address in brackets such as '8080:tcp:[fd00:10::10]:80', and ports 1-65535) and nat66 (IPv6 masquerading, NAT66, out through nat_iface, off by default; IPv6 normally needs no NAT, use it in labs or when the provider gives no prefix; IPv6 port forwards work without it). NAT needs IP forwarding on (set_device forwarding true).
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Bonding: with two or more cables between the same two devices, set_bond makes them one bond (LACP or active-backup); addresses and VLAN then belong to the bond interface (bond<id> in a namespace, nlbond<id>a/b on a switch), and new cables between the pair join it.
 Two switches (MLAG): set_mlag bonds all cables from one device (computer, router, switch) to two switches; the two switches need a cable directly between them. LACP needs switches without STP, 802.1X or port security on those ports; with an OvsSwitch the device must be a computer or router. If the cable between the two switches is lost, the switch with the highest id shuts its ports towards the device until it is back. The template mlag shows it.
 Spanning tree: set_switch turns STP on or off per switch (rstp: rapid spanning tree, on Switch and OvsSwitch; a Linux Switch runs it in a small Natlabb service and recovers from a cable failure in a few seconds) with bridge priority (lowest becomes root) and forward delay; set_interface has stp_cost and stp_priority. A loop without STP is warned about, fails in natlabb_ping, and is throttled to 1 Mbit/s when built.\nCables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
+Port mirroring (SPAN): set_device mirrors on a switch (Switch or OvsSwitch) copies the traffic of source ports (in, out or both) to a target port that by default carries only the copies. A bond is mirrored as one port. The target must go to a device that listens, never to another switch. An IDS in mode ids whose service_ids_iface is cabled to a target port listens there (promiscuous; give that interface no address); an IPS cannot. The template span shows this.
+DHCP snooping and ARP inspection: set_device snooping=true on a switch (Switch or OvsSwitch). DHCP server messages from untrusted ports are dropped, and ARP from an untrusted port only passes when the sender matches a binding learned from DHCP (MAC, IP, port) or a static address in the drawing behind that port. Trust the ports towards the DHCP server, relay and uplink (snooping_trusted). IPv4 only. An address set by hand on a running device that is not in the drawing is blocked. natlabb_mac_table on the switch also returns the binding table.
+
 Port security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.
 
 802.1X: a switch port (Switch or OvsSwitch) with set_interface dot1x=true passes no traffic until the computer on it has logged in (set_interface dot1x_identity and dot1x_password on the computer's end). The switch needs set_device dot1x_address (management address with prefix, in the RADIUS server's subnet) and dot1x_server; a RADIUS server is a computer with service_engine freeradius and service_accounts. On a bond, set dot1x on the switch end and the login on the computer end as usual (on the first cable): all cables of the bond are locked until the login and open and close together; LACP frames pass before the login. Works together with port security. The template dot1x has one computer with the right password and one with the wrong one.
@@ -78,6 +81,8 @@ fn gui_backend(req: &Request) -> anyhow::Result<Response> {
 
 fn request_timeout(req: &Request) -> Duration {
     Duration::from_secs(match req {
+        // Upp till tio minuter fel, plus mätningen före och efter.
+        Request::FaultTest { .. } => 900,
         Request::Build
         | Request::Teardown
         | Request::StartVm { .. }
@@ -90,6 +95,9 @@ fn request_timeout(req: &Request) -> Duration {
         | Request::Trace { .. }
         | Request::ListContainers { .. }
         | Request::Troubleshoot { .. } => 120,
+        // Två körningar på upp till en minut var.
+        Request::Speedtest { .. } => 300,
+        Request::Multicast { .. } => 120,
         // Användaren ska hinna läsa och godkänna.
         Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
         _ => 60,
@@ -198,6 +206,36 @@ fn edit_schema() -> Value {
                 "priority": {"type": "integer", "minimum": 0, "maximum": 61440, "description": "Bridge priority, step 4096; lowest becomes root"},
                 "forward_delay": {"type": "integer", "minimum": 0, "maximum": 30, "description": "Seconds (4-30, 0 = default 15)"}
             }), &["name"]),
+            op("set_static_routes", "Replace all static routes (outside VRFs) of a device. The default route is set_device gateway.", json!({
+                "device": name,
+                "routes": {"type": "array", "items": {"type": "object", "properties": {
+                    "dest": {"type": "string", "description": "Prefix, e.g. 10.10.0.0/16"},
+                    "via": {"type": "string", "description": "Next hop; empty = directly out dev"},
+                    "dev": {"type": "string", "description": "Interface; empty = the kernel chooses"}
+                }, "required": ["dest"], "additionalProperties": false}}
+            }), &["device", "routes"]),
+            op("set_sub_interface", "Create, change or remove the VLAN sub-interface iface.vid (router on a stick).", json!({
+                "device": name, "iface": {"type": "string", "description": "Parent interface, e.g. eth0"},
+                "vid": {"type": "integer", "minimum": 1, "maximum": 4094},
+                "addrs": {"type": "array", "items": {"type": "string"}, "description": "CIDR; omitted = unchanged"},
+                "vrf": {"type": "string"}, "remove": {"type": "boolean"}
+            }), &["device", "iface", "vid"]),
+            op("set_native_vlan", "Native (untagged) VLAN of a trunk port on a switch.", json!({
+                "device": name, "iface": {"type": "string"},
+                "vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "0 = none"}
+            }), &["device", "iface", "vlan"]),
+            op("set_dhcp", "Replace the DHCP server pools and/or the relay of a device. Omitted fields are left alone.", json!({
+                "device": name,
+                "servers": {"type": "array", "items": {"type": "object", "properties": {
+                    "iface": {"type": "string"}, "pool_start": {"type": "string"}, "pool_end": {"type": "string"},
+                    "gateway": {"type": "string"}, "dns": {"type": "array", "items": {"type": "string"}},
+                    "lease_secs": {"type": "integer", "minimum": 0}
+                }, "required": ["iface", "pool_start", "pool_end"], "additionalProperties": false}},
+                "relay": {"type": "object", "properties": {
+                    "ifaces": {"type": "array", "items": {"type": "string"}, "description": "Interfaces with clients; empty = no relay"},
+                    "server": {"type": "string"}
+                }, "required": ["ifaces", "server"], "additionalProperties": false}
+            }), &["device"]),
             op("set_bond", "Link aggregation: make all cables between two devices one bond (at least two cables), or ordinary cables again. Not for Vm, Azure or External devices. Addresses and VLAN of the first cable become the bond's.", json!({
                 "a": name, "b": {"type": "string"},
                 "mode": {"type": "string", "enum": ["lacp", "active-backup", "off"], "description": "lacp (802.3ad, all cables carry traffic), active-backup (one at a time), or off"}
@@ -217,6 +255,9 @@ fn edit_schema() -> Value {
             op("set_interface", "Change an interface on a device. Omitted fields are left alone. For Vm/External devices the settings are applied to the other end of their cable.", json!({
                 "device": name,
                 "iface": {"type": "string", "description": "Interface name on that device (see get_network)"},
+                "vrf": {"type": "string", "description": "VRF (separate routing table) the interface belongs to, defined with set_device vrfs; empty string = the main table"},
+                "wifi": {"type": "boolean", "description": "On a computer or router linked to an access point: wireless (true) or cable (false)"},
+                "wifi_password": {"type": "string", "description": "Secret: the password this wireless computer uses; empty = the access point's"},
                 "addrs": {"type": "array", "items": {"type": "string"}, "description": "Addresses with prefix, e.g. [\"10.0.0.5/24\"]; replaces the list"},
                 "auto6": {"type": "string", "enum": ["off", "slaac", "dhcp6"], "description": "Get an IPv6 address from the router: SLAAC or DHCPv6 (IPv6 must be on: set_device ipv6)"},
                 "mtu": {"type": "integer"},
@@ -229,7 +270,24 @@ fn edit_schema() -> Value {
                 "port_security_sticky": {"type": "boolean", "description": "On a switch port: learned addresses stay (sticky); otherwise they are forgotten after a while without traffic"},
                 "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"},
                 "stp_cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "On a switch port: spanning tree path cost (0 = default)"},
-                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"}
+                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"},
+                "qos": {"type": "object", "description": "Router/computer/host/service interface only: egress QoS (HTB), replaces the whole setting; {} removes it. Give rate_kbit unless the cable already has one (set_cable rate_kbit): priorities only matter at a bottleneck. A class without matches is the default class.", "properties": {
+                    "rate_kbit": {"type": "integer", "minimum": 0, "description": "Egress rate, 0 = the cable's"},
+                    "classes": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"},
+                        "min_kbit": {"type": "integer", "minimum": 0, "description": "Guaranteed"},
+                        "max_kbit": {"type": "integer", "minimum": 0, "description": "Ceiling, 0 = the whole link"},
+                        "priority": {"type": "integer", "minimum": 0, "maximum": 7, "description": "0 is highest, default 4"},
+                        "set_dscp": {"type": "integer", "minimum": 0, "maximum": 63, "description": "Mark matching IPv4 traffic"},
+                        "matches": {"type": "array", "description": "Any of these; all given fields of one must match", "items": {"type": "object", "properties": {
+                            "dscp": {"type": "integer", "minimum": 0, "maximum": 63},
+                            "proto": {"type": "string", "enum": ["any", "tcp", "udp", "icmp"]},
+                            "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Source or destination port"},
+                            "source": {"type": "string", "description": "Address or CIDR"},
+                            "destination": {"type": "string", "description": "Address or CIDR"}
+                        }, "additionalProperties": false}}
+                    }, "required": ["name"]}}
+                }}
             }), &["device", "iface"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
@@ -310,6 +368,10 @@ fn edit_schema() -> Value {
                 "dot1x_server": {"type": "string", "description": "Switches only: IPv4 address of the RADIUS server"},
                 "dot1x_secret": {"type": "string", "description": "Switches only: shared secret, must match the server's (empty = natlabb)"},
                 "dot1x_vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "Switches only: VLAN of the management interface, 0 = none"},
+                "mirrors": {"type": "array", "items": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "object", "properties": {"port": {"type": "string", "description": "Interface name of a port on the switch (for a bond, any of its cables)"}, "direction": {"type": "string", "enum": ["in", "out", "both"], "description": "Seen from the switch: in = frames received on the port, out = frames sent out of it (default both)"}}, "required": ["port"]}}, "target": {"type": "string", "description": "Interface name of the switch port that receives the copies"}, "keep_traffic": {"type": "boolean", "description": "Linux switch only: the target port also carries normal traffic (default: only copies)"}}, "required": ["sources", "target"]}, "description": "Switches only: port mirroring (SPAN) sessions; replaces the list, an empty list removes mirroring"},
+                "snooping": {"type": "boolean", "description": "Switches only: DHCP snooping and ARP inspection on or off. Turning it on without snooping_trusted trusts the ports towards the DHCP server or relay"},
+                "snooping_trusted": {"type": "array", "items": {"type": "string"}, "description": "Switches only: interface names of the trusted switch ports (towards DHCP server, relay or uplink); replaces the list"},
+                "snooping_rate_limit": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Linux switch only: ARP and DHCP packets per second accepted from an untrusted port, 0 = no limit"},
                 "service_sql": {"type": "string", "description": "Database only: SQL that is run against the database as the user on every start"},
                 "service_ids_mode": {"type": "string", "enum": ["ids", "ips"], "description": "IDS/IPS only: ids = listen on an interface and write alerts; ips = inline via NFQUEUE (best in a router or firewall), drops traffic that matches a drop rule. Makes the first service an IDS/IPS (suricata) if no engine is given"},
                 "service_ids_iface": {"type": "string", "description": "IDS/IPS only: interface of the device the IDS listens on (empty = eth0)"},
@@ -324,6 +386,8 @@ fn edit_schema() -> Value {
                 "service_vpn_gateway": {"type": "string", "description": "VPN gateway, remote-access only: the gateway a computer connects to (address or name, e.g. 10.10.0.1; empty = none)"},
                 "ipsec_psk": {"type": "string", "description": "IPsec only (makes the first service an IPsec gateway, strongswan, with forwarding on if it is not one; the networks behind it are set with service_vpn_networks): pre-shared key (8-64 characters: letters, digits, . _ -); empty = a random key for every build. The key on the gateway with the lowest id is used on both sides"},
                 "ipsec_proposal": {"type": "string", "description": "IPsec only: encryption proposal for IKE and ESP, e.g. aes256-sha256-modp2048 (lowercase letters, digits, - and ,); empty = that default"},
+                "ipsec_auth": {"type": "string", "enum": ["psk", "certificate"], "description": "IPsec only: how the gateway authenticates. certificate = the lab makes its own CA and a key and certificate per gateway when the network is built (identity <name>.natlabb; private keys never leave the computer). Both ends of a tunnel need the same value"},
+                "ipsec_cert": {"type": "string", "enum": ["normal", "expired", "wrong-ca", "revoked", "wrong-identity"], "description": "IPsec with ipsec_auth certificate only: give this gateway a deliberately bad certificate to show that the other side rejects it (no tunnel)"},
                 "ntp_servers": {"type": "array", "items": {"type": "string"}, "description": "NTP servers (IPv4) the device syncs to with its own chronyd, which never changes the clock; replaces the list, empty = none"},
                 "syslog_server": {"type": "string", "description": "IPv4 address of the log server the device sends its service logs and interface events to (its own rsyslogd); empty = send nothing"},
                 "syslog_tcp": {"type": "boolean", "description": "Send the logs with TCP instead of UDP"},
@@ -332,7 +396,19 @@ fn edit_schema() -> Value {
                 "ospf": {"type": "boolean", "description": "Turn OSPF (FRR) on or off on a router (or another device with its own namespace). When turned on without ospf_ifaces every interface with an address takes part and forwarding is enabled. Any other ospf_ field also turns it on"},
                 "ospf_router_id": {"type": "string", "description": "OSPF router id as an IPv4 address, e.g. 1.1.1.1, also used by OSPFv3 (empty = the device's highest IPv4 address, or one derived from the device if it only has IPv6)"},
                 "ospf_ifaces": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "area": {"type": "string", "description": "number or dotted, empty = 0"}, "cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "0 = automatic"}, "passive": {"type": "boolean", "description": "advertise the network but look for no neighbors"}}, "required": ["iface"], "additionalProperties": false}, "description": "Interfaces taking part in OSPF; replaces the list"},
+                "vrfs": {"type": "array", "items": {"type": "string"}, "description": "VRFs: separate routing tables in one device, names like interface names (kund-a). Replaces the list, empty = none. Put interfaces into one with set_interface vrf. Addresses may overlap between VRFs. NAT, firewall rules and zones, VRRP, DHCP, router advertisements, RIP, VXLAN, IPsec and services do not work in a VRF"},
+                "vrf_routing": {"type": "array", "items": {"type": "object", "properties": {"vrf": {"type": "string"}, "ospf": {"type": "object", "description": "like ospf_*: {\"router_id\", \"ifaces\": [{\"iface\", \"area\"}], \"default_originate\", \"hello\"}"}, "bgp": {"type": "object", "description": "like bgp_*: {\"asn\", \"router_id\", \"neighbors\": [...], \"networks\": [...], \"redistribute_connected\", \"redistribute_ospf\"}"}}, "required": ["vrf"], "additionalProperties": false}, "description": "OSPF and BGP per VRF (FRR router ospf vrf X); replaces the list"},
+                "vrf_routes": {"type": "array", "items": {"type": "object", "properties": {"dest": {"type": "string"}, "via": {"type": "string"}, "dev": {"type": "string"}, "vrf": {"type": "string"}}, "required": ["dest", "vrf"], "additionalProperties": false}, "description": "Static routes inside VRFs; replaces those, routes in the main table are kept"},
+                "wan": {"type": "object", "properties": {"uplinks": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string", "description": "interface towards the provider"}, "gateway": {"type": "string", "description": "the provider's IPv4 address"}, "gateway6": {"type": "string"}, "weight": {"type": "integer", "minimum": 0, "maximum": 100, "description": "share when balancing, 0 = 1"}, "check": {"type": "string", "description": "IPv4 address beyond the provider pinged through this link; empty = the gateway"}, "check6": {"type": "string", "description": "same for IPv6, probed separately; empty = gateway6"}}, "required": ["iface", "gateway"], "additionalProperties": false}}, "balance": {"type": "boolean", "description": "share the load instead of failover"}, "interval": {"type": "integer", "description": "seconds between checks, 0 = 2"}, "fail": {"type": "integer", "description": "missed replies before down, 0 = 3"}, "recover": {"type": "integer", "description": "replies before up again, 0 = 3"}, "nat": {"type": "boolean", "description": "masquerade out of the uplinks, default true"}}, "additionalProperties": false, "description": "Two or more internet uplinks, the preferred first, with health checks that switch the default route. Replaces; an empty uplinks list removes. Do not also set gateway or nat_iface"},
+                "policy": {"type": "array", "items": {"type": "object", "properties": {"src": {"type": "string", "description": "address or prefix, empty = any"}, "dst": {"type": "string"}, "proto": {"type": "string", "enum": ["", "tcp", "udp", "icmp"]}, "port": {"type": "integer", "description": "destination port, needs tcp or udp"}, "iif": {"type": "string", "description": "incoming interface"}, "uplink": {"type": "string", "description": "interface of an uplink in wan"}, "via": {"type": "string", "description": "or a next hop address"}}, "additionalProperties": false}, "description": "Policy based routing rules (ip rule): choose the next hop for some traffic. Replaces the list"},
+                "evpn": {"type": "object", "properties": {"loopback": {"type": "string", "description": "VTEP and BGP address like 10.255.0.11; empty turns EVPN off"}, "asn": {"type": "integer", "description": "iBGP AS, 0 = 65000"}, "peers": {"type": "array", "items": {"type": "string"}, "description": "loopbacks of the BGP neighbours (on a leaf: the spines)"}, "reflector": {"type": "boolean", "description": "route reflector (spine)"}, "vnis": {"type": "array", "items": {"type": "object", "properties": {"vni": {"type": "integer"}, "ifaces": {"type": "array", "items": {"type": "string"}, "description": "ports in this L2 segment, without IP addresses"}}, "required": ["vni"], "additionalProperties": false}}}, "additionalProperties": false, "description": "BGP EVPN with VXLAN on a router acting as leaf or spine. Replaces. The underlay needs OSPF, IS-IS or static routes; no plain bgp on the same router; no distributed gateway"},
+                "pim": {"oneOf": [{"type": "boolean"}, {"type": "object", "properties": {"rp": {"type": "string", "description": "RP address: an address of one of the PIM routers"}, "range": {"type": "string", "description": "group range, default 224.0.0.0/4"}, "ifaces": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "igmp": {"type": "boolean"}}, "required": ["iface"], "additionalProperties": false}, "description": "empty = every interface with IPv4"}}, "required": ["rp"], "additionalProperties": false}], "description": "PIM-SM with a static RP on a router (IPv4 only). Needs unicast routes. false turns it off"},
+                "multicast": {"oneOf": [{"type": "boolean"}, {"type": "object", "properties": {"snooping": {"type": "boolean"}, "querier": {"type": "boolean", "description": "switch sends IGMP queries (Linux bridge only)"}, "fast_leave": {"type": "boolean", "description": "Linux bridge only"}, "groups": {"type": "array", "items": {"type": "object", "properties": {"group": {"type": "string"}, "port": {"type": "string"}}, "required": ["group", "port"], "additionalProperties": false}, "description": "static groups, Linux bridge only"}}, "additionalProperties": false}], "description": "IGMP/MLD snooping on a switch. false removes the setting (platform default)"},
+                "isis": {"oneOf": [{"type": "boolean"}, {"type": "object", "properties": {"area": {"type": "string", "description": "like 49.0001 (default)"}, "system_id": {"type": "string", "description": "like 0000.0000.0001, empty = automatic"}, "level": {"type": "string", "enum": ["", "1", "2"], "description": "empty = both levels"}, "ifaces": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "level": {"type": "string", "enum": ["", "1", "2"]}, "metric": {"type": "integer", "description": "0 = 10"}, "passive": {"type": "boolean"}}, "required": ["iface"], "additionalProperties": false}}, "hello": {"type": "integer"}, "password": {"type": "string"}, "redistribute_connected": {"type": "boolean"}, "redistribute_static": {"type": "boolean"}, "default_originate": {"type": "boolean"}}, "additionalProperties": false}], "description": "IS-IS (FRR isisd) on or off, or all settings (replaces; no ifaces = all interfaces). FRR does not leak level 1 prefixes into level 2"},
                 "ospf_default_originate": {"type": "boolean", "description": "Advertise the device's default route to OSPF neighbors"},
+                "ap": {"type": "object", "properties": {"ssid": {"type": "string", "description": "empty = off"}, "security": {"type": "string", "enum": ["wpa2", "wpa3", "open"]}, "password": {"type": "string", "description": "secret, 8-63 characters; default natlabb123; omit to keep the old one"}, "channel": {"type": "integer", "description": "1-11, 36, 40, 44 or 48"}, "vlan": {"type": "integer", "minimum": 1, "maximum": 4094, "description": "VLAN on the cables for this SSID"}}, "required": ["ssid"], "additionalProperties": false, "description": "Wireless access point on a host (bridges its radio to its cables)"},
+                "pppoe": {"type": "object", "properties": {"iface": {"type": "string", "description": "WAN interface that dials, empty = off"}, "username": {"type": "string"}, "password": {"type": "string", "description": "secret; default natlabb; omit to keep the old one"}, "no_nat": {"type": "boolean"}}, "required": ["iface"], "additionalProperties": false, "description": "PPPoE client on a customer router: CHAP login, address, default route and MTU 1492 on ppp0, NAT of the LAN and MSS clamping"},
+                "pppoe_server": {"type": "object", "properties": {"iface": {"type": "string", "description": "interface towards customers, empty = off"}, "local": {"type": "string", "description": "router address in sessions, default 10.64.0.1"}, "pool_start": {"type": "string", "description": "default 10.64.0.100"}, "pool_size": {"type": "integer", "minimum": 1, "maximum": 200}, "accounts": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "password": {"type": "string", "description": "secret"}, "address": {"type": "string", "description": "fixed address outside the pool, empty = from the pool"}}, "required": ["name"], "additionalProperties": false}}}, "required": ["iface"], "additionalProperties": false, "description": "PPPoE access concentrator (pppoe-server) on a provider router; replaces the whole setting"},
                 "vrrp": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string", "description": "e.g. eth0 or eth0.10"}, "vrid": {"type": "integer", "minimum": 1, "maximum": 255, "description": "virtual router id, the same on all routers in the group"}, "priority": {"type": "integer", "minimum": 1, "maximum": 254, "description": "highest becomes master, default 100"}, "address": {"type": "string", "description": "virtual address with prefix, IPv4 (10.0.0.254/24) or IPv6 (fd00:10::254/64; a link-local first address is added automatically)"}, "nopreempt": {"type": "boolean", "description": "do not take the role back after returning"}, "advert": {"type": "integer", "minimum": 0, "maximum": 255, "description": "seconds between advertisements, 0 = 1"}, "track": {"type": "string", "description": "another interface to watch, e.g. the uplink; when it is down the router gives up the role"}}, "required": ["iface", "address"], "additionalProperties": false}, "description": "VRRP (keepalived) virtual gateway addresses; replaces the list, empty = off"},
                 "ospf_hello": {"type": "integer", "minimum": 0, "maximum": 16000, "description": "Seconds between hello packets, dead time is four times this; 0 = OSPF default (10 s, neighbors take about 40 s to form). Neighbors must agree"},
                 "bgp": {"type": "boolean", "description": "Turn BGP (FRR) on or off. Any other bgp_ field also turns it on; without bgp_asn the AS number is 65001"},
@@ -364,7 +440,10 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 14] = [
+const READ_ONLY: [&str; 17] = [
+    "natlabb_export",
+    "natlabb_snapshot_list",
+    "natlabb_snapshot_diff",
     "natlabb_get_network",
     "natlabb_list_device_kinds",
     "natlabb_list_templates",
@@ -382,7 +461,9 @@ const READ_ONLY: [&str; 14] = [
 ];
 
 /// Verktyg som kan ta bort eller stoppa något.
-const DESTRUCTIVE: [&str; 6] = [
+const DESTRUCTIVE: [&str; 8] = [
+    "natlabb_snapshot_restore",
+    "natlabb_faulttest",
     "natlabb_edit",
     "natlabb_propose_edits",
     "natlabb_teardown",
@@ -496,6 +577,17 @@ fn tool_list() -> Vec<Value> {
         ),
         tool("natlabb_teardown", "Tear down the built network.", json!({}), &[]),
         tool(
+            "natlabb_faulttest",
+            "Fault test on the built network: introduce a fault, measure the outage with continuous pings, then always restore. Stopped services, and those listed in services, are also probed with TCP connects or DNS queries in their own rows. Returns per direction time to first loss, outage length, lost and duplicated packets, whether traffic came back while the fault remained, which switch port spanning tree opened, and a Swedish explanation. Waits until done. Needs the same approval as building; the network must be built.",
+            json!({
+                "faults": {"type": "array", "items": {"type": "string"}, "description": "One or more of: \"kabel DEVICE:PORT\" or \"kabel A-B\" (unplug a cable), \"switch NAME\", \"router NAME\" (power off), \"tjanst DEVICE:NAME\" (stop ospfd, bgpd, ripd, nginx ...; for vrrp it crashes), \"krascha DEVICE:NAME\" (SIGKILL keepalived or a routing daemon), \"stoppa DEVICE:vrrp\" (graceful keepalived stop)"},
+                "services": {"type": "array", "items": {"type": "string"}, "description": "Services to probe too, as \"DEVICE:ENGINE\", e.g. [\"srv:nginx\"]"},
+                "between": {"type": "array", "items": {"type": "string"}, "description": "Pairs that should reach each other, e.g. [\"pc1,pc2\"] (the second may be an IP address)"},
+                "seconds": {"type": "integer", "minimum": 1, "maximum": 600, "description": "How long the fault lasts, default 10"}
+            }),
+            &["faults", "between"],
+        ),
+        tool(
             "natlabb_diagnose",
             "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), curl [-i|-I|-k|-m SEC] http(s)://... (one page, to test a web server), dig [@server] name [type], traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
             json!({
@@ -503,6 +595,32 @@ fn tool_list() -> Vec<Value> {
                 "command": {"type": "string", "description": "e.g. \"ping -c 3 10.10.110.20\" or \"ip -br addr\""}
             }),
             &["device", "command"],
+        ),
+        tool(
+            "natlabb_speedtest",
+            "Measure throughput between two devices with a namespace (computer, router, host, service) in the built network with iperf3: average Mbit/s, retransmits (TCP) or jitter and loss (UDP), latency idle and under load, and the narrowest cable limit (set_cable rate_kbit) on the path. A firewall in the drawing may block TCP/UDP port 47011; it is not opened for you.",
+            json!({
+                "from": {"type": "string", "description": "Source device name"},
+                "to": {"type": "string", "description": "Target device name"},
+                "udp": {"type": "boolean", "description": "UDP instead of TCP"},
+                "direction": {"type": "string", "enum": ["forward", "reverse", "both"]},
+                "streams": {"type": "integer", "minimum": 1, "maximum": 16},
+                "seconds": {"type": "integer", "minimum": 3, "maximum": 60, "description": "Default 10"},
+                "udp_mbit": {"type": "number", "description": "UDP only: target rate in total, default 10"}
+            }),
+            &["from", "to"],
+        ),
+        tool(
+            "natlabb_multicast",
+            "Send a numbered UDP multicast stream from one device to a group and count, per receiver, the received and lost packets (tests IGMP snooping and PIM). Only computers, routers and hosts in the built network; refused if the lab has a way out of the computer. Multicast is not path traced; use get_network and diagnose to look further.",
+            json!({
+                "from": {"type": "string", "description": "Sending device"},
+                "to": {"type": "array", "items": {"type": "string"}, "description": "Receiving devices (1-8). Devices not listed do not join"},
+                "group": {"type": "string", "description": "239.x.x.x (default 239.1.1.1), 232.x.x.x or 224.0.1.x. 232 is not routed by PIM here"},
+                "pps": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Packets per second, default 50"},
+                "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Default 10"}
+            }),
+            &["from", "to"],
         ),
         tool(
             "natlabb_start_vm",
@@ -554,6 +672,39 @@ fn tool_list() -> Vec<Value> {
             "List the ready-made VM images that natlabb_edit set_device vm_image can use.",
             json!({}),
             &[],
+        ),
+        tool(
+            "natlabb_export",
+            "Export the drawing as a containerlab topology file or as an Ansible inventory + playbook for real Linux machines. Returns the file contents and what was left out; passwords are never included (Ansible gets variables). Writes no files and changes nothing.",
+            json!({"format": {"type": "string", "enum": ["containerlab", "ansible"]}}),
+            &["format"],
+        ),
+        tool(
+            "natlabb_snapshot_save",
+            "Save the drawing, and the live state of the built network (links, addresses, routes, neighbours, MAC tables, nftables/OVS rules, services), as a named snapshot next to the lab file. The lab must have been saved to a file. Changes nothing in the network. Take one before changing something so you can compare afterwards.",
+            json!({"name": {"type": "string", "description": "A name that is not already used"}}),
+            &["name"],
+        ),
+        tool(
+            "natlabb_snapshot_list",
+            "List the saved snapshots of the open lab (name, time, whether they include live state).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_snapshot_diff",
+            "Compare two snapshots, or one snapshot with the network as it is now (omit b). Returns the semantic differences per device in Swedish. Secrets are never shown, only that they changed.",
+            json!({
+                "a": {"type": "string", "description": "Snapshot name (the earlier one)"},
+                "b": {"type": "string", "description": "Another snapshot name; omit to compare with now"}
+            }),
+            &["a"],
+        ),
+        tool(
+            "natlabb_snapshot_restore",
+            "Replace the drawing with the drawing in a snapshot (one undo step; the user must approve). If the network is built, call natlabb_build afterwards to build the difference. Compare first with natlabb_snapshot_diff.",
+            json!({"name": {"type": "string"}}),
+            &["name"],
         ),
     ]
 }
@@ -664,8 +815,32 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
     Ok(match name {
         "natlabb_get_network" => Request::GetNetwork,
         "natlabb_check" => Request::Check,
+        "natlabb_grade" => Request::Grade,
         "natlabb_build" => Request::Build,
         "natlabb_teardown" => Request::Teardown,
+        "natlabb_faulttest" => {
+            let list = |k: &str| -> Result<Vec<String>, String> {
+                args.get(k)
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .ok_or_else(|| format!("Parametern \"{k}\" saknas (lista av strängar)."))
+            };
+            Request::FaultTest {
+                fel: list("faults")?,
+                mellan: list("between")?,
+                tjanster: match args.get("services") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(_) => list("services")?,
+                },
+                sekunder: match args.get("seconds") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or("\"seconds\" ska vara ett heltal.")?,
+                    ),
+                },
+            }
+        }
         "natlabb_edit" => Request::Edit {
             edits: parse_edits(args)?,
         },
@@ -707,7 +882,62 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 command,
             }
         }
+        "natlabb_speedtest" => {
+            let mut a = args.clone();
+            let mbit = a.get("udp_mbit").and_then(Value::as_f64);
+            if let Some(o) = a.as_object_mut() {
+                o.retain(|k, _| !matches!(k.as_str(), "from" | "to" | "udp_mbit"));
+            }
+            let mut options: crate::speedtest::Options =
+                serde_json::from_value(a).map_err(|e| format!("Ogiltiga inställningar: {e}"))?;
+            if let Some(m) = mbit {
+                options.udp_kbit = (m * 1000.0) as u32;
+            }
+            options.check()?;
+            Request::Speedtest {
+                from: s("from")?,
+                to: s("to")?,
+                options,
+            }
+        }
+        "natlabb_multicast" => {
+            let mut a = args.clone();
+            if let Some(o) = a.as_object_mut() {
+                o.retain(|k, _| !matches!(k.as_str(), "from" | "to"));
+            }
+            let options: crate::stream::Options =
+                serde_json::from_value(a).map_err(|e| format!("Ogiltiga inställningar: {e}"))?;
+            options.check()?;
+            // En ensam mottagare får skrivas som en sträng.
+            let to = match args["to"].as_str() {
+                Some(one) => vec![one.to_string()],
+                None => args["to"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .ok_or("to ska vara en lista med enheter.")?,
+            };
+            Request::Multicast {
+                from: s("from")?,
+                to,
+                options,
+            }
+        }
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
+        "natlabb_export" => Request::Export {
+            format: serde_json::from_value(json!(s("format")?))
+                .map_err(|_| "format måste vara \"containerlab\" eller \"ansible\".".to_string())?,
+        },
+        "natlabb_snapshot_save" => Request::SnapshotSave { name: s("name")? },
+        "natlabb_snapshot_list" => Request::SnapshotList,
+        "natlabb_snapshot_diff" => Request::SnapshotDiff {
+            a: s("a")?,
+            b: args
+                .get("b")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|v| !v.is_empty()),
+        },
+        "natlabb_snapshot_restore" => Request::SnapshotRestore { name: s("name")? },
         "natlabb_azure_status" => Request::AzureStatus,
         "natlabb_azure_list_vms" => Request::AzureListVms {
             subscription: args
@@ -781,6 +1011,15 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 
 /// Svar på en förfrågan, eller `None` för en notifikation.
 pub(crate) fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<Response>) -> Option<Value> {
+    handle_with(msg, backend, &tools)
+}
+
+/// Som `handle`, men med en annan uppsättning verktyg (handledarläget).
+pub(crate) fn handle_with(
+    msg: &Value,
+    backend: &dyn Fn(&Request) -> anyhow::Result<Response>,
+    toolset: &dyn Fn() -> Vec<Value>,
+) -> Option<Value> {
     let Some(id) = msg.get("id").filter(|i| !i.is_null()).cloned() else {
         return None; // notifikation (t.ex. notifications/initialized)
     };
@@ -805,10 +1044,10 @@ pub(crate) fn handle(msg: &Value, backend: &dyn Fn(&Request) -> anyhow::Result<R
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => json!({"tools": toolset()}),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if !tools().iter().any(|t| t["name"] == name) {
+            if !toolset().iter().any(|t| t["name"] == name) {
                 return Some(error(&id, -32602, &format!("Unknown tool: {name}")));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -887,6 +1126,14 @@ mod tests {
         }
     }
 
+    /// README säger hur många verktyg som finns.
+    #[test]
+    fn readme_raknar_verktygen_ratt() {
+        let readme = include_str!("../README.md");
+        let n = tools().len();
+        assert!(readme.contains(&format!("Det finns {n} verktyg.")), "{n} verktyg");
+    }
+
     #[test]
     fn initialize_negotiates_version() {
         let (r, _) = exchange(
@@ -957,7 +1204,10 @@ mod tests {
                 "natlabb_check",
                 "natlabb_build",
                 "natlabb_teardown",
+                "natlabb_faulttest",
                 "natlabb_diagnose",
+                "natlabb_speedtest",
+                "natlabb_multicast",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",
@@ -965,7 +1215,12 @@ mod tests {
                 "natlabb_azure_disconnect",
                 "natlabb_azure_power",
                 "natlabb_list_containers",
-                "natlabb_list_vm_images"
+                "natlabb_list_vm_images",
+                "natlabb_export",
+                "natlabb_snapshot_save",
+                "natlabb_snapshot_list",
+                "natlabb_snapshot_diff",
+                "natlabb_snapshot_restore"
             ]
         );
         for t in tools {
@@ -985,7 +1240,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 14);
+        assert_eq!(ops.len(), 18);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -1023,6 +1278,10 @@ mod tests {
             "dot1x_server",
             "dot1x_secret",
             "dot1x_vlan",
+            "mirrors",
+            "snooping",
+            "snooping_trusted",
+            "snooping_rate_limit",
             "service_ids_mode",
             "service_ids_iface",
             "service_ids_rules",
@@ -1032,12 +1291,26 @@ mod tests {
             "service_vpn_gateway",
             "ipsec_psk",
             "ipsec_proposal",
+            "ipsec_auth",
+            "ipsec_cert",
             "ospf",
             "ospf_router_id",
             "ospf_ifaces",
             "ospf_default_originate",
             "ospf_hello",
+            "vrfs",
+            "vrf_routing",
+            "vrf_routes",
+            "wan",
+            "policy",
+            "isis",
+            "pim",
+            "multicast",
+            "evpn",
             "vrrp",
+            "pppoe",
+            "pppoe_server",
+            "ap",
             "bgp",
             "bgp_asn",
             "bgp_router_id",
@@ -1156,6 +1429,10 @@ mod tests {
                    "firewall_zones": ["inside:eth0:neka"],
                    "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}),
             json!({"op": "auto_address"}),
+            json!({"op": "set_static_routes", "device": "r1", "routes": [{"dest": "10.0.0.0/8", "via": "10.0.0.1"}]}),
+            json!({"op": "set_sub_interface", "device": "r1", "iface": "eth0", "vid": 10, "addrs": ["10.0.10.1/24"]}),
+            json!({"op": "set_native_vlan", "device": "sw1", "iface": "v-r1", "vlan": 99}),
+            json!({"op": "set_dhcp", "device": "r1", "servers": [{"iface": "eth0", "pool_start": "10.0.0.100", "pool_end": "10.0.0.200"}], "relay": {"ifaces": [], "server": ""}}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),
         ];

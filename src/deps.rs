@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 53] = [
+static TOOLS: [Tool; 59] = [
     tool(
         "ip",
         "iproute2",
@@ -62,9 +62,27 @@ static TOOLS: [Tool; 53] = [
     ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
     tool(
+        "nc",
+        "netcat-openbsd",
+        "prövar ett uppdrags portmål i det byggda nätet",
+        false,
+    ),
+    tool(
+        "dig",
+        "bind9-dnsutils",
+        "prövar ett uppdrags namnmål i det byggda nätet",
+        false,
+    ),
+    tool(
+        "iperf3",
+        "iperf3",
+        "hastighetstestet mellan två enheter (version 3.12 eller nyare)",
+        false,
+    ),
+    tool(
         "nft",
         "nftables",
-        "brandväggsregler i routrar och datorer, och RSTP på Linuxbryggor",
+        "brandväggsregler i routrar och datorer, och spärrar på switchar (RSTP, DHCP snooping m.m.)",
         false,
     ),
     tool(
@@ -186,9 +204,17 @@ static TOOLS: [Tool; 53] = [
     tool(
         "zebra",
         "frr",
-        "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
+        "dynamisk routing (OSPF, BGP, RIP, PIM) på labbets routrar, med FRR",
         false,
     ),
+    tool(
+        "pppd",
+        "ppp",
+        "PPPoE-uppringningen (och sessionerna hos leverantören)",
+        false,
+    ),
+    tool("pppoe-server", "pppoe", "PPPoE-leverantören i labbet", false),
+    tool("iw", "iw", "det trådlösa nätet (accesspunkter)", false),
     tool(
         "keepalived",
         "keepalived",
@@ -267,7 +293,12 @@ static TOOLS: [Tool; 53] = [
         "kör RADIUS-server-tjänsten (FreeRADIUS) i labben",
         false,
     ),
-    tool("openssl", "openssl", "gör RADIUS-serverns certifikat", false),
+    tool(
+        "openssl",
+        "openssl",
+        "gör RADIUS-serverns och IPsec-gatewayernas certifikat",
+        false,
+    ),
     tool(
         "hostapd",
         "hostapd",

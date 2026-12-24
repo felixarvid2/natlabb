@@ -44,6 +44,9 @@ use crate::portsecurity;
 use crate::routing;
 use crate::vpn;
 
+mod ppp;
+pub use ppp::session_addresses;
+
 /// Hur säkert ett fynd är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Certainty {
@@ -257,6 +260,8 @@ struct If3 {
     vid: Option<u16>,
     /// Namnet i kärnan: `eth0` eller `eth0.10`.
     name: String,
+    /// VRF:en, tom för den vanliga tabellen.
+    vrf: String,
     /// Gränssnittet i modellen (föräldern för ett subgränssnitt).
     parent: String,
     addrs: Vec<(IpAddr, u8)>,
@@ -296,6 +301,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                     link: l.id,
                     vid: None,
                     name: "eth0".into(),
+                    vrf: String::new(),
                     parent: "eth0".into(),
                     addrs: parse_addrs(if n.kind == NodeKind::Vm {
                         &n.vm.addrs
@@ -321,6 +327,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                         link: l.id,
                         vid: None,
                         name: pname.clone(),
+                        vrf: crate::vrf::effective(n, &ep.iface.vrf).to_string(),
                         parent: pname.clone(),
                         addrs: parse_addrs(&ep.iface.addrs),
                         up: ep.iface.up,
@@ -339,6 +346,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                             link: l.id,
                             vid: Some(sub.vid),
                             name: sub.name(&pname),
+                            vrf: crate::vrf::effective(n, &sub.vrf).to_string(),
                             parent: pname.clone(),
                             addrs: parse_addrs(&sub.addrs),
                             up: ep.iface.up,
@@ -354,6 +362,48 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
         }
     }
     out
+}
+
+/// En ritning där varje VRF i en nod är en egen router, och vilken virtuell
+/// nod varje (nod, VRF) blev. Routingen räknas då ut som vanligt. `None` när
+/// ingen nod har VRF:er.
+fn split_vrfs(t: &Topology) -> (Option<Topology>, HashMap<(NodeId, String), NodeId>) {
+    let mut ids = HashMap::new();
+    if !crate::vrf::used(t) {
+        return (None, ids);
+    }
+    let mut vt = t.clone();
+    let mut next = NodeId::MAX;
+    for n in t.nodes.iter().filter(|n| !crate::vrf::tables(n).is_empty()) {
+        for (vrf, _) in crate::vrf::tables(n) {
+            let mut copy = n.clone();
+            copy.id = next;
+            copy.ns.vrfs.clear();
+            copy.ns.routing = crate::frr::Routing::default();
+            if let Some(x) = n.ns.routing.vrfs.iter().find(|x| x.vrf == vrf) {
+                // Router-id väljs bland VRF:ens egna adresser.
+                let fixed = |id: &str| {
+                    crate::frr::router_id_in(t, n, id, vrf).map_or_else(String::new, |a| a.to_string())
+                };
+                copy.ns.routing.ospf = x.ospf.clone().map(|mut o| {
+                    o.router_id = fixed(&o.router_id);
+                    o
+                });
+                copy.ns.routing.bgp = x.bgp.clone().map(|mut b| {
+                    b.router_id = fixed(&b.router_id);
+                    b
+                });
+            }
+            vt.nodes.push(copy);
+            ids.insert((n.id, vrf.to_string()), next);
+            next -= 1;
+        }
+    }
+    // Den vanliga tabellen har kvar sina id:n, utan VRF-delen.
+    for n in &mut vt.nodes {
+        n.ns.routing.vrfs.clear();
+    }
+    (Some(vt), ids)
 }
 
 /// VPN-tunnlar i modellen: för varje gateway med plats-till-plats och en
@@ -439,6 +489,12 @@ fn ipsec_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
             let Some(pi) = ipsec::service_index(pn) else {
                 continue;
             };
+            let own = ipsec::service_index(n).map(|i| &n.ns.services[i]);
+            if own.is_some_and(|s| {
+                crate::ipsec_cert::auth_problem((&n.name, s), (&pn.name, &pn.ns.services[pi])).is_some()
+            }) {
+                continue;
+            }
             if out.iter().any(|v| v.node == n.id && v.peer == pn.id) {
                 continue;
             }
@@ -508,6 +564,15 @@ fn set_device(
     vm_gateway: Option<String>,
 ) -> Edit {
     Edit::SetDevice {
+        vrfs: None,
+        vrf_routing: None,
+        vrf_routes: None,
+        wan: None,
+        policy: None,
+        isis: None,
+        evpn: None,
+        pim: None,
+        multicast: None,
         name: name.into(),
         gateway,
         gateway6: None,
@@ -559,6 +624,10 @@ fn set_device(
         dot1x_server: None,
         dot1x_secret: None,
         dot1x_vlan: None,
+        mirrors: None,
+        snooping: None,
+        snooping_trusted: None,
+        snooping_rate_limit: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,
@@ -568,12 +637,17 @@ fn set_device(
         service_vpn_gateway: None,
         ipsec_psk: None,
         ipsec_proposal: None,
+        ipsec_auth: None,
+        ipsec_cert: None,
         ospf: None,
         ospf_router_id: None,
         ospf_ifaces: None,
         ospf_default_originate: None,
         ospf_hello: None,
         vrrp: None,
+        pppoe: None,
+        pppoe_server: None,
+        ap: None,
         bgp: None,
         bgp_asn: None,
         bgp_router_id: None,
@@ -631,6 +705,7 @@ fn edit_iface(
     vlan: Option<VlanMode>,
 ) -> Edit {
     Edit::SetInterface {
+        vrf: None,
         device: device.into(),
         iface: iface.into(),
         addrs,
@@ -647,8 +722,11 @@ fn edit_iface(
         dot1x: None,
         dot1x_identity: None,
         dot1x_password: None,
+        wifi: None,
+        wifi_password: None,
         stp_cost: None,
         stp_priority: None,
+        qos: None,
     }
 }
 
@@ -715,6 +793,7 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
     }
     let max = cfg.max_macs.max(allowed.len() as u16);
     Edit::SetInterface {
+        vrf: None,
         device: device.into(),
         iface: iface.into(),
         addrs: None,
@@ -731,14 +810,26 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         dot1x: None,
         dot1x_identity: None,
         dot1x_password: None,
+        wifi: None,
+        wifi_password: None,
         stp_cost: None,
         stp_priority: None,
+        qos: None,
     }
 }
 
 /// Några rader ur en nft-regeluppsättning som säger något om vad som stoppas.
 fn nft_lines(nft: &str) -> Vec<String> {
+    // Nätlabbs egen PPPoE-tabell (NAT och MSS) stoppar ingenting.
+    let header = format!("table ip {} {{", crate::pppoe::TABLE);
+    let mut own = false;
     nft.lines()
+        .filter(|l| {
+            own |= l.trim_end() == header;
+            let skip = own;
+            own &= l.trim_end() != "}";
+            !skip
+        })
         .map(str::trim)
         .filter(|l| l.contains("drop") || l.contains("reject") || l.contains("policy"))
         .take(4)
@@ -758,6 +849,8 @@ struct Rt {
     tunnel: Option<VpnLink>,
     /// Protokollet (`ospf`, `rip`, `bgp`) för en rutt som ritningens routing ger.
     learned: Option<&'static str>,
+    /// VRF:en rutten finns i, tom för den vanliga tabellen.
+    vrf: String,
 }
 
 /// En VPN-tunnel mellan två gateways, med kabeln som bär den.
@@ -796,6 +889,12 @@ struct Ctx<'a> {
     vpns: Vec<VpnLink>,
     /// Rutter som OSPF, RIP och BGP ger i ritningen, per nod.
     learned: HashMap<NodeId, Vec<routing::Learned>>,
+    /// PPPoE-sessionernas gränssnitt (index i `ifs`) och motpartens adress.
+    ppp_peer: HashMap<usize, Ipv4Addr>,
+    /// Kunder vars session inte kom upp, och varför.
+    ppp_fail: HashMap<NodeId, Finding>,
+    /// Leverantörer som nekat en inloggning.
+    ppp_refused: HashMap<NodeId, Finding>,
 }
 
 impl<'a> Ctx<'a> {
@@ -821,8 +920,12 @@ impl<'a> Ctx<'a> {
             auto6_gw: HashMap::new(),
             vpns,
             learned: HashMap::new(),
+            ppp_peer: HashMap::new(),
+            ppp_fail: HashMap::new(),
+            ppp_refused: HashMap::new(),
         };
         let live_vips = c.apply_live();
+        c.assume_pppoe();
         c.assume_dhcp();
         c.assume_auto6();
         c.elect_vrrp(&live_vips);
@@ -835,6 +938,7 @@ impl<'a> Ctx<'a> {
         if self.t.nodes.iter().all(|n| n.ns.routing.is_empty()) {
             return;
         }
+        let (vt, virtual_of) = split_vrfs(self.t);
         let ports: Vec<routing::Port> = self
             .ifs
             .iter()
@@ -845,7 +949,10 @@ impl<'a> Ctx<'a> {
                     .and_then(|l| l.ends_for(f.node))
                     .is_none_or(|(_, peer)| peer.iface.up);
                 routing::Port {
-                    node: f.node,
+                    node: virtual_of
+                        .get(&(f.node, f.vrf.clone()))
+                        .copied()
+                        .unwrap_or(f.node),
                     name: f.name.clone(),
                     addrs: f
                         .addrs
@@ -861,28 +968,25 @@ impl<'a> Ctx<'a> {
                 }
             })
             .collect();
-        let base = self
-            .t
-            .nodes
-            .iter()
-            .filter(|n| n.creates_netns())
-            .map(|n| {
-                let routes = self
-                    .model_table(n.id)
-                    .0
-                    .into_iter()
-                    .filter(|r| r.tunnel.is_none() && ports[r.egress].up)
-                    .map(|r| routing::Base {
+        let mut base: HashMap<NodeId, Vec<routing::Base>> = HashMap::new();
+        for n in self.t.nodes.iter().filter(|n| n.creates_netns()) {
+            for r in self.model_table(n.id).0 {
+                if r.tunnel.is_none() && ports[r.egress].up {
+                    let id = virtual_of.get(&(n.id, r.vrf.clone())).copied().unwrap_or(n.id);
+                    base.entry(id).or_default().push(routing::Base {
                         net: r.net,
                         len: r.len,
                         via: r.via,
                         port: r.egress,
-                    })
-                    .collect();
-                (n.id, routes)
-            })
-            .collect();
-        self.learned = routing::learned(self.t, &ports, &base);
+                    });
+                }
+            }
+        }
+        let learned = routing::learned(vt.as_ref().unwrap_or(self.t), &ports, &base);
+        for (id, routes) in learned {
+            let real = virtual_of.iter().find(|x| *x.1 == id).map_or(id, |x| x.0.0);
+            self.learned.entry(real).or_default().extend(routes);
+        }
     }
 
     fn name(&self, n: NodeId) -> String {
@@ -1355,11 +1459,13 @@ impl<'a> Ctx<'a> {
         let mut rts = Vec::new();
         let bad = Vec::new();
         if let Some(ns) = self.live_ns(n) {
-            for r in ns
-                .routes
-                .iter()
-                .filter(|r| r.table.is_empty() || r.table == "main")
-            {
+            let mut routes = ns.routes.clone();
+            crate::vrf::label_routes(self.t.node(n), &mut routes);
+            for r in &routes {
+                let vrf = match r.table.as_str() {
+                    "main" => String::new(),
+                    t => t.to_string(),
+                };
                 let mut via = r.via.parse::<IpAddr>().ok();
                 let (net, len) = if r.dst == "default" {
                     (unspecified(via.is_some_and(|v| v.is_ipv6())), 0)
@@ -1408,17 +1514,31 @@ impl<'a> Ctx<'a> {
                         connected: false,
                         tunnel: Some(v.clone()),
                         learned: None,
+                        vrf,
                     });
                     continue;
                 }
                 let egress = match via {
-                    Some(v) => on_link(v, dev),
+                    Some(v) => on_link(v, dev).or_else(|| {
+                        mine.iter().copied().find(|i| {
+                            self.ppp_peer.get(i).is_some_and(|p| IpAddr::V4(*p) == v)
+                                && Some(self.ifs[*i].name.as_str()) == dev
+                        })
+                    }),
                     None => mine
                         .iter()
                         .copied()
                         .find(|i| Some(self.ifs[*i].name.as_str()) == dev),
                 };
                 let Some(egress) = egress else { continue };
+                // Kärnans rutt ut genom en PPP-session har ingen gateway: nästa
+                // hopp är motparten.
+                if let Some(peer) = self.ppp_peer.get(&egress)
+                    && via.is_none()
+                    && len < 32
+                {
+                    via = Some((*peer).into());
+                }
                 let connected = r.kind == RouteKind::Connected || via.is_none();
                 let label = match (r.dst.as_str(), via) {
                     ("default", Some(v)) => format!("standardrutt via {v} (kärnan)"),
@@ -1434,6 +1554,7 @@ impl<'a> Ctx<'a> {
                     connected,
                     tunnel: None,
                     learned: None,
+                    vrf,
                 });
             }
             return (rts, bad);
@@ -1455,6 +1576,7 @@ impl<'a> Ctx<'a> {
                 connected: false,
                 tunnel: None,
                 learned: Some(l.proto),
+                vrf: self.ifs[l.port].vrf.clone(),
             });
         }
         (rts, bad)
@@ -1464,9 +1586,10 @@ impl<'a> Ctx<'a> {
     fn model_table(&self, n: NodeId) -> (Vec<Rt>, Vec<(String, IpAddr)>) {
         let mine = self.node_ifs(n);
         let off = self.v6_off(n);
-        let on_link = |via: IpAddr, dev: Option<&str>| -> Option<usize> {
+        let on_link = |via: IpAddr, dev: Option<&str>, vrf: &str| -> Option<usize> {
             mine.iter()
                 .copied()
+                .filter(|i| self.ifs[*i].vrf == vrf)
                 .filter(|i| dev.is_none_or(|d| self.ifs[*i].name == d))
                 .find(|i| self.ifs[*i].addrs.iter().any(|a| contains(a.0, a.1, via)))
         };
@@ -1490,10 +1613,11 @@ impl<'a> Ctx<'a> {
                     connected: true,
                     tunnel: None,
                     learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
                 });
             }
         }
-        let mut add = |dst: &str, via: Option<IpAddr>, dev: Option<&str>, what: &str| {
+        let mut add = |dst: &str, via: Option<IpAddr>, dev: Option<&str>, what: &str, vrf: &str| {
             let (net, len) = if dst == "default" {
                 (unspecified(via.is_some_and(|v| v.is_ipv6())), 0)
             } else if let Some((ip, len)) = parse_cidr(dst) {
@@ -1505,10 +1629,11 @@ impl<'a> Ctx<'a> {
                 return;
             }
             let egress = match via {
-                Some(v) => on_link(v, dev),
+                Some(v) => on_link(v, dev, vrf),
                 None => mine
                     .iter()
                     .copied()
+                    .filter(|i| self.ifs[*i].vrf == vrf)
                     .find(|i| Some(self.ifs[*i].name.as_str()) == dev),
             };
             match (egress, via) {
@@ -1527,6 +1652,7 @@ impl<'a> Ctx<'a> {
                         connected: via.is_none(),
                         tunnel: None,
                         learned: None,
+                        vrf: vrf.to_string(),
                     });
                 }
                 (None, Some(v)) => bad.push((dst.to_string(), v)),
@@ -1536,7 +1662,7 @@ impl<'a> Ctx<'a> {
         match node.kind {
             NodeKind::Vm => {
                 if let Ok(g) = node.vm.gateway.trim().parse() {
-                    add("default", Some(g), None, "gateway");
+                    add("default", Some(g), None, "gateway", "");
                 }
             }
             NodeKind::Azure => {
@@ -1546,20 +1672,36 @@ impl<'a> Ctx<'a> {
                         continue;
                     };
                     if let Ok(g) = g.parse() {
-                        add(d, Some(g), None, "statisk");
+                        add(d, Some(g), None, "statisk", "");
                     }
                 }
             }
             _ => {
                 for g in [&node.ns.gateway, &node.ns.gateway6] {
                     if let Ok(g) = g.trim().parse() {
-                        add("default", Some(g), None, "gateway");
+                        add("default", Some(g), None, "gateway", "");
+                    }
+                }
+                // Med internetlänkar går standardrutten genom den första vars
+                // gränssnitt är uppe.
+                let links = crate::wan::uplinks(node);
+                for six in [false, true] {
+                    let live = links.iter().find(|u| {
+                        mine.iter()
+                            .any(|i| self.ifs[*i].name == u.iface.trim() && self.ifs[*i].up)
+                    });
+                    let gw = live.map(|u| if six { &u.gateway6 } else { &u.gateway });
+                    if let Some(g) = gw.and_then(|g| g.trim().parse().ok()) {
+                        add("default", Some(g), None, "internetlänk", "");
                     }
                 }
                 for r in &node.ns.routes {
                     let via = r.via.trim().parse().ok();
                     let dev = (!r.dev.trim().is_empty()).then_some(r.dev.trim());
-                    add(r.dest.trim(), via, dev, "statisk");
+                    if !r.vrf.is_empty() && !crate::vrf::defined(node, &r.vrf) {
+                        continue;
+                    }
+                    add(r.dest.trim(), via, dev, "statisk", &r.vrf);
                 }
                 for &i in &mine {
                     if let Some(g) = self.dhcp_gw.get(&i)
@@ -1570,6 +1712,7 @@ impl<'a> Ctx<'a> {
                             Some(IpAddr::V4(*g)),
                             Some(&self.ifs[i].name.clone()),
                             "DHCP, antagen",
+                            &self.ifs[i].vrf,
                         );
                     }
                     if let Some(g) = self.auto6_gw.get(&i)
@@ -1580,9 +1723,51 @@ impl<'a> Ctx<'a> {
                             Some(IpAddr::V6(*g)),
                             Some(&self.ifs[i].name.clone()),
                             "routerns annons, antagen",
+                            &self.ifs[i].vrf,
                         );
                     }
                 }
+            }
+        }
+        // PPPoE: motparten nås genom sessionen, och kunden får sin standardrutt
+        // där om den inte redan har en.
+        for &i in &mine {
+            let Some(&peer) = self.ppp_peer.get(&i) else {
+                continue;
+            };
+            let name = &self.ifs[i].name;
+            let mut session = |net: IpAddr, len: u8, via: Option<IpAddr>, label: String| {
+                rts.push(Rt {
+                    net,
+                    len,
+                    via,
+                    egress: i,
+                    label,
+                    connected: via.is_none(),
+                    tunnel: None,
+                    learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
+                });
+            };
+            session(
+                peer.into(),
+                32,
+                None,
+                format!("PPPoE-session till {peer} ({name})"),
+            );
+            let dials = crate::pppoe::client(node).is_some_and(|c| c.iface.trim() == self.ifs[i].parent);
+            if dials && !rts.iter().any(|r| r.len == 0 && r.net.is_ipv4()) {
+                rts.push(Rt {
+                    net: unspecified(false),
+                    len: 0,
+                    via: Some(peer.into()),
+                    egress: i,
+                    label: format!("standardrutt via {peer} (PPPoE, {name})"),
+                    connected: false,
+                    tunnel: None,
+                    learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
+                });
             }
         }
         // Tunnlarna lägger till en rutt för varje nät som den andra sidan
@@ -1601,6 +1786,7 @@ impl<'a> Ctx<'a> {
                     connected: false,
                     tunnel: Some(v.clone()),
                     learned: None,
+                    vrf: String::new(),
                 });
             }
         }
@@ -1615,10 +1801,12 @@ impl<'a> Ctx<'a> {
         let Some(node) = self.t.node(n) else {
             return Vec::new();
         };
+        let mut kernel = ns.routes.clone();
+        crate::vrf::label_routes(Some(node), &mut kernel);
         let has = |dst: &str, via: &str| {
-            ns.routes
+            kernel
                 .iter()
-                .any(|r: &RouteEntry| r.dst == dst && r.via == via)
+                .any(|r: &RouteEntry| r.table == "main" && r.dst == dst && r.via == via)
         };
         let mut out = Vec::new();
         let off = self.v6_off(n);
@@ -1632,8 +1820,13 @@ impl<'a> Ctx<'a> {
             if dst.is_empty() || (off && (is_v6(dst) || is_v6(&r.via))) {
                 continue;
             }
-            let ok = ns.routes.iter().any(|k: &RouteEntry| {
-                (k.dst == dst || (dst == "default" && k.dst == "default"))
+            let table = match crate::vrf::effective(node, &r.vrf) {
+                "" => "main",
+                v => v,
+            };
+            let ok = kernel.iter().any(|k: &RouteEntry| {
+                k.table == table
+                    && (k.dst == dst || (dst == "default" && k.dst == "default"))
                     && (r.via.trim().is_empty() || k.via == r.via.trim())
             });
             if !ok {
@@ -1775,6 +1968,8 @@ struct Walk {
     src_ip: Option<IpAddr>,
     /// Källadressen just nu, som källNAT kan skriva om på vägen ut.
     src_now: Option<IpAddr>,
+    /// VRF:en paketet är i just nu (tom = den vanliga tabellen).
+    vrf: String,
 }
 
 impl<'a> Ctx<'a> {
@@ -1836,8 +2031,8 @@ impl<'a> Ctx<'a> {
     /// är länklokal.
     fn masquerade(&self, n: NodeId, e: usize, v6: bool) -> Option<IpAddr> {
         let node = self.t.node(n)?;
-        let wan = crate::nat::wan_iface(node)?;
-        if self.ifs[e].name != wan || (v6 && !node.ns.nat66) {
+        let listed = crate::wan::nat_ifaces(node).contains(&self.ifs[e].name.as_str());
+        if !(listed || (!v6 && self.ppp_masquerade(n, e))) || (v6 && !node.ns.nat66) {
             return None;
         }
         self.ifs[e].addrs.iter().map(|a| a.0).find(|a| match a {
@@ -1883,8 +2078,7 @@ impl<'a> Ctx<'a> {
             && self
                 .t
                 .node(n)
-                .and_then(crate::nat::wan_iface)
-                .is_some_and(|w| w == in_name)
+                .is_some_and(|n| crate::wan::nat_ifaces(n).contains(&in_name))
     }
 
     /// Har `n` standardbrandväggen på, och kommer paketet in från WAN?
@@ -1986,7 +2180,33 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    fn walk(&self, start: NodeId, dst: IpAddr, dst_node: Option<NodeId>, ret: bool) -> Walk {
+    /// VRF:en ett paket från noden själv slås upp i: den med den mest
+    /// specifika rutten, den vanliga tabellen först.
+    fn start_vrf(&self, n: NodeId, dst: IpAddr) -> String {
+        let (rts, _) = self.routes(n);
+        rts.iter()
+            .filter(|r| contains(r.net, r.len, dst))
+            .max_by_key(|r| (r.len, r.vrf.is_empty(), r.connected))
+            .map(|r| r.vrf.clone())
+            .unwrap_or_default()
+    }
+
+    /// Har noden adressen i VRF:en `vrf`?
+    fn owns_in(&self, n: NodeId, ip: IpAddr, vrf: &str) -> bool {
+        self.ifs
+            .iter()
+            .any(|f| f.node == n && f.vrf == vrf && f.addrs.iter().any(|a| a.0 == ip))
+    }
+
+    /// `vrf` är den VRF paketet börjar i; `None` väljer den efter målet.
+    fn walk(
+        &self,
+        start: NodeId,
+        dst: IpAddr,
+        dst_node: Option<NodeId>,
+        ret: bool,
+        vrf: Option<String>,
+    ) -> Walk {
         let mut w = Walk {
             hops: Vec::new(),
             findings: Vec::new(),
@@ -1994,6 +2214,7 @@ impl<'a> Ctx<'a> {
             reached: None,
             src_ip: None,
             src_now: None,
+            vrf: vrf.unwrap_or_else(|| self.start_vrf(start, dst)),
         };
         let mut cur = start;
         let mut prev: Option<NodeId> = None;
@@ -2076,7 +2297,7 @@ impl<'a> Ctx<'a> {
             // skickar vidare paketet inåt.
             let mut nat: Option<Nat> = None;
             let mut nat_note = String::new();
-            if self.owns(cur, dst) {
+            if (cur == start && self.owns(cur, dst)) || self.owns_in(cur, dst, &w.vrf) {
                 // Ett svar (`ret`) går till den som frågade och vidarebefordras
                 // inte, även om det kommer in på WAN.
                 if !translated
@@ -2236,8 +2457,32 @@ impl<'a> Ctx<'a> {
             let (rts, bad) = self.routes(cur);
             let best = rts
                 .iter()
-                .filter(|r| contains(r.net, r.len, dst))
+                .filter(|r| r.vrf == w.vrf && contains(r.net, r.len, dst))
                 .max_by_key(|r| (r.len, r.connected));
+            // En regel går före standardrutten, men inte före andra rutter.
+            let ruled = self
+                .t
+                .node(cur)
+                .filter(|_| w.vrf.is_empty() && best.is_none_or(|r| r.len == 0))
+                .and_then(|n| crate::wan::matching(n, w.src_now, dst, &in_name))
+                .and_then(|(via, table)| {
+                    let egress = self
+                        .node_ifs(cur)
+                        .into_iter()
+                        .find(|i| self.ifs[*i].addrs.iter().any(|a| contains(a.0, a.1, via)))?;
+                    Some(Rt {
+                        net: unspecified(v6),
+                        len: 0,
+                        via: Some(via),
+                        egress,
+                        label: format!("regel (tabell {table}): default via {via}"),
+                        connected: false,
+                        tunnel: None,
+                        learned: None,
+                        vrf: String::new(),
+                    })
+                });
+            let best = ruled.as_ref().or(best);
             let Some(rt) = best else {
                 self.no_route(&mut w, cur, dst, dst_node, &bad, ret);
                 let note = if nat_note.is_empty() {
@@ -2491,6 +2736,7 @@ impl<'a> Ctx<'a> {
             prev = Some(cur);
             cur = o.node;
             in_name = o.name.clone();
+            w.vrf = o.vrf.clone();
         }
     }
 
@@ -2946,7 +3192,7 @@ impl<'a> Ctx<'a> {
         let node = self.t.node(cur)?;
         let nm = &node.name;
         let live = self.live?.ipsec.get(nm)?;
-        let (why, evidence, fix) = if !live.running {
+        let (mut why, evidence, fix) = if !live.running {
             (
                 format!("charon i {nm} svarar inte"),
                 format!("{nm}: `swanctl --list-sas` fick inget svar från vici-socketen"),
@@ -2971,6 +3217,9 @@ impl<'a> Ctx<'a> {
         } else {
             return None;
         };
+        if let Some(r) = &live.reason {
+            why.push_str(&format!(" (charons logg: {r})"));
+        }
         Some(
             verified(
                 Problem::VpnDown,
@@ -2978,6 +3227,33 @@ impl<'a> Ctx<'a> {
                 format!("Tunneln mellan {nm} och {peer} är inte uppe: {why}."),
             )
             .with(vec![evidence], &fix, vec![]),
+        )
+    }
+
+    /// Fyndet när certifikaten eller inloggningssättet gör att tunneln aldrig
+    /// kommer upp.
+    fn ipsec_auth_finding(
+        &self,
+        a: (NodeId, &crate::model::Service),
+        b: (NodeId, &crate::model::Service),
+    ) -> Option<Finding> {
+        let (an, bn) = (&self.t.node(a.0)?.name, &self.t.node(b.0)?.name);
+        let why = crate::ipsec_cert::auth_problem((an, a.1), (bn, b.1))?;
+        Some(
+            verified(
+                Problem::VpnKey,
+                Some(a.0),
+                format!("Tunneln mellan {an} och {bn} blir aldrig uppe: {why}."),
+            )
+            .with(
+                vec![
+                    format!("{an}: {}, {}", a.1.ipsec_auth.label(), a.1.ipsec_cert.label()),
+                    format!("{bn}: {}, {}", b.1.ipsec_auth.label(), b.1.ipsec_cert.label()),
+                ],
+                "Välj samma inloggning på båda gatewayerna och ett giltigt certifikat, och bygg \
+                 nätet igen.",
+                vec![],
+            ),
         )
     }
 
@@ -3029,6 +3305,9 @@ impl<'a> Ctx<'a> {
                         vec![],
                     ),
                 );
+            }
+            if let Some(f) = self.ipsec_auth_finding((cur, s), (pn.id, ps)) {
+                return Some(f);
             }
             // Den andra sidan måste ha nätet bland näten bakom sig, annars
             // matchar inte trafikväljarna och paketet skyddas inte.
@@ -3137,9 +3416,11 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 if n.id < pn.id {
+                    out.extend(self.ipsec_auth_finding((n.id, s), (pn.id, ps)));
                     let (a, b) = (s.ipsec_psk.trim(), ps.ipsec_psk.trim());
+                    let psk = s.ipsec_auth.is_psk() && ps.ipsec_auth.is_psk();
                     let mut ev = Vec::new();
-                    if ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
+                    if psk && ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
                         ev.push("de förhandsdelade nycklarna är olika".to_string());
                     }
                     if ipsec::proposal(s) != ipsec::proposal(ps) {
@@ -3169,7 +3450,9 @@ impl<'a> Ctx<'a> {
                         );
                     }
                 }
-                if let Some(f) = self.ipsec_down(n.id, &pn.name) {
+                if crate::ipsec_cert::auth_problem((&n.name, s), (&pn.name, ps)).is_none()
+                    && let Some(f) = self.ipsec_down(n.id, &pn.name)
+                {
                     out.push(f);
                 }
                 // Varje nät bakom n med datorer som inte är bland näten bakom
@@ -3253,6 +3536,10 @@ impl<'a> Ctx<'a> {
         bad: &[(String, IpAddr)],
         ret: bool,
     ) {
+        if let Some(f) = self.ppp_no_route(cur, dst) {
+            w.findings.push(f);
+            return;
+        }
         let nm = self.name(cur);
         let mine = self.node_ifs(cur);
         let has_addr = mine.iter().any(|i| !self.ifs[*i].addrs.is_empty());
@@ -3389,10 +3676,19 @@ impl<'a> Ctx<'a> {
             .map(|d| format!("{} ({dst})", self.name(d)))
             .unwrap_or_else(|| dst.to_string());
         let (rts, _) = self.routes(cur);
-        let mut ev: Vec<String> = rts.iter().map(|r| r.label.clone()).collect();
+        let mut ev: Vec<String> = rts
+            .iter()
+            .filter(|r| r.vrf == w.vrf)
+            .map(|r| r.label.clone())
+            .collect();
         if ev.is_empty() {
             ev.push(format!("{nm}: inga rutter"));
         }
+        let table = if w.vrf.is_empty() {
+            String::new()
+        } else {
+            format!(" i VRF {}", w.vrf)
+        };
         let mut f = verified(
             if ret {
                 Problem::NoReturnRoute
@@ -3401,10 +3697,10 @@ impl<'a> Ctx<'a> {
             },
             Some(cur),
             if ret {
-                format!("{nm} har ingen rutt tillbaka till {dst}, så svaret kommer aldrig fram.")
+                format!("{nm} har ingen rutt{table} tillbaka till {dst}, så svaret kommer aldrig fram.")
             } else {
                 format!(
-                    "{nm} har ingen rutt till {tgt}: nätet är inte anslutet och ingen standardrutt finns."
+                    "{nm} har ingen rutt{table} till {tgt}: nätet är inte anslutet och ingen standardrutt finns."
                 )
             },
         );
@@ -3595,7 +3891,11 @@ pub fn model_routes(t: &Topology, id: NodeId) -> Vec<RouteEntry> {
                 kind,
                 src: String::new(),
                 metric: None,
-                table: "main".into(),
+                table: if r.vrf.is_empty() {
+                    "main".into()
+                } else {
+                    r.vrf.clone()
+                },
             }
         })
         .collect();
@@ -3684,10 +3984,16 @@ fn trace_with(
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }
+    if to.trim().parse::<IpAddr>().is_ok_and(|a| a.is_multicast()) {
+        bail!(
+            "Multicast spåras inte: vägen beror på vilka som har anmält sig. Prova med `natlabb multicast` \
+             eller Nät, Prova multicast, och se grupper och mroutes i inspektorn."
+        );
+    }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let dst: IpAddr = to_ip.parse()?;
     let ctx = Ctx::new(t, live);
-    let mut walk = ctx.walk(from, dst, to_node, established);
+    let mut walk = ctx.walk(from, dst, to_node, established, None);
     let mut findings = std::mem::take(&mut walk.findings);
     let mut hops = std::mem::take(&mut walk.hops);
     let mut outcome = match walk.stopped {
@@ -3699,7 +4005,7 @@ fn trace_with(
         && let (Some(d), Some(src)) = (walk.reached, walk.src_now.or(walk.src_ip))
         && d != from
     {
-        let back = ctx.walk(d, src, Some(from), true);
+        let back = ctx.walk(d, src, Some(from), true, Some(walk.vrf.clone()));
         for mut f in back.findings {
             if f.problem == Problem::MissingRoute {
                 f.problem = Problem::NoReturnRoute;
@@ -3710,6 +4016,22 @@ fn trace_with(
         if let Some(at) = back.stopped {
             outcome = Outcome::Stopped { at };
         }
+    }
+    // Med VRF kan samma adress finnas på flera enheter.
+    if let (Some(reached), Some(wanted)) = (walk.reached, to_node)
+        && reached != wanted
+        && crate::vrf::used(t)
+        && ctx.owns(wanted, dst)
+    {
+        findings.push(verified(
+            Problem::Other,
+            Some(reached),
+            format!(
+                "Paketet till {dst} kom till {} och inte till {}: adressen finns i båda, i skilda VRF:er.",
+                ctx.name(reached),
+                ctx.name(wanted)
+            ),
+        ));
     }
     // Brandvägg: en hypotes för varje nod på vägen med regler som kan stoppa något.
     {
@@ -3836,6 +4158,9 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
             vec![],
         ));
     }
+
+    // PPPoE-sessioner som inte kommer upp.
+    out.extend(ctx.ppp_findings());
 
     // Gränssnitt utan adress och nere.
     for i in 0..ctx.ifs.len() {
@@ -3980,7 +4305,13 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
     }
 
     // Nätmask och nät per segment.
-    for (seg, v6) in ctx.segs.iter().flat_map(|s| [(s, false), (s, true)]) {
+    // En PPPoE-session har två /32-adresser och räknas inte.
+    for (seg, v6) in ctx
+        .segs
+        .iter()
+        .filter(|s| !ppp::is_session(s))
+        .flat_map(|s| [(s, false), (s, true)])
+    {
         let first = |i: usize| ctx.ifs[i].addrs.iter().find(|a| a.0.is_ipv6() == v6).copied();
         let ends: Vec<usize> = seg
             .ends
@@ -4187,6 +4518,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 reached: None,
                 src_ip: None,
                 src_now: None,
+                vrf: String::new(),
             };
             ctx.no_segment(&mut w, i);
             out.extend(w.findings);
@@ -5227,6 +5559,7 @@ mod tests {
             dest: "10.2.0.0/24".into(),
             via: "10.9.0.2".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let tr = trace(&t, a, "pc2", None).unwrap();
         assert_eq!(tr.outcome, Outcome::Reached, "{}", report(&t, &tr));
@@ -5717,11 +6050,13 @@ mod tests {
                 vid: 10,
                 addrs: vec!["10.0.10.1/24".into()],
                 mtu: None,
+                vrf: String::new(),
             },
             SubIface {
                 vid: 20,
                 addrs: vec!["10.0.20.1/24".into()],
                 mtu: None,
+                vrf: String::new(),
             },
         ];
         let la = cable(&mut t, sw, a, "10.0.10.10/24");
@@ -5890,6 +6225,22 @@ mod tests {
     }
 
     #[test]
+    fn ipsec_utganget_certifikat_rapporteras() {
+        let (mut t, _, gw1, gw2, ..) = vpn_net(ServiceEngine::Strongswan);
+        for id in [gw1, gw2] {
+            t.node_mut(id).unwrap().ns.services[0].ipsec_auth = crate::model::IpsecAuth::Certificate;
+        }
+        t.node_mut(gw2).unwrap().ns.services[0].ipsec_cert = crate::model::IpsecCert::Expired;
+        let found = troubleshoot(&t, None);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.message.contains("blir aldrig uppe") && f.message.contains("gått ut")),
+            "{found:#?}"
+        );
+    }
+
+    #[test]
     fn ipsec_live_sa_visar_om_tunneln_ar_uppe() {
         use crate::inspect::IpsecLive;
         let (t, _, gw1, _, _) = vpn_net(ServiceEngine::Strongswan);
@@ -5911,6 +6262,7 @@ mod tests {
             running: true,
             ike: 0,
             child: 0,
+            reason: None,
         });
         assert!(
             f.iter().any(|f| f.message.contains("ingen IKE-SA är uppe")),
@@ -5921,12 +6273,14 @@ mod tests {
             running: true,
             ike: 1,
             child: 0,
+            reason: None,
         });
         assert!(f.iter().any(|f| f.message.contains("ingen CHILD-SA")), "{f:#?}");
         let f = down(IpsecLive {
             running: true,
             ike: 1,
             child: 1,
+            reason: None,
         });
         assert!(f.is_empty(), "{f:#?}");
     }

@@ -1,11 +1,16 @@
-//! Hemligheter i ritningen får aldrig lämna datorn via den inbyggda
-//! AI-assistenten. Fälten töms i ritningen (`[dold]`), värdena stryks ur all
-//! annan text, och `[dold]` får inte skrivas tillbaka.
+//! Hemligheter i ritningen får aldrig lämna datorn till en AI, varken till den
+//! inbyggda assistenten eller till en extern klient (`natlabb mcp`). Fälten
+//! töms i ritningen (`[dold]`), värdena stryks ur all annan text, och `[dold]`
+//! i en ändring blir det riktiga värdet igen (externa klienter) eller nekas
+//! (assistenten).
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 use serde_json::Value;
 
 use super::redact::Redactor;
-use crate::control::Edit;
+use crate::control::{self, Edit, Response};
 use crate::model::Topology;
 
 /// Det som står i stället för en hemlighet.
@@ -16,9 +21,25 @@ pub const HIDDEN: &str = "[dold]";
 const MIN_LEN: usize = 4;
 
 /// Varje fält som kan bära ett lösenord, en nyckel eller fri text med
-/// sådana. Nya sådana fält läggs till här, i `report::secrets` och i testet
-/// `secrets_never_leave` nedan.
+/// sådana. Rapporten använder samma lista och lägger till egen text som en AI
+/// ska kunna se och ändra (webbsida, IDS-mönster, IPsec-förslag). Nya sådana
+/// fält läggs till här och i labbet `lab_with_secrets`; testet `inga_nya_falt_glomda` säger till.
 fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
+    each_password(t, f);
+    for n in &mut t.nodes {
+        for s in &mut n.ns.services {
+            f(&mut s.sql);
+        }
+        f(&mut n.vm.extra_args);
+        for c in &mut n.container.command {
+            f(c);
+        }
+    }
+    f(&mut t.notes);
+}
+
+/// Fälten som är lösenord och nycklar (inte fri text).
+fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
     for n in &mut t.nodes {
         for s in &mut n.ns.services {
             for v in [
@@ -26,7 +47,6 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 &mut s.ipsec_psk,
                 &mut s.radius_secret,
                 &mut s.community,
-                &mut s.sql,
             ] {
                 f(v);
             }
@@ -34,26 +54,53 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 f(&mut a.password);
             }
         }
-        for x in n.ns.routing.bgp.iter_mut().flat_map(|b| &mut b.neighbors) {
+        for x in crate::vrf::bgp_instances_mut(n).flat_map(|b| &mut b.neighbors) {
             f(&mut x.password);
         }
         if let Some(d) = &mut n.switch.dot1x {
             f(&mut d.secret);
         }
-        f(&mut n.vm.password);
-        f(&mut n.vm.extra_args);
-        for c in &mut n.container.command {
-            f(c);
+        if let Some(i) = &mut n.ns.routing.isis {
+            f(&mut i.password);
         }
+        if let Some(c) = &mut n.ns.pppoe {
+            f(&mut c.password);
+        }
+        for a in n.ns.pppoe_server.iter_mut().flat_map(|s| &mut s.accounts) {
+            f(&mut a.password);
+        }
+        if let Some(a) = &mut n.ns.ap {
+            f(&mut a.password);
+        }
+        f(&mut n.vm.password);
     }
     for l in &mut t.links {
         for ep in [&mut l.a, &mut l.b] {
             if let Some(e) = &mut ep.iface.eap {
                 f(&mut e.password);
             }
+            if let Some(w) = &mut ep.iface.wifi {
+                f(&mut w.password);
+            }
         }
     }
-    f(&mut t.notes);
+}
+
+/// Hur många lösenord och nycklar i ritningen som är egna (inte standardvärdet `natlabb`).
+pub fn own_passwords(t: &Topology) -> usize {
+    let mut t = t.clone();
+    let mut n = 0;
+    each_password(&mut t, &mut |v| n += usize::from(!v.is_empty() && v != "natlabb"));
+    n
+}
+
+/// Byter alla egna lösenord och nycklar mot `natlabb`, lika i båda ändar.
+pub fn replace_passwords(t: &mut Topology) {
+    each_password(t, &mut |v| {
+        if !v.is_empty() {
+            *v = "natlabb".into();
+        }
+    });
 }
 
 /// Tömmer de hemliga fälten.
@@ -105,6 +152,204 @@ pub fn json(v: &mut Value, secrets: &[String], redactor: &Redactor) {
     }
 }
 
+/// Rensar svar till en AI. Minns alla hemligheter som setts, så att även de
+/// som tagits bort ur ritningen stryks.
+#[derive(Default)]
+pub struct Masker {
+    seen: Mutex<BTreeSet<String>>,
+}
+
+impl Masker {
+    /// `found` är hemligheterna i ritningen (och i det byggda nätet) nu.
+    pub fn response(
+        &self,
+        r: &mut Response,
+        found: Vec<String>,
+        redactor: &Redactor,
+    ) -> serde_json::Result<()> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.extend(found);
+        // Ritningen: töm fälten innan något annat.
+        if let Some(t) = r.data.get_mut("topology") {
+            match serde_json::from_value::<Topology>(t.clone()) {
+                Ok(mut topo) => {
+                    seen.extend(secrets(&topo));
+                    topology(&mut topo);
+                    *t = serde_json::to_value(topo)?;
+                }
+                // Hellre ingen ritning än en orensad.
+                Err(_) => *t = Value::Null,
+            }
+        }
+        let known: Vec<String> = seen.iter().cloned().collect();
+        drop(seen);
+        r.message = text(&r.message, &known, redactor);
+        json(&mut r.data, &known, redactor);
+        Ok(())
+    }
+}
+
+fn is_masked(s: &str) -> bool {
+    s.contains(HIDDEN) || s.contains("[REDACTED")
+}
+
+/// Sätter tillbaka det sparade värdet i `field` om det är den maskering som
+/// klienten fick av just det värdet.
+fn put_back(field: &mut String, stored: Option<&str>, known: &[String], redactor: &Redactor) {
+    if let Some(s) = stored.filter(|s| !s.is_empty())
+        && is_masked(field)
+        && (field == HIDDEN || *field == text(s, known, redactor))
+    {
+        *field = s.to_string();
+    }
+}
+
+fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor) {
+    let back = |f: &mut String, s: Option<&str>| put_back(f, s, known, redactor);
+    match e {
+        Edit::SetDevice {
+            name,
+            nft,
+            command,
+            service_db_password,
+            ipsec_psk,
+            ipsec_proposal,
+            service_radius_secret,
+            service_community,
+            service_sql,
+            service_page,
+            service_accounts,
+            service_ids_rules,
+            bgp_neighbors,
+            vrf_routing,
+            isis,
+            dot1x_secret,
+            pppoe,
+            pppoe_server,
+            ap,
+            ..
+        } => {
+            let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
+                return;
+            };
+            let services = &n.ns.services;
+            // Den första tjänsten som har något i fältet.
+            let first = |get: fn(&crate::model::Service) -> &String| {
+                services
+                    .iter()
+                    .map(get)
+                    .find(|v| !v.is_empty())
+                    .map(String::as_str)
+            };
+            for (field, stored) in [
+                (service_db_password, first(|s| &s.db_password)),
+                (ipsec_psk, first(|s| &s.ipsec_psk)),
+                (ipsec_proposal, first(|s| &s.ipsec_proposal)),
+                (service_radius_secret, first(|s| &s.radius_secret)),
+                (service_community, first(|s| &s.community)),
+                (service_sql, first(|s| &s.sql)),
+                (service_page, first(|s| &s.page)),
+                (dot1x_secret, n.switch.dot1x.as_ref().map(|d| d.secret.as_str())),
+                (nft, Some(n.ns.nft.as_str())),
+            ] {
+                if let Some(f) = field {
+                    back(f, stored);
+                }
+            }
+            for (i, c) in command.iter_mut().flatten().enumerate() {
+                back(c, n.container.command.get(i).map(String::as_str));
+            }
+            for a in service_accounts.iter_mut().flatten() {
+                let old = services
+                    .iter()
+                    .flat_map(|s| &s.accounts)
+                    .find(|o| o.name == a.name);
+                back(&mut a.password, old.map(|o| o.password.as_str()));
+            }
+            if let (Some(c), Some(o)) = (pppoe, &n.ns.pppoe) {
+                back(&mut c.password, Some(&o.password));
+            }
+            for a in pppoe_server.iter_mut().flat_map(|s| &mut s.accounts) {
+                let mut old = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
+                let old = old.find(|o| o.name == a.name);
+                back(&mut a.password, old.map(|o| o.password.as_str()));
+            }
+            if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
+                back(&mut a.password, Some(&o.password));
+            }
+            for r in service_ids_rules.iter_mut().flatten() {
+                let old = services
+                    .iter()
+                    .flat_map(|s| &s.ids_rules)
+                    .find(|o| o.name == r.name);
+                back(&mut r.pattern, old.map(|o| o.pattern.as_str()));
+            }
+            for x in bgp_neighbors.iter_mut().flatten() {
+                let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
+                let old = old.clone().find(|o| o.address == x.address.trim());
+                back(&mut x.password, old.map(|o| o.password.as_str()));
+            }
+            if let Some(control::IsisSet::Config(c)) = isis {
+                let old = n.ns.routing.isis.as_ref().map(|i| i.password.as_str());
+                back(&mut c.password, old);
+            }
+            for v in vrf_routing.iter_mut().flatten() {
+                let old = n.ns.routing.vrfs.iter().filter(|o| o.vrf == v.vrf);
+                let old = old.filter_map(|o| o.bgp.as_ref()).flat_map(|b| &b.neighbors);
+                for x in v.bgp.iter_mut().flat_map(|b| &mut b.neighbors) {
+                    let old = old.clone().find(|o| o.address == x.address.trim());
+                    back(&mut x.password, old.map(|o| o.password.as_str()));
+                }
+            }
+        }
+        Edit::SetInterface {
+            device,
+            iface,
+            dot1x_password,
+            wifi_password,
+            ..
+        } => {
+            let Some(n) = t.nodes.iter().find(|n| &n.name == device) else {
+                return;
+            };
+            if let Ok((link, is_a)) = control::find_end(t, n.id, iface)
+                && let Some(l) = t.link(link)
+            {
+                let end = if is_a { &l.a } else { &l.b };
+                if let Some(p) = dot1x_password {
+                    back(p, end.iface.eap.as_ref().map(|e| e.password.as_str()));
+                }
+                if let Some(p) = wifi_password {
+                    back(p, end.iface.wifi.as_ref().map(|w| w.password.as_str()));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Byter maskeringarna i en extern klients ändringar mot de riktiga värdena,
+/// ändring för ändring (en senare ändring kan gälla en omdöpt enhet). En
+/// maskering som inte hör till något sparat värde är ett fel.
+pub fn restore(t: &Topology, edits: &mut [Edit], redactor: &Redactor) -> Result<(), String> {
+    let mut work = t.clone();
+    for (i, e) in edits.iter_mut().enumerate() {
+        let known = secrets(&work);
+        restore_one(&work, e, &known, redactor);
+        keep_passwords(&work, std::slice::from_mut(e));
+        if is_masked(&serde_json::to_string(e).unwrap_or_default()) {
+            return Err(format!(
+                "Ändring {} innehåller {HIDDEN} eller [REDACTED] som inte hör till något sparat värde. Det är \
+                 maskeringar, inte värden: utelämna fältet eller skriv det nya värdet. Inget ändrades.",
+                i + 1
+            ));
+        }
+        // Går ändringen inte att göra säger programmet det sedan.
+        let _ = control::apply_edit(&mut work, e);
+    }
+    Ok(())
+}
+
 /// Fel om en ändring försöker skriva tillbaka en maskering som värde.
 pub fn refuse_hidden(edits: &[Edit]) -> Result<(), String> {
     let s = serde_json::to_string(edits).unwrap_or_default();
@@ -125,6 +370,11 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             name,
             service_accounts,
             bgp_neighbors,
+            vrf_routing,
+            pppoe,
+            pppoe_server,
+            ap,
+            isis,
             ..
         } = e
         else {
@@ -133,6 +383,27 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
+        if let Some(c) = pppoe.as_mut().filter(|c| c.password.is_empty())
+            && let Some(o) = &n.ns.pppoe
+            && o.username == c.username.trim()
+        {
+            c.password = o.password.clone();
+        }
+        let old_accounts = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
+        for a in pppoe_server
+            .iter_mut()
+            .flat_map(|s| &mut s.accounts)
+            .filter(|a| a.password.is_empty())
+        {
+            if let Some(o) = old_accounts.clone().find(|o| o.name == a.name.trim()) {
+                a.password = o.password.clone();
+            }
+        }
+        if let Some(c) = ap.as_mut().filter(|c| c.password.is_empty())
+            && let Some(o) = &n.ns.ap
+        {
+            c.password = o.password.clone();
+        }
         // Grannar känns igen på adressen.
         let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
         for x in bgp_neighbors
@@ -142,6 +413,27 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         {
             if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
                 x.password = o.password.clone();
+            }
+        }
+        if let Some(control::IsisSet::Config(c)) = isis
+            && c.password.is_empty()
+            && let Some(old) = &n.ns.routing.isis
+        {
+            c.password = old.password.clone();
+        }
+        // Grannar i VRF:er, per VRF.
+        for v in vrf_routing.iter_mut().flatten() {
+            let old = n.ns.routing.vrfs.iter().filter(|o| o.vrf == v.vrf);
+            let old = old.filter_map(|o| o.bgp.as_ref()).flat_map(|b| &b.neighbors);
+            for x in v
+                .bgp
+                .iter_mut()
+                .flat_map(|b| &mut b.neighbors)
+                .filter(|x| x.password.is_empty())
+            {
+                if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
+                    x.password = o.password.clone();
+                }
             }
         }
         for a in service_accounts.iter_mut().flatten() {
@@ -196,6 +488,19 @@ pub(crate) mod tests {
             neighbors: vec![neighbor],
             ..Default::default()
         });
+        let mut neighbor = crate::frr::BgpNeighbor::default();
+        plant(&mut neighbor.password);
+        let mut isis = crate::isis::Isis::default();
+        plant(&mut isis.password);
+        t.node_mut(gw).unwrap().ns.routing.isis = Some(isis);
+        t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
+            vrf: "kund".into(),
+            bgp: Some(crate::frr::Bgp {
+                neighbors: vec![neighbor],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
         let mut dot1x = Dot1x {
             address: "10.0.0.250/24".into(),
             server: "10.0.0.99".into(),
@@ -203,6 +508,18 @@ pub(crate) mod tests {
         };
         plant(&mut dot1x.secret);
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        let mut ap = crate::wifi::ApConfig::default();
+        plant(&mut ap.password);
+        t.node_mut(web).unwrap().ns.ap = Some(ap);
+        let mut dial = crate::pppoe::PppoeClient::default();
+        plant(&mut dial.password);
+        let mut account = crate::pppoe::PppoeAccount::default();
+        plant(&mut account.password);
+        t.node_mut(gw).unwrap().ns.pppoe = Some(dial);
+        t.node_mut(gw).unwrap().ns.pppoe_server = Some(crate::pppoe::PppoeServer {
+            accounts: vec![account],
+            ..Default::default()
+        });
         let l = t.add_link(sw, radius);
         let mut login = EapLogin {
             identity: "anna".into(),
@@ -210,6 +527,10 @@ pub(crate) mod tests {
         };
         plant(&mut login.password);
         t.link_mut(l).unwrap().b.iface.eap = Some(login);
+        let l = t.add_link(sw, web);
+        let mut login = crate::wifi::WifiLogin::default();
+        plant(&mut login.password);
+        t.link_mut(l).unwrap().b.iface.wifi = Some(login);
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         plant(&mut t.node_mut(vm).unwrap().vm.password);
         plant(&mut t.node_mut(vm).unwrap().vm.extra_args);
@@ -238,6 +559,232 @@ pub(crate) mod tests {
         }
         // Fälten utan hemligheter finns kvar.
         assert!(json_text.contains("10.0.0.99") && json_text.contains("anna"));
+    }
+
+    /// Fält i modellens strukturer som heter som en hemlighet. Ett nytt
+    /// sådant fält får testet att misslyckas tills det antingen maskeras i
+    /// `each_secret` (och får en hemlighet i `lab_with_secrets`) eller står
+    /// här som öppet.
+    #[test]
+    fn inga_nya_falt_glomda() {
+        const MASKED: [(&str, &str); 14] = [
+            ("ApConfig", "password"),
+            ("PppoeAccount", "password"),
+            ("PppoeClient", "password"),
+            ("WifiLogin", "password"),
+            ("Account", "password"),
+            ("BgpNeighbor", "password"),
+            ("Dot1x", "secret"),
+            ("EapLogin", "password"),
+            ("Isis", "password"),
+            ("Service", "community"),
+            ("Service", "db_password"),
+            ("Service", "ipsec_psk"),
+            ("Service", "radius_secret"),
+            ("VmConfig", "password"),
+        ];
+        // Publika nycklar och BGP:s communities är inga hemligheter.
+        const OPEN: [(&str, &str); 3] = [
+            ("AzureConfig", "remote_pubkey"),
+            ("Rule", "community"),
+            ("VpnLive", "public_key"),
+        ];
+        let name = regex::Regex::new(
+            r"^\s*(?:pub )?([a-z0-9_]*(?:password|passwd|secret|psk|community|passphrase|token|key)[a-z0-9_]*)\s*:\s*(?:Option<|Vec<)?String",
+        )
+        .unwrap();
+        let item = regex::Regex::new(r"^pub (?:struct|enum) (\w+)").unwrap();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = BTreeSet::new();
+        for file in std::fs::read_dir(src).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let (mut serialize, mut current) = (false, None);
+            for line in std::fs::read_to_string(&file).unwrap().lines() {
+                if line.starts_with("#[derive(") {
+                    serialize = line.contains("Serialize");
+                } else if let Some(c) = item.captures(line) {
+                    // `Edit` är klientens egna ändringar, inte sparade värden.
+                    current = (serialize && &c[1] != "Edit").then(|| c[1].to_string());
+                    serialize = false;
+                } else if line.starts_with('}') {
+                    current = None;
+                } else if let (Some(s), Some(c)) = (&current, name.captures(line)) {
+                    found.insert((s.clone(), c[1].to_string()));
+                }
+            }
+        }
+        let expected: BTreeSet<(String, String)> = MASKED
+            .iter()
+            .chain(&OPEN)
+            .map(|(s, f)| (s.to_string(), f.to_string()))
+            .collect();
+        let new: Vec<_> = found.difference(&expected).collect();
+        assert!(new.is_empty(), "nya fält, maskera eller förklara: {new:?}");
+        assert!(expected.is_subset(&found), "{found:?}");
+        // Varje maskerat fält har en hemlighet i labbet, och töms.
+        let (t, _) = lab_with_secrets();
+        let plain = serde_json::to_string(&t).unwrap();
+        let mut masked = t.clone();
+        topology(&mut masked);
+        let masked = serde_json::to_string(&masked).unwrap();
+        for (_, field) in MASKED {
+            assert!(plain.contains(&format!("\"{field}\":\"HEMLIG")), "{field}");
+            assert!(masked.contains(&format!("\"{field}\":\"{HIDDEN}\"")), "{field}");
+            assert!(!masked.contains(&format!("\"{field}\":\"HEMLIG")), "{field}");
+        }
+    }
+
+    /// En AI ska kunna läsa och ändra en webbsida, ett IDS-mönster och ett IPsec-förslag.
+    #[test]
+    fn egen_text_syns() {
+        let mut t = Topology::default();
+        let web = t.add_appliance(Appliance::Webbserver, [0.0, 0.0]);
+        let s = &mut t.node_mut(web).unwrap().ns.services[0];
+        s.page = "<h1>Välkommen</h1>".into();
+        s.ipsec_proposal = "aes256-sha256-modp2048".into();
+        s.ids_rules.push(crate::model::IdsRule {
+            name: "regel".into(),
+            pattern: "/etc/passwd".into(),
+            ..Default::default()
+        });
+        assert!(secrets(&t).is_empty());
+        let mut masked = t.clone();
+        topology(&mut masked);
+        assert_eq!(masked, t);
+        // Ett tömt mönster är en ändring, inte en maskering.
+        let mut e: Vec<Edit> = serde_json::from_value(serde_json::json!([
+            {"op": "set_device", "name": t.node(web).unwrap().name,
+             "service_ids_rules": [{"name": "regel", "pattern": ""}]}
+        ]))
+        .unwrap();
+        keep_passwords(&t, &mut e);
+        let Edit::SetDevice {
+            service_ids_rules, ..
+        } = &e[0]
+        else {
+            panic!()
+        };
+        assert_eq!(service_ids_rules.as_ref().unwrap()[0].pattern, "");
+    }
+
+    #[test]
+    fn maskeringen_blir_det_riktiga_vardet() {
+        let (t, _) = lab_with_secrets();
+        let r = Redactor::new(&[], &[]).unwrap();
+        let mut masked = t.clone();
+        topology(&mut masked);
+        // Allt som en klient kan skicka tillbaka av det den fick.
+        let mut edits = Vec::new();
+        for (n, m) in t.nodes.iter().zip(&masked.nodes) {
+            let mut e = serde_json::json!({"op": "set_device", "name": n.name});
+            if let Some(s) = m.ns.services.first() {
+                for (key, v) in [
+                    ("service_db_password", &s.db_password),
+                    ("ipsec_psk", &s.ipsec_psk),
+                    ("ipsec_proposal", &s.ipsec_proposal),
+                    ("service_radius_secret", &s.radius_secret),
+                    ("service_community", &s.community),
+                    ("service_sql", &s.sql),
+                    ("service_page", &s.page),
+                ] {
+                    if !v.is_empty() {
+                        e[key] = v.clone().into();
+                    }
+                }
+                if !s.accounts.is_empty() {
+                    e["service_accounts"] = serde_json::to_value(&s.accounts).unwrap();
+                }
+                if !s.ids_rules.is_empty() {
+                    e["service_ids_rules"] = serde_json::to_value(&s.ids_rules).unwrap();
+                }
+            }
+            if let Some(b) = &m.ns.routing.bgp {
+                e["bgp_neighbors"] = serde_json::to_value(&b.neighbors).unwrap();
+            }
+            if let Some(i) = &m.ns.routing.isis {
+                e["isis"] = serde_json::to_value(i).unwrap();
+            }
+            if !m.ns.routing.vrfs.is_empty() {
+                e["vrf_routing"] = serde_json::to_value(&m.ns.routing.vrfs).unwrap();
+            }
+            if let Some(c) = &m.ns.pppoe {
+                e["pppoe"] = serde_json::to_value(c).unwrap();
+            }
+            if let Some(c) = &m.ns.pppoe_server {
+                e["pppoe_server"] = serde_json::to_value(c).unwrap();
+            }
+            if let Some(c) = &m.ns.ap {
+                e["ap"] = serde_json::to_value(c).unwrap();
+            }
+            if let Some(d) = &m.switch.dot1x {
+                e["dot1x_secret"] = d.secret.clone().into();
+            }
+            if !m.container.command.is_empty() {
+                e["command"] = m.container.command.clone().into();
+            }
+            edits.push(serde_json::from_value::<Edit>(e).unwrap());
+        }
+        for l in &masked.links {
+            if let Some(login) = &l.b.iface.wifi {
+                let device = &t.node(l.b.node).unwrap().name;
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_interface", "device": device,
+                        "iface": l.b.iface.name, "wifi_password": login.password}))
+                    .unwrap(),
+                );
+            }
+            if let Some(eap) = &l.b.iface.eap {
+                let device = &t.node(l.b.node).unwrap().name;
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_interface", "device": device,
+                        "iface": l.b.iface.name, "dot1x_password": eap.password}))
+                    .unwrap(),
+                );
+            }
+        }
+        assert!(serde_json::to_string(&edits).unwrap().contains(HIDDEN));
+        restore(&t, &mut edits, &r).unwrap();
+        let out = serde_json::to_string(&edits).unwrap();
+        assert!(!out.contains(HIDDEN), "{out}");
+        for s in secrets(&t) {
+            // Anteckningarna, VM:ens fält och omöjliga fält ändras inte här.
+            let skipped = [&t.notes]
+                .into_iter()
+                .chain(t.nodes.iter().flat_map(|n| [&n.vm.password, &n.vm.extra_args]))
+                .any(|v| v == &s);
+            assert!(skipped || out.contains(&s), "{s}");
+        }
+    }
+
+    #[test]
+    fn maskering_utan_sparat_varde_nekas() {
+        let r = Redactor::new(&[], &[]).unwrap();
+        let mut t = Topology::default();
+        let id = t.add_appliance(Appliance::Databasserver, [0.0, 0.0]);
+        t.node_mut(id).unwrap().ns.services[0].db_password.clear();
+        let name = t.node(id).unwrap().name.clone();
+        for bad in [
+            serde_json::json!({"op": "set_device", "name": name, "service_db_password": "[dold]"}),
+            serde_json::json!({"op": "set_device", "name": name, "gateway": "[dold]"}),
+            serde_json::json!({"op": "set_device", "name": name, "nft": "# password=[REDACTED]"}),
+            serde_json::json!({"op": "set_device", "name": "finns-inte", "service_sql": "[dold]"}),
+            serde_json::json!({"op": "add_device", "kind": "pc", "name": "[dold]"}),
+        ] {
+            let mut e = vec![serde_json::from_value::<Edit>(bad.clone()).unwrap()];
+            assert!(restore(&t, &mut e, &r).is_err(), "{bad}");
+        }
+        // Även efter ett namnbyte i samma anrop.
+        t.node_mut(id).unwrap().ns.services[0].db_password = "gammalt".into();
+        let mut edits: Vec<Edit> = serde_json::from_value(serde_json::json!([
+            {"op": "rename_device", "name": name, "new_name": "db9"},
+            {"op": "set_device", "name": "db9", "service_db_password": "[dold]"}
+        ]))
+        .unwrap();
+        restore(&t, &mut edits, &r).unwrap();
+        assert!(matches!(&edits[1], Edit::SetDevice { service_db_password: Some(p), .. } if p == "gammalt"));
     }
 
     #[test]
