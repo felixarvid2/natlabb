@@ -618,6 +618,7 @@ impl App {
         let mut refresh = false;
         let dark = self.prefs.dark;
         egui::Window::new("Bygglogg")
+            .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_size([820.0, 480.0])
             .show(ctx, |ui| {

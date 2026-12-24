@@ -166,6 +166,7 @@ impl TerminalWindow {
         }
         let mut open = true;
         egui::Window::new("Kommandorad (IOS-lik)")
+            .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_size([680.0, 420.0])
             .show(ctx, |ui| {
