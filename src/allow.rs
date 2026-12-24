@@ -1588,8 +1588,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
         if let Some((_, ports)) = crate::dot1x::parse_script(script) {
             return ports.iter().try_for_each(|p| protect(ctx, p, "802.1X-spärren"));
         }
+        if let Some(devs) = crate::mlag::parse_ovs_script(script) {
+            return devs.iter().try_for_each(|d| protect(ctx, d, "MLAG-filtret"));
+        }
         // MLAG-filtret: exakt det regelverk planen skriver.
         if crate::mlag::parse_script(script).is_some()
+            || script
+                .strip_prefix("delete table netdev ")
+                .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
+                .is_some_and(is_num)
             || script
                 .strip_prefix("delete table bridge ")
                 .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
@@ -3640,21 +3647,25 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             };
             if n != crate::mlag::WATCH_NAME
                 || !crate::mlag::dir_ok(dir)
-                || !table.strip_prefix(crate::mlag::TABLE_PREFIX).is_some_and(is_num)
+                || !table
+                    .strip_prefix("netdev/")
+                    .unwrap_or(table)
+                    .strip_prefix(crate::mlag::TABLE_PREFIX)
+                    .is_some_and(is_num)
                 || pairs.is_empty()
             {
                 return Err("MLAG-vakten har fel namn, katalog eller tabell".into());
             }
             for p in pairs {
-                if p.starts_with("standby:") {
-                    if !crate::mlag::standby_ok(p) {
-                        return Err(format!("MLAG-vaktens grupp {} är ogiltig", short(p)));
-                    }
-                    continue;
-                }
-                let names: Vec<&str> = p.split(',').collect();
-                if names.len() != 4 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
-                    return Err(format!("MLAG-vaktens portpar {} är ogiltigt", short(p)));
+                let ok = if p.starts_with("standby:") {
+                    crate::mlag::standby_ok(p)
+                } else if p.starts_with("fdb,") {
+                    crate::mlag::fdb_ok(p)
+                } else {
+                    crate::mlag::pair_ok(p)
+                };
+                if !ok {
+                    return Err(format!("MLAG-vaktens argument {} är ogiltigt", short(p)));
                 }
             }
             Ok(())

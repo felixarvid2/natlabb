@@ -1046,8 +1046,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   kabeln är tillbaka och filtret ligger på plats; riktiga testen i `tests/real_mlag.rs` kördes i VM.
   Begränsningar: datorer som bara sitter på den stängda switchen når inte enheten så länge; dödas vakten med
   `kill -9` ligger portarna nere tills en ny vakt eller rivningen öppnar dem.
-- [ ] (claimed: claude) MLAG med LACP mot två Open vSwitch.
+- [x] MLAG med LACP mot två Open vSwitch.
   Samma LACP-identitet på båda, och filtret mot dubbla ramar som OpenFlow. Riktigt test som för Linuxbryggor.
+  Klart: LACP mot två Open vSwitch, eller en ihop med en Linux-switch. Filtret blev `netdev`-tabeller i nftables
+  (märke in från den andra switchen, kastas ut mot enheten), inte OpenFlow: Open vSwitch kan inte sålla utportar i
+  sina flöden. Inlärningen hålls emot med en fast `fdb`-post för enhetens (fasta) MAC-adress, så enheten måste ha en
+  enda adress (dator eller router), och kärnmodulen `openvswitch` behövs. Riktiga testen i `tests/real_mlag.rs`
+  kördes i VM.
 - [ ] (claimed: claude) Feltest med ett klick.
   Välj ett fel (dra ur en kabel, stäng av en switch eller router, döda en tjänst) och vilka enheter som ska nå varandra.
   Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet, även om programmet avbryts.

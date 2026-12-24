@@ -442,17 +442,6 @@ fn check_dual(t: &Topology, g: &bond::Group, out: &mut Vec<Problem>) {
     if g.mode == BondMode::Lacp {
         for s in [g.b, s2] {
             let Some(n) = t.node(s) else { continue };
-            if n.kind == NodeKind::OvsSwitch {
-                error(
-                    out,
-                    Some(s),
-                    Some(g.primary()),
-                    format!(
-                        "LACP mot två switchar går bara med Linux-switchar. `{}` är en Open vSwitch: välj aktiv/reserv eller byt switch.",
-                        n.name
-                    ),
-                );
-            }
             if n.switch.stp || n.switch.rstp {
                 error(
                     out,
@@ -464,6 +453,31 @@ fn check_dual(t: &Topology, g: &bond::Group, out: &mut Vec<Problem>) {
                     ),
                 );
             }
+        }
+    }
+    if g.mode == BondMode::Lacp && [g.b, s2].iter().any(|s| bond::is_ovs(t, *s)) {
+        // Open vSwitch lär sig annars enhetens adresser på porten mot den andra
+        // switchen; vakten kan bara hålla emot för en känd adress.
+        let many = t.node(g.a).is_some_and(|n| n.kind.is_switch())
+            || t.links_of(g.a)
+                .any(|l| l.ends_for(g.a).is_some_and(|(me, _)| me.iface.bridged));
+        if many {
+            error(
+                out,
+                Some(g.a),
+                Some(g.primary()),
+                format!(
+                    "`{h}` har flera MAC-adresser bakom bondet. LACP mot två switchar där någon är en Open vSwitch går bara för en dator eller router: välj Linux-switchar eller aktiv/reserv."
+                ),
+            );
+        }
+        if crate::plan::ovs_needs_userspace() {
+            warning(
+                out,
+                None,
+                None,
+                "Kärnan saknar modulen `openvswitch`, så filtret mot dubbla ramar i LACP mot två switchar går inte att bygga. Välj Linux-switchar eller aktiv/reserv.".into(),
+            );
         }
     }
     // 802.1X och port security på switcharnas portar i gruppen och mellan dem.
@@ -2969,10 +2983,12 @@ mod tests {
         t.links[0].b.iface.dot1x = true;
         assert!(has(&t, "i en grupp mot två switchar"));
         t.links[0].b.iface.dot1x = false;
+        // Med en Open vSwitch går det för en dator, men inte när enheten har
+        // flera adresser bakom bondet.
         t.node_mut(s2).unwrap().kind = NodeKind::OvsSwitch;
-        assert!(has(&t, "går bara med Linux-switchar"));
-        bond::set_dual(&mut t, h, s1, s2, Some(BondMode::ActiveBackup)).unwrap();
-        assert!(!has(&t, "går bara med Linux-switchar"));
+        assert!(!validate(&t).iter().any(|p| p.severity == Severity::Error));
+        t.node_mut(h).unwrap().kind = NodeKind::Switch;
+        assert!(has(&t, "flera MAC-adresser"));
     }
     use crate::model::{ForwardPort, NodeKind::*, Route, Vxlan};
 

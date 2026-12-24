@@ -804,7 +804,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // MLAG-filtret läggs också före kablarna, så att inget kommer fram dubbelt.
     if sel.mlag {
-        steps.extend(step("MLAG-filter", mlag_filter(phys)));
+        steps.extend(step("MLAG-filter", mlag_filter(phys, false)));
     }
 
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
@@ -903,6 +903,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Kablar", c));
+    if sel.mlag {
+        steps.extend(step("MLAG-filter (Open vSwitch)", mlag_filter(phys, true)));
+    }
 
     // Bond: enheten skapas (eller Open vSwitchs egen bond-port), och kablarna
     // läggs in medan de är nere.
@@ -931,7 +934,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             let ns = n.netns();
             let members = bond::members(phys, g, node);
             if n.kind == NodeKind::OvsSwitch {
-                c.push(cmd_v(ovs_add_bond(&n.name, &name, &members, g.mode, ep)));
+                let lacp = (g.second.is_some() && g.mode == BondMode::Lacp)
+                    .then(|| (mlag::system_mac(g), mlag::ovs_key(g), part.links.clone()));
+                c.push(cmd_v(ovs_add_bond(
+                    &n.name,
+                    &name,
+                    &members,
+                    g.mode,
+                    ep,
+                    lacp.as_ref(),
+                )));
                 if let Some(m) = ep.iface.mtu {
                     for (dev, _) in &members {
                         c.push(cmd(&["ip", "link", "set", dev, "mtu", &m.to_string()]));
@@ -961,6 +973,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let (mac, key) = (mlag::system_mac(g), mlag::port_key(g).to_string());
                 if g.second.is_some() && g.mode == BondMode::Lacp && node != g.a {
                     a.extend(["ad_actor_system", &mac, "ad_user_port_key", &key]);
+                }
+                // Med en Open vSwitch i gruppen behöver switcharna veta
+                // enhetens adress (se [`crate::mlag`]).
+                let host = mlag::host_mac(phys, g).filter(|_| node == g.a);
+                if let Some(host) = &host {
+                    a.splice(5..5, ["address", host.as_str()]);
                 }
                 c.push(in_ns(ns, &a));
                 for (dev, _) in &members {
@@ -1831,14 +1849,13 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
     c
 }
 
-/// nftables-filtret i varje MLAG-switch.
-fn mlag_filter(t: &Topology) -> Vec<Cmd> {
+/// nftables-filtret i varje MLAG-switch. Open vSwitchs filter sitter på
+/// gränssnitten, så det kan bara läggas när de finns (`ovs`).
+fn mlag_filter(t: &Topology, ovs: bool) -> Vec<Cmd> {
     mlag::guards(t)
         .into_iter()
-        .map(|(id, pairs)| {
-            let pairs: Vec<_> = pairs.into_iter().map(|p| (p.peer, p.member)).collect();
-            cmd(&["nft", &mlag::script(id, &pairs)])
-        })
+        .filter(|(id, _)| bond::is_ovs(t, *id) == ovs)
+        .map(|(id, pairs)| cmd(&["nft", &mlag::guard_script(id, ovs, &pairs)]))
         .collect()
 }
 
@@ -1887,9 +1904,10 @@ fn mlag_stop(t: &Topology) -> Vec<Cmd> {
         ]))
     }));
     c.extend(guards.iter().map(|(id, _)| {
+        let family = if bond::is_ovs(t, *id) { "netdev" } else { "bridge" };
         ign(cmd(&[
             "nft",
-            &format!("delete table bridge {}", mlag::table_name(*id)),
+            &format!("delete table {family} {}", mlag::table_name(*id)),
         ]))
     }));
     c
@@ -1902,20 +1920,28 @@ fn ovs_add_bond(
     members: &[(String, bool)],
     mode: BondMode,
     ep: &Endpoint,
+    lacp: Option<&(String, u32, Vec<LinkId>)>,
 ) -> Vec<String> {
-    let mut a: Vec<String> = ["ovs-vsctl", "--may-exist", "add-bond", bridge, name]
+    // Med en enda kabel finns inget bond: en vanlig port med LACP, som då
+    // heter som gränssnittet.
+    let single = lacp.is_some() && members.len() == 1;
+    let port = if single { &members[0].0 } else { name };
+    let add = if single { "add-port" } else { "add-bond" };
+    let mut a: Vec<String> = ["ovs-vsctl", "--may-exist", add, bridge, port]
         .map(String::from)
         .to_vec();
-    a.extend(members.iter().map(|m| m.0.clone()));
+    if single {
+        a.extend(["--", "set", "port", port].map(String::from));
+    } else {
+        a.extend(members.iter().map(|m| m.0.clone()));
+    }
     match mode {
-        BondMode::Lacp => a.extend(
-            [
-                "bond_mode=balance-tcp",
-                "lacp=active",
-                "other_config:lacp-time=fast",
-            ]
-            .map(String::from),
-        ),
+        BondMode::Lacp => {
+            if !single {
+                a.push("bond_mode=balance-tcp".into());
+            }
+            a.extend(["lacp=active", "other_config:lacp-time=fast"].map(String::from));
+        }
         BondMode::ActiveBackup => {
             a.push("bond_mode=active-backup".into());
             // Samma kabel som den andra sidan väljer (se `primary` ovan).
@@ -1925,6 +1951,17 @@ fn ovs_add_bond(
         }
     }
     a.extend(vlan_arg(&ep.iface.vlan));
+    // Samma LACP-identitet på båda switcharna, och eget portnummer per kabel.
+    if let Some((mac, key, links)) = lacp {
+        a.push(format!("other_config:lacp-system-id={mac}"));
+        // Linux skickar 65535; Open vSwitch drar annars av ett för ett bond.
+        a.push("other_config:lacp-system-priority=65535".into());
+        for (m, link) in members.iter().zip(links) {
+            a.extend(["--", "set", "interface", &m.0].map(String::from));
+            a.push(format!("other_config:lacp-aggregation-key={key}"));
+            a.push(format!("other_config:lacp-port-id={}", link % 65535 + 1));
+        }
+    }
     a
 }
 
@@ -2740,8 +2777,14 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         for part in bond::parts(phys, g) {
             let node = part.node;
             let Some(n) = t.node(node) else { continue };
-            let name = bond::iface_name(phys, node, part.primary());
+            let mut name = bond::iface_name(phys, node, part.primary());
             if n.kind == NodeKind::OvsSwitch {
+                if g.second.is_some()
+                    && g.mode == BondMode::Lacp
+                    && let Some(port) = mlag::ovs_port_name(phys, g, node)
+                {
+                    name = port;
+                }
                 if !dirty(node) {
                     c.push(ign(cmd(&[
                         "ovs-vsctl",
@@ -4545,6 +4588,40 @@ mod tests {
         moved.links[2].a.iface.mtu = Some(1400);
         let v = lines(&diff_plan(&t, &moved, &PlanOptions::default()));
         assert!(has(&v, "natlabb-mlag-watch"), "{v:#?}");
+    }
+
+    #[test]
+    fn mlag_lacp_med_open_vswitch_byggs_och_rivs() {
+        let mut t = mlag_topo(BondMode::Lacp);
+        for n in &mut t.nodes {
+            if n.kind == NodeKind::Switch {
+                n.kind = NodeKind::OvsSwitch;
+            }
+        }
+        let has = |v: &[String], x: &str| v.iter().any(|l| l.contains(x));
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        // En kabel per switch: en vanlig port med LACP.
+        for x in [
+            "ovs-vsctl --may-exist add-port br1",
+            "other_config:lacp-system-priority=65535",
+            "lacp=active",
+            "other_config:lacp-system-id=02:4e:4c:",
+            "other_config:lacp-aggregation-key=",
+            "add table netdev natlabb_mlag_",
+            "netdev/natlabb_mlag_",
+            "address 02:4e:48:",
+            "fdb,",
+        ] {
+            assert!(has(&v, x), "{x}: {v:#?}");
+        }
+        assert!(!has(&v, "type bridge_slave learning off"), "{v:#?}");
+        let down = lines(&teardown_plan(&t));
+        assert!(has(&down, "delete table netdev natlabb_mlag_"));
+        for p in [build_plan(&t, &PlanOptions::default()), teardown_plan(&t)] {
+            for c in p.cmds() {
+                crate::allow::check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            }
+        }
     }
 
     #[test]

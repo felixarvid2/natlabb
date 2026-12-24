@@ -109,7 +109,8 @@ Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en 
 
 En dator, router eller switch kan bonda kablar till **två** switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. Markera en av kablarna och välj i **Mot två switchar** vilken kabel den ska slås ihop med. De två switcharna behöver en kabel (eller ett bond) direkt mellan sig. Mallen **Länkaggregering mot två switchar** har en server med LACP och en dator på varje switch.
 
-- **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går bara med Linux-switchar utan STP.
+- **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går inte med STP eller RSTP.
+- **LACP med Open vSwitch** (två eller en ihop med en Linux-switch): porten mot enheten (bondet, eller med en enda kabel gränssnittet självt) kör LACP med samma `lacp-system-id`, `lacp-system-priority` och `lacp-aggregation-key` (räknad så att den blir samma som Linuxbryggans) och ett eget `lacp-port-id` per kabel. Open vSwitch kan inte sålla bort utportar i sina flöden, så filtret är en nftables-tabell (`netdev natlabb_mlag_<id>`): ramar märks när de kommer från den andra switchen och kastas på väg ut till enheten. Inlärningen kan inte heller stängas av per port, så vakten lägger in enhetens MAC-adress som fast post på switchens egen port (`ovs-appctl fdb/add`) så länge den bär trafik. Därför får enhetens bond en fast MAC-adress, och enheten måste vara en dator eller router (inte en switch eller en värd med bryggad nätport). Kräver kärnmodulen `openvswitch` (inte användarläget).
 - **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln. Switchen med högst id har samma vakt för avbrott på kabeln mellan switcharna.
 - Panelen för en av kablarna visar vilka kablar som bär trafik på enheten och på switcharna.
 - CLI och MCP: `{"op":"set_mlag","device":"srv1","switch_a":"sw1","switch_b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
@@ -121,14 +122,14 @@ Vid fel väljer filtret hellre att släppa fram: dör vaktslingan går posterna 
 Stöds inte:
 
 - Fler än två switchar i en grupp, eller två switchpar mot varandra.
-- LACP med Open vSwitch som en av de två switcharna.
+- LACP med Open vSwitch i användarläge, eller med en switch eller bryggad värd som enhet.
 - STP eller RSTP på de två switcharna tillsammans med LACP.
 - 802.1X och port security på switcharnas portar i gruppen eller mellan dem.
 - Går kabeln mellan switcharna sönder når datorer på var sin switch inte varandra.
 - En switch räknas som nere när dess länk eller bond går ner. Stängs bara bryggan av (`ip link set sw1 down`) med länkarna kvar märker enheten ingenting.
 - Mellan datorer på var sin switch flödas trafiken (porten mellan switcharna lär sig inget).
 
-Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere, en död vaktslinga och avbruten kabel mellan switcharna (också med vakten dödad medan portarna är stängda).
+Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere, en död vaktslinga och avbruten kabel mellan switcharna (också med vakten dödad medan portarna är stängda), och LACP med två Open vSwitch och en blandning med Linux.
 
 ## Spanning tree
 
