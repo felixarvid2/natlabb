@@ -340,7 +340,8 @@ impl Journal {
         id
     }
 
-    pub fn record(&mut self, e: Entry) {
+    pub fn record(&mut self, mut e: Entry) {
+        e.argv = crate::plan::journal_argv(&e.argv);
         self.write(&Line::Entry(e.clone()));
         self.entries.push(e);
     }

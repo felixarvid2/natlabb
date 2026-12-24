@@ -61,7 +61,12 @@ static TOOLS: [Tool; 53] = [
         false,
     ),
     tool("tcpdump", "tcpdump", "fångar trafik på en kabel", false),
-    tool("nft", "nftables", "brandväggsregler i routrar och datorer", false),
+    tool(
+        "nft",
+        "nftables",
+        "brandväggsregler i routrar och datorer, och RSTP på Linuxbryggor",
+        false,
+    ),
     tool(
         "conntrack",
         "conntrack",

@@ -161,10 +161,18 @@ pub fn show(
     egui::ScrollArea::both()
         .id_salt(("inspector_scroll", selection))
         .auto_shrink([false, false])
-        .show(ui, |ui| match selection {
-            Selection::Node(id) if topo.node(id).is_some() => node_view(ui, topo, id, info, &mut actions),
-            Selection::Link(id) if topo.link(id).is_some() => link_view(ui, topo, id, info, &mut actions),
-            _ => nothing_view(ui, topo, info, &mut actions),
+        .show(ui, |ui| {
+            // Radbruten text avrundas uppåt; utan marginalen ger en pixel en rullist.
+            ui.set_max_width(ui.available_width() - 4.0);
+            match selection {
+                Selection::Node(id) if topo.node(id).is_some() => {
+                    node_view(ui, topo, id, info, &mut actions);
+                }
+                Selection::Link(id) if topo.link(id).is_some() => {
+                    link_view(ui, topo, id, info, &mut actions);
+                }
+                _ => nothing_view(ui, topo, info, &mut actions),
+            }
         });
     actions
 }
@@ -846,14 +854,14 @@ fn node_view(
                         for (i, r) in n.ns.routes.iter_mut().enumerate() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.dest)
-                                    .desired_width(96.0)
-                                    .min_size(egui::vec2(96.0, 0.0))
+                                    .desired_width(92.0)
+                                    .min_size(egui::vec2(92.0, 0.0))
                                     .hint_text("10.0.1.0/24"),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut r.via)
-                                    .desired_width(78.0)
-                                    .min_size(egui::vec2(78.0, 0.0))
+                                    .desired_width(72.0)
+                                    .min_size(egui::vec2(72.0, 0.0))
                                     .hint_text("10.0.0.1"),
                             );
                             dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 52.0);
@@ -896,6 +904,12 @@ fn node_view(
                         "Släpper igenom etablerade förbindelser och trafik inifrån, och nekar in \
                          från WAN utom de vidarebefordrade portarna.",
                     );
+                ui.checkbox(&mut n.ns.nat66, "Maskera IPv6 (NAT66)")
+                    .on_hover_text("Byter avsändarens IPv6-adress mot routerns WAN-adress.");
+                ui.weak(
+                    "IPv6 behöver normalt ingen NAT; slå på det bara i labbar, eller när \
+                     leverantören inte ger något prefix.",
+                );
                 if n.ns.nat_iface.trim().is_empty() {
                     ui.weak(
                         "Välj vilket gränssnitt som är WAN (ut mot internet). Utan det finns \
@@ -906,8 +920,8 @@ fn node_view(
                 ui.add_space(6.0);
                 ui.label(RichText::new("Portvidarebefordran").strong());
                 ui.weak(
-                    "En port på WAN-sidan skickas (DNAT) till en dator bakom routern. Port 0 som \
-                     intern port betyder samma port.",
+                    "En port på WAN-sidan skickas (DNAT) till en dator bakom routern, på en IPv4- \
+                     eller IPv6-adress. Port 0 som intern port betyder samma port.",
                 );
                 let mut fdel = None;
                 if !n.ns.forwards.is_empty() {
@@ -934,7 +948,8 @@ fn node_view(
                                 ui.add(
                                     egui::TextEdit::singleline(&mut f.to)
                                         .desired_width(105.0)
-                                        .hint_text("10.0.0.10"),
+                                        .hint_text("10.0.0.10")
+                                        .char_limit(45),
                                 );
                                 ui.add(egui::DragValue::new(&mut f.internal).range(0..=65535))
                                     .on_hover_text("0 = samma port som på WAN-sidan");
@@ -1124,6 +1139,73 @@ fn link_view(
 
 /// Länkaggregering: alla kablar mellan samma två enheter blir ett bond.
 fn bond_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    if let Some(g) = bond::group_of(topo, id)
+        && let Some(second) = g.second
+    {
+        dual_fields(ui, topo, id, &g, second);
+        return;
+    }
+    pair_fields(ui, topo, id);
+    dual_choice(ui, topo, id);
+}
+
+/// En grupp mot två switchar: byt läge eller lös upp den.
+fn dual_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId, g: &bond::Group, second: NodeId) {
+    let name = |n: NodeId| topo.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let (h, one, two) = (name(g.a), name(g.b), name(second));
+    let mut mode = Some(g.mode);
+    heading(ui, "Länkaggregering");
+    let text = |m: Option<BondMode>| m.map_or("av", BondMode::label);
+    egui::ComboBox::from_id_salt(("bond", id))
+        .selected_text(text(mode))
+        .show_ui(ui, |ui| {
+            for m in std::iter::once(None).chain(BondMode::ALL.map(Some)) {
+                ui.selectable_value(&mut mode, m, text(m));
+            }
+        });
+    ui.weak(format!(
+        "{h} mot två switchar, {one} och {two}. Adresser och VLAN på {h} ligger på bondet."
+    ));
+    if g.mode == BondMode::Lacp {
+        ui.weak(format!("{one} och {two} behöver en kabel direkt mellan sig."));
+    }
+    if mode != Some(g.mode) {
+        let _ = bond::set_dual(topo, g.a, g.b, second, mode);
+    }
+}
+
+/// Erbjuder att bonda kabeln tillsammans med en kabel till en annan switch.
+fn dual_choice(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
+    let choices = bond::dual_choices(topo, id);
+    if choices.is_empty() {
+        return;
+    }
+    let name = |n: NodeId| topo.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(("mlag", id))
+        .selected_text("Mot två switchar")
+        .show_ui(ui, |ui| {
+            for (h, s1, s2) in &choices {
+                for m in BondMode::ALL {
+                    let label = format!(
+                        "{}: {} tillsammans med kabeln till {}",
+                        name(*h),
+                        m.label(),
+                        name(*s2)
+                    );
+                    if ui.selectable_label(false, label).clicked() {
+                        pick = Some((*h, *s1, *s2, m));
+                    }
+                }
+            }
+        });
+    if let Some((h, s1, s2, m)) = pick {
+        // Valen kommer från kablar som finns, så det går alltid.
+        let _ = bond::set_dual(topo, h, s1, s2, Some(m));
+    }
+}
+
+fn pair_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
     let Some(l) = topo.link(id) else { return };
     let (a, b, mut mode) = (l.a.node, l.b.node, l.bond);
     let cables = topo.links_of(a).filter(|l| l.other(a) == b).count();
@@ -1281,7 +1363,7 @@ fn end_editor(
     delegate: bool,
     actions: &mut Vec<InspectorAction>,
 ) {
-    if bond::group_of(topo, lid).is_some_and(|g| g.primary() != lid) {
+    if bond::part_of(topo, lid, node).is_some_and(|p| p.primary() != lid) {
         member_editor(ui, topo, lid, node, title);
         return;
     }
@@ -1312,8 +1394,16 @@ fn end_editor(
         topo.node(id)
             .and_then(|n| crate::dot1x::ports(topo, n).iter().position(|p| p == ifname))
     };
-    let own_dot1x_index = dot1x_index(node, &own_ifname);
-    let peer_dot1x_index = dot1x_index(peer_node, &peer_ifname);
+    // 802.1X på ett bond gäller bondets gränssnitt, inte den första kabeln.
+    let group = bond::group_of(topo, lid);
+    let dot1x_name = |id: NodeId, ifname: &str| match &group {
+        Some(g) => bond::iface_name(topo, id, g.primary()),
+        None => ifname.to_string(),
+    };
+    let own_dot1x_ifname = dot1x_name(node, &own_ifname);
+    let peer_dot1x_ifname = dot1x_name(peer_node, &peer_ifname);
+    let own_dot1x_index = dot1x_index(node, &own_dot1x_ifname);
+    let peer_dot1x_index = dot1x_index(peer_node, &peer_dot1x_ifname);
     let peer_ps_index = ps_index(topo, peer_node, peer_kind, &peer_ifname);
 
     egui::CollapsingHeader::new(RichText::new(title).strong())
@@ -1393,7 +1483,7 @@ fn end_editor(
                         live::dot1x_status(
                             ui,
                             peer_node,
-                            &peer_ifname,
+                            &peer_dot1x_ifname,
                             peer_dot1x_index,
                             peer.iface.dot1x,
                             info,
@@ -1437,7 +1527,7 @@ fn end_editor(
                     live::dot1x_status(
                         ui,
                         node,
-                        &own_ifname,
+                        &own_dot1x_ifname,
                         own_dot1x_index,
                         own.iface.dot1x,
                         info,
@@ -1508,10 +1598,13 @@ fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut Swit
     if !s.stp {
         return;
     }
-    if kind == NodeKind::OvsSwitch {
-        ui.checkbox(&mut s.rstp, "Rapid spanning tree (RSTP)")
-            .on_hover_text("Byter väg på några sekunder i stället för en halv minut.");
-    }
+    ui.checkbox(&mut s.rstp, "Rapid spanning tree (RSTP)")
+        .on_hover_text(if kind == NodeKind::OvsSwitch {
+            "Byter väg på några sekunder i stället för en halv minut."
+        } else {
+            "Byter väg på några sekunder i stället för en halv minut. \
+             På en Linuxbrygga sköter en tjänst i Nätlabb portarna."
+        });
     egui::Grid::new(("stp_fields", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
@@ -1586,11 +1679,11 @@ fn iface_fields(
 ) {
     egui::Grid::new(("iface_grid", key))
         .num_columns(2)
-        .spacing([8.0, 4.0])
+        .spacing([4.0, 4.0])
         .show(ui, |ui| {
             ui.label("Namn");
             if name_editable {
-                ui.add(egui::TextEdit::singleline(&mut iface.name).desired_width(190.0));
+                ui.add(egui::TextEdit::singleline(&mut iface.name).desired_width(145.0));
             } else {
                 ui.weak("följer VM:ens/kortets namn");
             }
@@ -1605,7 +1698,7 @@ fn iface_fields(
                     .on_hover_text("Enheten frågar en DHCP-server efter en adress när nätet byggs. Ange då ingen egen adress");
                 ui.end_row();
 
-                ui.label("IPv6 automatiskt");
+                ui.label("Auto-IPv6");
                 egui::ComboBox::from_id_salt(("auto6", key))
                     .selected_text(iface.auto6.label())
                     .show_ui(ui, |ui| {
@@ -1621,8 +1714,8 @@ fn iface_fields(
             if owner.is_switch() {
                 ui.label("");
                 ui.checkbox(&mut iface.dot1x, "Kräv 802.1X-inloggning").on_hover_text(
-                    "Porten släpper ingen trafik förrän datorn loggat in. Ange switchens \
-                     managementadress och RADIUS-server under Switch",
+                    "Porten släpper ingen trafik förrän datorn loggat in. På ett bond gäller det \
+                     alla kablar. Ange switchens managementadress och RADIUS-server under Switch",
                 );
                 ui.end_row();
             }
@@ -1635,12 +1728,12 @@ fn iface_fields(
                 ui.end_row();
                 if let Some(login) = iface.eap.as_mut() {
                     ui.label("Användarnamn");
-                    ui.add(egui::TextEdit::singleline(&mut login.identity).desired_width(190.0));
+                    ui.add(egui::TextEdit::singleline(&mut login.identity).desired_width(145.0));
                     ui.end_row();
                     ui.label("Lösenord");
                     ui.add(
                         egui::TextEdit::singleline(&mut login.password)
-                            .desired_width(190.0)
+                            .desired_width(145.0)
                             .password(true)
                             .hint_text("natlabb"),
                     );
@@ -1658,7 +1751,7 @@ fn iface_fields(
                     |a| a.join(", "),
                     |s| Some(parse_addrs(s)),
                     if iface.dhcp { "ges av DHCP" } else { "10.10.110.10/24, ..." },
-                    190.0,
+                    145.0,
                 ) {
                     iface.addrs = v;
                 }
@@ -1674,7 +1767,7 @@ fn iface_fields(
                 |m| m.map(|x| x.to_string()).unwrap_or_default(),
                 parse_mtu,
                 "standard (1500)",
-                190.0,
+                145.0,
             ) {
                 iface.mtu = v;
             }

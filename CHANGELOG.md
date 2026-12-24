@@ -2,6 +2,11 @@
 
 ## Kommande
 
+- **Länkaggregering mot två switchar (MLAG):** en dator, router eller switch kan bonda kablar till två switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. LACP mot Linuxbryggor, aktiv/reserv även mot Open vSwitch. Ny mall: `mlag`.
+- **RSTP på Linuxbryggor:** kryssrutan RSTP fungerar nu även där, inte bara i Open vSwitch. En ny väg tar några sekunder i stället för en halv minut.
+- **BGP-lösenord och regler per granne:** TCP MD5-lösenord, och route-maps med prefixlistor in och ut som tillåter eller nekar nät och sätter local preference, MED, AS-path prepend och communities. **Följ vägen** räknar med dem.
+- **802.1X på ett bond:** fungerar nu även i Open vSwitch. Alla kablar är spärrade tills datorn har loggat in, och öppnas och stängs tillsammans.
+- **NAT för IPv6 (NAT66):** kryssrutan **Maskera IPv6** på Linux-routern, och portvidarebefordran till IPv6-adresser. Avstängt från början, eftersom IPv6 normalt inte behöver NAT.
 - På system utan `apt` visar Nätlabb vilka program du behöver installera själv, i stället för att köra `apt-get` och misslyckas. Är Nätlabb installerat med `lpkg` står det hur du uppdaterar.
 - Rättat: IPS (Suricata och Snort) fungerar även på datorer utan `iptables`. Regeln för `nft` var felskriven, så bara reservvägen med `iptables` fungerade.
 - Rättat: en förfrågan som AI-assistentens verktygsserver nekar får alltid sitt svar, i stället för att anslutningen ibland bryts.

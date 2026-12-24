@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use crate::bond;
+use crate::bond::{self, BondMode};
 use crate::model::{
-    Auto6, Endpoint, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology, VlanMode,
-    Vxlan, is_v6, mac_normalized,
+    Auto6, Endpoint, Link, LinkId, MAX_IFNAME, Node, NodeId, NodeKind, PortSecurityAction, Topology,
+    VlanMode, Vxlan, is_v6, mac_normalized,
 };
 use crate::netem::{self, Netem};
 use crate::stp;
@@ -234,6 +234,26 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
     }
     let name = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
     let groups = bond::groups(t);
+    for g in groups.iter().filter(|g| g.second.is_some()) {
+        check_dual(t, g, out);
+    }
+    for l in t.links.iter().filter(|l| l.mlag.is_some() && l.bond.is_some()) {
+        if groups
+            .iter()
+            .any(|g| g.second.is_none() && g.links.contains(&l.id))
+        {
+            warning(
+                out,
+                None,
+                Some(l.id),
+                format!(
+                    "Gruppen mot två switchar har bara kvar kablarna mellan `{}` och `{}`, så den byggs som ett vanligt bond.",
+                    name(l.a.node),
+                    name(l.b.node)
+                ),
+            );
+        }
+    }
     for l in t.links.iter().filter(|l| l.bond.is_some()) {
         if t.node(l.a.node).is_none() || t.node(l.b.node).is_none() {
             continue;
@@ -269,8 +289,28 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
         }
     }
     for g in &groups {
-        let between = format!("`{}` och `{}`", name(g.a), name(g.b));
+        let between = match g.second {
+            Some(s2) => format!("`{}`, `{}` och `{}`", name(g.a), name(g.b), name(s2)),
+            None => format!("`{}` och `{}`", name(g.a), name(g.b)),
+        };
         let links: Vec<_> = g.links.iter().filter_map(|id| t.link(*id)).collect();
+        // Bara den första kabelns inställningar används. Ett skydd på en annan
+        // kabel skulle annars se påslaget ut medan porten är öppen.
+        for l in links.iter().filter(|l| g.second.is_none() && l.id != g.primary()) {
+            if [&l.a, &l.b]
+                .iter()
+                .any(|ep| ep.iface.dot1x || ep.iface.port_security.is_some())
+            {
+                error(
+                    out,
+                    None,
+                    Some(l.id),
+                    format!(
+                        "802.1X och port security på bondet mellan {between} måste stå på bondets första kabel."
+                    ),
+                );
+            }
+        }
         if links.iter().any(|l| l.bond != Some(g.mode)) {
             error(
                 out,
@@ -280,7 +320,11 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
             );
         }
         if t.links.iter().any(|l| {
-            l.bond.is_none() && ((l.a.node, l.b.node) == (g.a, g.b) || (l.b.node, l.a.node) == (g.a, g.b))
+            l.bond.is_none()
+                && [Some(g.b), g.second]
+                    .into_iter()
+                    .flatten()
+                    .any(|b| l.ends_for(g.a).is_some() && l.other(g.a) == b)
         }) {
             warning(
                 out,
@@ -289,9 +333,10 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
                 format!("Mellan {between} finns en kabel utanför bondet, som blir en loop bredvid det."),
             );
         }
-        for node in [g.a, g.b] {
+        for part in bond::parts(t, g) {
+            let node = part.node;
             let ns = t.node(node).and_then(|n| n.netns().map(String::from));
-            let own = bond::iface_name(t, node, g.primary());
+            let own = bond::iface_name(t, node, part.primary());
             if used.contains_key(&(ns.clone(), own.clone())) {
                 error(
                     out,
@@ -303,11 +348,16 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
                     ),
                 );
             }
+        }
+        for node in g.nodes() {
             for l in &links {
                 let Some((ep, peer)) = l.ends_for(node) else {
                     continue;
                 };
-                if ep.iface.port_security.is_some() && t.node(node).is_some_and(|n| n.kind.is_switch()) {
+                if g.second.is_none()
+                    && ep.iface.port_security.is_some()
+                    && t.node(node).is_some_and(|n| n.kind.is_switch())
+                {
                     error(
                         out,
                         Some(node),
@@ -357,7 +407,7 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
     // Open vSwitch har egna bond-portar; annars behövs kärnans modul.
     if groups
         .iter()
-        .any(|g| !bond::is_ovs(t, g.a) || !bond::is_ovs(t, g.b))
+        .any(|g| bond::parts(t, g).iter().any(|p| !bond::is_ovs(t, p.node)))
         && !bond::kernel_has_bonding()
     {
         warning(
@@ -365,6 +415,91 @@ fn check_bonds(t: &Topology, out: &mut Vec<Problem>) {
             None,
             None,
             "Kärnan saknar modulen `bonding`, så länkaggregeringen går inte att bygga. I Ubuntu finns den i paketet linux-modules-extra för kärnan.".into(),
+        );
+    }
+}
+
+/// Kraven på en grupp mot två switchar.
+fn check_dual(t: &Topology, g: &bond::Group, out: &mut Vec<Problem>) {
+    let Some(s2) = g.second else { return };
+    let name = |n: NodeId| t.node(n).map(|n| n.name.clone()).unwrap_or_default();
+    let (h, one, two) = (name(g.a), name(g.b), name(s2));
+    let peers: Vec<&Link> = t
+        .links
+        .iter()
+        .filter(|l| l.ends_for(g.b).is_some() && l.other(g.b) == s2)
+        .collect();
+    if peers.is_empty() {
+        error(
+            out,
+            Some(g.b),
+            Some(g.primary()),
+            format!(
+                "`{h}` är kopplad till två switchar, så `{one}` och `{two}` behöver en kabel (eller ett bond) direkt mellan sig."
+            ),
+        );
+    }
+    if g.mode == BondMode::Lacp {
+        for s in [g.b, s2] {
+            let Some(n) = t.node(s) else { continue };
+            if n.kind == NodeKind::OvsSwitch {
+                error(
+                    out,
+                    Some(s),
+                    Some(g.primary()),
+                    format!(
+                        "LACP mot två switchar går bara med Linux-switchar. `{}` är en Open vSwitch: välj aktiv/reserv eller byt switch.",
+                        n.name
+                    ),
+                );
+            }
+            if n.switch.stp || n.switch.rstp {
+                error(
+                    out,
+                    Some(s),
+                    Some(g.primary()),
+                    format!(
+                        "Spanning tree går inte att ha på `{}`, som delar ett LACP-bond med en annan switch. Stäng av STP och RSTP.",
+                        n.name
+                    ),
+                );
+            }
+        }
+    }
+    // 802.1X och port security på switcharnas portar i gruppen och mellan dem.
+    let ports = g
+        .links
+        .iter()
+        .filter_map(|id| t.link(*id))
+        .chain(peers.iter().copied());
+    for l in ports {
+        for ep in [&l.a, &l.b] {
+            if (ep.node == g.b || ep.node == s2) && (ep.iface.dot1x || ep.iface.port_security.is_some()) {
+                error(
+                    out,
+                    Some(ep.node),
+                    Some(l.id),
+                    format!(
+                        "802.1X och port security går inte att ha på en port i en grupp mot två switchar, eller mellan dem (`{}`).",
+                        name(ep.node)
+                    ),
+                );
+            }
+        }
+    }
+    // Trafiken kan gå via vilken switch som helst, så portarna ska vara lika.
+    let port = |s: NodeId| {
+        bond::links_to(t, g, s)
+            .first()
+            .and_then(|id| t.link(*id)?.ends_for(s))
+            .map(|e| (e.0.iface.vlan.clone(), e.0.iface.native_vlan))
+    };
+    if port(g.b) != port(s2) {
+        warning(
+            out,
+            Some(g.b),
+            Some(g.primary()),
+            format!("VLAN skiljer sig mellan portarna mot `{h}` på `{one}` och `{two}`."),
         );
     }
 }
@@ -392,17 +527,6 @@ fn check_stp(t: &Topology, out: &mut Vec<Problem>) {
                 Some(n.id),
                 None,
                 format!("Forward delay på `{}` måste vara 4 till 30 sekunder.", n.name),
-            );
-        }
-        if s.rstp && n.kind == NodeKind::Switch {
-            warning(
-                out,
-                Some(n.id),
-                None,
-                format!(
-                    "Linuxbryggan `{}` har bara STP; RSTP finns i Open vSwitch.",
-                    n.name
-                ),
             );
         }
     }
@@ -2498,6 +2622,58 @@ fn check_vm_image(out: &mut Vec<Problem>, n: &Node) {
     }
 }
 
+/// NAT66 kräver en IPv6-adress på WAN, och en vidarebefordrad IPv6-adress ska
+/// ligga på ett nät bakom routern.
+fn check_nat6(out: &mut Vec<Problem>, n: &Node, wan: &str, nets6: &[(String, IpAddr, u8)], auto6: &[String]) {
+    let global = |a: &IpAddr| matches!(a, IpAddr::V6(a) if !a.is_unicast_link_local());
+    if n.ns.nat66 && !auto6.iter().any(|i| i == wan) && !nets6.iter().any(|x| x.0 == wan && global(&x.1)) {
+        warning(
+            out,
+            Some(n.id),
+            None,
+            format!(
+                "IPv6-maskering (NAT66) i `{}` kräver en IPv6-adress på WAN-gränssnittet `{wan}`, annars har routern inget att maskera till.",
+                n.name
+            ),
+        );
+    }
+    // Med dynamisk routing kan de inre näten läras in, så de går inte att veta här.
+    if !n.ns.routing.is_empty() {
+        return;
+    }
+    for f in &n.ns.forwards {
+        let Some(to) = f.addr6() else { continue };
+        let to = IpAddr::V6(to);
+        let connected = nets6
+            .iter()
+            .any(|(i, a, len)| i != wan && prefix_has(*a, *len, to));
+        let routed = n.ns.routes.iter().any(|r| {
+            r.dev.trim() != wan
+                && parse_cidr(&r.dest).is_some_and(|(a, len)| len > 0 && prefix_has(a, len, to))
+        });
+        if !connected && !routed {
+            warning(
+                out,
+                Some(n.id),
+                None,
+                format!(
+                    "Portvidarebefordran i `{}` går till {to}, som inte ligger på något nät bakom routern.",
+                    n.name
+                ),
+            );
+        }
+    }
+}
+
+/// Ligger `ip` i nätet `net/len` (IPv6)?
+fn prefix_has(net: IpAddr, len: u8, ip: IpAddr) -> bool {
+    let (IpAddr::V6(net), IpAddr::V6(ip)) = (net, ip) else {
+        return false;
+    };
+    let mask = u128::MAX.checked_shl(128 - u32::from(len.min(128))).unwrap_or(0);
+    u128::from(net) & mask == u128::from(ip) & mask
+}
+
 fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let Some(n) = t.node(id) else { return };
 
@@ -2506,13 +2682,27 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     let mut addrs: Vec<(IpAddr, u8)> = Vec::new();
     let mut subnames: Vec<String> = Vec::new();
     let mut has_dhcp = false;
+    // IPv6-näten per gränssnitt, och gränssnitten som får adressen av sig själva.
+    let mut nets6: Vec<(String, IpAddr, u8)> = Vec::new();
+    let mut auto6: Vec<String> = Vec::new();
     for l in t.links_of(id).filter(|l| l.a.node != l.b.node) {
         if let Some((ep, peer)) = l.ends_for(id) {
             has_dhcp |= ep.iface.dhcp;
             let pname = t.placement(ep, peer).map(|p| p.ifname).unwrap_or_default();
             addrs.extend(ep.iface.addrs.iter().filter_map(|a| parse_cidr(a)));
+            let v6 = |name: &str, a: &String| {
+                parse_cidr(a)
+                    .filter(|x| x.0.is_ipv6())
+                    .map(|x| (name.to_string(), x.0, x.1))
+            };
+            nets6.extend(ep.iface.addrs.iter().filter_map(|a| v6(&pname, a)));
+            if !ep.iface.auto6.is_off() {
+                auto6.push(pname.clone());
+            }
             for s in &ep.iface.vlans {
-                subnames.push(s.name(&pname));
+                let sub = s.name(&pname);
+                nets6.extend(s.addrs.iter().filter_map(|a| v6(&sub, a)));
+                subnames.push(sub);
                 addrs.extend(s.addrs.iter().filter_map(|a| parse_cidr(a)));
             }
             ifnames.push(pname);
@@ -2528,6 +2718,7 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
             || !n.ns.nft.trim().is_empty()
             || !n.ns.nat_iface.trim().is_empty()
             || n.ns.firewall
+            || n.ns.nat66
             || !n.ns.forwards.is_empty())
     {
         warning(
@@ -2598,6 +2789,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
                 n.name
             ),
         );
+    }
+
+    if n.creates_netns() && !wan.is_empty() && !n.ns.disable_ipv6 {
+        check_nat6(out, n, wan, &nets6, &auto6);
     }
 
     if n.creates_netns() && n.ns.disable_ipv6 && t.uses_ipv6(id) {
@@ -2754,6 +2949,31 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grupp_mot_tva_switchar() {
+        let mut t = Topology::default();
+        let h = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let s1 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let s2 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.add_link(h, s1);
+        t.add_link(h, s2);
+        bond::set_dual(&mut t, h, s1, s2, Some(BondMode::Lacp)).unwrap();
+        let has = |t: &Topology, w: &str| validate(t).iter().any(|p| p.message.contains(w));
+        assert!(has(&t, "direkt mellan sig"));
+        t.add_link(s1, s2);
+        assert!(!validate(&t).iter().any(|p| p.severity == Severity::Error));
+        t.node_mut(s2).unwrap().switch.stp = true;
+        assert!(has(&t, "Spanning tree går inte"));
+        t.node_mut(s2).unwrap().switch.stp = false;
+        t.links[0].b.iface.dot1x = true;
+        assert!(has(&t, "i en grupp mot två switchar"));
+        t.links[0].b.iface.dot1x = false;
+        t.node_mut(s2).unwrap().kind = NodeKind::OvsSwitch;
+        assert!(has(&t, "går bara med Linux-switchar"));
+        bond::set_dual(&mut t, h, s1, s2, Some(BondMode::ActiveBackup)).unwrap();
+        assert!(!has(&t, "går bara med Linux-switchar"));
+    }
     use crate::model::{ForwardPort, NodeKind::*, Route, Vxlan};
 
     fn has(ps: &[Problem], sev: Severity, text: &str) -> bool {
@@ -3454,6 +3674,45 @@ mod tests {
         assert!(has(&validate(&t), Severity::Error, "Brandväggsreglerna"));
         t.node_mut(r).unwrap().ns.nft = "table inet x { }".into();
         assert!(!has_errors(&validate(&t)));
+    }
+
+    #[test]
+    fn nat66_och_ipv6_vidarebefordran_varnas() {
+        use crate::model::ForwardPort;
+        let mut t = Topology::default();
+        let pc = t.add_node(Pc, [0.0, 0.0]);
+        let r = t.add_node(Router, [1.0, 0.0]);
+        let out = t.add_node(Pc, [2.0, 0.0]);
+        let inner = t.add_link(pc, r);
+        let outer = t.add_link(r, out);
+        t.link_mut(inner).unwrap().b.iface.addrs = vec!["fd00:1::1/64".into()];
+        t.link_mut(outer).unwrap().a.iface.name = "eth1".into();
+        for n in &mut t.nodes {
+            n.ns.disable_ipv6 = false;
+        }
+        let n = t.node_mut(r).unwrap();
+        n.ns.nat_iface = "eth1".into();
+        n.ns.nat66 = true;
+        let fwd = |to: &str| ForwardPort {
+            external: 80,
+            to: to.into(),
+            ..ForwardPort::default()
+        };
+        n.ns.forwards = vec![fwd("fd00:9::5")];
+        let ps = validate(&t);
+        assert!(
+            has(&ps, Severity::Warning, "kräver en IPv6-adress på WAN"),
+            "{ps:?}"
+        );
+        assert!(has(&ps, Severity::Warning, "inte ligger på något nät"), "{ps:?}");
+        t.link_mut(outer).unwrap().a.iface.addrs = vec!["fd00:2::1/64".into()];
+        t.node_mut(r).unwrap().ns.forwards = vec![fwd("fd00:1::10")];
+        let ps = validate(&t);
+        assert!(!has(&ps, Severity::Warning, "NAT66"), "{ps:?}");
+        assert!(!has(&ps, Severity::Warning, "inte ligger på något nät"), "{ps:?}");
+        // IPv6 avstängt i routern: inget av det används.
+        t.node_mut(r).unwrap().ns.disable_ipv6 = true;
+        assert!(has(&validate(&t), Severity::Warning, "IPv6 är avstängt"));
     }
 
     #[test]
@@ -4328,5 +4587,25 @@ mod tests {
         iface.auto6 = Auto6::Dhcp6;
         t.node_mut(pc).unwrap().ns.disable_ipv6 = false;
         assert!(check(&t, Some(Client::Dhcpcd))[0].contains("DHCPv6"));
+    }
+
+    #[test]
+    fn skydd_pa_fel_kabel_i_ett_bond_ar_ett_fel() {
+        let mut t = Topology::default();
+        let sw = t.add_node(NodeKind::OvsSwitch, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [1.0, 0.0]);
+        t.add_link(sw, pc);
+        t.add_link(sw, pc);
+        bond::set(&mut t, sw, pc, Some(bond::BondMode::Lacp)).unwrap();
+        let hit = |t: &Topology| {
+            validate(t)
+                .iter()
+                .any(|p| p.severity == Severity::Error && p.message.contains("bondets första kabel"))
+        };
+        t.links[0].a.iface.dot1x = true;
+        assert!(!hit(&t));
+        t.links[0].a.iface.dot1x = false;
+        t.links[1].a.iface.dot1x = true;
+        assert!(hit(&t));
     }
 }

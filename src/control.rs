@@ -126,6 +126,14 @@ pub enum Edit {
         b: String,
         mode: String,
     },
+    /// Länkaggregering mot två switchar (MLAG): alla kablar från `device` till
+    /// de två switcharna (`lacp`, `active-backup` eller `off`).
+    SetMlag {
+        device: String,
+        switch_a: String,
+        switch_b: String,
+        mode: String,
+    },
     /// Ändra gränssnittet `iface` på enheten `device` (fält som är `None` lämnas).
     SetInterface {
         device: String,
@@ -194,9 +202,13 @@ pub enum Edit {
         nat_iface: Option<String>,
         /// Bara för en nod med egen namnrymd: standardbrandväggen.
         firewall: Option<bool>,
+        /// Bara för en nod med egen namnrymd: maskering av IPv6 (NAT66) ut
+        /// genom `nat_iface`.
+        nat66: Option<bool>,
         /// Bara för en nod med egen namnrymd: portvidarebefordran, som
         /// `"WAN-port:protokoll:intern adress:intern port"` (t.ex.
-        /// `"8080:tcp:10.0.0.10:80"`). Ersätter listan.
+        /// `"8080:tcp:10.0.0.10:80"` eller `"8080:tcp:[fd00::10]:80"`).
+        /// Ersätter listan.
         forward_ports: Option<Vec<String>>,
         /// Bara för en nod med egen namnrymd: brandväggens zoner, som
         /// `"namn:gränssnitt:policy"` (t.ex. `"inside:eth0:neka"`; flera
@@ -661,9 +673,6 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if forward_delay.is_some_and(|d| d != 0 && !crate::stp::FORWARD_DELAY.contains(&d)) {
                 bail!("Forward delay måste vara 4-30 sekunder (0 = standard).");
             }
-            if *rstp == Some(true) && n.kind != NodeKind::OvsSwitch {
-                bail!("RSTP finns bara i Open vSwitch; en Linuxbrygga har bara STP.");
-            }
             let s = &mut n.switch;
             let mut parts = Vec::new();
             if let Some(v) = *rstp {
@@ -694,12 +703,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         }
         Edit::SetBond { a, b, mode } => {
             let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
-            let mode = match mode.trim() {
-                "lacp" => Some(BondMode::Lacp),
-                "active-backup" => Some(BondMode::ActiveBackup),
-                "off" => None,
-                other => bail!("Okänt läge \"{other}\": välj lacp, active-backup eller off."),
-            };
+            let mode = bond_mode(mode)?;
             let n = bond::set(t, ia, ib, mode)?;
             Ok(match mode {
                 Some(m) => format!(
@@ -707,6 +711,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     m.label()
                 ),
                 None => format!("Kablarna mellan \"{a}\" och \"{b}\" är inte längre ett bond."),
+            })
+        }
+        Edit::SetMlag {
+            device,
+            switch_a,
+            switch_b,
+            mode,
+        } => {
+            let h = find_node(t, device)?;
+            let (s1, s2) = (find_node(t, switch_a)?, find_node(t, switch_b)?);
+            let mode = bond_mode(mode)?;
+            let n = bond::set_dual(t, h, s1, s2, mode)?;
+            Ok(match mode {
+                Some(m) => format!(
+                    "{n} kablar från \"{device}\" till \"{switch_a}\" och \"{switch_b}\" är nu en grupp mot två switchar, {}.",
+                    m.label()
+                ),
+                None => format!(
+                    "Kablarna från \"{device}\" till \"{switch_a}\" och \"{switch_b}\" är inte längre ett bond."
+                ),
             })
         }
         Edit::SetInterface {
@@ -732,14 +756,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let id = find_node(t, device)?;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
             // första kabeln.
-            let whole = bond::groups(t)
+            let whole = bond::all_parts(t)
                 .into_iter()
-                .find(|g| (g.a == id || g.b == id) && bond::iface_name(t, id, g.primary()) == iface.trim());
+                .map(|x| x.1)
+                .find(|p| p.node == id && bond::iface_name(t, id, p.primary()) == iface.trim());
             let (lid, is_a) = match &whole {
-                Some(g) => (g.primary(), t.link(g.primary()).unwrap().a.node == id),
+                Some(p) => (p.primary(), t.link(p.primary()).unwrap().a.node == id),
                 None => find_end(t, id, iface)?,
             };
-            let member_of = bond::group_of(t, lid);
+            let member_of = bond::part_of(t, lid, id);
             if let Some(g) = &member_of
                 && g.primary() != lid
                 && (addrs.is_some()
@@ -884,8 +909,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 bail!("Lösenordet får inte innehålla styrtecken (högst 128 tecken).");
             }
             // Av och på för bondet självt gäller alla dess kablar.
-            if let (Some(g), Some(u)) = (&whole, up) {
-                for other in &g.links[1..] {
+            if let (Some(p), Some(u)) = (&whole, up) {
+                for other in &p.links[1..] {
                     if let Some(l) = t.link_mut(*other) {
                         let ep = if l.a.node == id { &mut l.a } else { &mut l.b };
                         ep.iface.up = *u;
@@ -1014,6 +1039,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             nft,
             nat_iface,
             firewall,
+            nat66,
             forward_ports,
             firewall_zones,
             firewall_rules,
@@ -1184,6 +1210,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || nft.is_some()
                 || nat_iface.is_some()
                 || firewall.is_some()
+                || nat66.is_some()
                 || forward_ports.is_some()
                 || firewall_zones.is_some()
                 || firewall_rules.is_some())
@@ -1568,6 +1595,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         x.address.trim()
                     );
                 }
+                if let Some(e) = crate::bgppol::problems(x).first() {
+                    bail!("BGP-grannen {}: {e}.", x.address.trim());
+                }
             }
             for net in bgp_networks.iter().flatten() {
                 if crate::frr::prefix_of(net).is_none() && crate::frr::prefix6_of(net).is_none() {
@@ -1936,7 +1966,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         let f = crate::nat::parse_forward(x).ok_or_else(|| {
                             anyhow!(
                                 "\"{x}\" är ingen portvidarebefordran (t.ex. \
-                                 \"8080:tcp:10.0.0.10:80\")."
+                                 \"8080:tcp:10.0.0.10:80\" eller \
+                                 \"8080:tcp:[fd00::10]:80\")."
                             )
                         })?;
                         out.push(f);
@@ -2045,6 +2076,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(f) = firewall {
                 n.ns.firewall = *f;
                 parts.push(format!("standardbrandvägg {}", if *f { "på" } else { "av" }));
+            }
+            if let Some(f) = nat66 {
+                n.ns.nat66 = *f;
+                parts.push(format!("IPv6-maskering {}", if *f { "på" } else { "av" }));
             }
             if let Some(list) = parsed_zones {
                 n.ns.firewall_zones = list;
@@ -3691,6 +3726,15 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
     ENV.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn bond_mode(mode: &str) -> anyhow::Result<Option<BondMode>> {
+    Ok(match mode.trim() {
+        "lacp" => Some(BondMode::Lacp),
+        "active-backup" => Some(BondMode::ActiveBackup),
+        "off" => None,
+        other => anyhow::bail!("Okänt läge \"{other}\": välj lacp, active-backup eller off."),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3881,7 +3925,7 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes[0].switch.stp && t.nodes[0].switch.rstp);
-        assert!(apply(&mut t, json!({"op": "set_switch", "name": "br1", "rstp": true})).is_err());
+        apply(&mut t, json!({"op": "set_switch", "name": "br1", "rstp": true})).unwrap();
         assert!(
             apply(
                 &mut t,
@@ -4141,6 +4185,21 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("Okänd avbild"), "{e}");
+    }
+
+    #[test]
+    fn set_device_satter_nat66_och_ipv6_portar() {
+        let mut t = Topology::default();
+        apply(&mut t, json!({"op": "add_device", "kind": "Router", "name": "r"})).unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r", "nat_iface": "eth1", "nat66": true,
+                   "forward_ports": ["8080:tcp:[fd00::10]:80"]}),
+        )
+        .unwrap();
+        let r = node(&t, "r");
+        assert!(r.ns.nat66);
+        assert_eq!(r.ns.forwards[0].to, "fd00::10");
     }
 
     #[test]
@@ -5433,6 +5492,9 @@ mod tests {
             json!({"bgp_router_id": "x"}),
             json!({"bgp_neighbors": [{"address": "x", "remote_as": 1}]}),
             json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 0}]}),
+            json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 1, "password": "a b"}]}),
+            json!({"bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 1,
+                "rules_in": [{"community": "fel"}]}]}),
             json!({"bgp_networks": ["10.0.0.0/33"]}),
             json!({"rip_ifaces": [{"iface": "eth0\nx"}]}),
             json!({"bgp": false, "bgp_asn": 2}),
@@ -6277,6 +6339,11 @@ mod server_limit_tests {
 
         stop.store(true, Ordering::SeqCst);
         let server = h.join().unwrap();
+        // Klienten får svaret strax innan servern lämnar tillbaka platsen.
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while server.clients() > 0 && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(server.clients(), 0);
         drop(server);
         cleanup(&path);

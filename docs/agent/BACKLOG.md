@@ -977,19 +977,44 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   1.62.0 med en låtsasmodell i lägena approve och smart_approve, mot en riktig modell via OpenScale på
   kommandoraden och i panelen: ritade, byggde efter godkännande och testade ett riktigt nät under Xvfb. Inte
   provat: systemagenten i ett riktigt LFS-bygge, andra tjänster än OpenScale.
-- [ ] (claimed: claude) NAT för IPv6 i Linux-routern.
+- [x] NAT för IPv6 i Linux-routern.
   Maskering av IPv6 ut genom WAN och portvidarebefordran till en intern IPv6-adress. Avstängt från början. Spårningen,
   paketvyn, standardbrandväggen och liveinfon räknar med översättningen. Riktigt test där servern ser routerns adress.
-- [ ] (claimed: claude) 802.1X på ett bond i Open vSwitch.
+  Klart: `NsConfig::nat66` och IPv6-adresser i `forwards` (`src/nat.rs`, tabellen `ip6 natlabb`), inspektor, CLI/MCP
+  (`nat66`, `[adress]:port`), validering, spårning, paketflöde, liveinfo och rapport. Gränser: ingen hairpin (som för
+  IPv4), IPv6-vidarebefordran gäller bara paket till routerns egen adress, länklokala mål går inte, path MTU genom
+  routern är inte provat. `tests/real_nat6.rs` körde och gick igenom i VM.
+- [x] 802.1X på ett bond i Open vSwitch.
   Alla kablar i bondet är spärrade tills datorn har loggat in, och öppnas och stängs tillsammans. LACP måste gå fram
   före inloggningen. Riktigt test med rätt och fel lösenord och en kabel som dras ur efter inloggningen.
-- [ ] (claimed: claude) Länkaggregering mot två switchar (MLAG).
+  Klart: varje kabel i bondet får egna `netdev`-kedjor och OpenFlow-flöden med gemensamma mängder, ett
+  veth-par och en `hostapd` per bond, och LACP släpps fram före inloggningen. Linuxbryggan spärrar bondet
+  självt. `tests/real_dot1x_bond.rs` (LACP och aktiv/reserv i båda slagen av switch, LACP i användarläge),
+  `real_dot1x` och `real_bond` kördes i VM utan `SKIPPAR`. Begränsningar: MLAG-grupper ingår inte, och
+  med fler än två kablar i aktiv/reserv kan ändarna välja olika reserv (bondet även utan 802.1X).
+- [x] Länkaggregering mot två switchar (MLAG).
   En enhet kopplas med LACP eller aktiv/reserv till två switchar som uppträder som en. Trafiken fortsätter när en kabel
   eller en hel switch går ner, utan loop och utan dubbla ramar. Riktigt test av båda fallen.
-- [ ] (claimed: claude) RSTP på Linuxbryggor.
+  Klart: en enhet mot två switchar med LACP (Linux-switchar) eller aktiv/reserv, via `Link::mlag`, `src/mlag.rs`,
+  inspektorn, MCP `set_mlag`, mallen `mlag` och rapporten. `tests/real_mlag.rs` har körts i VM (6.8 och 7.3.10). Gränser: inte
+  LACP mot Open vSwitch, inte STP/RSTP, 802.1X eller port security på de portarna, ingen split-brain-hantering, en
+  brygga som stängs av med länkarna kvar märks inte, och dubbla ramar kan komma när en kabel just kopplats in.
+- [x] RSTP på Linuxbryggor.
   Kärnan har bara STP. En egen RSTP-tjänst i Nätlabb styr portarna, samarbetar med RSTP i Open vSwitch och låter
   spärrade portar vara stängda även om tjänsten dör. Riktigt test där en länk dras ur och trafiken är tillbaka inom
   några sekunder.
-- [ ] (claimed: claude) Lösenord och route-maps för BGP.
+  Klart: tillståndsmaskinen i `src/rstp.rs` (802.1D-2004, simulerade nät) och tjänsten `natlabb rstpd` i
+  `src/rstpd.rs`, spärr i nftables, övergång till STP mot STP-grannar, liveinfo, CLI/MCP, README.
+  Avsteg: öppna portar har 3 s livstid, så att en död tjänst stänger bryggan mot andra switchar i stället
+  för att bli en loop. Begränsningar: ingen inställbar kantport, kort loop möjlig om roten helt försvinner
+  (som i RSTP i allmänhet), ingen MSTP/PVST. `tests/real_rstp.rs` (4 test, även mot Open vSwitch och kärnans
+  STP) kördes i VM utan `SKIPPAR`; avbrottet efter en urdragen kabel var 1 till 1,5 s. GUI inte sett i ett fönster.
+- [x] Lösenord och route-maps för BGP.
   Ett lösenord per granne (TCP MD5) och route-maps med prefixlistor in och ut per granne: tillåt eller neka, sätt local
   preference, MED, AS-path prepend och community. Modellen i `src/routing.rs` räknar med dem. Riktigt test mot FRR.
+  Klart: `src/bgppol.rs` (lösenord, regler med prefix/ge/le, community, local preference, MED, prepend),
+  `src/frr.rs`, modellen i `src/routing.rs`, inspektor, liveinfo (lösenord ja/nej och antal regler),
+  CLI/MCP, maskering, rapport och journal, README och `tests/real_bgp_policy.rs` (kördes i VM).
+  Begränsningar: live-vyn har ingen BGP-tabell, så communities, local preference och MED visas inte där;
+  liveinfons lösenord och regler kommer ur ritningen. Lösenordet står i labbfilen och det exporterade
+  skriptet. Gränssnittet är inte provat för hand och FRR 10 inte provat.

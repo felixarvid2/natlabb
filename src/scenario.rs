@@ -1242,6 +1242,7 @@ fn nat_cands(t: &Topology) -> Vec<Cand> {
         let bn = b.node_mut(n.id).unwrap();
         bn.ns.nat_iface.clear();
         bn.ns.firewall = false;
+        bn.ns.nat66 = false;
         out.push(Cand {
             broken: b,
             h2,

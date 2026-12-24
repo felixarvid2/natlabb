@@ -100,10 +100,33 @@ Adresser, VLAN, DHCP och undergränssnitt ligger på bondet (det tas från den f
 - I ett byggt nät visar kabelns panel vilka kablar som bär trafik just nu.
 - Stäng av en kabel (kryssrutan på ett av gränssnitten, eller `ip link set <port> down`) så fortsätter trafiken på de andra. Att ändra bondet eller en av dess kablar bygger om hela bondet.
 - CLI och MCP: `{"op":"set_bond","a":"sw1","b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
-- Begränsningar: virtuella maskiner, Azure-VM:ar och befintliga gränssnitt kan inte ingå, inte heller switchportar med port security, och ett bond kan inte gå mot två olika switchar (ingen MLAG).
+- Begränsningar: virtuella maskiner, Azure-VM:ar och befintliga gränssnitt kan inte ingå, inte heller switchportar med port security. Mot två olika enheter går bondet bara när de två är switchar, se nedan.
 - Kräver kärnmodulen `bonding` (på vissa Ubuntu-kärnor i `linux-modules-extra-...`) utom mellan två Open vSwitch.
 
 Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en server i aktiv/reserv. Riktigt test i `tests/real_bond.rs` bygger båda lägena i Linux-bryggor och Open vSwitch, drar ur kablarna en i taget och kontrollerar att pingen går fram.
+
+### Mot två switchar (MLAG)
+
+En dator, router eller switch kan bonda kablar till **två** switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. Markera en av kablarna och välj i **Mot två switchar** vilken kabel den ska slås ihop med. De två switcharna behöver en kabel (eller ett bond) direkt mellan sig. Mallen **Länkaggregering mot två switchar** har en server med LACP och en dator på varje switch.
+
+- **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går bara med Linux-switchar utan STP.
+- **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln.
+- Panelen för en av kablarna visar vilka kablar som bär trafik på enheten och på switcharna.
+- CLI och MCP: `{"op":"set_mlag","device":"srv1","switch_a":"sw1","switch_b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
+
+Vid fel väljer filtret hellre att släppa fram: dör vaktslingan går posterna ut efter tio sekunder. Då, och under bråkdelen av en sekund när en kabel just kommit tillbaka, kan enheten få dubbla ramar. En loop kan det aldrig bli, eftersom enheten inte skickar vidare mellan sina egna bondkablar.
+
+Stöds inte:
+
+- Fler än två switchar i en grupp, eller två switchpar mot varandra.
+- LACP med Open vSwitch som en av de två switcharna.
+- STP eller RSTP på de två switcharna tillsammans med LACP.
+- 802.1X och port security på switcharnas portar i gruppen eller mellan dem.
+- Går kabeln mellan switcharna sönder når deras datorer inte varandra, och en del av enhetens trafik kan hamna på fel switch.
+- En switch räknas som nere när dess länk eller bond går ner. Stängs bara bryggan av (`ip link set sw1 down`) med länkarna kvar märker enheten ingenting.
+- Mellan datorer på var sin switch flödas trafiken (porten mellan switcharna lär sig inget).
+
+Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere och en död vaktslinga.
 
 ## Spanning tree
 
@@ -111,16 +134,24 @@ Kryssa i **Spanning tree (STP)** på en switch. Då går det också att sätta:
 
 - **Bryggprioritet** (0 till 61440 i steg om 4096). Switchen med lägst prioritet blir rot.
 - **Forward delay** (4 till 30 sekunder, standard 15). Med 4 sekunder öppnar portarna snabbt i ett labb.
-- **Rapid spanning tree (RSTP)**, bara i Open vSwitch. Linuxbryggan har bara STP.
+- **Rapid spanning tree (RSTP)**, i Open vSwitch och på Linuxbryggor. En ny väg tar några sekunder i stället för en halv minut.
 - Per port: **STP-kostnad** och **STP-prioritet**.
 
 I ett byggt nät visar switchens panel rotbryggan och varje ports tillstånd, och spärrade portar markeras på ritytan.
 
 En ring av switchar utan spanning tree ger en broadcaststorm på din egen dator. Nätlabb varnar för den, spårningen säger att inget kommer fram och kablarna i ringen stryps till 1 Mbit/s när nätet byggs (kräver kärnmodulen `sch_netem`). En Open vSwitch utan STP skickar inte vidare de andras BPDU:er, så en ring med en sådan i räknas också som oskyddad.
 
+### RSTP på Linuxbryggor
+
+Kärnans brygga har bara STP, så med RSTP ikryssat kör Nätlabb en egen tjänst per brygga (`natlabb rstpd`, som root). Den talar 802.1w med de andra switcharna, också med Open vSwitch, och går över till STP mot en granne som bara kan det. Spärren är en nftables-tabell (`bridge natlabb_rstp_<id>`): bara portar i tabellens mängd får ta emot och skicka ramar, och `bridge link` visar en spärrad port som `listening`. Ett träd delas av alla VLAN.
+
+Dör tjänsten förblir spärrade portar stängda, och efter tre sekunder stängs även bryggans portar mot andra switchar, så att grannarna kan räkna om utan att det blir en loop. Portar mot datorer ligger kvar. Bygg om switchen för att starta tjänsten igen.
+
+Begränsningar: en tyst port blir kantport och öppnar efter tre sekunder bara om den aldrig har hört en BPDU sedan länken kom upp; det går inte att ställa in kantport för hand. Försvinner rotbryggan helt kan RSTP, som i riktiga switchar, ge en kort loop medan gammal information om roten går runt. Ingen PVST eller MSTP. Ändrad portkostnad startar om tjänsten, och portarna är stängda några sekunder.
+
 CLI och MCP: `{"op":"set_switch","name":"sw1","stp":true,"priority":4096,"forward_delay":4}` (och `rstp`), samt `stp_cost` och `stp_priority` i `set_interface`.
 
-Mallen **Spanning tree i en triangel** visar det, och felsökningsuppdraget **Loop utan STP** stänger av STP eller kopplar in en kabel för mycket. Riktigt test i `tests/real_stp.rs`.
+Mallen **Spanning tree i en triangel** visar det, och felsökningsuppdraget **Loop utan STP** stänger av STP eller kopplar in en kabel för mycket. Riktiga tester i `tests/real_stp.rs` och `tests/real_rstp.rs`.
 
 ## Enhetstyper
 
@@ -726,18 +757,29 @@ utanför ser då routerns WAN-adress i stället för datorernas privata adresser
 tillbaka. Utan NAT syns de privata adresserna utåt, och ett nät som saknar rutt tillbaka kan
 inte svara.
 
+**IPv6** har en egen tabell (`table ip6 natlabb`). IPv6 behöver normalt ingen NAT; maskeringen är
+till för labbar och för när leverantören inte ger något prefix. Kryssrutan **Maskera IPv6 (NAT66)**
+är avstängd från början och maskerar IPv6 ut genom samma WAN-gränssnitt, så att servrarna utanför
+ser routerns IPv6-adress. Den fungerar också i ett nät med bara IPv6. Routern behöver en IPv6-adress
+på WAN-gränssnittet, och IPv6 ska vara på i routern.
+
 **Standardbrandväggen** släpper igenom etablerade förbindelser och trafik inifrån och nekar allt
 annat in från WAN. Vill du nå en dator bakom routern utifrån lägger du till en
 **portvidarebefordran**: en port på WAN-sidan skickas (DNAT) till en intern adress och port.
 Bara trafik som portvidarebefordran har skrivit om släpps in från WAN; en direkt anslutning till
-den interna adressen nekas.
+den interna adressen nekas. Adressen får vara IPv6 (inte länklokal). Då skrivs regeln i
+`ip6`-tabellen, gäller bara paket till routerns egen adress och fungerar även utan NAT66. ICMPv6
+om för stora paket (path MTU) släpps igenom som relaterad trafik, och grannupptäckten påverkas inte.
+Samma port kan vidarebefordras en gång för IPv4 och en gång för IPv6. Varken IPv4 eller IPv6 har
+hairpin (en dator bakom routern når inte tjänsten genom routerns WAN-adress).
 
 Felsökningen (**Följ vägen**) och **Paketflöde** räknar med NAT. När en dator bakom routern
 pingar utåt visar stegen att källadressen byts mot WAN-adressen (masquerade), och svaret hittar
 tillbaka till datorns privata adress. När någon utifrån pingar en vidarebefordrad port skrivs
 måladressen om (DNAT) innan paketet går vidare till den interna adressen. En ping till
 routerns WAN-adress utan portvidarebefordran får ett fynd om att ingen port vidarebefordras, och en
-direkt anslutning till en intern adress från WAN stannar vid standardbrandväggen.
+direkt anslutning till en intern adress från WAN stannar vid standardbrandväggen. Detsamma gäller
+IPv6 med NAT66 och IPv6-portvidarebefordran.
 
 Panelen har **WAN-gränssnitt**, kryssrutan **Standardbrandvägg** och en tabell
 **Portvidarebefordran** med protokoll (TCP eller UDP), WAN-port, adressen bakom routern och
@@ -756,10 +798,11 @@ exempel se ut så här:
 ```
 
 En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `nat_iface`
-(WAN-gränssnittet; en tom sträng tar bort det), `firewall` (standardbrandväggen) och
-`forward_ports` (portvidarebefordran, som ersätter listan). En portvidarebefordran skrivs som
-`"WAN-port:protokoll:intern adress:intern port"`, t.ex. `"8080:tcp:10.0.0.10:80"`. Formen
-kontrolleras innan något ändras: protokollet är `tcp` eller `udp`, adressen en IPv4-adress och
+(WAN-gränssnittet; en tom sträng tar bort det), `firewall` (standardbrandväggen),
+`nat66` (maskering av IPv6) och `forward_ports` (portvidarebefordran, som ersätter listan). En portvidarebefordran skrivs som
+`"WAN-port:protokoll:intern adress:intern port"`, t.ex. `"8080:tcp:10.0.0.10:80"` eller
+`"8080:tcp:[fd00:10::10]:80"` (IPv6 inom hakparenteser). Formen
+kontrolleras innan något ändras: protokollet är `tcp` eller `udp`, adressen en IPv4- eller IPv6-adress och
 portarna 1-65535, så att en felformad rad lämnar ändringen orörd. Fälten gäller en nod med egen
 namnrymd, som Linux-routern.
 
@@ -767,9 +810,12 @@ Reglerna skrivs med nftables i routerns namnrymd, i tabellen `natlabb`, och läs
 byggs. Tabellen töms före den skrivs, så en omstart inte dubblerar reglerna. Nodens egen
 **Brandvägg (nftables)**-text ligger kvar i egna tabeller och rörs inte. Valideringen före
 bygget varnar för ett WAN-gränssnitt som inte finns på noden, för en brandvägg utan WAN, för en
-port utan WAN-port och för ett mål som inte är en giltig IPv4-adress. Riktigt test i
+port utan WAN-port, för ett mål som inte är en giltig IPv4- eller IPv6-adress, för NAT66 utan
+IPv6-adress på WAN och för en IPv6-vidarebefordran till ett nät som inte ligger bakom routern.
+Riktigt test i
 `tests/real_nat.rs`: en dator bakom NAT når en server utanför, servern ser routerns WAN-adress,
 portvidarebefordran når webbservern bakom routern och brandväggen nekar annan trafik in från WAN.
+`tests/real_nat6.rs` gör detsamma för IPv6, i dual stack och med bara IPv6.
 
 Den virtuella brandväggens zoner och regler (nodens `firewall_zones` och `firewall_rules`) skrivs
 i en egen tabell `natlabb_fw` i samma namnrymd. Etablerade och relaterade förbindelser släpps
@@ -783,7 +829,8 @@ stoppas, och räknarna för båda reglerna ökar.
 Liveinfon för en Linux-router har **NAT-tabell** med reglerna per kedja, lästa ur
 `nft list table ip natlabb`, och **Aktiva förbindelser**, lästa ur `conntrack -L` i routerns
 namnrymd. Förbindelserna visar den privata adressen bakom routern och den maskerade adressen som
-andra sidan ser. Förbindelserna kräver paketet `conntrack`; utan det visar liveinfon att
+andra sidan ser. Har routern en `ip6`-tabell visas även den (`nft list table ip6 natlabb`) och
+IPv6-förbindelserna (`conntrack -L -f ipv6`). Förbindelserna kräver paketet `conntrack`; utan det visar liveinfon att
 avläsningen inte gick.
 
 ## Brandvägg
@@ -869,6 +916,25 @@ Båda sidor måste ange varandra som granne med rätt AS-nummer. Samma AS som de
 
 Grannens adress får vara IPv6 (inte länklokal). En IPv4-granne bär bara IPv4-nät och en IPv6-granne bara IPv6-nät, så för dual stack anger du en granne av varje sort. IPv6-nät under `networks` (`fd00:1::/64`) och omfördelningen av anslutna nät och OSPF(v3) gäller då i IPv6-familjen.
 
+#### Lösenord och regler per granne
+
+```json
+{ "address": "10.0.12.2", "remote_as": 65002, "password": "hemligt-123",
+  "rules_in": [
+    { "action": "deny", "prefixes": [ { "prefix": "10.9.0.0/16", "le": 24 } ] },
+    { "community": "65002:1", "local_pref": 200 },
+    {}
+  ],
+  "rules_out": [ { "prepend": 2, "med": 50, "set_communities": [ "65001:7" ], "additive": true } ] }
+```
+
+- **Lösenord** (TCP MD5) är högst 80 synliga ASCII-tecken utan mellanslag och citattecken, och måste vara samma på båda sidor, annars kommer sessionen inte upp. Kärnan behöver `CONFIG_TCP_MD5SIG`. Lösenordet visas inte i förhandsgranskningen, journalen, loggar, rapporten eller för AI-assistenten, och FRR:s konfiguration får bara läsas av root och `frr`. Som andra lösenord står det i labbfilen och i det exporterade skriptet.
+- **Regler** för det som tas emot (`rules_in`) och skickas (`rules_out`) prövas i ordning; den första som matchar avgör. **Har en lista regler nekas allt som ingen regel tillåter** (`{}` tillåter allt). En tom lista ger ingen route-map, och då blir konfigurationen som förut.
+- En regel matchar prefix (IPv4 eller IPv6, med `ge` och `le` för längden; utan dem exakt längd) och eventuellt en community (`AA:NN`, `no-export` eller `no-advertise`). Den kan sätta local preference, MED, lägga till det egna AS-numret 1-10 gånger i AS-vägen och sätta communities (`additive` behåller de gamla). En regel med IPv6-prefix gäller bara IPv6-grannar och tvärtom, en utan prefix gäller båda.
+- Nätlabb skapar namnen på route-maps, prefixlistor och community-listor (`NL-1-IN`, `NL-1-OUT` för första grannen).
+
+I inspektorn finns **Lösenord och regler** under grannarna, och **BGP-sessioner** visar om grannen har lösenord och hur många regler den har enligt ritningen. Modellen för det obyggda nätet följer reglerna, `no-export` och `no-advertise` och jämför local preference, AS-vägens längd och MED (mellan vägar från samma AS).
+
 ### RIP
 
 ```json
@@ -884,9 +950,9 @@ Varje nod startar bara de demoner den behöver, och protokollen kan köras bredv
 
 Validatorn varnar för delade router-id, olika area eller hello-tid på samma nät, gränssnitt som inte finns, avstängd vidarebefordran och BGP-grannar som inte kan komma upp.
 
-**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar, för IPv4 och IPv6 var för sig (nästa hopp visas som grannens vanliga adress, medan kärnan använder den länklokala). Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen, route-maps eller lösenord.
+**Innan nätet är byggt** räknar Felsök, Följ vägen, Academy och uppdragen ut vad protokollen skulle ge: OSPF med kostnader och areor, RIP med antalet routrar och BGP med AS-vägar, för IPv4 och IPv6 var för sig (nästa hopp visas som grannens vanliga adress, medan kärnan använder den länklokala). Statiska rutter går före, och är nätet byggt och avläst gäller kärnans rutter. Modellen räknar inte med brandväggsregler som stoppar protokollen. Den jämför inte origin, och utan regler som skiljer vägarna åt kan FRR välja den äldsta av två lika bra eBGP-vägar medan modellen väljer lägst router-id.
 
-Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen. `tests/real_routing6.rs` gör motsvarande för OSPFv3, RIPng och BGP över IPv6, i dual stack och med bara IPv6.
+Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre routrar i en triangel lär sig varandras nät med OSPF och med RIP, och trafiken går den andra vägen när en länk stängs av. Ett BGP-test kopplar eBGP och iBGP och kontrollerar att fel AS-nummer fäller sessionen. `tests/real_routing6.rs` gör motsvarande för OSPFv3, RIPng och BGP över IPv6, i dual stack och med bara IPv6. `tests/real_bgp_policy.rs` provar lösenord (rätt och fel), nekade prefix in och ut, local preference, prepend, MED och `no-export` mot FRR, även över IPv6, och jämför med modellen.
 
 Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 
@@ -921,7 +987,7 @@ I terminalen: `sudo natlabb mac FIL SWITCH` och `natlabb routes FIL ENHET`. Som 
 Nätlabb stänger av IPv6 i varje enhet som standard, så att fångsterna blir rena. Ta bort **Stäng av IPv6** i inspektorn för varje dator och router som ska använda IPv6. Skriv sedan adresserna med prefix på gränssnitten (`fd00:10::5/64`), eventuellt tillsammans med en IPv4-adress (dual stack), och routerns adress i fältet **IPv6-gateway**. Statiska rutter skrivs som för IPv4; mål och nästa hopp ska vara av samma slag.
 
 - Routrar med vidarebefordran på skickar vidare båda familjerna. Adresserna går att använda direkt efter bygget (grannkontrollen DAD är avstängd i labbet).
-- Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. NAT och portvidarebefordran finns bara i IPv4; standardbrandväggen nekar IPv6 in från WAN.
+- Brandväggens zoner och regler gäller även IPv6 (egna `ip6`-tabeller). Regler med en IPv4-adress gäller bara IPv4, och tvärtom. Standardbrandväggen nekar IPv6 in från WAN utom vidarebefordrade portar. Portvidarebefordran kan gå till en IPv6-adress, och IPv6 kan maskeras (NAT66) om du slår på det, se [Linux-router](#linux-router-nat-och-brandvägg).
 - **Följ vägen**, **Sök fel** och paketflödet hanterar båda familjerna. För IPv6 visas grannupptäckten (ND) i stället för ARP. Har en enhet IPv6-inställningar medan IPv6 är avstängt varnar Nätlabb, med en knapp som slår på det.
 - **Annonser och DHCPv6:** på routern, under **IPv6: annonser och DHCPv6**, väljer du gränssnitt och SLAAC eller DHCPv6 (gränssnittet behöver en adress med /64). På datorns gränssnitt väljer du **IPv6 automatiskt**. Mallen **Dual stack** visar SLAAC. I CLI/MCP: `router_advertisements` i `set_device` och `auto6` i `set_interface`.
 - DHCPv6-klienten är `dhclient -6` med samma hjälpprocess som för IPv4. Ett lån som servern tar tillbaka i förtid (NAK eller release) ligger kvar tills det går ut eller ersätts.
@@ -1053,12 +1119,12 @@ Så här fungerar det:
 - `hostapd` körs där, och `tc` flyttar bara portens EAPOL-ramar dit. En nftables-tabell (`bridge natlabb_1x_<id>`) kastar allt annat till och från porten tills inloggningen är godkänd, och öppnar den då för datorns MAC-adress. Utan adress, server eller `hostapd` förblir porten spärrad. En vaktslinga frågar `hostapd` två gånger i sekunden och håller öppningen vid liv i 30 sekunder i taget, så porten stängs även om `hostapd` eller slingan dör.
 - I Open vSwitch går trafiken förbi bryggans nftables-hakar. Där ligger spärren i stället på portens eget gränssnitt (`netdev natlabb_1x_<id>`, en kedja in och en ut), så att inte heller flödad eller inlärd trafik når en spärrad port. Dessutom läggs OpenFlow-flöden med en egen kaka som kastar allt från porten och släpper in den godkända adressen i 30 sekunder i taget. Managementbenet är en accessport i bryggan, och `hostapd` kopplas aldrig in i den.
 - Med Open vSwitch i användarläge (utan kärnmodulen) läser switchen ramarna före nftables, och då är det flödena som spärrar inkommande trafik. Bryggan får `fail_mode=secure`, så den öppnas inte om `ovs-vswitchd` startas om, men den måste då byggas om för att skicka trafik igen (en ändring av 802.1X lägger tillbaka 802.1X-flödena, inte port security). Att slå på eller av 802.1X på en sådan switch bygger om hela bryggan.
-- 802.1X går inte på ett länkaggregat (bond) i Open vSwitch.
+- På ett länkaggregat (bond) spärras alla kablar, och de öppnas och stängs tillsammans. Kryssa i 802.1X på bondets första kabel: switchen får en `hostapd` per bond och datorn loggar in på bondets gränssnitt. I en Linuxbrygga spärras bondet självt. I Open vSwitch har bondet ingen enhet i kärnan, så varje kabel får egna kedjor och flöden med gemensamma mängder, och EAPOL från switchen skickas ut på alla kablar. Före inloggningen går bara EAPOL fram, och i ett LACP-bond även LACP (ethertype `0x8809` till `01:80:c2:00:00:02`), som bondet behöver för att komma upp. Ändras bondets kablar byggs bondet och spärren om och datorn loggar in på nytt. Med fler än två kablar i aktiv/reserv kan ändarna välja olika reservkabel när den första går ner; det gäller bondet även utan 802.1X.
 - Datorn loggar in med `wpa_supplicant` (PEAP med MSCHAPv2). Serverns certifikat är nytt för varje bygge och kontrolleras inte.
 - Port security kan vara på samtidigt. Spärren ligger före, så en dator som inte loggat in lärs inte in.
 - När kabeln är markerad visas portens läge och datorns inloggningslogg. RADIUS-loggen visas under tjänsten.
 
-En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktigt test i `tests/real_dot1x.rs`.
+En ändring av 802.1X bygger om hela 802.1X-delen, så alla loggar in igen. Efter en nekad inloggning dröjer nästa försök omkring en minut. En AI-assistent sätter fälten med `dot1x_address`, `dot1x_server`, `dot1x_secret`, `dot1x_vlan`, `service_radius_secret`, `service_accounts` och `set_interface` med `dot1x`, `dot1x_identity` och `dot1x_password`. Mallen **802.1X med RADIUS** har en dator med rätt lösenord och en med fel. Kräver `freeradius`, `openssl`, `hostapd` och `wpasupplicant`. Riktiga test i `tests/real_dot1x.rs` och `tests/real_dot1x_bond.rs`.
 
 ## Mallar
 
@@ -1081,6 +1147,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
+| mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |

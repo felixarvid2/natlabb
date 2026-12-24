@@ -101,8 +101,9 @@ fn client_gets_address_and_default_route() {
     end(&mut new, l, pc).mtu = Some(1400);
     lab.apply_diff(&t, &new);
     wait("en adress efter ombygget", || addr().contains("inet 10.63.1.1"));
-    assert_eq!(procs::with_arg(&pid).len(), 1);
-    assert_eq!(procs::with_arg(&helper).len(), 1);
+    // dhclient delar på sig en kort stund när den får ett lån, så vänta in den.
+    wait("en enda dhclient", || procs::with_arg(&pid).len() == 1);
+    wait("en enda hjälpslinga", || procs::with_arg(&helper).len() == 1);
 
     // Rivningen hittar processerna även utan pid-filerna.
     std::fs::remove_file(&pid).unwrap();

@@ -19,6 +19,7 @@ use crate::ids;
 use crate::ipsec;
 use crate::ldap;
 use crate::mail;
+use crate::mlag;
 use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
     VlanMode, Vxlan, is_v6,
@@ -27,6 +28,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::radius;
+use crate::rstpd;
 use crate::services;
 use crate::stp;
 use crate::syslog;
@@ -660,7 +662,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .into_iter()
         .filter(|g| sel.link(g.primary()))
         .collect();
-    let bonded: HashSet<LinkId> = bonds.iter().flat_map(|g| g.links.iter().copied()).collect();
+    // Kabeländarna som går in i ett bond (switchens portar i aktiv/reserv mot
+    // två switchar gör det inte).
+    let bonded_ends: HashSet<(LinkId, NodeId)> = bonds
+        .iter()
+        .flat_map(|g| bond::parts(phys, g))
+        .flat_map(|p| p.links.into_iter().map(move |l| (l, p.node)))
+        .collect();
 
     // Containrar som Nätlabb skapar (befintliga kopplas bara in, se "Namnrymder").
     let mut c = Vec::new();
@@ -734,6 +742,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let extra = stp::bridge_args(&n.switch);
                 a.extend(extra.iter().map(String::as_str));
                 c.push(cmd(&a));
+                // RSTP:s spärr finns innan några portar kopplas in.
+                if rstpd::applies(n) {
+                    c.push(cmd(&["nft", &rstpd::script(n.id, &n.name)]));
+                }
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
             NodeKind::OvsSwitch => {
@@ -786,7 +798,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // 802.1X-portarna spärras innan kablarna kopplas in, även om inloggningen
     // inte kan startas.
     if sel.dot1x {
-        steps.extend(step("802.1X-spärr", dot1x_guard(t, NodeKind::Switch)));
+        steps.extend(step("802.1X-spärr", dot1x_guard(phys, NodeKind::Switch)));
+    }
+
+    // MLAG-filtret läggs också före kablarna, så att inget kommer fram dubbelt.
+    if sel.mlag {
+        steps.extend(step("MLAG-filter", mlag_filter(phys)));
     }
 
     // Azure: WireGuard och VXLAN, som sedan placeras som en TAP under "Kablar".
@@ -834,21 +851,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 }
                 c.push(cmd_v(argv));
                 // Ett bonds gränssnitt får sina inställningar på bondet.
-                if bonded.contains(&l.id) {
-                    continue;
+                for (p, e) in [(pa, a), (pb, b)] {
+                    if !bonded_ends.contains(&(l.id, e.node)) {
+                        ifaces.push(KIface {
+                            ns: p.ns,
+                            name: p.ifname,
+                            cfg: &e.iface,
+                            node: e.node,
+                        });
+                    }
                 }
-                ifaces.push(KIface {
-                    ns: pa.ns,
-                    name: pa.ifname,
-                    cfg: &a.iface,
-                    node: a.node,
-                });
-                ifaces.push(KIface {
-                    ns: pb.ns,
-                    name: pb.ifname,
-                    cfg: &b.iface,
-                    node: b.node,
-                });
             }
             LinkKind::Single { owner, single } => {
                 let Some(p) = t.placement(owner, single) else {
@@ -894,28 +906,38 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Bond: enheten skapas (eller Open vSwitchs egen bond-port), och kablarna
     // läggs in medan de är nere.
     let mut c = Vec::new();
+    // Kablarna i ett spärrat bond i Open vSwitch slås på efter sina flöden.
+    let guarded: HashSet<String> = if sel.dot1x {
+        t.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::OvsSwitch)
+            .flat_map(|n| dot1x::port_devices(phys, n))
+            .flat_map(|p| p.devs)
+            .collect()
+    } else {
+        HashSet::new()
+    };
     for g in &bonds {
-        let Some(l) = t.link(g.primary()) else {
-            continue;
-        };
-        for node in [g.a, g.b] {
-            let (Some(n), Some((ep, peer))) = (t.node(node), l.ends_for(node)) else {
+        for part in bond::parts(phys, g) {
+            let node = part.node;
+            let Some((ep, _)) = phys.link(part.primary()).and_then(|l| l.ends_for(node)) else {
                 continue;
             };
-            let Some(p) = t.placement(ep, peer) else {
+            let Some(n) = t.node(node) else {
                 continue;
             };
-            let ns = p.ns.as_deref();
+            let name = bond::iface_name(phys, node, part.primary());
+            let ns = n.netns();
             let members = bond::members(phys, g, node);
             if n.kind == NodeKind::OvsSwitch {
-                c.push(cmd_v(ovs_add_bond(&n.name, &p.ifname, &members, g.mode, ep)));
+                c.push(cmd_v(ovs_add_bond(&n.name, &name, &members, g.mode, ep)));
                 if let Some(m) = ep.iface.mtu {
                     for (dev, _) in &members {
                         c.push(cmd(&["ip", "link", "set", dev, "mtu", &m.to_string()]));
                     }
                 }
             } else {
-                let mut a = vec!["ip", "link", "add", "name", &p.ifname, "type", "bond", "mode"];
+                let mut a = vec!["ip", "link", "add", "name", &name, "type", "bond", "mode"];
                 match g.mode {
                     BondMode::Lacp => a.extend([
                         "802.3ad",
@@ -928,16 +950,21 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     ]),
                     BondMode::ActiveBackup => a.extend(["active-backup", "miimon", "100"]),
                 }
+                // De två switcharna uppträder som en mot enheten.
+                let (mac, key) = (mlag::system_mac(g), mlag::port_key(g).to_string());
+                if g.second.is_some() && g.mode == BondMode::Lacp && node != g.a {
+                    a.extend(["ad_actor_system", &mac, "ad_user_port_key", &key]);
+                }
                 c.push(in_ns(ns, &a));
                 for (dev, _) in &members {
-                    c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &p.ifname]));
+                    c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &name]));
                 }
                 // Båda sidor måste välja samma kabel, annars kastar den ena
                 // det den andra skickar.
                 if let (BondMode::ActiveBackup, Some((first, _))) = (g.mode, members.first()) {
                     c.push(in_ns(
                         ns,
-                        &["ip", "link", "set", &p.ifname, "type", "bond", "primary", first],
+                        &["ip", "link", "set", &name, "type", "bond", "primary", first],
                     ));
                 }
             }
@@ -948,46 +975,48 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 {
                     c.push(ign(in_ns(ns, &["ethtool", "-K", dev, "tx", "off"])));
                 }
-                if *up {
+                if *up && !(ns.is_none() && guarded.contains(dev)) {
                     c.push(in_ns(ns, &["ip", "link", "set", dev, "up"]));
                 }
             }
         }
     }
-    // Bondens gränssnitt ställs in som vilken kabelände som helst. I Open
-    // vSwitch finns ingen enhet i kärnan för bondet, bara porten ovan.
-    for l in t
-        .links
+    // Bondens gränssnitt ställs in som vilken kabelände som helst, med
+    // inställningarna på bondets första kabel. I Open vSwitch finns ingen enhet
+    // i kärnan för bondet, bara porten ovan.
+    let bond_ifaces: Vec<(NodeId, String, crate::model::Iface)> = bonds
         .iter()
-        .filter(|l| sel.link(l.id) && bonded.contains(&l.id))
-    {
-        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
-            if bond::is_ovs(t, ep.node) {
-                continue;
-            }
-            if let Some(p) = t.placement(ep, peer) {
-                ifaces.push(KIface {
-                    ns: p.ns,
-                    name: p.ifname,
-                    cfg: &ep.iface,
-                    node: ep.node,
-                });
-            }
-        }
+        .flat_map(|g| bond::parts(phys, g))
+        .filter(|p| !bond::is_ovs(t, p.node))
+        .filter_map(|p| {
+            let (ep, _) = phys.link(p.primary())?.ends_for(p.node)?;
+            let mut cfg = ep.iface.clone();
+            cfg.name = bond::iface_name(phys, p.node, p.primary());
+            // Bondet är uppe så länge någon av dess kablar är det.
+            cfg.up = p
+                .links
+                .iter()
+                .any(|id| phys.link(*id).is_some_and(|l| l.a.iface.up && l.b.iface.up));
+            Some((p.node, cfg.name.clone(), cfg))
+        })
+        .collect();
+    for (node, name, cfg) in &bond_ifaces {
+        ifaces.push(KIface {
+            ns: t.node(*node).and_then(|n| n.netns()).map(String::from),
+            name: name.clone(),
+            cfg,
+            node: *node,
+        });
     }
     steps.extend(step("Länkaggregering", c));
 
     // I Open vSwitch ligger spärren på portarnas egna gränssnitt, så den läggs
     // när de finns men innan de slås på.
-    let mut guarded: HashSet<String> = HashSet::new();
     if sel.dot1x {
         steps.extend(step(
             "802.1X-spärr (Open vSwitch)",
-            dot1x_guard(t, NodeKind::OvsSwitch),
+            dot1x_guard(phys, NodeKind::OvsSwitch),
         ));
-        for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
-            guarded.extend(dot1x::ports(t, n));
-        }
     }
 
     // Gränssnitt
@@ -1105,7 +1134,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     if sel.dot1x {
         let mut c = Vec::new();
         for n in t.nodes.iter().filter(|n| n.kind == NodeKind::OvsSwitch) {
-            let ports = dot1x::ports(t, n);
+            let ports: Vec<String> = dot1x::port_devices(phys, n)
+                .into_iter()
+                .flat_map(|p| p.devs)
+                .collect();
             // Även vid en ändring, så att den lagar en brygga som tappat sina
             // flöden (`ovs-vswitchd` omstartad).
             if opts.ovs_userspace && !ports.is_empty() {
@@ -1120,6 +1152,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             {
                 c.push(cmd(&["ip", "link", "set", &k.name, "up"]));
             }
+            for g in bonds.iter().filter(|g| g.a == n.id || g.b == n.id) {
+                for (dev, up) in bond::members(phys, g, n.id) {
+                    if up && ports.contains(&dev) {
+                        c.push(cmd(&["ip", "link", "set", &dev, "up"]));
+                    }
+                }
+            }
         }
         steps.extend(step("802.1X-flöden", c));
     }
@@ -1129,7 +1168,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for l in &t.links {
         for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(n) = t.node(ep.node) else { continue };
-            if !n.kind.is_switch() || !n.switch.stp || !(sel.link(l.id) || sel.node(n.id)) {
+            // RSTP på en Linuxbrygga får portarnas värden som argument.
+            if !n.kind.is_switch()
+                || !n.switch.stp
+                || rstpd::applies(n)
+                || !(sel.link(l.id) || sel.node(n.id))
+            {
                 continue;
             }
             // Ett VM-gränssnitt eller befintligt kort ställs in på den här änden.
@@ -1189,6 +1233,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Port Security", c));
 
+    // Portarna mellan MLAG-switcharna slutar lära sig adresser, och vakten
+    // startar när bonden och bryggorna finns.
+    if sel.mlag {
+        steps.extend(step("MLAG (två switchar)", mlag_start(phys)));
+    }
+
     // VXLAN
     let mut c = Vec::new();
     for n in t
@@ -1238,6 +1288,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("VXLAN", c));
+
+    // RSTP-tjänsten när portarna sitter i sin brygga.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| rstpd::applies(n) && (sel.node(n.id) || sel.rstp.contains(&n.id)))
+        .map(|n| cmd_v(rstpd::start_argv(&rstpd::config(t, n))))
+        .collect();
+    steps.extend(step("Rapid spanning tree", c));
 
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
@@ -1543,7 +1602,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // 802.1X efter tjänsterna, så att RADIUS-servern svarar när datorerna
     // loggar in. Portarna spärrades redan efter port security.
     if sel.dot1x {
-        let (switches, clients) = dot1x_up(t, opts);
+        let (switches, clients) = dot1x_up(phys, opts);
         steps.extend(step("802.1X på switchar", switches));
         steps.extend(step("802.1X-inloggning", clients));
     }
@@ -1587,7 +1646,7 @@ fn dot1x_guard(t: &Topology, kind: NodeKind) -> Vec<Cmd> {
         .iter()
         .filter(|n| n.kind == kind)
         .filter_map(|n| {
-            let script = dot1x::script(kind, n.id, &dot1x::ports(t, n));
+            let script = dot1x::script(kind, n.id, &dot1x::port_devices(t, n));
             (!script.is_empty()).then(|| cmd(&["nft", &script]))
         })
         .collect()
@@ -1601,7 +1660,7 @@ fn dot1x_up(t: &Topology, opts: &PlanOptions) -> (Vec<Cmd>, Vec<Cmd>) {
         return (c, clients);
     }
     for n in &t.nodes {
-        let ports = dot1x::ports(t, n);
+        let ports = dot1x::port_devices(t, n);
         let Some(cfg) = dot1x::config(n).filter(|_| !ports.is_empty()) else {
             continue;
         };
@@ -1661,15 +1720,28 @@ fn dot1x_up(t: &Topology, opts: &PlanOptions) -> (Vec<Cmd>, Vec<Cmd>) {
             c.push(ign(cmd(&["ip", "link", "set", &root, "addrgenmode", "none"])));
             c.push(cmd(&["ip", "link", "set", &root, "up"]));
             c.push(in_ns(Some(ns), &["ip", "link", "set", &inner, "up"]));
-            for dev in [port.as_str(), root.as_str()] {
+            for dev in port.devs.iter().chain([&root]) {
                 c.push(cmd(&["tc", "qdisc", "add", "dev", dev, "clsact"]));
             }
-            for (from, to) in [(port.as_str(), root.as_str()), (root.as_str(), port.as_str())] {
-                c.push(cmd(&[
-                    "tc", "filter", "add", "dev", from, "ingress", "protocol", "0x888e", "matchall",
-                    "action", "mirred", "egress", "redirect", "dev", to,
-                ]));
+            // EAPOL från varje enhet till paret, och från paret ut på alla.
+            const EAPOL: [&str; 4] = ["ingress", "protocol", "0x888e", "matchall"];
+            for dev in &port.devs {
+                let mut a = vec!["tc", "filter", "add", "dev", dev.as_str()];
+                a.extend(EAPOL);
+                a.extend(["action", "mirred", "egress", "redirect", "dev", &root]);
+                c.push(cmd(&a));
             }
+            let mut a = vec!["tc", "filter", "add", "dev", root.as_str()];
+            a.extend(EAPOL);
+            for (j, dev) in port.devs.iter().enumerate() {
+                let how = if j + 1 == port.devs.len() {
+                    "redirect"
+                } else {
+                    "mirror"
+                };
+                a.extend(["action", "mirred", "egress", how, "dev", dev]);
+            }
+            c.push(cmd(&a));
         }
         c.push(cmd_v(dot1x::switch_setup_argv(t, n, &cfg, &ports)));
         c.push(in_ns_v(Some(ns), dot1x::hostapd_argv(n.id)));
@@ -1696,7 +1768,7 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
         }
     }
     for n in &t.nodes {
-        let ports = dot1x::ports(t, n);
+        let ports = dot1x::port_devices(t, n);
         if ports.is_empty() {
             continue;
         }
@@ -1704,7 +1776,9 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
         if dot1x::config(n).is_some() {
             c.push(ign(cmd_v(dot1x::stop_argv(n.id))));
             for (i, port) in ports.iter().enumerate() {
-                c.push(ign(cmd(&["tc", "qdisc", "del", "dev", port, "clsact"])));
+                for dev in &port.devs {
+                    c.push(ign(cmd(&["tc", "qdisc", "del", "dev", dev, "clsact"])));
+                }
                 c.push(ign(cmd(&["ip", "link", "del", &dot1x::eap_link(n.id, i)])));
             }
             if n.kind == NodeKind::OvsSwitch {
@@ -1720,7 +1794,7 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
             c.push(ign(cmd(&["ip", "netns", "del", &dot1x::ns_name(n.id)])));
         }
         if n.kind == NodeKind::OvsSwitch {
-            for port in &ports {
+            for port in ports.iter().flat_map(|p| &p.devs) {
                 c.push(ign(cmd(&[
                     "ovs-ofctl",
                     "del-flows",
@@ -1739,6 +1813,69 @@ fn dot1x_down(t: &Topology) -> Vec<Cmd> {
         c.push(ign(cmd(&["rmdir", dot1x::RUN_DIR])));
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
+    c
+}
+
+/// nftables-filtret i varje MLAG-switch.
+fn mlag_filter(t: &Topology) -> Vec<Cmd> {
+    mlag::guards(t)
+        .into_iter()
+        .map(|(id, pairs)| {
+            let pairs: Vec<_> = pairs.into_iter().map(|p| (p.peer, p.member)).collect();
+            cmd(&["nft", &mlag::script(id, &pairs)])
+        })
+        .collect()
+}
+
+/// Ingen inlärning på porten mot den andra switchen, och vakterna.
+fn mlag_start(t: &Topology) -> Vec<Cmd> {
+    let mut c: Vec<Cmd> = mlag::learning_ports(t)
+        .into_iter()
+        .map(|(_, port)| {
+            cmd(&[
+                "ip",
+                "link",
+                "set",
+                &port,
+                "type",
+                "bridge_slave",
+                "learning",
+                "off",
+                "fdb_flush",
+            ])
+        })
+        .collect();
+    for (id, pairs) in mlag::guards(t) {
+        c.push(cmd_v(mlag::watch_argv(id, &pairs)));
+    }
+    c
+}
+
+/// Vakterna stoppas, portarna lär sig igen och filtren tas bort.
+fn mlag_stop(t: &Topology) -> Vec<Cmd> {
+    let guards = mlag::guards(t);
+    let mut c: Vec<Cmd> = guards
+        .iter()
+        .map(|(id, _)| ign(cmd_v(mlag::stop_argv(*id))))
+        .collect();
+    c.extend(mlag::learning_ports(t).into_iter().map(|(_, port)| {
+        ign(cmd(&[
+            "ip",
+            "link",
+            "set",
+            &port,
+            "type",
+            "bridge_slave",
+            "learning",
+            "on",
+        ]))
+    }));
+    c.extend(guards.iter().map(|(id, _)| {
+        ign(cmd(&[
+            "nft",
+            &format!("delete table bridge {}", mlag::table_name(*id)),
+        ]))
+    }));
     c
 }
 
@@ -1847,8 +1984,12 @@ struct Sel {
     ps: HashSet<NodeId>,
     /// Orörda noder vars routingdemoner ska startas om.
     frr: HashSet<NodeId>,
+    /// Orörda switchar vars RSTP-tjänst ska startas om.
+    rstp: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
+    /// Byggs MLAG-filtren och vakterna om?
+    mlag: bool,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
 }
@@ -1864,7 +2005,9 @@ impl Sel {
             svc: HashSet::new(),
             ps: HashSet::new(),
             frr: HashSet::new(),
+            rstp: HashSet::new(),
             dot1x: true,
+            mlag: true,
             vrrp: HashSet::new(),
         }
     }
@@ -2017,6 +2160,21 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // RSTP-tjänsten på en orörd switch startas om när dess argument ändras
+    // (portkostnad eller portprioritet). Portar som kommer och går hittar den
+    // själv.
+    let rstp: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .filter(|n| !dn.contains(&n.id) && rstpd::applies(n))
+        .filter(|n| {
+            old.node(n.id).is_some_and(|o| {
+                rstpd::config(&bond::logical(old), o) != rstpd::config(&bond::logical(new), n)
+            })
+        })
+        .map(|n| n.id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -2124,6 +2282,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 .any(|l| [l.a.node, l.b.node].iter().any(|id| involved(t, *id)))
         });
 
+    // MLAG-filtren och vakterna byggs om när något i dem ändrats eller när en
+    // av switcharna eller deras kablar byggs om.
+    let in_mlag = |t: &Topology, id: NodeId| mlag::guards(t).iter().any(|g| g.0 == id);
+    let mlag_changed = mlag::signature(old) != mlag::signature(new)
+        || dn.iter().any(|id| in_mlag(old, *id) || in_mlag(new, *id))
+        || [old, new].iter().any(|t| {
+            t.links
+                .iter()
+                .filter(|l| dl.contains(&l.id))
+                .any(|l| in_mlag(t, l.a.node) || in_mlag(t, l.b.node))
+        });
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -2135,7 +2305,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            rstp: rstp.clone(),
             dot1x: dot1x_changed,
+            mlag: mlag_changed,
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -2152,9 +2324,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         if n.kind != NodeKind::OvsSwitch {
             continue;
         }
+        let guarded: HashSet<String> = dot1x::port_devices(new, n)
+            .into_iter()
+            .flat_map(|p| p.devs)
+            .collect();
         for l in new.links_of(n.id).filter(|l| !dl.contains(&l.id)) {
             let port = l.ends_for(n.id).and_then(|(me, peer)| new.placement(me, peer));
-            if let Some(p) = port.filter(|p| ports.contains(&p.ifname)) {
+            if let Some(p) = port.filter(|p| guarded.contains(&p.ifname)) {
                 let filter = dot1x::drop_flow_filter(&p.ifname);
                 kept.push(cmd(&["ovs-ofctl", "del-flows", &n.name, &filter]).argv);
             }
@@ -2175,7 +2351,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed.clone(),
             ps: ps.clone(),
             frr: frr_changed.clone(),
+            rstp: rstp.clone(),
             dot1x: dot1x_changed,
+            mlag: mlag_changed,
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -2208,7 +2386,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             svc: svc_changed,
             ps: ps.clone(),
             frr: frr_changed,
+            rstp,
             dot1x: dot1x_changed,
+            mlag: mlag_changed,
             vrrp: vrrp_changed,
         },
     )
@@ -2241,11 +2421,26 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let t: &Topology = &logical;
     let dirty = |id: NodeId| sel.node(id);
 
+    // MLAG-vakterna innan något annat försvinner.
+    if sel.mlag {
+        steps.extend(step("MLAG (två switchar)", mlag_stop(phys)));
+    }
+
     // 802.1X först: datorerna loggar ut och portarna öppnas inte förrän allt
     // annat rivs eller byggs om.
     if sel.dot1x {
-        steps.extend(step("802.1X", dot1x_down(t)));
+        steps.extend(step("802.1X", dot1x_down(phys)));
     }
+
+    // RSTP-tjänsten stoppas före bryggan. Spärren tas bort först efter den,
+    // så att portarna inte hinner bli en loop (se nedan).
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| rstpd::applies(n) && (dirty(n.id) || sel.rstp.contains(&n.id)))
+        .map(|n| ign(cmd_v(rstpd::stop_argv(n.id))))
+        .collect();
+    steps.extend(step("Rapid spanning tree", c));
 
     // DHCP-processerna först: de överlever annars att namnrymden tas bort.
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
@@ -2518,9 +2713,10 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // det av sig självt; en containers namnrymd lever kvar.
     let mut c = Vec::new();
     for g in bond::groups(phys).iter().filter(|g| sel.link(g.primary())) {
-        for node in [g.a, g.b] {
+        for part in bond::parts(phys, g) {
+            let node = part.node;
             let Some(n) = t.node(node) else { continue };
-            let name = bond::iface_name(t, node, g.primary());
+            let name = bond::iface_name(phys, node, part.primary());
             if n.kind == NodeKind::OvsSwitch {
                 if !dirty(node) {
                     c.push(ign(cmd(&[
@@ -2635,6 +2831,19 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("Bryggor", c));
 
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| rstpd::applies(n) && dirty(n.id))
+        .map(|n| {
+            ign(cmd(&[
+                "nft",
+                &format!("delete table bridge {}", rstpd::table_name(n.id)),
+            ]))
+        })
+        .collect();
+    steps.extend(step("Spärrar för rapid spanning tree", c));
+
     Plan {
         steps,
         restore: Vec::new(),
@@ -2697,7 +2906,8 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 10] = [
+const SECRET_SCRIPTS: [&str; 11] = [
+    crate::frr::SECRET_SETUP_NAME,
     crate::fileserver::SETUP_NAME,
     crate::radius::SETUP_NAME,
     crate::dot1x::SWITCH_SETUP_NAME,
@@ -2723,6 +2933,16 @@ fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
             v.into()
         }
         _ => argv.into(),
+    }
+}
+
+/// Argumenten som journalen sparar: FRR:s konfiguration med BGP-lösenord
+/// skrivs aldrig dit.
+pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
+    if argv.iter().any(|a| a == crate::frr::SECRET_SETUP_NAME) {
+        masked(argv).into_owned()
+    } else {
+        argv.to_vec()
     }
 }
 
@@ -2942,6 +3162,58 @@ mod tests {
         );
         assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
         assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn rstp_pa_linuxbryggan() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Switch, "br1");
+        let b = named(&mut t, NodeKind::Switch, "br2");
+        let l = t.add_link(a, b);
+        t.node_mut(a).unwrap().switch.stp = true;
+        let opts = PlanOptions::default();
+        // Utan RSTP är det kärnans STP som förut, och inget nytt körs.
+        let old = build_plan(&t, &opts);
+        assert!(
+            lines(&old)
+                .iter()
+                .any(|x| x == "ip link add name br1 type bridge stp_state 1")
+        );
+        assert!(!lines(&old).iter().any(|x| x.contains("rstp")));
+
+        t.node_mut(a).unwrap().switch.rstp = true;
+        let p = build_plan(&t, &opts);
+        let start = crate::rstpd::start_argv(&crate::rstpd::config(&t, t.node(a).unwrap()));
+        let all: Vec<&Cmd> = p.cmds().collect();
+        let at = |argv: &[String]| all.iter().position(|c| c.argv == argv).unwrap();
+        let table = ["nft".to_string(), crate::rstpd::script(a, "br1")];
+        let veth = all
+            .iter()
+            .position(|c| c.argv.iter().any(|x| x == "veth"))
+            .unwrap();
+        assert!(lines(&p).iter().any(|x| x == "ip link add name br1 type bridge"));
+        // Spärren före kablarna, tjänsten efter dem.
+        assert!(at(&table) < veth && veth < at(&start));
+        let down = teardown_plan(&t);
+        for c in p.cmds().chain(down.cmds()) {
+            assert_eq!(crate::allow::check(&c.argv), Ok(()), "{:?}", c.argv);
+        }
+        // Spärren tas bort efter bryggan.
+        let d = lines(&down);
+        let pos = |s: &str| d.iter().position(|x| x.contains(s)).unwrap();
+        assert!(pos("rstpd stop") < pos("ip link del br1"));
+        assert!(pos("ip link del br1") < pos("delete table bridge natlabb_rstp_"));
+
+        // Bara en ny portkostnad: tjänsten startas om, bryggan ligger kvar.
+        let mut new = t.clone();
+        new.link_mut(l).unwrap().a.iface.stp_cost = Some(10);
+        let diff = lines(&diff_plan(&t, &new, &opts));
+        assert!(diff.iter().any(|x| x.contains("rstpd stop")), "{diff:?}");
+        assert!(
+            diff.iter()
+                .any(|x| x.contains("rstpd start") && x.ends_with(",10,128"))
+        );
+        assert!(!diff.iter().any(|x| x == "ip link del br1"), "{diff:?}");
     }
 
     #[test]
@@ -4150,6 +4422,80 @@ mod tests {
         three.add_link(a, b);
         let v = lines(&diff_plan(&old, &three, &PlanOptions::default()));
         assert_eq!(v.iter().filter(|l| l.contains("type veth")).count(), 3, "{v:#?}");
+    }
+
+    /// Server mot sw1 och sw2, som har en kabel emellan.
+    fn mlag_topo(mode: BondMode) -> Topology {
+        let mut t = Topology::default();
+        let h = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let s1 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        let s2 = t.add_node(NodeKind::Switch, [0.0, 0.0]);
+        t.add_link(h, s1);
+        t.add_link(h, s2);
+        t.add_link(s1, s2);
+        t.links[0].a.iface.addrs = vec!["10.0.0.1/24".into()];
+        bond::set_dual(&mut t, h, s1, s2, Some(mode)).unwrap();
+        t
+    }
+
+    #[test]
+    fn mlag_byggs_rivs_och_andras() {
+        let t = mlag_topo(BondMode::Lacp);
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        let (one, two) = (t.links[0].id, t.links[1].id);
+        let has = |v: &[String], x: &str| v.iter().any(|l| l.contains(x));
+        // Ett bond med båda kablarna på servern, och ett på varje switch med
+        // samma identitet.
+        assert!(has(&v, &format!("ip link set eth0 master bond{one}")), "{v:#?}");
+        assert!(has(&v, &format!("ip link set eth1 master bond{one}")));
+        let ids: Vec<&String> = v.iter().filter(|l| l.contains("ad_actor_system")).collect();
+        assert_eq!(ids.len(), 2, "{v:#?}");
+        let tail = |l: &str| l[l.find("ad_actor_system").unwrap()..].to_string();
+        assert_eq!(tail(ids[0]), tail(ids[1]));
+        assert_eq!(
+            v.iter()
+                .filter(|l| l.ends_with("type bridge_slave learning off fdb_flush"))
+                .count(),
+            2,
+            "{v:#?}"
+        );
+        assert!(has(&v, "iifname . oifname @up counter drop"));
+        assert!(has(&v, "natlabb-mlag-watch"));
+        assert!(has(&v, &format!("ip link set nlbond{two}b master")));
+        assert_eq!(
+            v.iter()
+                .filter(|l| l.ends_with(&format!("10.0.0.1/24 dev bond{one}")))
+                .count(),
+            1
+        );
+        let down = lines(&teardown_plan(&t));
+        assert!(has(&down, "natlabb-mlag-stop"));
+        assert!(has(&down, "delete table bridge natlabb_mlag_"));
+        assert!(has(&down, &format!("ip link del nlbond{two}b")));
+
+        // Aktiv/reserv: bara servern har ett bond, switcharna vanliga portar.
+        let backup = mlag_topo(BondMode::ActiveBackup);
+        let v = lines(&build_plan(&backup, &PlanOptions::default()));
+        assert_eq!(v.iter().filter(|l| l.contains("type bond mode")).count(), 1);
+        assert!(!has(&v, "natlabb"), "{v:#?}");
+        // Båda switcharnas portar mot servern läggs i sina bryggor.
+        for l in &backup.links[..2] {
+            let sw = &backup.node(l.b.node).unwrap().name;
+            let port = backup.placement(&l.b, &l.a).unwrap().ifname;
+            assert!(v.contains(&format!("ip link set {port} master {sw}")), "{v:#?}");
+        }
+        // Byte av läge river filtret och vakterna.
+        let v = lines(&diff_plan(&t, &backup, &PlanOptions::default()));
+        assert!(
+            has(&v, "natlabb-mlag-stop") && !has(&v, "natlabb-mlag-watch"),
+            "{v:#?}"
+        );
+        // Ändras kabeln mellan switcharna byggs filtret om.
+        let mut moved = t.clone();
+        moved.links[2].netem = netem(5);
+        moved.links[2].a.iface.mtu = Some(1400);
+        let v = lines(&diff_plan(&t, &moved, &PlanOptions::default()));
+        assert!(has(&v, "natlabb-mlag-watch"), "{v:#?}");
     }
 
     #[test]
@@ -5523,6 +5869,59 @@ mod tests {
             );
             assert_eq!(v.iter().any(|x| x.ends_with(&dot1x::normal_flow())), userspace);
             assert!(!v.iter().any(|x| x.starts_with("bridge ")), "{v:?}");
+        }
+    }
+
+    /// Som [`ovs_dot1x_topo`], men med två kablar i ett LACP-bond.
+    fn ovs_dot1x_bond_topo() -> Topology {
+        let mut t = ovs_dot1x_topo();
+        let (sw, a) = (t.nodes[0].id, t.nodes[1].id);
+        t.add_link(sw, a);
+        bond::set(&mut t, sw, a, Some(BondMode::Lacp)).unwrap();
+        t
+    }
+
+    #[test]
+    fn open_vswitch_bond_spärras_på_varje_kabel() {
+        let t = ovs_dot1x_bond_topo();
+        let devs = dot1x::port_devices(&t, &t.nodes[0]).remove(0).devs;
+        assert_eq!(devs.len(), 2);
+        for userspace in [false, true] {
+            let o = PlanOptions {
+                ovs_userspace: userspace,
+                ..PlanOptions::default()
+            };
+            let v = lines(&build_plan(&t, &o));
+            let at = |f: &dyn Fn(&str) -> bool| v.iter().position(|x| f(x)).unwrap();
+            let guard = at(&|x| x.contains("add table netdev "));
+            for dev in &devs {
+                let flow = at(&|x| x.contains(&dot1x::drop_flow(dev)));
+                let up = format!("ip link set {dev} up");
+                assert!(guard < flow && flow < at(&|x| x == up), "{v:?}");
+                assert_eq!(v.iter().filter(|x| **x == up).count(), 1, "{v:?}");
+            }
+        }
+        // En ändring av inloggningen tar inte bort spärrflödena på bondets kablar.
+        let mut t2 = t.clone();
+        t2.nodes[0].switch.dot1x.as_mut().unwrap().secret = "annan".into();
+        let p = diff_plan(&t, &t2, &PlanOptions::default());
+        for dev in &devs {
+            let filter = dot1x::drop_flow_filter(dev);
+            assert!(p.cmds().all(|c| c.argv.last() != Some(&filter)));
+        }
+        // En tredje kabel bygger om bondet, och även den spärras.
+        let mut t3 = t.clone();
+        t3.add_link(t3.nodes[0].id, t3.nodes[1].id);
+        let (sw, a) = (t3.nodes[0].id, t3.nodes[1].id);
+        bond::set(&mut t3, sw, a, Some(BondMode::Lacp)).unwrap();
+        let v = lines(&diff_plan(&t, &t3, &PlanOptions::default()));
+        for dev in dot1x::port_devices(&t3, &t3.nodes[0]).remove(0).devs {
+            assert!(v.iter().any(|x| x.contains(&dot1x::drop_flow(&dev))), "{dev}");
+        }
+        // Nedrivningen tar bort flödena på båda kablarna.
+        let v = lines(&teardown_plan(&t));
+        for dev in &devs {
+            assert!(v.iter().any(|x| x.ends_with(&dot1x::drop_flow_filter(dev))));
         }
     }
 

@@ -34,6 +34,9 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 f(&mut a.password);
             }
         }
+        for x in n.ns.routing.bgp.iter_mut().flat_map(|b| &mut b.neighbors) {
+            f(&mut x.password);
+        }
         if let Some(d) = &mut n.switch.dot1x {
             f(&mut d.secret);
         }
@@ -120,7 +123,8 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
     for e in edits {
         let Edit::SetDevice {
             name,
-            service_accounts: Some(accounts),
+            service_accounts,
+            bgp_neighbors,
             ..
         } = e
         else {
@@ -129,7 +133,18 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
-        for a in accounts {
+        // Grannar känns igen på adressen.
+        let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
+        for x in bgp_neighbors
+            .iter_mut()
+            .flatten()
+            .filter(|x| x.password.is_empty())
+        {
+            if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
+                x.password = o.password.clone();
+            }
+        }
+        for a in service_accounts.iter_mut().flatten() {
             if !a.password.is_empty() {
                 continue;
             }
@@ -175,6 +190,12 @@ pub(crate) mod tests {
         plant(&mut t.node_mut(db).unwrap().ns.services[0].sql);
         plant(&mut t.node_mut(gw).unwrap().ns.services[0].ipsec_psk);
         plant(&mut t.node_mut(web).unwrap().ns.services[0].community);
+        let mut neighbor = crate::frr::BgpNeighbor::default();
+        plant(&mut neighbor.password);
+        t.node_mut(gw).unwrap().ns.routing.bgp = Some(crate::frr::Bgp {
+            neighbors: vec![neighbor],
+            ..Default::default()
+        });
         let mut dot1x = Dot1x {
             address: "10.0.0.250/24".into(),
             server: "10.0.0.99".into(),
@@ -255,5 +276,35 @@ pub(crate) mod tests {
         };
         assert_eq!(a[0].password, "gammalt");
         assert!(a[1].password.is_empty());
+    }
+
+    #[test]
+    fn bgp_grannar_behaller_losenordet() {
+        let mut t = Topology::default();
+        let id = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let name = t.node(id).unwrap().name.clone();
+        t.node_mut(id).unwrap().ns.routing.bgp = Some(crate::frr::Bgp {
+            neighbors: vec![crate::frr::BgpNeighbor {
+                address: "10.0.0.2".into(),
+                password: "gammalt".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut edits = vec![
+            serde_json::from_value::<Edit>(serde_json::json!({"op": "set_device", "name": name,
+                "bgp_neighbors": [{"address": "10.0.0.2", "remote_as": 2},
+                                  {"address": "10.0.0.3", "remote_as": 3}]}))
+            .unwrap(),
+        ];
+        keep_passwords(&t, &mut edits);
+        let Edit::SetDevice {
+            bgp_neighbors: Some(n),
+            ..
+        } = &edits[0]
+        else {
+            panic!()
+        };
+        assert_eq!((n[0].password.as_str(), n[1].password.as_str()), ("gammalt", ""));
     }
 }

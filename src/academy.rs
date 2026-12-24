@@ -1896,6 +1896,7 @@ fn bgp_solution(t: &mut Topology) {
             address: "10.0.12.1".into(),
             remote_as: 65001,
             next_hop_self: false,
+            ..crate::frr::BgpNeighbor::default()
         }];
         b.networks = vec!["10.2.0.0/24".into()];
     }

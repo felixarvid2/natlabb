@@ -1,7 +1,8 @@
 //! Spanning tree: inställningar, loopar och det avlästa läget.
 //!
 //! Inställningarna sitter på switchen (`SwitchConfig`) och porten (`Iface`).
-//! Linuxbryggan har bara STP; Open vSwitch har också RSTP.
+//! Kärnans Linuxbrygga har bara STP; RSTP gör Nätlabb själv där
+//! (`crate::rstpd`). Open vSwitch har båda.
 //!
 //! En loop utan spanning tree ger en broadcaststorm på den riktiga datorn.
 //! [`unprotected_loops`] hittar kablarna i sådana loopar: `validate` varnar,
@@ -37,7 +38,8 @@ fn max_age(forward_delay: u8) -> u32 {
 /// Tilläggen till `ip link add ... type bridge`.
 pub fn bridge_args(s: &SwitchConfig) -> Vec<String> {
     let mut a = Vec::new();
-    if !s.stp {
+    // Med RSTP körs bryggan utan kärnans STP; se `crate::rstpd`.
+    if !s.stp || s.rstp {
         return a;
     }
     a.extend(["stp_state".to_string(), "1".to_string()]);
@@ -342,8 +344,8 @@ pub fn parse_links(json: &str) -> BTreeMap<String, Bridge> {
 
 /// Portens namn på switchens ände av en kabel (ett bond heter som bondet).
 pub fn port_name(t: &Topology, link: LinkId, node: NodeId) -> Option<String> {
-    if let Some(g) = crate::bond::group_of(t, link) {
-        return Some(crate::bond::iface_name(t, node, g.primary()));
+    if let Some(p) = crate::bond::part_of(t, link, node) {
+        return Some(crate::bond::iface_name(t, node, p.primary()));
     }
     let l = t.link(link)?;
     let (own, peer) = l.ends_for(node)?;

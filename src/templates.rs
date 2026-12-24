@@ -120,6 +120,12 @@ pub fn all() -> Vec<Template> {
             build: lankaggregering,
         },
         Template {
+            id: "mlag",
+            title: "Länkaggregering mot två switchar",
+            description: "En server med LACP till två switchar som uppträder som en, och en dator på varje switch. Dra ur en kabel och se att trafiken fortsätter.",
+            build: tva_switchar,
+        },
+        Template {
             id: "stp",
             title: "Spanning tree i en triangel",
             description: "Tre switchar i en ring med STP: en port spärras, och går en kabel sönder öppnas den igen.",
@@ -213,6 +219,45 @@ fn lankaggregering() -> Topology {
     }
     let _ = bond::set(&mut t, sw1, sw2, Some(BondMode::Lacp));
     let _ = bond::set(&mut t, sw2, srv, Some(BondMode::ActiveBackup));
+    t
+}
+
+/// En server med LACP till två switchar med en kabel emellan, och en dator på
+/// varje switch.
+fn tva_switchar() -> Topology {
+    let mut t = Topology {
+        name: "Länkaggregering mot två switchar".into(),
+        notes: "Servern srv1 har en kabel till vardera switchen i ett LACP-bond. Bygg nätet, \
+                pinga 10.0.0.10 från pc1 och pc2 och stäng av en av serverns kablar: trafiken \
+                fortsätter."
+            .into(),
+        ..Topology::default()
+    };
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [250.0, 220.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [550.0, 220.0]);
+    let srv = node(&mut t, NodeKind::Pc, "srv1", [400.0, 60.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [150.0, 400.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [650.0, 400.0]);
+    for (sw, port, eth, addr) in [
+        (sw1, "s1-srv", "eth0", Some("10.0.0.10/24")),
+        (sw2, "s2-srv", "eth1", None),
+    ] {
+        let l = t.add_link(srv, sw);
+        set(&mut t, l, srv, eth, addr);
+        set(&mut t, l, sw, port, None);
+    }
+    let l = t.add_link(sw1, sw2);
+    set(&mut t, l, sw1, "s1-s2", None);
+    set(&mut t, l, sw2, "s2-s1", None);
+    for (sw, pc, port, addr) in [
+        (sw1, pc1, "s1-pc1", "10.0.0.1/24"),
+        (sw2, pc2, "s2-pc2", "10.0.0.2/24"),
+    ] {
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    let _ = bond::set_dual(&mut t, srv, sw1, sw2, Some(BondMode::Lacp));
     t
 }
 
@@ -393,6 +438,7 @@ fn bgp() -> Topology {
                 address: peer.into(),
                 remote_as: peer_as,
                 next_hop_self: false,
+                ..crate::frr::BgpNeighbor::default()
             }],
             networks: vec![net.into()],
             ..Default::default()
@@ -1403,6 +1449,7 @@ mod tests {
                 "portsecurity",
                 "dot1x",
                 "bond",
+                "mlag",
                 "stp",
                 "foretagsnat",
                 "dualstack",

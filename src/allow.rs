@@ -443,6 +443,15 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
+    // Det här programmet självt, bara som RSTP-tjänsten och bara på datorn.
+    if *first == crate::rstpd::exe() {
+        return match argv.get(1) {
+            Some(c) if c == crate::rstpd::COMMAND && !ctx.in_ns && crate::rstpd::args_ok(&argv[2..]) => {
+                Ok(())
+            }
+            _ => Err("natlabb får bara köras som RSTP-tjänsten med planens argument".into()),
+        };
+    }
     let prog = prog_name(first)?;
     let args = &argv[1..];
     match prog {
@@ -1579,6 +1588,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
         if let Some((_, ports)) = crate::dot1x::parse_script(script) {
             return ports.iter().try_for_each(|p| protect(ctx, p, "802.1X-spärren"));
         }
+        // MLAG-filtret: exakt det regelverk planen skriver.
+        if crate::mlag::parse_script(script).is_some()
+            || script
+                .strip_prefix("delete table bridge ")
+                .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
+                .is_some_and(is_num)
+        {
+            return Ok(());
+        }
         return host_bridge_table(script);
     }
     Ok(())
@@ -1588,6 +1606,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
 /// (`bridge natlabb_ps_N`). Raderna kontrolleras en för en, så att skriptet
 /// inte kan ändra datorns egen brandvägg eller någon annan tabell.
 fn host_bridge_table(script: &str) -> R {
+    // RSTP: antingen exakt det regelverk planen skriver, eller att det tas bort.
+    if crate::rstpd::script_ok(script)
+        || script
+            .strip_prefix("delete table bridge ")
+            .and_then(|t| t.strip_prefix(crate::rstpd::TABLE_PREFIX))
+            .is_some_and(is_num)
+    {
+        return Ok(());
+    }
     // 802.1X: antingen exakt det regelverk planen skriver, eller att det tas bort.
     if ["delete table bridge ", "delete table netdev "]
         .iter()
@@ -1704,11 +1731,12 @@ fn host_bridge_line(line: &str) -> bool {
     l == "counter drop"
 }
 
-/// `conntrack -L` läser de aktiva förbindelserna i en namnrymd.
+/// `conntrack -L` (och `-L -f ipv6`) läser de aktiva förbindelserna i en namnrymd.
 fn conntrack(ctx: Ctx, args: &[String]) -> R {
     need_ns(ctx, "conntrack (läsa förbindelserna)")?;
     match args {
         [a] if a == "-L" || a == "--dump" => Ok(()),
+        [a, f, v] if a == "-L" && f == "-f" && v == "ipv6" => Ok(()),
         _ => Err("conntrack får bara läsa förbindelserna med `conntrack -L` (den ändrar inget)".into()),
     }
 }
@@ -2099,21 +2127,36 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
             "protocol",
             "0x888e",
             "matchall",
-            "action",
-            "mirred",
-            "egress",
-            "redirect",
-            "dev",
-            to,
+            actions @ ..,
         ] => {
+            // Till ett eget par, eller från paret till ett bonds kablar:
+            // kopior (`mirror`) och sist en `redirect`.
+            let mut to = Vec::new();
+            let mut rest = actions;
+            loop {
+                match rest {
+                    ["action", "mirred", "egress", "redirect", "dev", dev] => {
+                        to.push(*dev);
+                        break;
+                    }
+                    ["action", "mirred", "egress", "mirror", "dev", dev, more @ ..] => {
+                        to.push(*dev);
+                        rest = more;
+                    }
+                    _ => return Err("tc filter får bara skicka vidare EAPOL med mirred".into()),
+                }
+            }
             need_name("Gränssnittet", from)?;
-            need_name("Gränssnittet", to)?;
             let ours = |d: &str| d.starts_with(crate::dot1x::LINK_PREFIX);
-            if !ours(from) && !ours(to) {
+            if !ours(from) && !(to.len() == 1 && ours(to[0])) {
                 return Err("tc får bara skicka ramar till eller från Nätlabbs 802.1X-par".into());
             }
             protect(ctx, from, "tc filter add")?;
-            protect(ctx, to, "tc filter add")
+            for dev in to {
+                need_name("Gränssnittet", dev)?;
+                protect(ctx, dev, "tc filter add")?;
+            }
+            Ok(())
         }
         ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
             need_name("Gränssnittet", dev)?;
@@ -2396,6 +2439,8 @@ enum Script {
     CtRm,
     PsGuard,
     PsStop,
+    MlagWatch,
+    MlagStop,
     Data,
 }
 
@@ -2664,6 +2709,12 @@ fn scripts() -> &'static [(String, Script)] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
         add(crate::azure::install_argv(), Script::AzInstall);
+        for (script, kind) in [
+            (crate::mlag::watch_script(), Script::MlagWatch),
+            (crate::mlag::stop_script(), Script::MlagStop),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
         add(
             ["sh", "-c", crate::portsecurity::guard_script()]
                 .map(String::from)
@@ -3278,7 +3329,7 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 return Err("802.1X-skriptet tar en switchkatalog, dess tabell och portar".into());
             }
             for port in pairs.chunks(3) {
-                if !crate::dot1x::iface_ok(&port[0]) {
+                if !port[0].split(',').all(crate::dot1x::iface_ok) {
                     return Err(format!("\"{}\" är inget giltigt portnamn", short(&port[0])));
                 }
                 if !crate::dot1x::ovs_port_field_ok(&port[1]) {
@@ -3482,7 +3533,7 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             let [n, dir, pairs @ ..] = rest else {
                 return Err("FRR-skriptet tar katalog och par av demon och konfiguration".into());
             };
-            if n != crate::frr::SETUP_NAME {
+            if n != crate::frr::SETUP_NAME && n != crate::frr::SECRET_SETUP_NAME {
                 return Err("FRR-skriptet har fel skriptnamn".into());
             }
             frr_dir(dir)?;
@@ -3578,6 +3629,29 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("port security-vaktens stoppskript tar en pid-fil".into()),
+        },
+        Script::MlagWatch => {
+            let [n, dir, table, pairs @ ..] = rest else {
+                return Err("MLAG-vakten tar katalog, tabell och portpar".into());
+            };
+            if n != crate::mlag::WATCH_NAME
+                || !crate::mlag::dir_ok(dir)
+                || !table.strip_prefix(crate::mlag::TABLE_PREFIX).is_some_and(is_num)
+                || pairs.is_empty()
+            {
+                return Err("MLAG-vakten har fel namn, katalog eller tabell".into());
+            }
+            for p in pairs {
+                let names: Vec<&str> = p.split(',').collect();
+                if names.len() != 4 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
+                    return Err(format!("MLAG-vaktens portpar {} är ogiltigt", short(p)));
+                }
+            }
+            Ok(())
+        }
+        Script::MlagStop => match rest {
+            [n, dir] if n == crate::mlag::STOP_NAME && crate::mlag::dir_ok(dir) => Ok(()),
+            _ => Err("MLAG-vaktens stoppskript tar dess katalog".into()),
         },
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
@@ -4115,6 +4189,68 @@ mod tests {
     }
 
     #[test]
+    fn mlag_planen_klarar_sakerhetsreglerna() {
+        let t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "mlag")
+            .map(|x| (x.build)())
+            .unwrap();
+        let empty = Topology::default();
+        let opts = PlanOptions::default();
+        for p in [
+            plan::build_plan(&t, &opts),
+            plan::teardown_plan(&t),
+            plan::diff_plan(&empty, &t, &opts),
+            plan::diff_plan(&t, &empty, &opts),
+        ] {
+            for c in p.cmds() {
+                for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                    check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                }
+            }
+        }
+        let watch = |dir: &str, table: &str, pair: &str| {
+            [
+                "sh",
+                "-c",
+                crate::mlag::watch_script(),
+                crate::mlag::WATCH_NAME,
+                dir,
+                table,
+                pair,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let (dir, table) = ("/run/natlabb/mlag/s3", "natlabb_mlag_3");
+        assert!(check_with(&watch(dir, table, "p,m,b,br"), &fake()).is_ok());
+        for bad in [
+            watch("/tmp/x", table, "p,m,b,br"),
+            watch(dir, "inet filter", "p,m,b,br"),
+            watch(dir, table, "p,m,b"),
+            watch(dir, table, "p,m,b,br;reboot"),
+            watch(dir, table, "p,m,b,../x"),
+            [
+                "sh",
+                "-c",
+                crate::mlag::stop_script(),
+                crate::mlag::STOP_NAME,
+                "/etc",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "{bad:?}");
+        }
+        let nft = |s: &str| check_with(&["nft".to_string(), s.to_string()], &fake());
+        let script = crate::mlag::script(3, &[("a".into(), "b".into())]);
+        assert!(nft(&script).is_ok());
+        assert!(nft(&format!("{script}flush ruleset\n")).is_err());
+        assert!(nft("delete table bridge natlabb_mlag_3").is_ok());
+        assert!(nft("delete table bridge natlabb_mlag_x").is_err());
+    }
+
+    #[test]
     fn netem_planen_klarar_sakerhetsreglerna() {
         let mut t = (crate::templates::all()[0].build)();
         t.links[0].netem = Some(crate::netem::Netem {
@@ -4537,6 +4673,12 @@ mod tests {
         ok("ip netns exec r1 nft list table ip natlabb");
         ok("ip netns exec r1 conntrack -L");
         ok("ip netns exec r1 conntrack --dump");
+        ok("ip netns exec r1 nft list table ip6 natlabb");
+        ok("ip netns exec r1 conntrack -L -f ipv6");
+        deny("conntrack -L -f ipv6");
+        deny("ip netns exec r1 conntrack -F -f ipv6");
+        deny("ip netns exec r1 conntrack -L -f inet");
+        deny("ip netns exec r1 conntrack -L -f ipv6 -F");
         deny("conntrack -L");
         deny("ip netns exec r1 conntrack -F");
         ok("ip netns exec pc1 iperf3 -c 10.0.0.2");
@@ -4797,6 +4939,43 @@ mod tests {
         deny("dpkg -i /tmp/../etc/x.deb");
         deny("dpkg --purge natlabb");
         deny("sh -c 'curl -sL https://aka.ms/x | bash'");
+    }
+
+    #[test]
+    fn rstp_bara_planens_former() {
+        let exe = crate::rstpd::exe();
+        let run = |args: &[&str]| {
+            let mut a = vec![exe.clone()];
+            a.extend(args.iter().map(|x| x.to_string()));
+            check_with(&a, &fake())
+        };
+        assert_eq!(run(&["rstpd", "start", "1", "sw1", "32768", "15"]), Ok(()));
+        assert_eq!(run(&["rstpd", "stop", "1"]), Ok(()));
+        assert_eq!(run(&["rstpd", "show", "1"]), Ok(()));
+        for bad in [
+            &["helper"][..],
+            &["mcp"],
+            &["rstpd", "run", "1", "sw1", "32768", "15"],
+            &["rstpd", "start", "1", "sw1;id", "32768", "15"],
+            &["rstpd", "stop", "1", "2"],
+        ] {
+            assert!(run(bad).is_err(), "{bad:?}");
+        }
+        deny("/tmp/natlabb rstpd stop 1");
+        deny("ip netns exec pc1 /tmp/x rstpd stop 1");
+        assert!(
+            check_with(
+                &["ip", "netns", "exec", "pc1", &exe, "rstpd", "stop", "1"].map(String::from),
+                &fake()
+            )
+            .is_err()
+        );
+        let table = crate::rstpd::script(4, "sw1");
+        assert_eq!(check_with(&["nft".into(), table.clone()], &fake()), Ok(()));
+        ok("nft 'delete table bridge natlabb_rstp_4'");
+        deny("nft 'delete table ip natlabb_rstp_4'");
+        let changed = table.replace("priority -400", "priority -500");
+        assert!(check_with(&["nft".into(), changed], &fake()).is_err());
     }
 
     #[test]
@@ -5805,7 +5984,7 @@ mod tests {
             password: "hemlig".into(),
         });
         let (s, p) = (t.node(sw).unwrap(), t.node(pc).unwrap());
-        let ports = crate::dot1x::ports(&t, s);
+        let ports = crate::dot1x::port_devices(&t, s);
         let cfg = crate::dot1x::config(s).unwrap();
         let (iface, login) = crate::dot1x::logins(&t, p)[0].clone();
         let setup = crate::dot1x::switch_setup_argv(&t, s, &cfg, &ports);
@@ -5899,6 +6078,33 @@ mod tests {
         );
         deny("ovs-ofctl add-flow sw0 'table=0,priority=300,in_port=v-pc1 actions=drop'");
         ok("ovs-ofctl del-flows sw0 cookie=0x4e41545800000001/-1,in_port=v-pc1");
+
+        // Ett bond: två kablar till datorn, båda spärrade med ett veth-par.
+        t.add_link(sw, pc);
+        crate::bond::set(&mut t, sw, pc, Some(crate::bond::BondMode::Lacp)).unwrap();
+        let plan = crate::plan::build_plan(&t, &plan::PlanOptions::default());
+        for c in plan.cmds().chain(crate::plan::teardown_plan(&t).cmds()) {
+            check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+        }
+        if crate::dot1x::installed() {
+            assert!(plan.cmds().any(|c| c.argv.iter().any(|a| a == "mirror")));
+        }
+        let eapol = "tc filter add dev nl1x0p0 ingress protocol 0x888e matchall";
+        let mirror = "action mirred egress mirror dev v-a";
+        let redirect = "action mirred egress redirect dev v-b";
+        ok(&format!("{eapol} {mirror} {redirect}"));
+        deny(&format!("{eapol} {redirect} {mirror}"));
+        deny(&format!("{eapol} {mirror}"));
+        deny(&format!(
+            "{eapol} {mirror} action mirred egress redirect dev eth0"
+        ));
+        deny(&format!(
+            "{eapol} action mirred egress mirror dev eth0 {redirect}"
+        ));
+        deny(&format!(
+            "{} {mirror} {redirect}",
+            eapol.replace("nl1x0p0", "v-c")
+        ));
         deny("ovs-ofctl del-flows sw0 cookie=0x4e41545800000001/-1");
         deny("ovs-ofctl del-flows sw0 cookie=0x0/-1,in_port=v-pc1");
     }

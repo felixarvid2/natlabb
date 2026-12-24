@@ -13,15 +13,19 @@
 //!   veth), samma area och hello-tid, och inget passivt gränssnitt. Mellan
 //!   areor går trafiken genom area 0.
 //! - RIP: antalet routrar, högst 15.
-//! - BGP: sessionen kräver rätt adress och AS på båda sidor; eBGP bara mellan
-//!   direkt anslutna. Bästa vägen väljs på AS-vägens längd, sedan eBGP före
-//!   iBGP och lägst router-id.
+//! - BGP: sessionen kräver rätt adress, AS och lösenord på båda sidor; eBGP
+//!   bara mellan direkt anslutna. Grannarnas regler (se `crate::bgppol`) filtrerar
+//!   och ändrar vägarna, och `no-export` och `no-advertise` följs. Bästa vägen
+//!   väljs på local preference, AS-vägens längd, MED (bara mellan vägar från
+//!   samma AS), sedan eBGP före iBGP och lägst router-id.
 //! - Vid samma nät vinner anslutna och statiska rutter, sedan eBGP (20), OSPF
 //!   (110), RIP (120) och iBGP (200).
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use crate::bgppol::{self, Attrs, Rule};
 use crate::frr::{self, BgpNeighbor};
 use crate::model::{NodeId, Topology};
 
@@ -388,18 +392,22 @@ fn resolve(ip: IpAddr, base: Option<&Vec<Base>>, igp: &[Option<&Table>]) -> Opti
     best.map(|b| b.1)
 }
 
-struct Session {
+struct Session<'a> {
     from: NodeId,
     to: NodeId,
     /// Avsändarens adress i sessionen.
     addr: IpAddr,
     ebgp: bool,
     next_hop_self: bool,
+    /// Avsändarens regler för det som skickas.
+    out: &'a [Rule],
+    /// Mottagarens regler för det som tas emot.
+    inward: &'a [Rule],
 }
 
 #[derive(Clone, PartialEq)]
 struct Path {
-    as_path: Vec<u32>,
+    attrs: Attrs,
     local: bool,
     ibgp: bool,
     next_hop: IpAddr,
@@ -407,16 +415,58 @@ struct Path {
 }
 
 impl Path {
-    /// Lägre är bättre.
-    fn rank(&self) -> (bool, usize, bool, Ipv4Addr, IpAddr) {
+    /// Lägre är bättre. MED jämförs inte här, se [`choose`].
+    fn rank(&self) -> (bool, Reverse<u32>, usize, bool, Ipv4Addr, IpAddr) {
         (
             !self.local,
-            self.as_path.len(),
+            Reverse(self.attrs.local_pref),
+            self.attrs.as_path.len(),
             self.ibgp,
             self.router_id,
             self.next_hop,
         )
     }
+
+    /// Som [`Path::rank`] men med MED, för vägar från samma AS.
+    fn rank_same_as(&self) -> (bool, Reverse<u32>, usize, u32, bool, Ipv4Addr, IpAddr) {
+        let (local, pref, len, ibgp, id, hop) = self.rank();
+        (local, pref, len, self.attrs.med.unwrap_or(0), ibgp, id, hop)
+    }
+}
+
+/// Bästa vägen: först den bästa från varje grann-AS (med MED), sedan den bästa
+/// av dem, som FRR:s `deterministic-med`.
+fn choose(paths: Vec<Path>) -> Option<Path> {
+    let mut per_as: BTreeMap<Option<u32>, Path> = BTreeMap::new();
+    for p in paths {
+        let from = p.attrs.as_path.first().copied();
+        if per_as
+            .get(&from)
+            .is_none_or(|old| p.rank_same_as() < old.rank_same_as())
+        {
+            per_as.insert(from, p);
+        }
+    }
+    per_as.into_values().min_by_key(Path::rank)
+}
+
+/// Grannraden i `list` som pekar på ett av `node`s gränssnitt, med adressen
+/// och gränssnittet.
+fn entry<'a>(
+    list: &'a [BgpNeighbor],
+    ports: &[Port],
+    v6: bool,
+    node: NodeId,
+    asn: u32,
+) -> Option<(IpAddr, usize, &'a BgpNeighbor)> {
+    list.iter().find_map(|x| {
+        // En IPv4-granne bär bara IPv4, en IPv6-granne bara IPv6.
+        let ip = frr::bgp_address(&x.address).filter(|a| a.is_ipv6() == v6)?;
+        let port = ports
+            .iter()
+            .position(|p| p.node == node && p.up && p.addrs.iter().any(|a| a.0 == ip))?;
+        (x.remote_as == asn).then_some((ip, port, x))
+    })
 }
 
 fn bgp(
@@ -434,17 +484,6 @@ fn bgp(
         .filter_map(|n| Some((n, n.ns.routing.bgp.as_ref().filter(|b| b.asn > 0)?)))
         .collect();
     let reach = |node: NodeId, ip: IpAddr| resolve(ip, base.get(&node), &[ospf.get(&node), rip.get(&node)]);
-    // Grannraden i `list` som pekar på ett av `node`s gränssnitt.
-    let entry = |list: &[BgpNeighbor], node: NodeId, asn: u32| {
-        list.iter().find_map(|x| {
-            // En IPv4-granne bär bara IPv4, en IPv6-granne bara IPv6.
-            let ip = frr::bgp_address(&x.address).filter(|a| a.is_ipv6() == v6)?;
-            let port = ports
-                .iter()
-                .position(|p| p.node == node && p.up && p.addrs.iter().any(|a| a.0 == ip))?;
-            (x.remote_as == asn).then_some((ip, port, x.next_hop_self))
-        })
-    };
     let mut sessions = Vec::new();
     for (a, ab) in &speakers {
         for (b, bb) in &speakers {
@@ -452,12 +491,15 @@ fn bgp(
                 continue;
             }
             // `a` pekar på `b`:s adress och tvärtom.
-            let (Some((to_b, b_port, self_hop)), Some((to_a, a_port, _))) = (
-                entry(&ab.neighbors, b.id, bb.asn),
-                entry(&bb.neighbors, a.id, ab.asn),
+            let (Some((to_b, b_port, mine)), Some((to_a, a_port, theirs))) = (
+                entry(&ab.neighbors, ports, v6, b.id, bb.asn),
+                entry(&bb.neighbors, ports, v6, a.id, ab.asn),
             ) else {
                 continue;
             };
+            if bgppol::password(mine) != bgppol::password(theirs) {
+                continue;
+            }
             let ebgp = ab.asn != bb.asn;
             let ok = if ebgp {
                 peer_addr(&ports[a_port], &ports[b_port]).is_some()
@@ -483,7 +525,9 @@ fn bgp(
                     to: b.id,
                     addr: to_a,
                     ebgp,
-                    next_hop_self: self_hop,
+                    next_hop_self: mine.next_hop_self,
+                    out: &mine.rules_out,
+                    inward: &theirs.rules_in,
                 });
             }
         }
@@ -513,22 +557,33 @@ fn bgp(
                     .map(|r| (r.net, r.len)),
             );
         }
-        if b.redistribute_ospf {
-            nets.extend(ospf.get(&n.id).into_iter().flat_map(|x| x.keys().copied()));
-        }
         let path = Path {
-            as_path: Vec::new(),
+            attrs: Attrs {
+                local_pref: 100,
+                med: None,
+                as_path: Vec::new(),
+                communities: BTreeSet::new(),
+            },
             local: true,
             ibgp: false,
             next_hop: default_net(v6).0,
             router_id: Ipv4Addr::UNSPECIFIED,
         };
-        local.insert(n.id, nets.into_iter().map(|p| (p, path.clone())).collect());
+        let mut table: BTreeMap<Prefix, Path> = nets.into_iter().map(|p| (p, path.clone())).collect();
+        if b.redistribute_ospf {
+            // Omfördelade rutter får OSPF-kostnaden som MED.
+            for (p, (cost, _)) in ospf.get(&n.id).into_iter().flatten() {
+                let mut path = path.clone();
+                path.attrs.med = Some(*cost);
+                table.entry(*p).or_insert(path);
+            }
+        }
+        local.insert(n.id, table);
     }
     let mut best = local.clone();
     // Ett varv per hopp; taket hindrar att en omöjlig ritning går runt för alltid.
     for _ in 0..speakers.len() * 2 + 2 {
-        let mut next = local.clone();
+        let mut offers: BTreeMap<(NodeId, Prefix), Vec<Path>> = BTreeMap::new();
         for s in &sessions {
             let Some((sender, sb)) = speakers.iter().find(|x| x.0.id == s.from) else {
                 continue;
@@ -538,14 +593,23 @@ fn bgp(
             };
             for (p, path) in &best[&s.from] {
                 // Det som lärts av iBGP skickas inte vidare till iBGP-grannar.
-                if path.ibgp && !s.ebgp {
+                if (path.ibgp && !s.ebgp) || !path.attrs.may_send(s.ebgp) {
                     continue;
                 }
-                let mut as_path = path.as_path.clone();
-                if s.ebgp {
-                    as_path.insert(0, sb.asn);
+                let mut attrs = path.attrs.clone();
+                // MED förs inte vidare till ett tredje AS.
+                if s.ebgp && !path.local {
+                    attrs.med = None;
                 }
-                if as_path.contains(&my_as) {
+                if !bgppol::apply(s.out, sb.asn, p.0, p.1, &mut attrs) {
+                    continue;
+                }
+                if s.ebgp {
+                    attrs.as_path.insert(0, sb.asn);
+                    // Local preference följer inte med mellan AS.
+                    attrs.local_pref = 100;
+                }
+                if attrs.as_path.contains(&my_as) || !bgppol::apply(s.inward, my_as, p.0, p.1, &mut attrs) {
                     continue;
                 }
                 let next_hop = if s.ebgp || path.local || s.next_hop_self {
@@ -556,17 +620,21 @@ fn bgp(
                 if reach(s.to, next_hop).is_none() {
                     continue;
                 }
-                let new = Path {
-                    as_path,
+                offers.entry((s.to, *p)).or_default().push(Path {
+                    attrs,
                     local: false,
                     ibgp: !s.ebgp,
                     next_hop,
                     router_id: frr::bgp_router_id(t, sender).unwrap_or(Ipv4Addr::UNSPECIFIED),
-                };
-                let table = next.entry(s.to).or_default();
-                if table.get(p).is_none_or(|old| new.rank() < old.rank()) {
-                    table.insert(*p, new);
-                }
+                });
+            }
+        }
+        let mut next = local.clone();
+        for ((node, p), mut paths) in offers {
+            let table = next.entry(node).or_default();
+            paths.extend(table.get(&p).cloned());
+            if let Some(path) = choose(paths) {
+                table.insert(p, path);
             }
         }
         let same = next == best;
@@ -668,6 +736,7 @@ fn learned_family(
 
 #[cfg(test)]
 mod tests {
+    use crate::bgppol::{Action, Rule};
     use crate::frr::{Bgp, BgpNeighbor, Ospf, OspfIface, Rip, RipIface};
     use crate::model::{NodeKind, Topology};
     use crate::{pathtrace, templates};
@@ -836,6 +905,7 @@ mod tests {
             address: address.into(),
             remote_as,
             next_hop_self,
+            ..BgpNeighbor::default()
         };
         for (i, asn, neighbors, networks) in [
             (0, 1, vec![neighbor("10.0.12.2", 2, false)], vec!["10.1.0.0/24"]),
@@ -994,5 +1064,112 @@ mod tests {
             "{all:?}"
         );
         assert!(reaches6(&t) && reaches(&t));
+    }
+
+    /// `a` (AS 1) har två vägar till `d`, genom `b` och `c` (båda AS 2).
+    fn diamond() -> Topology {
+        let mut t = Topology::default();
+        let ids: Vec<_> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|name| {
+                let id = t.add_node(NodeKind::Router, [0.0, 0.0]);
+                t.node_mut(id).unwrap().name = (*name).into();
+                id
+            })
+            .collect();
+        for (x, y, ix, iy, n) in [
+            (0, 1, "eth1", "eth1", 1),
+            (0, 2, "eth2", "eth1", 2),
+            (1, 3, "eth2", "eth1", 3),
+            (2, 3, "eth2", "eth2", 4),
+        ] {
+            let l = t.add_link(ids[x], ids[y]);
+            let l = t.link_mut(l).unwrap();
+            l.a.iface.name = ix.into();
+            l.b.iface.name = iy.into();
+            l.a.iface.addrs = vec![format!("10.0.{n}.1/30")];
+            l.b.iface.addrs = vec![format!("10.0.{n}.2/30")];
+        }
+        let near = |n: u8, host: u8, remote_as| BgpNeighbor {
+            address: format!("10.0.{n}.{host}"),
+            remote_as,
+            ..BgpNeighbor::default()
+        };
+        for (i, (asn, neighbors)) in [
+            (1, vec![near(1, 2, 2), near(2, 2, 2)]),
+            (2, vec![near(1, 1, 1), near(3, 2, 4)]),
+            (2, vec![near(2, 1, 1), near(4, 2, 4)]),
+            (4, vec![near(3, 1, 2), near(4, 1, 2)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.node_mut(ids[i]).unwrap().ns.routing.bgp = Some(Bgp {
+                asn,
+                router_id: format!("{0}.{0}.{0}.{0}", i + 1),
+                neighbors,
+                networks: if i == 3 {
+                    vec!["10.9.0.0/24".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Bgp::default()
+            });
+        }
+        t
+    }
+
+    /// Nästa hopp från `a` till nätet bakom `d`.
+    fn exit(t: &Topology) -> Option<String> {
+        pathtrace::model_routes(t, id(t, "a"))
+            .into_iter()
+            .find(|r| r.dst == "10.9.0.0/24")
+            .map(|r| r.via)
+    }
+
+    fn neighbor<'a>(t: &'a mut Topology, node: &str, i: usize) -> &'a mut BgpNeighbor {
+        let n = id(t, node);
+        &mut t.node_mut(n).unwrap().ns.routing.bgp.as_mut().unwrap().neighbors[i]
+    }
+
+    #[test]
+    fn bgp_losenord_och_regler_valjer_vagen() {
+        let (b, c) = (Some("10.0.1.2".to_string()), Some("10.0.2.2".to_string()));
+        let base = diamond();
+        assert_eq!(exit(&base), b);
+        let rule = |set: fn(&mut Rule)| {
+            let mut r = Rule::default();
+            set(&mut r);
+            vec![r]
+        };
+
+        let mut t = base.clone();
+        neighbor(&mut t, "a", 0).password = "hemlig".into();
+        assert_eq!(exit(&t), c);
+        neighbor(&mut t, "b", 0).password = "hemlig".into();
+        assert_eq!(exit(&t), b);
+
+        for (node, i, out, set) in [
+            ("a", 0, false, (|r| r.action = Action::Deny) as fn(&mut Rule)),
+            ("a", 1, false, |r| r.local_pref = Some(200)),
+            ("b", 0, true, |r| r.prepend = 1),
+            ("b", 0, true, |r| r.med = Some(10)),
+            ("b", 0, true, |r| r.action = Action::Deny),
+            ("d", 0, true, |r| r.set_communities = vec!["no-advertise".into()]),
+        ] {
+            let mut t = base.clone();
+            let x = neighbor(&mut t, node, i);
+            *(if out { &mut x.rules_out } else { &mut x.rules_in }) = rule(set);
+            // `no-advertise` mot b: b behåller nätet men skickar det inte till a.
+            assert_eq!(exit(&t), c, "{node} {i} {:?}", neighbor(&mut t, node, i));
+        }
+
+        // no-export på båda vägarna: inget når a.
+        let mut t = base.clone();
+        for i in [0, 1] {
+            neighbor(&mut t, "d", i).rules_out = rule(|r| r.set_communities = vec!["no-export".into()]);
+        }
+        assert_eq!(exit(&t), None);
+        assert!(learned(&t, "b").iter().any(|r| r.starts_with("10.9.0.0/24")));
     }
 }

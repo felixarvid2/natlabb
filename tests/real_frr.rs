@@ -379,6 +379,7 @@ fn bgp_line() -> Topology {
         address: address.into(),
         remote_as,
         next_hop_self,
+        ..BgpNeighbor::default()
     };
     for (id, bgp) in [
         (
