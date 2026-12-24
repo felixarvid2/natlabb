@@ -1057,10 +1057,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Fönster, `natlabb faulttest` och MCP. Riktigt test med RSTP eller VRRP.
   Klart: fönstret Feltest (Nät-menyn och högerklick på kabel, switch eller router) med tidslinje, jämförelse och
   labbrapport, `natlabb faulttest` och `natlabb_faulttest` (frågar som bygge). En vakt som root återställer felet även
-  om programmet eller hjälpprocessen dödas (då först när feltiden gått ut). Riktiga test (VRRP, utan redundans,
-  dödat program, stoppad ospfd och OSPF-omläggning) gick igenom på kärna 6.8 och 7.0; RSTP, bond och MLAG har bara
-  enhetstester.
-  Gränser: tjänster mäts bara med ping, DHCP-server och WireGuard erbjuds inte, fönstret är inte provat för hand.
+  om programmet eller hjälpprocessen dödas (då först när feltiden gått ut). Stoppade eller valda tjänster provas med
+  TCP-anslutningar eller DNS-frågor på egna rader. keepalived och routingdemoner kan kraschas (SIGKILL, förval för
+  keepalived). För spanning tree namnges porten som tog över. Riktiga test (VRRP, utan redundans, dödat program,
+  ospfd, tjänster, RSTP i Open vSwitch) gick igenom på kärna 6.8 och 7.0; bond och MLAG har bara enhetstester.
+  Gränser: en kraschad keepalived lämnar adresserna kvar, så ping märker ofta inget; DHCP-server erbjuds inte som fel;
+  VPN, NTP, SNMP, syslog, IDS och RADIUS mäts bara med ping; fönstret är inte provat för hand.
 - [x] Hastighetstest mellan två enheter.
   `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
   tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.

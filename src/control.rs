@@ -511,6 +511,9 @@ pub enum Request {
         mellan: Vec<String>,
         #[serde(default)]
         sekunder: Option<u32>,
+        /// Tjänster att också prova, "enhet:tjänst".
+        #[serde(default)]
+        tjanster: Vec<String>,
     },
     /// Kör ett felsökningskommando i en enhet och vänta på svaret. Bara läsande
     /// kommandon är tillåtna (se `diag_allowed`).

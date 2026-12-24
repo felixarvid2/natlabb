@@ -1138,18 +1138,20 @@ En AI-klient har verktyget `natlabb_speedtest`.
 
 ## Feltest
 
-**Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg.
+**Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg. För spanning tree läses portarna av före och under felet, så att förklaringen säger vilken port på vilken switch som gick från spärrad till att skicka vidare.
 
 Fel som går att prova:
 
 - **Dra ur en kabel** (en eller flera). Helst stängs switchens port; en ände i en router eller dator förlorar sina statiska rutter när den stängs, och de läggs tillbaka efteråt.
 - **Stäng av en switch** (alla portar och bryggan) eller **en router** (alla gränssnitt).
-- **Stoppa en tjänst, keepalived eller en routingdemon** (OSPF, BGP, RIP). Ping mäter bara nätet, så en stoppad webbserver syns inte som ett avbrott.
+- **Stoppa en tjänst.** Utöver ping provas tjänsten med en ny TCP-anslutning (för DNS en fråga över UDP) var tiondels sekund och visas på en egen rad, så en stoppad webbserver syns även när nätet är helt. Det går att prova en tjänst också vid andra fel (kryssruta i fönstret, `--tjanst srv:nginx`). Webbserver, lastbalanserare, databas, proxy, e-post, katalog, filserver och DNS kan provas; övriga (VPN, NTP, SNMP, syslog, IDS, RADIUS) har bara ping, och DHCP-servern går inte att välja som fel.
+- **Krascha eller stoppa keepalived och routingdemoner** (OSPF, BGP, RIP). En krasch (SIGKILL) ger ingen avskedshälsning: grannarna måste själva märka att den är borta. keepalived kraschar som förval, och då ligger de virtuella adresserna kvar på routern tills keepalived startas om, så trafiken behöver inte märka något även om en annan router tar över. Stoppa (`stoppa r1:vrrp`, `tjanst r1:ospfd`) stänger ner snällt.
 
 ```sh
 sudo natlabb faulttest lab.json                                   # lista felen
 sudo natlabb faulttest lab.json --fel "kabel sw1:eth1" --mellan pc1,pc2 [--sekunder N] [--json]
 sudo natlabb faulttest lab.json --fel "router r1" --mellan pc1,srv --spara före --rapport
+sudo natlabb faulttest lab.json --fel "krascha r1:ospfd" --mellan pc1,srv --tjanst srv:nginx
 ```
 
 Felet **återställs alltid**: en vakt som körs som root i en egen session tar bort felet när feltiden gått ut, även om programmet, hjälpprocessen eller terminalen dödas. Avbryts testet (knappen, stängt fönster, Ctrl+C) återställs det direkt. Bara det labbet har byggt rörs, och det går bara att köra ett feltest åt gången. Når motsatt riktning inte fram ens före felet (till exempel bakom NAT) mäts bara den ena.

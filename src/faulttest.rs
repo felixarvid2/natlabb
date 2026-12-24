@@ -26,6 +26,9 @@ use crate::model::{Node, NodeId, NodeKind, Topology};
 use crate::plan::{Cmd, PlanOptions, build_plan};
 use crate::{frr, services, vrrp};
 
+#[path = "faulttest_probe.rs"]
+pub mod probe;
+
 /// Vaktens katalog. Det får bara finnas ett feltest åt gången på datorn.
 pub const RUN_DIR: &str = "/run/natlabb/faulttest";
 /// `$0` i skripten, så att `allow` känner igen dem.
@@ -91,10 +94,10 @@ pub enum Fault {
     Router(NodeId),
     /// En tjänst i noden stoppas: index i `ns.services`.
     Service(NodeId, usize),
-    /// Nodens keepalived stoppas.
-    Vrrp(NodeId),
-    /// En routingdemon (FRR) i noden stoppas.
-    Daemon(NodeId, String),
+    /// Nodens keepalived kraschar (`true`, SIGKILL) eller stoppas snällt.
+    Vrrp(NodeId, bool),
+    /// En routingdemon (FRR) i noden stoppas eller kraschar (`true`).
+    Daemon(NodeId, String, bool),
 }
 
 fn name_of(t: &Topology, id: NodeId) -> String {
@@ -165,8 +168,14 @@ pub fn spec(t: &Topology, f: &Fault) -> String {
                 .unwrap_or_default();
             format!("tjanst {}:{key}", name_of(t, *n))
         }
-        Fault::Vrrp(n) => format!("tjanst {}:vrrp", name_of(t, *n)),
-        Fault::Daemon(n, d) => format!("tjanst {}:{d}", name_of(t, *n)),
+        Fault::Vrrp(n, crash) => {
+            let verb = if *crash { "krascha" } else { "stoppa" };
+            format!("{verb} {}:vrrp", name_of(t, *n))
+        }
+        Fault::Daemon(n, d, crash) => {
+            let verb = if *crash { "krascha" } else { "tjanst" };
+            format!("{verb} {}:{d}", name_of(t, *n))
+        }
     }
 }
 
@@ -194,8 +203,14 @@ pub fn label(t: &Topology, f: &Fault) -> String {
                 .unwrap_or_default();
             format!("Stoppa {what} på {}", name_of(t, *n))
         }
-        Fault::Vrrp(n) => format!("Stoppa VRRP (keepalived) på {}", name_of(t, *n)),
-        Fault::Daemon(n, d) => format!("Stoppa {d} på {}", name_of(t, *n)),
+        Fault::Vrrp(n, crash) => {
+            let verb = if *crash { "Krascha" } else { "Stoppa" };
+            format!("{verb} VRRP (keepalived) på {}", name_of(t, *n))
+        }
+        Fault::Daemon(n, d, crash) => {
+            let verb = if *crash { "Krascha" } else { "Stoppa" };
+            format!("{verb} {d} på {}", name_of(t, *n))
+        }
     }
 }
 
@@ -217,9 +232,11 @@ pub fn choices(t: &Topology) -> Vec<Fault> {
     for n in t.nodes.iter().filter(|n| n.creates_netns()) {
         v.extend((0..n.ns.services.len()).map(|i| Fault::Service(n.id, i)));
         if vrrp::enabled(n) {
-            v.push(Fault::Vrrp(n.id));
+            v.extend([Fault::Vrrp(n.id, true), Fault::Vrrp(n.id, false)]);
         }
-        v.extend(daemons(t, n).into_iter().map(|d| Fault::Daemon(n.id, d)));
+        for d in daemons(t, n) {
+            v.extend([false, true].map(|crash| Fault::Daemon(n.id, d.clone(), crash)));
+        }
     }
     v
 }
@@ -232,7 +249,8 @@ fn node_named<'a>(t: &'a Topology, name: &str) -> Result<&'a Node> {
 }
 
 /// Tolkar `--fel`: `kabel sw1:eth1`, `kabel sw1-sw2`, `switch sw1`, `router r1`,
-/// `tjanst r1:ospfd` (även `vrrp`, `nginx` ...).
+/// `tjanst r1:ospfd` (även `vrrp`, `nginx` ...), `krascha r1:ospfd`, `stoppa r1:vrrp`.
+/// keepalived kraschar om inget annat sägs; en demon och en tjänst stoppas.
 pub fn parse_fault(t: &Topology, s: &str) -> Result<Fault> {
     let s = s.trim();
     let (kind, rest) = s
@@ -274,16 +292,19 @@ pub fn parse_fault(t: &Topology, s: &str) -> Result<Fault> {
             let n = node_named(t, rest)?;
             all.iter().find(|f| **f == Fault::Router(n.id)).cloned()
         }
-        "tjanst" | "tjänst" | "daemon" => {
+        "tjanst" | "tjänst" | "daemon" | "stoppa" | "krascha" => {
+            let kind = kind.to_lowercase();
             let (node, what) = rest
                 .split_once(':')
                 .context("Ange tjänsten som enhet:tjänst, t.ex. r1:ospfd.")?;
             let n = node_named(t, node)?;
             let what = what.to_lowercase();
             if matches!(what.as_str(), "vrrp" | "keepalived") {
-                vrrp::enabled(n).then_some(Fault::Vrrp(n.id))
+                vrrp::enabled(n).then_some(Fault::Vrrp(n.id, kind != "stoppa"))
             } else if daemons(t, n).contains(&what) {
-                Some(Fault::Daemon(n.id, what))
+                Some(Fault::Daemon(n.id, what, kind == "krascha"))
+            } else if kind == "krascha" {
+                bail!("Bara keepalived och routingdemoner kan kraschas: använd \"tjanst {node}:{what}\".");
             } else {
                 n.ns.services
                     .iter()
@@ -291,7 +312,7 @@ pub fn parse_fault(t: &Topology, s: &str) -> Result<Fault> {
                     .map(|i| Fault::Service(n.id, i))
             }
         }
-        other => bail!("Okänt slags fel \"{other}\": använd kabel, switch, router eller tjanst."),
+        other => bail!("Okänt slags fel \"{other}\": använd kabel, switch, router, tjanst eller krascha."),
     };
     found.with_context(|| format!("Hittar inget som passar \"{s}\" i ritningen."))
 }
@@ -413,12 +434,18 @@ pub fn commands(t: &Topology, opts: &PlanOptions, faults: &[Fault], live: &Live)
                 c.fault.push(in_ns(ns, argv(&["pkill", "-F", &pid])));
                 stopped.push(start);
             }
-            Fault::Vrrp(id) => {
+            Fault::Vrrp(id, crash) => {
+                let n = t.node(*id).context("Enheten finns inte.")?;
                 let ns = name_of(t, *id);
-                c.fault.push(in_ns(&ns, vrrp::stop_argv(&ns)));
+                if *crash {
+                    c.fault.push(probe::crash_argv(&ns));
+                    stopped.push(probe::clean_argv(t, n));
+                } else {
+                    c.fault.push(in_ns(&ns, vrrp::stop_argv(&ns)));
+                }
                 stopped.push(in_ns(&ns, vrrp::start_argv(&ns)));
             }
-            Fault::Daemon(id, d) => {
+            Fault::Daemon(id, d, crash) => {
                 let n = t.node(*id).context("Enheten finns inte.")?;
                 let ns = name_of(t, *id);
                 let pid = format!("{}/{d}.pid", frr::node_dir(&ns));
@@ -426,7 +453,11 @@ pub fn commands(t: &Topology, opts: &PlanOptions, faults: &[Fault], live: &Live)
                 start.truncate(5);
                 start[3] = frr::RESTART_NAME.into();
                 start.push(d.clone());
-                c.fault.push(in_ns(&ns, argv(&["pkill", "-F", &pid])));
+                let mut kill = argv(&["pkill", "-F", &pid]);
+                if *crash {
+                    kill.insert(1, "-9".into());
+                }
+                c.fault.push(in_ns(&ns, kill));
                 stopped.push(in_ns(&ns, start));
             }
         }
@@ -730,10 +761,13 @@ pub fn guard_cmd_ok(restore: bool, a: &[String]) -> bool {
             if restore {
                 script(frr::start_script(), frr::RESTART_NAME)
                     || script(vrrp::start_script(), vrrp::START_NAME)
+                    || script(probe::clean_script(), probe::CLEAN_NAME)
                     || services::pid_in_argv(rest).is_some()
                         && !script(services::stop_script(), services::STOP_NAME)
             } else {
-                matches!(rest, ["pkill", "-F", _]) || script(vrrp::stop_script(), vrrp::STOP_NAME)
+                matches!(rest, ["pkill", "-F", _] | ["pkill", "-9", "-F", _])
+                    || script(vrrp::stop_script(), vrrp::STOP_NAME)
+                    || script(probe::crash_script(), probe::CRASH_NAME)
             }
         }
         _ => false,
@@ -801,6 +835,9 @@ pub struct Direction {
     pub from: String,
     pub to: String,
     pub address: String,
+    /// Tom för ping; annars tjänsten som provades, t.ex. `Nginx, TCP 80`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service: String,
     pub sent: u64,
     pub lost: u64,
     pub duplicates: u64,
@@ -819,6 +856,15 @@ pub struct Direction {
 }
 
 impl Direction {
+    /// `pc1 till srv`, för en tjänst `pc1 till srv (Nginx, TCP 80)`.
+    pub fn title(&self) -> String {
+        if self.service.is_empty() {
+            format!("{} till {}", self.from, self.to)
+        } else {
+            format!("{} till {} ({})", self.from, self.to, self.service)
+        }
+    }
+
     /// Trafiken hade inte kommit tillbaka när mätningen slutade.
     pub fn still_down(&self) -> bool {
         self.gaps.iter().any(|g| g.open)
@@ -832,6 +878,11 @@ const STALL: f64 = 0.5;
 /// Räknar avbrotten. `fault` och `restore` är tiderna (sekunder sedan 1970) då felet infördes och
 /// började återställas. Förluster före första svaret (probens start) räknas inte.
 pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
+    analyze_every(p, fault, restore, INTERVAL, STALL)
+}
+
+/// [`analyze`] för en prob med ett paket var `interval` sekund; `stall` som [`STALL`].
+pub fn analyze_every(p: &Probe, fault: f64, restore: f64, interval: f64, stall: f64) -> Direction {
     let mut d = Direction {
         duplicates: p.duplicates,
         ..Direction::default()
@@ -846,8 +897,8 @@ pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
     d.sent = 1;
     d.begin = last.1 - fault;
     let missing = |seqs: u64, seconds: f64| {
-        let by_time = if seconds > STALL {
-            (seconds / INTERVAL).round() as u64 - 1
+        let by_time = if seconds > stall {
+            (seconds / interval).round() as u64 - 1
         } else {
             0
         };
@@ -859,7 +910,7 @@ pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
             // Trafiken är tillbaka när svaret kommer: ett paket som väntat på ARP skickades
             // medan felet var kvar men kom fram först efteråt.
             d.gaps.push(Gap {
-                start: (last.1 + INTERVAL).min(at) - fault,
+                start: (last.1 + interval).min(at) - fault,
                 end: back - fault,
                 open: false,
             });
@@ -874,7 +925,7 @@ pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
         let lost = missing(p.max_seq - last.0, p.last - last.1);
         d.end = p.last - fault;
         d.gaps.push(Gap {
-            start: last.1 + INTERVAL - fault,
+            start: last.1 + interval - fault,
             end: d.end,
             open: true,
         });
@@ -887,7 +938,7 @@ pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
     for g in std::mem::take(&mut d.gaps) {
         match gaps.last_mut() {
             Some(prev)
-                if prev.end >= lifted - 2.0 * INTERVAL && prev.start < lifted && g.start - prev.end < 1.0 =>
+                if prev.end >= lifted - 2.0 * interval && prev.start < lifted && g.start - prev.end < 1.0 =>
             {
                 prev.end = g.end;
                 prev.open = g.open;
@@ -901,7 +952,7 @@ pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
         .gaps
         .iter()
         .copied()
-        .filter(|g| g.start >= -2.0 * INTERVAL && g.start < lifted - 2.0 * INTERVAL)
+        .filter(|g| g.start >= -2.0 * interval && g.start < lifted - 2.0 * interval)
         .collect();
     d.first_loss = during.first().map(|g| g.start.max(0.0));
     d.outage = during.iter().map(|g| g.end - g.start).sum();
@@ -909,7 +960,7 @@ pub fn analyze(p: &Probe, fault: f64, restore: f64) -> Direction {
     d.second_outage = d
         .gaps
         .iter()
-        .filter(|g| g.start >= lifted - 2.0 * INTERVAL)
+        .filter(|g| g.start >= lifted - 2.0 * interval)
         .map(|g| g.end - g.start)
         .sum();
     d
@@ -966,11 +1017,11 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
                 nodes.insert(*n);
                 links.extend(t.links_of(*n).map(|l| l.id));
             }
-            Fault::Vrrp(n) => {
+            Fault::Vrrp(n, _) => {
                 nodes.insert(*n);
                 out.insert("VRRP".into());
             }
-            Fault::Daemon(_, d) => {
+            Fault::Daemon(_, d, _) => {
                 out.insert(protocol(d).into());
             }
             Fault::Service(..) => {}
@@ -1059,7 +1110,7 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
     let mech = mechanisms(t, faults);
     let by = |name: &str| t.nodes.iter().find(|n| n.name == name).map(|n| n.id);
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for d in &run.directions {
+    for d in run.directions.iter().filter(|d| d.service.is_empty()) {
         let key = if pairs.contains(&(d.to.clone(), d.from.clone())) {
             continue;
         } else {
@@ -1074,6 +1125,7 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
         let dirs: Vec<&Direction> = run
             .directions
             .iter()
+            .filter(|d| d.service.is_empty())
             .filter(|d| (d.from == a && d.to == b) || (d.from == b && d.to == a))
             .collect();
         let outage = dirs.iter().map(|d| d.outage).fold(0.0, f64::max);
@@ -1085,7 +1137,9 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
         let mut s = format!("{a} och {b}: ");
         if outage == 0.0 {
             s.push_str("trafiken märkte inte felet.");
-            if faults.iter().all(|f| matches!(f, Fault::Service(..))) {
+            if faults.iter().all(|f| matches!(f, Fault::Service(..)))
+                && run.directions.iter().all(|d| d.service.is_empty())
+            {
                 s.push_str(" Ping mäter bara nätet, inte om tjänsten svarar.");
             }
         } else if returned {
@@ -1093,7 +1147,13 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
                 "avbrott i {}, sedan gick trafiken igen trots felet. ",
                 secs(outage)
             ));
+            let tree = mech.iter().any(|m| m == "STP" || m == "RSTP");
             match mech.as_slice() {
+                _ if tree && !run.takeover.is_empty() => s.push_str(&format!(
+                    "Det var {} som tog över: {} gick från spärrad till att skicka vidare.",
+                    mech.join(" och "),
+                    run.takeover.join(" och ")
+                )),
                 [] => s.push_str("Vad i nätet som tog över går inte att avgöra från ritningen."),
                 [one] => s.push_str(&format!("Det var {one} som tog över.")),
                 many => s.push_str(&format!(
@@ -1136,6 +1196,38 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
         }
         out.push(s);
     }
+    for d in run.directions.iter().filter(|d| !d.service.is_empty()) {
+        let mut s = format!("{} till {}, {}: ", d.from, d.to, d.service);
+        if d.outage == 0.0 {
+            s.push_str("tjänsten svarade hela tiden.");
+        } else {
+            s.push_str(&format!("tjänsten svarade inte på {}", secs(d.outage)));
+            s.push_str(if d.still_down() {
+                " och hade inte börjat svara när mätningen slutade."
+            } else if d.returned {
+                ", sedan svarade den igen trots felet."
+            } else {
+                ", först efter återställningen."
+            });
+            let ping = run
+                .directions
+                .iter()
+                .find(|p| p.service.is_empty() && p.from == d.from && p.to == d.to);
+            if ping.is_some_and(|p| p.outage == 0.0) {
+                s.push_str(" Ping märkte inget: nätet var helt, det var tjänsten som försvann.");
+            }
+        }
+        out.push(s);
+    }
+    for f in faults {
+        if let Fault::Vrrp(n, true) = f {
+            out.push(format!(
+                "keepalived på {0} kraschade utan att lämna över: de virtuella adresserna ligger kvar \
+                 på {0} tills den startas om, så en annan router som tar över har samma adresser.",
+                name_of(t, *n)
+            ));
+        }
+    }
     out
 }
 
@@ -1149,6 +1241,27 @@ pub struct Request {
     /// båda hållen.
     pub pairs: Vec<(String, String)>,
     pub seconds: u32,
+    /// Tjänster som också ska provas (utöver dem felet stoppar).
+    pub services: Vec<(NodeId, usize)>,
+}
+
+/// `--tjanst srv:nginx`.
+pub fn parse_service(t: &Topology, s: &str) -> Result<(NodeId, usize)> {
+    let (node, what) = s
+        .trim()
+        .split_once(':')
+        .context("Ange tjänsten som enhet:tjänst, t.ex. srv:nginx.")?;
+    let n = node_named(t, node)?;
+    let what = what.to_lowercase();
+    let i =
+        n.ns.services
+            .iter()
+            .position(|x| engine_key(x) == what)
+            .with_context(|| format!("{node} har ingen tjänst som heter {what}."))?;
+    if probe::method(&n.ns.services[i]).is_none() {
+        bail!("{what} har ingen TCP-port eller DNS att prova: bara ping säger något om den.");
+    }
+    Ok((n.id, i))
 }
 
 /// `--mellan pc1,pc2`.
@@ -1174,6 +1287,9 @@ pub struct Run {
     /// När återställningen började, sekunder efter felet.
     pub restore_at: f64,
     pub directions: Vec<Direction>,
+    /// Portar som spanning tree öppnade medan felet var kvar.
+    #[serde(default)]
+    pub takeover: Vec<String>,
     pub verdict: Vec<String>,
     /// Riktningar som inte mättes.
     #[serde(default)]
@@ -1187,14 +1303,27 @@ impl Run {
     pub fn text(&self) -> String {
         let mut s = format!("Fel: {} i {} s\n", self.faults.join(" och "), self.seconds);
         for d in &self.directions {
-            s.push_str(&format!(
-                "{} till {} ({}): {} av {} paket borta, {} dubbletter, ",
-                d.from, d.to, d.address, d.lost, d.sent, d.duplicates
-            ));
+            if d.service.is_empty() {
+                s.push_str(&format!(
+                    "{} ({}): {} av {} paket borta, {} dubbletter, ",
+                    d.title(),
+                    d.address,
+                    d.lost,
+                    d.sent,
+                    d.duplicates
+                ));
+            } else {
+                s.push_str(&format!(
+                    "{}: {} av {} försök misslyckades, ",
+                    d.title(),
+                    d.lost,
+                    d.sent
+                ));
+            }
             match d.first_loss {
                 None => s.push_str("inget avbrott"),
                 Some(f) => s.push_str(&format!(
-                    "första förlusten efter {}, avbrott {}{}",
+                    "första felet efter {}, avbrott {}{}",
                     secs(f),
                     secs(d.outage),
                     if d.still_down() {
@@ -1235,6 +1364,76 @@ struct Target {
     ns: String,
     to: String,
     address: String,
+    /// Tjänsten: (radens namn, `tcp`/`udp`, port). `None` = ping.
+    service: Option<(String, &'static str, u16)>,
+}
+
+/// Tjänsterna att prova: de felet stoppar och de användaren valt. Avsändaren är den andra
+/// enheten i ett par med tjänstens nod, annars första enheten i varje par.
+fn service_targets(t: &Topology, req: &Request, live: &Live) -> Result<(Vec<Target>, Vec<String>)> {
+    let faulted = req.faults.iter().filter_map(|f| match f {
+        Fault::Service(n, i) => Some((*n, *i)),
+        _ => None,
+    });
+    let mut wanted: Vec<(NodeId, usize)> = Vec::new();
+    for x in faulted.chain(req.services.iter().copied()) {
+        if !wanted.contains(&x) {
+            wanted.push(x);
+        }
+    }
+    let (mut out, mut notes) = (Vec::<Target>::new(), Vec::new());
+    for (id, i) in wanted {
+        let n = t.node(id).context("Enheten finns inte.")?;
+        let s = n.ns.services.get(i).context("Tjänsten finns inte.")?;
+        let Some((kind, port)) = probe::method(s) else {
+            notes.push(format!(
+                "{} på {} provas inte som tjänst (ingen TCP-port eller DNS): bara ping.",
+                s.engine.label(),
+                n.name
+            ));
+            continue;
+        };
+        let address = match s.listen.parse::<std::net::IpAddr>() {
+            Ok(a) if !a.is_unspecified() => a.to_string(),
+            _ => address_of(t, n, live).with_context(|| format!("{} har ingen adress.", n.name))?,
+        };
+        let mut sources: Vec<&str> = req
+            .pairs
+            .iter()
+            .filter_map(|(a, b)| match (a == &n.name, b == &n.name) {
+                (true, _) => Some(b.as_str()),
+                (_, true) => Some(a.as_str()),
+                _ => None,
+            })
+            .collect();
+        if sources.is_empty() {
+            sources = req.pairs.iter().map(|(a, _)| a.as_str()).collect();
+        }
+        for from in sources {
+            // Ett par kan ha en IP-adress som mottagare: den har ingen namnrymd.
+            let Some(ns) = node_named(t, from).ok().and_then(Node::netns) else {
+                continue;
+            };
+            let name = probe::row_name(s);
+            if from != n.name
+                && !out.iter().any(|x| {
+                    x.from == from && x.to == n.name && x.service.as_ref().is_some_and(|x| x.0 == name)
+                })
+            {
+                out.push(Target {
+                    from: from.into(),
+                    ns: ns.into(),
+                    to: n.name.clone(),
+                    address: address.clone(),
+                    service: Some((name, kind, port)),
+                });
+            }
+        }
+    }
+    if out.len() > 6 {
+        bail!("Välj högst sex tjänsteprober (färre par eller tjänster).");
+    }
+    Ok((out, notes))
 }
 
 /// Enhetens adress: den första i ritningen, annars den första i det byggda nätet (DHCP).
@@ -1272,6 +1471,7 @@ fn targets(t: &Topology, req: &Request, live: &Live) -> Result<Vec<Target>> {
                     ns: ns.into(),
                     to: to.into(),
                     address,
+                    service: None,
                 });
             }
         };
@@ -1428,9 +1628,8 @@ pub fn run(
     let live = read_live(t, &exec)?;
     let cmds = commands(t, opts, &req.faults, &live)?;
     for c in &cmds.fault {
-        if let [.., p, f, pid] = c.as_slice()
-            && p == "pkill"
-            && f == "-F"
+        if c.get(4).is_some_and(|p| p == "pkill")
+            && let Some(pid) = c.last()
         {
             let check = in_ns(&c[3], argv(&["pkill", "-0", "-F", pid]));
             if !exec(&check, Duration::from_secs(10)).ok() {
@@ -1478,6 +1677,37 @@ pub fn run(
         }
     }
 
+    let (services, mut skipped) = service_targets(t, req, &live)?;
+    for x in services {
+        let (name, kind, port) = x.service.clone().expect("en tjänsteprob");
+        let once = probe::probe_argv(&x.ns, kind, &x.address, port, 0);
+        let mut ok = false;
+        for _ in 0..8 {
+            ok = exec(&once, Duration::from_secs(10)).ok();
+            if ok {
+                break;
+            }
+            sleep(Duration::from_millis(500), cancel)?;
+        }
+        if ok {
+            targets.push(x);
+        } else {
+            skipped.push(format!(
+                "{} till {} ({name}) mättes inte: tjänsten svarar inte ens före felet.",
+                x.from, x.to
+            ));
+        }
+    }
+    let tree = mechanisms(t, &req.faults)
+        .iter()
+        .any(|m| m == "STP" || m == "RSTP");
+    let before = if tree {
+        probe::tree_states(t, &exec)
+    } else {
+        BTreeMap::new()
+    };
+    let mut during = BTreeMap::new();
+
     progress("Mäter före felet.");
     let daemon = req.faults.iter().any(|f| matches!(f, Fault::Daemon(..)));
     let total = LEAD + u64::from(req.seconds) + if daemon { TAIL_DAEMON } else { TAIL };
@@ -1486,11 +1716,14 @@ pub fn run(
     let probes: Vec<_> = targets
         .iter()
         .map(|x| {
-            let argv = ping_argv(
-                &x.ns,
-                &x.address,
-                &["-D", "-O", "-i", "0.05", "-W", "1", "-c", &count.to_string()],
-            );
+            let argv = match &x.service {
+                Some((_, kind, port)) => probe::probe_argv(&x.ns, kind, &x.address, *port, total),
+                None => ping_argv(
+                    &x.ns,
+                    &x.address,
+                    &["-D", "-O", "-i", "0.05", "-W", "1", "-c", &count.to_string()],
+                ),
+            };
             let exec = exec.clone();
             std::thread::spawn(move || exec(&argv, Duration::from_secs(total * 3 + 60)))
         })
@@ -1516,7 +1749,14 @@ pub fn run(
     let limit = Duration::from_secs(u64::from(req.seconds) + 120);
     loop {
         sleep(Duration::from_millis(500), cancel)?;
+        let states = tree.then(|| probe::tree_states(t, &exec));
         let s = exec(&status_argv(), Duration::from_secs(30));
+        // Bara en avläsning gjord innan återställningen börjat räknas.
+        if let Some(states) = states
+            && event(&s.stdout, "upp").is_none()
+        {
+            during = states;
+        }
         if event(&s.stdout, "klar").is_some() {
             break;
         }
@@ -1549,6 +1789,7 @@ pub fn run(
                     })
             })
             .collect(),
+        takeover: probe::took_over(&before, &during),
         notes: missing
             .iter()
             .map(|x| {
@@ -1557,16 +1798,25 @@ pub fn run(
                     x.from, x.to, x.address
                 )
             })
+            .chain(skipped)
             .collect(),
         ..Run::default()
     };
     for (x, p) in targets.into_iter().zip(probes) {
         let out = p.join().map_err(|_| anyhow!("mätningen kraschade"))?;
-        let probe = parse_probe(&out.stdout);
-        if probe.replies.is_empty() {
+        let measured = match &x.service {
+            Some(_) => probe::parse(&out.stdout),
+            None => parse_probe(&out.stdout),
+        };
+        if measured.replies.is_empty() {
             bail!("Mätningen från {} fick inga svar: {}", x.from, out.stderr.trim());
         }
-        let mut d = analyze(&probe, fault_at, restore_at);
+        let mut d = match &x.service {
+            // Numret ökar för varje försök, så uppehåll i tid behöver inte räknas.
+            Some(_) => analyze_every(&measured, fault_at, restore_at, probe::INTERVAL, f64::INFINITY),
+            None => analyze(&measured, fault_at, restore_at),
+        };
+        d.service = x.service.map(|s| s.0).unwrap_or_default();
         (d.from, d.to, d.address) = (x.from, x.to, x.address);
         result.directions.push(d);
     }
@@ -1633,11 +1883,10 @@ pub fn compare(before: &Run, after: &Run) -> Vec<String> {
             let b = before
                 .directions
                 .iter()
-                .find(|b| b.from == a.from && b.to == a.to)?;
+                .find(|b| b.from == a.from && b.to == a.to && b.service == a.service)?;
             Some(format!(
-                "{} till {}: avbrott {} före, {} efter",
-                a.from,
-                a.to,
+                "{}: avbrott {} före, {} efter",
+                a.title(),
                 secs(b.outage),
                 secs(a.outage)
             ))

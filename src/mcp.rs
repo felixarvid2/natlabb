@@ -541,9 +541,10 @@ fn tool_list() -> Vec<Value> {
         tool("natlabb_teardown", "Tear down the built network.", json!({}), &[]),
         tool(
             "natlabb_faulttest",
-            "Fault test on the built network: introduce a fault, measure the outage with continuous pings, then always restore. Returns per direction time to first loss, outage length, lost and duplicated packets, whether traffic came back while the fault remained, and a Swedish explanation. Waits until done. Needs the same approval as building; the network must be built.",
+            "Fault test on the built network: introduce a fault, measure the outage with continuous pings, then always restore. Stopped services, and those listed in services, are also probed with TCP connects or DNS queries in their own rows. Returns per direction time to first loss, outage length, lost and duplicated packets, whether traffic came back while the fault remained, which switch port spanning tree opened, and a Swedish explanation. Waits until done. Needs the same approval as building; the network must be built.",
             json!({
-                "faults": {"type": "array", "items": {"type": "string"}, "description": "One or more of: \"kabel DEVICE:PORT\" or \"kabel A-B\" (unplug a cable), \"switch NAME\", \"router NAME\" (power off), \"tjanst DEVICE:NAME\" (stop vrrp, ospfd, bgpd, ripd, nginx ...)"},
+                "faults": {"type": "array", "items": {"type": "string"}, "description": "One or more of: \"kabel DEVICE:PORT\" or \"kabel A-B\" (unplug a cable), \"switch NAME\", \"router NAME\" (power off), \"tjanst DEVICE:NAME\" (stop ospfd, bgpd, ripd, nginx ...; for vrrp it crashes), \"krascha DEVICE:NAME\" (SIGKILL keepalived or a routing daemon), \"stoppa DEVICE:vrrp\" (graceful keepalived stop)"},
+                "services": {"type": "array", "items": {"type": "string"}, "description": "Services to probe too, as \"DEVICE:ENGINE\", e.g. [\"srv:nginx\"]"},
                 "between": {"type": "array", "items": {"type": "string"}, "description": "Pairs that should reach each other, e.g. [\"pc1,pc2\"] (the second may be an IP address)"},
                 "seconds": {"type": "integer", "minimum": 1, "maximum": 600, "description": "How long the fault lasts, default 10"}
             }),
@@ -777,6 +778,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             Request::FaultTest {
                 fel: list("faults")?,
                 mellan: list("between")?,
+                tjanster: match args.get("services") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(_) => list("services")?,
+                },
                 sekunder: match args.get("seconds") {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(

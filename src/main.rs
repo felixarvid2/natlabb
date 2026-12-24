@@ -184,8 +184,9 @@ enum Command {
     ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
     ///
     /// Fel: `kabel ENHET:PORT`, `kabel A-B`, `switch NAMN`, `router NAMN` eller
-    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). Felet återställs
-    /// efter feltiden, även om kommandot avbryts.
+    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). keepalived kraschar
+    /// (SIGKILL) om inte `stoppa ENHET:vrrp` anges; `krascha ENHET:ospfd` kraschar
+    /// en routingdemon. Felet återställs efter feltiden, även om kommandot avbryts.
     #[command(verbatim_doc_comment)]
     Faulttest {
         file: PathBuf,
@@ -195,6 +196,10 @@ enum Command {
         /// Enheterna som ska nå varandra, t.ex. pc1,pc2 (kan anges flera gånger).
         #[arg(long)]
         mellan: Vec<String>,
+        /// Prova också en tjänst, t.ex. srv:nginx (kan anges flera gånger). Stoppade tjänster
+        /// provas alltid.
+        #[arg(long)]
+        tjanst: Vec<String>,
         /// Så många sekunder felet är kvar.
         #[arg(long, default_value_t = natlabb::faulttest::DEFAULT_SECS)]
         sekunder: u32,
@@ -1127,11 +1132,20 @@ mod natlabb_cli {
                 file,
                 fel,
                 mellan,
+                tjanst,
                 sekunder,
                 json,
                 spara,
                 rapport,
-            } => faulttest(&file, &fel, &mellan, sekunder, json, spara.as_deref(), rapport),
+            } => faulttest(
+                &file,
+                &fel,
+                (&mellan, &tjanst),
+                sekunder,
+                json,
+                spara.as_deref(),
+                rapport,
+            ),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -1221,7 +1235,7 @@ mod natlabb_cli {
     fn faulttest(
         file: &std::path::Path,
         fel: &[String],
-        mellan: &[String],
+        (mellan, tjanst): (&[String], &[String]),
         seconds: u32,
         json: bool,
         save: Option<&str>,
@@ -1246,6 +1260,10 @@ mod natlabb_cli {
                 .map(|s| faulttest::parse_pair(s))
                 .collect::<anyhow::Result<_>>()?,
             seconds,
+            services: tjanst
+                .iter()
+                .map(|s| faulttest::parse_service(&t, s))
+                .collect::<anyhow::Result<_>>()?,
         };
         if !is_root() {
             bail!("Kör med sudo: sudo natlabb faulttest FIL --fel ... --mellan ...");
