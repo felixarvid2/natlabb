@@ -236,6 +236,12 @@ enum Command {
         /// Med key: ta bort nyckeln.
         #[arg(long)]
         remove: bool,
+        /// Ledtrådar och rättning i stället för svar: FIL ["FRÅGA"]. Ändrar inget.
+        #[arg(long, conflicts_with_all = ["check", "yes", "remove"])]
+        handledare: bool,
+        /// Med --handledare: lektionen i Academy som rättas, t.ex. bygg-1.
+        #[arg(long, requires = "handledare")]
+        lektion: Option<String>,
     },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
@@ -402,6 +408,23 @@ mod natlabb_cli {
             (false, [file, q]) => cli::file(&settings, std::path::Path::new(file), q, yes),
             _ => bail!("ange FIL och \"FRÅGA\", key TJÄNST eller --check [\"FRÅGA\"]"),
         }
+    }
+
+    fn tutor_cmd(
+        args: &[String],
+        provider: Option<&str>,
+        model: Option<&str>,
+        lesson: Option<&str>,
+    ) -> anyhow::Result<()> {
+        use natlabb::assistant::cli;
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (file, question) = match words.as_slice() {
+            [file] => (*file, None),
+            [file, q] => (*file, Some(*q)),
+            _ => bail!("ange FIL och eventuellt \"FRÅGA\""),
+        };
+        let settings = cli::settings(provider, model)?;
+        cli::tutor(&settings, std::path::Path::new(file), question, lesson)
     }
 
     fn update(check: bool) -> anyhow::Result<()> {
@@ -1106,11 +1129,20 @@ mod natlabb_cli {
             Command::Mcp => natlabb::mcp::run(),
             Command::Ai {
                 args,
+                provider,
+                model,
+                handledare,
+                lektion,
+                ..
+            } if handledare => tutor_cmd(&args, provider.as_deref(), model.as_deref(), lektion.as_deref()),
+            Command::Ai {
+                args,
                 check,
                 yes,
                 provider,
                 model,
                 remove,
+                ..
             } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),

@@ -1822,6 +1822,18 @@ pub fn generate(base: &Topology, kind: Option<FaultKind>, seed: u64) -> Result<S
     }
 }
 
+/// (Målparet når fram, ritningen har inga nya fel).
+pub fn criteria(s: &Scenario, current: &Topology) -> (bool, bool) {
+    let (from, dest) = (&s.target.0, &s.target.1);
+    if current.node(*from).is_none() {
+        return (false, false);
+    }
+    (
+        reaches_expected(current, *from, dest, expected_ip(&s.base, *from, dest)),
+        new_errors(&error_messages(&s.base), current).is_empty(),
+    )
+}
+
 /// Är uppdraget löst? Löst = målparet når fram i modellen (hur användaren än rättade) och
 /// ritningen har inte fått några nya fel i `validate`.
 pub fn check_solved(s: &Scenario, current: &Topology) -> Solved {

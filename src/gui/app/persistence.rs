@@ -46,6 +46,9 @@ pub(super) struct Prefs {
     pub(super) ai_panel_width: f32,
     #[serde(default)]
     pub(super) assistant_mode: EditMode,
+    /// Handledarläget i assistenten.
+    #[serde(default)]
+    pub(super) assistant_tutor: bool,
 }
 
 pub(super) fn panel_width() -> f32 {
@@ -77,6 +80,7 @@ impl Default for Prefs {
             ai_panel: false,
             ai_panel_width: panel_width(),
             assistant_mode: EditMode::default(),
+            assistant_tutor: false,
         }
     }
 }

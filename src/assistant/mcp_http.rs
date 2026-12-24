@@ -282,10 +282,10 @@ fn serve(stream: TcpStream, port: u16, token: &str, tools: &Tools, stop: &Atomic
         let ok = match serde_json::from_slice::<Value>(&body) {
             Err(_) => respond(&mut out, "400 Bad Request", None, false),
             Ok(Value::Array(_)) => respond(&mut out, "400 Bad Request", None, false),
-            Ok(msg) => match crate::mcp::handle(&msg, &|r| tools.call(r)) {
+            Ok(msg) => match tools.handle(&msg) {
                 None => respond(&mut out, "202 Accepted", None, false),
                 Some(mut reply) => {
-                    add_instructions(&mut reply);
+                    add_instructions(&mut reply, tools.is_tutor());
                     respond(&mut out, "200 OK", Some(&reply), false)
                 }
             },
@@ -296,12 +296,17 @@ fn serve(stream: TcpStream, port: u16, token: &str, tools: &Tools, stop: &Atomic
     }
 }
 
-/// Svaret på `initialize` får även instruktionerna för assistenten i appen.
-fn add_instructions(reply: &mut Value) {
+/// Svaret på `initialize` får även instruktionerna för assistenten i appen,
+/// eller bara handledarens.
+fn add_instructions(reply: &mut Value, tutor: bool) {
     if let Some(i) = reply.pointer_mut("/result/instructions")
         && let Some(s) = i.as_str()
     {
-        *i = json!(format!("{s}\n\n{APP_INSTRUCTIONS}"));
+        *i = if tutor {
+            json!(super::tutor::INSTRUCTIONS)
+        } else {
+            json!(format!("{s}\n\n{APP_INSTRUCTIONS}"))
+        };
     }
 }
 

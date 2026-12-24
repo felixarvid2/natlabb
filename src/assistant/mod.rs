@@ -17,7 +17,10 @@ pub mod providers;
 pub mod redact;
 pub mod settings;
 pub mod tools;
+pub mod tutor;
 
+#[cfg(test)]
+mod external_tests;
 #[cfg(test)]
 mod tests_engine;
 

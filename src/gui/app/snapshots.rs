@@ -209,7 +209,7 @@ impl App {
             }
             Request::SnapshotRestore { name } => {
                 // Assistenten har redan frågat i panelen.
-                if matches!(p.origin, Origin::External) && !self.prefs.ai_auto_apply {
+                if matches!(p.origin, Origin::External(_)) && !self.prefs.ai_auto_apply {
                     let found = self.path.as_deref().map(|f| snapshot::load(f, &name));
                     match found {
                         Some(Ok(s)) => {

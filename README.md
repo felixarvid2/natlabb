@@ -1287,6 +1287,12 @@ Vad assistenten får göra med ritningen väljer du överst i panelen:
 
 Att bygga, riva, starta VM:ar, ändra i Azure och återställa en port frågar alltid först. För bygge kan du kryssa i **Fråga inte mer i det här samtalet**. Ett bygge går sedan som vanligt, med förhandsgranskning och riskbedömning. I läget Bygg direkt byggs assistentens ändringar inte av sig själva. Under ett prov i Academy är assistenten avstängd. Inställningarna för externa assistenter (MCP, nedan) är oberoende av den här.
 
+### Handledare
+
+Kryssa i **Handledare** överst i panelen när du vill lära dig i stället för att få svaret. Assistenten ställer frågor och ger ledtrådar som blir starkare i tre steg. **Ge mig en ledtråd** ber om nästa steg och **Rätta min lösning** rättar ritningen med samma kontroller som Academy och felsökningsuppdragen använder, godkänt eller inte per kriterium utan att säga svaret. Utan laddad övning kontrolleras bara att ritningen inte har fel.
+
+Det handlar inte bara om instruktionen till modellen: i handledarläget finns bara verktyg som läser och provar (inte rita, bygga, riva eller starta något), **Felsök** är borta, och kontrollen och vägspårningen säger inte vad som är fel. Ett uppdrags inlagda fel, ledtrådar och lösning lämnas aldrig ut. Modellen ser däremot ritningen och kan själv räkna ut felet; att den inte säger det bygger på instruktionen. Läget börjar ett nytt samtal och är avstängt under ett prov.
+
 **Det här skickas.** Din fråga, en rad om ritningen (antal enheter och kablar, läge, markerad enhet) och det verktygen läser går till den AI du valt: till din egen dator, till systemagenten eller till tjänsten på internet. Lösenord, delade nycklar och privata nycklar byts mot `[dold]` först, och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Ingenting skickas förrän du har valt en AI och skrivit en fråga. API-nycklar sparas i `~/.local/share/natlabb/keys.json` (bara du kan läsa filen); miljövariabler som `OPENROUTER_API_KEY` används om ingen nyckel är sparad.
 
 På kommandoraden:
@@ -1294,6 +1300,8 @@ På kommandoraden:
 ```
 natlabb ai --check ["FRÅGA"]          # provar anslutningen, ändrar inget
 natlabb ai FIL "FRÅGA" [--yes]        # ritar och felsöker i filen (bygger inte), frågar före sparande
+natlabb ai --handledare FIL ["FRÅGA"] [--lektion bygg-1]
+                                      # ledtrådar och rättning, ändrar inget ("ledtråd", "rätta", tom rad slutar)
 natlabb ai key TJÄNST [--remove]      # sparar (eller tar bort) en nyckel utan eko
 ```
 
@@ -1323,6 +1331,8 @@ Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (we
 Det finns 29 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
+
+**Hemligheter.** En extern assistent ser aldrig lösenord, delade nycklar, communitysträngar, databasens SQL, anteckningarna, QEMU-argument eller containerkommandon. Webbsidans HTML och IDS-reglernas mönster ser den, så att den kan ändra dem. Fälten står som `[dold]` i ritningen, värdena stryks ur alla andra verktygssvar (felmeddelanden, diagnoser och byggloggar), och reglerna i `[privacy]` i `/etc/ai/agent.toml` gäller. Det går inte att stänga av. Skickar assistenten tillbaka `[dold]` i en ändring, eller utelämnar lösenordet för ett konto eller en BGP-granne, behålls det riktiga värdet; ett `[dold]` som inte hör till något sparat värde nekas.
 
 Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara assistenten du själv kopplar in läser uppgifterna. Vad [AI-assistenten](#ai-assistenten) i programmet skickar står ovan.
 

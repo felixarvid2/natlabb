@@ -22,6 +22,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, vec2};
 
 use crate::academy::{self, Course, Goal, GoalStatus, Lesson, Progress, Task};
+use crate::assistant::tutor::Exercise;
 use crate::company;
 use crate::inspect::LiveState;
 use crate::model::Topology;
@@ -149,6 +150,27 @@ impl AcademyWindow {
     /// Uppdraget som pågår, om något.
     pub fn scenario(&self) -> Option<&Scenario> {
         self.scen.as_ref().map(|(_, s)| s)
+    }
+
+    /// Det handledaren rättar: pågående uppdrag, annars den laddade lektionen.
+    pub fn exercise(&self) -> Exercise {
+        if let Some((_, s)) = &self.scen {
+            return Exercise::Scenario(Box::new(s.clone()));
+        }
+        let Some(loaded) = &self.loaded else {
+            return Exercise::Free;
+        };
+        // I "Bygg företagsnätet" följer ritningen med till nästa steg.
+        let id = self
+            .selected
+            .as_ref()
+            .filter(|s| self.applies(s))
+            .unwrap_or(loaded);
+        Exercise::lesson(id).unwrap_or_default()
+    }
+
+    pub fn pings(&self) -> &BTreeMap<String, bool> {
+        &self.pings
     }
 
     /// Svar från `RunLivePing`.

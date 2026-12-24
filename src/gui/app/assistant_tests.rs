@@ -212,3 +212,90 @@ fn fraga_ai_fyller_i_utan_att_skicka() {
     assert!(!panel.input.contains("hemligt123"), "{}", panel.input);
     assert!(panel.conv.entries.is_empty() && lab.app.asst.engine.is_none());
 }
+
+/// En extern klient: programmet lämnar över hemligheterna att stryka och
+/// sätter tillbaka det riktiga värdet för `[dold]`.
+#[test]
+fn extern_klient_dolt_och_tillbaka() {
+    let mut lab = Lab::new(EditMode::Direct);
+    lab.app.prefs.ai_enabled = true;
+    lab.app.prefs.ai_auto_apply = true;
+    let (t, planted) = crate::assistant::mask::tests::lab_with_secrets();
+    lab.app.topo = t;
+    let db = lab
+        .app
+        .topo
+        .nodes
+        .iter()
+        .find(|n| n.ns.services.iter().any(|s| !s.db_password.is_empty()))
+        .unwrap()
+        .clone();
+    let slot = Arc::new(Mutex::new(Vec::new()));
+    let (p, rx) = Pending::new(Request::GetNetwork, Origin::External(slot.clone()));
+    lab.app.handle_request(p);
+    let mut r = rx.recv().unwrap();
+    let redactor = endpoint::redactor().unwrap();
+    let found = slot.lock().unwrap().clone();
+    mask::Masker::default()
+        .response(&mut r, found, &redactor)
+        .unwrap();
+    let text = format!("{}{}", r.message, r.data);
+    for s in &planted {
+        assert!(!text.contains(s.as_str()), "{s}");
+    }
+    let edit = |password: &str, gateway: Option<&str>| {
+        let mut e = serde_json::json!({"op": "set_device", "name": db.name,
+            "service_db_password": password});
+        if let Some(g) = gateway {
+            e["gateway"] = g.into();
+        }
+        Request::Edit {
+            edits: vec![serde_json::from_value(e).unwrap()],
+        }
+    };
+    let external = |lab: &mut Lab, request: Request| {
+        let (p, rx) = Pending::new(request, Origin::External(Arc::default()));
+        lab.app.handle_request(p);
+        rx.recv().unwrap()
+    };
+    let r = external(&mut lab, edit("[dold]", None));
+    assert!(r.ok, "{}", r.message);
+    let now = lab.app.topo.node(db.id).unwrap();
+    assert_eq!(now.ns.services[0].db_password, db.ns.services[0].db_password);
+    let r = external(&mut lab, edit("nytt-losen", Some("[dold]")));
+    assert!(!r.ok && r.message.contains("[dold]"), "{}", r.message);
+    assert_eq!(
+        lab.app.topo.node(db.id).unwrap().ns.services[0].db_password,
+        db.ns.services[0].db_password
+    );
+}
+
+#[test]
+fn handledaren_far_bara_lasa_och_ratta() {
+    let mut lab = Lab::new(EditMode::Direct);
+    lab.app.prefs.assistant_tutor = true;
+    let t = lab.ask(add_pc());
+    let r = lab.reply(t);
+    assert!(!r.ok && r.message.contains("handledarläget"), "{}", r.message);
+    assert!(lab.app.topo.nodes.is_empty());
+    let t = lab.ask(Request::Build);
+    assert!(!lab.reply(t).ok);
+    assert_eq!(lab.question(), None);
+
+    // Rättningen gäller det pågående uppdraget i Academy.
+    lab.app.acad.win.select_lesson("bygg-1");
+    let t = lab.ask(Request::Grade);
+    let r = lab.reply(t);
+    assert!(r.ok && r.data["kriterier"].is_array(), "{}", r.message);
+}
+
+#[test]
+fn handledaren_borjar_ett_nytt_samtal() {
+    let mut lab = Lab::new(EditMode::Direct);
+    lab.app.asst.panel.hint_level = 2;
+    lab.app.asst.panel.conv.push_changes(vec!["La till pc1.".into()]);
+    lab.app.asst_set_tutor(true);
+    assert!(lab.app.prefs.assistant_tutor);
+    assert!(lab.app.asst.panel.conv.entries.is_empty());
+    assert_eq!(lab.app.asst.panel.hint_level, 0);
+}
