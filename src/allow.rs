@@ -1087,6 +1087,12 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
 fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
+        // En VXLAN-port med EVPN ska inte lära sig adresser själv.
+        ["dev", dev, "learning", "off"] => {
+            need_name("Gränssnittet", dev)?;
+            need_ns(ctx, "bridge link set learning")?;
+            protect(ctx, dev, "bridge link set")
+        }
         ["dev", dev, "cost" | "priority", n] => {
             need_name("Gränssnittet", dev)?;
             need_num("Värdet", n)?;
@@ -2879,6 +2885,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
             (crate::isis::neighbors_script(), Script::FrrShow),
+            (crate::evpn::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),

@@ -222,6 +222,12 @@ pub fn conf(t: &Topology, n: &Node) -> Option<String> {
         }
         out.push_str("exit\n");
     }
+    // EVPN:s loopback annonseras i underlaget av sig själv.
+    if crate::evpn::of(n).and_then(crate::evpn::loopback).is_some() {
+        out.push_str(&format!(
+            "interface lo\n ip router isis {TAG}\n isis passive\nexit\n"
+        ));
+    }
     let (l1, l2) = router_levels(i);
     let (v4, v6) = (ifaces.iter().any(|x| x.1), ifaces.iter().any(|x| x.2));
     out.push_str(&format!("router isis {TAG}\n net {area}.{id}.00\n"));

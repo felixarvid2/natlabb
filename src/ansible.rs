@@ -773,6 +773,16 @@ pub fn export(t: &Topology) -> Bundle {
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
     let mut secrets: Vec<(String, String)> = Vec::new();
+    // Playbooken sätter inte upp EVPN (bryggorna och VXLAN): det tas bort och
+    // sägs.
+    for n in &mut work.nodes {
+        if n.ns.routing.evpn.take().is_some() {
+            skipped.push(format!(
+                "{}: EVPN (bryggor, VXLAN och BGP EVPN följde inte med)",
+                n.name
+            ));
+        }
+    }
     // Playbooken sätter inte upp VRF: det tas bort och sägs.
     let ids: Vec<_> = work.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
     for (id, name) in ids {

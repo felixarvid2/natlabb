@@ -620,6 +620,32 @@ fn vrfs(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per router med EVPN.
+fn evpn(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let e = n.ns.routing.evpn.as_ref()?;
+            let vnis: Vec<String> = e
+                .vnis
+                .iter()
+                .map(|v| {
+                    let ports: Vec<String> = v.ifaces.iter().filter_map(|i| name(i)).collect();
+                    format!("{} ({})", v.vni, ports.join(", "))
+                })
+                .collect();
+            let peers: Vec<String> = e.peers.iter().filter_map(|p| addr(p)).collect();
+            Some(vec![
+                n.name.clone(),
+                addr(&e.loopback).unwrap_or_default(),
+                if e.reflector { "reflector" } else { "klient" }.into(),
+                peers.join(", "),
+                vnis.join("; "),
+            ])
+        })
+        .collect()
+}
+
 /// En rad per router med IS-IS.
 fn isis(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -838,6 +864,11 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
+    table(
+        &mut b,
+        &["Enhet", "Loopback", "Roll", "EVPN-grannar", "VNI (portar)"],
+        &evpn(t),
+    );
     table(
         &mut b,
         &["Enhet", "IS-IS-area", "System-id", "Nivå", "Gränssnitt"],

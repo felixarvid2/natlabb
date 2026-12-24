@@ -77,6 +77,9 @@ pub struct Routing {
     /// RIP version 2. `None` = av.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rip: Option<Rip>,
+    /// BGP EVPN med VXLAN. Se `crate::evpn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evpn: Option<crate::evpn::Evpn>,
     /// IS-IS. `None` = av. Se `crate::isis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isis: Option<crate::isis::Isis>,
@@ -93,6 +96,7 @@ impl Routing {
             && self.bgp.is_none()
             && self.rip.is_none()
             && self.isis.is_none()
+            && self.evpn.is_none()
             && !self.has_vrf()
     }
 
@@ -108,6 +112,7 @@ impl Routing {
             (self.bgp.is_some() || self.vrfs.iter().any(|v| v.bgp.is_some())).then_some("BGP"),
             self.rip.is_some().then_some("RIP"),
             self.isis.is_some().then_some("IS-IS"),
+            self.evpn.is_some().then_some("EVPN"),
         ]
         .into_iter()
         .flatten()
@@ -410,10 +415,23 @@ pub fn ospfd_conf(t: &Topology, n: &Node) -> String {
     );
     for (vrf, o, _) in vrf::instances(n) {
         if let Some(o) = o {
+            if vrf.is_empty() {
+                out.push_str(&ospf_loopback(n, o));
+            }
             out.push_str(&ospf_instance(t, n, o, vrf));
         }
     }
     out
+}
+
+/// EVPN:s loopback annonseras i underlaget av sig själv, i första gränssnittets
+/// area.
+fn ospf_loopback(n: &Node, o: &Ospf) -> String {
+    let area = o.ifaces.iter().find_map(|i| area_of(&i.area));
+    match (crate::evpn::of(n).and_then(crate::evpn::loopback), area) {
+        (Some(_), Some(area)) => format!("interface lo\n ip ospf area {area}\nexit\n"),
+        _ => String::new(),
+    }
 }
 
 /// `router ospf [vrf X]` med sina gränssnitt.
@@ -710,6 +728,8 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if instances.iter().any(|i| i.2.is_some()) {
         out.push(("bgpd", bgpd_conf(t, n)));
+    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n) {
+        out.push(("bgpd", conf));
     }
     if let Some(r) = &n.ns.routing.rip {
         let (v4, v6) = families(t, n, r.ifaces.iter().map(|i| i.iface.as_str()));
@@ -1466,6 +1486,12 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     out.extend(bgp_problems(t));
     out.extend(rip_problems(t));
     out.extend(crate::isis::problems(t));
+    out.extend(
+        crate::evpn::problems(t)
+            .into_iter()
+            .filter(|p| !p.0)
+            .map(|p| (p.1, p.2)),
+    );
     out
 }
 

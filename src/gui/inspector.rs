@@ -12,6 +12,8 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_evpn.rs"]
+mod evpn_ui;
 #[path = "inspector_isis.rs"]
 mod isis_ui;
 #[path = "inspector_qos.rs"]
@@ -775,6 +777,7 @@ fn node_view(
         bgp: Some(crate::frr::bgp_defaults()),
         rip: Some(crate::frr::rip_defaults(topo, node)),
         isis: Some(crate::isis::defaults(topo, node)),
+        evpn: Some(crate::evpn::Evpn::default()),
         vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.

@@ -28,6 +28,7 @@ pub(super) fn settings(
         n.ns.routing.bgp.is_some(),
         n.ns.routing.rip.is_some(),
         n.ns.routing.isis.is_some(),
+        n.ns.routing.evpn.is_some(),
     ];
     ui.horizontal(|ui| {
         if ui
@@ -62,11 +63,20 @@ pub(super) fn settings(
             n.ns.forwarding |= on[3];
             n.ns.routing.isis = defaults.isis.clone().filter(|_| on[3]);
         }
+        if ui
+            .checkbox(&mut on[4], "EVPN")
+            .on_hover_text("L2-nät över VXLAN där BGP lär ut MAC-adresserna (leaf och spine).")
+            .changed()
+        {
+            n.ns.forwarding |= on[4];
+            n.ns.routing.evpn = defaults.evpn.clone().filter(|_| on[4]);
+        }
     });
     ospf_settings(ui, n, id, ifaces, router_id);
     bgp_settings(ui, n, id, router_id);
     rip_settings(ui, n, id, ifaces);
     super::isis_ui::settings(ui, n, id, ifaces);
+    super::evpn_ui::settings(ui, n, id, ifaces);
     vrf_settings(ui, n, id, defaults, vrf_ifaces);
 }
 
@@ -551,7 +561,15 @@ pub(super) fn live_section(
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
-    let protocols: [Protocol; 6] = [
+    let protocols: [Protocol; 7] = [
+        (
+            crate::evpn::of(n).is_some(),
+            "EVPN",
+            "EVPN: VNI, VTEP och MAC-adresser",
+            "zebra",
+            crate::evpn::show_argv(&n.name),
+            super::evpn_ui::live,
+        ),
         (
             frr::runs(topo, n, "isisd"),
             "IS-IS",

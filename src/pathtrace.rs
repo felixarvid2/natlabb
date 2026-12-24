@@ -561,6 +561,7 @@ fn set_device(
         wan: None,
         policy: None,
         isis: None,
+        evpn: None,
         name: name.into(),
         gateway,
         gateway6: None,

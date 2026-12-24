@@ -219,6 +219,9 @@ pub enum Edit {
         /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
         /// gränssnitt deltar alla).
         isis: Option<IsisSet>,
+        /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
+        /// tom `loopback` stänger av.
+        evpn: Option<crate::evpn::Evpn>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -1186,6 +1189,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             wan,
             policy,
             isis,
+            evpn,
             gateway,
             gateway6,
             ipv6,
@@ -1803,6 +1807,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(e) = evpn
+                && !e.loopback.is_empty()
+            {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!("evpn gäller en router med egen namnrymd, inte {}.", kind.label());
+                }
+                if crate::evpn::loopback(e).is_none() {
+                    bail!("evpn.loopback ska vara en IPv4-adress.");
+                }
+                if e.peers
+                    .iter()
+                    .any(|p| p.trim().parse::<std::net::Ipv4Addr>().is_err())
+                {
+                    bail!("evpn.peers ska vara IPv4-adresser.");
+                }
+                if e.vnis.iter().any(|v| {
+                    !(1..=crate::evpn::MAX_VNI).contains(&v.vni)
+                        || v.ifaces.iter().any(|i| !crate::frr::iface_name_ok(i.trim()))
+                }) {
+                    bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
+                }
             }
             if let Some(IsisSet::Config(c)) = isis {
                 if crate::isis::area_of(&c.area).is_none() {
@@ -2565,6 +2591,16 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.routes.retain(|r| r.vrf.is_empty());
                 n.ns.routes.extend(list.iter().cloned());
                 parts.push("VRF-rutter".into());
+            }
+            if let Some(e) = evpn {
+                if e.loopback.is_empty() {
+                    n.ns.routing.evpn = None;
+                    parts.push("EVPN av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    n.ns.routing.evpn = Some(e.clone());
+                    parts.push(format!("EVPN med {} VNI", e.vnis.len()));
+                }
             }
             match isis {
                 Some(IsisSet::On(false)) => {

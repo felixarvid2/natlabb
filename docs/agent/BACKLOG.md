@@ -1116,8 +1116,9 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [x] Policybaserad routing och två internetleverantörer.
   Regler (källa, mål, port) som väljer nästa hopp, och två WAN med hälsokontroll och automatisk växling. Riktigt test.
   Klart: `src/wan.rs` (regler med `ip rule` i tabell 2000+, länkar i 3000+, vakt som pingar genom varje länk, växling eller lastdelning, `ct mark`, NAT), mallen "Två internetleverantörer", inspektor, `set_device wan/policy`, ögonblicksbild och rapport. Begränsningar: varje länk kräver en IPv4-gateway (IPv6 provas för sig), inga VRF:er, ingen brandvägg eller portvidarebefordran på länkarna, vägspårningen tar inte med port och protokoll, inte med i Ansible/containerlab. Riktigt test `tests/real_multiwan.rs` (IPv4, IPv6 med egen hälsokontroll och regel, lastdelning av många förbindelser) har gått i VM med kärna 6.8 och 7.0.
-- [ ] (claimed: claude) EVPN med VXLAN.
+- [x] EVPN med VXLAN.
   BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
+  Klart: `src/evpn.rs` (leaf och spine är routrar, loopback som VTEP, brygga och VXLAN utan inlärning per VNI, iBGP l2vpn evpn med route reflector, underlag med OSPF eller IS-IS), inspektor, live och ögonblicksbild, rapport, `set_device evpn`, mallen "Spine och leaf med EVPN". Finns inte: distribuerad gateway (IRB, L3VNI, typ 5), ARP-undertryckning, eBGP-överlägg, EVPN i switchenheterna, Ansible/containerlab-export. Riktigt test `tests/real_evpn.rs` har gått i VM med kärna 6.8 och 7.0.
 - [x] IS-IS.
   `isisd` i samma ramverk som OSPF, för IPv4 och IPv6, med nivå 1 och 2.
   Klart: `src/isis.rs` (area, system-id, nivå per router och gränssnitt, metrik, passivt, MD5-lösenord, omfördelning), inspektor, grannar live och i ögonblicksbilden, vägspårning, rapport, `set_device isis`, Ansible, mallen "IS-IS med två areor" och en lektion. Begränsningar: inte i VRF:er, och FRR 8 för inte nivå 1-nät till nivå 2 (ritningen varnar). Riktigt test `tests/real_isis.rs` har gått i VM med kärna 6.8 och 7.0.
