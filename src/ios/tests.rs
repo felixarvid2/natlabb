@@ -1,0 +1,624 @@
+use super::*;
+use crate::model::{FirewallRule, LinkId, VlanMode};
+
+/// Router på en pinne: `r1` eth0 till `sw1`, två datorer på switchen och en på
+/// routerns eth1.
+fn lab() -> Topology {
+    let mut t = Topology::default();
+    let ids: Vec<NodeId> = [
+        (NodeKind::Router, "r1"),
+        (NodeKind::Switch, "sw1"),
+        (NodeKind::Pc, "pc1"),
+        (NodeKind::Pc, "pc2"),
+        (NodeKind::Pc, "pc3"),
+    ]
+    .iter()
+    .map(|(k, name)| {
+        let id = t.add_node(*k, [0.0, 0.0]);
+        t.node_mut(id).unwrap().name = name.to_string();
+        id
+    })
+    .collect();
+    let mut cable = |a: usize, ai: &str, aa: Option<&str>, b: usize, bi: &str, ba: Option<&str>| {
+        let l: LinkId = t.add_link(ids[a], ids[b]);
+        let link = t.link_mut(l).unwrap();
+        link.a.iface.name = ai.into();
+        link.b.iface.name = bi.into();
+        link.a.iface.addrs.extend(aa.map(String::from));
+        link.b.iface.addrs.extend(ba.map(String::from));
+    };
+    cable(0, "eth0", Some("10.0.0.1/24"), 1, "v-r1", None);
+    cable(2, "eth0", Some("10.0.0.11/24"), 1, "v-pc1", None);
+    cable(3, "eth0", Some("10.0.0.12/24"), 1, "v-pc2", None);
+    cable(4, "eth0", Some("10.0.1.10/24"), 0, "eth1", Some("10.0.1.1/24"));
+    t
+}
+
+fn id(t: &Topology, name: &str) -> NodeId {
+    t.nodes.iter().find(|n| n.name == name).unwrap().id
+}
+
+/// En kommandorad med ritningen den ändrar.
+struct Cli {
+    t: Topology,
+    built: Option<Topology>,
+    s: Session,
+    reads: Vec<Vec<String>>,
+    answer: fn(&[String]) -> Output,
+}
+
+impl Cli {
+    fn new(name: &str) -> Cli {
+        let t = lab();
+        let s = Session::new(id(&t, name));
+        Cli {
+            built: Some(t.clone()),
+            t,
+            s,
+            reads: Vec::new(),
+            answer: |_| Err("inget svar".into()),
+        }
+    }
+
+    /// Det som skulle visas för raden.
+    fn run(&mut self, line: &str) -> String {
+        let ctx = Context {
+            topo: &self.t,
+            built: self.built.as_ref(),
+        };
+        match self.s.execute(ctx, line) {
+            Ok(Reply::Text(s)) => s,
+            Ok(Reply::Edits { edits, note }) => match apply(&self.t, &edits, &note) {
+                Ok((t, out)) => {
+                    self.t = t;
+                    out
+                }
+                Err(e) => e,
+            },
+            Ok(Reply::Show(show)) => {
+                let (reads, answer) = (&mut self.reads, self.answer);
+                show.run(&mut |a| {
+                    reads.push(a.to_vec());
+                    answer(a)
+                })
+            }
+            Ok(Reply::Save) => "<spara>".into(),
+            Ok(Reply::Close) => "<stäng>".into(),
+            Err(f) => f.render(self.s.prompt(&self.t).len()),
+        }
+    }
+
+    /// Kör raderna och kräver att ingen ger ett fel.
+    fn ok(&mut self, lines: &str) -> &mut Cli {
+        for line in lines.lines() {
+            let out = self.run(line.trim());
+            assert!(!out.contains('%') || out.contains("%Obs"), "{line}: {out}");
+        }
+        self
+    }
+
+    fn iface(&self, node: &str, name: &str) -> crate::model::Iface {
+        let n = id(&self.t, node);
+        self.t
+            .links_of(n)
+            .filter_map(|l| l.ends_for(n))
+            .find(|(m, _)| m.iface.name == name)
+            .map(|(m, _)| m.iface.clone())
+            .unwrap()
+    }
+
+    fn node(&self, name: &str) -> &Node {
+        self.t.node(id(&self.t, name)).unwrap()
+    }
+}
+
+#[test]
+fn losenord_doljs_i_ekot() {
+    assert_eq!(
+        masked(" neighbor 10.0.0.1 password hemlis"),
+        " neighbor 10.0.0.1 password [dold]"
+    );
+    assert_eq!(
+        masked("neighbor 10.0.0.1 pass a b"),
+        "neighbor 10.0.0.1 pass [dold]"
+    );
+    assert_eq!(masked("show ip route"), "show ip route");
+}
+
+#[test]
+fn lagen_och_prompten() {
+    let mut c = Cli::new("r1");
+    assert_eq!(c.s.prompt(&c.t), "r1>");
+    assert!(c.run("show running-config").contains("Ogiltig"));
+    c.ok("en\nconf t\nint gi 0/0");
+    assert_eq!(c.s.prompt(&c.t), "r1(config-if)#");
+    c.ok("exit");
+    assert_eq!(c.s.prompt(&c.t), "r1(config)#");
+    c.ok("int fa0/1\nend\ndisable");
+    assert_eq!(c.s.prompt(&c.t), "r1>");
+    assert_eq!(c.run("exit"), "<stäng>");
+    c.ok("enable");
+    assert_eq!(c.run("wr"), "<spara>");
+    assert_eq!(c.run("copy run start"), "<spara>");
+}
+
+#[test]
+fn forkortningar_fel_och_markor() {
+    let mut c = Cli::new("r1");
+    c.ok("en");
+    c.built = None;
+    assert!(c.run("sh ip int br").contains("inte byggt"));
+    // Markören står under ordet som är fel, efter prompten "r1#".
+    assert_eq!(
+        c.run("show ip intx brief"),
+        format!("{}^\n% Ogiltig inmatning vid markören.", " ".repeat(3 + 8))
+    );
+    assert!(c.run("show ip").contains("Ofullständigt"));
+    assert!(c.run("show i").contains("Tvetydigt"), "{}", c.run("show i"));
+    assert!(c.run("show vlan brief").contains("bara på en switch"));
+    assert!(c.run("show cdp neighbors").contains("Stöds inte"));
+    assert!(c.run("reload").contains("Stöds inte"));
+    c.ok("conf t");
+    assert!(c.run("access-list 1 permit any").contains("Stöds inte"));
+    assert!(c.run("username a password b").contains("Stöds inte"));
+    assert_eq!(c.run("! en kommentar"), "");
+}
+
+#[test]
+fn hjalp_och_tab() {
+    let mut c = Cli::new("r1");
+    c.ok("en");
+    let help = c.run("?");
+    assert!(help.contains("show") && help.contains("configure") && help.contains("ping"));
+    assert_eq!(c.run("sh?"), "show");
+    let help = c.run("show ip ?");
+    assert!(help.contains("route") && help.contains("interface"), "{help}");
+    assert!(!help.contains("snooping"), "bara på switchar: {help}");
+    assert!(c.run("show version ?").contains("<cr>"));
+    assert!(c.run("ping ?").contains("<host>"));
+    let ctx = Context {
+        topo: &c.t,
+        built: None,
+    };
+    assert_eq!(c.s.complete(ctx, "conf").as_deref(), Some("configure "));
+    assert_eq!(
+        c.s.complete(ctx, "show ip int").as_deref(),
+        Some("show ip interface ")
+    );
+    assert_eq!(c.s.complete(ctx, "show i"), None, "ip, ipv6 eller interfaces");
+    c.ok("conf t");
+    let ctx = Context {
+        topo: &c.t,
+        built: None,
+    };
+    assert_eq!(c.s.complete(ctx, "do sho").as_deref(), Some("do show "));
+    assert!(c.run("do sh run").contains("hostname r1"));
+    assert!(c.run("do ?").contains("show"));
+}
+
+#[test]
+fn filter_efter_lodstreck() {
+    let mut c = Cli::new("r1");
+    c.ok("en");
+    let out = c.run("sh run | include ip address");
+    assert_eq!(
+        out,
+        " ip address 10.0.0.1 255.255.255.0\n ip address 10.0.1.1 255.255.255.0"
+    );
+    let out = c.run("sh run | section interface Gi0/1");
+    assert!(
+        out.starts_with("interface Gi0/1") && !out.contains("10.0.0.1"),
+        "{out}"
+    );
+    assert!(c.run("sh run | sort x").contains("include"));
+}
+
+#[test]
+fn bara_lasning_nekar_andringar() {
+    let mut c = Cli::new("r1");
+    c.s.read_only = true;
+    c.ok("en");
+    assert!(c.run("conf t").contains("bara läsning"));
+    assert!(c.run("write").contains("bara läsning"));
+    assert!(c.run("sh run").contains("hostname r1"));
+}
+
+#[test]
+fn adresser_rutter_och_routing() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nint eth0\nip address 10.0.0.2 255.255.255.0\nip address 10.0.5.2 255.255.255.0 secondary\nipv6 address fd00:1::1/64\nmtu 1400\nshutdown");
+    let i = c.iface("r1", "eth0");
+    assert_eq!(i.addrs, ["10.0.0.2/24", "10.0.5.2/24", "fd00:1::1/64"]);
+    assert_eq!((i.mtu, i.up), (Some(1400), false));
+    assert!(!c.node("r1").ns.disable_ipv6);
+    c.ok("no shutdown\nno ip address");
+    assert_eq!(c.iface("r1", "eth0").addrs, ["fd00:1::1/64"]);
+    assert!(c.run("ip address 10.0.0.0 255.255.255.0").contains("nätets"));
+    assert!(c.run("ip address 10.0.0.1 255.0.255.0").contains("nätmask"));
+    c.ok("ip address 10.0.0.1 255.255.255.0\nexit");
+
+    c.ok("ip route 192.168.0.0 255.255.0.0 10.0.0.9\nip route 0.0.0.0 0.0.0.0 10.0.0.254\nip route 172.16.0.0 255.240.0.0 gi0/1");
+    assert_eq!(c.node("r1").ns.gateway, "10.0.0.254");
+    let routes = &c.node("r1").ns.routes;
+    assert_eq!(
+        (routes[0].dest.as_str(), routes[0].via.as_str()),
+        ("192.168.0.0/16", "10.0.0.9")
+    );
+    assert_eq!(
+        (routes[1].dest.as_str(), routes[1].dev.as_str()),
+        ("172.16.0.0/12", "eth1")
+    );
+    c.ok("no ip route 192.168.0.0 255.255.0.0\nno ip route 0.0.0.0 0.0.0.0");
+    assert_eq!(
+        (c.node("r1").ns.routes.len(), c.node("r1").ns.gateway.as_str()),
+        (1, "")
+    );
+
+    c.ok("router ospf 1\nnetwork 10.0.0.0 0.0.255.255 area 0\npassive-interface gi0/1\nrouter-id 1.1.1.1\ndefault-information originate");
+    let o = c.node("r1").ns.routing.ospf.clone().unwrap();
+    assert_eq!(o.ifaces.len(), 2);
+    assert!(o.ifaces.iter().any(|i| i.iface == "eth1" && i.passive));
+    assert!(o.default_originate && o.router_id == "1.1.1.1");
+
+    // Ett globalt kommando går direkt från ett underläge.
+    c.ok("router bgp 65001\nneighbor 10.0.0.9 remote-as 65002\nneighbor 10.0.0.9 password hemlis123\nnetwork 10.0.1.0 mask 255.255.255.0\nredistribute connected");
+    let b = c.node("r1").ns.routing.bgp.clone().unwrap();
+    assert_eq!((b.asn, b.neighbors[0].password.as_str()), (65001, "hemlis123"));
+    assert_eq!(b.networks, ["10.0.1.0/24"]);
+    assert!(b.redistribute_connected);
+    assert!(c.s.history.iter().all(|l| !l.contains("hemlis123")));
+    let run = c.run("do sh run");
+    assert!(
+        run.contains("neighbor 10.0.0.9 password [dold]") && !run.contains("hemlis123"),
+        "{run}"
+    );
+    c.ok("neighbor 10.0.0.9 password [dold]");
+    assert_eq!(
+        c.node("r1").ns.routing.bgp.as_ref().unwrap().neighbors[0].password,
+        "hemlis123"
+    );
+
+    c.ok("router rip\nnetwork 10.0.0.0\ntimers basic 10");
+    assert_eq!(c.node("r1").ns.routing.rip.as_ref().unwrap().ifaces.len(), 2);
+    c.ok("no router rip\nno router bgp 65001\nno router ospf 1");
+    assert!(c.node("r1").ns.routing.is_empty());
+}
+
+#[test]
+fn undergranssnitt_vrf_nat_och_dhcp() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nint gi0/0.10\nencapsulation dot1q 10\nip address 10.10.0.1 255.255.255.0");
+    assert_eq!(c.s.prompt(&c.t), "r1(config-subif)#");
+    assert_eq!(c.iface("r1", "eth0").vlans[0].addrs, ["10.10.0.1/24"]);
+    assert!(c.run("encapsulation dot1q 20").contains("interface eth0.20"));
+
+    c.ok("vrf definition rod\nint eth1\nvrf forwarding rod");
+    assert_eq!(c.iface("r1", "eth1").vrf, "rod");
+    c.ok("no vrf forwarding\nno vrf definition rod");
+
+    c.ok("ip nat inside source list 1 interface gi0/1 overload\nip nat inside source static tcp 10.0.0.11 80 interface gi0/1 8080");
+    let ns = &c.node("r1").ns;
+    assert_eq!(ns.nat_iface, "eth1");
+    assert_eq!((ns.forwards[0].external, ns.forwards[0].internal), (8080, 80));
+    c.ok("no ip nat inside source static tcp 10.0.0.11 80 interface gi0/1 8080\nno ip nat inside source list 1 interface gi0/1 overload");
+    assert!(c.node("r1").ns.nat_iface.is_empty());
+
+    c.ok("ip dhcp excluded-address 10.0.1.2 10.0.1.99\nip dhcp pool kontor\ndefault-router 10.0.1.1\nnetwork 10.0.1.0 255.255.255.0\ndns-server 10.0.0.53 1.1.1.1\nlease 0 2");
+    let s = c.node("r1").ns.dhcp_servers[0].clone();
+    assert_eq!(
+        (s.iface.as_str(), s.pool_start.as_str(), s.pool_end.as_str()),
+        ("eth1", "10.0.1.100", "10.0.1.254")
+    );
+    assert_eq!(
+        (s.gateway.as_str(), s.dns.len(), s.lease_secs),
+        ("10.0.1.1", 2, 7200)
+    );
+    c.ok("int eth0\nip helper-address 10.0.1.10");
+    assert_eq!(c.node("r1").ns.dhcp_relay.as_ref().unwrap().ifaces, ["eth0"]);
+    c.ok("no ip helper-address 10.0.1.10");
+    assert!(c.node("r1").ns.dhcp_relay.is_none());
+    c.ok("no ip dhcp pool kontor");
+    assert!(c.node("r1").ns.dhcp_servers.is_empty());
+    c.ok("ip dhcp pool tom\ndefault-router 10.0.1.1");
+    assert!(c.run("end").contains("sparades inte"));
+}
+
+#[test]
+fn switchportar_spanning_tree_och_spegling() {
+    let mut c = Cli::new("sw1");
+    c.ok("en\nconf t");
+    assert!(c.run("vlan 10").contains("VLAN-databas"));
+    let v = c.s.prompt(&c.t);
+    assert_eq!(v, "sw1(config-vlan)#");
+    assert!(c.run("name kontor").contains("Stöds inte"));
+    // Portnumren: v-pc1, v-pc2, v-r1.
+    c.ok("int gi0/0\nswitchport mode access\nswitchport access vlan 10\nint gi0/1\nswitchport access vlan 20\nint gi0/2\nswitchport mode trunk");
+    assert_eq!(c.iface("sw1", "v-pc1").vlan, VlanMode::Access(10));
+    assert_eq!(c.iface("sw1", "v-r1").vlan, VlanMode::Trunk(vec![1, 10, 20]));
+    assert_eq!(c.iface("sw1", "v-r1").native_vlan, Some(1));
+    c.ok("switchport trunk allowed vlan 10,20-22\nswitchport trunk allowed vlan remove 21\nswitchport trunk native vlan 99");
+    assert_eq!(c.iface("sw1", "v-r1").vlan, VlanMode::Trunk(vec![10, 20, 22]));
+    assert_eq!(c.iface("sw1", "v-r1").native_vlan, Some(99));
+    assert!(c.run("switchport access vlan 5").contains("trunk"));
+
+    c.ok("int v-pc1\nswitchport port-security maximum 2\nswitchport port-security mac-address 0200.0000.00aa\nswitchport port-security violation restrict\nswitchport port-security mac-address sticky\nspanning-tree cost 19\nip dhcp snooping trust\nip dhcp snooping limit rate 50");
+    let p = c.iface("sw1", "v-pc1").port_security.unwrap();
+    assert_eq!(
+        (p.max_macs, p.allowed, p.sticky),
+        (2, vec!["02:00:00:00:00:aa".to_string()], true)
+    );
+    c.ok("exit\nspanning-tree mode rapid-pvst\nspanning-tree vlan 1 priority 4096\nmonitor session 1 source interface gi0/0 rx");
+    let s = &c.node("sw1").switch;
+    assert!(s.rstp && s.stp && s.priority == Some(4096) && s.mirrors.is_empty());
+    assert_eq!(s.snooping.as_ref().unwrap().trusted, ["v-pc1"]);
+    c.ok("monitor session 1 destination interface gi0/1");
+    assert_eq!(c.node("sw1").switch.mirrors[0].target, "v-pc2");
+    c.ok("no monitor session 1\nno ip dhcp snooping\nno spanning-tree vlan 1");
+    let s = &c.node("sw1").switch;
+    assert!(s.mirrors.is_empty() && s.snooping.is_none() && !s.stp);
+}
+
+#[test]
+fn bond_blir_port_channel() {
+    let mut c = Cli::new("sw1");
+    let (sw, other) = (id(&c.t, "sw1"), c.t.add_node(NodeKind::Switch, [0.0, 0.0]));
+    c.t.node_mut(other).unwrap().name = "sw2".into();
+    c.t.add_link(sw, other);
+    c.t.add_link(sw, other);
+    let peer_port = ifname::ports(&c.t, sw)
+        .iter()
+        .find(|p| c.t.link(p.link).unwrap().other(sw) == other)
+        .unwrap()
+        .alias();
+    c.ok(&format!(
+        "en\nconf t\nint {peer_port}\nchannel-group 1 mode active"
+    ));
+    assert_eq!(ifname::bonds(&c.t, sw).len(), 1);
+    c.ok("int po1\nswitchport mode trunk");
+    assert!(c.run("do sh run").contains("channel-group 1 mode active"));
+    c.ok(&format!("int {peer_port}\nno channel-group"));
+    assert!(ifname::bonds(&c.t, sw).is_empty());
+}
+
+#[test]
+fn hostname_och_radbyte_foljer_enheten() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nhostname edge");
+    assert_eq!(c.s.prompt(&c.t), "edge(config)#");
+    assert!(c.run("hostname sw1").contains('%'));
+}
+
+/// Det `show running-config` skriver ger samma enhet när det klistras in.
+#[test]
+fn running_config_kan_klistras_in() {
+    for (node, setup) in [
+        (
+            "r1",
+            "int eth0\nip address 10.0.0.2 255.255.255.0\nmtu 1400\nint gi0/0.10\nip address 10.10.0.1 255.255.255.0\nip dhcp excluded-address 10.0.1.2 10.0.1.9\nip dhcp pool p\nnetwork 10.0.1.0 255.255.255.0\ndefault-router 10.0.1.1\nip route 192.168.0.0 255.255.0.0 10.0.0.9\nip route 0.0.0.0 0.0.0.0 10.0.0.254\nrouter ospf 1\nnetwork 10.0.0.2 0.0.0.0 area 0\nrouter bgp 65001\nneighbor 10.0.0.9 remote-as 65002\nrouter rip\nnetwork 10.0.0.0\nip nat inside source list 1 interface eth1 overload",
+        ),
+        (
+            "sw1",
+            "int v-pc1\nswitchport access vlan 10\nswitchport port-security\nint v-r1\nswitchport mode trunk\nswitchport trunk allowed vlan 10,20\nshutdown\nspanning-tree mode pvst\nspanning-tree vlan 1\nspanning-tree vlan 1 priority 8192\nmonitor session 1 source interface v-pc1\nmonitor session 1 destination interface v-pc2",
+        ),
+    ] {
+        let mut c = Cli::new(node);
+        c.ok("en\nconf t").ok(setup).ok("end");
+        let config = c.run("show running-config");
+        let mut again = Cli::new(node);
+        again.ok("en\nconf t").ok(config.strip_suffix("\nend").unwrap());
+        again.ok("end");
+        assert_eq!(again.run("show running-config"), config, "{node}");
+    }
+}
+
+#[test]
+fn hemligheter_visas_aldrig() {
+    let mut c = Cli::new("r1");
+    let r = id(&c.t, "r1");
+    let n = c.t.node_mut(r).unwrap();
+    n.ns.pppoe = Some(crate::pppoe::PppoeClient {
+        iface: "eth1".into(),
+        password: "pppoe-hemlis".into(),
+        ..Default::default()
+    });
+    n.ns.firewall_rules.push(FirewallRule::default());
+    c.ok("en");
+    for line in ["show running-config", "show run | include hemlis"] {
+        assert!(!c.run(line).contains("pppoe-hemlis"), "{line}");
+    }
+}
+
+#[test]
+fn show_laser_det_byggda_natet() {
+    let mut c = Cli::new("r1");
+    c.answer = |a| {
+        let line = a.join(" ");
+        Ok(if line.contains("addr show") {
+            r#"[{"ifname":"lo","flags":["UP"]},{"ifname":"eth0","flags":["UP","LOWER_UP"],"operstate":"UP","mtu":1500,"address":"02:00:00:00:00:01","addr_info":[{"family":"inet","local":"10.0.0.1","prefixlen":24}],"stats64":{"rx":{"bytes":10,"packets":2,"errors":0,"dropped":0},"tx":{"bytes":20,"packets":3,"errors":0,"dropped":0}}},{"ifname":"eth1","flags":[],"operstate":"DOWN","mtu":1500,"address":"02:00:00:00:00:02"}]"#.into()
+        } else if line.contains("route show") {
+            r#"[{"dst":"default","gateway":"10.0.0.254","dev":"eth0","protocol":"static"},{"dst":"10.0.0.0/24","dev":"eth0","protocol":"kernel"},{"dst":"10.9.0.0/16","gateway":"10.0.0.9","dev":"eth0","protocol":"ospf","metric":20}]"#.into()
+        } else if line.contains("ping") {
+            "64 bytes from 10.0.0.11: icmp_seq=1 ttl=64 time=0.1 ms\n\n--- 10.0.0.11 ping statistics ---\n2 packets transmitted, 1 received, 50% packet loss, time 1000ms\nrtt min/avg/max/mdev = 0.1/0.1/0.1/0.0 ms\n".into()
+        } else {
+            "[]".into()
+        })
+    };
+    c.ok("en");
+    let out = c.run("sh ip int br");
+    assert!(out.contains("Gi0/0 (eth0)") && out.contains("10.0.0.1 "), "{out}");
+    assert!(
+        out.contains("administratively down") && out.contains("unassigned"),
+        "{out}"
+    );
+    assert_eq!(c.reads.last().unwrap().join(" "), "ip -n r1 -s -j addr show");
+    let out = c.run("sh int gi0/0");
+    assert!(
+        out.contains("2 packets input, 10 bytes") && !out.contains("eth1"),
+        "{out}"
+    );
+    let out = c.run("sh ip route");
+    assert!(out.contains("Gateway of last resort is 10.0.0.254"), "{out}");
+    assert!(
+        out.contains("C     10.0.0.0/24 is directly connected, Gi0/0 (eth0)"),
+        "{out}"
+    );
+    assert!(out.contains("O     10.9.0.0/16 [110/20] via 10.0.0.9"), "{out}");
+    let out = c.run("ping pc1 repeat 2");
+    assert!(out.contains("!.") && out.contains("50 percent (1/2)"), "{out}");
+    assert_eq!(
+        c.reads.last().unwrap().join(" "),
+        "ip netns exec r1 ping -n -c 2 -W 1 10.0.0.11"
+    );
+    assert!(c.run("ping -f").contains('%'));
+}
+
+#[test]
+fn switchens_vlan_tolkas() {
+    let linux = show::parse_bridge_vlans(
+        r#"[{"ifname":"v-pc1","vlans":[{"vlan":10,"flags":["PVID","Egress Untagged"]}]},{"ifname":"v-r1","vlans":[{"vlan":10},{"vlan":20,"vlanEnd":22}]}]"#,
+    );
+    assert_eq!(linux["v-pc1"].untagged, Some(10));
+    assert_eq!(linux["v-r1"].tagged, [10, 20, 21, 22]);
+    let ovs = show::parse_ovs_vlans(
+        r#"{"headings":["name","tag","trunks"],"data":[["a",10,["set",[]]],["b",["set",[]],["set",[10,20]]],["c",["set",[]],["set",[]]]]}"#,
+    );
+    assert_eq!(
+        (ovs["a"].untagged, ovs["b"].tagged.clone(), ovs["c"].all),
+        (Some(10), vec![10, 20], true)
+    );
+}
+
+/// Varje kommando i tabellen går att köra: ingen funktion bygger en ändring
+/// som inte finns.
+#[test]
+fn varje_kommando_i_tabellen_gar_att_kora() {
+    for cmd in table::COMMANDS {
+        let kinds = ["r1", "sw1"]
+            .into_iter()
+            .filter(|n| cmd.dev.allows(lab().node(id(&lab(), n)).unwrap().kind));
+        for node in kinds {
+            let mode = [
+                (table::mode::PRIV, Mode::Priv),
+                (table::mode::USER, Mode::User),
+                (table::mode::CONFIG, Mode::Config),
+                (
+                    table::mode::IF,
+                    Mode::If(if node == "r1" { "eth0" } else { "v-pc1" }.into()),
+                ),
+                (table::mode::OSPF, Mode::Ospf),
+                (table::mode::BGP, Mode::Bgp(65001)),
+                (table::mode::RIP, Mode::Rip),
+                (table::mode::DHCP, Mode::Dhcp("eth1".into())),
+            ]
+            .into_iter()
+            .find(|(bit, _)| cmd.modes & bit != 0)
+            .unwrap()
+            .1;
+            for elems in expand(cmd.syntax) {
+                let line: Vec<&str> = elems
+                    .iter()
+                    .map(|e| match e {
+                        Elem::Lit(w) => *w,
+                        Elem::Param("<num>") => "1",
+                        Elem::Param("<ip>") => "10.0.0.0",
+                        Elem::Param("<ip6>") => "fd00::1",
+                        Elem::Param("<prefix6>") => "fd00::/64",
+                        Elem::Param("<if>") => "gi0/0",
+                        Elem::Param("<vlans>") => "1",
+                        Elem::Param("<mac>") => "02:00:00:00:00:01",
+                        Elem::Param("<line>") => "show version",
+                        Elem::Param(_) => "1.1.1.1",
+                    })
+                    .collect();
+                let line = line.join(" ");
+                let mut c = Cli::new(node);
+                c.s.mode = mode.clone();
+                let out = c.run(&line);
+                assert!(
+                    !out.contains("Internt fel")
+                        && !out.contains("Ogiltig")
+                        && !out.contains("Ofullständigt")
+                        && !out.contains("Tvetydigt"),
+                    "{line}: {out}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn readme_tabellen_ar_aktuell() {
+    let readme = include_str!("../../README.md");
+    assert!(
+        readme.contains(&table::readme_table()),
+        "uppdatera tabellen i README.md:\n{}",
+        table::readme_table()
+    );
+}
+
+/// Fönstret läser genom root-hjälpen, så varje avläsning måste stå på
+/// hjälpens lista (`allow.rs`).
+#[test]
+fn varje_avlasning_slapps_igenom_av_hjalpen() {
+    let mut r = Cli::new("r1");
+    r.ok("en\nconf t\nrouter ospf 1\nnetwork 10.0.0.0 0.0.255.255 area 0\nrouter bgp 65001\nrouter rip\nnetwork 10.0.0.0\nip nat inside source list 1 interface eth1 overload\nvrf definition rod\nip dhcp pool p\nnetwork 10.0.1.0 255.255.255.0\nint eth0\nstandby 1 ip 10.0.0.254\nend".replace("standby 1 ip 10.0.0.254\n", "").as_str());
+    let router = id(&r.t, "r1");
+    let n = r.t.node_mut(router).unwrap();
+    n.ns.firewall_rules.push(FirewallRule::default());
+    n.ns.vrrp.push(crate::vrrp::VrrpInstance {
+        iface: "eth0".into(),
+        vrid: 1,
+        address: "10.0.0.254".into(),
+        ..Default::default()
+    });
+    r.built = Some(r.t.clone());
+
+    let mut sw = Cli::new("sw1");
+    sw.ok("en\nconf t\nip dhcp snooping\nend");
+    let switch = id(&sw.t, "sw1");
+    let other = sw.t.add_node(NodeKind::Switch, [0.0, 0.0]);
+    sw.t.node_mut(other).unwrap().name = "sw2".into();
+    for _ in 0..2 {
+        let l = sw.t.add_link(switch, other);
+        sw.t.link_mut(l).unwrap().bond = Some(crate::bond::BondMode::Lacp);
+    }
+    sw.built = Some(sw.t.clone());
+    let mut ovs = Cli::new("sw1");
+    ovs.t = sw.t.clone();
+    ovs.t.node_mut(switch).unwrap().kind = NodeKind::OvsSwitch;
+    ovs.s = Session::new(switch);
+    ovs.built = Some(ovs.t.clone());
+
+    for c in [&mut r, &mut sw, &mut ovs] {
+        c.ok("en");
+        let kind = c.t.node(c.s.node).unwrap().kind;
+        for cmd in table::COMMANDS {
+            let word = cmd.syntax.split(' ').next().unwrap();
+            if !matches!(word, "show" | "ping" | "traceroute") || !cmd.dev.allows(kind) {
+                continue;
+            }
+            let line = cmd
+                .syntax
+                .split(" [")
+                .next()
+                .unwrap()
+                .replace("<host>", "10.0.0.11")
+                .replace("<if>", "gi0/0");
+            c.run(&line);
+        }
+        c.run("show ip route vrf rod");
+        assert!(!c.reads.is_empty());
+        for argv in &c.reads {
+            assert_eq!(crate::allow::check(argv), Ok(()), "{argv:?}");
+        }
+    }
+}
+
+#[test]
+fn brygga_utan_vlan_filter_har_portarna_i_vlan_1() {
+    let mut c = Cli::new("sw1");
+    c.answer = |_| Ok("[]".into());
+    c.ok("en");
+    let out = c.run("show vlan brief");
+    assert!(out.contains("v-pc1") && out.contains("v-r1"), "{out}");
+}

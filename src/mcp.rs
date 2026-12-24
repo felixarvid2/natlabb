@@ -205,6 +205,36 @@ fn edit_schema() -> Value {
                 "priority": {"type": "integer", "minimum": 0, "maximum": 61440, "description": "Bridge priority, step 4096; lowest becomes root"},
                 "forward_delay": {"type": "integer", "minimum": 0, "maximum": 30, "description": "Seconds (4-30, 0 = default 15)"}
             }), &["name"]),
+            op("set_static_routes", "Replace all static routes (outside VRFs) of a device. The default route is set_device gateway.", json!({
+                "device": name,
+                "routes": {"type": "array", "items": {"type": "object", "properties": {
+                    "dest": {"type": "string", "description": "Prefix, e.g. 10.10.0.0/16"},
+                    "via": {"type": "string", "description": "Next hop; empty = directly out dev"},
+                    "dev": {"type": "string", "description": "Interface; empty = the kernel chooses"}
+                }, "required": ["dest"], "additionalProperties": false}}
+            }), &["device", "routes"]),
+            op("set_sub_interface", "Create, change or remove the VLAN sub-interface iface.vid (router on a stick).", json!({
+                "device": name, "iface": {"type": "string", "description": "Parent interface, e.g. eth0"},
+                "vid": {"type": "integer", "minimum": 1, "maximum": 4094},
+                "addrs": {"type": "array", "items": {"type": "string"}, "description": "CIDR; omitted = unchanged"},
+                "vrf": {"type": "string"}, "remove": {"type": "boolean"}
+            }), &["device", "iface", "vid"]),
+            op("set_native_vlan", "Native (untagged) VLAN of a trunk port on a switch.", json!({
+                "device": name, "iface": {"type": "string"},
+                "vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "0 = none"}
+            }), &["device", "iface", "vlan"]),
+            op("set_dhcp", "Replace the DHCP server pools and/or the relay of a device. Omitted fields are left alone.", json!({
+                "device": name,
+                "servers": {"type": "array", "items": {"type": "object", "properties": {
+                    "iface": {"type": "string"}, "pool_start": {"type": "string"}, "pool_end": {"type": "string"},
+                    "gateway": {"type": "string"}, "dns": {"type": "array", "items": {"type": "string"}},
+                    "lease_secs": {"type": "integer", "minimum": 0}
+                }, "required": ["iface", "pool_start", "pool_end"], "additionalProperties": false}},
+                "relay": {"type": "object", "properties": {
+                    "ifaces": {"type": "array", "items": {"type": "string"}, "description": "Interfaces with clients; empty = no relay"},
+                    "server": {"type": "string"}
+                }, "required": ["ifaces", "server"], "additionalProperties": false}
+            }), &["device"]),
             op("set_bond", "Link aggregation: make all cables between two devices one bond (at least two cables), or ordinary cables again. Not for Vm, Azure or External devices. Addresses and VLAN of the first cable become the bond's.", json!({
                 "a": name, "b": {"type": "string"},
                 "mode": {"type": "string", "enum": ["lacp", "active-backup", "off"], "description": "lacp (802.3ad, all cables carry traffic), active-backup (one at a time), or off"}
@@ -1170,7 +1200,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 14);
+        assert_eq!(ops.len(), 18);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -1355,6 +1385,10 @@ mod tests {
                    "firewall_zones": ["inside:eth0:neka"],
                    "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}),
             json!({"op": "auto_address"}),
+            json!({"op": "set_static_routes", "device": "r1", "routes": [{"dest": "10.0.0.0/8", "via": "10.0.0.1"}]}),
+            json!({"op": "set_sub_interface", "device": "r1", "iface": "eth0", "vid": 10, "addrs": ["10.0.10.1/24"]}),
+            json!({"op": "set_native_vlan", "device": "sw1", "iface": "v-r1", "vlan": 99}),
+            json!({"op": "set_dhcp", "device": "r1", "servers": [{"iface": "eth0", "pool_start": "10.0.0.100", "pool_end": "10.0.0.200"}], "relay": {"ifaces": [], "server": ""}}),
             json!({"op": "load_template", "id": "01a"}),
             json!({"op": "clear"}),
         ];

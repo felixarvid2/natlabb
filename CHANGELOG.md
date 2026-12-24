@@ -13,6 +13,7 @@
 - **Två internetleverantörer:** hälsokontroll per länk och automatisk växling eller lastdelning, och regler som styr viss trafik till en viss leverantör. Ny mall.
 - **Trådlöst nät:** accesspunkt och trådlösa datorer med WPA2, WPA3 eller öppet nät, på simulerade radiokort. Datorns eget wifi rörs aldrig. Ny mall.
 - **PPPoE:** en leverantör med inloggning och en kundrouter som ringer upp.
+- **Kommandorad som i en Cisco-switch:** `show`, `configure terminal`, frågetecken och Tab för hjälp, på routrar och switchar. Det som skrivs ändrar ritningen, och `show` läser det byggda nätet. Högerklicka → Kommandorad, eller `natlabb kommandorad`.
 - **Egna uppdrag och prov:** skriv en uppgift med startnät, mål, ledtrådar och tid, dela den som en fil (`.natuppdrag`) och rätta automatiskt. Nät → Egna uppdrag och slumpade fel, eller `natlabb uppdrag`.
 - **Slumpade fel:** felsökningsuppdrag i tre svårighetsgrader. Samma frö ger alltid samma uppdrag. Även `natlabb ovning`.
 - **IS-IS:** nivå 1, 2 eller båda, kostnad, lösenord och IPv6, med grannar och rutter i livevyn.
