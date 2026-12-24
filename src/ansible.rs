@@ -785,6 +785,17 @@ pub fn export(t: &Topology) -> Bundle {
             ));
         }
     }
+    for n in &mut work.nodes {
+        if n.switch.multicast.take().is_some() {
+            skipped.push(format!(
+                "{}: IGMP snooping (inställningarna följde inte med)",
+                n.name
+            ));
+        }
+        if n.ns.routing.pim.take().is_some() {
+            skipped.push(format!("{}: PIM (pimd följde inte med)", n.name));
+        }
+    }
     // Playbooken sätter inte upp VRF: det tas bort och sägs.
     let ids: Vec<_> = work.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
     for (id, name) in ids {

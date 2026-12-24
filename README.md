@@ -1069,6 +1069,14 @@ Med `natlabb mcp` sätts VRF:erna med `set_device` och `vrfs`, `vrf_routes` och 
 
 Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
 
+## Multicast
+
+**IGMP snooping på switchar.** Kryssa i **Multicast (IGMP snooping)** på en switch. Då går en grupp bara till portarna som har anmält sig. En **Linuxbrygga** har dessutom **querier** (skickar IGMP-frågor; utan någon querier på nätet översvämmas grupperna), **fast leave** och **fasta grupper** per port, och MLD (IPv6) styrs av samma val. **Open vSwitch** har bara av och på: den kan inte vara querier, så ta med en router med PIM. Utan egna inställningar gäller plattformens standard (Linux: snooping utan querier, alltså i praktiken översvämning; OVS: av).
+
+**PIM-SM mellan routrar.** Kryssa i **PIM** under Dynamisk routing och ange samma **RP** (en adress på någon av routrarna) i alla. Gruppområdet är `224.0.0.0/4` om inget annat anges, och PIM och IGMP läggs på alla gränssnitt om du inte väljer. PIM behöver unicastrutter (OSPF, IS-IS, RIP eller statiska). Inspektorn visar PIM-grannar, RP, IGMP-grupper och multicastrutter. Kräver `pimd` ur paketet `frr`; saknas den startar resten av routingen ändå. **Bara IPv4** (pim6d används inte), och grupper i `232.0.0.0/8` går inte mellan routrar (SSM stöds inte).
+
+**Prova.** Nät, **Prova multicast**, eller `sudo natlabb multicast labb.json --fran sandare --till pc1,pc2 --grupp 239.1.1.1 --takt 50 --tid 10` (MCP: `natlabb_multicast`). Programmet sänder en numrerad ström och visar mottagna och förlorade paket per mottagare. Grupper: `239.0.0.0/8`, `232.0.0.0/8` och `224.0.1.0/24`, högst 1000 paket per sekund i 60 s. Testet vägras om nätet har en väg ut ur datorn (befintligt gränssnitt, Azure eller switch med VXLAN-tunnel), och går inte med containrar. Vägspårningen följer inte multicast. Mallen **Multicast med PIM** visar det, och `tests/real_multicast.rs` provar det på riktigt.
+
 ## EVPN med VXLAN (spine och leaf)
 
 Kryssa i **EVPN** under Dynamisk routing på de routrar som ska vara leaf och spine (Nätlabbs switchar har ingen egen FRR, så en leaf är en router). Varje router får en **loopback**-adress (VTEP och BGP-adress), sina **grannar** (spine-routrarnas loopbackar på en leaf, leafernas på en spine) och, på en spine, **route reflector**. En leaf får **VNI:er** med portar: gränssnitt (även VLAN-undergränssnitt, t.ex. `eth2.10`) utan egen adress. Programmet skapar en brygga och en VXLAN-enhet utan inlärning per VNI, och FRR lär ut MAC-adresserna (typ 2) och VTEP:arna (typ 3) med iBGP, utan fasta grannlistor för VXLAN.
@@ -1409,6 +1417,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
 | isis | Tre routrar med IS-IS i två areor, se [IS-IS](#is-is). Kräver paketet frr |
+| multicast | Tre routrar med OSPF och PIM-SM, en switch med IGMP snooping, en sändare och tre datorer, se [Multicast](#multicast). Kräver paketet frr |
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
@@ -1520,7 +1529,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 30 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
+Det finns 31 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

@@ -20,6 +20,7 @@ use crate::ids;
 use crate::ipsec;
 use crate::ldap;
 use crate::mail;
+use crate::mcast;
 use crate::mlag;
 use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
@@ -1318,6 +1319,17 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Port Security", c));
+
+    // IGMP snooping: bryggan, och sedan portarnas fast leave och fasta grupper.
+    let mut c = Vec::new();
+    for n in phys.nodes.iter().filter(|n| n.kind.is_switch()) {
+        if sel.node(n.id) {
+            c.extend(mcast::bridge_argv(n).into_iter().map(|a| in_ns_v(n.netns(), a)));
+        }
+        let ports = mcast::port_argv(phys, n, |p| sel.node(n.id) || p.link.is_some_and(|l| sel.link(l)));
+        c.extend(ports.into_iter().map(|a| in_ns_v(n.netns(), a)));
+    }
+    steps.extend(step("Multicast", c));
 
     // Snoopingens flöden i Open vSwitch och tjänsten som lär sig bindningarna,
     // innan DHCP-klienterna startar.

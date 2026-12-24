@@ -175,6 +175,12 @@ pub fn all() -> Vec<Template> {
             build: isis,
         },
         Template {
+            id: "multicast",
+            title: "Multicast med PIM",
+            description: "Tre routrar med OSPF och PIM-SM, en switch med IGMP snooping, en sändare och tre datorer. Kräver paketet frr.",
+            build: multicast_pim,
+        },
+        Template {
             id: "spineleaf",
             title: "Spine och leaf med EVPN",
             description: "Två spine- och tre leaf-routrar med BGP EVPN och VXLAN, och två L2-nät över olika leafs. Kräver paketet frr.",
@@ -670,6 +676,75 @@ fn isis() -> Topology {
                r1:s area: den lär sig inga nät utifrån utan får en standardrutt till r1. Starta nätet, vänta \
                tills grannarna syns och kör ping 10.2.0.10 från pc1. Jämför routingtabellerna i r1 och r3. \
                Kräver paketet frr."
+        .into();
+    t
+}
+
+/// En sändare och två mottagare på olika nät, tre routrar med OSPF och PIM-SM,
+/// och en Linuxswitch med IGMP snooping hos mottagarna.
+fn multicast_pim() -> Topology {
+    let mut t = Topology::default();
+    let r: Vec<NodeId> = (1..=3u8)
+        .map(|i| {
+            let x = -40.0 + 240.0 * f32::from(i);
+            node(&mut t, NodeKind::Router, &format!("r{i}"), [x, 180.0])
+        })
+        .collect();
+    let sender = node(&mut t, NodeKind::Pc, "sandare", [60.0, 180.0]);
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [680.0, 300.0]);
+    let pc: Vec<NodeId> = ["pc1", "pc2", "pc3"]
+        .iter()
+        .zip([520.0, 660.0, 790.0])
+        .map(|(name, x)| node(&mut t, NodeKind::Pc, name, [x, 420.0]))
+        .collect();
+    let l = t.add_link(sender, r[0]);
+    set(&mut t, l, sender, "eth0", Some("10.1.0.10/24"));
+    set(&mut t, l, r[0], "eth0", Some("10.1.0.1/24"));
+    let l = t.add_link(r[0], r[1]);
+    set(&mut t, l, r[0], "eth1", Some("10.0.12.1/30"));
+    set(&mut t, l, r[1], "eth0", Some("10.0.12.2/30"));
+    let l = t.add_link(r[1], r[2]);
+    set(&mut t, l, r[1], "eth1", Some("10.0.23.1/30"));
+    set(&mut t, l, r[2], "eth0", Some("10.0.23.2/30"));
+    let l = t.add_link(r[2], sw);
+    set(&mut t, l, r[2], "eth1", Some("10.3.0.1/24"));
+    set(&mut t, l, sw, "p1", None);
+    for (i, &h) in pc.iter().enumerate() {
+        let l = t.add_link(h, sw);
+        set(&mut t, l, h, "eth0", Some(&format!("10.3.0.{}/24", 11 + i)));
+        set(&mut t, l, sw, &format!("p{}", i + 2), None);
+    }
+    for &h in &pc {
+        t.node_mut(h).unwrap().ns.gateway = "10.3.0.1".into();
+    }
+    t.node_mut(sender).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(sw).unwrap().switch.multicast = Some(crate::mcast::McastSwitch::default());
+    let ifaces: [&[&str]; 3] = [&["eth0", "eth1"], &["eth0", "eth1"], &["eth0", "eth1"]];
+    for (i, (&id, names)) in r.iter().zip(ifaces).enumerate() {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(crate::frr::Ospf {
+            router_id: format!("10.255.0.{}", i + 1),
+            hello: 1,
+            ifaces: names
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: i.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        // r2 i mitten är RP.
+        n.ns.routing.pim = Some(crate::pim::Pim {
+            rp: "10.0.12.2".into(),
+            ..Default::default()
+        });
+    }
+    t.name = "Multicast med PIM".into();
+    t.notes = "OSPF och PIM-SM mellan r1, r2 (RP) och r3, och IGMP snooping på sw1. Starta nätet, vänta en \
+               halv minut och välj Nät, Prova multicast: sänd från sandare till pc1 och pc2. pc3 är inte med \
+               och får ingenting. Se IGMP-grupper och multicastrutter i r3:s inspektor. Kräver paketet frr."
         .into();
     t
 }
@@ -1946,6 +2021,7 @@ mod tests {
                 "ospf",
                 "tvaisp",
                 "isis",
+                "multicast",
                 "spineleaf",
                 "vrrp",
                 "bgp",

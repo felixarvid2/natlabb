@@ -457,6 +457,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("wifi-radio tar add eller del och ett radiokort som heter nl-NOD".into())
             };
         }
+        if argv.get(1).is_some_and(|c| c == crate::stream::COMMAND) {
+            need_ns(ctx, "multicasttestet")?;
+            return if crate::stream::args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -477,7 +485,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ovs-vsctl" => ovs_vsctl(ctx, args),
         "ovs-ofctl" => ovs_ofctl(ctx, args),
         "ovs-appctl" => match args {
-            [c, br] if c == "fdb/show" => need_name("Bryggan", br),
+            [c, br] if c == "fdb/show" || c == "mdb/show" => need_name("Bryggan", br),
             [c, port] if c == "bond/show" => need_name("Porten", port),
             [c, br] if c == "stp/show" || c == "rstp/show" => need_name("Bryggan", br),
             _ => Err("ovs-appctl får bara visa fdb, bond, stp eller rstp".into()),
@@ -1088,6 +1096,19 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
     } else if obj == "vlan" {
         return bridge_vlan(ctx, &args[i..]);
     }
+    // `bridge mdb add dev BR port PORT grp GRUPP permanent`: en fast grupp.
+    if obj == "mdb" && args.get(i - 1).map(String::as_str) != Some("show") && i < args.len() {
+        let a: Vec<&str> = args[i..].iter().map(String::as_str).collect();
+        if let ["add", "dev", br, "port", port, "grp", group, "permanent"] = a.as_slice() {
+            need_name("Bryggan", br)?;
+            need_name("Porten", port)?;
+            crate::mcast::group_ok(group).ok_or("bridge mdb: ogiltig multicastgrupp")?;
+            return protect(ctx, br, "bridge mdb add");
+        }
+        if matches!(a.first(), Some(&("add" | "del" | "replace" | "flush"))) {
+            return Err("bridge mdb får bara lägga in en fast grupp".into());
+        }
+    }
     let rest = &args[i..];
     for (k, t) in rest.iter().enumerate() {
         need_tok(t)?;
@@ -1106,6 +1127,10 @@ fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
         ["dev", dev, "learning", "off"] => {
             need_name("Gränssnittet", dev)?;
             need_ns(ctx, "bridge link set learning")?;
+            protect(ctx, dev, "bridge link set")
+        }
+        ["dev", dev, "fastleave", "on"] => {
+            need_name("Gränssnittet", dev)?;
             protect(ctx, dev, "bridge link set")
         }
         ["dev", dev, "cost" | "priority", n] => {
@@ -1329,6 +1354,10 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
                 }
             }
         }
+        "show" => match rest {
+            [br] => need_name("Bryggan", br),
+            _ => Err("ovs-ofctl show tar en brygga".into()),
+        },
         // Läsa flöden ändrar inget (liveinfon använder det).
         "--names" => match rest {
             [d, br] if d == "dump-flows" => need_name("Bryggan", br),
@@ -2929,6 +2958,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::neighbors_script(), Script::FrrShow),
             (crate::isis::neighbors_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
+            (crate::pim::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),

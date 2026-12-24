@@ -509,6 +509,10 @@ pub struct LiveState {
     pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
     /// EVPN:s VNI:er, VTEP:ar och MAC-adresser per nod.
     pub evpn: BTreeMap<String, Vec<crate::evpn::VniLive>>,
+    /// PIM-läget per router.
+    pub pim: BTreeMap<String, crate::pim::PimLive>,
+    /// IGMP snooping per switch med egna inställningar.
+    pub mcast: BTreeMap<String, crate::mcast::SwitchLive>,
     /// Routrarna som RIP har hört av, per nod.
     pub rip: BTreeMap<String, Vec<crate::frr::RipSource>>,
 }
@@ -625,6 +629,12 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 .map(|o| crate::evpn::parse_show(&o))
                 .unwrap_or_default();
             live.evpn.insert(n.name.clone(), vnis);
+        }
+        if crate::frr::runs(t, n, "pimd") {
+            let pim = run(&crate::pim::show_argv(&n.name))
+                .map(|o| crate::pim::parse_show(&o))
+                .unwrap_or_default();
+            live.pim.insert(n.name.clone(), pim);
         }
         if crate::frr::runs(t, n, "isisd") {
             let neighbors = run(&crate::isis::neighbors_argv(&n.name))

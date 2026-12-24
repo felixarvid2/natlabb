@@ -204,7 +204,7 @@ static TOOLS: [Tool; 59] = [
     tool(
         "zebra",
         "frr",
-        "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
+        "dynamisk routing (OSPF, BGP, RIP, PIM) på labbets routrar, med FRR",
         false,
     ),
     tool(

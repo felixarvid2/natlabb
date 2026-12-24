@@ -76,6 +76,22 @@ pub fn parse_kind(s: &str) -> Option<NodeKind> {
         .find(|k| format!("{k:?}").to_lowercase() == norm)
 }
 
+/// Värdet för `pim` i `set_device`: `false` stänger av, annars inställningarna.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum PimSet {
+    Off(bool),
+    Config(crate::pim::Pim),
+}
+
+/// Värdet för `multicast` i `set_device` på en switch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum McastSet {
+    Off(bool),
+    Config(crate::mcast::McastSwitch),
+}
+
 /// Värdet för `isis` i `set_device`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -229,6 +245,10 @@ pub enum Edit {
         /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
         /// tom `loopback` stänger av.
         evpn: Option<crate::evpn::Evpn>,
+        /// PIM-SM på en router (IPv4). `false` stänger av.
+        pim: Option<PimSet>,
+        /// IGMP snooping på en switch. `false` tar bort inställningen.
+        multicast: Option<McastSet>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -543,6 +563,13 @@ pub enum Request {
         to: String,
         #[serde(default)]
         options: crate::speedtest::Options,
+    },
+    /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
+    Multicast {
+        from: String,
+        to: Vec<String>,
+        #[serde(default)]
+        options: crate::stream::Options,
     },
     /// Kontrollera ritningen (validate).
     Check,
@@ -1400,6 +1427,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             policy,
             isis,
             evpn,
+            pim,
+            multicast,
             gateway,
             gateway6,
             ipv6,
@@ -2077,6 +2106,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }) {
                     bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
                 }
+            }
+            if pim.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!("pim gäller en router med egen namnrymd, inte {}.", kind.label());
+            }
+            if let Some(PimSet::Config(p)) = pim
+                && (crate::pim::rp(p).is_none()
+                    || crate::pim::range(p).is_none()
+                    || p.ifaces
+                        .iter()
+                        .any(|i| !crate::frr::iface_name_ok(i.iface.trim())))
+            {
+                bail!("pim kräver rp (en IPv4-adress), ett giltigt range och giltiga gränssnittsnamn.");
+            }
+            if multicast.is_some() && !kind.is_switch() {
+                bail!("multicast gäller en switch, inte {}.", kind.label());
+            }
+            if let Some(McastSet::Config(m)) = multicast
+                && m.groups.iter().any(|g| {
+                    crate::mcast::group_ok(&g.group).is_none() || !crate::frr::iface_name_ok(&g.port)
+                })
+            {
+                bail!("multicast.groups behöver en multicastgrupp och en port.");
             }
             if let Some(IsisSet::Config(c)) = isis {
                 if crate::isis::area_of(&c.area).is_none() {
@@ -2890,6 +2941,29 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.routing.evpn = Some(e.clone());
                     parts.push(format!("EVPN med {} VNI", e.vnis.len()));
                 }
+            }
+            match pim {
+                Some(PimSet::Off(on)) => {
+                    n.ns.routing.pim = on.then(crate::pim::Pim::default);
+                    parts.push(if *on { "PIM på" } else { "PIM av" }.into());
+                }
+                Some(PimSet::Config(p)) => {
+                    n.ns.forwarding = true;
+                    n.ns.routing.pim = Some(p.clone());
+                    parts.push(format!("PIM med RP {}", p.rp));
+                }
+                None => {}
+            }
+            match multicast {
+                Some(McastSet::Off(on)) => {
+                    n.switch.multicast = on.then(Default::default);
+                    parts.push("multicast ändrad".into());
+                }
+                Some(McastSet::Config(m)) => {
+                    n.switch.multicast = Some(m.clone());
+                    parts.push("multicast ändrad".into());
+                }
+                None => {}
             }
             match isis {
                 Some(IsisSet::On(false)) => {
