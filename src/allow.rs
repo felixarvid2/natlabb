@@ -3646,6 +3646,12 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 return Err("MLAG-vakten har fel namn, katalog eller tabell".into());
             }
             for p in pairs {
+                if p.starts_with("standby:") {
+                    if !crate::mlag::standby_ok(p) {
+                        return Err(format!("MLAG-vaktens grupp {} är ogiltig", short(p)));
+                    }
+                    continue;
+                }
                 let names: Vec<&str> = p.split(',').collect();
                 if names.len() != 4 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
                     return Err(format!("MLAG-vaktens portpar {} är ogiltigt", short(p)));
@@ -4259,12 +4265,15 @@ mod tests {
         };
         let (dir, table) = ("/run/natlabb/mlag/s3", "natlabb_mlag_3");
         assert!(check_with(&watch(dir, table, "p,m,b,br"), &fake()).is_ok());
+        assert!(check_with(&watch(dir, table, "standby:p:m+n:br:ports=a+b"), &fake()).is_ok());
         for bad in [
             watch("/tmp/x", table, "p,m,b,br"),
             watch(dir, "inet filter", "p,m,b,br"),
             watch(dir, table, "p,m,b"),
             watch(dir, table, "p,m,b,br;reboot"),
             watch(dir, table, "p,m,b,../x"),
+            watch(dir, table, "standby:p:m:br:bond=b;reboot"),
+            watch(dir, table, "standby:p:../m:br:ports=a"),
             [
                 "sh",
                 "-c",

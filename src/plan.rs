@@ -1860,18 +1860,19 @@ fn mlag_start(t: &Topology) -> Vec<Cmd> {
             ])
         })
         .collect();
-    for (id, pairs) in mlag::guards(t) {
-        c.push(cmd_v(mlag::watch_argv(id, &pairs)));
+    for w in mlag::watchers(t) {
+        c.push(cmd_v(mlag::watch_argv(&w)));
     }
     c
 }
 
-/// Vakterna stoppas, portarna lär sig igen och filtren tas bort.
+/// Vakterna stoppas (och öppnar det de stängt), portarna lär sig igen och
+/// filtren tas bort.
 fn mlag_stop(t: &Topology) -> Vec<Cmd> {
     let guards = mlag::guards(t);
-    let mut c: Vec<Cmd> = guards
+    let mut c: Vec<Cmd> = mlag::watchers(t)
         .iter()
-        .map(|(id, _)| ign(cmd_v(mlag::stop_argv(*id))))
+        .map(|w| ign(cmd_v(mlag::stop_argv(w.id))))
         .collect();
     c.extend(mlag::learning_ports(t).into_iter().map(|(_, port)| {
         ign(cmd(&[
@@ -2299,7 +2300,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
 
     // MLAG-filtren och vakterna byggs om när något i dem ändrats eller när en
     // av switcharna eller deras kablar byggs om.
-    let in_mlag = |t: &Topology, id: NodeId| mlag::guards(t).iter().any(|g| g.0 == id);
+    let in_mlag = |t: &Topology, id: NodeId| mlag::watchers(t).iter().any(|w| w.id == id);
     let mlag_changed = mlag::signature(old) != mlag::signature(new)
         || dn.iter().any(|id| in_mlag(old, *id) || in_mlag(new, *id))
         || [old, new].iter().any(|t| {
@@ -4517,7 +4518,17 @@ mod tests {
         let backup = mlag_topo(BondMode::ActiveBackup);
         let v = lines(&build_plan(&backup, &PlanOptions::default()));
         assert_eq!(v.iter().filter(|l| l.contains("type bond mode")).count(), 1);
-        assert!(!has(&v, "natlabb"), "{v:#?}");
+        // Inget filter, men en vakt på den ena switchen: den stänger när kabeln
+        // mellan dem går av.
+        assert_eq!(
+            v.iter().filter(|l| l.contains("natlabb-mlag-watch")).count(),
+            1,
+            "{v:#?}"
+        );
+        assert!(
+            !has(&v, "natlabb_mlag_") || !has(&v, "add table bridge"),
+            "{v:#?}"
+        );
         // Båda switcharnas portar mot servern läggs i sina bryggor.
         for l in &backup.links[..2] {
             let sw = &backup.node(l.b.node).unwrap().name;
@@ -4526,10 +4537,8 @@ mod tests {
         }
         // Byte av läge river filtret och vakterna.
         let v = lines(&diff_plan(&t, &backup, &PlanOptions::default()));
-        assert!(
-            has(&v, "natlabb-mlag-stop") && !has(&v, "natlabb-mlag-watch"),
-            "{v:#?}"
-        );
+        assert!(has(&v, "natlabb-mlag-stop"), "{v:#?}");
+        assert!(has(&v, "delete table bridge natlabb_mlag_"), "{v:#?}");
         // Ändras kabeln mellan switcharna byggs filtret om.
         let mut moved = t.clone();
         moved.links[2].netem = netem(5);

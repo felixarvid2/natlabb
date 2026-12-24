@@ -1039,9 +1039,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   någon ände pekar en vaktslinga (`src/bondwatch.rs`) ut samma kabel i båda ändar. Riktiga testen i
   `tests/real_bond.rs` (Linux, Open vSwitch och blandat) och backup-fallen i `tests/real_dot1x_bond.rs` kördes i VM.
   Begränsningar: dör vakten kan ändarna välja olika kabel vid nästa fel tills nätet byggs om.
-- [ ] (claimed: claude) MLAG när kabeln mellan switcharna går av.
+- [x] MLAG när kabeln mellan switcharna går av.
   Lever båda switcharna stänger den med högst id sina MLAG-portar tills kabeln är tillbaka, så att nätet inte delas.
   Är den andra switchen död ska portarna vara kvar. Riktigt test av båda fallen.
+  Klart: vaktslingan i `src/mlag.rs` (LACP och aktiv/reserv, per enhet) stänger efter en sekund och öppnar när
+  kabeln är tillbaka och filtret ligger på plats; riktiga testen i `tests/real_mlag.rs` kördes i VM.
+  Begränsningar: datorer som bara sitter på den stängda switchen når inte enheten så länge; dödas vakten med
+  `kill -9` ligger portarna nere tills en ny vakt eller rivningen öppnar dem.
 - [ ] (claimed: claude) MLAG med LACP mot två Open vSwitch.
   Samma LACP-identitet på båda, och filtret mot dubbla ramar som OpenFlow. Riktigt test som för Linuxbryggor.
 - [ ] (claimed: claude) Feltest med ett klick.

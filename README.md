@@ -110,9 +110,11 @@ Mallen **Länkaggregering med LACP** har två switchar med ett LACP-bond och en 
 En dator, router eller switch kan bonda kablar till **två** switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. Markera en av kablarna och välj i **Mot två switchar** vilken kabel den ska slås ihop med. De två switcharna behöver en kabel (eller ett bond) direkt mellan sig. Mallen **Länkaggregering mot två switchar** har en server med LACP och en dator på varje switch.
 
 - **LACP**: enheten får ett bond av alla kablarna och varje switch ett eget med sina. Switcharnas bond har samma LACP-identitet (`ad_actor_system`, `ad_user_port_key`), porten mellan switcharna lär sig inga MAC-adresser, och en nftables-tabell (`bridge natlabb_mlag_<id>`) kastar ramar som kommit från den andra switchen så länge den själv når enheten. En fast vaktslinga per switch följer den andra switchens bond fem gånger i sekunden. Går bara med Linux-switchar utan STP.
-- **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln.
+- **aktiv/reserv**: bara enheten har ett bond, switcharna har vanliga portar (Linux-switch eller Open vSwitch). Inga filter behövs, eftersom enheten kastar allt på reservkabeln. Switchen med högst id har samma vakt för avbrott på kabeln mellan switcharna.
 - Panelen för en av kablarna visar vilka kablar som bär trafik på enheten och på switcharna.
 - CLI och MCP: `{"op":"set_mlag","device":"srv1","switch_a":"sw1","switch_b":"sw2","mode":"lacp"}` (`lacp`, `active-backup` eller `off`).
+
+Går kabeln mellan switcharna av men båda lever stänger switchen med högst id sina portar mot enheten, så att den bara använder den andra och nätet inte delas. Portarna öppnas när kabeln är tillbaka och filtret ligger på plats. Är den andra switchen död (bryggan nere, eller dess bond eller port utan länk) blir portarna kvar, och det avgörs per enhet. Datorer som bara sitter på den stängda switchen når inte enheten så länge kabeln är av. Vakten skriver stängda portar i en fil (`closed`): den öppnar dem när den avslutas, stoppskriptet (rivning och ombyggnad) gör det om den dödats, och en ny vakt tar över filen. Dödas vakten med `kill -9` och inget görs ligger portarna kvar nere.
 
 Vid fel väljer filtret hellre att släppa fram: dör vaktslingan går posterna ut efter tio sekunder. Då, och under bråkdelen av en sekund när en kabel just kommit tillbaka, kan enheten få dubbla ramar. En loop kan det aldrig bli, eftersom enheten inte skickar vidare mellan sina egna bondkablar.
 
@@ -122,11 +124,11 @@ Stöds inte:
 - LACP med Open vSwitch som en av de två switcharna.
 - STP eller RSTP på de två switcharna tillsammans med LACP.
 - 802.1X och port security på switcharnas portar i gruppen eller mellan dem.
-- Går kabeln mellan switcharna sönder når deras datorer inte varandra, och en del av enhetens trafik kan hamna på fel switch.
+- Går kabeln mellan switcharna sönder når datorer på var sin switch inte varandra.
 - En switch räknas som nere när dess länk eller bond går ner. Stängs bara bryggan av (`ip link set sw1 down`) med länkarna kvar märker enheten ingenting.
 - Mellan datorer på var sin switch flödas trafiken (porten mellan switcharna lär sig inget).
 
-Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere och en död vaktslinga.
+Riktigt test i `tests/real_mlag.rs`: båda lägena, utsändningar som kommer fram exakt en gång, urdragen kabel, en hel switch nere, en död vaktslinga och avbruten kabel mellan switcharna (också med vakten dödad medan portarna är stängda).
 
 ## Spanning tree
 
