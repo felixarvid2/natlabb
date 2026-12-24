@@ -2441,6 +2441,8 @@ enum Script {
     PsStop,
     MlagWatch,
     MlagStop,
+    BondWatch,
+    BondStop,
     Data,
 }
 
@@ -2712,6 +2714,8 @@ fn scripts() -> &'static [(String, Script)] {
         for (script, kind) in [
             (crate::mlag::watch_script(), Script::MlagWatch),
             (crate::mlag::stop_script(), Script::MlagStop),
+            (crate::bondwatch::watch_script(), Script::BondWatch),
+            (crate::bondwatch::stop_script(), Script::BondStop),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -3653,6 +3657,37 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             [n, dir] if n == crate::mlag::STOP_NAME && crate::mlag::dir_ok(dir) => Ok(()),
             _ => Err("MLAG-vaktens stoppskript tar dess katalog".into()),
         },
+        Script::BondWatch => {
+            let [n, dir, one, two, cables @ ..] = rest else {
+                return Err("bondvakten tar katalog, två ändar och kablar".into());
+            };
+            let end = |e: &String| match e.split(',').collect::<Vec<_>>()[..] {
+                ["ovs", port] => crate::dot1x::iface_ok(port),
+                ["link", ns, bond] => {
+                    (ns == "-" || need_name("Namnrymden", ns).is_ok()) && crate::dot1x::iface_ok(bond)
+                }
+                _ => false,
+            };
+            if n != crate::bondwatch::WATCH_NAME
+                || !crate::bondwatch::dir_ok(dir)
+                || !end(one)
+                || !end(two)
+                || cables.is_empty()
+            {
+                return Err("bondvakten har fel namn, katalog eller ändar".into());
+            }
+            for c in cables {
+                let names: Vec<&str> = c.split(',').collect();
+                if names.len() != 2 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
+                    return Err(format!("bondvaktens kabel {} är ogiltig", short(c)));
+                }
+            }
+            Ok(())
+        }
+        Script::BondStop => match rest {
+            [n, dir] if n == crate::bondwatch::STOP_NAME && crate::bondwatch::dir_ok(dir) => Ok(()),
+            _ => Err("bondvaktens stoppskript tar dess katalog".into()),
+        },
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
                 need_engine(e)?;
@@ -4248,6 +4283,47 @@ mod tests {
         assert!(nft(&format!("{script}flush ruleset\n")).is_err());
         assert!(nft("delete table bridge natlabb_mlag_3").is_ok());
         assert!(nft("delete table bridge natlabb_mlag_x").is_err());
+    }
+
+    #[test]
+    fn bondvakten_tar_bara_planens_argument() {
+        let watch = |dir: &str, end: &str, cable: &str| {
+            [
+                "sh",
+                "-c",
+                crate::bondwatch::watch_script(),
+                crate::bondwatch::WATCH_NAME,
+                dir,
+                "ovs,nlbond3a",
+                end,
+                cable,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let dir = "/run/natlabb/bond/b3";
+        assert!(check_with(&watch(dir, "link,pc1,bond3", "v1,eth0"), &fake()).is_ok());
+        assert!(check_with(&watch(dir, "link,-,nlbond3b", "v1,v2"), &fake()).is_ok());
+        for bad in [
+            watch("/etc", "link,pc1,bond3", "v1,eth0"),
+            watch(dir, "link,pc1;reboot,bond3", "v1,eth0"),
+            watch(dir, "link,pc1,bond3 x", "v1,eth0"),
+            watch(dir, "sh,x", "v1,eth0"),
+            watch(dir, "ovs,x", "v1,../x"),
+            watch(dir, "ovs,x", "v1"),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "{bad:?}");
+        }
+        let stop = |dir: &str| {
+            check_with(
+                &crate::bondwatch::stop_argv(3)
+                    .iter()
+                    .map(|a| a.replace("/run/natlabb/bond/b3", dir))
+                    .collect::<Vec<_>>(),
+                &fake(),
+            )
+        };
+        assert!(stop(dir).is_ok() && stop("/run/natlabb").is_err());
     }
 
     #[test]

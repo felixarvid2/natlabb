@@ -498,6 +498,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &base(pid), None));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, ..] if *script == crate::bondwatch::watch_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("bondvakt {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::bondwatch::stop_script(),
+                crate::bondwatch::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::bondwatch::stop_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("bondvakt {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, _, dir, ..] if *script == crate::mlag::watch_script() => {
             i.res = Some(Resource::new(
                 ResKind::Process,

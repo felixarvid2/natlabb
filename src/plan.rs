@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use crate::azure::{self, Overlay};
 use crate::bond::{self, BondMode};
+use crate::bondwatch;
 use crate::container;
 use crate::dhclient;
 use crate::dhcp;
@@ -950,6 +951,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     ]),
                     BondMode::ActiveBackup => a.extend(["active-backup", "miimon", "100"]),
                 }
+                // Reservkablarna tar emot, så att ändarna inte behöver ha valt
+                // samma (se [`crate::bondwatch`]). Mot två switchar skulle
+                // det ge dubbla ramar.
+                if g.second.is_none() && g.mode == BondMode::ActiveBackup {
+                    a.extend(["all_slaves_active", "1"]);
+                }
                 // De två switcharna uppträder som en mot enheten.
                 let (mac, key) = (mlag::system_mac(g), mlag::port_key(g).to_string());
                 if g.second.is_some() && g.mode == BondMode::Lacp && node != g.a {
@@ -959,8 +966,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 for (dev, _) in &members {
                     c.push(in_ns(ns, &["ip", "link", "set", dev, "master", &name]));
                 }
-                // Båda sidor måste välja samma kabel, annars kastar den ena
-                // det den andra skickar.
+                // Båda sidor ska välja samma kabel: Open vSwitch kastar det
+                // som kommer på en reservkabel.
                 if let (BondMode::ActiveBackup, Some((first, _))) = (g.mode, members.first()) {
                     c.push(in_ns(
                         ns,
@@ -1232,6 +1239,14 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Port Security", c));
+
+    // Bond i aktiv/reserv med fler än två kablar mot Open vSwitch.
+    let c = bondwatch::watches(phys)
+        .iter()
+        .filter(|w| sel.link(w.id))
+        .map(|w| cmd_v(bondwatch::watch_argv(w)))
+        .collect();
+    steps.extend(step("Vakt för aktiv/reserv", c));
 
     // Portarna mellan MLAG-switcharna slutar lära sig adresser, och vakten
     // startar när bonden och bryggorna finns.
@@ -2420,6 +2435,14 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let logical = bond::logical(phys);
     let t: &Topology = &logical;
     let dirty = |id: NodeId| sel.node(id);
+
+    // Bondens vakter först: de skriver i bonden.
+    let c = bondwatch::watches(phys)
+        .iter()
+        .filter(|w| sel.link(w.id))
+        .map(|w| ign(cmd_v(bondwatch::stop_argv(w.id))))
+        .collect();
+    steps.extend(step("Vakt för aktiv/reserv", c));
 
     // MLAG-vakterna innan något annat försvinner.
     if sel.mlag {
@@ -4397,6 +4420,23 @@ mod tests {
             .position(|l| *l == format!("ip link del nlbond{p}a"))
             .unwrap();
         assert!(del < down.iter().position(|l| l == "ip link del v-sw1").unwrap());
+    }
+
+    #[test]
+    fn tre_kablar_i_aktiv_reserv_mot_open_vswitch_far_en_vakt() {
+        let (mut t, a, b) = bond_topo(NodeKind::OvsSwitch);
+        t.add_link(a, b);
+        bond::set(&mut t, a, b, Some(BondMode::ActiveBackup)).unwrap();
+        let has = |v: &[String], x: &str| v.iter().any(|l| l.contains(x));
+        let v = lines(&build_plan(&t, &PlanOptions::default()));
+        assert!(has(&v, "natlabb-bond-watch"), "{v:#?}");
+        assert!(has(&v, "miimon 100 all_slaves_active 1"), "{v:#?}");
+        assert!(has(&lines(&teardown_plan(&t)), "natlabb-bond-stop"));
+        for p in [build_plan(&t, &PlanOptions::default()), teardown_plan(&t)] {
+            for c in p.cmds() {
+                crate::allow::check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+            }
+        }
     }
 
     #[test]

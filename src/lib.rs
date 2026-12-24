@@ -13,6 +13,7 @@ pub mod backend;
 pub mod balance;
 pub mod bgppol;
 pub mod bond;
+pub mod bondwatch;
 pub mod capture;
 pub mod company;
 pub mod container;

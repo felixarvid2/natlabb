@@ -1,9 +1,11 @@
 //! Riktigt test av länkaggregeringen: LACP och aktiv/reserv, i Linuxbryggor
-//! och Open vSwitch, och att trafiken fortsätter när en kabel dras ur.
+//! och Open vSwitch, och att trafiken fortsätter när en kabel dras ur, också med
+//! tre kablar i aktiv/reserv.
 //! Körs bara med `NATLABB_REAL=1` som root (se `common::real`).
 
 mod common;
 
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use common::*;
@@ -230,4 +232,188 @@ fn bond_mot_en_dator_och_diff() {
     lab.apply_diff(&backup, &off);
     ping_soon("bdcp", "10.74.2.2");
     assert!(!ns("bdcs", &["ip", "link", "show", "dev", &srv_bond]).ok);
+}
+
+/// Tre kablar i aktiv/reserv mellan `sw1` och `sw2`, med en dator på varje sida.
+fn three_cables(p: &str, sw1: NodeKind, sw2: NodeKind) -> Topology {
+    let mut t = two_switches(p, sw1, sw2, BondMode::ActiveBackup);
+    let (s1, s2) = (t.nodes[0].id, t.nodes[1].id);
+    cable(
+        &mut t,
+        (s1, &format!("{p}1-3"), None),
+        (s2, &format!("{p}2-3"), None),
+    );
+    bond::set(&mut t, s1, s2, Some(BondMode::ActiveBackup)).unwrap();
+    t
+}
+
+/// Vilken kabel (1 till 3) som `node`s bond skickar på, om det är precis en.
+fn active_cable(t: &Topology, node: &str) -> Option<u32> {
+    let m = members(t, node);
+    let mut on = m.iter().filter(|m| m.active);
+    let one = on.next()?;
+    on.next()
+        .is_none()
+        .then(|| one.name.rsplit('-').next()?.parse().ok())?
+}
+
+/// Väntar tills båda ändar skickar på samma kabel, ingen av de urdragna.
+fn wait_same(t: &Topology, p: &str, pulled: &[u32]) {
+    let (one, two) = (format!("{p}s1"), format!("{p}s2"));
+    let mut last = (None, None);
+    for _ in 0..80 {
+        last = (active_cable(t, &one), active_cable(t, &two));
+        if let (Some(a), Some(b)) = last
+            && a == b
+            && !pulled.contains(&a)
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("urdragna {pulled:?}, men ändarna skickar på {last:?}");
+}
+
+/// Utsändningar kommer fram exakt en gång, pingen utan dubbletter, och det är
+/// tyst när ingen skickar (bryggorna ger ingen slinga över reservkablarna).
+fn no_duplicates(p: &str) {
+    let (a, b) = (format!("{p}a"), format!("{p}b"));
+    let o = ns(&a, &["ping", "-c", "5", "-i", "0.3", "-W", "2", "10.74.1.2"]);
+    assert!(
+        o.stdout.contains(" 0% packet loss") && !o.stdout.contains("DUP!"),
+        "{}",
+        o.text()
+    );
+    let child = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            &b,
+            "timeout",
+            "8",
+            "tcpdump",
+            "-nn",
+            "-l",
+            "-Q",
+            "in",
+            "-i",
+            "eth0",
+            "icmp[icmptype] = icmp-echo and dst host 10.74.1.255",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = ns(
+        &a,
+        &["ping", "-b", "-c", "3", "-i", "0.3", "-W", "1", "10.74.1.255"],
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("listening on"));
+    let seen = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(seen.matches("echo request").count(), 3, "{seen}");
+    let rx = || {
+        ns(&b, &["cat", "/sys/class/net/eth0/statistics/rx_packets"])
+            .stdout
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let before = rx();
+    std::thread::sleep(Duration::from_secs(2));
+    let idle = rx() - before;
+    assert!(idle < 100, "{idle} paket på två sekunder: storm?");
+}
+
+/// Drar ur varje kabel i tur och ordning, och två samtidigt. Med Open vSwitch
+/// ska ändarna alltid skicka på samma kabel.
+fn three_case(p: &str, sw1: NodeKind, sw2: NodeKind) {
+    let t = three_cables(p, sw1, sw2);
+    let ovs = [sw1, sw2].contains(&NodeKind::OvsSwitch);
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    let a = format!("{p}a");
+    ping_soon(&a, "10.74.1.2");
+    let down = |i: u32, state: &str| {
+        assert!(run(&["ip", "link", "set", &format!("{p}1-{i}"), state]).ok);
+    };
+    let settled = |pulled: &[u32]| {
+        if ovs {
+            wait_same(&t, p, pulled);
+        }
+        ping_soon(&a, "10.74.1.2");
+    };
+    settled(&[]);
+    // Reservkablarna tar emot i Linux, så här skulle dubbletter synas.
+    no_duplicates(p);
+    for i in [1, 2, 3] {
+        eprintln!("{p}: kabel {i} urdragen");
+        down(i, "down");
+        settled(&[i]);
+        if i == 1 {
+            no_duplicates(p);
+        }
+        down(i, "up");
+        settled(&[]);
+    }
+    // En i taget utan att sätta tillbaka, så att ändarna byter två gånger.
+    for (first, second) in [(1, 2), (1, 3), (2, 3)] {
+        eprintln!("{p}: kabel {first} och {second} urdragna");
+        down(first, "down");
+        settled(&[first]);
+        down(second, "down");
+        settled(&[first, second]);
+        down(second, "up");
+        down(first, "up");
+        settled(&[]);
+    }
+    lab.teardown();
+    assert!(link_gone(&format!("{p}1-1")));
+    assert!(!netns_exists(&a));
+    let left = run(&["pgrep", "-af", "natlabb/bond/"]).stdout;
+    assert!(left.is_empty(), "{left}");
+}
+
+fn three_test(test: &str, p: &str, sw1: NodeKind, sw2: NodeKind) {
+    if !real(test) {
+        return;
+    }
+    let ovs = [sw1, sw2].contains(&NodeKind::OvsSwitch);
+    if !have_bonding() || (ovs && !have_ovs()) || !run(&["tcpdump", "--version"]).ok {
+        eprintln!("SKIPPAR {test}: bonding, Open vSwitch eller tcpdump saknas");
+        return;
+    }
+    three_case(p, sw1, sw2);
+}
+
+#[test]
+fn tre_kablar_mellan_linuxbryggor() {
+    three_test(
+        "tre_kablar_mellan_linuxbryggor",
+        "tkl",
+        NodeKind::Switch,
+        NodeKind::Switch,
+    );
+}
+
+#[test]
+fn tre_kablar_mellan_open_vswitch() {
+    three_test(
+        "tre_kablar_mellan_open_vswitch",
+        "tko",
+        NodeKind::OvsSwitch,
+        NodeKind::OvsSwitch,
+    );
+}
+
+#[test]
+fn tre_kablar_mellan_open_vswitch_och_linuxbrygga() {
+    three_test(
+        "tre_kablar_mellan_open_vswitch_och_linuxbrygga",
+        "tkm",
+        NodeKind::OvsSwitch,
+        NodeKind::Switch,
+    );
 }

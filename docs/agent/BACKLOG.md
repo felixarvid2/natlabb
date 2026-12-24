@@ -990,8 +990,7 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Klart: varje kabel i bondet får egna `netdev`-kedjor och OpenFlow-flöden med gemensamma mängder, ett
   veth-par och en `hostapd` per bond, och LACP släpps fram före inloggningen. Linuxbryggan spärrar bondet
   självt. `tests/real_dot1x_bond.rs` (LACP och aktiv/reserv i båda slagen av switch, LACP i användarläge),
-  `real_dot1x` och `real_bond` kördes i VM utan `SKIPPAR`. Begränsningar: MLAG-grupper ingår inte, och
-  med fler än två kablar i aktiv/reserv kan ändarna välja olika reserv (bondet även utan 802.1X).
+  `real_dot1x` och `real_bond` kördes i VM utan `SKIPPAR`. Begränsningar: MLAG-grupper ingår inte.
 - [x] Länkaggregering mot två switchar (MLAG).
   En enhet kopplas med LACP eller aktiv/reserv till två switchar som uppträder som en. Trafiken fortsätter när en kabel
   eller en hel switch går ner, utan loop och utan dubbla ramar. Riktigt test av båda fallen.
@@ -1033,9 +1032,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Ett läge i AI-panelen, **Handledare**: ledtrådar i stegrande grad i stället för svar, frågor tillbaka och rättning av
   lösningen med Academys och uppdragens egna kontroller. Den får läsa och testa men inte ändra ritningen. Verktygssvaren
   får inte avslöja vilket fel ett uppdrag har lagt in, och läget är avstängt under ett prov.
-- [ ] (claimed: claude) Aktiv/reserv med fler än två kablar.
+- [x] Aktiv/reserv med fler än två kablar.
   Ändarna får inte fastna på olika kablar när den aktiva går ner, i Linuxbryggor och Open vSwitch, med och utan 802.1X.
   Riktigt test som drar ur varje kabel i tur och ordning med tre kablar.
+  Klart: Linux-ändar tar emot på alla kablar (`all_slaves_active`), och med minst tre kablar och en Open vSwitch i
+  någon ände pekar en vaktslinga (`src/bondwatch.rs`) ut samma kabel i båda ändar. Riktiga testen i
+  `tests/real_bond.rs` (Linux, Open vSwitch och blandat) och backup-fallen i `tests/real_dot1x_bond.rs` kördes i VM.
+  Begränsningar: dör vakten kan ändarna välja olika kabel vid nästa fel tills nätet byggs om.
 - [ ] (claimed: claude) MLAG när kabeln mellan switcharna går av.
   Lever båda switcharna stänger den med högst id sina MLAG-portar tills kabeln är tillbaka, så att nätet inte delas.
   Är den andra switchen död ska portarna vara kvar. Riktigt test av båda fallen.
