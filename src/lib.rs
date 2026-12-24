@@ -76,6 +76,7 @@ pub mod validate;
 pub mod vm;
 pub mod vpn;
 pub mod vrrp;
+pub mod wifi;
 
 #[cfg(feature = "gui")]
 pub mod gui;

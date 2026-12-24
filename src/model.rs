@@ -184,11 +184,13 @@ pub enum Appliance {
     Ids,
     /// En dator som övervakar SNMP-agenter och larmar.
     Overvakning,
+    /// En värd med en trådlös accesspunkt i sin brygga.
+    Accesspunkt,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 14] = [
+    pub const ALL: [Appliance; 15] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -203,6 +205,7 @@ impl Appliance {
         Appliance::Vpn,
         Appliance::Ids,
         Appliance::Overvakning,
+        Appliance::Accesspunkt,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -223,6 +226,7 @@ impl Appliance {
             Appliance::Vpn => "VPN-gateway",
             Appliance::Ids => "IDS/IPS",
             Appliance::Overvakning => "Övervakning",
+            Appliance::Accesspunkt => "Accesspunkt",
         }
     }
 
@@ -296,6 +300,11 @@ impl Appliance {
                 "En dator som frågar SNMP-agenterna i labbet och larmar när en enhet slutar svara eller \
                  en länk går ner. Ange målens adresser i panelen och lägg till SNMP-agent på målen",
             ),
+            Appliance::Accesspunkt => (
+                "trådlöst nät",
+                "En accesspunkt som kopplar datorer trådlöst till kabelnätet, med WPA2, WPA3 eller öppet \
+                 nät. Dra en kabel till en switch och en länk från varje trådlös dator",
+            ),
             Appliance::Ids => (
                 "router som larmar och stoppar",
                 "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
@@ -322,6 +331,7 @@ impl Appliance {
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
+            Appliance::Accesspunkt => NodeKind::Host,
         }
     }
 
@@ -333,6 +343,7 @@ impl Appliance {
     pub fn configure(self, n: &mut Node) {
         match self {
             Appliance::None => {}
+            Appliance::Accesspunkt => n.ns.ap = Some(crate::wifi::ApConfig::default()),
             Appliance::Webbserver => n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
@@ -1495,6 +1506,9 @@ pub struct NsConfig {
     /// PPPoE-leverantör, se `crate::pppoe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pppoe_server: Option<crate::pppoe::PppoeServer>,
+    /// Trådlös accesspunkt (på en värd), se `crate::wifi`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ap: Option<crate::wifi::ApConfig>,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -1619,6 +1633,7 @@ impl Default for NsConfig {
             vrrp: Vec::new(),
             pppoe: None,
             pppoe_server: None,
+            ap: None,
         }
     }
 }
@@ -2106,6 +2121,10 @@ pub struct Iface {
     /// QoS-klasser för det som skickas ut här (router, dator, värd, tjänst).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<crate::qos::Qos>,
+    /// Gränssnittet är trådlöst: länken går till en accesspunkt och byggs
+    /// inte som en kabel. Se `crate::wifi`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<crate::wifi::WifiLogin>,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten
@@ -2434,6 +2453,23 @@ impl Topology {
                 },
             },
         });
+        // Till en accesspunkt kopplas allt in i bryggan, och en dator blir
+        // trådlös om den inte redan är det.
+        let is_ap = |t: &Topology, n: NodeId| t.node(n).is_some_and(|x| x.ns.ap.is_some());
+        for (ap, other) in [(a, b), (b, a)] {
+            if !is_ap(self, ap) {
+                continue;
+            }
+            if let Some(l) = self.link_mut(id) {
+                let ep = if l.a.node == ap { &mut l.a } else { &mut l.b };
+                ep.iface.bridged = true;
+            }
+            let wireless = self.node(other).is_some_and(|n| n.kind == NodeKind::Pc)
+                && !self.links_of(other).any(|l| l.is_radio());
+            if wireless {
+                crate::wifi::set_radio(self, id, true);
+            }
+        }
         id
     }
 
@@ -2516,7 +2552,9 @@ impl Topology {
     pub fn placement(&self, ep: &Endpoint, peer: &Endpoint) -> Option<Placement> {
         let n = self.node(ep.node)?;
         let p = self.node(peer.node)?;
-        if n.kind.is_single_iface() {
+        // Accesspunktens ände av en trådlös länk har inget eget gränssnitt:
+        // alla datorer delar dess radiokort.
+        if n.kind.is_single_iface() || peer.iface.wifi.is_some() {
             return None;
         }
         // Den här änden. Är den andra sidan en VM eller ett befintligt kort
@@ -2544,6 +2582,11 @@ impl Topology {
 }
 
 impl Link {
+    /// Är länken trådlös (ingen kabel)?
+    pub fn is_radio(&self) -> bool {
+        self.a.iface.wifi.is_some() || self.b.iface.wifi.is_some()
+    }
+
     /// Kabelns egenskaper, om något värde är satt.
     pub fn netem_active(&self) -> Option<Netem> {
         self.netem.filter(|n| !n.is_empty())

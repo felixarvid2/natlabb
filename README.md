@@ -989,6 +989,18 @@ Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VR
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
+## Trådlöst nät
+
+Dra in en **Accesspunkt** från paletten, koppla en kabel till en switch och en länk till varje dator. Datorns länk blir trådlös (prickad på ritytan): den får gränssnittet `wlan0` och adresser, DHCP och gateway ställs in precis som på en kabel. En router kan också vara trådlös (kryssa i **Trådlös** på länken). Mallen **Trådlöst nät** visar det. Det kräver paketen `iw`, `hostapd` och `wpasupplicant` och kärnans modul `mac80211_hwsim`.
+
+- Skydd: WPA2-PSK, WPA3-SAE (med PMF) eller öppet. Lösenordet är 8 till 63 tecken, tomt = `natlabb123`. Varje dator kan få ett eget lösenord på länken, till exempel för att visa vad som händer med fel lösenord.
+- Kanal 1-11 (2,4 GHz) eller 36, 40, 44, 48 (5 GHz), och eventuellt ett VLAN på kablarna för nätet.
+- Panelen visar anslutna datorer hos accesspunkten och datorns anslutning och signal. Med `natlabb mcp` sätts det med `set_device ap` och `set_interface wifi`.
+
+**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt hör bara varandra, så olika accesspunkter och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
+
+Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ett SSID per accesspunkt, ingen roaming mellan accesspunkter, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktigt test i `tests/real_wifi.rs`.
+
 ## PPPoE (uppringning mot en leverantör)
 
 En router kan spela internetleverantör och en annan kunden som ringer upp, precis som med fiber eller DSL. Det kräver paketen `ppp` och `pppoe` (rp-pppoe) och kärnans modul `pppoe`.

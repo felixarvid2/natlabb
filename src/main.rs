@@ -246,6 +246,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: skapar eller tar bort ett simulerat radiokort.
+    #[command(hide = true, name = "wifi-radio")]
+    WifiRadio { args: Vec<String> },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -1114,6 +1117,7 @@ mod natlabb_cli {
             } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
+            Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
     }
 

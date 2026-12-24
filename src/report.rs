@@ -488,6 +488,27 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// Accesspunkter och deras trådlösa datorer, utan lösenord.
+fn wifi(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        let Some(c) = &n.ns.ap else { continue };
+        let clients: Vec<String> = crate::wifi::stations(t, n.id)
+            .iter()
+            .filter_map(|s| name(&s.node.name))
+            .collect();
+        rows.push(vec![
+            n.name.clone(),
+            name(&c.ssid).unwrap_or_default(),
+            c.security.label().into(),
+            c.channel.to_string(),
+            c.vlan.map(|v| v.to_string()).unwrap_or_default(),
+            clients.join(", "),
+        ]);
+    }
+    rows
+}
+
 /// BGP-grannarna per router.
 fn bgp(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -645,6 +666,11 @@ fn routing(o: &mut String, t: &Topology) {
         &mut b,
         &["Enhet", "PPPoE", "Gränssnitt", "Användare", "Adresser"],
         &pppoe(t),
+    );
+    table(
+        &mut b,
+        &["Accesspunkt", "SSID", "Skydd", "Kanal", "VLAN", "Datorer"],
+        &wifi(t),
     );
     table(
         &mut b,
@@ -980,12 +1006,14 @@ fn secrets(t: &Topology) -> Vec<String> {
         v.extend(n.ns.pppoe.iter().map(|c| c.password.clone()));
         let accounts = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
         v.extend(accounts.map(|a| a.password.clone()));
+        v.extend(n.ns.ap.iter().map(|a| a.password.clone()));
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
     }
     for l in &t.links {
         for ep in [&l.a, &l.b] {
             v.extend(ep.iface.eap.iter().map(|e| e.password.clone()));
+            v.extend(ep.iface.wifi.iter().map(|w| w.password.clone()));
         }
     }
     v.push(t.notes.clone());
@@ -1261,14 +1289,20 @@ mod tests {
                 ..Default::default()
             };
             plant(&mut a.password, secret());
+            let mut ap = crate::wifi::ApConfig::default();
+            plant(&mut ap.password, secret());
             let n = t.node_mut(r).unwrap();
             n.ns.pppoe = Some(c);
+            n.ns.ap = Some(ap);
             n.ns.pppoe_server = Some(crate::pppoe::PppoeServer {
                 accounts: vec![a],
                 ..Default::default()
             });
         }
+        let mut wifi = crate::wifi::WifiLogin::default();
+        plant(&mut wifi.password, secret());
         let l = t.add_link(sw, radius);
+        t.link_mut(l).unwrap().b.iface.wifi = Some(wifi);
         let mut login = crate::model::EapLogin {
             identity: "anna".into(),
             ..Default::default()

@@ -841,6 +841,14 @@ pub fn show(
                 9.0 * z.max(0.6),
                 5.0 * z.max(0.6),
             ));
+        } else if l.is_radio() {
+            // Trådlöst: prickad linje.
+            painter.extend(Shape::dashed_line(
+                &poly.pts,
+                Stroke::new(width, if selected { accent } else { color }),
+                2.0 * z.max(0.6),
+                6.0 * z.max(0.6),
+            ));
         } else if crate::vpn::link_is_tunnel(topo, l) {
             // Kabeln mellan två VPN-gateways är tunneln: streckad och lila.
             let tunnel = Color32::from_rgb(150, 110, 220);
@@ -1745,6 +1753,26 @@ pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance,
                 pts.push(c + vec2(r * a.cos(), h * 0.2 + r * a.sin()));
             }
             painter.add(Shape::line(pts, st));
+        }
+        Appliance::Accesspunkt => {
+            // En dosa med antenn och radiovågor.
+            let s = rect.width().min(rect.height());
+            let c = rect.center();
+            let st = Stroke::new((s * 0.055).max(1.2), color);
+            let body = Rect::from_center_size(c + vec2(0.0, s * 0.2), vec2(s * 0.66, s * 0.22));
+            painter.rect_stroke(body, CornerRadius::same(3), st, StrokeKind::Middle);
+            painter.circle_filled(c + vec2(-s * 0.2, s * 0.2), s * 0.035, color);
+            let top = c - vec2(0.0, s * 0.08);
+            painter.line_segment([c + vec2(0.0, s * 0.09), top], st);
+            for r in [0.13_f32, 0.24] {
+                let pts = (0..=10)
+                    .map(|k| {
+                        let a = std::f32::consts::PI * (1.22 + 0.056 * k as f32);
+                        top + vec2(r * s * a.cos(), r * s * a.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, st));
+            }
         }
         Appliance::Overvakning => {
             // En dator med en pulskurva: övervakningen.

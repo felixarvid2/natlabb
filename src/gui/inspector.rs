@@ -20,6 +20,8 @@ mod qos_ui;
 mod routing;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
+#[path = "inspector_wifi.rs"]
+mod wifi;
 use crate::model::{
     Appliance, Auto6, Dot1x, EapLogin, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME,
     Node, NodeId, NodeKind, Placement, Route, SubIface, SwitchConfig, Topology, VlanMode, Vxlan,
@@ -886,6 +888,7 @@ fn node_view(
             routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults, auto_router_id);
             vrrp::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
+            wifi::settings(ui, n, id);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -1060,6 +1063,7 @@ fn node_view(
     routing::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
+    wifi::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info);
@@ -1128,15 +1132,29 @@ fn link_view(
     let Some((a, b)) = topo.link(id).map(|l| (l.a.node, l.b.node)) else {
         return;
     };
-    title(ui, "Kabel");
-    bond_fields(ui, topo, id);
-    live::bond_status(ui, topo, id, info, actions);
-    for node in [a, b] {
-        let title = end_title(topo, id, node, false);
-        end_editor(ui, topo, id, node, info, &title, false, actions);
+    let radio = topo.link(id).is_some_and(Link::is_radio);
+    title(ui, if radio { "Trådlös länk" } else { "Kabel" });
+    wifi::link_settings(ui, topo, id);
+    let radio = topo.link(id).is_some_and(Link::is_radio);
+    if !radio {
+        bond_fields(ui, topo, id);
+        live::bond_status(ui, topo, id, info, actions);
     }
-    netem_fields(ui, topo, id);
-    live::netem_status(ui, topo, id, info, actions);
+    for node in [a, b] {
+        // Accesspunktens ände av en trådlös länk har inget att ställa in.
+        let shared = topo
+            .link(id)
+            .and_then(|l| l.ends_for(node))
+            .is_some_and(|(_, peer)| peer.iface.wifi.is_some());
+        if !shared {
+            let title = end_title(topo, id, node, false);
+            end_editor(ui, topo, id, node, info, &title, false, actions);
+        }
+    }
+    if !radio {
+        netem_fields(ui, topo, id);
+        live::netem_status(ui, topo, id, info, actions);
+    }
     ui.add_space(10.0);
     if ui.button("Ta bort kabeln").clicked() {
         actions.push(InspectorAction::RemoveLink(id));

@@ -1094,9 +1094,16 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) IPsec med certifikat.
   En egen certifikatutfärdare i labbet och certifikat per gateway, som val i stället för delad nyckel. Nycklarna
   stannar på datorn och syns aldrig i logg, rapport eller verktygssvar. Riktigt test med rätt och fel certifikat.
-- [ ] (claimed: claude) Trådlöst nät.
+- [x] Trådlöst nät.
   Accesspunkt och klienter med WPA2 eller WPA3 på `mac80211_hwsim`. Datorns egna wifi-kort får aldrig röras. Riktigt
   test med rätt och fel lösenord.
+  Klart: accesspunkten är en värd med `NsConfig::ap` (palett, ikon), datorns länk blir trådlös (`Iface::wifi`, prickad),
+  WPA2, WPA3 med PMF och öppet, kanal, VLAN, `natlabb wifi-radio` (generiskt netlink) som skapar korten i
+  accesspunktens namnrymd, plan med undo och diff, inspektor med anslutna och signal, MCP, rapport, mallen "Trådlöst
+  nät" och README. `tests/real_wifi.rs` (WPA2, sedan WPA3 i VLAN 30, rätt och fel lösenord) kördes i VM (kärna 6.8
+  och 7.0). Öppet nät är inte provat mot kärnan. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
+  accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
+  eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
 - [ ] (claimed: claude) Multicast.
   IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
 - [x] PPPoE.

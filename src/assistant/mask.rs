@@ -46,6 +46,9 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         for a in n.ns.pppoe_server.iter_mut().flat_map(|s| &mut s.accounts) {
             f(&mut a.password);
         }
+        if let Some(a) = &mut n.ns.ap {
+            f(&mut a.password);
+        }
         f(&mut n.vm.password);
         f(&mut n.vm.extra_args);
         for c in &mut n.container.command {
@@ -56,6 +59,9 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         for ep in [&mut l.a, &mut l.b] {
             if let Some(e) = &mut ep.iface.eap {
                 f(&mut e.password);
+            }
+            if let Some(w) = &mut ep.iface.wifi {
+                f(&mut w.password);
             }
         }
     }
@@ -133,6 +139,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             bgp_neighbors,
             pppoe,
             pppoe_server,
+            ap,
             ..
         } = e
         else {
@@ -156,6 +163,11 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             if let Some(o) = old_accounts.clone().find(|o| o.name == a.name.trim()) {
                 a.password = o.password.clone();
             }
+        }
+        if let Some(c) = ap.as_mut().filter(|c| c.password.is_empty())
+            && let Some(o) = &n.ns.ap
+        {
+            c.password = o.password.clone();
         }
         // Grannar känns igen på adressen.
         let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);

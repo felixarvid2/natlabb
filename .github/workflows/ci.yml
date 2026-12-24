@@ -91,7 +91,7 @@ jobs:
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
             postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius openssl hostapd wpasupplicant iperf3 chrony rsyslog snmpd snmp \
-            frr keepalived ppp pppoe
+            frr keepalived ppp pppoe iw
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard nfs nfsv4 || true
@@ -103,6 +103,7 @@ jobs:
           sudo modprobe bonding || true
           # PPPoE (kärnans modul ligger på vissa kärnor i linux-modules-extra).
           sudo modprobe pppoe || true
+          sudo modprobe mac80211_hwsim radios=0 || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show
       # Bygg som runner-användaren (cargo och rustup finns bara i dess miljö) och kör själva
