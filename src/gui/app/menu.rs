@@ -127,6 +127,10 @@ impl App {
                     self.pf.win.open = true;
                     ui.close();
                 }
+                if ui.button("Egna uppdrag och slumpade fel…").clicked() {
+                    self.acad.win.open_own();
+                    ui.close();
+                }
                 if ui.button("Felsökningsuppdrag…").clicked() {
                     self.acad.win.select_lesson(crate::gui::academy_win::FREE);
                     ui.close();

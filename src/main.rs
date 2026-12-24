@@ -104,6 +104,26 @@ enum Command {
         #[command(subcommand)]
         cmd: ImportCmd,
     },
+    /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
+    Uppdrag {
+        #[command(subcommand)]
+        cmd: UppdragCmd,
+    },
+    /// Slumpa ett felsökningsuppdrag och skriv det som en uppdragsfil.
+    Ovning {
+        /// latt, medel eller svar.
+        #[arg(long = "svarighet", default_value = "latt")]
+        level: String,
+        /// Fröet: samma frö och svårighet ger samma uppdrag. Utan: slumpas.
+        #[arg(long = "fro")]
+        seed: Option<u64>,
+        /// Bygg på den här mallen (se natlabb template) i stället för en som fröet väljer.
+        #[arg(long = "mall")]
+        template: Option<String>,
+        /// Skriv uppdraget hit (skriver inte över).
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: PathBuf,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -274,6 +294,31 @@ enum AzureCmd {
     Disconnect { file: PathBuf, device: String },
 }
 
+#[derive(Subcommand)]
+enum UppdragCmd {
+    /// Visa vad uppdraget går ut på och vad ett bygge av det kör. Ledtrådar visas inte.
+    Visa { file: PathBuf },
+    /// Skriv uppgiftens startnät som labbfil (skriver inte över).
+    Start {
+        file: PathBuf,
+        out: PathBuf,
+        /// Vilken uppgift, från 1.
+        #[arg(long = "uppgift", default_value_t = 1)]
+        task: usize,
+    },
+    /// Rätta labbfilen LAB mot uppgiftens mål.
+    Check {
+        file: PathBuf,
+        lab: PathBuf,
+        /// Vilken uppgift, från 1.
+        #[arg(long = "uppgift", default_value_t = 1)]
+        task: usize,
+        /// Pröva också i det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
+    },
+}
+
 /// Kommandon för ögonblicksbilder. Bilderna ligger i `<FIL>.ogonblick/`.
 #[derive(Subcommand)]
 enum SnapshotCmd {
@@ -380,7 +425,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd, UppdragCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -1070,6 +1115,13 @@ mod natlabb_cli {
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
+            Command::Uppdrag { cmd } => uppdrag_cmd(cmd),
+            Command::Ovning {
+                level,
+                seed,
+                template,
+                out,
+            } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
             Command::Import { cmd } => import_cmd(cmd),
             Command::Template { id, out } => {
@@ -1343,6 +1395,114 @@ mod natlabb_cli {
         if !r.ok {
             bail!("bygget misslyckades");
         }
+        Ok(())
+    }
+
+    fn write_new(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .with_context(|| format!("kunde inte skriva {}", path.display()))
+    }
+
+    fn uppdrag_task(e: &natlabb::uppdrag::Exercise, n: usize) -> anyhow::Result<&natlabb::uppdrag::Task> {
+        n.checked_sub(1)
+            .and_then(|i| e.tasks.get(i))
+            .with_context(|| format!("uppgift {n} finns inte; filen har {}", e.tasks.len()))
+    }
+
+    fn uppdrag_cmd(cmd: UppdragCmd) -> anyhow::Result<()> {
+        use natlabb::uppdrag::{self, Exercise};
+        match cmd {
+            UppdragCmd::Visa { file } => {
+                let e = Exercise::load(&file)?;
+                let kind = if e.exam { "Prov" } else { "Uppdrag" };
+                println!("{kind}: {}", e.title);
+                if !e.description.is_empty() {
+                    println!("{}", e.description);
+                }
+                if let Some(m) = e.minutes {
+                    println!("Tidsgräns: {m} minuter");
+                }
+                println!("Poäng: {}", e.max_points());
+                for (i, t) in e.tasks.iter().enumerate() {
+                    println!("\nUppgift {}: {} ({} p)", i + 1, t.title, t.points);
+                    if !t.instructions.is_empty() {
+                        println!("{}", t.instructions);
+                    }
+                    println!("Mål:");
+                    for g in &t.goals {
+                        println!("  - {}", g.text());
+                    }
+                }
+                println!("\nDet här körs om nätet byggs:");
+                for c in uppdrag::contents(&e) {
+                    println!("  {c}");
+                }
+                Ok(())
+            }
+            UppdragCmd::Start { file, out, task } => {
+                let e = Exercise::load(&file)?;
+                let t = uppdrag_task(&e, task)?.start_topology();
+                write_new(&out, &t.to_json()?)?;
+                println!("Skrev {}", out.display());
+                Ok(())
+            }
+            UppdragCmd::Check {
+                file,
+                lab,
+                task,
+                live,
+            } => {
+                let e = Exercise::load(&file)?;
+                let t = uppdrag_task(&e, task)?;
+                let topo = Topology::load(&lab)?;
+                let mut results = std::collections::BTreeMap::new();
+                if live {
+                    if !is_root() {
+                        bail!("Kör med sudo för att pröva i det byggda nätet.");
+                    }
+                    for (i, p) in uppdrag::probes(&topo, t) {
+                        let out = local_run(&p.argv).ok();
+                        results.insert(i, p.passed(out.as_deref()));
+                    }
+                }
+                let graded = uppdrag::grade(t, &topo, &results);
+                for g in &graded {
+                    println!("{} {}", if g.ok { "godkänd  " } else { "underkänd" }, g.text);
+                    if !g.why.is_empty() {
+                        println!("          {}", g.why);
+                    }
+                }
+                if !uppdrag::passed(&graded) {
+                    bail!("uppgiften är inte löst");
+                }
+                println!("Uppgiften är löst ({} p).", t.points);
+                Ok(())
+            }
+        }
+    }
+
+    fn ovning(
+        level: &str,
+        seed: Option<u64>,
+        template: Option<&str>,
+        out: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        use natlabb::slump::{self, Level};
+        let level = Level::parse(level).context("svårigheten ska vara latt, medel eller svar")?;
+        let seed = seed.unwrap_or_else(slump::random_seed);
+        let g = match template {
+            Some(id) => slump::generate_on(level, seed, id, None)?,
+            None => slump::generate(level, seed)?,
+        };
+        write_new(out, &g.exercise.to_json()?)?;
+        println!("{}", g.exercise.title);
+        println!("Skrev {}. Börja med:", out.display());
+        println!("  natlabb uppdrag start {} labb.json", out.display());
         Ok(())
     }
 

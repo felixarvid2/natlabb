@@ -255,6 +255,8 @@ enum Verdict {
 }
 
 struct Pkt<'a> {
+    /// `None` = ett ping (ICMP), annars (UDP?, målport).
+    port: Option<(bool, u16)>,
     src: Ipv4Addr,
     dst: Ipv4Addr,
     iif: &'a str,
@@ -322,15 +324,34 @@ fn eval_rule(rule: &str, pkt: &Pkt) -> Option<Option<Verdict>> {
                 i = j + 1;
             }
             "ip" if i + 2 < toks.len() && toks[i + 1] == "protocol" => {
-                matches &= matches!(toks[i + 2], "icmp" | "1");
+                matches &= proto_matches(toks[i + 2], pkt.port);
                 i += 3;
             }
             "meta" if i + 2 < toks.len() && toks[i + 1] == "l4proto" => {
-                matches &= matches!(toks[i + 2], "icmp" | "1");
+                matches &= proto_matches(toks[i + 2], pkt.port);
                 i += 3;
+            }
+            "tcp" | "udp" if i + 2 < toks.len() && toks[i + 1] == "dport" => {
+                let mut j = i + 2;
+                let neg = toks[j] == "!=";
+                if neg || toks[j] == "==" {
+                    j += 1;
+                }
+                let mut spec = toks.get(j).copied().unwrap_or("").to_string();
+                if spec.starts_with('{') {
+                    while !spec.ends_with('}') && j + 1 < toks.len() {
+                        j += 1;
+                        spec.push_str(toks[j]);
+                    }
+                }
+                matches &= pkt
+                    .port
+                    .is_some_and(|(udp, p)| udp == (t == "udp") && port_set_matches(&spec, p) != neg);
+                i = j + 1;
             }
             "icmp" => {
                 // `icmp type echo-request ...`: ping är ICMP.
+                matches &= pkt.port.is_none();
                 i += 1;
                 while i + 1 < toks.len() && matches!(toks[i], "type" | "code") {
                     i += 2;
@@ -366,6 +387,27 @@ fn eval_rule(rule: &str, pkt: &Pkt) -> Option<Option<Verdict>> {
         }
     }
     if matches { Some(verdict) } else { None }
+}
+
+fn proto_matches(want: &str, port: Option<(bool, u16)>) -> bool {
+    match port {
+        None => matches!(want, "icmp" | "1"),
+        Some((false, _)) => matches!(want, "tcp" | "6"),
+        Some((true, _)) => matches!(want, "udp" | "17"),
+    }
+}
+
+/// `80`, `8000-8100` eller `{ 80, 443 }`.
+fn port_set_matches(spec: &str, port: u16) -> bool {
+    spec.trim_start_matches('{')
+        .trim_end_matches('}')
+        .split(',')
+        .any(|p| match p.trim().split_once('-') {
+            Some((a, b)) => {
+                a.parse::<u16>().is_ok_and(|a| a <= port) && b.parse::<u16>().is_ok_and(|b| port <= b)
+            }
+            None => p.trim().parse::<u16>() == Ok(port),
+        })
 }
 
 /// `iifname "eth0"` ska behålla namnet men `comment "..."` ska bort.
@@ -509,7 +551,13 @@ fn node_blocks(t: &Topology, node: NodeId, hook: &str, pkt: &Pkt) -> Option<FwBl
 }
 
 /// Stoppar en brandväggsregel (i modellen) ett ping från `hops[0].node` på vägen `hops`?
-fn firewall_on_path(t: &Topology, hops: &[Hop], to_node: Option<NodeId>, dst: Ipv4Addr) -> Option<FwBlock> {
+fn firewall_on_path(
+    t: &Topology,
+    hops: &[Hop],
+    to_node: Option<NodeId>,
+    dst: Ipv4Addr,
+    port: Option<(bool, u16)>,
+) -> Option<FwBlock> {
     let first = hops.first()?;
     let src = iface_addr(t, first.node, &first.out_iface)
         .map(|a| a.0)
@@ -518,6 +566,7 @@ fn firewall_on_path(t: &Topology, hops: &[Hop], to_node: Option<NodeId>, dst: Ip
         let last = i + 1 == hops.len();
         let to_here = last && to_node == Some(h.node);
         let pkt = Pkt {
+            port,
             src,
             dst,
             iif: &h.in_iface,
@@ -536,7 +585,7 @@ fn firewall_on_path(t: &Topology, hops: &[Hop], to_node: Option<NodeId>, dst: Ip
 pub fn firewall_block(t: &Topology, from: NodeId, to: &str) -> Option<FwBlock> {
     let tr = pathtrace::trace(t, from, to, None).ok()?;
     let dst: Ipv4Addr = tr.to_ip.parse().ok()?;
-    firewall_on_path(t, &tr.hops, tr.to_node, dst)
+    firewall_on_path(t, &tr.hops, tr.to_node, dst, None)
 }
 
 /// Når `from` fram till `to` (modellen, inklusive brandvägg)? `to` är en adress, ett nodnamn eller
@@ -560,7 +609,90 @@ pub fn reaches(t: &Topology, from: NodeId, to: &str) -> bool {
     let Ok(dst) = tr.to_ip.parse::<Ipv4Addr>() else {
         return false;
     };
-    firewall_on_path(t, &tr.hops, tr.to_node, dst).is_none()
+    firewall_on_path(t, &tr.hops, tr.to_node, dst, None).is_none()
+}
+
+/// Går det att ansluta från `from` till port `port` (UDP om `udp`) på `to`? Målet måste ha en
+/// tjänst som lyssnar där (eller vidarebefordra porten till en som har det), och vägen får inte
+/// stoppas av zonregler eller nft. Vägen följs som ett ping utan zonbrandväggarna, och zonerna
+/// och nft prövas sedan med porten.
+pub fn reaches_port(t: &Topology, from: NodeId, to: &str, udp: bool, port: u16) -> bool {
+    reaches_port_hops(t, from, to, udp, port, 3)
+}
+
+/// `left` begränsar hur många portvidarebefordringar som följs efter varandra.
+fn reaches_port_hops(t: &Topology, from: NodeId, to: &str, udp: bool, port: u16, left: u8) -> bool {
+    let resolved;
+    let to = if pathtrace::resolve_target(t, to).is_ok() {
+        to
+    } else if let Some(ip) = resolve_name(t, from, to) {
+        resolved = ip.to_string();
+        &resolved
+    } else {
+        return false;
+    };
+    let mut open = t.clone();
+    for n in &mut open.nodes {
+        n.ns.firewall_zones.clear();
+        n.ns.firewall_rules.clear();
+    }
+    let Ok(tr) = pathtrace::trace(&open, from, to, None) else {
+        return false;
+    };
+    let (Outcome::Reached, Some(dst_node), Ok(dst)) = (tr.outcome, tr.to_node, tr.to_ip.parse::<Ipv4Addr>())
+    else {
+        return false;
+    };
+    let src = all_addrs(t).into_iter().find(|a| a.0 == from).map(|a| a.2);
+    let proto = if udp {
+        crate::model::FirewallProto::Udp
+    } else {
+        crate::model::FirewallProto::Tcp
+    };
+    for h in tr.hops.iter().skip(1) {
+        let (Some(n), Some(src)) = (t.node(h.node), src) else {
+            continue;
+        };
+        if h.node != dst_node
+            && !h.out_iface.is_empty()
+            && crate::firewall::decide(n, &h.in_iface, &h.out_iface, src.into(), dst.into(), proto, port)
+                .is_some_and(|v| v.action != crate::model::FirewallAction::Allow)
+        {
+            return false;
+        }
+    }
+    if firewall_on_path(t, &tr.hops, tr.to_node, dst, Some((udp, port))).is_some() {
+        return false;
+    }
+    let Some(n) = t.node(dst_node) else {
+        return false;
+    };
+    if listens(n, udp, port) {
+        return true;
+    }
+    n.ns.forwards.iter().any(|f| {
+        let udp_ok = (f.proto == crate::model::ForwardProto::Udp) == udp;
+        udp_ok
+            && f.external == port
+            && left > 0
+            && reaches_port_hops(t, dst_node, f.to.trim(), udp, f.port(), left - 1)
+    })
+}
+
+/// Har enheten en tjänst som lyssnar på porten?
+fn listens(n: &crate::model::Node, udp: bool, port: u16) -> bool {
+    use crate::model::ServiceKind as K;
+    n.ns.services.iter().any(|s| {
+        let own = if s.port == 0 { s.kind.port() } else { s.port };
+        let proto_ok = match s.kind {
+            K::Dns => true,
+            K::Ntp | K::Snmp | K::Radius | K::Vpn => udp,
+            K::Syslog => true,
+            _ => !udp,
+        };
+        // E-postservern svarar på IMAP också.
+        proto_ok && (own == port || (s.kind == K::Mail && port == 143))
+    })
 }
 
 /// Som `reaches`, men ett DNS-namn måste också ge adressen `expect` (adressen i det fungerande nätet),
@@ -670,7 +802,7 @@ fn endpoints(t: &Topology) -> Vec<(NodeId, String, String)> {
         .collect()
 }
 
-fn reach_pairs(base: &Topology) -> Vec<(NodeId, NodeId)> {
+pub(crate) fn reach_pairs(base: &Topology) -> Vec<(NodeId, NodeId)> {
     let eps = endpoints(base);
     let mut out = Vec::new();
     for a in &eps {
@@ -683,7 +815,7 @@ fn reach_pairs(base: &Topology) -> Vec<(NodeId, NodeId)> {
     out
 }
 
-fn error_messages(t: &Topology) -> BTreeSet<String> {
+pub(crate) fn error_messages(t: &Topology) -> BTreeSet<String> {
     validate::validate(t)
         .into_iter()
         .filter(|p| p.severity == validate::Severity::Error)
@@ -700,12 +832,12 @@ fn new_errors(base: &BTreeSet<String>, cur: &Topology) -> Vec<String> {
 }
 
 /// Ett möjligt fel: det trasiga nätet, de två sista ledtrådarna och lösningen.
-struct Cand {
-    broken: Topology,
+pub(crate) struct Cand {
+    pub(crate) broken: Topology,
     /// Ledtråd 2 (vilken typ av inställning), och 3 (nästan svaret).
-    h2: String,
-    h3: String,
-    solution: String,
+    pub(crate) h2: String,
+    pub(crate) h3: String,
+    pub(crate) solution: String,
     /// Fel som bara fungerar för ett visst par (brandvägg).
     pair: Option<(NodeId, NodeId)>,
     /// Målet som uppdraget visar i stället för måldatorns adress: ett namn (DNS-fel).
@@ -1648,7 +1780,12 @@ fn passive_cands(t: &Topology) -> Vec<Cand> {
     out
 }
 
-fn candidates(t: &Topology, kind: FaultKind, pairs: &[(NodeId, NodeId)], rng: &mut Rng) -> Vec<Cand> {
+pub(crate) fn candidates(
+    t: &Topology,
+    kind: FaultKind,
+    pairs: &[(NodeId, NodeId)],
+    rng: &mut Rng,
+) -> Vec<Cand> {
     match kind {
         FaultKind::VlanWrong => vlan_cands(t),
         FaultKind::MaskWrong => mask_cands(t),
@@ -1875,6 +2012,7 @@ mod tests {
 
     fn nft_pkt<'a>(src: &str, dst: &str, iif: &'a str, oif: &'a str) -> Pkt<'a> {
         Pkt {
+            port: None,
             src: src.parse().unwrap(),
             dst: dst.parse().unwrap(),
             iif,

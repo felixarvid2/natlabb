@@ -1082,9 +1082,16 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
   datorn. Rättas automatiskt.
-- [ ] (claimed: claude) Egna uppdrag och prov, och slumpade fel.
+- [x] Egna uppdrag och prov, och slumpade fel.
   Skapa ett uppdrag eller prov i programmet (text, startnät, mål, tid) och dela det som en fil. Slumpade
   felsökningsuppdrag med svårighetsgrad, som går att spela om med samma frö.
+  Klart: uppdragsredigerare, filformatet `.natuppdrag` (versionerat, strikt kontrollerat vid läsning, visar vad ett bygge
+  kör, frågar om lösenord), rättning mot ritningen och (ping, TCP-port, namn, tjänsteport) mot det byggda nätet,
+  slumpade fel i tre svårigheter med frö, CLI `natlabb uppdrag` och `natlabb ovning`, exempel i `docs/exempel/`.
+  Begränsningar: UDP-portar och inställningsmål rättas bara mot ritningen; mål mot en DHCP-klient prövas inte i det byggda
+  nätet; klienter behåller sitt lån när en DHCP-server rättas (bygg om); prov rättas mot ritningen; ingen
+  MCP-funktion för att skapa uppdrag; fönstret är inte provkört för hand. `tests/real_uppdrag.rs` är körd i VM
+  med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) VRF.
   Flera skilda routingtabeller i en router: VRF per gränssnitt, statiska rutter och OSPF/BGP per VRF. Spårning och
   routingtabell visar VRF. Riktigt test med överlappande adresser.

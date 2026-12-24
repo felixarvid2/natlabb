@@ -1119,6 +1119,38 @@ Knappen **Gör ett prov…** i Academy startar ett prov: flera felsökningsuppdr
 
 Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-koppling (MCP) eller `natlabb troubleshoot` på en sparad fil.
 
+### Egna uppdrag och prov
+
+**Nät → Egna uppdrag och slumpade fel…** (eller knappen i Academy). **Uppdragsredigeraren** gör uppdrag och prov: titel, beskrivning, en eller flera uppgifter med instruktion, startnät (den aktuella ritningen), mål, ledtrådar och poäng, och vid behov en tidsgräns för hela filen. Ett **prov** visar inga ledtrådar och stänger AI:n, felsökningen och paketvägen medan det pågår. **Rätta ritningen mot målen** låter dig prova att uppgiften går att lösa.
+
+Målen rättas av programmet:
+
+- en enhet når (eller når inte) en annan, med ping, stora paket (MTU) eller en TCP- eller UDP-port
+- ett namn ger en viss adress
+- ett gränssnitt har en adress i ett nät, en port är accessport eller trunk för VLAN
+- en rutt finns, en tjänst körs
+- minst ett visst antal enheter av en sort, eller inga fel i ritningen
+
+Ping, TCP-portar (`nc`), tjänsters portar (`ss`) och namn (`dig`) går också att pröva i det byggda nätet med **Pröva i det byggda nätet**. UDP-portar och inställningar rättas bara mot ritningen. I ett prov rättas allt mot ritningen.
+
+Filen (`.natuppdrag`, JSON med version) går att dela. Den behandlas som opålitlig: storlek, antal och längder är begränsade, befintliga gränssnitt, värdar som är datorn själv, Azure, egna diskfiler, QEMU-argument och redan befintliga containrar nekas, och innan du börjar visas vad ett bygge av den kör (containrar, VM:ar, nft-regler, tjänster). Inget körs förrän du bygger. Redigeraren sparar inte en fil med egna lösenord utan att du byter ut dem eller kryssar i att de får följa med. Ledtrådarna och målen står i klartext i filen, så den som läser filen ser dem.
+
+```
+natlabb uppdrag visa FIL
+natlabb uppdrag start FIL labb.json [--uppgift 2]
+natlabb uppdrag check FIL labb.json [--uppgift 2] [--live]
+```
+
+Ett exempel finns i `docs/exempel/tva-datorer.natuppdrag`.
+
+### Slumpade fel
+
+**Slumpa ett fel** tar ett fungerande nät (en mall eller din ritning) och lägger in fel: avstängda gränssnitt, fel nätmask, gateway, rutt eller VLAN, kabel i fel port, OSPF-area, BGP-AS, brandväggsregel, DHCP, DNS, NAT, VXLAN, MTU, loop utan STP, port security, tjänst på fel port. **Lätt** har ett enkelt fel, **medel** ett svårare och **svår** två eller tre fel som bryter samma mål, så att de döljer varandra. Programmet ser till att symtomet syns (målen var uppfyllda före felet) och rättar mot målen, så alla rättningar som når dem räknas. **Fröet** visas i titeln; samma frö, svårighet och nät ger samma uppdrag i samma version av Nätlabb. **Ge upp** visar felen. Efter ett rättat DHCP-fel i ett byggt nät behåller klienterna sina lån; riv och bygg om.
+
+```
+natlabb ovning --svarighet latt|medel|svar [--fro N] [--mall ID] --ut FIL.natuppdrag
+```
+
 ## Labbrapport
 
 **Arkiv → Exportera rapport…** eller `natlabb report lab.json --ut rapport.html` skriver en fristående HTML-fil om nätet: ritningen, enheterna, adressplanen, VLAN, rutter, NAT och tunnlar, DHCP, brandväggsregler, tjänster och resultatet av kontrollen och felsökningen (på ritningen, inte på ett byggt nät). Öppna filen i webbläsaren och skriv ut till PDF. Den har inga skript och hämtar inget utifrån.

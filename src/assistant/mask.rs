@@ -25,6 +25,21 @@ const MIN_LEN: usize = 4;
 /// ska kunna se och ändra (webbsida, IDS-mönster, IPsec-förslag). Nya sådana
 /// fält läggs till här och i labbet `lab_with_secrets`; testet `inga_nya_falt_glomda` säger till.
 fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
+    each_password(t, f);
+    for n in &mut t.nodes {
+        for s in &mut n.ns.services {
+            f(&mut s.sql);
+        }
+        f(&mut n.vm.extra_args);
+        for c in &mut n.container.command {
+            f(c);
+        }
+    }
+    f(&mut t.notes);
+}
+
+/// Fälten som är lösenord och nycklar (inte fri text).
+fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
     for n in &mut t.nodes {
         for s in &mut n.ns.services {
             for v in [
@@ -32,7 +47,6 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 &mut s.ipsec_psk,
                 &mut s.radius_secret,
                 &mut s.community,
-                &mut s.sql,
             ] {
                 f(v);
             }
@@ -47,10 +61,6 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             f(&mut d.secret);
         }
         f(&mut n.vm.password);
-        f(&mut n.vm.extra_args);
-        for c in &mut n.container.command {
-            f(c);
-        }
     }
     for l in &mut t.links {
         for ep in [&mut l.a, &mut l.b] {
@@ -59,7 +69,23 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             }
         }
     }
-    f(&mut t.notes);
+}
+
+/// Hur många lösenord och nycklar i ritningen som är egna (inte standardvärdet `natlabb`).
+pub fn own_passwords(t: &Topology) -> usize {
+    let mut t = t.clone();
+    let mut n = 0;
+    each_password(&mut t, &mut |v| n += usize::from(!v.is_empty() && v != "natlabb"));
+    n
+}
+
+/// Byter alla egna lösenord och nycklar mot `natlabb`, lika i båda ändar.
+pub fn replace_passwords(t: &mut Topology) {
+    each_password(t, &mut |v| {
+        if !v.is_empty() {
+            *v = "natlabb".into();
+        }
+    });
 }
 
 /// Tömmer de hemliga fälten.
