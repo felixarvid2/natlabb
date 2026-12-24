@@ -4,7 +4,8 @@
 //!   port och inkommande gränssnitt: `ip rule` pekar på en egen tabell
 //!   (2000 och uppåt) med en standardrutt.
 //! - **Internetlänkar** ([`Wan`]) har en tabell var (3000 och uppåt). Ett fast
-//!   skript i routerns namnrymd pingar ett mål genom varje länk och väljer
+//!   skript i routerns namnrymd pingar ett mål genom varje länk (IPv4 och IPv6
+//!   var för sig) och väljer
 //!   standardrutten: den första länken som svarar, eller alla som svarar när
 //!   lasten delas. Förbindelser märks med `ct mark` så att de ligger kvar på
 //!   sin länk, och NAT:en maskerar ut genom alla länkarna.
@@ -16,7 +17,7 @@
 //! ```text
 //! /run/natlabb/wan/<nod>/
 //!     watch.pid   vaktens processgrupp
-//!     state       "eth1 up" eller "eth1 down", en rad per länk
+//!     state       "eth1 up down": IPv4 och IPv6 ("-" utan IPv6), en rad per länk
 //!     log         bytena
 //! ```
 
@@ -85,6 +86,9 @@ pub struct Uplink {
     /// IPv4-adressen som pingas genom länken. Tom = gatewayen.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub check: String,
+    /// IPv6-adressen som pingas genom länken. Tom = IPv6-gatewayen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub check6: String,
 }
 
 /// Internetlänkarna i en router, den föredragna först.
@@ -387,16 +391,21 @@ pub fn nft_script(n: &Node) -> String {
         .join(", ");
     let mut s =
         format!("add table inet {NFT_TABLE}\nflush table inet {NFT_TABLE}\ntable inet {NFT_TABLE} {{\n");
-    // Länkarna som svarar. Vakten tar bort en död länks märke, så att även
-    // pågående förbindelser följer den nya standardrutten.
-    s.push_str(&format!(
-        "  set live {{\n    type mark;\n    elements = {{ {all} }}\n  }}\n"
-    ));
+    // Länkarna som svarar, per familj. Vakten tar bort en död länks märke, så
+    // att även pågående förbindelser följer den nya standardrutten.
+    for set4or6 in ["live4", "live6"] {
+        s.push_str(&format!(
+            "  set {set4or6} {{\n    type mark;\n    elements = {{ {all} }}\n  }}\n"
+        ));
+    }
     s.push_str("  chain prerouting {\n    type filter hook prerouting priority -150; policy accept;\n");
     s.push_str(&marks("iifname"));
-    s.push_str(&format!(
-        "    iifname != {{ {set} }} ct mark @live meta mark set ct mark\n  }}\n"
-    ));
+    for (family, live) in [("ipv4", "live4"), ("ipv6", "live6")] {
+        s.push_str(&format!(
+            "    iifname != {{ {set} }} meta nfproto {family} ct mark @{live} meta mark set ct mark\n"
+        ));
+    }
+    s.push_str("  }\n");
     s.push_str("  chain postrouting {\n    type filter hook postrouting priority -150; policy accept;\n");
     s.push_str(&marks("oifname"));
     s.push_str("  }\n");
@@ -433,6 +442,15 @@ pub fn plan_argv(n: &Node, addrs: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<Strin
         "net.ipv4.conf.all.rp_filter=2",
         "net.ipv4.conf.default.rp_filter=2",
     ])];
+    // Vid lastdelning väljs länk efter portarna också, annars hamnar alla
+    // förbindelser mellan två adresser på samma länk.
+    if n.ns.wan.as_ref().is_some_and(|w| w.balance) {
+        let mut a = words(&["sysctl", "-w", "net.ipv4.fib_multipath_hash_policy=1"]);
+        if six_on {
+            a.push("net.ipv6.fib_multipath_hash_policy=1".into());
+        }
+        out.push(a);
+    }
     let script = nft_script(n);
     if !script.is_empty() {
         out.push(words(&["nft", &script]));
@@ -561,7 +579,8 @@ pub fn dir_ok(d: &str) -> bool {
 
 /// Vakten: `$1` katalogen, `$2` sekunder mellan proven, `$3` missar innan
 /// nere, `$4` svar innan uppe, `$5` `failover` eller `balance`, sedan en länk
-/// per argument: `gränssnitt,gateway,gateway6,märke,mål,vikt,tabeller,tabeller6`.
+/// per argument:
+/// `gränssnitt,gateway,gateway6,märke,mål,mål6,vikt,tabeller,tabeller6`.
 pub fn watch_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: provar internetlänkarna och väljer standardrutten.
@@ -592,19 +611,20 @@ parse() {
     gw6=${r%%,*}; r=${r#*,}
     mark=${r%%,*}; r=${r#*,}
     target=${r%%,*}; r=${r#*,}
+    target6=${r%%,*}; r=${r#*,}
     weight=${r%%,*}; r=${r#*,}
     tables=${r%%,*}
     tables6=${r#*,}
 }
-# Standardrutten för en familj: $1 är -4 eller -6.
+# Standardrutten för en familj: $1 är 4 eller 6.
 route() {
-    fam=$1
+    v=$1
     shift
     any=0
     i=0
     for u in "$@"; do
         i=$((i + 1))
-        eval "s=\$state$i"
+        eval "s=\$s${v}_$i"
         [ "$s" = up ] && any=1
     done
     hops=""
@@ -612,10 +632,10 @@ route() {
     i=0
     for u in "$@"; do
         i=$((i + 1))
-        eval "s=\$state$i"
+        eval "s=\$s${v}_$i"
         parse "$u"
         via=$gw
-        [ "$fam" = -6 ] && via=$gw6
+        [ "$v" = 6 ] && via=$gw6
         [ -n "$via" ] || continue
         # Svarar ingen länk används de som om alla vore uppe.
         [ "$any" = 1 ] && [ "$s" != up ] && continue
@@ -628,79 +648,88 @@ route() {
     done
     [ "$count" -gt 0 ] || return 0
     if [ "$count" -gt 1 ]; then
-        ip "$fam" route replace default proto static $hops
+        ip -$v route replace default proto static $hops
     else
-        ip "$fam" route replace default $first proto static
+        ip -$v route replace default $first proto static
     fi
 }
 # Reglernas tabeller följer länken: tomma när den är nere, så att
-# huvudtabellen gäller.
+# huvudtabellen gäller. $1 är familjen, $2 up eller down.
 policies() {
-    parse "$1"
-    for t in $(echo "$tables" | tr ":" " "); do
+    via=$gw
+    list=$tables
+    if [ "$1" = 6 ]; then
+        via=$gw6
+        list=$tables6
+    fi
+    for t in $(echo "$list" | tr ":" " "); do
         if [ "$2" = up ]; then
-            ip route replace default via "$gw" dev "$ifc" table "$t"
+            ip -$1 route replace default via "$via" dev "$ifc" table "$t"
         else
-            ip route del default table "$t" 2>/dev/null
+            ip -$1 route del default table "$t" 2>/dev/null
         fi
     done
-    for t in $(echo "$tables6" | tr ":" " "); do
-        if [ "$2" = up ]; then
-            ip -6 route replace default via "$gw6" dev "$ifc" table "$t"
-        else
-            ip -6 route del default table "$t" 2>/dev/null
+}
+# Ett prov av den uppdelade länken nummer $i: $1 familjen, $2 målet.
+probe() {
+    v=$1
+    note=""
+    [ "$v" = 6 ] && note=" (IPv6)"
+    eval "s=\$s${v}_$i; bad=\$bad${v}_$i; good=\$good${v}_$i"
+    if ping -$v -n -q -c 1 -W 1 -m "$mark" "$2" >/dev/null 2>&1; then
+        good=$((good + 1))
+        bad=0
+        if [ "$s" = down ] && [ "$good" -ge "$need_up" ]; then
+            s=up
+            eval "changed$v=1"
+            nft add element inet natlabb_wan live$v "{ $mark }"
+            echo "$(date +%T) $ifc svarar igen$note" >> "$d/log"
+            policies $v up
         fi
-    done
+    else
+        bad=$((bad + 1))
+        good=0
+        if [ "$s" = up ] && [ "$bad" -ge "$need_down" ]; then
+            s=down
+            eval "changed$v=1"
+            nft delete element inet natlabb_wan live$v "{ $mark }"
+            echo "$(date +%T) $ifc svarar inte$note" >> "$d/log"
+            policies $v down
+        fi
+    fi
+    eval "s${v}_$i=$s; bad${v}_$i=$bad; good${v}_$i=$good"
 }
 publish() {
     : > "$d/state.new"
     i=0
     for u in "$@"; do
         i=$((i + 1))
-        eval "s=\$state$i"
-        echo "${u%%,*} $s" >> "$d/state.new"
+        parse "$u"
+        eval "a=\$s4_$i; b=\$s6_$i"
+        [ -n "$target6" ] || b=-
+        echo "$ifc $a $b" >> "$d/state.new"
     done
     mv "$d/state.new" "$d/state"
 }
 i=0
 for u in "$@"; do
     i=$((i + 1))
-    eval "state$i=up; bad$i=0; good$i=0"
+    eval "s4_$i=up; bad4_$i=0; good4_$i=0; s6_$i=up; bad6_$i=0; good6_$i=0"
 done
 publish "$@"
 while :; do
-    changed=0
+    changed4=0
+    changed6=0
     i=0
     for u in "$@"; do
         i=$((i + 1))
         parse "$u"
-        eval "s=\$state$i; bad=\$bad$i; good=\$good$i"
-        if ping -4 -n -q -c 1 -W 1 -m "$mark" "$target" >/dev/null 2>&1; then
-            good=$((good + 1))
-            bad=0
-            if [ "$s" = down ] && [ "$good" -ge "$need_up" ]; then
-                s=up
-                nft add element inet natlabb_wan live "{ $mark }"
-                changed=1
-                echo "$(date +%T) $ifc svarar igen" >> "$d/log"
-                policies "$u" up
-            fi
-        else
-            bad=$((bad + 1))
-            good=0
-            if [ "$s" = up ] && [ "$bad" -ge "$need_down" ]; then
-                s=down
-                nft delete element inet natlabb_wan live "{ $mark }"
-                changed=1
-                echo "$(date +%T) $ifc svarar inte" >> "$d/log"
-                policies "$u" down
-            fi
-        fi
-        eval "state$i=$s; bad$i=$bad; good$i=$good"
+        probe 4 "$target"
+        [ -n "$target6" ] && probe 6 "$target6"
     done
-    if [ "$changed" = 1 ]; then
-        route -4 "$@"
-        route -6 "$@"
+    [ "$changed4" = 1 ] && route 4 "$@"
+    [ "$changed6" = 1 ] && route 6 "$@"
+    if [ "$changed4$changed6" != 00 ]; then
         publish "$@"
     fi
     sleep "$every"
@@ -770,6 +799,12 @@ pub fn watch_argv(n: &Node) -> Vec<String> {
             .map(|a| a.to_string())
             .unwrap_or_default();
         let target = v4(&u.check).map_or_else(|| gateway.clone(), |a| a.to_string());
+        // Utan IPv6-gateway provas inte IPv6.
+        let target6 = if gateway6.is_empty() {
+            String::new()
+        } else {
+            v6(&u.check6).map_or_else(|| gateway6.clone(), |a| a.to_string())
+        };
         let tables = |six: bool| {
             rules
                 .iter()
@@ -780,7 +815,7 @@ pub fn watch_argv(n: &Node) -> Vec<String> {
                 .join(":")
         };
         a.push(format!(
-            "{},{gateway},{gateway6},{},{target},{},{},{}",
+            "{},{gateway},{gateway6},{},{target},{target6},{},{},{}",
             u.iface.trim(),
             UPLINK_TABLE + i as u32,
             u.weight.clamp(1, 100),
@@ -794,7 +829,7 @@ pub fn watch_argv(n: &Node) -> Vec<String> {
 /// Stämmer ett länkargument till vakten? Används av `allow`.
 pub fn link_arg_ok(s: &str) -> bool {
     let parts: Vec<&str> = s.split(',').collect();
-    let [ifc, gw, gw6, mark, target, weight, tables, tables6] = parts.as_slice() else {
+    let [ifc, gw, gw6, mark, target, target6, weight, tables, tables6] = parts.as_slice() else {
         return false;
     };
     let tables_ok = |t: &str| {
@@ -811,6 +846,7 @@ pub fn link_arg_ok(s: &str) -> bool {
             .parse::<u32>()
             .is_ok_and(|n| (UPLINK_TABLE..UPLINK_TABLE + MAX_UPLINKS as u32).contains(&n))
         && target.parse::<std::net::Ipv4Addr>().is_ok()
+        && (target6.is_empty() || target6.parse::<std::net::Ipv6Addr>().is_ok())
         && weight.parse::<u32>().is_ok_and(|w| (1..=100).contains(&w))
         && tables_ok(tables)
         && tables_ok(tables6)
@@ -831,7 +867,10 @@ pub fn show_argv(node: &str) -> Vec<String> {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct UplinkState {
     pub iface: String,
+    /// IPv4.
     pub up: bool,
+    /// IPv6, när länken har det.
+    pub up6: Option<bool>,
 }
 
 /// Vaktens tillstånd och de sista loggraderna.
@@ -847,10 +886,16 @@ pub fn parse_status(out: &str) -> Status {
         uplinks: state
             .lines()
             .filter_map(|l| {
-                let (iface, s) = l.trim().split_once(' ')?;
-                matches!(s, "up" | "down").then(|| UplinkState {
+                let mut w = l.split_whitespace();
+                let (iface, four) = (w.next()?, w.next()?);
+                matches!(four, "up" | "down").then(|| UplinkState {
                     iface: iface.to_string(),
-                    up: s == "up",
+                    up: four == "up",
+                    up6: match w.next() {
+                        Some("up") => Some(true),
+                        Some("down") => Some(false),
+                        _ => None,
+                    },
                 })
             })
             .collect(),
@@ -959,6 +1004,36 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
                     push(
                         true,
                         format!("IPv6-gatewayen för {i} i `{name}` går inte att tolka."),
+                    );
+                }
+                if !u.check6.trim().is_empty() && v6(&u.check6).is_none() {
+                    push(
+                        true,
+                        format!("IPv6-målet för hälsokontrollen på {i} i `{name}` ska vara en IPv6-adress."),
+                    );
+                }
+                if !u.check6.trim().is_empty() && u.gateway6.trim().is_empty() {
+                    push(
+                        true,
+                        format!("Länken på {i} i `{name}` har ett IPv6-mål men ingen IPv6-gateway."),
+                    );
+                }
+                if !u.gateway6.trim().is_empty() && n.ns.disable_ipv6 {
+                    push(
+                        false,
+                        format!(
+                            "Länken på {i} i `{name}` har en IPv6-gateway men IPv6 är avstängt i enheten."
+                        ),
+                    );
+                }
+                if v6(&u.gateway6).is_some_and(|a| a.segments()[0] & 0xffc0 == 0xfe80)
+                    && u.check6.trim().is_empty()
+                {
+                    push(
+                        true,
+                        format!(
+                            "Länken på {i} i `{name}` har en länklokal IPv6-gateway, som inte går att prova. Ange en global gateway eller ett IPv6-mål."
+                        ),
                     );
                 }
                 if !u.check.trim().is_empty() && v4(&u.check).is_none() {

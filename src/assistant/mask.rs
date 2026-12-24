@@ -25,6 +25,21 @@ const MIN_LEN: usize = 4;
 /// ska kunna se och ändra (webbsida, IDS-mönster, IPsec-förslag). Nya sådana
 /// fält läggs till här och i labbet `lab_with_secrets`; testet `inga_nya_falt_glomda` säger till.
 fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
+    each_password(t, f);
+    for n in &mut t.nodes {
+        for s in &mut n.ns.services {
+            f(&mut s.sql);
+        }
+        f(&mut n.vm.extra_args);
+        for c in &mut n.container.command {
+            f(c);
+        }
+    }
+    f(&mut t.notes);
+}
+
+/// Fälten som är lösenord och nycklar (inte fri text).
+fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
     for n in &mut t.nodes {
         for s in &mut n.ns.services {
             for v in [
@@ -32,7 +47,6 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 &mut s.ipsec_psk,
                 &mut s.radius_secret,
                 &mut s.community,
-                &mut s.sql,
             ] {
                 f(v);
             }
@@ -46,6 +60,9 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(d) = &mut n.switch.dot1x {
             f(&mut d.secret);
         }
+        if let Some(i) = &mut n.ns.routing.isis {
+            f(&mut i.password);
+        }
         if let Some(c) = &mut n.ns.pppoe {
             f(&mut c.password);
         }
@@ -56,10 +73,6 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             f(&mut a.password);
         }
         f(&mut n.vm.password);
-        f(&mut n.vm.extra_args);
-        for c in &mut n.container.command {
-            f(c);
-        }
     }
     for l in &mut t.links {
         for ep in [&mut l.a, &mut l.b] {
@@ -71,7 +84,23 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
             }
         }
     }
-    f(&mut t.notes);
+}
+
+/// Hur många lösenord och nycklar i ritningen som är egna (inte standardvärdet `natlabb`).
+pub fn own_passwords(t: &Topology) -> usize {
+    let mut t = t.clone();
+    let mut n = 0;
+    each_password(&mut t, &mut |v| n += usize::from(!v.is_empty() && v != "natlabb"));
+    n
+}
+
+/// Byter alla egna lösenord och nycklar mot `natlabb`, lika i båda ändar.
+pub fn replace_passwords(t: &mut Topology) {
+    each_password(t, &mut |v| {
+        if !v.is_empty() {
+            *v = "natlabb".into();
+        }
+    });
 }
 
 /// Tömmer de hemliga fälten.
@@ -193,6 +222,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             service_ids_rules,
             bgp_neighbors,
             vrf_routing,
+            isis,
             dot1x_secret,
             pppoe,
             pppoe_server,
@@ -258,6 +288,10 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
                 let old = old.clone().find(|o| o.address == x.address.trim());
                 back(&mut x.password, old.map(|o| o.password.as_str()));
+            }
+            if let Some(control::IsisSet::Config(c)) = isis {
+                let old = n.ns.routing.isis.as_ref().map(|i| i.password.as_str());
+                back(&mut c.password, old);
             }
             for v in vrf_routing.iter_mut().flatten() {
                 let old = n.ns.routing.vrfs.iter().filter(|o| o.vrf == v.vrf);
@@ -340,6 +374,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             pppoe,
             pppoe_server,
             ap,
+            isis,
             ..
         } = e
         else {
@@ -379,6 +414,12 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
                 x.password = o.password.clone();
             }
+        }
+        if let Some(control::IsisSet::Config(c)) = isis
+            && c.password.is_empty()
+            && let Some(old) = &n.ns.routing.isis
+        {
+            c.password = old.password.clone();
         }
         // Grannar i VRF:er, per VRF.
         for v in vrf_routing.iter_mut().flatten() {
@@ -449,6 +490,9 @@ pub(crate) mod tests {
         });
         let mut neighbor = crate::frr::BgpNeighbor::default();
         plant(&mut neighbor.password);
+        let mut isis = crate::isis::Isis::default();
+        plant(&mut isis.password);
+        t.node_mut(gw).unwrap().ns.routing.isis = Some(isis);
         t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
             vrf: "kund".into(),
             bgp: Some(crate::frr::Bgp {
@@ -523,7 +567,7 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 13] = [
+        const MASKED: [(&str, &str); 14] = [
             ("ApConfig", "password"),
             ("PppoeAccount", "password"),
             ("PppoeClient", "password"),
@@ -532,6 +576,7 @@ pub(crate) mod tests {
             ("BgpNeighbor", "password"),
             ("Dot1x", "secret"),
             ("EapLogin", "password"),
+            ("Isis", "password"),
             ("Service", "community"),
             ("Service", "db_password"),
             ("Service", "ipsec_psk"),
@@ -658,6 +703,9 @@ pub(crate) mod tests {
             }
             if let Some(b) = &m.ns.routing.bgp {
                 e["bgp_neighbors"] = serde_json::to_value(&b.neighbors).unwrap();
+            }
+            if let Some(i) = &m.ns.routing.isis {
+                e["isis"] = serde_json::to_value(i).unwrap();
             }
             if !m.ns.routing.vrfs.is_empty() {
                 e["vrf_routing"] = serde_json::to_value(&m.ns.routing.vrfs).unwrap();

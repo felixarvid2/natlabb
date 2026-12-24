@@ -51,7 +51,11 @@ fn felen_gar_att_skriva_och_lasa() {
     );
     assert!(matches!(
         parse_fault(&t, "tjänst r1:keepalived").unwrap(),
-        Fault::Vrrp(_)
+        Fault::Vrrp(_, true)
+    ));
+    assert!(matches!(
+        parse_fault(&t, "stoppa r1:vrrp").unwrap(),
+        Fault::Vrrp(_, false)
     ));
     for bad in [
         "kabel",
@@ -110,9 +114,17 @@ fn kommandona_for_varje_slags_fel() {
     assert!(commands(&t, &opts(), &[Fault::Switch(br.id)], &Live::default()).is_err());
 
     let t = template("vrrp");
-    let f = parse_fault(&t, "tjanst r1:vrrp").unwrap();
+    let f = parse_fault(&t, "stoppa r1:vrrp").unwrap();
     let c = commands(&t, &opts(), &[f], &all_up(&t)).unwrap();
     assert_eq!(c.restore, [in_ns("r1", vrrp::start_argv("r1"))]);
+    let f = parse_fault(&t, "tjanst r1:vrrp").unwrap();
+    let c = commands(&t, &opts(), &[f], &all_up(&t)).unwrap();
+    assert_eq!(c.fault, [probe::crash_argv("r1")]);
+    assert_eq!(c.restore.len(), 2);
+    // Den virtuella adressen tas bort innan keepalived startas igen.
+    assert_eq!(c.restore[0].last().unwrap(), "eth0");
+    assert!(c.restore[0].contains(&"10.50.0.254/24".to_string()));
+    assert_eq!(c.restore[1], in_ns("r1", vrrp::start_argv("r1")));
 
     let t = template("ospf");
     let f = parse_fault(&t, "tjanst r1:ospfd").unwrap();
@@ -433,4 +445,111 @@ fn rapporten_far_bara_de_valda_korningarna() {
     assert!(html.contains("pc1 &amp; srv &lt;klart&gt;") && !html.contains("hemlig före"));
     assert!(html.trim_end().ends_with("</html>"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tjansteproben() {
+    let t = template("lastbalanserare");
+    let (n, i) = t
+        .nodes
+        .iter()
+        .find_map(|n| {
+            n.ns.services
+                .iter()
+                .position(|s| s.kind == crate::model::ServiceKind::Balancer)
+                .map(|i| (n, i))
+        })
+        .unwrap();
+    let what = format!("{}:{}", n.name, engine_key(&n.ns.services[i]));
+    assert_eq!(parse_service(&t, &what).unwrap(), (n.id, i));
+    assert!(parse_service(&t, "pc1:nginx").is_err() && parse_service(&t, "nginx").is_err());
+    assert_eq!(probe::method(&n.ns.services[i]), Some(("tcp", 80)));
+    let f = parse_fault(&t, &format!("tjanst {what}")).unwrap();
+    assert!(parse_fault(&t, &format!("krascha {what}")).is_err());
+    assert!(matches!(f, Fault::Service(..)));
+
+    let good = probe::probe_argv("pc1", "tcp", "10.0.0.1", 80, 20);
+    check(&good).unwrap();
+    check(&probe::probe_argv("pc1", "udp", "fd00::1", 53, 0)).unwrap();
+    // Utanför en namnrymd, eller med annat än adress, port och tid.
+    assert!(check(&good[4..]).is_err());
+    for (i, bad) in [
+        (8, "icmp"),
+        (9, "evil.example"),
+        (9, "10.0.0.1;x"),
+        (10, "0"),
+        (10, "70000"),
+        (11, "9999"),
+        (11, "1 2"),
+    ] {
+        let mut a = good.clone();
+        a[i] = bad.into();
+        assert!(check(&a).is_err(), "{i} {bad}");
+    }
+
+    // Kraschen och städningen.
+    let t = template("vrrp");
+    let r1 = t.nodes.iter().find(|n| n.name == "r1").unwrap();
+    for a in [probe::crash_argv("r1"), probe::clean_argv(&t, r1)] {
+        check(&a).unwrap();
+        assert!(check(&a[4..]).is_err());
+        let mut b = a.clone();
+        b[8] = "/etc".into();
+        assert!(check(&b).is_err());
+    }
+    let mut a = probe::clean_argv(&t, r1);
+    a.extend(v("10.0.0.1 eth0"));
+    assert!(check(&a).is_err());
+    check(&v("ip netns exec r1 pkill -9 -F /run/natlabb/frr/r1/ospfd.pid")).unwrap();
+    assert!(check(&v("ip netns exec r1 pkill -9 -F /run/natlabb/frr/r1/zebra.pid")).is_err());
+    assert!(check(&v("pkill -9 -F /run/natlabb/frr/r1/ospfd.pid")).is_err());
+
+    // Raderna: lyckade, misslyckade och skräp.
+    let p = probe::parse("1 10.0 10.001 0\n2 10.1 11.0 124\nfel\n3 10.2 10.201 0\n");
+    assert_eq!((p.max_seq, p.replies.len()), (3, 2));
+    let d = analyze_every(&p, 10.05, 20.0, probe::INTERVAL, f64::INFINITY);
+    assert_eq!(d.lost, 1);
+}
+
+#[test]
+fn tjanstens_egen_rad_i_forklaringen() {
+    let t = template("lastbalanserare");
+    let f = [choices(&t)
+        .into_iter()
+        .find(|f| matches!(f, Fault::Service(..)))
+        .unwrap()];
+    let mut run = run_of(&[("pc1", "lb1", 0.0, true), ("pc1", "lb1", 8.0, false)]);
+    run.directions[1].service = "Nginx, TCP 80".into();
+    let s = verdict(&t, &f, &run);
+    assert_eq!(s.len(), 2);
+    assert!(!s[0].contains("Ping mäter bara"), "{s:?}");
+    assert!(
+        s[1].contains("Nginx, TCP 80") && s[1].contains("Ping märkte inget"),
+        "{s:?}"
+    );
+    assert!(run.text().contains("pc1 till lb1 (Nginx, TCP 80): "));
+}
+
+#[test]
+fn spanning_tree_porten_namnges() {
+    let tree = |state: &str| {
+        BTreeMap::from([(
+            "sw2".to_string(),
+            crate::stp::Bridge {
+                ports: vec![crate::stp::Port {
+                    name: "s2-s3".into(),
+                    state: state.into(),
+                }],
+                ..Default::default()
+            },
+        )])
+    };
+    let took = probe::took_over(&tree("discarding"), &tree("forwarding"));
+    assert_eq!(took, ["porten s2-s3 på sw2"]);
+    assert!(probe::took_over(&tree("forwarding"), &tree("forwarding")).is_empty());
+    let t = template("stp");
+    let f = [parse_fault(&t, "kabel sw1-sw2").unwrap()];
+    let mut run = run_of(&[("pc1", "pc2", 2.0, true)]);
+    run.takeover = took;
+    assert!(verdict(&t, &f, &run)[0].contains("porten s2-s3 på sw2"));
 }

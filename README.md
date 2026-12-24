@@ -1048,11 +1048,23 @@ Med `natlabb mcp` sätts VRF:erna med `set_device` och `vrfs`, `vrf_routes` och 
 
 Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
 
+## EVPN med VXLAN (spine och leaf)
+
+Kryssa i **EVPN** under Dynamisk routing på de routrar som ska vara leaf och spine (Nätlabbs switchar har ingen egen FRR, så en leaf är en router). Varje router får en **loopback**-adress (VTEP och BGP-adress), sina **grannar** (spine-routrarnas loopbackar på en leaf, leafernas på en spine) och, på en spine, **route reflector**. En leaf får **VNI:er** med portar: gränssnitt (även VLAN-undergränssnitt, t.ex. `eth2.10`) utan egen adress. Programmet skapar en brygga och en VXLAN-enhet utan inlärning per VNI, och FRR lär ut MAC-adresserna (typ 2) och VTEP:arna (typ 3) med iBGP, utan fasta grannlistor för VXLAN.
+
+Underlaget ska nå loopbackarna: OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska rutter. Höj underlagets MTU till minst 1550, annars fragmenteras stora ramar. Inte stött: distribuerad gateway (IRB, L3VNI, typ 5), så trafik mellan VNI:er kräver en router som sitter i båda; ARP-undertryckning (utan gateway på bryggan lär sig leafen inga IP-adresser att svara med); eBGP som överlägg; vanlig BGP i samma router som EVPN; EVPN i VRF; Ansible- och containerlab-export. Inspektorn och ögonblicksbilderna visar VNI:er, VTEP:ar och MAC-adresser. Mallen **Spine och leaf med EVPN** visar det, och `tests/real_evpn.rs` provar det på riktigt.
+
+## IS-IS
+
+Kryssa i **IS-IS** under Dynamisk routing (FRR:s `isisd`, i samma ramverk som OSPF). Varje router har en **area** (t.ex. `49.0001`), ett **system-id** (tomt = ur enhetens nummer), en **nivå** (1, 2 eller båda) och gränssnitt med egen nivå, **metrik** (10) och **passivt** läge. Samma instans bär IPv4 och IPv6. **Lösenord** skyddar hello och LSP:er med MD5 och visas aldrig i förhandsgranskningen eller för AI:n. Anslutna och statiska rutter och standardrutten kan annonseras.
+
+Grannar på nivå 1 kräver samma area. En router på bara nivå 1 får en standardrutt mot närmaste router på båda nivåerna. FRR 8 för **inte** nivå 1-nät till nivå 2: andra areor lär sig bara de nät som nivå 1-2-routrarna själva sitter i, och ritningen varnar när det gör att ett nät inte nås. IS-IS körs inte i VRF:er. Inspektorn och ögonblicksbilderna visar grannarna, och vägspårningen räknar IS-IS-vägarna (avstånd 115, efter OSPF). Med `natlabb mcp` sätts det med `set_device` och `isis`. Mallen **IS-IS med två areor** och en lektion i kursen om dynamisk routing visar det, och `tests/real_isis.rs` provar det på riktigt.
+
 ## Två internetleverantörer och policybaserad routing
 
 En router (eller en dator eller värd med egen namnrymd) kan ha flera internetlänkar, den föredragna först, och regler som väljer nästa hopp för viss trafik. Båda ställs in under **Internetlänkar och regler** i inspektorn, och mallen **Två internetleverantörer** visar ett färdigt labb.
 
-**Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). IPv6 följer IPv4:s provresultat. Ange ingen vanlig gateway eller WAN-NAT samtidigt.
+**Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). Har länken en IPv6-gateway provas IPv6 för sig (eget provmål), och de två familjerna byter länk oberoende av varandra; en länk måste alltid ha en IPv4-gateway, och en länklokal IPv6-gateway kräver ett eget provmål. Vid lastdelning väljs länk efter adresser och portar (`fib_multipath_hash_policy=1`). Ange ingen vanlig gateway eller WAN-NAT samtidigt.
 
 **Regler** väljer nästa hopp efter källa, mål, protokoll, port och inkommande gränssnitt, mot en internetlänk eller en egen adress. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0` så att vanliga rutter fortfarande gäller. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
 
@@ -1140,18 +1152,20 @@ En AI-klient har verktyget `natlabb_speedtest`.
 
 ## Feltest
 
-**Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg.
+**Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg. För spanning tree läses portarna av före och under felet, så att förklaringen säger vilken port på vilken switch som gick från spärrad till att skicka vidare.
 
 Fel som går att prova:
 
 - **Dra ur en kabel** (en eller flera). Helst stängs switchens port; en ände i en router eller dator förlorar sina statiska rutter när den stängs, och de läggs tillbaka efteråt.
 - **Stäng av en switch** (alla portar och bryggan) eller **en router** (alla gränssnitt).
-- **Stoppa en tjänst, keepalived eller en routingdemon** (OSPF, BGP, RIP). Ping mäter bara nätet, så en stoppad webbserver syns inte som ett avbrott.
+- **Stoppa en tjänst.** Utöver ping provas tjänsten med en ny TCP-anslutning (för DNS en fråga över UDP) var tiondels sekund och visas på en egen rad, så en stoppad webbserver syns även när nätet är helt. Det går att prova en tjänst också vid andra fel (kryssruta i fönstret, `--tjanst srv:nginx`). Webbserver, lastbalanserare, databas, proxy, e-post, katalog, filserver och DNS kan provas; övriga (VPN, NTP, SNMP, syslog, IDS, RADIUS) har bara ping, och DHCP-servern går inte att välja som fel.
+- **Krascha eller stoppa keepalived och routingdemoner** (OSPF, BGP, RIP). En krasch (SIGKILL) ger ingen avskedshälsning: grannarna måste själva märka att den är borta. keepalived kraschar som förval, och då ligger de virtuella adresserna kvar på routern tills keepalived startas om, så trafiken behöver inte märka något även om en annan router tar över. Stoppa (`stoppa r1:vrrp`, `tjanst r1:ospfd`) stänger ner snällt.
 
 ```sh
 sudo natlabb faulttest lab.json                                   # lista felen
 sudo natlabb faulttest lab.json --fel "kabel sw1:eth1" --mellan pc1,pc2 [--sekunder N] [--json]
 sudo natlabb faulttest lab.json --fel "router r1" --mellan pc1,srv --spara före --rapport
+sudo natlabb faulttest lab.json --fel "krascha r1:ospfd" --mellan pc1,srv --tjanst srv:nginx
 ```
 
 Felet **återställs alltid**: en vakt som körs som root i en egen session tar bort felet när feltiden gått ut, även om programmet, hjälpprocessen eller terminalen dödas. Avbryts testet (knappen, stängt fönster, Ctrl+C) återställs det direkt. Bara det labbet har byggt rörs, och det går bara att köra ett feltest åt gången. Når motsatt riktning inte fram ens före felet (till exempel bakom NAT) mäts bara den ena.
@@ -1238,6 +1252,38 @@ Knappen **Gör ett prov…** i Academy startar ett prov: flera felsökningsuppdr
 - Historiken (de 50 senaste försöken) visar poäng, andel, tid och vilka försök som avbröts.
 
 Provet hindrar inte den som vill fuska på annat sätt, till exempel med en AI-koppling (MCP) eller `natlabb troubleshoot` på en sparad fil.
+
+### Egna uppdrag och prov
+
+**Nät → Egna uppdrag och slumpade fel…** (eller knappen i Academy). **Uppdragsredigeraren** gör uppdrag och prov: titel, beskrivning, en eller flera uppgifter med instruktion, startnät (den aktuella ritningen), mål, ledtrådar och poäng, och vid behov en tidsgräns för hela filen. Ett **prov** visar inga ledtrådar och stänger AI:n, felsökningen och paketvägen medan det pågår. **Rätta ritningen mot målen** låter dig prova att uppgiften går att lösa.
+
+Målen rättas av programmet:
+
+- en enhet når (eller når inte) en annan, med ping, stora paket (MTU) eller en TCP- eller UDP-port
+- ett namn ger en viss adress
+- ett gränssnitt har en adress i ett nät, en port är accessport eller trunk för VLAN
+- en rutt finns, en tjänst körs
+- minst ett visst antal enheter av en sort, eller inga fel i ritningen
+
+Ping, TCP-portar (`nc`), tjänsters portar (`ss`) och namn (`dig`) går också att pröva i det byggda nätet med **Pröva i det byggda nätet**. UDP-portar och inställningar rättas bara mot ritningen. I ett prov rättas allt mot ritningen.
+
+Filen (`.natuppdrag`, JSON med version) går att dela. Den behandlas som opålitlig: storlek, antal och längder är begränsade, befintliga gränssnitt, värdar som är datorn själv, Azure, egna diskfiler, QEMU-argument och redan befintliga containrar nekas, och innan du börjar visas vad ett bygge av den kör (containrar, VM:ar, nft-regler, tjänster). Inget körs förrän du bygger. Redigeraren sparar inte en fil med egna lösenord utan att du byter ut dem eller kryssar i att de får följa med. Ledtrådarna och målen står i klartext i filen, så den som läser filen ser dem.
+
+```
+natlabb uppdrag visa FIL
+natlabb uppdrag start FIL labb.json [--uppgift 2]
+natlabb uppdrag check FIL labb.json [--uppgift 2] [--live]
+```
+
+Ett exempel finns i `docs/exempel/tva-datorer.natuppdrag`.
+
+### Slumpade fel
+
+**Slumpa ett fel** tar ett fungerande nät (en mall eller din ritning) och lägger in fel: avstängda gränssnitt, fel nätmask, gateway, rutt eller VLAN, kabel i fel port, OSPF-area, BGP-AS, brandväggsregel, DHCP, DNS, NAT, VXLAN, MTU, loop utan STP, port security, tjänst på fel port. **Lätt** har ett enkelt fel, **medel** ett svårare och **svår** två eller tre fel som bryter samma mål, så att de döljer varandra. Programmet ser till att symtomet syns (målen var uppfyllda före felet) och rättar mot målen, så alla rättningar som når dem räknas. **Fröet** visas i titeln; samma frö, svårighet och nät ger samma uppdrag i samma version av Nätlabb. **Ge upp** visar felen. Efter ett rättat DHCP-fel i ett byggt nät behåller klienterna sina lån; riv och bygg om.
+
+```
+natlabb ovning --svarighet latt|medel|svar [--fro N] [--mall ID] --ut FIL.natuppdrag
+```
 
 ## Labbrapport
 
@@ -1340,6 +1386,8 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
+| isis | Tre routrar med IS-IS i två areor, se [IS-IS](#is-is). Kräver paketet frr |
+| spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |

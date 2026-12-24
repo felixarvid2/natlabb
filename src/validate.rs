@@ -117,6 +117,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
             "Kärnan saknar `sch_netem`: kabelegenskaperna sätts inte när nätet byggs. I Ubuntu finns modulen i paketet linux-modules-extra för kärnan.".into(),
         );
     }
+    check_kernel(t, &mut out);
     if t.nodes.iter().any(|n| t.ipv6_on(n.id)) && !std::path::Path::new("/proc/sys/net/ipv6/conf").exists() {
         warning(
             &mut out,
@@ -138,6 +139,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     }
     check_dns(t, &mut out);
     check_wifi(t, &mut out);
+    out.extend(
+        crate::evpn::problems(t)
+            .into_iter()
+            .filter(|p| p.0)
+            .map(|(_, node, message)| Problem {
+                severity: Severity::Error,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     out.extend(
         crate::wan::problems(t)
             .into_iter()
@@ -172,6 +184,46 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     );
     out.sort_by_key(|p| p.severity);
     out
+}
+
+/// Funktioner som behöver kärnmoduler, så att det syns före bygget och inte mitt i.
+fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
+    let mirrors = t
+        .nodes
+        .iter()
+        .any(|n| n.kind.is_switch() && !bond::is_ovs(t, n.id) && !n.switch.mirrors.is_empty());
+    let qos = t
+        .links
+        .iter()
+        .flat_map(|l| [&l.a.iface, &l.b.iface])
+        .any(|i| i.qos.is_some());
+    let needs: [(bool, &str, &[&'static str]); 3] = [
+        (
+            mirrors,
+            "portspeglingen",
+            &["sch_ingress", "cls_matchall", "act_mirred"],
+        ),
+        (qos, "QoS", &["sch_htb", "sch_fq_codel", "cls_flower"]),
+        (crate::vrf::used(t), "VRF", &["vrf"]),
+    ];
+    for (_, what, modules) in needs.into_iter().filter(|n| n.0) {
+        let missing: Vec<String> = modules
+            .iter()
+            .filter(|m| !netem::kernel_has(m))
+            .map(|m| format!("`{m}`"))
+            .collect();
+        if !missing.is_empty() {
+            warning(
+                out,
+                None,
+                None,
+                format!(
+                    "Kärnan saknar {}, så {what} går inte att bygga. I Ubuntu finns modulerna i paketet linux-modules-extra för kärnan.",
+                    missing.join(", ")
+                ),
+            );
+        }
+    }
 }
 
 /// Trådlöst: modulen, programmen och vad som inte går att kombinera.

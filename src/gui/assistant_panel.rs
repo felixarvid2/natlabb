@@ -1133,6 +1133,7 @@ mod tests {
                 fel: vec!["switch s1".into()],
                 mellan: vec!["pc1,pc2".into()],
                 sekunder: None,
+                tjanster: Vec::new(),
             },
             Request::StartVm { device: device() },
             Request::ResetPort {

@@ -144,6 +144,9 @@ pub enum Exercise {
     Lesson(String),
     /// Ett slumpat felsökningsuppdrag.
     Scenario(Box<Scenario>),
+    /// Ett eget uppdrag eller slumpat fel ur en uppdragsfil. Ledtrådarna och facit följer inte
+    /// med hit i svaren.
+    Custom(Box<crate::uppdrag::Task>),
 }
 
 impl Exercise {
@@ -185,6 +188,12 @@ pub fn grade(
             list.push((format!("{} når {}", s.from_name(), s.target.1), word(reaches)));
             list.push(("Ritningen har inga nya fel".into(), word(clean)));
             s.mission()
+        }
+        Exercise::Custom(task) => {
+            for g in crate::uppdrag::grade(task, topo, &BTreeMap::new()) {
+                list.push((g.text, if g.ok { PASS } else { FAIL }));
+            }
+            format!("Uppdraget {}.", task.title)
         }
         Exercise::Lesson(id) => {
             let lesson = academy::courses()
@@ -359,6 +368,25 @@ mod tests {
         }
         assert!(graded > 3, "{graded}");
         assert!(Exercise::lesson("finns-inte").is_none());
+    }
+
+    #[test]
+    fn eget_uppdrag_rattas_utan_ledtradar() {
+        let g = crate::slump::generate(crate::slump::Level::Medel, 3).unwrap();
+        let task = g.exercise.tasks[0].clone();
+        let (tools, _) = tutor(Lab {
+            topo: task.start.clone(),
+            exercise: Exercise::Custom(Box::new(task.clone())),
+            ..Lab::default()
+        });
+        let mut all = String::new();
+        for name in ["natlabb_get_network", "natlabb_check", GRADE_TOOL] {
+            all.push_str(&tools.run(name, &json!({})).0);
+        }
+        for secret in task.hints.iter().map(String::as_str).chain(["labfilter"]) {
+            assert!(!all.contains(secret), "{secret}\n{all}");
+        }
+        assert!(all.contains(FAIL), "{all}");
     }
 
     #[test]

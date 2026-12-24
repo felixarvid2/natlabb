@@ -13,6 +13,7 @@ use crate::dhclient;
 use crate::dhcp;
 use crate::dns;
 use crate::dot1x;
+use crate::evpn;
 use crate::fileserver;
 use crate::frr;
 use crate::ids;
@@ -1389,6 +1390,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("VXLAN", c));
 
+    // EVPN: loopback, en brygga och en VXLAN-enhet per VNI, före FRR.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
+        for a in evpn::plan_argv(t, n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("EVPN", c));
+
     // RSTP-tjänsten när portarna sitter i sin brygga.
     let c = t
         .nodes
@@ -2467,6 +2477,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 // sättas om, så noden byggs om.
                 // Routingen startas om nedan om konfigurationen ändras, inte noden.
                 o2.ns.routing = n.ns.routing.clone();
+                // Utom EVPN, vars bryggor och loopback byggs med noden.
+                o2.ns.routing.evpn = o.ns.routing.evpn.clone();
                 // keepalived startas om för sig, inte noden.
                 o2.ns.vrrp = n.ns.vrrp.clone();
                 if o.ns.vrrp != n.ns.vrrp {
@@ -2502,7 +2514,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     }
     // Regler och länktabeller försvinner med gränssnitten: en nod med dem
     // byggs om när någon av dess kablar ändras.
-    for n in new.nodes.iter().filter(|n| wan::enabled(n)) {
+    for n in new
+        .nodes
+        .iter()
+        .filter(|n| wan::enabled(n) || evpn::of(n).is_some())
+    {
         let cables = |t: &Topology| -> Vec<crate::model::Link> {
             t.links_of(n.id)
                 .map(|l| {

@@ -13,7 +13,7 @@ impl App {
         let topo = self.applied.as_ref().unwrap_or(&self.topo);
         match self.ft.show(ctx, topo, built, self.path.as_deref()) {
             Some(FaulttestAction::Start(req)) => {
-                if let Err((why, _)) = self.faulttest_start(req, None) {
+                if let Some((why, _)) = self.faulttest_start(req, None) {
                     self.message("Feltestet kan inte startas", why);
                 }
             }
@@ -30,11 +30,12 @@ impl App {
         running
     }
 
+    /// `Some` = kunde inte starta: varför, och AI:ns förfrågan tillbaka att svara på.
     fn faulttest_start(
         &mut self,
         req: FaultRequest,
         pending: Option<Pending>,
-    ) -> Result<(), (String, Option<Pending>)> {
+    ) -> Option<(String, Option<Pending>)> {
         let why = if self.ft.running() {
             "Ett feltest pågår redan."
         } else if self.running.is_some() || self.tx.busy() {
@@ -47,22 +48,22 @@ impl App {
             ""
         };
         if !why.is_empty() {
-            return Err((why.into(), pending));
+            return Some((why.into(), pending));
         }
         let Some(exec) = self.live_exec() else {
             self.exec = None;
             self.connect = Some((Then::Nothing, 0));
-            return Err((
+            return Some((
                 "Nätlabb är inte anslutet för root. Anslut och försök igen.".into(),
                 pending,
             ));
         };
         let Some(topo) = self.applied.clone() else {
-            return Err(("Bygg nätet först.".into(), pending));
+            return Some(("Bygg nätet först.".into(), pending));
         };
         let run: Exec = Arc::new(move |argv: &[String], timeout| exec.run_blocking(argv.to_vec(), timeout));
         self.ft.start(topo, self.plan_opts(), req, run, pending);
-        Ok(())
+        None
     }
 
     /// `natlabb_faulttest` från en AI, redan godkänd.
@@ -72,6 +73,7 @@ impl App {
         fel: &[String],
         mellan: &[String],
         sekunder: Option<u32>,
+        tjanster: &[String],
     ) {
         let parsed = self.applied.as_ref().map(|t| {
             Ok::<_, anyhow::Error>(FaultRequest {
@@ -84,6 +86,10 @@ impl App {
                     .map(|s| faulttest::parse_pair(s))
                     .collect::<anyhow::Result<_>>()?,
                 seconds: sekunder.unwrap_or(faulttest::DEFAULT_SECS),
+                services: tjanster
+                    .iter()
+                    .map(|s| faulttest::parse_service(t, s))
+                    .collect::<anyhow::Result<_>>()?,
             })
         });
         let fail = |p: Pending, message: String| {
@@ -97,7 +103,7 @@ impl App {
             None => fail(p, "Bygg nätet först.".into()),
             Some(Err(e)) => fail(p, format!("{e:#}")),
             Some(Ok(req)) => {
-                if let Err((why, Some(p))) = self.faulttest_start(req, Some(p)) {
+                if let Some((why, Some(p))) = self.faulttest_start(req, Some(p)) {
                     fail(p, why);
                 }
             }

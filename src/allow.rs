@@ -519,6 +519,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // Feltestet stoppar en routingdemon i en nods namnrymd.
             [f, p] if f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             [z, f, p] if z == "-0" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
+            // ... eller kraschar den.
+            [k, f, p] if k == "-9" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             _ => Err(
                 "pkill får bara köras som `pkill -F PID-FIL` eller `pkill -0 -F PID-FIL` mot en pid-fil under /run/natlabb/dhcp eller /run/natlabb/svc"
                     .into(),
@@ -1097,6 +1099,12 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
 fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
+        // En VXLAN-port med EVPN ska inte lära sig adresser själv.
+        ["dev", dev, "learning", "off"] => {
+            need_name("Gränssnittet", dev)?;
+            need_ns(ctx, "bridge link set learning")?;
+            protect(ctx, dev, "bridge link set")
+        }
         ["dev", dev, "cost" | "priority", n] => {
             need_name("Gränssnittet", dev)?;
             need_num("Värdet", n)?;
@@ -2651,6 +2659,9 @@ enum Script {
     WanWatch,
     WanStop,
     WanShow,
+    FaultProbe,
+    VrrpCrash,
+    VrrpClean,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -2906,6 +2917,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::start_script(), Script::FrrStart),
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
+            (crate::isis::neighbors_script(), Script::FrrShow),
+            (crate::evpn::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -2941,6 +2954,9 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::faulttest::guard_script(), Script::FaultGuard),
             (crate::faulttest::status_script(), Script::FaultStatus),
             (crate::faulttest::stop_script(), Script::FaultStop),
+            (crate::faulttest::probe::probe_script(), Script::FaultProbe),
+            (crate::faulttest::probe::crash_script(), Script::VrrpCrash),
+            (crate::faulttest::probe::clean_script(), Script::VrrpClean),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -3130,6 +3146,45 @@ fn fault_guard(ctx: Ctx, rest: &[String]) -> R {
 fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
     match kind {
         Script::FaultGuard => fault_guard(ctx, rest),
+        Script::FaultProbe => match rest {
+            [n, kind, addr, port, secs]
+                if ctx.in_ns
+                    && n == crate::faulttest::probe::PROBE_NAME
+                    && (kind == "tcp" || kind == "udp")
+                    && addr.parse::<std::net::IpAddr>().is_ok()
+                    && is_num(port)
+                    && port.parse::<u16>().is_ok_and(|p| p > 0)
+                    && is_num(secs)
+                    && secs
+                        .parse::<u64>()
+                        .is_ok_and(|s| s <= u64::from(crate::faulttest::MAX_SECS) + 60) =>
+            {
+                Ok(())
+            }
+            _ => Err("tjänsteproben tar slag, adress, port och tid i en namnrymd".into()),
+        },
+        Script::VrrpCrash => match rest {
+            [n, dir] if ctx.in_ns && n == crate::faulttest::probe::CRASH_NAME && crate::vrrp::dir_ok(dir) => {
+                Ok(())
+            }
+            _ => Err("kraschen tar bara keepaliveds katalog".into()),
+        },
+        Script::VrrpClean => match rest {
+            [n, dir, pairs @ ..]
+                if ctx.in_ns
+                    && n == crate::faulttest::probe::CLEAN_NAME
+                    && crate::vrrp::dir_ok(dir)
+                    && pairs.len() % 2 == 0
+                    && pairs.chunks(2).all(|p| {
+                        p[0].split_once('/')
+                            .is_some_and(|(a, len)| a.parse::<std::net::IpAddr>().is_ok() && is_num(len))
+                            && crate::frr::iface_name_ok(&p[1])
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err("städningen tar katalogen och par av adress och gränssnitt".into()),
+        },
         Script::FaultStatus | Script::FaultStop => {
             let name = if kind == Script::FaultStatus {
                 crate::faulttest::STATUS_NAME
@@ -5001,7 +5056,7 @@ mod tests {
                 &["natlabb-frr-show", dir, "show run"],
             ),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "ripng"])),
-            s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "ldpd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),

@@ -12,6 +12,10 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_evpn.rs"]
+mod evpn_ui;
+#[path = "inspector_isis.rs"]
+mod isis_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -778,6 +782,8 @@ fn node_view(
         ospf: Some(crate::frr::defaults(topo, node)),
         bgp: Some(crate::frr::bgp_defaults()),
         rip: Some(crate::frr::rip_defaults(topo, node)),
+        isis: Some(crate::isis::defaults(topo, node)),
+        evpn: Some(crate::evpn::Evpn::default()),
         vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
@@ -2551,4 +2557,74 @@ fn azure_section(
         });
     }
     let _ = (blue, azure::DEFAULT_PORT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Allt som ritas, som text. Ytan är hög så att inget hamnar utanför.
+    pub(super) fn drawn(add: &mut dyn FnMut(&mut egui::Ui)) -> String {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(320.0, 20_000.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut texts = String::new();
+        // Första varvet mäter, det andra ritar med rätt mått.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input(), |ui| add(ui));
+            out.textures_delta.clear();
+            texts = format!("{:?}", out.shapes);
+        }
+        texts
+    }
+
+    /// egui skriver en varning i ritningen när två fält delar id. Då öppnas till
+    /// exempel alla rullistor samtidigt.
+    #[test]
+    fn falten_i_alla_mallar_har_eget_id() {
+        let (stp, reads) = (Default::default(), Default::default());
+        let (downloads, running, starting) = (Default::default(), Default::default(), Default::default());
+        let (busy, progress, tunnel) = (Default::default(), Default::default(), Default::default());
+        for tpl in crate::templates::all() {
+            let mut topo = (tpl.build)();
+            let nodes: Vec<_> = topo.nodes.iter().map(|n| Selection::Node(n.id)).collect();
+            let links: Vec<_> = topo.links.iter().map(|l| Selection::Link(l.id)).collect();
+            for selection in nodes.into_iter().chain(links) {
+                let info = InspectorInfo {
+                    applied: false,
+                    status: &Default::default(),
+                    stp: &stp,
+                    problems: &[],
+                    vm: VmUi {
+                        downloads: &downloads,
+                        running: &running,
+                        starting: &starting,
+                        missing_qemu: false,
+                    },
+                    az: AzureUi {
+                        installed: true,
+                        logged_in: Some(true),
+                        account: None,
+                        vms: &[],
+                        vms_loading: false,
+                        busy: &busy,
+                        progress: &progress,
+                        tunnel: &tunnel,
+                        missing_wg: false,
+                        manual: true,
+                    },
+                    reads: &reads,
+                    data_lab: "lab",
+                };
+                let texts = drawn(&mut |ui| {
+                    show(ui, &mut topo, selection, &info);
+                });
+                assert!(texts.contains("Galley"), "{}: {selection:?} ritades inte", tpl.id);
+                assert!(!texts.contains("use of widget ID"), "{}: {selection:?}", tpl.id);
+            }
+        }
+    }
 }
