@@ -802,6 +802,16 @@ pub struct Table {
 }
 
 impl Table {
+    /// Ett varvs ramar. Klienternas frågor går före svaren: portarna har var sin
+    /// socket, så ordningen mellan dem säger inget om vad som kom först.
+    fn frames(&mut self, mut frames: Vec<(&Port, Dhcp)>, now: u64) -> Vec<Change> {
+        frames.sort_by_key(|(port, _)| port.trusted);
+        frames
+            .iter()
+            .flat_map(|(port, m)| self.frame(port, m, now))
+            .collect()
+    }
+
     /// En ram som kom in på porten `port`.
     pub fn frame(&mut self, port: &Port, m: &Dhcp, now: u64) -> Vec<Change> {
         let mut out = Vec::new();
@@ -1255,8 +1265,13 @@ fn run(c: &Config) -> anyhow::Result<()> {
             .collect();
         // SAFETY: vektorn lever under anropet och längden stämmer.
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 500) };
-        for (i, f) in fds.iter().enumerate() {
-            if f.revents == 0 {
+        // De betrodda portarna läses först och hanteras sist: frågan bakom ett
+        // svar har då alltid kommit fram, fast den kom in på en annan socket.
+        let trusted = |i: usize| c.ports[devs[i].0].trusted;
+        let (first, last): (Vec<usize>, Vec<usize>) = (0..fds.len()).partition(|i| trusted(*i));
+        let mut frames = Vec::new();
+        for i in first.into_iter().chain(last) {
+            if trusted(i) && fds[i].revents == 0 {
                 continue;
             }
             // Högst så här många per varv, så att en flod inte stannar tjänsten.
@@ -1270,17 +1285,18 @@ fn run(c: &Config) -> anyhow::Result<()> {
                 if vlan != 0 {
                     m.vlan = vlan;
                 }
-                let changes = daemon.table.frame(&c.ports[devs[i].0], &m, now());
-                for change in &changes {
-                    match change {
-                        Change::Add(b) => daemon.open(b),
-                        Change::Remove(b) => daemon.close(b),
-                    }
-                }
-                if !changes.is_empty() {
-                    daemon.save();
-                }
+                frames.push((&c.ports[devs[i].0], m));
             }
+        }
+        let changes = daemon.table.frames(frames, now());
+        for change in &changes {
+            match change {
+                Change::Add(b) => daemon.open(b),
+                Change::Remove(b) => daemon.close(b),
+            }
+        }
+        if !changes.is_empty() {
+            daemon.save();
         }
     }
 }
@@ -1512,6 +1528,19 @@ mod tests {
         t.frame(&server, &ack, 105);
         assert!(!t.expire(106));
         assert!(t.expire(1000) && t.bindings.is_empty());
+    }
+
+    #[test]
+    fn svaret_far_lasas_fore_fragan() {
+        // Båda väntade i var sin socket, och den betrodda porten lästes först.
+        let (client, server) = (port("v-pc", false), port("v-srv", true));
+        let req = parse(&frame(CLIENT, 0, 1, CLIENT, REQ)).unwrap();
+        let ack = parse(&frame(SERVER, 0, 2, CLIENT, ACKED)).unwrap();
+        let changes = Table::default().frames(vec![(&server, ack), (&client, req)], 100);
+        assert!(
+            matches!(&changes[..], [Change::Add(b)] if b.port == "v-pc"),
+            "{changes:?}"
+        );
     }
 
     #[test]
