@@ -114,6 +114,8 @@ pub enum CanvasAction {
     StartVm(NodeId),
     /// Visa ping-dialogen med enheten som källa.
     Ping(NodeId),
+    /// Öppna Mät hastighet med enheten som källa.
+    Speedtest(NodeId),
     /// Öppna Felsök nätet med enheten som avsändare.
     FollowPath(NodeId),
     /// Öppna Paketflöde med enheten som avsändare.
@@ -695,6 +697,11 @@ pub fn show(
                 }
                 if menu_item(ui, "Pinga härifrån…", on) {
                     actions.push(CanvasAction::Ping(id));
+                }
+                if topo.node(id).is_some_and(|n| n.netns().is_some())
+                    && menu_item(ui, "Mät hastighet härifrån…", on)
+                {
+                    actions.push(CanvasAction::Speedtest(id));
                 }
                 if menu_item(ui, "Följ vägen härifrån…", true) {
                     actions.push(CanvasAction::FollowPath(id));

@@ -98,6 +98,8 @@ jobs:
           # sch_netem (kabelegenskaperna) och bonding (länkaggregeringen) ligger på vissa kärnor i linux-modules-extra.
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
           sudo modprobe sch_netem || true
+          # QoS: köerna, filtret och DSCP-märkningen.
+          for m in sch_htb sch_fq_codel cls_flower act_pedit act_csum; do sudo modprobe "$m" || true; done
           sudo modprobe bonding || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show

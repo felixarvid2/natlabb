@@ -90,6 +90,8 @@ fn request_timeout(req: &Request) -> Duration {
         | Request::Trace { .. }
         | Request::ListContainers { .. }
         | Request::Troubleshoot { .. } => 120,
+        // Två körningar på upp till en minut var.
+        Request::Speedtest { .. } => 300,
         // Användaren ska hinna läsa och godkänna.
         Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
         _ => 60,
@@ -229,7 +231,24 @@ fn edit_schema() -> Value {
                 "port_security_sticky": {"type": "boolean", "description": "On a switch port: learned addresses stay (sticky); otherwise they are forgotten after a while without traffic"},
                 "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"},
                 "stp_cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "On a switch port: spanning tree path cost (0 = default)"},
-                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"}
+                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"},
+                "qos": {"type": "object", "description": "Router/computer/host/service interface only: egress QoS (HTB), replaces the whole setting; {} removes it. Give rate_kbit unless the cable already has one (set_cable rate_kbit): priorities only matter at a bottleneck. A class without matches is the default class.", "properties": {
+                    "rate_kbit": {"type": "integer", "minimum": 0, "description": "Egress rate, 0 = the cable's"},
+                    "classes": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"},
+                        "min_kbit": {"type": "integer", "minimum": 0, "description": "Guaranteed"},
+                        "max_kbit": {"type": "integer", "minimum": 0, "description": "Ceiling, 0 = the whole link"},
+                        "priority": {"type": "integer", "minimum": 0, "maximum": 7, "description": "0 is highest, default 4"},
+                        "set_dscp": {"type": "integer", "minimum": 0, "maximum": 63, "description": "Mark matching IPv4 traffic"},
+                        "matches": {"type": "array", "description": "Any of these; all given fields of one must match", "items": {"type": "object", "properties": {
+                            "dscp": {"type": "integer", "minimum": 0, "maximum": 63},
+                            "proto": {"type": "string", "enum": ["any", "tcp", "udp", "icmp"]},
+                            "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Source or destination port"},
+                            "source": {"type": "string", "description": "Address or CIDR"},
+                            "destination": {"type": "string", "description": "Address or CIDR"}
+                        }, "additionalProperties": false}}
+                    }, "required": ["name"]}}
+                }}
             }), &["device", "iface"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,
@@ -509,6 +528,20 @@ fn tool_list() -> Vec<Value> {
             &["device", "command"],
         ),
         tool(
+            "natlabb_speedtest",
+            "Measure throughput between two devices with a namespace (computer, router, host, service) in the built network with iperf3: average Mbit/s, retransmits (TCP) or jitter and loss (UDP), latency idle and under load, and the narrowest cable limit (set_cable rate_kbit) on the path. A firewall in the drawing may block TCP/UDP port 47011; it is not opened for you.",
+            json!({
+                "from": {"type": "string", "description": "Source device name"},
+                "to": {"type": "string", "description": "Target device name"},
+                "udp": {"type": "boolean", "description": "UDP instead of TCP"},
+                "direction": {"type": "string", "enum": ["forward", "reverse", "both"]},
+                "streams": {"type": "integer", "minimum": 1, "maximum": 16},
+                "seconds": {"type": "integer", "minimum": 3, "maximum": 60, "description": "Default 10"},
+                "udp_mbit": {"type": "number", "description": "UDP only: target rate in total, default 10"}
+            }),
+            &["from", "to"],
+        ),
+        tool(
             "natlabb_start_vm",
             "Start a VM device (downloads its image first if needed; can take a while).",
             json!({"device": {"type": "string", "description": "Name of a Vm device"}}),
@@ -742,6 +775,24 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             Request::Diagnose {
                 device: s("device")?,
                 command,
+            }
+        }
+        "natlabb_speedtest" => {
+            let mut a = args.clone();
+            let mbit = a.get("udp_mbit").and_then(Value::as_f64);
+            if let Some(o) = a.as_object_mut() {
+                o.retain(|k, _| !matches!(k.as_str(), "from" | "to" | "udp_mbit"));
+            }
+            let mut options: crate::speedtest::Options =
+                serde_json::from_value(a).map_err(|e| format!("Ogiltiga inställningar: {e}"))?;
+            if let Some(m) = mbit {
+                options.udp_kbit = (m * 1000.0) as u32;
+            }
+            options.check()?;
+            Request::Speedtest {
+                from: s("from")?,
+                to: s("to")?,
+                options,
             }
         }
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
@@ -1010,6 +1061,7 @@ mod tests {
                 "natlabb_build",
                 "natlabb_teardown",
                 "natlabb_diagnose",
+                "natlabb_speedtest",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",

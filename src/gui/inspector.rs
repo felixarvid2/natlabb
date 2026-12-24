@@ -12,6 +12,8 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_qos.rs"]
+mod qos_ui;
 #[path = "inspector_routing.rs"]
 mod routing;
 #[path = "inspector_vrrp.rs"]
@@ -1463,6 +1465,7 @@ fn end_editor(
                         .unwrap_or_else(|| peer.iface.name.clone());
                     iface_fields(ui, (lid, peer_node), &mut peer.iface, peer_kind, false, &parent);
                     status_block(ui, info, peer_place.as_ref());
+                    qos_ui::qos_status(ui, &peer.iface, peer_place.as_ref(), info, actions);
                     if peer_stp {
                         stp_port_fields(ui, (lid, peer_node), &mut peer.iface);
                     }
@@ -1507,6 +1510,7 @@ fn end_editor(
                     &parent,
                 );
                 status_block(ui, info, own_place.as_ref());
+                qos_ui::qos_status(ui, &own.iface, own_place.as_ref(), info, actions);
                 if own_stp {
                     stp_port_fields(ui, (lid, node), &mut own.iface);
                 }
@@ -1798,6 +1802,9 @@ fn iface_fields(
         NodeKind::Pc | NodeKind::Container | NodeKind::Router | NodeKind::Host
     ) {
         subif_list(ui, key, parent, &mut iface.vlans);
+    }
+    if !owner.is_switch() && !owner.is_single_iface() {
+        qos_ui::qos_fields(ui, key, iface);
     }
 }
 

@@ -173,6 +173,10 @@ pub enum Edit {
         /// (0-240 i steg om 16).
         #[serde(default)]
         stp_priority: Option<u8>,
+        /// Bara i en enhet med egen namnrymd: QoS för det som skickas ut.
+        /// Ersätter hela inställningen; `{}` tar bort den.
+        #[serde(default)]
+        qos: Option<crate::qos::Qos>,
     },
     /// Spanning tree på en switch (fält som är `None` lämnas).
     SetSwitch {
@@ -443,6 +447,14 @@ pub enum Request {
     /// avvisade (`ok = false`, "Användaren sa nej"). Ritningen ändras aldrig
     /// utan ett godkännande. Att föredra framför `Edit` när ett fel åtgärdas.
     ProposeEdits { edits: Vec<Edit>, reason: String },
+    /// Hastighetstest med iperf3 mellan två enheter i det byggda nätet
+    /// (`data` = `speedtest::Report`, `message` = sammanfattningen).
+    Speedtest {
+        from: String,
+        to: String,
+        #[serde(default)]
+        options: crate::speedtest::Options,
+    },
     /// Kontrollera ritningen (validate).
     Check,
     /// Bygg nu (i läget Bygg med knappen; i Bygg direkt väntar den tills bygget är klart).
@@ -800,6 +812,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x_password,
             stp_cost,
             stp_priority,
+            qos,
         } => {
             let id = find_node(t, device)?;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
@@ -818,6 +831,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && (addrs.is_some()
                     || mtu.is_some()
                     || vlan.is_some()
+                    || qos.is_some()
                     || bridged.is_some()
                     || port_security.is_some()
                     || port_security_max_macs.is_some()
@@ -890,6 +904,19 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             if stp_priority.is_some_and(|p| p % 16 != 0 || p > 240) {
                 bail!("Portprioriteten måste vara 0-240 i steg om 16.");
+            }
+            if let Some(q) = qos
+                && !q.is_empty()
+            {
+                if !crate::qos::applies(t.node(target_node).unwrap()) {
+                    bail!(
+                        "QoS sätts på ett gränssnitt i en router, dator, värd eller tjänst, inte på {}.",
+                        tkind.label()
+                    );
+                }
+                if let Some(p) = q.problems().first() {
+                    bail!("QoS: {p}.");
+                }
             }
             let ps_fields = port_security.is_some()
                 || port_security_max_macs.is_some()
@@ -1024,6 +1051,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(p) = *stp_priority {
                 ep.iface.stp_priority = Some(p);
                 parts.push(format!("portprioritet {p}"));
+            }
+            if let Some(q) = qos {
+                ep.iface.qos = (!q.is_empty()).then(|| q.clone());
+                parts.push(match q.classes.len() {
+                    0 if q.is_empty() => "ingen QoS".into(),
+                    n => format!("QoS med {n} klasser"),
+                });
             }
             if *port_security == Some(false) {
                 ep.iface.port_security = None;
@@ -3987,6 +4021,44 @@ mod tests {
             (t.links[0].b.iface.stp_cost, t.links[0].b.iface.stp_priority),
             (Some(50), Some(16))
         );
+    }
+
+    #[test]
+    fn set_interface_qos() {
+        let mut t = Topology::default();
+        for (k, n) in [("pc", "pc1"), ("switch", "sw1")] {
+            apply(&mut t, json!({"op": "add_device", "kind": k, "name": n})).unwrap();
+        }
+        apply(&mut t, json!({"op": "connect", "a": "pc1", "b": "sw1"})).unwrap();
+        let qos = json!({"rate_kbit": 1000, "classes": [{"name": "tal", "matches": [{"proto": "udp", "port": 5004}]}]});
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": "eth0", "qos": qos}),
+        )
+        .unwrap();
+        assert_eq!(t.links[0].a.iface.qos.as_ref().unwrap().classes[0].priority, 4);
+        let port = t.links[0].b.iface.name.clone();
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_interface", "device": "sw1", "iface": port, "qos": qos})
+            )
+            .is_err()
+        );
+        let bad = json!({"classes": [{"name": "x", "matches": [{"source": "server"}]}]});
+        assert!(
+            apply(
+                &mut t,
+                json!({"op": "set_interface", "device": "pc1", "iface": "eth0", "qos": bad})
+            )
+            .is_err()
+        );
+        apply(
+            &mut t,
+            json!({"op": "set_interface", "device": "pc1", "iface": "eth0", "qos": {}}),
+        )
+        .unwrap();
+        assert!(t.links[0].a.iface.qos.is_none());
     }
 
     #[test]

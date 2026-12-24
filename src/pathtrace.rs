@@ -649,6 +649,7 @@ fn edit_iface(
         dot1x_password: None,
         stp_cost: None,
         stp_priority: None,
+        qos: None,
     }
 }
 
@@ -733,6 +734,7 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
         dot1x_password: None,
         stp_cost: None,
         stp_priority: None,
+        qos: None,
     }
 }
 

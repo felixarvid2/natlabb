@@ -7,6 +7,7 @@ use crate::model::{
     PortSecurity, PortSecurityAction, RaServer, Route, Service, ServiceEngine, ServiceKind, SubIface,
     Topology, VlanMode, Vxlan, Zone,
 };
+use crate::qos::{Qos, QosClass, QosMatch, QosProto};
 
 pub struct Template {
     pub id: &'static str,
@@ -161,6 +162,12 @@ pub fn all() -> Vec<Template> {
             description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
             build: bgp,
         },
+        Template {
+            id: "qos",
+            title: "QoS: telefoni före nedladdning",
+            description: "En router med QoS på en kabel på 10 Mbit/s: samtalen går före när en dator laddar ner.",
+            build: qos_telefoni,
+        },
     ]
 }
 
@@ -184,6 +191,78 @@ fn set(t: &mut Topology, link: LinkId, node: NodeId, name: &str, addr: Option<&s
     let i = end(t, link, node);
     i.name = name.into();
     i.addrs = addr.map(|a| vec![a.to_string()]).unwrap_or_default();
+}
+
+/// En telefon och en dator bakom en kabel på 10 Mbit/s, med QoS på routerns
+/// sida så att samtalen går före nedladdningen.
+fn qos_telefoni() -> Topology {
+    let mut t = Topology {
+        name: "QoS: telefoni före nedladdning".into(),
+        notes: "Kabeln mellan r1 och sw1 klarar 10 Mbit/s. Bygg nätet, välj Mät hastighet från \
+                server till dator (nedladdningen) och pinga samtidigt server från telefon: svaren \
+                går före i kön. Ta bort QoS under r1:s gränssnitt mot sw1, bygg igen och jämför."
+            .into(),
+        ..Topology::default()
+    };
+    let server = node(&mut t, NodeKind::Pc, "server", [600.0, 200.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [440.0, 200.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [280.0, 200.0]);
+    let phone = node(&mut t, NodeKind::Pc, "telefon", [120.0, 120.0]);
+    let pc = node(&mut t, NodeKind::Pc, "dator", [120.0, 280.0]);
+    let up = t.add_link(r1, server);
+    set(&mut t, up, r1, "eth0", Some("10.0.2.1/24"));
+    set(&mut t, up, server, "eth0", Some("10.0.2.10/24"));
+    let lan = t.add_link(r1, sw1);
+    set(&mut t, lan, r1, "eth1", Some("10.0.1.1/24"));
+    set(&mut t, lan, sw1, "v-r1", None);
+    for (n, name, addr) in [
+        (phone, "v-telefon", "10.0.1.10/24"),
+        (pc, "v-dator", "10.0.1.20/24"),
+    ] {
+        let l = t.add_link(n, sw1);
+        set(&mut t, l, n, "eth0", Some(addr));
+        set(&mut t, l, sw1, name, None);
+        t.node_mut(n).unwrap().ns.gateway = "10.0.1.1".into();
+    }
+    t.node_mut(server).unwrap().ns.gateway = "10.0.2.1".into();
+    t.link_mut(lan).unwrap().netem = Some(crate::netem::Netem {
+        rate_kbit: 10_000,
+        ..Default::default()
+    });
+    let matches = vec![
+        QosMatch {
+            proto: QosProto::Udp,
+            port: 5004,
+            ..Default::default()
+        },
+        QosMatch {
+            dscp: Some(46),
+            ..Default::default()
+        },
+        QosMatch {
+            proto: QosProto::Icmp,
+            ..Default::default()
+        },
+    ];
+    end(&mut t, lan, r1).qos = Some(Qos {
+        rate_kbit: 0,
+        classes: vec![
+            QosClass {
+                name: "telefoni".into(),
+                min_kbit: 2000,
+                priority: 0,
+                matches,
+                set_dscp: Some(46),
+                ..Default::default()
+            },
+            QosClass {
+                name: "nedladdning".into(),
+                priority: 6,
+                ..Default::default()
+            },
+        ],
+    });
+    t
 }
 
 /// Två switchar med LACP emellan, en dator på ena sidan och en server med två
@@ -1455,7 +1534,8 @@ mod tests {
                 "dualstack",
                 "ospf",
                 "vrrp",
-                "bgp"
+                "bgp",
+                "qos"
             ]
         );
     }

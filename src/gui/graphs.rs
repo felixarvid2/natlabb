@@ -144,6 +144,8 @@ pub struct TrafficGraph<'a> {
     size: Vec2,
     window: usize,
     title: &'a str,
+    names: [&'a str; 2],
+    format: fn(f32) -> String,
 }
 
 impl<'a> TrafficGraph<'a> {
@@ -154,6 +156,8 @@ impl<'a> TrafficGraph<'a> {
             size: vec2(320.0, 110.0),
             window: 60,
             title: "",
+            names: ["Mottaget", "Skickat"],
+            format: format_rate,
         }
     }
 
@@ -171,6 +175,13 @@ impl<'a> TrafficGraph<'a> {
 
     pub fn title(mut self, title: &'a str) -> Self {
         self.title = title;
+        self
+    }
+
+    /// Egna namn på kurvorna och egen talform (standard: mottaget/skickat i byte/s).
+    pub fn series(mut self, names: [&'a str; 2], format: fn(f32) -> String) -> Self {
+        self.names = names;
+        self.format = format;
         self
     }
 
@@ -201,7 +212,7 @@ impl<'a> TrafficGraph<'a> {
             painter.text(
                 pos2(plot.left() - 5.0, y),
                 Align2::RIGHT_CENTER,
-                format_rate(max * f),
+                (self.format)(max * f),
                 font.clone(),
                 text,
             );
@@ -226,7 +237,7 @@ impl<'a> TrafficGraph<'a> {
                 ui.visuals().text_color(),
             );
         }
-        for (i, (name, color)) in [("Mottaget", RX_COLOR), ("Skickat", TX_COLOR)]
+        for (i, (name, color)) in [(self.names[0], RX_COLOR), (self.names[1], TX_COLOR)]
             .into_iter()
             .enumerate()
         {
@@ -268,10 +279,10 @@ impl<'a> TrafficGraph<'a> {
                     format!("{ago} mätningar tidigare")
                 });
                 if let Some(v) = at(self.rx) {
-                    ui.colored_label(RX_COLOR, format!("Mottaget: {}", format_rate(v)));
+                    ui.colored_label(RX_COLOR, format!("{}: {}", self.names[0], (self.format)(v)));
                 }
                 if let Some(v) = at(self.tx) {
-                    ui.colored_label(TX_COLOR, format!("Skickat: {}", format_rate(v)));
+                    ui.colored_label(TX_COLOR, format!("{}: {}", self.names[1], (self.format)(v)));
                 }
             });
         }

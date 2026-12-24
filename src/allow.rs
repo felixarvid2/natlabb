@@ -2163,7 +2163,29 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
             netem_args(rest)?;
             protect(ctx, dev, "tc qdisc replace")
         }
-        _ => Err("tc får bara visa, sätta (netem) eller ta bort kön på ett gränssnitt".into()),
+        // QoS (`crate::qos`): bara på gränssnitt i labbets namnrymder.
+        ["-s", "class", "show", "dev", dev] => need_name("Gränssnittet", dev),
+        [
+            "qdisc",
+            "add",
+            "dev",
+            dev,
+            "parent",
+            id,
+            "handle",
+            h,
+            "netem",
+            rest @ ..,
+        ] if crate::qos::leaf_ok(id, h) => {
+            need_ns(ctx, "tc")?;
+            need_name("Gränssnittet", dev)?;
+            netem_args(rest)
+        }
+        ["qdisc" | "class" | "filter", "add", "dev", dev, ..] if crate::qos::allowed(&a) => {
+            need_ns(ctx, "tc")?;
+            need_name("Gränssnittet", dev)
+        }
+        _ => Err("tc får bara visa, sätta (netem, QoS) eller ta bort kön på ett gränssnitt".into()),
     }
 }
 

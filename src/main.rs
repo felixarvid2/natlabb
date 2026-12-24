@@ -137,6 +137,36 @@ enum Command {
         #[arg(long)]
         live: bool,
     },
+    /// Visa byte och tappade paket per QoS-klass i det byggda nätet (kräver root).
+    Qos { file: PathBuf },
+    /// Mät hastigheten mellan två enheter i det byggda nätet med iperf3 (kräver root).
+    Speedtest {
+        file: PathBuf,
+        /// Enheten som mäter.
+        #[arg(long = "fran", value_name = "ENHET")]
+        from: String,
+        /// Enheten som tar emot.
+        #[arg(long = "till", value_name = "ENHET")]
+        to: String,
+        /// UDP i stället för TCP.
+        #[arg(long)]
+        udp: bool,
+        /// Åt vilket håll datat skickas: fram, bak eller bada.
+        #[arg(long = "riktning", default_value = "fram", value_parser = ["fram", "bak", "bada"])]
+        direction: String,
+        /// Parallella strömmar (1-16).
+        #[arg(long = "strommar", default_value_t = 1)]
+        streams: u32,
+        /// Sekunder per riktning (3-60).
+        #[arg(long = "tid", default_value_t = 10)]
+        seconds: u32,
+        /// Målhastighet för UDP i Mbit/s, sammanlagt.
+        #[arg(long, default_value_t = 10.0)]
+        mbit: f64,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Leta fel i hela nätet och föreslå åtgärder (ändrar ingenting).
     Troubleshoot {
         file: PathBuf,
@@ -899,6 +929,80 @@ mod natlabb_cli {
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
             Command::Troubleshoot { file, live } => troubleshoot(&file, live),
+            Command::Qos { file } => {
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb qos FIL");
+                }
+                let t = Topology::load(&file)?;
+                let mut found = false;
+                for l in &t.links {
+                    for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+                        let (Some(q), Some(p)) = (&ep.iface.qos, t.placement(ep, peer)) else {
+                            continue;
+                        };
+                        let Some(ns) = p.ns else { continue };
+                        found = true;
+                        let out = local_run(&natlabb::qos::show_argv(&ns, &p.ifname))?;
+                        println!("{ns} {}:", p.ifname);
+                        let rows: Vec<Vec<String>> = natlabb::qos::parse_stats(&out)
+                            .into_iter()
+                            .map(|s| {
+                                vec![
+                                    q.class_name(s.id).unwrap_or("?").to_string(),
+                                    s.bytes.to_string(),
+                                    s.packets.to_string(),
+                                    s.dropped.to_string(),
+                                ]
+                            })
+                            .collect();
+                        print!("{}", text_table(&["Klass", "Byte", "Paket", "Tappade"], &rows));
+                    }
+                }
+                if !found {
+                    println!("Ritningen har ingen QoS.");
+                }
+                Ok(())
+            }
+            Command::Speedtest {
+                file,
+                from,
+                to,
+                udp,
+                direction,
+                streams,
+                seconds,
+                mbit,
+                json,
+            } => {
+                use natlabb::speedtest::{self, Direction, Options};
+                let options = Options {
+                    udp,
+                    direction: match direction.as_str() {
+                        "bak" => Direction::Reverse,
+                        "bada" => Direction::Both,
+                        _ => Direction::Forward,
+                    },
+                    streams,
+                    seconds,
+                    udp_kbit: (mbit * 1000.0) as u32,
+                };
+                options.check().map_err(anyhow::Error::msg)?;
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb speedtest FIL --fran A --till B");
+                }
+                let t = Topology::load(&file)?;
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let r = speedtest::test(&speedtest::run_local, &t, &from, &to, &options, &never, &|p| {
+                    eprintln!("{p}...")
+                })
+                .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    println!("{}", r.lines().join("\n"));
+                }
+                Ok(())
+            }
             Command::Script { file, teardown, sudo } => {
                 let t = Topology::load(&file)?;
                 let p = if teardown {

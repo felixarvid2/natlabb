@@ -88,6 +88,21 @@ Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** 
 
 För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
 
+## QoS
+
+Ett gränssnitt på en router, dator, värd eller tjänst kan ha **QoS** för det som skickas ut genom det (under gränssnittet i inspektorn). Varje klass har:
+
+- **Garanterat** och **Högst**: bandbredd i kbit/s.
+- **Prioritet** 0-7: 0 går först när klasserna delar på det som blir över.
+- **Villkor**: DSCP, protokoll (TCP, UDP, ICMP), port (käll- eller målport) och käll- eller måladress. Något av villkoren ska stämma, och den första klassen i listan som passar väljs.
+- **Märk DSCP**: sätter värdet på matchande IPv4-trafik.
+
+En klass utan villkor är standardklassen. Finns ingen får övrig trafik lägst prioritet. Prioritet märks bara där det bildas kö: har kabeln en bandbredd (se ovan) används den, annars anger du **Hastighet** på gränssnittet.
+
+Köerna byggs med HTB och `fq_codel`, och `flower`-filter väljer klass. Har kabeln fördröjning eller förlust läggs `netem` under varje klass i stället för `fq_codel`. Ändrar du klasserna byts bara köerna; varken kabeln eller enheten byggs om. Liveinfon visar byte och tappade paket per klass, liksom `sudo natlabb qos LAB.json`. En AI-klient sätter samma sak med `natlabb_edit` och `set_interface` (`qos`). QoS byggs inte på gränssnitt i ett bond eller på switchportar.
+
+Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skillnaden.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1006,6 +1021,24 @@ Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett
 **Läs av det byggda nätet** jämför ritningen med det som finns i datorns kärna just nu. **Kopiera rapporten** lägger texten på urklipp, så du kan klistra in den i en AI.
 
 I terminalen: `natlabb trace FIL FRÅN TILL [--live]` och `natlabb troubleshoot FIL [--live]`. Kommandona ändrar ingenting.
+
+## Hastighetstest mellan två enheter
+
+Högerklicka på en dator, router, värd eller tjänst och välj **Mät hastighet härifrån…** (eller **Nät → Mät hastighet…**). Nätet måste vara byggt och `iperf3` (3.12 eller nyare) installerat.
+
+- Välj mål, TCP eller UDP (med målhastighet), riktning (framåt, bakåt eller båda, en i taget), 1-16 strömmar och 3-60 sekunder.
+- Målet får en engångsserver (`iperf3 -s -1`) på port 47011 i sin namnrymd, och källan kör klienten. Servern stoppas alltid, också när du avbryter.
+- Samtidigt pingas målet, så att fördröjningen utan last kan jämföras med den under last.
+- Resultatet visar en graf över bandbredden per sekund, snittet, omsändningar (TCP) eller jitter och förlust (UDP), och den smalaste bandbreddsgränsen som kablarna på vägen har enligt ritningen.
+- Stoppar en brandvägg i ritningen port 47011 (TCP, och för UDP även UDP) säger testet det. Brandväggen ändras inte.
+
+I terminalen:
+
+```sh
+sudo natlabb speedtest LAB.json --fran pc1 --till pc2 [--udp --mbit 20] [--riktning fram|bak|bada] [--strommar 4] [--tid 10] [--json]
+```
+
+En AI-klient har verktyget `natlabb_speedtest`.
 
 ## Wireshark
 

@@ -300,6 +300,39 @@ fn addresses(o: &mut String, t: &Topology) {
         &["Kabel från", "Till", "Egenskaper åt varje håll"],
         &cables,
     );
+    let speed = |k: u32, zero: &str| {
+        if k == 0 {
+            zero.to_string()
+        } else {
+            format!("{k} kbit/s")
+        }
+    };
+    let mut queues: Vec<Vec<String>> = Vec::new();
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(q) = &ep.iface.qos else { continue };
+            for c in &q.classes {
+                let matches: Vec<String> = c.matches.iter().map(|m| m.label()).collect();
+                queues.push(vec![
+                    format!("{} {}", node_name(t, ep.node), ifname(t, ep, peer)),
+                    c.name.clone(),
+                    speed(c.min_kbit, "ingen"),
+                    speed(c.max_kbit, "hela länken"),
+                    c.priority.to_string(),
+                    if matches.is_empty() {
+                        "övrig trafik".into()
+                    } else {
+                        matches.join("; ")
+                    },
+                ]);
+            }
+        }
+    }
+    table(
+        &mut b,
+        &["QoS på", "Klass", "Garanterat", "Högst", "Prioritet", "Trafik"],
+        &queues,
+    );
     let bonds: Vec<Vec<String>> = crate::bond::groups(t)
         .iter()
         .filter_map(|g| {

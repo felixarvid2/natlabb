@@ -28,10 +28,76 @@ pub struct Problem {
     pub message: String,
 }
 
+/// QoS på gränssnitten: går den att bygga, och kan den göra någon nytta?
+fn check_qos(t: &Topology, out: &mut Vec<Problem>) {
+    for l in &t.links {
+        for ep in [&l.a, &l.b] {
+            let Some(q) = ep.iface.qos.as_ref().filter(|q| !q.is_empty()) else {
+                continue;
+            };
+            let Some(n) = t.node(ep.node) else { continue };
+            let at = format!("{} {}", n.name, ep.iface.name);
+            let (node, link) = (Some(n.id), Some(l.id));
+            if !crate::qos::applies(n) {
+                warning(
+                    out,
+                    node,
+                    link,
+                    format!(
+                        "QoS på {at} byggs inte: det går bara i en router, dator, värd eller tjänst med egen namnrymd."
+                    ),
+                );
+                continue;
+            }
+            if bond::part_of(t, l.id, n.id).is_some() {
+                warning(
+                    out,
+                    node,
+                    link,
+                    format!("QoS på {at} byggs inte: gränssnittet ingår i ett bond."),
+                );
+                continue;
+            }
+            for p in q.problems() {
+                error(out, node, link, format!("QoS på {at}: {p}."));
+            }
+            let guaranteed: u64 = q.classes.iter().map(|c| u64::from(c.min_kbit)).sum();
+            match q.link_kbit(l.netem_active()) {
+                Some(rate) if guaranteed > u64::from(rate) => warning(
+                    out,
+                    node,
+                    link,
+                    format!(
+                        "QoS på {at}: klasserna är garanterade {guaranteed} kbit/s tillsammans, men länken klarar {rate} kbit/s."
+                    ),
+                ),
+                None if !q.classes.is_empty() => warning(
+                    out,
+                    node,
+                    link,
+                    format!(
+                        "QoS på {at}: varken QoS eller kabeln har någon bandbredd, så det uppstår ingen kö att prioritera i. Ange en hastighet."
+                    ),
+                ),
+                _ => {}
+            }
+            if q.classes.iter().filter(|c| c.matches.is_empty()).count() > 1 {
+                warning(
+                    out,
+                    node,
+                    link,
+                    format!("QoS på {at}: bara den första klassen utan villkor blir standardklass."),
+                );
+            }
+        }
+    }
+}
+
 /// Alla problem i topologin, fel först.
 pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
+    check_qos(t, &mut out);
     // Resten ser varje bond som en enda kabel.
     let logical = bond::logical(t);
     let t: &Topology = &logical;
