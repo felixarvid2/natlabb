@@ -127,6 +127,7 @@ fn validate_varnar_nar_ipv6_ar_avstangt_och_vid_fel_gateway() {
         dest: "fd00:9::/64".into(),
         via: "10.1.0.1".into(),
         dev: String::new(),
+        vrf: String::new(),
     }];
     let p = validate::validate(&t);
     assert!(p.iter().any(|p| p.message.contains("länklokal")), "{p:?}");

@@ -138,6 +138,26 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     }
     check_dns(t, &mut out);
     out.extend(
+        crate::wan::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(crate::vrf::problems(t).into_iter().map(|i| Problem {
+        severity: if i.error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        },
+        message: i.message,
+        node: Some(i.node),
+        link: None,
+    }));
+    out.extend(
         crate::frr::problems(t)
             .into_iter()
             .chain(crate::vrrp::problems(t))
@@ -786,7 +806,13 @@ fn check_links(t: &Topology, out: &mut Vec<Problem>) {
         }
     }
 
-    for (ip, nodes) in all_addrs {
+    // Med VRF får samma adress finnas i skilda tabeller.
+    let duplicates: Vec<(IpAddr, Vec<NodeId>)> = if crate::vrf::used(t) {
+        crate::vrf::duplicate_addrs(t)
+    } else {
+        all_addrs.into_iter().collect()
+    };
+    for (ip, nodes) in duplicates {
         if nodes.len() > 1 {
             warning(
                 out,
@@ -3483,21 +3509,25 @@ mod tests {
                 dest: "default".into(),
                 via: "10.0.0.1".into(),
                 dev: "eth0".into(),
+                vrf: String::new(),
             },
             Route {
                 dest: "10.1.0.0".into(),
                 via: String::new(),
                 dev: String::new(),
+                vrf: String::new(),
             },
             Route {
                 dest: "10.2.0.0/24".into(),
                 via: "x".into(),
                 dev: String::new(),
+                vrf: String::new(),
             },
             Route {
                 dest: "10.3.0.0/24".into(),
                 via: String::new(),
                 dev: "eth9".into(),
+                vrf: String::new(),
             },
         ];
         let ps = validate(&t);
@@ -3637,6 +3667,7 @@ mod tests {
             vid,
             addrs: vec![a.into()],
             mtu: None,
+            vrf: String::new(),
         };
         t.link_mut(l).unwrap().b.iface.vlans = vec![sub(10, "10.0.10.1/24")];
         t.node_mut(r).unwrap().ns.gateway = "10.0.10.254".into();

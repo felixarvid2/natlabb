@@ -18,6 +18,8 @@ mod qos_ui;
 mod routing;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
+#[path = "inspector_wan.rs"]
+mod wan_ui;
 use crate::model::{
     Appliance, Auto6, Dot1x, EapLogin, Endpoint, ForwardPort, ForwardProto, Iface, Link, LinkId, MAX_IFNAME,
     Node, NodeId, NodeKind, Placement, Route, SubIface, SwitchConfig, Topology, VlanMode, Vxlan,
@@ -445,7 +447,13 @@ fn bridge_vlan_editor(
 }
 
 /// Redigerar VLAN-subgränssnitten på ett gränssnitt (`parent.vid`).
-fn subif_list(ui: &mut egui::Ui, key: (LinkId, NodeId), parent: &str, subs: &mut Vec<SubIface>) {
+fn subif_list(
+    ui: &mut egui::Ui,
+    key: (LinkId, NodeId),
+    parent: &str,
+    subs: &mut Vec<SubIface>,
+    vrfs: &[String],
+) {
     ui.add_space(4.0);
     ui.label(RichText::new("VLAN-subgränssnitt").strong());
     let mut del = None;
@@ -491,6 +499,11 @@ fn subif_list(ui: &mut egui::Ui, key: (LinkId, NodeId), parent: &str, subs: &mut
                         sub.mtu = v;
                     }
                     ui.end_row();
+                    if !vrfs.is_empty() || !sub.vrf.is_empty() {
+                        ui.label("VRF");
+                        vrf_combo(ui, ("sub_vrf", key, i), &mut sub.vrf, vrfs, 145.0);
+                        ui.end_row();
+                    }
                 });
         });
     }
@@ -557,6 +570,39 @@ fn node_ifnames(topo: &Topology, id: NodeId) -> Vec<String> {
 fn ends_mut(l: &mut Link, node: NodeId) -> (&mut Endpoint, &mut Endpoint) {
     let Link { a, b, .. } = l;
     if a.node == node { (a, b) } else { (b, a) }
+}
+
+/// Valet av VRF för ett gränssnitt eller en rutt.
+fn vrf_combo(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    names: &[String],
+    width: f32,
+) {
+    let shown = if value.is_empty() {
+        "(ingen)".to_string()
+    } else if names.contains(value) {
+        value.clone()
+    } else {
+        format!("{value} (saknas)")
+    };
+    egui::ComboBox::from_id_salt(salt)
+        .width(width)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), "(ingen)");
+            for c in names {
+                ui.selectable_value(value, c.clone(), c);
+            }
+        });
+}
+
+/// VRF-namnen i noden.
+fn vrf_names(topo: &Topology, id: NodeId) -> Vec<String> {
+    topo.node(id)
+        .map(|n| n.ns.vrfs.iter().map(|v| v.name.clone()).collect())
+        .unwrap_or_default()
 }
 
 fn dev_combo(
@@ -716,12 +762,17 @@ fn node_view(
         .into_iter()
         .map(|(name, _)| name)
         .collect();
+    let vrf_ifaces: Vec<(String, String)> = crate::vrf::ifaces(topo, node)
+        .into_iter()
+        .map(|x| (x.0, x.1))
+        .collect();
     // Utan IPv4 härleds router-id:t; visas i fältet.
     let auto_router_id = crate::frr::router_id_hint(topo, node);
     let routing_defaults = crate::frr::Routing {
         ospf: Some(crate::frr::defaults(topo, node)),
         bgp: Some(crate::frr::bgp_defaults()),
         rip: Some(crate::frr::rip_defaults(topo, node)),
+        vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
@@ -847,15 +898,19 @@ fn node_view(
             // Routingtabell.
             ui.add_space(6.0);
             ui.label(RichText::new("Rutter").strong());
+            let vrfs: Vec<String> = n.ns.vrfs.iter().map(|v| v.name.clone()).collect();
             let mut del = None;
             if !n.ns.routes.is_empty() {
                 egui::Grid::new(("routes_grid", id))
-                    .num_columns(4)
+                    .num_columns(if vrfs.is_empty() { 4 } else { 5 })
                     .spacing([4.0, 4.0])
                     .show(ui, |ui| {
                         ui.weak("Mål");
                         ui.weak("Via");
                         ui.weak("Gränssnitt");
+                        if !vrfs.is_empty() {
+                            ui.weak("VRF");
+                        }
                         ui.end_row();
                         // Utan minsta bredd blir fälten bara så breda som rubrikerna.
                         for (i, r) in n.ns.routes.iter_mut().enumerate() {
@@ -872,6 +927,9 @@ fn node_view(
                                     .hint_text("10.0.0.1"),
                             );
                             dev_combo(ui, ("route_dev", id, i), &mut r.dev, &ifnames, 52.0);
+                            if !vrfs.is_empty() {
+                                vrf_combo(ui, ("route_vrf", id, i), &mut r.vrf, &vrfs, 40.0);
+                            }
                             if ui.small_button("×").on_hover_text("Ta bort rutten").clicked() {
                                 del = Some(i);
                             }
@@ -886,8 +944,48 @@ fn node_view(
                 n.ns.routes.push(Route::default());
             }
 
-            routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults, auto_router_id);
+            // VRF:er: skilda routingtabeller i samma enhet.
+            if kind == NodeKind::Router || !n.ns.vrfs.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("VRF").strong());
+                let buf = egui::Id::unique(("vrf_names", id));
+                if let Some(names) = buf_edit(
+                    ui,
+                    buf,
+                    &vrfs,
+                    |v| v.join(", "),
+                    |s| {
+                        Some(
+                            s.split(',')
+                                .map(|x| x.trim().to_string())
+                                .filter(|x| !x.is_empty())
+                                .collect(),
+                        )
+                    },
+                    "kund-a, kund-b",
+                    145.0,
+                ) {
+                    crate::vrf::set_names(n, &names);
+                }
+                for (name, table) in crate::vrf::tables(n) {
+                    ui.weak(format!("{name}: tabell {table}"));
+                }
+                if !n.ns.vrfs.is_empty() {
+                    ui.weak("Välj VRF på varje gränssnitt (markera kabeln).");
+                }
+            }
+
+            routing::settings(
+                ui,
+                n,
+                id,
+                &ospf_ifaces,
+                &routing_defaults,
+                auto_router_id,
+                &vrf_ifaces,
+            );
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            wan_ui::settings(ui, n, id, &ospf_ifaces);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -1071,6 +1169,7 @@ fn node_view(
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    wan_ui::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info);
@@ -1394,6 +1493,8 @@ fn end_editor(
     let own_kind = topo.node(node).map(|n| n.kind).unwrap_or(NodeKind::Pc);
     let peer_kind = topo.node(peer_node).map(|n| n.kind).unwrap_or(NodeKind::Pc);
     let peer_name = topo.node(peer_node).map(|n| n.name.clone()).unwrap_or_default();
+    let own_vrfs = vrf_names(topo, node);
+    let peer_vrfs = vrf_names(topo, peer_node);
     let own_ifname = own_place
         .as_ref()
         .map(|p| p.ifname.clone())
@@ -1478,7 +1579,15 @@ fn end_editor(
                         .as_ref()
                         .map(|p| p.ifname.clone())
                         .unwrap_or_else(|| peer.iface.name.clone());
-                    iface_fields(ui, (lid, peer_node), &mut peer.iface, peer_kind, false, &parent);
+                    iface_fields(
+                        ui,
+                        (lid, peer_node),
+                        &mut peer.iface,
+                        peer_kind,
+                        false,
+                        &parent,
+                        &peer_vrfs,
+                    );
                     status_block(ui, info, peer_place.as_ref());
                     qos_ui::qos_status(ui, &peer.iface, peer_place.as_ref(), info, actions);
                     if peer_stp {
@@ -1523,6 +1632,7 @@ fn end_editor(
                     own_kind,
                     !peer_kind.is_single_iface(),
                     &parent,
+                    &own_vrfs,
                 );
                 status_block(ui, info, own_place.as_ref());
                 qos_ui::qos_status(ui, &own.iface, own_place.as_ref(), info, actions);
@@ -1695,6 +1805,7 @@ fn iface_fields(
     owner: NodeKind,
     name_editable: bool,
     parent: &str,
+    vrfs: &[String],
 ) {
     egui::Grid::new(("iface_grid", key))
         .num_columns(2)
@@ -1777,6 +1888,13 @@ fn iface_fields(
             });
             ui.end_row();
 
+            // VRF:er finns bara på enheter med egen namnrymd.
+            if !owner.is_switch() && (!vrfs.is_empty() || !iface.vrf.is_empty()) {
+                ui.label("VRF");
+                vrf_combo(ui, ("iface_vrf", key), &mut iface.vrf, vrfs, 145.0);
+                ui.end_row();
+            }
+
             ui.label("MTU");
             let id = egui::Id::unique(("mtu", key));
             if let Some(v) = buf_edit(
@@ -1816,7 +1934,7 @@ fn iface_fields(
         owner,
         NodeKind::Pc | NodeKind::Container | NodeKind::Router | NodeKind::Host
     ) {
-        subif_list(ui, key, parent, &mut iface.vlans);
+        subif_list(ui, key, parent, &mut iface.vlans, vrfs);
     }
     if !owner.is_switch() && !owner.is_single_iface() {
         qos_ui::qos_fields(ui, key, iface);

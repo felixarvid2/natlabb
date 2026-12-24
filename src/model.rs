@@ -1414,6 +1414,15 @@ pub struct NsConfig {
     pub gateway6: String,
     #[serde(default)]
     pub routes: Vec<Route>,
+    /// Skilda routingtabeller i noden. Se `crate::vrf`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vrfs: Vec<crate::vrf::Vrf>,
+    /// Internetlänkar (två leverantörer). Se `crate::wan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan: Option<crate::wan::Wan>,
+    /// Regler för policybaserad routing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy: Vec<crate::wan::PolicyRule>,
     /// Bryggans namn i en `Host`. Tom = `br0`.
     #[serde(default)]
     pub bridge: String,
@@ -1611,6 +1620,9 @@ impl Default for NsConfig {
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            vrfs: Vec::new(),
+            wan: None,
+            policy: Vec::new(),
         }
     }
 }
@@ -1842,6 +1854,9 @@ pub struct Route {
     /// Gränssnitt. Tom = låt kärnan välja.
     #[serde(default)]
     pub dev: String,
+    /// VRF:en rutten hör till. Tom = den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2168,6 +2183,10 @@ pub struct Iface {
     /// QoS-klasser för det som skickas ut här (router, dator, värd, tjänst).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<crate::qos::Qos>,
+    /// VRF:en gränssnittet hör till, i en dator, router eller värd. Tom =
+    /// den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten
@@ -2256,6 +2275,9 @@ pub struct SubIface {
     pub addrs: Vec<String>,
     #[serde(default)]
     pub mtu: Option<u32>,
+    /// VRF:en undergränssnittet hör till. Tom = den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 impl SubIface {

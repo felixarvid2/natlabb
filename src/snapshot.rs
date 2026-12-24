@@ -78,6 +78,9 @@ pub struct NodeState {
     /// Tjänstens namn och om den kör.
     #[serde(default)]
     pub services: BTreeMap<String, bool>,
+    /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uplinks: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -111,6 +114,9 @@ pub struct RouteState {
     pub source: String,
     #[serde(default)]
     pub metric: Option<u32>,
+    /// VRF:en, tom för den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub table: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -399,6 +405,14 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             continue;
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
+        if !s.missing
+            && !crate::wan::watch_argv(n).is_empty()
+            && let Ok(out) = run(&crate::wan::show_argv(&n.name))
+        {
+            for u in crate::wan::parse_status(&out).uplinks {
+                s.uplinks.insert(u.iface, u.up);
+            }
+        }
         if !s.missing {
             for (i, svc) in n.ns.services.iter().enumerate() {
                 let up = run(&services::check_argv(n, i)).is_ok();
@@ -473,6 +487,10 @@ fn ns_state(x: &inspect::NsState, only: Option<&BTreeSet<String>>, s: &mut NodeS
     }
     for r in x.routes.iter().filter(|r| r.dev != "lo" && wanted(&r.dev)) {
         s.routes.insert(RouteState {
+            table: match r.table.as_str() {
+                "main" => String::new(),
+                t => t.to_string(),
+            },
             dst: r.dst.clone(),
             via: r.via.clone(),
             dev: r.dev.clone(),
@@ -646,9 +664,11 @@ fn addr_lines(iface: &str, a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<St
 /// Rutterna per mål, på svenska.
 fn route_lines(a: &BTreeSet<RouteState>, b: &BTreeSet<RouteState>) -> Vec<String> {
     let group = |s: &BTreeSet<RouteState>| {
-        let mut m: BTreeMap<String, Vec<RouteState>> = BTreeMap::new();
+        let mut m: BTreeMap<(String, String), Vec<RouteState>> = BTreeMap::new();
         for r in s {
-            m.entry(r.dst.clone()).or_default().push(r.clone());
+            m.entry((r.table.clone(), r.dst.clone()))
+                .or_default()
+                .push(r.clone());
         }
         m
     };
@@ -678,11 +698,17 @@ fn route_lines(a: &BTreeSet<RouteState>, b: &BTreeSet<RouteState>) -> Vec<String
         }
     };
     let mut out = Vec::new();
-    for (dst, new) in &b {
-        let n = name(dst);
-        let Some(old) = a.get(dst) else {
+    for (key, new) in &b {
+        let (table, dst) = key;
+        let in_vrf = if table.is_empty() {
+            String::new()
+        } else {
+            format!(" i VRF {table}")
+        };
+        let n = format!("{}{in_vrf}", name(dst));
+        let Some(old) = a.get(key) else {
             out.push(format!(
-                "ny {} {} ({})",
+                "ny {} {}{in_vrf} ({})",
                 if dst == "default" { "standardrutt" } else { "rutt" },
                 if dst == "default" {
                     hop(new)
@@ -720,9 +746,15 @@ fn route_lines(a: &BTreeSet<RouteState>, b: &BTreeSet<RouteState>) -> Vec<String
             ));
         }
     }
-    for (dst, old) in &a {
-        if !b.contains_key(dst) {
-            out.push(format!("{} {} finns inte längre", name(dst), hop(old)));
+    for (key, old) in &a {
+        if !b.contains_key(key) {
+            let (table, dst) = key;
+            let in_vrf = if table.is_empty() {
+                String::new()
+            } else {
+                format!(" i VRF {table}")
+            };
+            out.push(format!("{}{in_vrf} {} finns inte längre", name(dst), hop(old)));
         }
     }
     out
@@ -978,6 +1010,22 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         for l in rules_lines("Open vSwitch-flöden", x.flows.iter(), y.flows.iter(), &oa, &ob) {
             d.add(name, l);
         }
+        for (iface, up) in &x.uplinks {
+            match y.uplinks.get(iface) {
+                Some(new) if new != up => d.add(
+                    name,
+                    format!(
+                        "internetlänken på {iface} {}",
+                        if *new {
+                            "svarar igen"
+                        } else {
+                            "svarar inte längre"
+                        }
+                    ),
+                ),
+                _ => {}
+            }
+        }
         for (s, up) in &x.services {
             match y.services.get(s) {
                 Some(new) if new != up => d.add(
@@ -1142,6 +1190,7 @@ fn node_diff(a: &Topology, b: &Topology, ma: &Topology, mb: &Topology, n: &Node,
                 dev: r.dev.clone(),
                 source: "statisk".into(),
                 metric: None,
+                table: r.vrf.clone(),
             })
             .chain(
                 [&x.ns.gateway, &x.ns.gateway6]
@@ -1154,6 +1203,7 @@ fn node_diff(a: &Topology, b: &Topology, ma: &Topology, mb: &Topology, n: &Node,
                         dev: String::new(),
                         source: "statisk".into(),
                         metric: None,
+                        table: String::new(),
                     }),
             )
             .collect::<BTreeSet<_>>()

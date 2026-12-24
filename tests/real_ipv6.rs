@@ -49,11 +49,13 @@ fn v6_lab(p: &str) -> (Topology, NodeId, NodeId, NodeId, NodeId) {
         dest: "fd00:2::/64".into(),
         via: "fd00:12::2".into(),
         dev: String::new(),
+        vrf: String::new(),
     }];
     t.node_mut(r2).unwrap().ns.routes = vec![Route {
         dest: "default".into(),
         via: "fd00:12::1".into(),
         dev: String::new(),
+        vrf: String::new(),
     }];
     (t, pc1, r1, r2, pc2)
 }

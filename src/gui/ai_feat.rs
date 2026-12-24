@@ -282,6 +282,10 @@ fn ai_read_blocking(
         match what {
             0 => run(&inspect::routes_argv(ns.as_deref()))
                 .and_then(|o| inspect::parse_routes(&o))
+                .map(|mut r| {
+                    crate::vrf::label_routes(Some(n), &mut r);
+                    r
+                })
                 .map(|r| Response {
                     ok: true,
                     message: format!("{} rutter i {device}.", r.len()),

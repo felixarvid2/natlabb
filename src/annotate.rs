@@ -324,6 +324,20 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 _ => i.effect = Effect::Delete,
             }
         }
+        ["ip", "rule", "add", rest @ ..] | ["ip", "-6", "rule", "add", rest @ ..] => {
+            let six = argv.get(1).is_some_and(|a| *a == "-6");
+            i.res = res(ResKind::Route, &format!("regel {}", rest.join(" ")));
+            i.effect = Effect::Create;
+            if !in_created {
+                let mut u = if six {
+                    vec!["ip", "-6", "rule", "del"]
+                } else {
+                    vec!["ip", "rule", "del"]
+                };
+                u.extend(rest);
+                i.undo = Some(in_ns(ns, &u));
+            }
+        }
         ["sysctl", "-w", first, ..] => {
             let key = first.split('=').next().unwrap_or(first);
             i.res = res(ResKind::Sysctl, key);

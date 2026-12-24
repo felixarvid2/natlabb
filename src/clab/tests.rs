@@ -57,11 +57,13 @@ fn drawing() -> Topology {
             vid: 10,
             addrs: vec!["10.0.10.1/24".into()],
             mtu: Some(1300),
+            vrf: String::new(),
         },
         SubIface {
             vid: 20,
             addrs: vec!["10.0.20.1/24".into(), "fd00:20::1/64".into()],
             mtu: None,
+            vrf: String::new(),
         },
     ];
     l.b.iface.vlan = VlanMode::Trunk(vec![10, 20]);
@@ -86,11 +88,13 @@ fn drawing() -> Topology {
             dest: "10.9.0.0/16".into(),
             via: "10.0.10.2".into(),
             dev: String::new(),
+            vrf: String::new(),
         },
         Route {
             dest: "10.8.0.0/16".into(),
             via: String::new(),
             dev: "eth0".into(),
+            vrf: String::new(),
         },
     ];
     t

@@ -35,7 +35,9 @@ use crate::span;
 use crate::stp;
 use crate::syslog;
 use crate::vpn;
+use crate::vrf;
 use crate::vrrp;
+use crate::wan;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -725,6 +727,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Namnrymder", c));
 
+    // VRF:erna finns och är uppe innan gränssnitten läggs under dem.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        for a in vrf::create_argv(n, t.ipv6_on(n.id)) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("VRF", c));
+
     // Nodernas egen resolv.conf under /etc/netns. `ip netns exec` monterar den
     // över /etc/resolv.conf i namnrymden; datorns egen fil rörs aldrig.
     let mut c = Vec::new();
@@ -1095,6 +1106,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 &format!("net.ipv6.conf.{name}.disable_ipv6=1"),
             ])));
         }
+        // Före adresserna: kärnan tömmer IPv6-adresserna när ett gränssnitt
+        // läggs under en VRF.
+        if let Some(n) = t.node(k.node).filter(|n| n.creates_netns())
+            && vrf::defined(n, &k.cfg.vrf)
+        {
+            c.push(in_ns(ns, &["ip", "link", "set", name, "master", &k.cfg.vrf]));
+        }
         // Med DHCP får gränssnittet sin adress av klienten, inte av modellen.
         // DHCP gäller bara IPv4; fasta IPv6-adresser sätts ändå.
         let no_v6 = t
@@ -1128,6 +1146,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 ));
                 if let Some(m) = sub.mtu {
                     c.push(in_ns(ns, &["ip", "link", "set", &sn, "mtu", &m.to_string()]));
+                }
+                if t.node(k.node)
+                    .is_some_and(|n| n.creates_netns() && vrf::defined(n, &sub.vrf))
+                {
+                    c.push(in_ns(ns, &["ip", "link", "set", &sn, "master", &sub.vrf]));
                 }
                 for a in &sub.addrs {
                     if let Some(cmd) = addr_add(ns, a, &sn, no_v6) {
@@ -1407,6 +1430,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             if !dev.is_empty() {
                 a.extend(["dev", dev]);
             }
+            if vrf::defined(n, &r.vrf) {
+                a.extend(["vrf", &r.vrf]);
+            } else if !r.vrf.is_empty() {
+                // VRF:en finns inte: rutten ska inte hamna i fel tabell.
+                continue;
+            }
             // `proto static` så att routtabellen kan visa dem som statiska.
             a.extend(["proto", "static"]);
             c2.push(in_ns(ns, &a));
@@ -1415,6 +1444,28 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.extend(c2.into_iter().map(|x| if fresh { x } else { ign(x) }));
     }
     steps.extend(step("Routing", c));
+
+    // Internetlänkar och regler: egna tabeller, `ip rule`, märkning och NAT,
+    // och sist vakten som väljer standardrutten.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| wan::enabled(n) && sel.node(n.id)) {
+        let ifaces = vrf::ifaces(t, n);
+        let addrs = |i: &str| {
+            ifaces
+                .iter()
+                .find(|x| x.0 == i)
+                .map(|x| x.2.clone())
+                .unwrap_or_default()
+        };
+        for a in wan::plan_argv(n, &addrs) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+        let watch = wan::watch_argv(n);
+        if !watch.is_empty() {
+            c.push(in_ns_v(n.netns(), watch));
+        }
+    }
+    steps.extend(step("Internetlänkar och regler", c));
 
     // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
     // inte rutterna som planen lagt.
@@ -2314,6 +2365,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dn.insert(n.id);
         }
     }
+    // Regler och länktabeller försvinner med gränssnitten: en nod med dem
+    // byggs om när någon av dess kablar ändras.
+    for n in new.nodes.iter().filter(|n| wan::enabled(n)) {
+        let cables = |t: &Topology| -> Vec<crate::model::Link> {
+            t.links_of(n.id)
+                .map(|l| {
+                    let mut l = l.clone();
+                    l.netem = Default::default();
+                    l
+                })
+                .collect()
+        };
+        if cables(old) != cables(new) {
+            dn.insert(n.id);
+        }
+    }
     let mut dl: HashSet<LinkId> = HashSet::new();
     // Ändrade kabelegenskaper byter bara kön och bygger inte om kabeln.
     let same_cable = |a: Option<&crate::model::Link>, b: &crate::model::Link| {
@@ -2858,6 +2925,26 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    // Vakten för internetlänkarna stoppas före namnrymden.
+    let mut c = Vec::new();
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| dirty(n.id) && !wan::watch_argv(n).is_empty())
+    {
+        c.push(ign(cmd_v(wan::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &wan::node_dir(&n.name)])));
+    }
+    if !c.is_empty()
+        && t.nodes
+            .iter()
+            .all(|n| dirty(n.id) || wan::watch_argv(n).is_empty())
+    {
+        c.push(ign(cmd(&["rm", "-rf", wan::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Internetlänkar och regler", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();
@@ -4109,11 +4196,13 @@ mod tests {
                 vid: 10,
                 addrs: vec!["192.168.1.1/26".into()],
                 mtu: None,
+                vrf: String::new(),
             },
             SubIface {
                 vid: 110,
                 addrs: vec![],
                 mtu: Some(1450),
+                vrf: String::new(),
             },
         ];
         t.node_mut(r).unwrap().ns.nft = "table inet nordvik {\n  chain forward { }\n}\n".into();
@@ -5305,6 +5394,7 @@ mod tests {
             dest: "172.16.0.0/16".into(),
             via: "10.9.9.2".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let v = lines(&build_plan(&t, &PlanOptions::default()));
         assert!(

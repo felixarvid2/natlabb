@@ -707,11 +707,7 @@ fn add_services(
     let daemons = frr::configs(t, n);
     if !daemons.is_empty() {
         p.packages.insert("frr".into());
-        let secret =
-            n.ns.routing
-                .bgp
-                .iter()
-                .any(|b| b.neighbors.iter().any(|x| !x.password.is_empty()));
+        let secret = crate::vrf::bgp_instances(n).any(|b| b.neighbors.iter().any(|x| !x.password.is_empty()));
         for (daemon, conf) in daemons {
             if daemon != "zebra" {
                 let restart = p.handler("frr");
@@ -757,6 +753,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("802.1X", ifaces().any(|i| i.eap.is_some())),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
+        (
+            "internetlänkar och regler",
+            n.ns.wan.is_some() || !n.ns.policy.is_empty(),
+        ),
         ("namnservrar", !n.ns.nameservers.is_empty()),
         ("VXLAN", !n.ns.vxlans.is_empty()),
     ]
@@ -772,6 +772,15 @@ pub fn export(t: &Topology) -> Bundle {
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
     let mut secrets: Vec<(String, String)> = Vec::new();
+    // Playbooken sätter inte upp VRF: det tas bort och sägs.
+    let ids: Vec<_> = work.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
+    for (id, name) in ids {
+        if crate::vrf::strip(&mut work, id) {
+            skipped.push(format!(
+                "{name}: VRF (gränssnitten i VRF:er får ingen adress, VRF-rutter och routing per VRF följde inte med)"
+            ));
+        }
+    }
     for n in &mut work.nodes {
         let name = n.name.clone();
         let mut mark = |v: &mut String, what: &str, nr: usize| {

@@ -40,7 +40,7 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 f(&mut a.password);
             }
         }
-        for x in n.ns.routing.bgp.iter_mut().flat_map(|b| &mut b.neighbors) {
+        for x in crate::vrf::bgp_instances_mut(n).flat_map(|b| &mut b.neighbors) {
             f(&mut x.password);
         }
         if let Some(d) = &mut n.switch.dot1x {
@@ -180,6 +180,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             service_accounts,
             service_ids_rules,
             bgp_neighbors,
+            vrf_routing,
             dot1x_secret,
             ..
         } => {
@@ -231,6 +232,14 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
                 let old = old.clone().find(|o| o.address == x.address.trim());
                 back(&mut x.password, old.map(|o| o.password.as_str()));
+            }
+            for v in vrf_routing.iter_mut().flatten() {
+                let old = n.ns.routing.vrfs.iter().filter(|o| o.vrf == v.vrf);
+                let old = old.filter_map(|o| o.bgp.as_ref()).flat_map(|b| &b.neighbors);
+                for x in v.bgp.iter_mut().flat_map(|b| &mut b.neighbors) {
+                    let old = old.clone().find(|o| o.address == x.address.trim());
+                    back(&mut x.password, old.map(|o| o.password.as_str()));
+                }
             }
         }
         Edit::SetInterface {
@@ -295,6 +304,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             name,
             service_accounts,
             bgp_neighbors,
+            vrf_routing,
             ..
         } = e
         else {
@@ -312,6 +322,21 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         {
             if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
                 x.password = o.password.clone();
+            }
+        }
+        // Grannar i VRF:er, per VRF.
+        for v in vrf_routing.iter_mut().flatten() {
+            let old = n.ns.routing.vrfs.iter().filter(|o| o.vrf == v.vrf);
+            let old = old.filter_map(|o| o.bgp.as_ref()).flat_map(|b| &b.neighbors);
+            for x in v
+                .bgp
+                .iter_mut()
+                .flat_map(|b| &mut b.neighbors)
+                .filter(|x| x.password.is_empty())
+            {
+                if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
+                    x.password = o.password.clone();
+                }
             }
         }
         for a in service_accounts.iter_mut().flatten() {
@@ -366,6 +391,16 @@ pub(crate) mod tests {
             neighbors: vec![neighbor],
             ..Default::default()
         });
+        let mut neighbor = crate::frr::BgpNeighbor::default();
+        plant(&mut neighbor.password);
+        t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
+            vrf: "kund".into(),
+            bgp: Some(crate::frr::Bgp {
+                neighbors: vec![neighbor],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
         let mut dot1x = Dot1x {
             address: "10.0.0.250/24".into(),
             server: "10.0.0.99".into(),
@@ -547,6 +582,9 @@ pub(crate) mod tests {
             }
             if let Some(b) = &m.ns.routing.bgp {
                 e["bgp_neighbors"] = serde_json::to_value(&b.neighbors).unwrap();
+            }
+            if !m.ns.routing.vrfs.is_empty() {
+                e["vrf_routing"] = serde_json::to_value(&m.ns.routing.vrfs).unwrap();
             }
             if let Some(d) = &m.switch.dot1x {
                 e["dot1x_secret"] = d.secret.clone().into();

@@ -1105,11 +1105,17 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) Egna uppdrag och prov, och slumpade fel.
   Skapa ett uppdrag eller prov i programmet (text, startnät, mål, tid) och dela det som en fil. Slumpade
   felsökningsuppdrag med svårighetsgrad, som går att spela om med samma frö.
-- [ ] (claimed: claude) VRF.
+- [x] VRF.
   Flera skilda routingtabeller i en router: VRF per gränssnitt, statiska rutter och OSPF/BGP per VRF. Spårning och
   routingtabell visar VRF. Riktigt test med överlappande adresser.
-- [ ] (claimed: claude) Policybaserad routing och två internetleverantörer.
+  Klart: VRF:er på noden (tabell 1000-1999), VRF per gränssnitt och VLAN, rutter, OSPF och BGP per VRF i FRR,
+  diff, validering, Följ vägen, tabeller, rapport, ögonblicksbild, styrning/MCP och gränssnitt. Saknar VRF:
+  NAT, brandvägg, zoner, VRRP, DHCP, RA, RIP, VXLAN, tjänster, containrar och Ansible/containerlab-export
+  (valideringen och exporten säger det). `set_interface vrf` gäller inte VLAN-undergränssnitt. Riktigt test
+  `tests/real_vrf.rs` kört och godkänt på kärna 6.8 och 7.0 (kärnmodul `vrf`).
+- [x] Policybaserad routing och två internetleverantörer.
   Regler (källa, mål, port) som väljer nästa hopp, och två WAN med hälsokontroll och automatisk växling. Riktigt test.
+  Klart: `src/wan.rs` (regler med `ip rule` i tabell 2000+, länkar i 3000+, vakt som pingar genom varje länk, växling eller lastdelning, `ct mark`, NAT), mallen "Två internetleverantörer", inspektor, `set_device wan/policy`, ögonblicksbild och rapport. Begränsningar: hälsokontrollen är bara IPv4 (IPv6 följer den), inga VRF:er, ingen brandvägg eller portvidarebefordran på länkarna, vägspårningen tar inte med port och protokoll, inte med i Ansible/containerlab. Riktigt test `tests/real_multiwan.rs` körs i VM med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) EVPN med VXLAN.
   BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
 - [ ] (claimed: claude) IS-IS.

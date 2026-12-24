@@ -207,7 +207,7 @@ impl RouteTable {
         let rows: Vec<usize> = (0..self.routes.len())
             .filter(|&i| {
                 let r = &self.routes[i];
-                (self.show_local || r.table.is_empty() || r.table == "main") && route_matches(r, &self.filter)
+                (self.show_local || r.table != "local") && route_matches(r, &self.filter)
             })
             .collect();
         if rows.is_empty() {
@@ -221,6 +221,11 @@ impl RouteTable {
             );
             return;
         }
+        // VRF-kolumnen visas bara när någon rutt ligger i en VRF.
+        let vrfs = self
+            .routes
+            .iter()
+            .any(|r| !r.table.is_empty() && r.table != "main");
         egui::ScrollArea::both()
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -230,6 +235,9 @@ impl RouteTable {
                     .show(ui, |ui| {
                         for h in ["Destination", "Nästa hopp", "Gränssnitt", "Källa", "Metric"] {
                             ui.label(RichText::new(h).strong());
+                        }
+                        if vrfs {
+                            ui.label(RichText::new("VRF").strong());
                         }
                         ui.end_row();
                         for i in rows {
@@ -242,6 +250,9 @@ impl RouteTable {
                             ui.label(&r.dev);
                             chip(ui, r.source(), kind_color(r.kind));
                             ui.label(r.metric.map(|m| m.to_string()).unwrap_or_default());
+                            if vrfs {
+                                ui.label(if r.table == "main" { "\u{2013}" } else { &r.table });
+                            }
                             ui.end_row();
                         }
                     });
