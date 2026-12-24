@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::bond::{self, BondMode};
+use crate::model::Mirror;
 use crate::model::{
     Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
     LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
@@ -300,6 +301,9 @@ pub enum Edit {
         dot1x_secret: Option<String>,
         /// Bara för en Linuxswitch: managementbenets VLAN (0 = inget särskilt).
         dot1x_vlan: Option<u16>,
+        /// Bara för en switch: portspeglingens sessioner. Ersätter listan (tom =
+        /// ingen spegling).
+        mirrors: Option<Vec<Mirror>>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -1081,6 +1085,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x_server,
             dot1x_secret,
             dot1x_vlan,
+            mirrors,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -1154,6 +1159,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || dot1x_server.is_some()
                 || dot1x_secret.is_some()
                 || dot1x_vlan.is_some();
+            if mirrors.is_some() && !kind.is_switch() {
+                bail!(
+                    "mirrors gäller en switch (typ Switch eller OvsSwitch), inte {}.",
+                    kind.label()
+                );
+            }
             // En tidsserver har också tillåtna nät.
             let ntp_nets = service_allowed_networks.is_some()
                 && match service_engine {
@@ -2040,6 +2051,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(list) = mirrors {
+                n.switch.mirrors = list.clone();
+                parts.push(format!("{} portspeglingar", list.len()));
             }
             if let Some(g) = gateway6 {
                 n.ns.gateway6 = g.trim().to_string();

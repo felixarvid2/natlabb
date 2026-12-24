@@ -59,6 +59,7 @@ pub mod rstp;
 pub mod rstpd;
 pub mod scenario;
 pub mod services;
+pub mod span;
 pub mod stats;
 pub mod status;
 pub mod stp;

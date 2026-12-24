@@ -332,6 +332,22 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    let mirrors: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch())
+        .flat_map(|n| {
+            n.switch.mirrors.iter().map(move |m| {
+                let sources: Vec<String> = m
+                    .sources
+                    .iter()
+                    .map(|s| format!("{} ({})", s.port, s.direction.label()))
+                    .collect();
+                vec![n.name.clone(), sources.join(", "), m.target.clone()]
+            })
+        })
+        .collect();
+    table(&mut b, &["Portspegling på", "Källportar", "Målport"], &mirrors);
     section(o, "Adressplan", b);
 }
 

@@ -1063,6 +1063,13 @@ fn bridge_vlan(ctx: Ctx, args: &[String]) -> R {
 // ---------------------------------------------------------------- Open vSwitch och WireGuard
 
 fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
+    // Portspeglingens `Mirror`-poster: exakt planens form.
+    if let Some((br, ports)) = crate::span::parse_ovs(args) {
+        protect(ctx, &br, "ovs-vsctl")?;
+        return ports
+            .iter()
+            .try_for_each(|p| protect_attach(ctx, p, "portspeglingen"));
+    }
     for seg in args.split(|a| a == "--") {
         let mut s = seg;
         while let Some(f) = s.first() {
@@ -1595,6 +1602,13 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
                 .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
                 .is_some_and(is_num)
         {
+            return Ok(());
+        }
+        // Portspeglingens spärr av målportarna.
+        if let Some(ports) = crate::span::parse_script(script) {
+            return ports.iter().try_for_each(|p| protect(ctx, p, "portspeglingen"));
+        }
+        if crate::span::delete_ok(script) {
             return Ok(());
         }
         return host_bridge_table(script);
@@ -2157,6 +2171,43 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
                 protect(ctx, dev, "tc filter add")?;
             }
             Ok(())
+        }
+        // Portspeglingen: kopior från en ports ingång eller utgång.
+        [
+            "filter",
+            "add",
+            "dev",
+            from,
+            "ingress" | "egress",
+            "pref",
+            crate::span::PREF,
+            "matchall",
+            actions @ ..,
+        ] if !actions.is_empty() => {
+            need_name("Gränssnittet", from)?;
+            protect(ctx, from, "tc filter add")?;
+            let mut rest = actions;
+            while !rest.is_empty() {
+                let ["action", "mirred", "egress", "mirror", "dev", to, more @ ..] = rest else {
+                    return Err("tc filter får bara spegla med mirred".into());
+                };
+                need_name("Gränssnittet", to)?;
+                protect(ctx, to, "tc filter add")?;
+                rest = more;
+            }
+            Ok(())
+        }
+        [
+            "filter",
+            "del",
+            "dev",
+            dev,
+            "ingress" | "egress",
+            "pref",
+            crate::span::PREF,
+        ] => {
+            need_name("Gränssnittet", dev)?;
+            protect(ctx, dev, "tc filter del")
         }
         ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
             need_name("Gränssnittet", dev)?;
@@ -4183,6 +4234,50 @@ mod tests {
             "tc filter add dev v-pc1 root bpf obj x.o",
             "tc -batch /tmp/x",
             "ip netns exec pc1 tc exec bpf",
+        ] {
+            deny(bad);
+        }
+    }
+
+    #[test]
+    fn portspeglingens_planer_klarar_sakerhetsreglerna() {
+        let mut t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "span")
+            .map(|x| (x.build)())
+            .unwrap();
+        let empty = Topology::default();
+        let opts = PlanOptions::default();
+        for ovs in [false, true] {
+            if ovs {
+                let sw = t.nodes.iter_mut().find(|n| n.kind == NodeKind::Switch).unwrap();
+                sw.kind = NodeKind::OvsSwitch;
+            }
+            let mut off = t.clone();
+            off.nodes.iter_mut().for_each(|n| n.switch.mirrors.clear());
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&empty, &t, &opts),
+                plan::diff_plan(&t, &off, &opts),
+                plan::diff_plan(&off, &t, &opts),
+            ] {
+                for c in p.cmds() {
+                    for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                        check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                    }
+                }
+            }
+        }
+        for bad in [
+            "tc filter add dev eth0 ingress pref 60000 matchall action mirred egress mirror dev v-ids1",
+            "tc filter add dev v-pc1 ingress pref 60000 matchall action mirred egress mirror dev eth0",
+            "tc filter add dev v-pc1 ingress pref 60000 matchall action mirred egress redirect dev v-ids1",
+            "tc filter add dev v-pc1 ingress pref 1 matchall action mirred egress mirror dev v-ids1",
+            "tc filter add dev v-pc1 ingress pref 60000 matchall",
+            "tc filter del dev v-pc1 ingress",
+            "ovs-vsctl -- --id=@m create Mirror name=x select_all=true output_port=v-ids1 -- add Bridge br0 mirrors @m",
+            "ovs-vsctl -- --id=@m get Mirror egen -- remove Bridge br0 mirrors @m",
         ] {
             deny(bad);
         }

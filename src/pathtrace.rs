@@ -559,6 +559,7 @@ fn set_device(
         dot1x_server: None,
         dot1x_secret: None,
         dot1x_vlan: None,
+        mirrors: None,
         service_ids_mode: None,
         service_ids_iface: None,
         service_ids_rules: None,

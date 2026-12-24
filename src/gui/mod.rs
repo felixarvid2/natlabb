@@ -9,6 +9,7 @@ mod canvas;
 mod design;
 mod graphs;
 mod inspector;
+mod inspector_switch;
 mod overview_win;
 pub mod packetflow_win;
 mod tables;

@@ -333,6 +333,25 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = res(ResKind::Link, n);
             i.effect = Effect::Change;
         }
+        [
+            "tc",
+            "filter",
+            action @ ("add" | "del"),
+            "dev",
+            n,
+            dir,
+            "pref",
+            pref,
+            ..,
+        ] => {
+            i.res = res(ResKind::Link, n);
+            if *action == "add" {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &["tc", "filter", "del", "dev", n, dir, "pref", pref]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
             i.effect = if script.starts_with("delete table ") {
@@ -359,6 +378,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                     .or_else(|| name.strip_prefix(crate::dot1x::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::rstpd::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::mlag::TABLE_PREFIX))
+                    .or_else(|| name.strip_prefix(crate::span::PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -792,6 +812,15 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
         ["rm", .., last] | ["rmdir", last] => {
             i.res = Some(Resource::new(ResKind::File, last, None));
             i.effect = Effect::Delete;
+        }
+        ["ovs-vsctl", ..] if crate::span::parse_ovs(&inner[1..]).is_some() => {
+            let (br, ports) = crate::span::parse_ovs(&inner[1..]).unwrap_or_default();
+            i.res = Some(Resource::new(ResKind::OvsBridge, &br, None));
+            i.effect = if ports.is_empty() {
+                Effect::Delete
+            } else {
+                Effect::Create
+            };
         }
         ["ovs-vsctl", rest @ ..] => ovs(&mut i, st, c, rest, mark),
         ["ovs-ofctl", rest @ ..] => ovs_ofctl(&mut i, rest),

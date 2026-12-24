@@ -163,6 +163,7 @@ Paletten har vanliga enheter (dator, router, switch) och färdiga enhetstyper me
 | Brandvägg | Router med zoner och regler i nftables | [Brandvägg](#brandvägg) |
 | Linux-switch | Switch (brygga) med VLAN på portarna | [Linux-switch](#linux-switch-brygga) |
 | Port security | MAC-begränsning per switchport | [Port security](#port-security-på-switchar) |
+| Portspegling | Kopior av portarnas trafik till en målport | [Portspegling](#portspegling-span) |
 | Lastbalanserare | HAProxy eller Nginx framför flera webbservrar | [Lastbalanserare](#lastbalanserare) |
 | DNS-server | Bind9 eller dnsmasq med zoner och poster | [DNS-server](#dns-server) |
 | Webbserver | Nginx eller Apache | [Webbserver](#webbserver-tjänster) |
@@ -209,6 +210,24 @@ Inspektorn visar portens läge, de statiska, sticky och dynamiska adresserna, an
 **Felsök nätet** rapporterar en port som port security har stängt av, med den främmande MAC-adressen som orsak och ett förslag att lägga den bland de tillåtna. En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_interface`: `port_security`, `port_security_max_macs`, `port_security_allowed`, `port_security_sticky` och `port_security_action`, och återställa en port med `natlabb_reset_port`. I terminalen gör `sudo natlabb port-reset FIL SWITCH PORT` samma sak.
 
 Mallen **Port security på en switch** har två datorer på en switch där varje port bara får använda en MAC-adress. Riktigt test i `tests/real_l2_l3.rs` visar att en inlärd dator når nätet, att en annan MAC stoppas och att avstängning stänger porten.
+
+## Portspegling (SPAN)
+
+En switch kan kopiera trafiken på valda portar till en målport, till exempel till en IDS eller en dator som fångar paket. Markera switchen och välj **+ Spegling** i högerpanelen:
+
+- **Källportar:** en eller flera portar, var för sig **in** (det switchen tar emot), **ut** (det den skickar) eller **in och ut**. Ett bond speglas som en port, och det räcker att ange en av kablarna.
+- **Målport:** bär bara kopiorna. På en Linuxbrygga kan **Vanlig trafik också** slås på; Open vSwitch reserverar alltid målporten.
+- Flera sessioner kan finnas på samma switch, och en källport kan speglas till flera mål.
+
+En Linuxbrygga bygger speglingen med `tc` (`matchall` och `mirred mirror` på portens `clsact`-kö) och spärrar målporten med nftables (`bridge natlabb_span_<id>`). Open vSwitch får en `Mirror`-post per session. Speglingen går att ha samtidigt med 802.1X (samma `clsact`-kö, EAPOL flyttas före kopieringen) och kabelegenskaper. Ändras bara sessionerna byggs bara speglingen om, och tas den bort återställs portarna. Inspektorn visar hur många ramar och byte som har skickats ut på målporten.
+
+En **IDS** i IDS-läge kan lyssna på en speglad port: dra en kabel från målporten till ett eget gränssnitt i IDS-enheten, ge det ingen adress och välj det under **Lyssnar på**. Gränssnittet blir promiskuöst, utan ARP och IPv6. En IPS kan inte lyssna på en speglad port.
+
+Valideringen stoppar en målport som också är källport, ligger i ett bond, går till en annan switch eller en brygga i en värd (loop), kräver 802.1X eller är mål för två sessioner.
+
+Begränsningar: Trafik mellan två källportar som båda speglas **in och ut** kommer fram två gånger till målporten (en gång när den går in och en gång när den går ut), som på en riktig switch. Ramar som 802.1X eller port security sedan kastar speglas ändå på vägen in i en Linuxbrygga. Spegling till en annan switch (RSPAN) finns inte.
+
+En AI-assistent sätter samma sak med `natlabb_edit` och `set_device` `mirrors`: `[{"sources":[{"port":"v-pc1","direction":"both"}],"target":"v-ids1"}]`. Mallen **Portspegling till en IDS** har två datorer, en switch och en IDS utan adress. Riktigt test: `tests/real_span.rs`.
 
 ## DHCP
 
@@ -701,8 +720,8 @@ med IDS/IPS och en webbserver, och visar för båda motorerna att en ping och et
 `/admin` ger ett larm i IDS-läget och går fram, att samma trafik stoppas i IPS-läget (en vanlig
 sida går fram), och att kö-regeln tas bort igen när läget byts tillbaka.
 
-Begränsning: Nätlabb kan inte spegla en kabel (port mirroring) till en IDS. En IDS ser trafiken
-som passerar ett gränssnitt i sin egen nod, så sätt den i en router som trafiken går genom.
+En IDS ser trafiken som passerar ett gränssnitt i sin egen nod. Sätt den i en router som trafiken
+går genom, eller lyssna på en speglad port i en switch, se [Portspegling](#portspegling-span).
 
 ## Tidsserver och tidssynk (NTP)
 
@@ -1146,6 +1165,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
 | overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
+| span | Portspegling till en IDS: en switch kopierar en dators trafik till en IDS utan adress, nät 10.70.0.0/24 |
 | dot1x | En switch med 802.1X, en RADIUS-server, en dator med rätt lösenord och en med fel, nät 10.60.0.0/24 |
 | mlag | En server med LACP till två switchar och en dator på varje switch, nät 10.0.0.0/24 |
 | foretagsnat | Ett helt företagsnät: Linux-router med NAT mot internet, IDS (IDS-läge), brandvägg med DMZ (lastbalanserare och två webbservrar), DNS, databas, proxy och en WireGuard-tunnel till ett filialkontor |
@@ -1356,6 +1376,7 @@ Källkoden ligger i `src/`:
 | `validate.rs` | Kontrollerna före bygget |
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
+| `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
 | `templates.rs` | Mallarna |
 | `discover.rs` | Avläsningen av nätet som finns |
 | `helper.rs`, `exec.rs` | Hjälpprocessen som kör kommandon som root |

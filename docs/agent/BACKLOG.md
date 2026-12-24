@@ -1051,9 +1051,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) Ögonblicksbilder och jämförelse.
   Spara ritningen och nätets läge (gränssnitt, adresser, rutter, grannar, MAC-tabeller, regler) med ett namn. Jämför två
   bilder, eller en bild med läget nu, som en lista på svenska. Återställ ritningen (går att ångra) och bygg om skillnaden.
-- [ ] (claimed: claude) Portspegling (SPAN).
+- [x] Portspegling (SPAN).
   En switch kopierar trafik från valda portar (in, ut eller båda) till en målport, i Linuxbryggor och Open vSwitch. En
   IDS-enhet kan lyssna på en speglad port. Riktigt test där Suricata larmar på trafik som inte går genom den.
+  Klart: `src/span.rs` och `switch.mirrors` (flera sessioner, in/ut/båda, bond som en port). Linuxbrygga:
+  `tc clsact` med `matchall`/`mirred mirror` och en nft-spärr av målporten; Open vSwitch: `Mirror`-poster.
+  IDS i IDS-läge kan lyssna på en speglad port. Inspektor, rapport, MCP (`mirrors`), mallen `span`, README.
+  Gränser: ingen RSPAN; trafik mellan två källportar kommer fram två gånger; Open vSwitch reserverar alltid
+  målporten. Riktigt test `tests/real_span.rs` (6 tester) körde utan SKIPPAR på 6.8 och 7.0. Suricata kräver
+  `-cpu max` i den emulerade VM:en (annars SIGILL i DPDK-biblioteket).
 - [ ] (claimed: claude) DHCP snooping och ARP-inspektion.
   Betrodda portar per switch. DHCP-svar från andra portar kastas, och ARP från dem måste stämma med en tabell från
   DHCP-svaren och ritningens fasta adresser. Räknare i liveinfon. Riktigt test med en falsk DHCP-server och en
