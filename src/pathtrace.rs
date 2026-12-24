@@ -44,6 +44,9 @@ use crate::portsecurity;
 use crate::routing;
 use crate::vpn;
 
+mod ppp;
+pub use ppp::session_addresses;
+
 /// Hur säkert ett fynd är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Certainty {
@@ -805,7 +808,16 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
 
 /// Några rader ur en nft-regeluppsättning som säger något om vad som stoppas.
 fn nft_lines(nft: &str) -> Vec<String> {
+    // Nätlabbs egen PPPoE-tabell (NAT och MSS) stoppar ingenting.
+    let header = format!("table ip {} {{", crate::pppoe::TABLE);
+    let mut own = false;
     nft.lines()
+        .filter(|l| {
+            own |= l.trim_end() == header;
+            let skip = own;
+            own &= l.trim_end() != "}";
+            !skip
+        })
         .map(str::trim)
         .filter(|l| l.contains("drop") || l.contains("reject") || l.contains("policy"))
         .take(4)
@@ -865,6 +877,12 @@ struct Ctx<'a> {
     vpns: Vec<VpnLink>,
     /// Rutter som OSPF, RIP och BGP ger i ritningen, per nod.
     learned: HashMap<NodeId, Vec<routing::Learned>>,
+    /// PPPoE-sessionernas gränssnitt (index i `ifs`) och motpartens adress.
+    ppp_peer: HashMap<usize, Ipv4Addr>,
+    /// Kunder vars session inte kom upp, och varför.
+    ppp_fail: HashMap<NodeId, Finding>,
+    /// Leverantörer som nekat en inloggning.
+    ppp_refused: HashMap<NodeId, Finding>,
 }
 
 impl<'a> Ctx<'a> {
@@ -890,8 +908,12 @@ impl<'a> Ctx<'a> {
             auto6_gw: HashMap::new(),
             vpns,
             learned: HashMap::new(),
+            ppp_peer: HashMap::new(),
+            ppp_fail: HashMap::new(),
+            ppp_refused: HashMap::new(),
         };
         let live_vips = c.apply_live();
+        c.assume_pppoe();
         c.assume_dhcp();
         c.assume_auto6();
         c.elect_vrrp(&live_vips);
@@ -1485,13 +1507,26 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let egress = match via {
-                    Some(v) => on_link(v, dev),
+                    Some(v) => on_link(v, dev).or_else(|| {
+                        mine.iter().copied().find(|i| {
+                            self.ppp_peer.get(i).is_some_and(|p| IpAddr::V4(*p) == v)
+                                && Some(self.ifs[*i].name.as_str()) == dev
+                        })
+                    }),
                     None => mine
                         .iter()
                         .copied()
                         .find(|i| Some(self.ifs[*i].name.as_str()) == dev),
                 };
                 let Some(egress) = egress else { continue };
+                // Kärnans rutt ut genom en PPP-session har ingen gateway: nästa
+                // hopp är motparten.
+                if let Some(peer) = self.ppp_peer.get(&egress)
+                    && via.is_none()
+                    && len < 32
+                {
+                    via = Some((*peer).into());
+                }
                 let connected = r.kind == RouteKind::Connected || via.is_none();
                 let label = match (r.dst.as_str(), via) {
                     ("default", Some(v)) => format!("standardrutt via {v} (kärnan)"),
@@ -1680,6 +1715,47 @@ impl<'a> Ctx<'a> {
                         );
                     }
                 }
+            }
+        }
+        // PPPoE: motparten nås genom sessionen, och kunden får sin standardrutt
+        // där om den inte redan har en.
+        for &i in &mine {
+            let Some(&peer) = self.ppp_peer.get(&i) else {
+                continue;
+            };
+            let name = &self.ifs[i].name;
+            let mut session = |net: IpAddr, len: u8, via: Option<IpAddr>, label: String| {
+                rts.push(Rt {
+                    net,
+                    len,
+                    via,
+                    egress: i,
+                    label,
+                    connected: via.is_none(),
+                    tunnel: None,
+                    learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
+                });
+            };
+            session(
+                peer.into(),
+                32,
+                None,
+                format!("PPPoE-session till {peer} ({name})"),
+            );
+            let dials = crate::pppoe::client(node).is_some_and(|c| c.iface.trim() == self.ifs[i].parent);
+            if dials && !rts.iter().any(|r| r.len == 0 && r.net.is_ipv4()) {
+                rts.push(Rt {
+                    net: unspecified(false),
+                    len: 0,
+                    via: Some(peer.into()),
+                    egress: i,
+                    label: format!("standardrutt via {peer} (PPPoE, {name})"),
+                    connected: false,
+                    tunnel: None,
+                    learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
+                });
             }
         }
         // Tunnlarna lägger till en rutt för varje nät som den andra sidan
@@ -1943,7 +2019,8 @@ impl<'a> Ctx<'a> {
     /// är länklokal.
     fn masquerade(&self, n: NodeId, e: usize, v6: bool) -> Option<IpAddr> {
         let node = self.t.node(n)?;
-        if !crate::wan::nat_ifaces(node).contains(&self.ifs[e].name.as_str()) || (v6 && !node.ns.nat66) {
+        let listed = crate::wan::nat_ifaces(node).contains(&self.ifs[e].name.as_str());
+        if !(listed || (!v6 && self.ppp_masquerade(n, e))) || (v6 && !node.ns.nat66) {
             return None;
         }
         self.ifs[e].addrs.iter().map(|a| a.0).find(|a| match a {
@@ -3410,6 +3487,10 @@ impl<'a> Ctx<'a> {
         bad: &[(String, IpAddr)],
         ret: bool,
     ) {
+        if let Some(f) = self.ppp_no_route(cur, dst) {
+            w.findings.push(f);
+            return;
+        }
         let nm = self.name(cur);
         let mine = self.node_ifs(cur);
         let has_addr = mine.iter().any(|i| !self.ifs[*i].addrs.is_empty());
@@ -4023,6 +4104,9 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
         ));
     }
 
+    // PPPoE-sessioner som inte kommer upp.
+    out.extend(ctx.ppp_findings());
+
     // Gränssnitt utan adress och nere.
     for i in 0..ctx.ifs.len() {
         let f = &ctx.ifs[i];
@@ -4166,7 +4250,13 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
     }
 
     // Nätmask och nät per segment.
-    for (seg, v6) in ctx.segs.iter().flat_map(|s| [(s, false), (s, true)]) {
+    // En PPPoE-session har två /32-adresser och räknas inte.
+    for (seg, v6) in ctx
+        .segs
+        .iter()
+        .filter(|s| !ppp::is_session(s))
+        .flat_map(|s| [(s, false), (s, true)])
+    {
         let first = |i: usize| ctx.ifs[i].addrs.iter().find(|a| a.0.is_ipv6() == v6).copied();
         let ends: Vec<usize> = seg
             .ends

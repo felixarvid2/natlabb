@@ -98,6 +98,8 @@ pub struct AzureUi<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
+    /// Markera länken på ritytan.
+    SelectLink(LinkId),
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -1190,6 +1192,11 @@ fn node_view(
         ui.weak("Inga kablar är dragna till enheten.");
     }
     for lid in link_ids {
+        // En accesspunkts trådlösa datorer är inga portar med inställningar.
+        if wifi::is_shared_end(topo, lid, id) {
+            wifi::client_row(ui, topo, id, lid, info, actions);
+            continue;
+        }
         let title = end_title(topo, lid, id, true);
         end_editor(ui, topo, lid, id, info, &title, true, actions);
     }
@@ -1256,11 +1263,7 @@ fn link_view(
     }
     for node in [a, b] {
         // Accesspunktens ände av en trådlös länk har inget att ställa in.
-        let shared = topo
-            .link(id)
-            .and_then(|l| l.ends_for(node))
-            .is_some_and(|(_, peer)| peer.iface.wifi.is_some());
-        if !shared {
+        if !wifi::is_shared_end(topo, id, node) {
             let title = end_title(topo, id, node, false);
             end_editor(ui, topo, id, node, info, &title, false, actions);
         }

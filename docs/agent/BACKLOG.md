@@ -1137,7 +1137,7 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   WPA2, WPA3 med PMF och öppet, kanal, VLAN, `natlabb wifi-radio` (generiskt netlink) som skapar korten i
   accesspunktens namnrymd, plan med undo och diff, inspektor med anslutna och signal, MCP, rapport, mallen "Trådlöst
   nät" och README. `tests/real_wifi.rs` (WPA2, sedan WPA3 i VLAN 30, rätt och fel lösenord) kördes i VM (kärna 6.8
-  och 7.0). Öppet nät är inte provat mot kärnan. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
+  och 7.0), liksom ett öppet nät med en trådlös router. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
   accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
   eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
 - [ ] (claimed: claude) Multicast.
@@ -1147,9 +1147,10 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Klart: `NsConfig::pppoe` och `pppoe_server`, `src/pppoe.rs` (pppoe-server och pppd i egen mountnamnrymd med eget
   `/etc/ppp` och `/run`, CHAP, fast adress eller pool, MTU 1492, NAT och MSS-klämning), plan med undo och diff,
   inspektor med status och upptid, MCP, rapport och README. `tests/real_pppoe.rs` kördes i VM (kärna 6.8 och 7.0).
-  Gränser: bara IPv4 och ett gränssnitt per sida; vägspårning och paketflöde räknar inte med PPPoE; lösenorden går
+  Vägspårning och paketflöde följer sessionen; mallen "PPPoE mot en leverantör".
+  Gränser: bara IPv4 och ett gränssnitt per sida; lösenorden går
   som i övriga tjänster base64-kodade i argumentet till det fasta skriptet som skriver filerna (maskade i logg,
-  journal och förhandsgranskning), aldrig till `pppd` eller `pppoe-server`; ingen mall.
+  journal och förhandsgranskning), aldrig till `pppd` eller `pppoe-server`.
 - [x] Import och export mot containerlab, och export till Ansible.
   `.clab.yml` åt båda hållen för det som har en motsvarighet, med en lista över det som inte följde med. Ansible:
   inventory och en playbook utan lösenord i klartext.

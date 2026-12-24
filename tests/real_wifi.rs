@@ -84,7 +84,15 @@ fn address(node: &str) -> String {
 
 fn diag() -> String {
     let mut out = String::new();
-    for (n, ap) in [("wifap", true), ("wifpc1", false), ("wifpc2", false)] {
+    let nodes = [
+        ("wifap", true),
+        ("wifpc1", false),
+        ("wifpc2", false),
+        ("wioap", true),
+        ("wiopc", false),
+        ("wior", false),
+    ];
+    for (n, ap) in nodes.into_iter().filter(|(n, _)| netns_exists(n)) {
         let s = status(n, ap);
         out.push_str(&format!("--- {n} ---\n{}", ns(n, &["ip", "-br", "addr"]).stdout));
         out.push_str(&ns(n, &["iw", "dev"]).stdout);
@@ -132,20 +140,26 @@ fn radios() -> usize {
         .unwrap_or(0)
 }
 
-#[test]
-fn ratt_losenord_ger_nat_med_wpa2_och_wpa3() {
-    if !real("ratt_losenord_ger_nat_med_wpa2_och_wpa3") {
-        return;
-    }
+/// Finns modulen och programmen? Pekar också ut det byggda programmet, som
+/// skapar radiokorten.
+fn ready() -> bool {
     if !wifi::installed() {
         eprintln!("SKIPPAR trådlöst: iw, hostapd eller wpa_supplicant saknas");
-        return;
+        return false;
     }
     if !wifi::module_available() {
         eprintln!("SKIPPAR trådlöst: kärnan saknar modulen mac80211_hwsim");
-        return;
+        return false;
     }
     natlabb::rstpd::set_exe(Path::new(env!("CARGO_BIN_EXE_natlabb")));
+    true
+}
+
+#[test]
+fn ratt_losenord_ger_nat_med_wpa2_och_wpa3() {
+    if !real("ratt_losenord_ger_nat_med_wpa2_och_wpa3") || !ready() {
+        return;
+    }
     let radios_before = radios();
     let wpa2 = lab(Security::Wpa2, None);
     let wpa3 = lab(Security::Wpa3, Some(30));
@@ -217,4 +231,58 @@ fn wait_for_radios(want: usize) {
         );
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// Ett öppet nät med en trådlös dator och en trådlös router med ett eget LAN.
+#[test]
+fn oppet_nat_och_tradlos_router() {
+    if !real("oppet_nat_och_tradlos_router") || !ready() {
+        return;
+    }
+    let mut t = Topology::default();
+    let srv = node(&mut t, NodeKind::Pc, "wiosrv");
+    let ap = t.add_appliance(Appliance::Accesspunkt, [0.0, 0.0]);
+    let a = t.node_mut(ap).unwrap();
+    a.name = "wioap".into();
+    let c = a.ns.ap.as_mut().unwrap();
+    c.security = Security::Open;
+    c.channel = 36;
+    cable(&mut t, (srv, "eth0", Some("10.92.0.10/24")), (ap, "eth0", None));
+    let pc = node(&mut t, NodeKind::Pc, "wiopc");
+    let link = t.add_link(pc, ap);
+    end(&mut t, link, pc).addrs = vec!["10.92.0.20/24".into()];
+    // En router blir inte trådlös av sig själv.
+    let r = node(&mut t, NodeKind::Router, "wior");
+    let link = t.add_link(r, ap);
+    assert!(wifi::set_radio(&mut t, link, true));
+    end(&mut t, link, r).addrs = vec!["10.92.0.2/24".into()];
+    let lan = node(&mut t, NodeKind::Pc, "wiolan");
+    cable(
+        &mut t,
+        (r, "eth0", Some("10.93.0.1/24")),
+        (lan, "eth0", Some("10.93.0.10/24")),
+    );
+    t.node_mut(r).unwrap().ns.forwarding = true;
+    t.node_mut(lan).unwrap().ns.gateway = "10.93.0.1".into();
+    t.node_mut(srv).unwrap().ns.gateway = "10.92.0.2".into();
+
+    let radios_before = radios();
+    let mut lab_ = Lab::new();
+    for p in [
+        natlabb::plan::build_plan(&t, &lab_.opts),
+        natlabb::plan::teardown_plan(&t),
+    ] {
+        for c in p.cmds() {
+            natlabb::allow::check(&c.argv).unwrap_or_else(|e| panic!("{:?}: {e}", c.argv));
+        }
+    }
+    lab_.apply(&t);
+    wait_for("öppet nät: dator och router når servern", || {
+        ping_ok("wiopc", "10.92.0.10").ok && ping_ok("wiolan", "10.92.0.10").ok
+    });
+    assert_eq!(status("wiopc", false).ssid.as_deref(), Some("natlabb"));
+    assert_eq!(status("wior", false).ssid.as_deref(), Some("natlabb"));
+    lab_.teardown();
+    wait_for_radios(radios_before);
+    assert!(!Path::new(wifi::RUN_DIR).exists());
 }

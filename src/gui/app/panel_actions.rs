@@ -73,6 +73,9 @@ impl App {
                     let pk = self.qemu_packages();
                     self.install_deps(pk);
                 }
+                InspectorAction::SelectLink(l) => {
+                    self.canvas.selection = Selection::Link(l);
+                }
                 InspectorAction::RemoveLink(l) => {
                     self.topo.remove_link(l);
                     self.canvas.selection = Selection::None;

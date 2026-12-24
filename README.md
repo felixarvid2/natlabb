@@ -1066,7 +1066,7 @@ Dra in en **Accesspunkt** från paletten, koppla en kabel till en switch och en 
 - Kanal 1-11 (2,4 GHz) eller 36, 40, 44, 48 (5 GHz), och eventuellt ett VLAN på kablarna för nätet.
 - Panelen visar anslutna datorer hos accesspunkten och datorns anslutning och signal. Med `natlabb mcp` sätts det med `set_device ap` och `set_interface wifi`.
 
-**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt hör bara varandra, så olika accesspunkter och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
+**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb tar bort korten innan datorernas namnrymder rivs (tar du själv bort en trådlös dators namnrymd flyttar kärnan det simulerade kortet till datorn tills accesspunkten rivs). Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt hör bara varandra, så olika accesspunkter och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
 
 Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ett SSID per accesspunkt, ingen roaming mellan accesspunkter, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktigt test i `tests/real_wifi.rs`.
 
@@ -1083,7 +1083,9 @@ Ta inte med någon standardgateway på kunden. Lösenord tomma i ritningen blir 
 
 **PPPoE-status** visar läget (ansluten, kopplar upp, inloggningen nekades), adressen, upptiden och loggen, och hos leverantören sessionerna. Med `natlabb mcp` sätts det med `set_device` och `pppoe` respektive `pppoe_server`.
 
-Gränser: vägspårningen och paketflödet räknar inte med PPPoE, bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
+Vägspårningen och paketflödet följer sessionen och säger varför den inte kommer upp (fel lösenord, okänt konto, ingen leverantör). Mallen **PPPoE mot en leverantör** (`natlabb template pppoe`) visar det.
+
+Gränser: bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
 
 ## Routingstabell, ARP och MAC-tabell
 
