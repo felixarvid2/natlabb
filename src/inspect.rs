@@ -472,6 +472,8 @@ pub struct IpsecLive {
     pub ike: u32,
     /// Antal CHILD-SA:er (ESP) som är installerade.
     pub child: u32,
+    /// Senaste orsaken i charons logg till att inloggningen misslyckades.
+    pub reason: Option<String>,
 }
 
 /// Nätets tillstånd just nu.
@@ -585,6 +587,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         let mut v = IpsecLive::default();
         if let Ok(o) = run(&argv) {
             v.running = true;
+            v.reason = crate::ipsec_cert::failure_reason(&o);
             for l in o.lines().map(str::trim) {
                 if l.contains("ESTABLISHED") && l.contains("IKEv") {
                     v.ike += 1;
@@ -592,6 +595,9 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 if l.contains("INSTALLED") && l.contains("ESP") {
                     v.child += 1;
                 }
+            }
+            if v.ike > 0 {
+                v.reason = None;
             }
         }
         live.ipsec.insert(n.name.clone(), v);
@@ -1041,7 +1047,8 @@ mod tests {
             IpsecLive {
                 running: true,
                 ike: 1,
-                child: 1
+                child: 1,
+                reason: None,
             }
         );
         // Svarar inte charon blir tillståndet "kör inte".

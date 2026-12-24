@@ -3,7 +3,7 @@
 use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
-    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, Mirror,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId, Mirror,
     MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
     Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
@@ -95,6 +95,12 @@ pub fn all() -> Vec<Template> {
             title: "VPN mellan två kontor",
             description: "Två VPN-gateways med en dator bakom var sin och en WireGuard-tunnel mellan gatewayerna.",
             build: vpn,
+        },
+        Template {
+            id: "ipsec-certifikat",
+            title: "IPsec med certifikat",
+            description: "Två kontor med en IPsec-tunnel där gatewayerna loggar in med certifikat från labbets egen CA.",
+            build: ipsec_certifikat,
         },
         Template {
             id: "overvakning",
@@ -890,6 +896,27 @@ fn vpn() -> Topology {
     t
 }
 
+/// Som mallen `vpn`, men med IPsec och certifikat.
+fn ipsec_certifikat() -> Topology {
+    let mut t = vpn();
+    for n in &mut t.nodes {
+        for s in &mut n.ns.services {
+            s.engine = ServiceEngine::Strongswan;
+            s.vpn_address.clear();
+            s.ipsec_auth = IpsecAuth::Certificate;
+        }
+    }
+    t.name = "IPsec med certifikat".into();
+    t.notes = "gw1 och gw2 bygger en IPsec-tunnel (IKEv2) mellan 10.60.1.0/24 och 10.60.2.0/24. \
+               De loggar in med certifikat: vid bygget skapar Nätlabb en egen CA för labbet och en \
+               nyckel och ett certifikat per gateway (identiteten gw1.natlabb respektive \
+               gw2.natlabb). Starta nätet och pinga 10.60.2.10 från pc1. Välj sedan utgånget, \
+               annan CA, spärrat eller fel identitet i inspektorn för en gateway, bygg om och kör \
+               Felsök nätet: ingen tunnel kommer upp, och orsaken står i fyndet."
+        .into();
+    t
+}
+
 /// Ett helt företagsnät med de nya enhetstyperna tillsammans. Trafiken från
 /// innernätet och DMZ går ut genom brandväggen fw1, IDS:en ids1 och
 /// Linux-routern rt1 (NAT) till internet. Filialkontoret nås genom en
@@ -1566,6 +1593,7 @@ mod tests {
                 "epost",
                 "brandvagg",
                 "vpn",
+                "ipsec-certifikat",
                 "overvakning",
                 "portsecurity",
                 "span",

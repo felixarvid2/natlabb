@@ -16,8 +16,8 @@ use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
     Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
-    LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
-    ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer,
+    Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::model::{Mirror, Snooping};
 use crate::netem;
@@ -347,6 +347,11 @@ pub enum Edit {
         /// Bara för en IPsec-gateway: krypteringsförslaget för IKE och ESP, t.ex.
         /// `aes256-sha256-modp2048`. Tom = standardförslaget.
         ipsec_proposal: Option<String>,
+        /// Bara för en IPsec-gateway: inloggningen, `psk` eller `certificate`.
+        ipsec_auth: Option<IpsecAuth>,
+        /// Bara för en IPsec-gateway med certifikat: `normal`, `expired`,
+        /// `wrong-ca`, `revoked` eller `wrong-identity`.
+        ipsec_cert: Option<IpsecCert>,
         /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
@@ -1199,6 +1204,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_vpn_gateway,
             ipsec_psk,
             ipsec_proposal,
+            ipsec_auth,
+            ipsec_cert,
             ospf,
             ospf_router_id,
             ospf_ifaces,
@@ -1223,7 +1230,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_targets,
         } => {
             let id = find_node(t, name)?;
-            let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
+            let ipsec_fields = ipsec_psk.is_some()
+                || ipsec_proposal.is_some()
+                || ipsec_auth.is_some()
+                || ipsec_cert.is_some();
             let kind = t.node(id).unwrap().kind;
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
@@ -2523,6 +2533,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(p) = ipsec_proposal {
                     s.ipsec_proposal = p.trim().to_string();
                     parts.push("krypteringsförslag".into());
+                }
+                if let Some(a) = ipsec_auth {
+                    s.ipsec_auth = *a;
+                    parts.push(format!("IPsec-inloggning ({})", a.label()));
+                }
+                if let Some(c) = ipsec_cert {
+                    s.ipsec_cert = *c;
+                    parts.push(format!("certifikat ({})", c.label()));
                 }
                 if dns_fields && (s.kind != ServiceKind::Dns || s.engine.kind() != ServiceKind::Dns) {
                     // DNS-fälten gör tjänsten till en DNS-server (Bind9) när
@@ -5724,6 +5742,39 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
+    }
+
+    #[test]
+    fn set_device_ipsec_certifikat() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "gw1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_auth": "certificate",
+                   "ipsec_cert": "wrong-ca"}),
+        )
+        .unwrap();
+        let s = &node(&t, "gw1").ns.services[0];
+        assert!(crate::ipsec::is_ipsec(s));
+        assert_eq!(s.ipsec_auth, IpsecAuth::Certificate);
+        assert_eq!(s.ipsec_cert, IpsecCert::WrongCa);
+        // Valen sparas, och standardvärdena syns inte i labbfilen.
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"ipsec_auth\":\"certificate\""), "{json}");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_auth": "psk", "ipsec_cert": "normal"}),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(
+            !json.contains("ipsec_auth") && !json.contains("ipsec_cert"),
+            "{json}"
+        );
     }
 
     #[test]

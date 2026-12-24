@@ -1026,6 +1026,8 @@ fn secret_name(key: &str) -> &'static str {
     match key {
         "password" | "db_password" => "lösenordet ändrat",
         "ipsec_psk" => "den delade nyckeln ändrad",
+        "ipsec_auth" => "IPsec-inloggningen ändrad",
+        "ipsec_cert" => "IPsec-certifikatet ändrat",
         "community" => "SNMP-communityn ändrad",
         "secret" | "radius_secret" => "RADIUS-hemligheten ändrad",
         "sql" => "SQL-texten ändrad",

@@ -924,6 +924,10 @@ fn service_details(s: &Service) -> Vec<String> {
             push("tunneladress", addr(&s.vpn_address).unwrap_or_default());
             push("nät", addrs(&s.vpn_networks));
             push("gateway", name(&s.vpn_gateway).unwrap_or_default());
+            if crate::ipsec::is_ipsec(s) && !s.ipsec_auth.is_psk() {
+                push("inloggning", s.ipsec_auth.label().to_string());
+                push("certifikat", s.ipsec_cert.label().to_string());
+            }
         }
         ServiceKind::Ids => {
             push("läge", s.ids_mode.label().to_string());

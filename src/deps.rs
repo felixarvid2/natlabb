@@ -273,7 +273,12 @@ static TOOLS: [Tool; 54] = [
         "kör RADIUS-server-tjänsten (FreeRADIUS) i labben",
         false,
     ),
-    tool("openssl", "openssl", "gör RADIUS-serverns certifikat", false),
+    tool(
+        "openssl",
+        "openssl",
+        "gör RADIUS-serverns och IPsec-gatewayernas certifikat",
+        false,
+    ),
     tool(
         "hostapd",
         "hostapd",

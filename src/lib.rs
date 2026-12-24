@@ -36,6 +36,7 @@ pub mod helper;
 pub mod ids;
 pub mod inspect;
 pub mod ipsec;
+pub mod ipsec_cert;
 pub mod journal;
 pub mod layout;
 pub mod ldap;

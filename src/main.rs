@@ -137,6 +137,15 @@ enum Command {
         #[arg(long)]
         live: bool,
     },
+    /// Visa en IPsec-gateways certifikat i det byggda nätet, och spara labbets CA-certifikat (kräver root).
+    IpsecCa {
+        file: PathBuf,
+        /// IPsec-gatewayn.
+        device: String,
+        /// Skriv CA-certifikatet (offentligt) till filen.
+        #[arg(long = "ut", value_name = "FIL")]
+        out: Option<PathBuf>,
+    },
     /// Visa byte och tappade paket per QoS-klass i det byggda nätet (kräver root).
     Qos { file: PathBuf },
     /// Mät hastigheten mellan två enheter i det byggda nätet med iperf3 (kräver root).
@@ -987,6 +996,32 @@ mod natlabb_cli {
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
             Command::Troubleshoot { file, live } => troubleshoot(&file, live),
+            Command::IpsecCa { file, device, out } => {
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb ipsec-ca FIL ENHET");
+                }
+                let t = Topology::load(&file)?;
+                let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
+                    bail!("Det finns ingen enhet som heter {device}.");
+                };
+                let Some(i) = natlabb::ipsec::service_index(n) else {
+                    bail!("{device} är ingen IPsec-gateway.");
+                };
+                let text = local_run(&natlabb::ipsec::list_sas_argv(&n.name, &n.ns.services[i], i))?;
+                let Some(c) = natlabb::ipsec_cert::cert_info(&text) else {
+                    bail!("{device} har inget certifikat. Välj inloggning med certifikat och bygg nätet.");
+                };
+                println!("Ämne: {}\nUtfärdare: {}", c.subject, c.issuer);
+                println!("Giltigt till: {}\nSHA-256: {}", c.not_after, c.fingerprint);
+                if let Some(why) = natlabb::ipsec_cert::failure_reason(&text) {
+                    println!("Senaste fel: {why}");
+                }
+                if let Some(path) = out {
+                    std::fs::write(&path, c.ca_pem)?;
+                    println!("CA-certifikatet sparat i {}.", path.display());
+                }
+                Ok(())
+            }
             Command::Qos { file } => {
                 if !is_root() {
                     bail!("Kör med sudo: sudo natlabb qos FIL");

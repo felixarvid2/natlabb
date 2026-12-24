@@ -40,15 +40,16 @@
 //! den (trafikväljarna, `local_ts` och `remote_ts`), och den andra sidans nät
 //! routas genom tunneln. Den med lägst nod-id kopplar upp sig (`start`), den
 //! andra svarar (`trap`). Autentisering sker med en förhandsdelad nyckel
-//! (`ipsec_psk`, annars skapar planen en slumpmässig per par vid varje bygge);
-//! certifikat stöds inte. Krypteringsförslaget (`ipsec_proposal`) gäller både
+//! (`ipsec_psk`, annars skapar planen en slumpmässig per par vid varje bygge)
+//! eller med certifikat (`ipsec_auth`, se `crate::ipsec_cert`). Krypteringsförslaget (`ipsec_proposal`) gäller både
 //! IKE och ESP och har ett säkert standardvärde (AES-256, SHA-256, MODP-2048).
 //! Nycklar och konfiguration sparas bara i tjänstekatalogen, aldrig i labbfilen
 //! eller i datorns `/etc`.
 
 use std::net::Ipv4Addr;
 
-use crate::model::{Link, Node, NodeId, Service, ServiceEngine, ServiceKind, Topology};
+use crate::ipsec_cert;
+use crate::model::{IpsecAuth, Link, Node, NodeId, Service, ServiceEngine, ServiceKind, Topology};
 use crate::vpn::{first_ipv4, networks, parse_cidr};
 
 /// Filen med strongSwans konfiguration.
@@ -209,6 +210,8 @@ pub struct Peer {
     pub psk: String,
     /// Den här sidan kopplar upp sig (`start`); annars svarar den (`trap`).
     pub initiator: bool,
+    /// Identiteterna (egen och den väntade) vid inloggning med certifikat.
+    pub cert_ids: Option<(String, String)>,
 }
 
 /// Namnet på en anslutning: nodens namn med bara bokstäver, siffror, `_` och `-`.
@@ -262,8 +265,14 @@ pub fn peers(t: &Topology, n: &Node, index: usize, keys: &[PairKey]) -> Vec<Peer
         else {
             continue;
         };
-        let Some(psk) = pair_psk(t, n.id, pn.id, keys) else {
-            continue;
+        let cert = s.ipsec_auth == IpsecAuth::Certificate;
+        let psk = if cert {
+            String::new()
+        } else {
+            let Some(psk) = pair_psk(t, n.id, pn.id, keys) else {
+                continue;
+            };
+            psk
         };
         seen.push(pn.id);
         out.push(Peer {
@@ -275,6 +284,12 @@ pub fn peers(t: &Topology, n: &Node, index: usize, keys: &[PairKey]) -> Vec<Peer
             remote_ts: selectors(&pn.ns.services[pi].vpn_networks, remote),
             psk,
             initiator: n.id < pn.id,
+            cert_ids: cert.then(|| {
+                (
+                    ipsec_cert::identity(&n.name, s),
+                    ipsec_cert::expected_identity(&pn.name),
+                )
+            }),
         });
     }
     out
@@ -312,6 +327,19 @@ pub fn strongswan_conf() -> String {
         .to_string()
 }
 
+/// Som `strongswan_conf`, men när gatewayn loggar in med certifikat: `swanctl`
+/// måste kunna läsa nycklarna, certifikaten och spärrlistan.
+fn strongswan_conf_for(s: &Service) -> String {
+    let conf = strongswan_conf();
+    if s.ipsec_auth != IpsecAuth::Certificate {
+        return conf;
+    }
+    conf.replace(
+        "load = pem pkcs1 openssl random nonce",
+        "load = pem pkcs1 pkcs8 pubkey x509 openssl random nonce",
+    )
+}
+
 /// swanctl-konfigurationen (`swanctl.conf`) för tjänst `index` på `n`: en
 /// IKEv2-anslutning med ett barn (ESP i tunnelläge) för varje peer.
 pub fn swanctl_conf(n: &Node, index: usize, peers: &[Peer]) -> String {
@@ -327,6 +355,22 @@ pub fn swanctl_conf(n: &Node, index: usize, peers: &[Peer]) -> String {
         node_comment(&n.name)
     );
     for p in peers {
+        let (local_auth, remote_auth) = match &p.cert_ids {
+            Some((own, other)) => (
+                format!(
+                    "            auth = pubkey\n            certs = {}\n            id = {own}\n",
+                    ipsec_cert::CERT_FILE
+                ),
+                format!(
+                    "            auth = pubkey\n            cacerts = {}\n            id = {other}\n",
+                    ipsec_cert::CA_FILE
+                ),
+            ),
+            None => (
+                format!("            auth = psk\n            id = {}\n", p.local),
+                format!("            auth = psk\n            id = {}\n", p.remote),
+            ),
+        };
         out.push_str(&format!(
             "    {conn} {{\n\
              \x20       version = 2\n\
@@ -335,12 +379,10 @@ pub fn swanctl_conf(n: &Node, index: usize, peers: &[Peer]) -> String {
              \x20       proposals = {proposal}\n\
              \x20       mobike = no\n\
              \x20       local {{\n\
-             \x20           auth = psk\n\
-             \x20           id = {local}\n\
+             {local_auth}\
              \x20       }}\n\
              \x20       remote {{\n\
-             \x20           auth = psk\n\
-             \x20           id = {remote}\n\
+             {remote_auth}\
              \x20       }}\n\
              \x20       children {{\n\
              \x20           {conn} {{\n\
@@ -361,7 +403,7 @@ pub fn swanctl_conf(n: &Node, index: usize, peers: &[Peer]) -> String {
         ));
     }
     out.push_str("}\nsecrets {\n");
-    for p in peers {
+    for p in peers.iter().filter(|p| p.cert_ids.is_none()) {
         out.push_str(&format!(
             "    ike-{conn} {{\n\
              \x20       id-1 = {local}\n\
@@ -418,7 +460,7 @@ pub fn setup_argv(t: &Topology, n: &Node, index: usize, keys: &[PairKey]) -> Vec
         setup_script().to_string(),
         SETUP_NAME.to_string(),
         dir.clone(),
-        crate::services::base64(&strongswan_conf()),
+        crate::services::base64(&strongswan_conf_for(&n.ns.services[index])),
         crate::services::base64(&conf),
     ]
 }
@@ -461,8 +503,14 @@ nsenter -t "$(cat "$d/service.pid")" -m swanctl --load-all >>"$d/error.log" 2>&1
 /// mountnamnrymd (`$1` är tjänstekatalogen).
 pub fn sas_script() -> &'static str {
     r#"#!/bin/sh
-# Nätlabb: listar IPsec-gatewayns SA:er.
-exec nsenter -t "$(cat "$1/service.pid")" -m swanctl --list-sas
+# Nätlabb: listar IPsec-gatewayns SA:er, certifikatet (bara offentliga delar)
+# och de senaste raderna om inloggningen.
+set -e
+nsenter -t "$(cat "$1/service.pid")" -m swanctl --list-sas
+grep -q 'auth = pubkey' "$1/swanctl/swanctl.conf" || exit 0
+openssl x509 -in "$1/swanctl/x509/gw.pem" -noout -subject -issuer -enddate -fingerprint -sha256 | sed 's/^/NATLABB-CERT /'
+sed 's/^/NATLABB-CA /' "$1/swanctl/x509ca/ca.pem"
+grep -E 'revoked|certificate invalid|certificate is not valid|no issuer certificate|constraint check|no matching peer config|verification failed|MAC mismatched|AUTHENTICATION_FAILED|NO_PROPOSAL_CHOSEN' "$1/run/charon.log" | tail -n 8 | sed 's/^/NATLABB-LOG /' || true
 "#
 }
 
@@ -510,7 +558,12 @@ pub fn list_sas_argv(node: &str, s: &Service, index: usize) -> Vec<String> {
 pub fn clean_output(output: &str) -> String {
     output
         .lines()
-        .filter(|l| !l.starts_with("plugin '") && !l.starts_with("opening directory") && !l.trim().is_empty())
+        .filter(|l| {
+            !l.starts_with("NATLABB-")
+                && !l.starts_with("plugin '")
+                && !l.starts_with("opening directory")
+                && !l.trim().is_empty()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -640,7 +693,11 @@ pub fn problems(t: &Topology, n: &Node, index: usize) -> Vec<String> {
         // Bara en av sidorna rapporterar de gemensamma problemen.
         if n.id < pn.id {
             let (a, b) = (s.ipsec_psk.trim(), ps.ipsec_psk.trim());
-            if psk_ok(a) && psk_ok(b) && a != b {
+            let psk = s.ipsec_auth == IpsecAuth::Psk && ps.ipsec_auth == IpsecAuth::Psk;
+            if let Some(why) = ipsec_cert::auth_problem((&n.name, s), (&pn.name, ps)) {
+                out.push(format!("Ingen tunnel mellan {} och {}: {why}.", n.name, pn.name));
+            }
+            if psk && psk_ok(a) && psk_ok(b) && a != b {
                 out.push(format!(
                     "{} och {} har olika förhandsdelade nycklar; nyckeln på {} används på båda \
                      sidorna.",
@@ -658,6 +715,19 @@ pub fn problems(t: &Topology, n: &Node, index: usize) -> Vec<String> {
                 ));
             }
         }
+    }
+    if s.ipsec_auth == IpsecAuth::Psk && !s.ipsec_cert.is_normal() {
+        out.push(format!(
+            "Certifikatvalet \"{}\" i {} har ingen verkan så länge inloggningen är delad nyckel.",
+            s.ipsec_cert.label(),
+            n.name
+        ));
+    }
+    if s.ipsec_auth == IpsecAuth::Certificate && crate::deps::find_in_path("openssl").is_none() {
+        out.push(format!(
+            "openssl saknas, så certifikaten för {} kan inte skapas.",
+            n.name
+        ));
     }
     if tunnels == 0 {
         out.push(format!(
@@ -831,6 +901,32 @@ mod tests {
             assert_eq!(c.matches('{').count(), c.matches('}').count());
         }
         assert_eq!(swanctl_conf(t.node(a).unwrap(), 0, &[]), "");
+    }
+
+    #[test]
+    fn certifikat_i_stallet_for_nyckel() {
+        let (mut t, a, b) = lab();
+        for id in [a, b] {
+            t.node_mut(id).unwrap().ns.services[0].ipsec_auth = IpsecAuth::Certificate;
+        }
+        // Ingen nyckel behövs, och ingen skrivs.
+        let p = peers(&t, t.node(a).unwrap(), 0, &[]);
+        let conf = swanctl_conf(t.node(a).unwrap(), 0, &p);
+        assert!(conf.contains("auth = pubkey") && conf.contains("certs = gw.pem"));
+        assert!(conf.contains("id = gw1.natlabb") && conf.contains("id = gw2.natlabb"));
+        assert!(conf.contains("cacerts = ca.pem"));
+        assert!(!conf.contains("secret = "), "{conf}");
+        assert_eq!(conf.matches('{').count(), conf.matches('}').count());
+        assert!(problems(&t, t.node(a).unwrap(), 0).is_empty() || !installed());
+        // Olika inloggning eller ett felaktigt certifikat varnar.
+        t.node_mut(b).unwrap().ns.services[0].ipsec_cert = crate::model::IpsecCert::Revoked;
+        let w = problems(&t, t.node(a.min(b)).unwrap(), 0).join("\n");
+        assert!(w.contains("spärrat"), "{w}");
+        t.node_mut(b).unwrap().ns.services[0].ipsec_auth = IpsecAuth::Psk;
+        let w = problems(&t, t.node(a.min(b)).unwrap(), 0).join("\n");
+        assert!(w.contains("delad nyckel"), "{w}");
+        let w = problems(&t, t.node(b).unwrap(), 0).join("\n");
+        assert!(w.contains("ingen verkan"), "{w}");
     }
 
     #[test]

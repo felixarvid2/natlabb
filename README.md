@@ -652,6 +652,8 @@ tjänst → IPsec** i inspektorn för att lägga till tjänsten och slå på vid
 }
 ```
 
+Inloggningen är en förhandsdelad nyckel (standard) eller certifikat, se nedan.
+
 IPsec har ingen tunneladress och inget tunnelgränssnitt. Gatewayernas adresser på kabeln är
 IKE-ändpunkterna, `vpn_networks` är näten bakom gatewayn (trafikväljarna, `local_ts` och
 `remote_ts`) och kärnan kapslar in trafiken mellan näten i ESP. En dator bakom den ena
@@ -671,10 +673,28 @@ andra svarar (`trap`).
 
 Autentiseringen är en **förhandsdelad nyckel** (`ipsec_psk`, 8-64 tecken). Är fältet tomt
 skapar planen en slumpmässig nyckel per par vid varje bygge; sätts den på båda sidorna gäller
-nyckeln på gatewayn med lägst id. Certifikat stöds inte. **Krypteringsförslaget**
+nyckeln på gatewayn med lägst id. **Krypteringsförslaget**
 (`ipsec_proposal`) gäller både IKE och ESP och är som standard `aes256-sha256-modp2048`
 (AES-256, SHA-256, Diffie-Hellman-grupp 14 med PFS). Nyckeln sparas bara i tjänstekatalogen
 (läsbar för root), aldrig i datorns `/etc`. Ändras en sida byggs båda sidorna om.
+
+**Certifikat** (`"ipsec_auth": "certificate"`, på båda gatewayerna): när nätet byggs skapar
+ett fast rootskript med `openssl` en egen CA för labbet och en nyckel (ECDSA P-256) och ett
+certifikat per gateway, med identiteten `<enhet>.natlabb` som SAN och IKE-ID (giltigt två år,
+CA:n tio). CA:ns privata nyckel raderas direkt efter utfärdandet. Gatewayens nyckel ligger
+bara i tjänstekatalogen (katalogen 0700, filen 0600) och finns aldrig i labbfilen, loggen,
+förhandsgranskningen, rapporten, ögonblicksbilder, export eller svar till en AI. Nyckel och
+CA skapas om vid varje bygge; en ändring av en IPsec-gateway bygger om alla, så att båda
+sidorna alltid har certifikat från samma CA. Nedrivningen tar bort dem.
+
+Med `ipsec_cert` får en gateway ett felaktigt certifikat, för att se vad som händer:
+`expired` (utgånget), `wrong-ca` (signerat av en annan CA), `revoked` (i CA:ns spärrlista,
+som båda sidorna läser) eller `wrong-identity` (utfärdat för `fel-<enhet>.natlabb`). Den andra
+sidan nekar inloggningen och ingen tunnel kommer upp. Valideringen och **Felsök nätet** säger
+varför, och inspektorn visar ämne, utfärdare, giltighetstid, fingeravtryck och orsaken ur
+charons logg. `natlabb ipsec-ca FIL ENHET [--ut ca.pem]` visar detsamma och sparar labbets
+CA-certifikat. Mallen `ipsec-certifikat` (`natlabb template ipsec-certifikat`) är ett färdigt
+exempel.
 
 Inspektorns IPsec-sektion har fälten nyckel, krypteringsförslag och **Nät bakom gatewayn**.
 Liveinfon visar en rad med antal IKE-SA och CHILD-SA och räknarna för trafiken (byte och
@@ -687,7 +707,7 @@ IP-paketet.
 
 Via CLI och MCP sätter `set_device` fälten `service_engine: "strongswan"`,
 `service_vpn_networks` (näten bakom gatewayn, samma fält som för de andra VPN-motorerna),
-`ipsec_psk` och `ipsec_proposal`.
+`ipsec_psk`, `ipsec_proposal`, `ipsec_auth` (`psk` eller `certificate`) och `ipsec_cert`.
 
 Programmen `swanctl` och `charon` (paketen `strongswan-swanctl` och `strongswan-charon`)
 måste vara installerade, annars varnar valideringen och ingen tunnel byggs; de är
@@ -1284,6 +1304,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | epost | Två e-postservrar med var sin domän, en DNS-server med MX-poster och en klient på en switch, nät 10.45.0.0/24 |
 | brandvagg | En brandvägg mellan ett innernät och en DMZ, med en webbserver i DMZ och en klient |
 | vpn | VPN mellan två kontor: två VPN-gateways (WireGuard) med en dator bakom var sin och en tunnel mellan gatewayerna |
+| ipsec-certifikat | IPsec med certifikat: två gateways med certifikat från labbets egen CA och en dator bakom var sin, se [IPsec](#ipsec-strongswan-ikev2) |
 | overvakning | En övervakning som frågar SNMP-agenterna på en router och en dator och larmar när en länk går ner |
 | portsecurity | Två datorer på en switch där varje port bara får använda en MAC-adress |
 | span | Portspegling till en IDS: en switch kopierar en dators trafik till en IDS utan adress, nät 10.70.0.0/24 |

@@ -104,6 +104,9 @@
 //!   skriver konfigurationen är fast och får bara en sådan katalog och
 //!   base64-kodat innehåll till `strongswan.conf` och `swanctl/swanctl.conf`.
 //!   Ett tredje fast skript listar SA:erna och får bara en tjänstekatalog.
+//!   Skriptet för certifikaten får för varje gateway en tjänstekatalog, en
+//!   identitet (`<namn>.natlabb`) och ett av fyra tillstånd; `openssl` får
+//!   inte köras direkt.
 //!   Skripten kör `mount --bind` och `nsenter` i charons egen mountnamnrymd,
 //!   så `swanctl`, `nsenter` och `mount` får aldrig köras direkt.
 //! - **IDS/IPS.** Suricata och Snort startas bara av ett fast skript som får
@@ -2501,6 +2504,7 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    IpsecPki,
     NtpSetup,
     NtpStart,
     NtpShow,
@@ -2667,6 +2671,12 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::IpsecSas,
+        );
+        add(
+            ["sh", "-c", crate::ipsec_cert::pki_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IpsecPki,
         );
         add(
             ["sh", "-c", crate::ntp::setup_script()]
@@ -3633,6 +3643,28 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 Ok(())
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
+        },
+        Script::IpsecPki => match rest {
+            [n, gws @ ..] if n == crate::ipsec_cert::PKI_NAME && !gws.is_empty() && gws.len() % 3 == 0 => {
+                for g in gws.chunks(3) {
+                    if !crate::services::dir_ok(&g[0]) {
+                        return Err(format!(
+                            "IPsec-gatewayns katalog {} ligger inte under {}",
+                            short(&g[0]),
+                            crate::services::RUN_DIR
+                        ));
+                    }
+                    if !crate::ipsec_cert::identity_ok(&g[1]) || !crate::ipsec_cert::state_ok(&g[2]) {
+                        return Err(
+                            "IPsec-certifikatskriptet fick en ogiltig identitet eller tillstånd".into(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                Err("IPsec-certifikatskriptet tar katalog, identitet och tillstånd för varje gateway".into())
+            }
         },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
@@ -6957,6 +6989,39 @@ mod tests {
             );
             all_ok("ipsec", &cmds);
         }
+    }
+
+    #[test]
+    fn ipsec_certificate_script_is_locked_down() {
+        let mut t = vpn_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.engine = crate::model::ServiceEngine::Strongswan;
+                s.ipsec_auth = crate::model::IpsecAuth::Certificate;
+            }
+        }
+        let pki = crate::ipsec_cert::pki_argv(&t, &|_| true);
+        assert_eq!(pki.len(), 4 + 2 * 3);
+        check_with(&pki, &fake()).unwrap();
+        for (i, v) in [
+            (3, "annat"),
+            (4, "/etc"),
+            (4, "/run/natlabb/svc/../../etc"),
+            (5, "a/CN=x.natlabb"),
+            (5, "gw1.example.com"),
+            (6, "normal; id"),
+        ] {
+            let mut bad = pki.clone();
+            bad[i] = v.into();
+            assert!(check(&bad).is_err(), "{i} {v}");
+        }
+        assert!(check(&pki[..6]).is_err(), "ofullständig gateway");
+        assert!(check(&pki[..4]).is_err(), "ingen gateway");
+        let mut bad = pki.clone();
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        deny("openssl genpkey -algorithm EC -out /etc/nyckel");
+        deny("openssl x509 -in /etc/ssl/private/x.key -noout -text");
     }
 
     #[test]
