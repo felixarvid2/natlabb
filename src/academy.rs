@@ -1815,7 +1815,6 @@ pub fn courses() -> Vec<Course> {
             ],
         },
         crate::company::course(),
-        crate::academy_sakerhet::course(),
         Course {
             id: "ospf".into(),
             title: "6. Dynamisk routing".into(),
@@ -1976,6 +1975,7 @@ pub fn courses() -> Vec<Course> {
                 ),
             ],
         },
+        crate::academy_sakerhet::course(),
     ]
 }
 

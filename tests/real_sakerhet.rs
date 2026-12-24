@@ -31,6 +31,11 @@ fn holds(goal: &Goal, t: &Topology) -> bool {
             let argv = ["ip", "netns", "exec", &ns, "ping", "-c", "2", "-W", "1", &ip];
             run(&argv).ok == *expect
         }
+        // Skyddet i ritningen avgörs inte här, bara det som mäts i nätet.
+        Goal::AllOf(all) => all
+            .iter()
+            .filter(|g| !matches!(g, Goal::SnoopingOn { .. } | Goal::PortLocked { .. }))
+            .all(|g| holds(g, t)),
         _ => academy::live_check(goal, t, &checked),
     }
 }

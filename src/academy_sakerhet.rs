@@ -186,10 +186,19 @@ fn snooping(untrusted: &str) -> Goal {
     }
 }
 
+fn locked() -> Goal {
+    Goal::PortLocked {
+        switch: "sw1".into(),
+        port: "v-skrivare".into(),
+        mac: PRINTER_MAC.into(),
+    }
+}
+
+/// De levande målen kräver också skyddet: utan det kan rätt enhet råka svara först.
 pub fn course() -> Course {
     Course {
         id: ID.into(),
-        title: "Säkerhet".into(),
+        title: "7. Säkerhet".into(),
         summary: "Skydda nätet mot en felinställd eller obehörig enhet.".into(),
         coming_soon: false,
         lessons: vec![
@@ -215,10 +224,13 @@ pub fn course() -> Course {
                         "sak-1.t2",
                         "pc1 ska få gatewayen 10.84.0.1 av DHCP i det byggda nätet.",
                         "Bygg nätet (eller ändringen) och tryck på kontrollera igen.",
-                        Goal::LiveGateway {
-                            client: "pc1".into(),
-                            gateway: "10.84.0.1".into(),
-                        },
+                        Goal::AllOf(vec![
+                            snooping("v-extra"),
+                            Goal::LiveGateway {
+                                client: "pc1".into(),
+                                gateway: "10.84.0.1".into(),
+                            },
+                        ]),
                         "Med snooping påslaget kastas svaren från extra, och pc1 begär en ny adress.",
                         None,
                     ),
@@ -247,11 +259,14 @@ pub fn course() -> Course {
                         "sak-2.t2",
                         "pc1 ska ha routerns MAC-adress för 10.85.0.1 i det byggda nätet.",
                         "Bygg ändringen och kontrollera igen.",
-                        Goal::LiveArp {
-                            client: "pc1".into(),
-                            ip: "10.85.0.1".into(),
-                            owner: "r".into(),
-                        },
+                        Goal::AllOf(vec![
+                            snooping("v-skrivare"),
+                            Goal::LiveArp {
+                                client: "pc1".into(),
+                                ip: "10.85.0.1".into(),
+                                owner: "r".into(),
+                            },
+                        ]),
                         "Skrivarens ARP om routerns adress kastas på den obetrodda porten.",
                         None,
                     ),
@@ -273,11 +288,7 @@ pub fn course() -> Course {
                         "sak-3.t1",
                         "Begränsa porten v-skrivare till skrivarens MAC-adress, högst en adress.",
                         "Markera kabeln till gast och öppna port security på switchens sida.",
-                        Goal::PortLocked {
-                            switch: "sw1".into(),
-                            port: "v-skrivare".into(),
-                            mac: PRINTER_MAC.into(),
-                        },
+                        locked(),
                         &format!(
                             "Slå på port security på v-skrivare med högst 1 adress och tillåt {PRINTER_MAC}."
                         ),
@@ -287,11 +298,14 @@ pub fn course() -> Course {
                         "sak-3.t2",
                         "gast ska inte nå pc1 i det byggda nätet.",
                         "Bygg ändringen och kontrollera igen.",
-                        Goal::LivePing {
-                            from: "gast".into(),
-                            to: "pc1".into(),
-                            expect: false,
-                        },
+                        Goal::AllOf(vec![
+                            locked(),
+                            Goal::LivePing {
+                                from: "gast".into(),
+                                to: "pc1".into(),
+                                expect: false,
+                            },
+                        ]),
                         "Med port security släpps ingen annan MAC-adress in på porten.",
                         None,
                     ),
@@ -299,11 +313,14 @@ pub fn course() -> Course {
                         "sak-3.t3",
                         "pc1 ska fortfarande nå servern i det byggda nätet.",
                         "Skyddet ska bara gälla porten till gast.",
-                        Goal::LivePing {
-                            from: "pc1".into(),
-                            to: "server".into(),
-                            expect: true,
-                        },
+                        Goal::AllOf(vec![
+                            locked(),
+                            Goal::LivePing {
+                                from: "pc1".into(),
+                                to: "server".into(),
+                                expect: true,
+                            },
+                        ]),
                         "Vanlig trafik påverkas inte.",
                         None,
                     ),
@@ -318,6 +335,29 @@ mod tests {
     use super::*;
     use crate::academy::{self, GoalStatus, apply_solution, evaluate};
     use crate::validate;
+
+    #[test]
+    fn ett_bra_svar_utan_skydd_racker_inte() {
+        for l in &course().lessons {
+            let t = l.start_topology();
+            for task in &l.tasks {
+                // Alla prov i det byggda nätet går som uppgiften vill.
+                let mut answers = std::collections::BTreeMap::new();
+                let (mut pings, mut live) = (Vec::new(), Vec::new());
+                academy::pings_needed(&task.goal, &mut pings);
+                academy::live_needed(&task.goal, &mut live);
+                answers.extend(live.iter().map(|g| (academy::live_key(g), true)));
+                answers.extend(pings.iter().map(|(a, b)| (academy::ping_key(a, b), a != "gast")));
+                let env = academy::Env {
+                    topo: &t,
+                    live: None,
+                    pings: &answers,
+                };
+                let st = academy::evaluate_env(&task.goal, &env);
+                assert!(matches!(st, GoalStatus::NotYet(_)), "{}: {st:?}", task.id);
+            }
+        }
+    }
 
     #[test]
     fn olosta_fran_borjan_och_losta_med_skyddet() {
@@ -368,9 +408,15 @@ mod tests {
 
     #[test]
     fn levande_mal_tolkar_utdata() {
+        // Målet i nätet, utan kravet på skyddet i ritningen.
+        let live = |l: &Lesson| {
+            let mut out = Vec::new();
+            academy::live_needed(&l.tasks[1].goal, &mut out);
+            out.remove(0)
+        };
         let c = course();
         let dhcp = c.lessons[0].start_topology();
-        let goal = &c.lessons[0].tasks[1].goal;
+        let goal = &live(&c.lessons[0]);
         let route = |out: &'static str| move |_: Vec<String>| Some(out.to_string());
         assert!(academy::live_check(
             goal,
@@ -385,7 +431,7 @@ mod tests {
         assert!(!academy::live_check(goal, &dhcp, &route("")));
 
         let arp = c.lessons[1].start_topology();
-        let goal = &c.lessons[1].tasks[1].goal;
+        let goal = &live(&c.lessons[1]);
         let answer = |seen: &'static str| {
             move |argv: Vec<String>| {
                 assert_eq!(crate::allow::check(&argv), Ok(()), "{argv:?}");
