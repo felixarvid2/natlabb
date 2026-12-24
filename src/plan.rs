@@ -30,6 +30,8 @@ use crate::portsecurity;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
+use crate::snoop;
+use crate::span;
 use crate::stp;
 use crate::syslog;
 use crate::vpn;
@@ -795,6 +797,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Switchar och bryggor", c));
 
+    // Snoopingens spärr på Linuxbryggorna finns innan portarna kopplas in.
+    // Skriptet ersätter tabellen i ett svep, så en port är aldrig öppen.
+    let c = phys
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Switch && snoop::applies(n) && sel.snoops(n.id))
+        .map(|n| cmd(&["nft", &snoop::nft_script(phys, n)]))
+        .collect();
+    steps.extend(step(SNOOP_STEP, c));
+
     // 802.1X-portarna spärras innan kablarna kopplas in, även om inloggningen
     // inte kan startas.
     if sel.dot1x {
@@ -1233,6 +1245,21 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Port Security", c));
 
+    // Snoopingens flöden i Open vSwitch och tjänsten som lär sig bindningarna,
+    // innan DHCP-klienterna startar.
+    let mut c = Vec::new();
+    for n in phys
+        .nodes
+        .iter()
+        .filter(|n| snoop::applies(n) && sel.snoops(n.id))
+    {
+        if n.kind == NodeKind::OvsSwitch {
+            c.extend(snoop::ovs_argv(phys, n).into_iter().map(cmd_v));
+        }
+        c.push(cmd_v(snoop::start_argv(&snoop::config(phys, n))));
+    }
+    steps.extend(step(SNOOP_STEP, c));
+
     // Portarna mellan MLAG-switcharna slutar lära sig adresser, och vakten
     // startar när bonden och bryggorna finns.
     if sel.mlag {
@@ -1624,6 +1651,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         steps.extend(step("802.1X-inloggning", clients));
     }
 
+    // Portspeglingen efter 802.1X, som använder samma `clsact`-kö på porten.
+    steps.extend(step("Portspegling", span_up(phys, sel)));
+
     // Klientinställningarna sist, när alla servrar är igång.
     let mut c = Vec::new();
     for n in t
@@ -1655,6 +1685,47 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         steps,
         restore: Vec::new(),
     }
+}
+
+/// Speglingen på de switchar `sel` pekar ut, och lyssnarportarna bakom den.
+fn span_up(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.mirrors(n.id)) {
+        for (argv, ignore) in span::up(t, n) {
+            let x = cmd_v(argv);
+            c.push(if ignore { ign(x) } else { x });
+        }
+        for (id, iface) in span::taps(t, n) {
+            let ns = t.node(id).and_then(|n| n.netns());
+            for (argv, ignore) in span::tap_commands(&iface, t.ipv6_on(id), true) {
+                let x = in_ns_v(ns, argv);
+                c.push(if ignore { ign(x) } else { x });
+            }
+        }
+    }
+    c
+}
+
+/// Tar bort speglingen. Lyssnarportarna på noder som ligger kvar ställs
+/// tillbaka.
+fn span_down(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.mirrors(n.id)) {
+        let shared: Vec<String> = dot1x::port_devices(t, n)
+            .into_iter()
+            .flat_map(|p| p.devs)
+            .collect();
+        for (argv, _) in span::down(t, n, &shared) {
+            c.push(ign(cmd_v(argv)));
+        }
+        for (id, iface) in span::taps(t, n).into_iter().filter(|x| !sel.node(x.0)) {
+            let ns = t.node(id).and_then(|n| n.netns());
+            for (argv, _) in span::tap_commands(&iface, t.ipv6_on(id), false) {
+                c.push(ign(in_ns_v(ns, argv)));
+            }
+        }
+    }
+    c
 }
 
 /// Regelverken som spärrar 802.1X-portarna i switchar av slaget `kind`.
@@ -1929,6 +2000,8 @@ fn ovs_add_bond(
     a
 }
 
+/// Steget för DHCP snooping och ARP-inspektion.
+const SNOOP_STEP: &str = "DHCP snooping och ARP-inspektion";
 const NETEM_STEP: &str = "Kabelegenskaper";
 const QOS_STEP: &str = "QoS";
 
@@ -2122,6 +2195,10 @@ struct Sel {
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
     mlag: bool,
+    /// Switchar vars DHCP snooping byggs om (`None` = alla).
+    snoop: Option<HashSet<NodeId>>,
+    /// Switchar vars portspegling byggs om (`None` = alla).
+    span: Option<HashSet<NodeId>>,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
 }
@@ -2140,8 +2217,16 @@ impl Sel {
             rstp: HashSet::new(),
             dot1x: true,
             mlag: true,
+            snoop: None,
+            span: None,
             vrrp: HashSet::new(),
         }
+    }
+    fn snoops(&self, id: NodeId) -> bool {
+        self.snoop.as_ref().is_none_or(|s| s.contains(&id))
+    }
+    fn mirrors(&self, id: NodeId) -> bool {
+        self.span.as_ref().is_none_or(|s| s.contains(&id))
     }
     fn node(&self, id: NodeId) -> bool {
         self.nodes.as_ref().is_none_or(|s| s.contains(&id))
@@ -2195,6 +2280,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 }
                 // 802.1X byggs om för sig nedan, inte switchen.
                 o2.switch.dot1x = n.switch.dot1x.clone();
+                // Portspeglingen byggs om för sig.
+                o2.switch.mirrors = n.switch.mirrors.clone();
+                // Snoopingen byggs om för sig.
+                o2.switch.snooping = n.switch.snooping.clone();
                 // Börjar eller slutar noden använda IPv6 ska sysctl och brandvägg
                 // sättas om, så noden byggs om.
                 // Routingen startas om nedan om konfigurationen ändras, inte noden.
@@ -2429,6 +2518,56 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 .any(|l| in_mlag(t, l.a.node) || in_mlag(t, l.b.node))
         });
 
+    // Speglingen byggs om när sessionerna ändras, när en kabel till switchen
+    // byts, eller när 802.1X (som delar köerna) byggs om.
+    let mut mirrored: HashSet<NodeId> = HashSet::new();
+    for n in old.nodes.iter().chain(new.nodes.iter()) {
+        let sw = |t: &Topology| t.node(n.id).map(|n| span::signature(t, n));
+        let has = |t: &Topology| t.node(n.id).is_some_and(|n| !n.switch.mirrors.is_empty());
+        if !(has(old) || has(new)) {
+            continue;
+        }
+        let shares = dot1x_changed
+            && [old, new]
+                .iter()
+                .any(|t| t.node(n.id).is_some_and(|n| !dot1x::ports(t, n).is_empty()));
+        let cables = [old, new].iter().any(|t| {
+            t.links_of(n.id).any(|l| dl.contains(&l.id))
+                || t.node(n.id)
+                    .is_some_and(|n| span::taps(t, n).iter().any(|x| dn.contains(&x.0)))
+        });
+        if sw(old) != sw(new) || shares || cables || dn.contains(&n.id) {
+            mirrored.insert(n.id);
+        }
+    }
+
+    // Snoopingen byggs om när det som byggs ändras, eller när en kabel till
+    // switchen byts. Klienter bakom en port som blir obetrodd begär en ny
+    // adress, så att tjänsten ser svaret.
+    let mut snooped: HashSet<NodeId> = HashSet::new();
+    for n in old.nodes.iter().chain(new.nodes.iter()) {
+        let has = |t: &Topology| t.node(n.id).is_some_and(snoop::applies);
+        if !(has(old) || has(new)) {
+            continue;
+        }
+        let sig = |t: &Topology| t.node(n.id).map(|n| snoop::signature(t, n));
+        let cables = [old, new]
+            .iter()
+            .any(|t| t.links_of(n.id).any(|l| dl.contains(&l.id)));
+        if sig(old) == sig(new) && !cables && !dn.contains(&n.id) {
+            continue;
+        }
+        snooped.insert(n.id);
+        let ports = |t: &Topology| t.node(n.id).map(|n| snoop::ports(t, n));
+        if ports(old) != ports(new) {
+            dhcp_changed.extend(
+                snoop::clients(new, n.id)
+                    .into_iter()
+                    .filter(|id| !dn.contains(id)),
+            );
+        }
+    }
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -2443,6 +2582,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
+            snoop: Some(snooped.clone()),
+            span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -2471,6 +2612,16 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             }
         }
     }
+    // Snoopingen på en switch som behåller den ersätts av bygget: tabellen i
+    // ett svep, och tjänsten startas om med sina bindningar kvar.
+    for n in new
+        .nodes
+        .iter()
+        .filter(|n| snoop::applies(n) && !dn.contains(&n.id))
+    {
+        kept.push(snoop::stop_argv(n.id));
+        kept.push(cmd(&["nft", &format!("delete table bridge {}", snoop::table_name(n.id))]).argv);
+    }
     for s in &mut down.steps {
         s.cmds.retain(|c| !kept.contains(&c.argv));
     }
@@ -2489,6 +2640,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp: rstp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
+            snoop: Some(snooped.clone()),
+            span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
         },
     );
@@ -2525,6 +2678,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             rstp,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
+            snoop: Some(snooped),
+            span: Some(mirrored),
             vrrp: vrrp_changed,
         },
     )
@@ -2558,6 +2713,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let logical = bond::logical(phys);
     let t: &Topology = &logical;
     let dirty = |id: NodeId| sel.node(id);
+
+    // Speglingen först, medan köerna och portarna finns kvar.
+    steps.extend(step("Portspegling", span_down(phys, sel)));
 
     // MLAG-vakterna innan något annat försvinner.
     if sel.mlag {
@@ -2732,6 +2890,25 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Open vSwitch", c));
+
+    // Snoopingtjänsten stoppas och reglerna tas bort innan portarna försvinner.
+    let mut c = Vec::new();
+    for n in phys
+        .nodes
+        .iter()
+        .filter(|n| snoop::applies(n) && sel.snoops(n.id))
+    {
+        c.push(ign(cmd_v(snoop::stop_argv(n.id))));
+        if n.kind == NodeKind::Switch {
+            c.push(ign(cmd(&[
+                "nft",
+                &format!("delete table bridge {}", snoop::table_name(n.id)),
+            ])));
+        } else if !dirty(n.id) {
+            c.push(ign(cmd_v(snoop::ovs_clear_argv(&n.name))));
+        }
+    }
+    steps.extend(step(SNOOP_STEP, c));
 
     // Vakterna stoppas och port security-reglerna tas bort innan bryggan och
     // portarna försvinner. Katalogen med pid-filer tas bort när switchen rivs.
@@ -3401,6 +3578,118 @@ mod tests {
                 && c.argv[0] == "nft"
                 && c.argv[1].starts_with("add table bridge"))
         );
+    }
+
+    #[test]
+    fn snooping_byggs_om_utan_att_switchen_rivs() {
+        let mut t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "dhcp")
+            .map(|x| (x.build)())
+            .unwrap();
+        let sw = t.nodes.iter().find(|n| n.kind.is_switch()).unwrap().id;
+        t.node_mut(sw).unwrap().kind = NodeKind::Switch;
+        let off = t.clone();
+        let trusted = crate::snoop::suggest(&t, sw);
+        t.node_mut(sw).unwrap().switch.snooping = Some(crate::model::Snooping {
+            trusted,
+            rate_limit: None,
+        });
+        let opts = PlanOptions::default();
+        let lines = |p: Plan| p.cmds().map(|c| cmd_line(&c.argv)).collect::<Vec<_>>();
+        let all = lines(build_plan(&t, &opts));
+        let at = |s: &str| {
+            all.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}: {all:#?}"))
+        };
+        // Spärren före portarna, tjänsten före DHCP-klienterna.
+        assert!(at("table bridge natlabb_snoop_") < at(" master "));
+        assert!(at("snoopd start") < at("dhclient"));
+        let on = lines(diff_plan(&off, &t, &opts));
+        assert!(on.iter().any(|l| l.contains("snoopd start")), "{on:#?}");
+        assert!(on.iter().any(|l| l.contains("dhclient")), "{on:#?}");
+        let gone = lines(diff_plan(&t, &off, &opts));
+        assert!(gone.iter().any(|l| l.contains("snoopd stop")), "{gone:#?}");
+        assert!(
+            gone.iter()
+                .any(|l| l.contains("delete table bridge natlabb_snoop_")),
+            "{gone:#?}"
+        );
+        for v in [&on, &gone] {
+            assert!(
+                !v.iter()
+                    .any(|l| l.contains("ip link add") || l.contains("ip link del")),
+                "{v:#?}"
+            );
+        }
+        // En betrodd port till: tabellen ersätts, tjänsten stoppas aldrig.
+        let mut more = t.clone();
+        more.node_mut(sw)
+            .unwrap()
+            .switch
+            .snooping
+            .as_mut()
+            .unwrap()
+            .rate_limit = Some(10);
+        let v = lines(diff_plan(&t, &more, &opts));
+        assert!(v.iter().any(|l| l.contains("snoopd start")), "{v:#?}");
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("snoopd stop") || l.starts_with("nft 'delete table")),
+            "{v:#?}"
+        );
+    }
+
+    #[test]
+    fn portspegling_byggs_om_utan_att_switchen_rivs() {
+        let t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "span")
+            .map(|x| (x.build)())
+            .unwrap();
+        let mut off = t.clone();
+        off.nodes.iter_mut().for_each(|n| n.switch.mirrors.clear());
+        let opts = PlanOptions::default();
+        let lines = |p: Plan| p.cmds().map(|c| cmd_line(&c.argv)).collect::<Vec<_>>();
+        let all = lines(build_plan(&t, &opts));
+        let at = |s: &str| {
+            all.iter()
+                .position(|l| l.contains(s))
+                .unwrap_or_else(|| panic!("{s}"))
+        };
+        assert!(at("master br0") < at("mirred egress mirror dev v-ids1"));
+        assert!(
+            all.iter()
+                .any(|l| l.contains("ip netns exec ids1 ip link set eth0 arp off promisc on"))
+        );
+        // Av: filtren och spärren tas bort, ingen kabel eller brygga rörs.
+        let v = lines(diff_plan(&t, &off, &opts));
+        assert!(
+            v.iter().any(|l| l.contains("tc filter del dev v-pc1 ingress")),
+            "{v:#?}"
+        );
+        assert!(
+            v.iter().any(|l| l.contains("tc qdisc del dev v-pc1 clsact")),
+            "{v:#?}"
+        );
+        assert!(
+            v.iter().any(|l| l.contains("delete table bridge natlabb_span_")),
+            "{v:#?}"
+        );
+        assert!(v.iter().any(|l| l.contains("arp on promisc off")), "{v:#?}");
+        assert!(
+            !v.iter()
+                .any(|l| l.contains("ip link add") || l.contains("ip link del")),
+            "{v:#?}"
+        );
+        // Oförändrad spegling rörs inte.
+        assert!(lines(diff_plan(&t, &t, &opts)).is_empty());
+        // En ombyggd källkabel får filtren igen.
+        let mut new = t.clone();
+        new.links[0].a.iface.mtu = Some(1400);
+        let v = lines(diff_plan(&t, &new, &opts));
+        assert!(v.iter().any(|l| l.contains("tc filter add dev v-pc1")), "{v:#?}");
     }
 
     #[test]

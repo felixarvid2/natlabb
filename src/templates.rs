@@ -3,9 +3,9 @@
 use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
-    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, NodeId, NodeKind,
-    PortSecurity, PortSecurityAction, RaServer, Route, Service, ServiceEngine, ServiceKind, SubIface,
-    Topology, VlanMode, Vxlan, Zone,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, Mirror,
+    MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
+    Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
 use crate::qos::{Qos, QosClass, QosMatch, QosProto};
 
@@ -107,6 +107,12 @@ pub fn all() -> Vec<Template> {
             title: "Port security på en switch",
             description: "Två datorer på en switch där varje port bara får använda en MAC-adress.",
             build: portsecurity,
+        },
+        Template {
+            id: "span",
+            title: "Portspegling till en IDS",
+            description: "En switch speglar två datorers trafik till en IDS som lyssnar på en egen port.",
+            build: span,
         },
         Template {
             id: "dot1x",
@@ -1121,6 +1127,40 @@ fn dot1x() -> Topology {
     t
 }
 
+/// En switch som speglar pc1:s trafik till en IDS som inte har någon adress.
+fn span() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
+    let a = node(&mut t, NodeKind::Pc, "pc1", [160.0, 360.0]);
+    let b = node(&mut t, NodeKind::Pc, "pc2", [400.0, 360.0]);
+    let ids = t.add_appliance(Appliance::Ids, [640.0, 360.0]);
+    t.node_mut(ids).unwrap().name = "ids1".into();
+    for (n, addr) in [
+        (a, Some("10.70.0.10/24")),
+        (b, Some("10.70.0.20/24")),
+        (ids, None),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", addr);
+    }
+    t.node_mut(sw).unwrap().switch.mirrors = vec![Mirror {
+        sources: vec![MirrorSource {
+            port: "v-pc1".into(),
+            direction: MirrorDirection::Both,
+        }],
+        target: "v-ids1".into(),
+        keep_traffic: false,
+    }];
+    t.name = "Portspegling till en IDS".into();
+    t.notes = "br0 kopierar allt pc1 skickar och får till porten mot ids1, som lyssnar där utan \
+               adress. Pinga 10.70.0.20 från pc1 och öppna larmen i tjänsten på ids1: pingen går \
+               inte genom ids1 men larmar ändå. Målporten bär bara kopiorna."
+        .into();
+    t
+}
+
 fn portsecurity() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
@@ -1528,6 +1568,7 @@ mod tests {
                 "vpn",
                 "overvakning",
                 "portsecurity",
+                "span",
                 "dot1x",
                 "bond",
                 "mlag",

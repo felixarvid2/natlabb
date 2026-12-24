@@ -70,7 +70,7 @@ static TOOLS: [Tool; 54] = [
     tool(
         "nft",
         "nftables",
-        "brandväggsregler i routrar och datorer, och RSTP på Linuxbryggor",
+        "brandväggsregler i routrar och datorer, och spärrar på switchar (RSTP, DHCP snooping m.m.)",
         false,
     ),
     tool(

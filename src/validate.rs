@@ -98,6 +98,12 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
     check_qos(t, &mut out);
+    for (node, severity, message) in crate::span::problems(t)
+        .into_iter()
+        .chain(crate::snoop::problems(t))
+    {
+        push(&mut out, severity, Some(node), None, message);
+    }
     // Resten ser varje bond som en enda kabel.
     let logical = bond::logical(t);
     let t: &Topology = &logical;
@@ -2808,7 +2814,9 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     }
 
     // Adressen kan också ligga på ett VLAN-undergränssnitt; de ingår i `addrs`.
-    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() && !has_dhcp {
+    // En enhet som bara lyssnar på en speglad port behöver ingen adress.
+    let listens = ifnames.iter().all(|i| crate::span::on_mirror(t, id, i));
+    if n.kind != NodeKind::Host && addrs.is_empty() && !ifnames.is_empty() && !has_dhcp && !listens {
         warning(
             out,
             Some(id),

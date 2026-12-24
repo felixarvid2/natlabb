@@ -443,13 +443,19 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
-    // Det här programmet självt, bara som RSTP-tjänsten och bara på datorn.
+    // Det här programmet självt, bara som RSTP- eller snoopingtjänsten och bara
+    // på datorn.
     if *first == crate::rstpd::exe() {
-        return match argv.get(1) {
-            Some(c) if c == crate::rstpd::COMMAND && !ctx.in_ns && crate::rstpd::args_ok(&argv[2..]) => {
-                Ok(())
-            }
-            _ => Err("natlabb får bara köras som RSTP-tjänsten med planens argument".into()),
+        let ok = !ctx.in_ns
+            && match argv.get(1) {
+                Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
+                Some(c) if c == crate::snoop::COMMAND => crate::snoop::args_ok(&argv[2..]),
+                _ => false,
+            };
+        return if ok {
+            Ok(())
+        } else {
+            Err("natlabb får bara köras som RSTP- eller snoopingtjänsten med planens argument".into())
         };
     }
     let prog = prog_name(first)?;
@@ -1066,6 +1072,13 @@ fn bridge_vlan(ctx: Ctx, args: &[String]) -> R {
 // ---------------------------------------------------------------- Open vSwitch och WireGuard
 
 fn ovs_vsctl(ctx: Ctx, args: &[String]) -> R {
+    // Portspeglingens `Mirror`-poster: exakt planens form.
+    if let Some((br, ports)) = crate::span::parse_ovs(args) {
+        protect(ctx, &br, "ovs-vsctl")?;
+        return ports
+            .iter()
+            .try_for_each(|p| protect_attach(ctx, p, "portspeglingen"));
+    }
     for seg in args.split(|a| a == "--") {
         let mut s = seg;
         while let Some(f) = s.first() {
@@ -1192,7 +1205,7 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             };
             need_name("Bryggan", br)?;
             protect(ctx, br, "ovs-ofctl add-flow")?;
-            if crate::dot1x::flow_ok(flow) {
+            if crate::dot1x::flow_ok(flow) || crate::snoop::flow_ok(flow) {
                 return Ok(());
             }
             ovs_flow(flow)
@@ -1206,7 +1219,13 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             need_name("Bryggan", br)?;
             protect(ctx, br, "ovs-ofctl del-flows")?;
             match flow {
-                Some(f) if ovs_clear_flow(f) || crate::dot1x::flow_filter_ok(f) => Ok(()),
+                Some(f)
+                    if ovs_clear_flow(f)
+                        || crate::dot1x::flow_filter_ok(f)
+                        || *f == crate::snoop::clear_filter() =>
+                {
+                    Ok(())
+                }
                 Some(_) => Err("ovs-ofctl del-flows får bara ta bort Nätlabbs flöden (kaka \
                      `cookie=0x4e41544c00000000/0xffffffff00000000`)"
                     .into()),
@@ -1216,6 +1235,10 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
             }
         }
         // Läsa flöden ändrar inget (liveinfon använder det).
+        "--names" => match rest {
+            [d, br] if d == "dump-flows" => need_name("Bryggan", br),
+            _ => Err("ovs-ofctl --names får bara visa en bryggas flöden".into()),
+        },
         "dump-flows" => match rest {
             [br] => need_name("Bryggan", br),
             _ => Err("ovs-ofctl dump-flows tar en brygga".into()),
@@ -1598,6 +1621,20 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
                 .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
                 .is_some_and(is_num)
         {
+            return Ok(());
+        }
+        // Portspeglingens spärr av målportarna.
+        if let Some(ports) = crate::span::parse_script(script) {
+            return ports.iter().try_for_each(|p| protect(ctx, p, "portspeglingen"));
+        }
+        if crate::span::delete_ok(script) {
+            return Ok(());
+        }
+        // DHCP snooping och ARP-inspektion.
+        if let Some(ports) = crate::snoop::parse_script(script) {
+            return ports.iter().try_for_each(|p| protect(ctx, p, "DHCP snooping"));
+        }
+        if crate::snoop::delete_ok(script) {
             return Ok(());
         }
         return host_bridge_table(script);
@@ -2160,6 +2197,43 @@ fn tc(ctx: Ctx, args: &[String]) -> R {
                 protect(ctx, dev, "tc filter add")?;
             }
             Ok(())
+        }
+        // Portspeglingen: kopior från en ports ingång eller utgång.
+        [
+            "filter",
+            "add",
+            "dev",
+            from,
+            "ingress" | "egress",
+            "pref",
+            crate::span::PREF,
+            "matchall",
+            actions @ ..,
+        ] if !actions.is_empty() => {
+            need_name("Gränssnittet", from)?;
+            protect(ctx, from, "tc filter add")?;
+            let mut rest = actions;
+            while !rest.is_empty() {
+                let ["action", "mirred", "egress", "mirror", "dev", to, more @ ..] = rest else {
+                    return Err("tc filter får bara spegla med mirred".into());
+                };
+                need_name("Gränssnittet", to)?;
+                protect(ctx, to, "tc filter add")?;
+                rest = more;
+            }
+            Ok(())
+        }
+        [
+            "filter",
+            "del",
+            "dev",
+            dev,
+            "ingress" | "egress",
+            "pref",
+            crate::span::PREF,
+        ] => {
+            need_name("Gränssnittet", dev)?;
+            protect(ctx, dev, "tc filter del")
         }
         ["qdisc", "replace", "dev", dev, "root", "netem", rest @ ..] => {
             need_name("Gränssnittet", dev)?;
@@ -4286,6 +4360,109 @@ mod tests {
             "ip netns exec pc1 tc exec bpf",
         ] {
             deny(bad);
+        }
+    }
+
+    #[test]
+    fn portspeglingens_planer_klarar_sakerhetsreglerna() {
+        let mut t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "span")
+            .map(|x| (x.build)())
+            .unwrap();
+        let empty = Topology::default();
+        let opts = PlanOptions::default();
+        for ovs in [false, true] {
+            if ovs {
+                let sw = t.nodes.iter_mut().find(|n| n.kind == NodeKind::Switch).unwrap();
+                sw.kind = NodeKind::OvsSwitch;
+            }
+            let mut off = t.clone();
+            off.nodes.iter_mut().for_each(|n| n.switch.mirrors.clear());
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&empty, &t, &opts),
+                plan::diff_plan(&t, &off, &opts),
+                plan::diff_plan(&off, &t, &opts),
+            ] {
+                for c in p.cmds() {
+                    for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                        check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                    }
+                }
+            }
+        }
+        for bad in [
+            "tc filter add dev eth0 ingress pref 60000 matchall action mirred egress mirror dev v-ids1",
+            "tc filter add dev v-pc1 ingress pref 60000 matchall action mirred egress mirror dev eth0",
+            "tc filter add dev v-pc1 ingress pref 60000 matchall action mirred egress redirect dev v-ids1",
+            "tc filter add dev v-pc1 ingress pref 1 matchall action mirred egress mirror dev v-ids1",
+            "tc filter add dev v-pc1 ingress pref 60000 matchall",
+            "tc filter del dev v-pc1 ingress",
+            "ovs-vsctl -- --id=@m create Mirror name=x select_all=true output_port=v-ids1 -- add Bridge br0 mirrors @m",
+            "ovs-vsctl -- --id=@m get Mirror egen -- remove Bridge br0 mirrors @m",
+        ] {
+            deny(bad);
+        }
+    }
+
+    #[test]
+    fn snoopingens_planer_klarar_sakerhetsreglerna() {
+        let mut t = crate::templates::all()
+            .into_iter()
+            .find(|x| x.id == "dhcp")
+            .map(|x| (x.build)())
+            .unwrap();
+        let empty = Topology::default();
+        let opts = PlanOptions::default();
+        let switches: Vec<_> = t
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_switch())
+            .map(|n| n.id)
+            .collect();
+        assert!(!switches.is_empty());
+        for ovs in [false, true] {
+            for id in &switches {
+                let trusted = crate::snoop::suggest(&t, *id);
+                let n = t.node_mut(*id).unwrap();
+                n.kind = if ovs {
+                    NodeKind::OvsSwitch
+                } else {
+                    NodeKind::Switch
+                };
+                n.switch.snooping = Some(crate::model::Snooping {
+                    trusted,
+                    rate_limit: Some(30),
+                });
+            }
+            let mut off = t.clone();
+            off.nodes.iter_mut().for_each(|n| n.switch.snooping = None);
+            for p in [
+                plan::build_plan(&t, &opts),
+                plan::teardown_plan(&t),
+                plan::diff_plan(&empty, &t, &opts),
+                plan::diff_plan(&t, &off, &opts),
+                plan::diff_plan(&off, &t, &opts),
+            ] {
+                for c in p.cmds() {
+                    for argv in std::iter::once(&c.argv).chain(c.undo.as_ref()) {
+                        check_with(argv, &fake()).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+                    }
+                }
+            }
+        }
+        let exe = crate::rstpd::exe();
+        for bad in [
+            format!("{exe} snoopd run 1 linux br0"),
+            format!("{exe} snoopd start 1 linux br0 eth0,u,0,a;b"),
+            format!("ip netns exec pc1 {exe} snoopd stop 1"),
+            "ovs-ofctl del-flows br0 cookie=0x0/0x0".to_string(),
+            "ovs-ofctl --names del-flows br0".to_string(),
+            "nft delete table bridge natlabb_snoop_x".to_string(),
+        ] {
+            deny(&bad);
         }
     }
 

@@ -1912,6 +1912,76 @@ pub struct SwitchConfig {
     /// Switchens inställningar för 802.1X, se `crate::dot1x`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot1x: Option<Dot1x>,
+    /// Portspeglingssessioner (SPAN), se `crate::span`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<Mirror>,
+    /// DHCP snooping och ARP-inspektion, se `crate::snoop`. `None` = av.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooping: Option<Snooping>,
+}
+
+/// DHCP snooping och ARP-inspektion på en switch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Snooping {
+    /// Portarna (mot DHCP-server, relä eller upplänk) vars trafik får passera.
+    #[serde(default)]
+    pub trusted: Vec<String>,
+    /// Högsta antal ARP- och DHCP-paket per sekund från en obetrodd port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<u32>,
+}
+
+/// Vilken riktning på en källport som speglas, sett från switchen.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MirrorDirection {
+    /// Ramarna som kommer in i porten.
+    In,
+    /// Ramarna som skickas ut på porten.
+    Out,
+    #[default]
+    Both,
+}
+
+impl MirrorDirection {
+    pub const ALL: [MirrorDirection; 3] = [MirrorDirection::Both, MirrorDirection::In, MirrorDirection::Out];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MirrorDirection::In => "in",
+            MirrorDirection::Out => "ut",
+            MirrorDirection::Both => "in och ut",
+        }
+    }
+
+    pub fn incoming(self) -> bool {
+        self != MirrorDirection::Out
+    }
+
+    pub fn outgoing(self) -> bool {
+        self != MirrorDirection::In
+    }
+}
+
+/// En källport i en portspegling: portens gränssnittsnamn på switchen (för ett
+/// bond bondets eller en av kablarnas namn).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct MirrorSource {
+    pub port: String,
+    #[serde(default)]
+    pub direction: MirrorDirection,
+}
+
+/// En portspegling: trafiken på källportarna kopieras till målporten.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Mirror {
+    #[serde(default)]
+    pub sources: Vec<MirrorSource>,
+    #[serde(default)]
+    pub target: String,
+    /// Får målporten bära vanlig trafik också? Av: bara kopiorna.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_traffic: bool,
 }
 
 /// Switchens management för 802.1X.

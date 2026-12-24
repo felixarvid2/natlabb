@@ -19,6 +19,7 @@ use crate::model::{
     LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
     ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
+use crate::model::{Mirror, Snooping};
 use crate::netem;
 
 /// Miljövariabeln som styr socketens plats (för tester och särskilda uppsättningar).
@@ -305,6 +306,16 @@ pub enum Edit {
         dot1x_secret: Option<String>,
         /// Bara för en Linuxswitch: managementbenets VLAN (0 = inget särskilt).
         dot1x_vlan: Option<u16>,
+        /// Bara för en switch: portspeglingens sessioner. Ersätter listan (tom =
+        /// ingen spegling).
+        mirrors: Option<Vec<Mirror>>,
+        /// Bara för en switch: DHCP snooping och ARP-inspektion på eller av.
+        snooping: Option<bool>,
+        /// Bara för en switch: de betrodda portarna. Slår på snoopingen.
+        snooping_trusted: Option<Vec<String>>,
+        /// Bara för en switch: högsta antal ARP- och DHCP-paket per sekund från
+        /// en obetrodd port (0 = ingen gräns). Slår på snoopingen.
+        snooping_rate_limit: Option<u32>,
         /// Bara för en databasserver: SQL som körs mot databasen vid start.
         service_sql: Option<String>,
         /// Bara för en IDS/IPS-tjänst: läget, `ids` (larm) eller `ips` (inline,
@@ -1175,6 +1186,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x_server,
             dot1x_secret,
             dot1x_vlan,
+            mirrors,
+            snooping,
+            snooping_trusted,
+            snooping_rate_limit,
             service_ids_mode,
             service_ids_iface,
             service_ids_rules,
@@ -1248,6 +1263,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || dot1x_server.is_some()
                 || dot1x_secret.is_some()
                 || dot1x_vlan.is_some();
+            if mirrors.is_some() && !kind.is_switch() {
+                bail!(
+                    "mirrors gäller en switch (typ Switch eller OvsSwitch), inte {}.",
+                    kind.label()
+                );
+            }
+            let snoop_fields =
+                snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some();
+            if snoop_fields && !kind.is_switch() {
+                bail!(
+                    "snooping gäller en switch (typ Switch eller OvsSwitch), inte {}.",
+                    kind.label()
+                );
+            }
+            // Utan angivna portar föreslås de mot DHCP-servern.
+            let suggested = if snoop_fields {
+                crate::snoop::suggest(t, id)
+            } else {
+                Vec::new()
+            };
             // En tidsserver har också tillåtna nät.
             let ntp_nets = service_allowed_networks.is_some()
                 && match service_engine {
@@ -2134,6 +2169,33 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(list) = mirrors {
+                n.switch.mirrors = list.clone();
+                parts.push(format!("{} portspeglingar", list.len()));
+            }
+            if *snooping == Some(false) {
+                n.switch.snooping = None;
+                parts.push("DHCP snooping av".into());
+            } else if snooping.is_some() || snooping_trusted.is_some() || snooping_rate_limit.is_some() {
+                let s = n.switch.snooping.get_or_insert(Snooping {
+                    trusted: suggested,
+                    rate_limit: None,
+                });
+                if let Some(list) = snooping_trusted {
+                    s.trusted = list.iter().map(|p| p.trim().to_string()).collect();
+                }
+                if let Some(r) = snooping_rate_limit {
+                    s.rate_limit = (*r != 0).then_some(*r);
+                }
+                parts.push(format!(
+                    "DHCP snooping med betrodda portar: {}",
+                    if s.trusted.is_empty() {
+                        "inga".to_string()
+                    } else {
+                        s.trusted.join(", ")
+                    }
+                ));
             }
             if let Some(g) = gateway6 {
                 n.ns.gateway6 = g.trim().to_string();

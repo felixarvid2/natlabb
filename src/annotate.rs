@@ -333,6 +333,25 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = res(ResKind::Link, n);
             i.effect = Effect::Change;
         }
+        [
+            "tc",
+            "filter",
+            action @ ("add" | "del"),
+            "dev",
+            n,
+            dir,
+            "pref",
+            pref,
+            ..,
+        ] => {
+            i.res = res(ResKind::Link, n);
+            if *action == "add" {
+                i.effect = Effect::Create;
+                i.undo = Some(in_ns(ns, &["tc", "filter", "del", "dev", n, dir, "pref", pref]));
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         ["nft", script, ..] => {
             i.res = res(ResKind::Nft, "regelverk");
             i.effect = if script.starts_with("delete table ") {
@@ -359,6 +378,8 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                     .or_else(|| name.strip_prefix(crate::dot1x::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::rstpd::TABLE_PREFIX))
                     .or_else(|| name.strip_prefix(crate::mlag::TABLE_PREFIX))
+                    .or_else(|| name.strip_prefix(crate::span::PREFIX))
+                    .or_else(|| name.strip_prefix(crate::snoop::TABLE_PREFIX))
                 && !digits.is_empty()
                 && digits.chars().all(|c| c.is_ascii_digit())
             {
@@ -474,6 +495,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Create;
                 if let Ok(id) = id.parse() {
                     i.undo = Some(crate::rstpd::stop_argv(id));
+                }
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
+        [_, crate::snoop::COMMAND, action @ ("start" | "stop"), id, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("snoopd {id}"), None));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                if let Ok(id) = id.parse() {
+                    i.undo = Some(crate::snoop::stop_argv(id));
                 }
             } else {
                 i.effect = Effect::Delete;
@@ -793,6 +825,15 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::File, last, None));
             i.effect = Effect::Delete;
         }
+        ["ovs-vsctl", ..] if crate::span::parse_ovs(&inner[1..]).is_some() => {
+            let (br, ports) = crate::span::parse_ovs(&inner[1..]).unwrap_or_default();
+            i.res = Some(Resource::new(ResKind::OvsBridge, &br, None));
+            i.effect = if ports.is_empty() {
+                Effect::Delete
+            } else {
+                Effect::Create
+            };
+        }
         ["ovs-vsctl", rest @ ..] => ovs(&mut i, st, c, rest, mark),
         ["ovs-ofctl", rest @ ..] => ovs_ofctl(&mut i, rest),
         _ => {
@@ -983,7 +1024,7 @@ fn ovs(i: &mut Info, st: &mut St, c: &mut Cmd, r: &[&str], mark: Option<&str>) {
 /// resurs, så att förhandsgranskningen visar dem tillsammans med den.
 fn ovs_ofctl(i: &mut Info, r: &[&str]) {
     match r {
-        ["dump-flows", ..] => i.effect = Effect::Read,
+        ["dump-flows", ..] | ["--names", "dump-flows", ..] => i.effect = Effect::Read,
         ["add-flow", br, ..] | ["del-flows", br, ..] => {
             i.res = Some(Resource::new(ResKind::OvsBridge, br, None));
             // 802.1X:s spärrflöde tas bort för sig när ett bygge misslyckas.
@@ -993,6 +1034,12 @@ fn ovs_ofctl(i: &mut Info, r: &[&str]) {
                 && let Some(port) = port.strip_suffix(" actions=drop")
             {
                 let filter = crate::dot1x::drop_flow_filter(port);
+                i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
+            }
+            if let ["add-flow", _, flow] = r
+                && crate::snoop::flow_ok(flow)
+            {
+                let filter = crate::snoop::clear_filter();
                 i.undo = Some(s(&["ovs-ofctl", "del-flows", br, &filter]));
             }
         }

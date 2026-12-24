@@ -64,6 +64,8 @@ pub mod rstpd;
 pub mod scenario;
 pub mod services;
 pub mod snapshot;
+pub mod snoop;
+pub mod span;
 pub mod speedtest;
 pub mod stats;
 pub mod status;

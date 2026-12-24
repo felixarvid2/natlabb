@@ -726,6 +726,11 @@ fn node_view(
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
     let candidates = balance::candidates(topo);
     let uses_v6 = topo.uses_ipv6(id);
+    let switch_ports: Vec<String> = crate::span::switch_ports(topo, node)
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    let snoop_suggestion = crate::snoop::suggest(topo, id);
     let mut copy_qemu = false;
     let mut copy_xml = false;
     let mut start_vm = false;
@@ -1000,6 +1005,16 @@ fn node_view(
                 ui.weak("En Open vSwitch-brygga. VLAN ställs in på varje port nedan.");
             }
             dot1x_fields(ui, n);
+            super::inspector_switch::mirror_fields(
+                ui,
+                id,
+                kind,
+                &mut n.switch.mirrors,
+                &switch_ports,
+                info,
+                actions,
+            );
+            super::inspector_switch::snooping_fields(ui, n, &switch_ports, &snoop_suggestion, info, actions);
             ui.add_space(6.0);
             ui.label(RichText::new("VXLAN-tunnlar").strong());
             vxlan_list(
