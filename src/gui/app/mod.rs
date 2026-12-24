@@ -51,6 +51,7 @@ mod assistant;
 mod build;
 mod dialogs;
 mod events;
+mod faulttest;
 mod helpers;
 mod jobs;
 mod keyboard;
@@ -246,6 +247,7 @@ impl eframe::App for App {
         self.ct_windows(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
+        self.faulttest_windows(&ctx);
         self.academy_windows(&ctx);
         self.overview_windows(&ctx);
 

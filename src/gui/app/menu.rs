@@ -106,6 +106,10 @@ impl App {
                     self.pf.win.open = true;
                     ui.close();
                 }
+                if ui.button("Feltest…").clicked() {
+                    self.ft.open_with(None);
+                    ui.close();
+                }
                 if ui.button("Felsökningsuppdrag…").clicked() {
                     self.acad.win.select_lesson(crate::gui::academy_win::FREE);
                     ui.close();

@@ -191,6 +191,8 @@ pub struct App {
     pub(super) ov: overview::OvState,
     /// Den inbyggda AI-assistenten (se `assistant.rs`).
     pub(super) asst: assistant::AssistantState,
+    /// Feltest med ett klick (se `faulttest.rs`).
+    pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
 }
 
 impl App {
@@ -301,6 +303,7 @@ impl App {
             tx: TxState::default(),
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
+            ft: Default::default(),
         };
         if gone {
             app.bottom.push_log(

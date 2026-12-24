@@ -128,6 +128,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_check" => "Kontrollerar ritningen".into(),
         "natlabb_build" => "Bygger nätet".into(),
         "natlabb_teardown" => "River nätet".into(),
+        "natlabb_faulttest" => "Gör ett feltest".into(),
         "natlabb_diagnose" => format!("Kör {} i {dev}", s("command")),
         "natlabb_start_vm" => format!("Startar {dev}"),
         "natlabb_azure_status" => "Kontrollerar Azure".into(),

@@ -624,6 +624,11 @@ impl App {
                 self.topo.links.len()
             )),
             Request::Teardown => detail.push("Allt som byggts tas bort. Ritningen finns kvar.".into()),
+            Request::FaultTest { mellan, sekunder, .. } => detail.push(format!(
+                "Felet är kvar i {} s medan {} mäts, och återställs sedan.",
+                sekunder.unwrap_or(crate::faulttest::DEFAULT_SECS),
+                mellan.join(" och ")
+            )),
             _ => {}
         }
         if self.backend == Backend::DryRun {

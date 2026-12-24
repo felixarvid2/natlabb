@@ -106,6 +106,10 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             }
         }
         Request::Teardown => confirm("Riva det byggda nätet?".into()),
+        Request::FaultTest { fel, .. } => confirm(format!(
+            "Göra ett feltest ({}) i det byggda nätet?",
+            fel.join(", ")
+        )),
         Request::StartVm { device } => confirm(format!("Starta VM:en {device}?")),
         Request::ResetPort { device, iface } => confirm(format!("Återställa porten {iface} i {device}?")),
         Request::AzureConnect { device } => confirm(format!(
@@ -1038,6 +1042,11 @@ mod tests {
         let device = || "a".to_string();
         for r in [
             Request::Teardown,
+            Request::FaultTest {
+                fel: vec!["switch s1".into()],
+                mellan: vec!["pc1,pc2".into()],
+                sekunder: None,
+            },
             Request::StartVm { device: device() },
             Request::ResetPort {
                 device: device(),

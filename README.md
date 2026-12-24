@@ -1007,6 +1007,28 @@ Varje fynd märks **VERIFIERAT** eller **HYPOTES**, och visar underlaget och ett
 
 I terminalen: `natlabb trace FIL FRÅN TILL [--live]` och `natlabb troubleshoot FIL [--live]`. Kommandona ändrar ingenting.
 
+## Feltest
+
+**Nät, Feltest** (eller högerklick på en kabel, switch eller router) provar vad som händer när något går sönder i det **byggda** nätet. Välj ett eller flera fel, vilka enheter som ska nå varandra och hur länge felet ska vara kvar. Nätlabb pingar var tjugondels sekund åt båda hållen före, under och efter felet och visar en tidslinje per riktning: grönt när paketen kom fram, rött när de tappades, med streck för felet och återställningen. Under den står hur länge det dröjde till första förlusten, hur långt avbrottet var, hur många paket som försvann eller kom dubbelt, om trafiken gick igen medan felet var kvar, om det blev ett nytt avbrott när felet togs bort och, när det går att avgöra ur ritningen, vad som tog över (RSTP eller STP, bond, MLAG, VRRP, OSPF, BGP, RIP) eller att det inte finns någon annan väg.
+
+Fel som går att prova:
+
+- **Dra ur en kabel** (en eller flera). Helst stängs switchens port; en ände i en router eller dator förlorar sina statiska rutter när den stängs, och de läggs tillbaka efteråt.
+- **Stäng av en switch** (alla portar och bryggan) eller **en router** (alla gränssnitt).
+- **Stoppa en tjänst, keepalived eller en routingdemon** (OSPF, BGP, RIP). Ping mäter bara nätet, så en stoppad webbserver syns inte som ett avbrott.
+
+```sh
+sudo natlabb faulttest lab.json                                   # lista felen
+sudo natlabb faulttest lab.json --fel "kabel sw1:eth1" --mellan pc1,pc2 [--sekunder N] [--json]
+sudo natlabb faulttest lab.json --fel "router r1" --mellan pc1,srv --spara före --rapport
+```
+
+Felet **återställs alltid**: en vakt som körs som root i en egen session tar bort felet när feltiden gått ut, även om programmet, hjälpprocessen eller terminalen dödas. Avbryts testet (knappen, stängt fönster, Ctrl+C) återställs det direkt. Bara det labbet har byggt rörs, och det går bara att köra ett feltest åt gången. Når motsatt riktning inte fram ens före felet (till exempel bakom NAT) mäts bara den ena.
+
+Resultat kan sparas med ett namn bredvid labbfilen (`lab.feltest.json`), jämföras med varandra och tas med i [labbrapporten](#labbrapport). AI:n har verktyget `natlabb_faulttest`, som kräver samma godkännande som ett bygge.
+
+Tiderna har en upplösning på ungefär 0,05 s och räknas från att Nätlabb börjar införa felet. Ett ping prövar både vägen dit och tillbaka, så "riktningen" är vem som skickar.
+
 ## Wireshark
 
 Högerklicka på en kabel och välj **Öppna i Wireshark vid …** eller **Fånga till PCAP-fil vid …**. Det finns också knappar för varje gränssnitt i inspektorn.
@@ -1251,7 +1273,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 22 verktyg. Nya sedan 0.3.0 är `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
+Det finns 24 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits` och `natlabb_reset_port`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1263,6 +1285,7 @@ Med den här kopplingen skickar Nätlabb ingenting till någon AI-tjänst: bara 
 natlabb template [id] [fil]          # skapar en mall (01a, 01b, 02a, vm, nordvik, dhcp, webbserver, lastbalanserare, proxyserver, epost, brandvagg, vpn, portsecurity, foretagsnat)
 natlabb check FIL                    # kontrollerar en topologifil
 natlabb report FIL [--ut UTFIL]      # labbrapport som HTML (utan --ut: FIL med ändelsen .html)
+sudo natlabb faulttest FIL --fel F --mellan A,B   # inför ett fel, mät avbrottet, återställ
 sudo natlabb data list               # sparade filer och brev
 sudo natlabb data clear LABB/ENHET   # ta bort dem (frågar först)
 natlabb script FIL [--teardown] [--sudo]

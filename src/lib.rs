@@ -26,6 +26,7 @@ pub mod dot1x;
 pub mod exam;
 pub mod exec;
 pub mod export;
+pub mod faulttest;
 pub mod fileserver;
 pub mod firewall;
 pub mod frr;

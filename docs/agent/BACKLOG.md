@@ -1041,10 +1041,16 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Är den andra switchen död ska portarna vara kvar. Riktigt test av båda fallen.
 - [ ] (claimed: claude) MLAG med LACP mot två Open vSwitch.
   Samma LACP-identitet på båda, och filtret mot dubbla ramar som OpenFlow. Riktigt test som för Linuxbryggor.
-- [ ] (claimed: claude) Feltest med ett klick.
+- [x] Feltest med ett klick.
   Välj ett fel (dra ur en kabel, stäng av en switch eller router, döda en tjänst) och vilka enheter som ska nå varandra.
   Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet, även om programmet avbryts.
   Fönster, `natlabb faulttest` och MCP. Riktigt test med RSTP eller VRRP.
+  Klart: fönstret Feltest (Nät-menyn och högerklick på kabel, switch eller router) med tidslinje, jämförelse och
+  labbrapport, `natlabb faulttest` och `natlabb_faulttest` (frågar som bygge). En vakt som root återställer felet även
+  om programmet eller hjälpprocessen dödas (då först när feltiden gått ut). Riktiga test (VRRP, utan redundans,
+  dödat program, stoppad ospfd och OSPF-omläggning) gick igenom på kärna 6.8 och 7.0; RSTP, bond och MLAG har bara
+  enhetstester.
+  Gränser: tjänster mäts bara med ping, DHCP-server och WireGuard erbjuds inte, fönstret är inte provat för hand.
 - [ ] (claimed: claude) Hastighetstest mellan två enheter.
   `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
   tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.

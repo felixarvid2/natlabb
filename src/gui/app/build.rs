@@ -5,6 +5,9 @@ use super::*;
 
 impl App {
     pub(super) fn build(&mut self) {
+        if self.faulttest_blocks() {
+            return;
+        }
         if self.mode == Mode::Direct {
             // Bygger direkt: F5 bygger väntande ändringar utan paus.
             if !direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo) {
@@ -33,6 +36,9 @@ impl App {
     }
 
     pub(super) fn teardown(&mut self) {
+        if self.faulttest_blocks() {
+            return;
+        }
         if self.applied.is_none() || self.running.is_some() || self.tx.busy() {
             return;
         }
