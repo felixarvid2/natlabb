@@ -73,6 +73,7 @@ fn lab(kind: NodeKind, p: &str, net: u8) -> Topology {
         dest: "10.99.0.0/24".into(),
         via: format!("192.168.{net}.1"),
         dev: String::new(),
+        vrf: String::new(),
     });
     ns.nft = "table inet itsn {\n chain in {\n  type filter hook input priority 0;\n  icmp type echo-request counter accept\n }\n}"
         .into();

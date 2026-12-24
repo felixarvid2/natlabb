@@ -65,6 +65,7 @@ impl SnapshotWindow {
         egui::Window::new("Ögonblicksbilder")
             .open(&mut open)
             .default_width(520.0)
+            .default_pos(egui::pos2(240.0, 100.0))
             .show(ctx, |ui| {
                 ui.label(
                     "Ritningen sparas, och är nätet byggt även länkar, adresser, rutter, grannar, \

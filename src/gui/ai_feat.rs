@@ -282,6 +282,10 @@ fn ai_read_blocking(
         match what {
             0 => run(&inspect::routes_argv(ns.as_deref()))
                 .and_then(|o| inspect::parse_routes(&o))
+                .map(|mut r| {
+                    crate::vrf::label_routes(Some(n), &mut r);
+                    r
+                })
                 .map(|r| Response {
                     ok: true,
                     message: format!("{} rutter i {device}.", r.len()),
@@ -293,10 +297,19 @@ fn ai_read_blocking(
                 }
                 run(&inspect::fdb_argv(n))
                     .and_then(|o| inspect::parse_fdb(n, &o))
-                    .map(|r| Response {
-                        ok: true,
-                        message: format!("{} adresser i {device}.", r.len()),
-                        data: control::fdb_json(&r),
+                    .map(|r| {
+                        let mut message = format!("{} adresser i {device}.", r.len());
+                        if crate::snoop::applies(n) {
+                            message.push_str(&match run(&crate::snoop::show_argv(n.id)) {
+                                Ok(o) => crate::snoop::bindings_text(&crate::snoop::parse_show(&o)),
+                                Err(e) => format!("\nDHCP snooping: bindningarna kan inte läsas: {e:#}"),
+                            });
+                        }
+                        Response {
+                            ok: true,
+                            message,
+                            data: control::fdb_json(&r),
+                        }
                     })
             }
             _ => run(&inspect::neigh_argv(ns.as_deref()))

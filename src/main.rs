@@ -199,6 +199,40 @@ enum Command {
         #[command(subcommand)]
         cmd: AzureCmd,
     },
+    /// Feltest i det byggda nätet (kräver root): inför ett fel, mät avbrottet och återställ.
+    ///
+    ///   natlabb faulttest LAB.json --fel "kabel sw1:eth1" --mellan pc1,pc2
+    ///
+    /// Fel: `kabel ENHET:PORT`, `kabel A-B`, `switch NAMN`, `router NAMN` eller
+    /// `tjanst ENHET:TJÄNST` (vrrp, ospfd, bgpd, nginx ...). keepalived kraschar
+    /// (SIGKILL) om inte `stoppa ENHET:vrrp` anges; `krascha ENHET:ospfd` kraschar
+    /// en routingdemon. Felet återställs efter feltiden, även om kommandot avbryts.
+    #[command(verbatim_doc_comment)]
+    Faulttest {
+        file: PathBuf,
+        /// Felet (kan anges flera gånger). Utan `--fel` listas felen som finns.
+        #[arg(long)]
+        fel: Vec<String>,
+        /// Enheterna som ska nå varandra, t.ex. pc1,pc2 (kan anges flera gånger).
+        #[arg(long)]
+        mellan: Vec<String>,
+        /// Prova också en tjänst, t.ex. srv:nginx (kan anges flera gånger). Stoppade tjänster
+        /// provas alltid.
+        #[arg(long)]
+        tjanst: Vec<String>,
+        /// Så många sekunder felet är kvar.
+        #[arg(long, default_value_t = natlabb::faulttest::DEFAULT_SECS)]
+        sekunder: u32,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+        /// Spara resultatet med det här namnet (bredvid FIL) och jämför med förra.
+        #[arg(long)]
+        spara: Option<String>,
+        /// Med --spara: ta med körningen i labbrapporten.
+        #[arg(long, requires = "spara")]
+        rapport: bool,
+    },
     /// Docker- och Podman-containrar som kan vara enheter i labbet.
     Container {
         #[command(subcommand)]
@@ -272,6 +306,15 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: tjänsten för DHCP snooping och ARP-inspektion.
+    #[command(hide = true)]
+    Snoopd {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Intern: skapar eller tar bort ett simulerat radiokort.
+    #[command(hide = true, name = "wifi-radio")]
+    WifiRadio { args: Vec<String> },
 }
 
 /// Kommandon för Azure-VM:ar (kräver az, Azure CLI).
@@ -633,7 +676,9 @@ mod natlabb_cli {
     }
 
     pub fn routes_table(routes: &[natlabb::inspect::RouteEntry]) -> String {
-        let rows: Vec<Vec<String>> = routes
+        // VRF-kolumnen visas bara när någon rutt ligger i en VRF.
+        let vrfs = routes.iter().any(|r| !r.table.is_empty() && r.table != "main");
+        let mut rows: Vec<Vec<String>> = routes
             .iter()
             .map(|r| {
                 vec![
@@ -649,7 +694,18 @@ mod natlabb_cli {
                 ]
             })
             .collect();
-        text_table(&["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"], &rows)
+        let mut head = vec!["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"];
+        if vrfs {
+            head.push("VRF");
+            for (row, r) in rows.iter_mut().zip(routes) {
+                row.push(if r.table == "main" {
+                    "-".into()
+                } else {
+                    r.table.clone()
+                });
+            }
+        }
+        text_table(&head, &rows)
     }
 
     pub fn fdb_table(fdb: &[natlabb::inspect::FdbEntry]) -> String {
@@ -1124,6 +1180,24 @@ mod natlabb_cli {
             } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
             Command::Import { cmd } => import_cmd(cmd),
+            Command::Faulttest {
+                file,
+                fel,
+                mellan,
+                tjanst,
+                sekunder,
+                json,
+                spara,
+                rapport,
+            } => faulttest(
+                &file,
+                &fel,
+                (&mellan, &tjanst),
+                sekunder,
+                json,
+                spara.as_deref(),
+                rapport,
+            ),
             Command::Template { id, out } => {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
@@ -1198,7 +1272,87 @@ mod natlabb_cli {
             } => ai_cmd(&args, check, yes, provider.as_deref(), model.as_deref(), remove),
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
+            Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
+    }
+
+    /// Sätts av Ctrl+C och SIGTERM, så att feltestet hinner återställa innan programmet slutar.
+    static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    extern "C" fn interrupted(_: libc::c_int) {
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn faulttest(
+        file: &std::path::Path,
+        fel: &[String],
+        (mellan, tjanst): (&[String], &[String]),
+        seconds: u32,
+        json: bool,
+        save: Option<&str>,
+        in_report: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::faulttest;
+        let t = load_checked(file)?;
+        if fel.is_empty() {
+            println!("Fel som går att prova (--fel):");
+            for f in faulttest::choices(&t) {
+                println!("  {:<30} {}", faulttest::spec(&t, &f), faulttest::label(&t, &f));
+            }
+            return Ok(());
+        }
+        let req = faulttest::Request {
+            faults: fel
+                .iter()
+                .map(|s| faulttest::parse_fault(&t, s))
+                .collect::<anyhow::Result<_>>()?,
+            pairs: mellan
+                .iter()
+                .map(|s| faulttest::parse_pair(s))
+                .collect::<anyhow::Result<_>>()?,
+            seconds,
+            services: tjanst
+                .iter()
+                .map(|s| faulttest::parse_service(&t, s))
+                .collect::<anyhow::Result<_>>()?,
+        };
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb faulttest FIL --fel ... --mellan ...");
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: hanteraren sätter bara en atomär flagga.
+            unsafe {
+                libc::signal(signal, interrupted as *const () as libc::sighandler_t);
+            }
+        }
+        let run = faulttest::run(
+            &t,
+            &options_for(file),
+            &req,
+            faulttest::local_exec(),
+            &INTERRUPTED,
+            &mut |line| eprintln!("{line}"),
+        )?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&run)?);
+        } else {
+            print!("{}", run.text());
+        }
+        if let Some(name) = save {
+            let before = faulttest::load_saved(file)?
+                .into_iter()
+                .rfind(|s| s.name != name && s.run.specs == run.specs);
+            faulttest::save(file, name, &run, in_report)?;
+            eprintln!("Sparade i {}.", faulttest::saved_path(file).display());
+            if let Some(b) = before {
+                eprintln!("Jämfört med {}:", b.name);
+                for line in faulttest::compare(&b.run, &run) {
+                    eprintln!("  {line}");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn report(file: &std::path::Path, out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
@@ -1905,6 +2059,7 @@ mod tests {
             dest: "10.9.0.0/16".into(),
             via: "10.0.1.1".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let routes = natlabb::pathtrace::model_routes(&t, a);
         assert_eq!(routes.len(), 3);

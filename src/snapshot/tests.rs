@@ -18,6 +18,7 @@ fn lab() -> Topology {
         dest: "10.0.2.0/24".into(),
         via: "10.0.1.2".into(),
         dev: String::new(),
+        vrf: String::new(),
     });
     t
 }
@@ -140,6 +141,7 @@ fn route(dst: &str, via: &str, dev: &str) -> RouteState {
         dev: dev.into(),
         source: "statisk".into(),
         metric: None,
+        table: String::new(),
     }
 }
 

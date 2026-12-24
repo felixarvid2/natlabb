@@ -184,11 +184,13 @@ pub enum Appliance {
     Ids,
     /// En dator som övervakar SNMP-agenter och larmar.
     Overvakning,
+    /// En värd med en trådlös accesspunkt i sin brygga.
+    Accesspunkt,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 14] = [
+    pub const ALL: [Appliance; 15] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -203,6 +205,7 @@ impl Appliance {
         Appliance::Vpn,
         Appliance::Ids,
         Appliance::Overvakning,
+        Appliance::Accesspunkt,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -223,6 +226,7 @@ impl Appliance {
             Appliance::Vpn => "VPN-gateway",
             Appliance::Ids => "IDS/IPS",
             Appliance::Overvakning => "Övervakning",
+            Appliance::Accesspunkt => "Accesspunkt",
         }
     }
 
@@ -296,6 +300,11 @@ impl Appliance {
                 "En dator som frågar SNMP-agenterna i labbet och larmar när en enhet slutar svara eller \
                  en länk går ner. Ange målens adresser i panelen och lägg till SNMP-agent på målen",
             ),
+            Appliance::Accesspunkt => (
+                "trådlöst nät",
+                "En accesspunkt som kopplar datorer trådlöst till kabelnätet, med WPA2, WPA3 eller öppet \
+                 nät. Dra en kabel till en switch och en länk från varje trådlös dator",
+            ),
             Appliance::Ids => (
                 "router som larmar och stoppar",
                 "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
@@ -322,6 +331,7 @@ impl Appliance {
             Appliance::Linuxrouter | Appliance::Brandvagg | Appliance::Vpn | Appliance::Ids => {
                 NodeKind::Router
             }
+            Appliance::Accesspunkt => NodeKind::Host,
         }
     }
 
@@ -333,6 +343,7 @@ impl Appliance {
     pub fn configure(self, n: &mut Node) {
         match self {
             Appliance::None => {}
+            Appliance::Accesspunkt => n.ns.ap = Some(crate::wifi::ApConfig::default()),
             Appliance::Webbserver => n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
@@ -1414,6 +1425,15 @@ pub struct NsConfig {
     pub gateway6: String,
     #[serde(default)]
     pub routes: Vec<Route>,
+    /// Skilda routingtabeller i noden. Se `crate::vrf`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vrfs: Vec<crate::vrf::Vrf>,
+    /// Internetlänkar (två leverantörer). Se `crate::wan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan: Option<crate::wan::Wan>,
+    /// Regler för policybaserad routing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy: Vec<crate::wan::PolicyRule>,
     /// Bryggans namn i en `Host`. Tom = `br0`.
     #[serde(default)]
     pub bridge: String,
@@ -1489,6 +1509,15 @@ pub struct NsConfig {
     /// Virtuella gatewayadresser med VRRP (keepalived), se `crate::vrrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrrp: Vec<crate::vrrp::VrrpInstance>,
+    /// PPPoE-uppringning (kundrouter), se `crate::pppoe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pppoe: Option<crate::pppoe::PppoeClient>,
+    /// PPPoE-leverantör, se `crate::pppoe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pppoe_server: Option<crate::pppoe::PppoeServer>,
+    /// Trådlös accesspunkt (på en värd), se `crate::wifi`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ap: Option<crate::wifi::ApConfig>,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -1611,6 +1640,12 @@ impl Default for NsConfig {
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            vrfs: Vec::new(),
+            wan: None,
+            policy: Vec::new(),
+            pppoe: None,
+            pppoe_server: None,
+            ap: None,
         }
     }
 }
@@ -1842,6 +1877,9 @@ pub struct Route {
     /// Gränssnitt. Tom = låt kärnan välja.
     #[serde(default)]
     pub dev: String,
+    /// VRF:en rutten hör till. Tom = den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1912,6 +1950,76 @@ pub struct SwitchConfig {
     /// Switchens inställningar för 802.1X, se `crate::dot1x`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot1x: Option<Dot1x>,
+    /// Portspeglingssessioner (SPAN), se `crate::span`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<Mirror>,
+    /// DHCP snooping och ARP-inspektion, se `crate::snoop`. `None` = av.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooping: Option<Snooping>,
+}
+
+/// DHCP snooping och ARP-inspektion på en switch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Snooping {
+    /// Portarna (mot DHCP-server, relä eller upplänk) vars trafik får passera.
+    #[serde(default)]
+    pub trusted: Vec<String>,
+    /// Högsta antal ARP- och DHCP-paket per sekund från en obetrodd port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<u32>,
+}
+
+/// Vilken riktning på en källport som speglas, sett från switchen.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MirrorDirection {
+    /// Ramarna som kommer in i porten.
+    In,
+    /// Ramarna som skickas ut på porten.
+    Out,
+    #[default]
+    Both,
+}
+
+impl MirrorDirection {
+    pub const ALL: [MirrorDirection; 3] = [MirrorDirection::Both, MirrorDirection::In, MirrorDirection::Out];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MirrorDirection::In => "in",
+            MirrorDirection::Out => "ut",
+            MirrorDirection::Both => "in och ut",
+        }
+    }
+
+    pub fn incoming(self) -> bool {
+        self != MirrorDirection::Out
+    }
+
+    pub fn outgoing(self) -> bool {
+        self != MirrorDirection::In
+    }
+}
+
+/// En källport i en portspegling: portens gränssnittsnamn på switchen (för ett
+/// bond bondets eller en av kablarnas namn).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct MirrorSource {
+    pub port: String,
+    #[serde(default)]
+    pub direction: MirrorDirection,
+}
+
+/// En portspegling: trafiken på källportarna kopieras till målporten.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Mirror {
+    #[serde(default)]
+    pub sources: Vec<MirrorSource>,
+    #[serde(default)]
+    pub target: String,
+    /// Får målporten bära vanlig trafik också? Av: bara kopiorna.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_traffic: bool,
 }
 
 /// Switchens management för 802.1X.
@@ -2098,6 +2206,14 @@ pub struct Iface {
     /// QoS-klasser för det som skickas ut här (router, dator, värd, tjänst).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<crate::qos::Qos>,
+    /// VRF:en gränssnittet hör till, i en dator, router eller värd. Tom =
+    /// den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
+    /// Gränssnittet är trådlöst: länken går till en accesspunkt och byggs
+    /// inte som en kabel. Se `crate::wifi`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<crate::wifi::WifiLogin>,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten
@@ -2186,6 +2302,9 @@ pub struct SubIface {
     pub addrs: Vec<String>,
     #[serde(default)]
     pub mtu: Option<u32>,
+    /// VRF:en undergränssnittet hör till. Tom = den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vrf: String,
 }
 
 impl SubIface {
@@ -2426,6 +2545,23 @@ impl Topology {
                 },
             },
         });
+        // Till en accesspunkt kopplas allt in i bryggan, och en dator blir
+        // trådlös om den inte redan är det.
+        let is_ap = |t: &Topology, n: NodeId| t.node(n).is_some_and(|x| x.ns.ap.is_some());
+        for (ap, other) in [(a, b), (b, a)] {
+            if !is_ap(self, ap) {
+                continue;
+            }
+            if let Some(l) = self.link_mut(id) {
+                let ep = if l.a.node == ap { &mut l.a } else { &mut l.b };
+                ep.iface.bridged = true;
+            }
+            let wireless = self.node(other).is_some_and(|n| n.kind == NodeKind::Pc)
+                && !self.links_of(other).any(|l| l.is_radio());
+            if wireless {
+                crate::wifi::set_radio(self, id, true);
+            }
+        }
         id
     }
 
@@ -2508,7 +2644,9 @@ impl Topology {
     pub fn placement(&self, ep: &Endpoint, peer: &Endpoint) -> Option<Placement> {
         let n = self.node(ep.node)?;
         let p = self.node(peer.node)?;
-        if n.kind.is_single_iface() {
+        // Accesspunktens ände av en trådlös länk har inget eget gränssnitt:
+        // alla datorer delar dess radiokort.
+        if n.kind.is_single_iface() || peer.iface.wifi.is_some() {
             return None;
         }
         // Den här änden. Är den andra sidan en VM eller ett befintligt kort
@@ -2536,6 +2674,11 @@ impl Topology {
 }
 
 impl Link {
+    /// Är länken trådlös (ingen kabel)?
+    pub fn is_radio(&self) -> bool {
+        self.a.iface.wifi.is_some() || self.b.iface.wifi.is_some()
+    }
+
     /// Kabelns egenskaper, om något värde är satt.
     pub fn netem_active(&self) -> Option<Netem> {
         self.netem.filter(|n| !n.is_empty())

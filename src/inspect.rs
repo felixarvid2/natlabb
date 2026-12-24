@@ -110,15 +110,23 @@ fn json_array(json: &str, what: &str) -> Result<Vec<Value>> {
     }
 }
 
-/// Tolkar `ip -j route show table all`. Bara tabellen `main` behålls (och
-/// bara vanliga rutter, inte `local`/`broadcast`/`multicast`).
+/// Tolkar `ip -j route show table all`. Bara tabellen `main` och VRF:ernas
+/// tabeller behålls (och bara vanliga rutter, inte
+/// `local`/`broadcast`/`multicast`). VRF:ernas tabeller har sina nummer kvar;
+/// [`crate::vrf::label_routes`] ger dem namn.
 pub fn parse_routes(json: &str) -> Result<Vec<RouteEntry>> {
     let mut out = Vec::new();
     for r in json_array(json, "routingtabell")? {
         let table = Some(jstr(&r, "table"))
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "main".into());
-        if table != "main" {
+        let vrf_table = table
+            .parse::<u32>()
+            .is_ok_and(|t| (crate::vrf::FIRST_TABLE..=crate::vrf::LAST_TABLE).contains(&t));
+        // VRF:ens egen spärr mot att läcka till den vanliga tabellen.
+        let fence = jstr(&r, "type") == "unreachable"
+            && r.get("metric").and_then(|m| m.as_u64()) == crate::vrf::UNREACHABLE_METRIC.parse().ok();
+        if (table != "main" && !vrf_table) || fence {
             continue;
         }
         let typ = jstr(&r, "type");
@@ -601,26 +609,29 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         if live.missing_ns.iter().any(|m| m == ns) {
             continue;
         }
-        if n.ns.routing.ospf.is_some() {
-            let neighbors = run(&crate::frr::neighbors_argv(&n.name))
+        let instances = crate::vrf::instances(n);
+        if instances.iter().any(|i| i.1.is_some()) {
+            let neighbors = run(&crate::frr::neighbors_argv_for(n))
                 .map(|o| crate::frr::parse_neighbors(&o))
                 .unwrap_or_default();
             let mut neighbors = neighbors;
             if crate::frr::runs(t, n, "ospf6d") {
                 neighbors.extend(
-                    run(&crate::frr::neighbors6_argv(&n.name))
+                    run(&crate::frr::neighbors6_argv_for(n))
                         .map(|o| crate::frr::parse_neighbors6(&o))
                         .unwrap_or_default(),
                 );
             }
             live.ospf.insert(n.name.clone(), neighbors);
         }
-        if n.ns.routing.bgp.is_some() {
-            let mut peers = run(&crate::frr::bgp_summary_argv(&n.name))
+        if instances.iter().any(|i| i.2.is_some()) {
+            let mut peers = run(&crate::frr::bgp_summary_argv_for(n))
                 .map(|o| crate::frr::parse_bgp_summary(&o))
                 .unwrap_or_default();
-            if let Some(b) = &n.ns.routing.bgp {
-                crate::frr::annotate_peers(&mut peers, b);
+            for (vrf, _, b) in instances {
+                if let Some(b) = b {
+                    crate::frr::annotate_peers(&mut peers, vrf, b);
+                }
             }
             live.bgp.insert(n.name.clone(), peers);
         }
@@ -707,6 +718,14 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 ..NsState::default()
             },
         );
+    }
+    // Tabellnumren blir VRF-namn.
+    for n in t.nodes.iter().filter(|n| !n.ns.vrfs.is_empty()) {
+        if let Some(ns) = n.netns()
+            && let Some(state) = live.ns.get_mut(ns)
+        {
+            crate::vrf::label_routes(Some(n), &mut state.routes);
+        }
     }
     live
 }

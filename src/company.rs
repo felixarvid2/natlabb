@@ -225,6 +225,7 @@ fn solve_vpn(t: &mut Topology) {
                 dest: "10.90.0.0/24".into(),
                 via: "10.80.1.5".into(),
                 dev: String::new(),
+                vrf: String::new(),
             };
             if !n.ns.routes.contains(&route) {
                 n.ns.routes.push(route);

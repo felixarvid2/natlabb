@@ -16,6 +16,7 @@ pub(super) fn settings(
     ifaces: &[String],
     defaults: &Routing,
     router_id: Option<std::net::Ipv4Addr>,
+    vrf_ifaces: &[(String, String)],
 ) {
     let router = n.kind == NodeKind::Router;
     if !n.creates_netns() || !(router || n.ns.forwarding || !n.ns.routing.is_empty()) {
@@ -56,6 +57,73 @@ pub(super) fn settings(
     ospf_settings(ui, n, id, ifaces, router_id);
     bgp_settings(ui, n, id, router_id);
     rip_settings(ui, n, id, ifaces);
+    vrf_settings(ui, n, id, defaults, vrf_ifaces);
+}
+
+/// OSPF och BGP i VRF:erna, en hopfälld del per VRF.
+fn vrf_settings(
+    ui: &mut egui::Ui,
+    n: &mut Node,
+    id: NodeId,
+    defaults: &Routing,
+    vrf_ifaces: &[(String, String)],
+) {
+    let names: Vec<String> = n.ns.vrfs.iter().map(|v| v.name.clone()).collect();
+    for name in names {
+        egui::CollapsingHeader::new(format!("Routing i VRF {name}"))
+            .id_salt(("vrf_routing", id, &name))
+            .show(ui, |ui| {
+                let mut x = match n.ns.routing.vrfs.iter().position(|x| x.vrf == name) {
+                    Some(i) => n.ns.routing.vrfs.remove(i),
+                    None => crate::vrf::VrfRouting {
+                        vrf: name.clone(),
+                        ..Default::default()
+                    },
+                };
+                // VRF:ens egna gränssnitt, det OSPF får när det slås på.
+                let ifaces: Vec<String> = vrf_ifaces
+                    .iter()
+                    .filter(|x| x.1 == name)
+                    .map(|x| x.0.clone())
+                    .collect();
+                let mut on = [x.ospf.is_some(), x.bgp.is_some()];
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut on[0], "OSPF").changed() {
+                        n.ns.forwarding |= on[0];
+                        x.ospf = on[0].then(|| crate::frr::Ospf {
+                            ifaces: ifaces
+                                .iter()
+                                .map(|i| OspfIface {
+                                    iface: i.clone(),
+                                    ..OspfIface::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        });
+                    }
+                    if ui.checkbox(&mut on[1], "BGP").changed() {
+                        n.ns.forwarding |= on[1];
+                        x.bgp = defaults.bgp.clone().filter(|_| on[1]);
+                    }
+                });
+                // Samma fält som för den vanliga tabellen, så VRF:ens värden
+                // byts in så länge.
+                std::mem::swap(&mut n.ns.routing.ospf, &mut x.ospf);
+                std::mem::swap(&mut n.ns.routing.bgp, &mut x.bgp);
+                ui.push_id(&name, |ui| {
+                    ospf_settings(ui, n, id, &ifaces, None);
+                    bgp_settings(ui, n, id, None);
+                });
+                std::mem::swap(&mut n.ns.routing.ospf, &mut x.ospf);
+                std::mem::swap(&mut n.ns.routing.bgp, &mut x.bgp);
+                if x.ospf.is_some() || x.bgp.is_some() {
+                    n.ns.routing.vrfs.push(x);
+                }
+            });
+    }
+    // Ordningen följer VRF-listan så att ritningen inte ändras av att visas.
+    let order = |v: &str| n.ns.vrfs.iter().position(|x| x.name == v);
+    n.ns.routing.vrfs.sort_by_key(|x| order(&x.vrf));
 }
 
 /// Nodens gränssnitt, och de i listan som inte längre finns.
@@ -470,7 +538,6 @@ pub(super) fn live_section(
 ) {
     let Some(n) = topo.node(id) else { return };
     let Some(ns) = n.netns() else { return };
-    let r = &n.ns.routing;
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
@@ -480,15 +547,15 @@ pub(super) fn live_section(
             "OSPF",
             "OSPF-grannar",
             "ospfd",
-            frr::neighbors_argv(&n.name),
+            frr::neighbors_argv_for(n),
             ospf_neighbors,
         ),
         (
-            r.bgp.is_some(),
+            crate::vrf::bgp_instances(n).next().is_some(),
             "BGP",
             "BGP-sessioner",
             "bgpd",
-            frr::bgp_summary_argv(&n.name),
+            frr::bgp_summary_argv_for(n),
             // Visas av `bgp_peers`, se nedan.
             |_, _, _| {},
         ),
@@ -505,7 +572,7 @@ pub(super) fn live_section(
             "OSPF",
             "OSPFv3-grannar (IPv6)",
             "ospf6d",
-            frr::neighbors6_argv(&n.name),
+            frr::neighbors6_argv_for(n),
             ospf6_neighbors,
         ),
         (
@@ -544,9 +611,7 @@ pub(super) fn live_section(
                 match info.reads.get(&key) {
                     // BGP-tabellen visar även ritningens lösenord och regler.
                     Some(o) if o.error.is_none() && daemon == "bgpd" => {
-                        if let Some(b) = &r.bgp {
-                            bgp_peers(ui, id, &o.text, b);
-                        }
+                        bgp_peers(ui, id, &o.text, n);
                     }
                     Some(o) if o.error.is_none() => show(ui, id, &o.text),
                     Some(_) => {
@@ -559,13 +624,14 @@ pub(super) fn live_section(
                         ui.weak("Läser av...");
                     }
                 }
-                let Some(Ok(routes)) = info
+                let Some(Ok(mut routes)) = info
                     .reads
                     .get(&routes_key)
                     .map(|o| inspect::parse_routes(&o.text))
                 else {
                     return;
                 };
+                crate::vrf::label_routes(topo.node(id), &mut routes);
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("Rutter från {label}")).strong());
                 // OSPF:s kärnrutter för båda familjerna heter `ospf`.
@@ -610,15 +676,17 @@ fn ospf_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
         ui.weak("Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.");
         return;
     }
+    let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
     let rows = list
         .into_iter()
         .map(|x| vec![x.router_id, x.state, x.address, x.iface])
         .collect();
-    table(
+    vrf_table(
         ui,
         ("ospf_neighbors", id),
         &["Router-id", "Tillstånd", "Adress", "Gränssnitt"],
         rows,
+        vrfs,
     );
 }
 
@@ -632,15 +700,17 @@ fn ospf6_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
         ui.weak("Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.");
         return;
     }
+    let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
     let rows = list
         .into_iter()
         .map(|x| vec![x.router_id, x.state, x.iface])
         .collect();
-    table(
+    vrf_table(
         ui,
         ("ospf6_neighbors", id),
         &["Router-id", "Tillstånd", "Gränssnitt"],
         rows,
+        vrfs,
     );
 }
 
@@ -654,9 +724,31 @@ fn ripng_sources(ui: &mut egui::Ui, id: NodeId, text: &str) {
     table(ui, ("ripng_sources", id), &["Adress", "Senast hörd"], rows);
 }
 
-fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, b: &frr::Bgp) {
+/// Tabellen, med en VRF-kolumn när någon rad ligger i en VRF.
+fn vrf_table(
+    ui: &mut egui::Ui,
+    id: (&str, NodeId),
+    head: &[&str],
+    mut rows: Vec<Vec<String>>,
+    vrfs: Vec<String>,
+) {
+    let mut head = head.to_vec();
+    if vrfs.iter().any(|v| !v.is_empty()) {
+        head.push("VRF");
+        for (row, v) in rows.iter_mut().zip(vrfs) {
+            row.push(if v.is_empty() { "\u{2013}".into() } else { v });
+        }
+    }
+    table(ui, id, &head, rows);
+}
+
+fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, n: &Node) {
     let mut list = frr::parse_bgp_summary(text);
-    frr::annotate_peers(&mut list, b);
+    for (vrf, _, b) in crate::vrf::instances(n) {
+        if let Some(b) = b {
+            frr::annotate_peers(&mut list, vrf, b);
+        }
+    }
     if list.is_empty() {
         ui.weak("Inga sessioner. Lägg till grannar.");
         return;
@@ -675,6 +767,7 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, b: &frr::Bgp) {
             )
         })
         .collect();
+    let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
     let rows = list
         .into_iter()
         .map(|x| {
@@ -687,11 +780,12 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, b: &frr::Bgp) {
             ]
         })
         .collect();
-    table(
+    vrf_table(
         ui,
         ("bgp_peers", id),
         &["Granne", "AS", "Tillstånd", "Uppe", "Nät"],
         rows,
+        vrfs,
     );
     for p in policy {
         ui.weak(p);

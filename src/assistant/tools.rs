@@ -142,6 +142,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_grade" => "Rättar din lösning".into(),
         "natlabb_build" => "Bygger nätet".into(),
         "natlabb_teardown" => "River nätet".into(),
+        "natlabb_faulttest" => "Gör ett feltest".into(),
         "natlabb_diagnose" => format!("Kör {} i {dev}", s("command")),
         "natlabb_start_vm" => format!("Startar {dev}"),
         "natlabb_speedtest" => format!("Mäter hastigheten från {} till {}", s("from"), s("to")),

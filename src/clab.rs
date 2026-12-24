@@ -137,6 +137,12 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("tjänster", !ns.services.is_empty()),
         ("dynamisk routing", !ns.routing.is_empty()),
         ("VRRP", !ns.vrrp.is_empty()),
+        ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
+        ("trådlös accesspunkt", ns.ap.is_some()),
+        (
+            "internetlänkar och regler",
+            ns.wan.is_some() || !ns.policy.is_empty(),
+        ),
         (
             "brandvägg och NAT",
             !ns.nft.trim().is_empty()
@@ -247,6 +253,17 @@ fn exec_lines(t: &Topology, n: &Node, rename: &dyn Fn(&str) -> String) -> Vec<St
 /// Ritningen som en containerlab-fil.
 pub fn export(t: &Topology) -> Export {
     let mut skipped = Vec::new();
+    // containerlab-filen sätter inte upp VRF: det tas bort och sägs.
+    let mut t = t.clone();
+    let ids: Vec<_> = t.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
+    for (id, name) in ids {
+        if crate::vrf::strip(&mut t, id) {
+            skipped.push(format!(
+                "{name}: VRF (gränssnitten i VRF:er får ingen adress, VRF-rutter och routing per VRF följde inte med)"
+            ));
+        }
+    }
+    let t = &t;
     let mut lab: String = t
         .name
         .chars()
@@ -343,6 +360,15 @@ pub fn export(t: &Topology) -> Export {
     }
     let mut links = String::new();
     for l in &t.links {
+        if l.is_radio() {
+            let name = |id| t.node(id).map(|n| n.name.clone()).unwrap_or_default();
+            skipped.push(format!(
+                "den trådlösa länken mellan {} och {}",
+                name(l.a.node),
+                name(l.b.node)
+            ));
+            continue;
+        }
         let ends = [&l.a, &l.b].map(|e| {
             let name = names.get(&e.node)?;
             let by = i64::from(shifted.contains(&e.node));
@@ -866,6 +892,7 @@ fn apply_node(
                         vid,
                         addrs: Vec::new(),
                         mtu: None,
+                        vrf: String::new(),
                     });
                     subs.insert(sub, (parent, vid));
                 }
@@ -918,7 +945,12 @@ fn apply_node(
                         n.ns.gateway = via;
                     }
                 } else {
-                    n.ns.routes.push(Route { dest, via, dev });
+                    n.ns.routes.push(Route {
+                        dest,
+                        via,
+                        dev,
+                        vrf: String::new(),
+                    });
                 }
             }
         }

@@ -319,7 +319,10 @@ pub(super) fn tables_section(
                 actions,
                 || inspect::routes_argv(ns.as_deref()),
                 inspect::parse_routes,
-                |t, r| t.set_data(r),
+                |t, mut r| {
+                    crate::vrf::label_routes(topo.node(id), &mut r);
+                    t.set_data(r)
+                },
                 |t, ui, built| t.ui(ui, built).refresh,
             );
             ui.weak("Så ser tabellen ut i datorn just nu.");

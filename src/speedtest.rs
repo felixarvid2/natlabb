@@ -334,7 +334,7 @@ impl Report {
     pub fn lines(&self) -> Vec<String> {
         let o = &self.options;
         let mut v = vec![format!(
-            "{} till {} ({}), {}, {} strömmar, {} s",
+            "{} till {} ({}), {}, {} {}, {} s",
             self.from,
             self.to,
             self.address,
@@ -344,6 +344,7 @@ impl Report {
                 "TCP".into()
             },
             o.streams,
+            if o.streams == 1 { "ström" } else { "strömmar" },
             o.seconds
         )];
         for r in &self.runs {
