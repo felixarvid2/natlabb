@@ -52,7 +52,11 @@ fn syntax_check(b: &Bundle) {
     if crate::deps::find_in_path("ansible-playbook").is_none() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("natlabb-ansible-{}", std::process::id()));
+    // Testerna går parallellt i samma process: varje anrop får en egen katalog.
+    static NR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nr = NR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("natlabb-ansible-{}-{nr}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     write(b, &dir).unwrap();
     std::fs::write(dir.join("hemligheter.yml"), &b.secrets).unwrap();
