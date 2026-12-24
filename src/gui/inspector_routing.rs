@@ -31,7 +31,7 @@ pub(super) fn settings(
         n.ns.routing.evpn.is_some(),
         n.ns.routing.pim.is_some(),
     ];
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .checkbox(&mut on[0], "OSPF")
             .on_hover_text("Routrarna lär sig varandras nät med FRR (zebra och ospfd, och ospf6d för IPv6).")
