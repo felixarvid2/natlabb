@@ -1139,6 +1139,14 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
             (Some(x), Some(y)) => Some(connected(t, faults, x, y)),
             _ => None,
         };
+        let tree = mech.iter().any(|m| m == "STP" || m == "RSTP");
+        let took_over = (tree && !run.takeover.is_empty()).then(|| {
+            format!(
+                "Det var {} som tog över: {} gick från spärrad till att skicka vidare.",
+                mech.join(" och "),
+                run.takeover.join(" och ")
+            )
+        });
         let mut s = format!("{a} och {b}: ");
         if outage == 0.0 {
             s.push_str("trafiken märkte inte felet.");
@@ -1146,6 +1154,8 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
                 && run.directions.iter().all(|d| d.service.is_empty())
             {
                 s.push_str(" Ping mäter bara nätet, inte om tjänsten svarar.");
+            } else if let Some(text) = &took_over {
+                s.push_str(&format!(" {text}"));
             } else if !mech.is_empty() {
                 s.push_str(&format!(" Nätet har {} som reserv.", mech.join(" och ")));
             }
@@ -1154,16 +1164,11 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
                 "avbrott i {}, sedan gick trafiken igen trots felet. ",
                 secs(outage)
             ));
-            let tree = mech.iter().any(|m| m == "STP" || m == "RSTP");
-            match mech.as_slice() {
-                _ if tree && !run.takeover.is_empty() => s.push_str(&format!(
-                    "Det var {} som tog över: {} gick från spärrad till att skicka vidare.",
-                    mech.join(" och "),
-                    run.takeover.join(" och ")
-                )),
-                [] => s.push_str("Vad i nätet som tog över går inte att avgöra från ritningen."),
-                [one] => s.push_str(&format!("Det var {one} som tog över.")),
-                many => s.push_str(&format!(
+            match (mech.as_slice(), took_over) {
+                (_, Some(text)) => s.push_str(&text),
+                ([], None) => s.push_str("Vad i nätet som tog över går inte att avgöra från ritningen."),
+                ([one], None) => s.push_str(&format!("Det var {one} som tog över.")),
+                (many, None) => s.push_str(&format!(
                     "Det kan ha varit {} som tog över.",
                     many.join(" eller ")
                 )),
