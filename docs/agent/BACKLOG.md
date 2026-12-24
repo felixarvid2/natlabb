@@ -1079,9 +1079,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
 - [ ] (claimed: claude) IS-IS.
   `isisd` i samma ramverk som OSPF, för IPv4 och IPv6, med nivå 1 och 2.
-- [ ] (claimed: claude) QoS.
+- [x] QoS.
   Klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Riktigt test
   där en prioriterad ström behåller sin fördröjning under last.
+  Klart: `Iface::qos` och `src/qos.rs` (HTB, `fq_codel` eller kabelns `netem` i löven, `flower`-filter,
+  DSCP-märkning), plan med undo och diff utan ombyggnad, validering, inspektor med räknare, `natlabb qos`,
+  MCP, rapport och mallen `qos`. `tests/real_qos.rs` kördes i VM (kärna 6.8 och 7.0). Begränsningar: inte
+  på bond eller switchportar; VLAN-taggad trafik på en trunk är inte provad; DSCP sätts bara på IPv4.
 - [ ] (claimed: claude) IPsec med certifikat.
   En egen certifikatutfärdare i labbet och certifikat per gateway, som val i stället för delad nyckel. Nycklarna
   stannar på datorn och syns aldrig i logg, rapport eller verktygssvar. Riktigt test med rätt och fel certifikat.

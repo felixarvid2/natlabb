@@ -2095,6 +2095,9 @@ pub struct Iface {
     /// Portens prioritet i spanning tree (0 till 240 i steg om 16). `None` = 128.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stp_priority: Option<u8>,
+    /// QoS-klasser för det som skickas ut här (router, dator, värd, tjänst).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos: Option<crate::qos::Qos>,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten

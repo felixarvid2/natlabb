@@ -88,6 +88,21 @@ Välj en kabel för att ge den **fördröjning**, **jitter**, **paketförlust** 
 
 För en AI (MCP) finns åtgärden `set_cable` med `delay_ms`, `jitter_ms`, `loss_percent` och `rate_kbit`; 0 tar bort ett värde.
 
+## QoS
+
+Ett gränssnitt på en router, dator, värd eller tjänst kan ha **QoS** för det som skickas ut genom det (under gränssnittet i inspektorn). Varje klass har:
+
+- **Garanterat** och **Högst**: bandbredd i kbit/s.
+- **Prioritet** 0-7: 0 går först när klasserna delar på det som blir över.
+- **Villkor**: DSCP, protokoll (TCP, UDP, ICMP), port (käll- eller målport) och käll- eller måladress. Något av villkoren ska stämma, och den första klassen i listan som passar väljs.
+- **Märk DSCP**: sätter värdet på matchande IPv4-trafik.
+
+En klass utan villkor är standardklassen. Finns ingen får övrig trafik lägst prioritet. Prioritet märks bara där det bildas kö: har kabeln en bandbredd (se ovan) används den, annars anger du **Hastighet** på gränssnittet.
+
+Köerna byggs med HTB och `fq_codel`, och `flower`-filter väljer klass. Har kabeln fördröjning eller förlust läggs `netem` under varje klass i stället för `fq_codel`. Ändrar du klasserna byts bara köerna; varken kabeln eller enheten byggs om. Liveinfon visar byte och tappade paket per klass, liksom `sudo natlabb qos LAB.json`. En AI-klient sätter samma sak med `natlabb_edit` och `set_interface` (`qos`). QoS byggs inte på gränssnitt i ett bond eller på switchportar.
+
+Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skillnaden.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:

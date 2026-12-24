@@ -52,6 +52,7 @@ pub mod portsecurity;
 pub mod postgres;
 pub mod preview;
 pub mod proxy;
+pub mod qos;
 pub mod radius;
 pub mod report;
 pub mod routing;

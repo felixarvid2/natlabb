@@ -231,7 +231,24 @@ fn edit_schema() -> Value {
                 "port_security_sticky": {"type": "boolean", "description": "On a switch port: learned addresses stay (sticky); otherwise they are forgotten after a while without traffic"},
                 "port_security_action": {"type": "string", "enum": ["protect", "restrict", "shutdown"], "description": "On a switch port: what happens on a violation: protect drops silently, restrict drops and counts/logs, shutdown shuts the port (reset it with natlabb_reset_port)"},
                 "stp_cost": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "On a switch port: spanning tree path cost (0 = default)"},
-                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"}
+                "stp_priority": {"type": "integer", "minimum": 0, "maximum": 240, "description": "On a switch port: spanning tree port priority, step 16"},
+                "qos": {"type": "object", "description": "Router/computer/host/service interface only: egress QoS (HTB), replaces the whole setting; {} removes it. Give rate_kbit unless the cable already has one (set_cable rate_kbit): priorities only matter at a bottleneck. A class without matches is the default class.", "properties": {
+                    "rate_kbit": {"type": "integer", "minimum": 0, "description": "Egress rate, 0 = the cable's"},
+                    "classes": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"},
+                        "min_kbit": {"type": "integer", "minimum": 0, "description": "Guaranteed"},
+                        "max_kbit": {"type": "integer", "minimum": 0, "description": "Ceiling, 0 = the whole link"},
+                        "priority": {"type": "integer", "minimum": 0, "maximum": 7, "description": "0 is highest, default 4"},
+                        "set_dscp": {"type": "integer", "minimum": 0, "maximum": 63, "description": "Mark matching IPv4 traffic"},
+                        "matches": {"type": "array", "description": "Any of these; all given fields of one must match", "items": {"type": "object", "properties": {
+                            "dscp": {"type": "integer", "minimum": 0, "maximum": 63},
+                            "proto": {"type": "string", "enum": ["any", "tcp", "udp", "icmp"]},
+                            "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "Source or destination port"},
+                            "source": {"type": "string", "description": "Address or CIDR"},
+                            "destination": {"type": "string", "description": "Address or CIDR"}
+                        }, "additionalProperties": false}}
+                    }, "required": ["name"]}}
+                }}
             }), &["device", "iface"]),
             op("set_device", "Change device settings. Omitted fields are left alone.", json!({
                 "name": name,

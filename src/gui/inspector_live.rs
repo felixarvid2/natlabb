@@ -53,7 +53,16 @@ pub(super) fn netem_status(
     }
     ui.add_space(4.0);
     ui.label(RichText::new("Läge just nu").italics());
-    for p in crate::plan::netem_ends(topo, l) {
+    let queued = |p: &crate::model::Placement| {
+        [(&l.a, &l.b), (&l.b, &l.a)]
+            .iter()
+            .any(|(ep, peer)| ep.iface.qos.is_some() && topo.placement(ep, peer).as_ref() == Some(p))
+    };
+    // Gränssnitt med QoS har sina räknare under gränssnittet.
+    for p in crate::plan::netem_ends(topo, l)
+        .into_iter()
+        .filter(|p| !queued(p))
+    {
         let ns = p.ns.as_deref();
         let key = format!("netem:{}:{}", ns.unwrap_or(""), p.ifname);
         want(

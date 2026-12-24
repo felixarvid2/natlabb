@@ -1302,15 +1302,32 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     // En loop utan spanning tree stryps, så att stormen inte tar datorn.
     let loops = stp::unprotected_loops(phys);
+    // Gränssnitt med QoS får kabelns egenskaper i sitt eget köträd.
+    let qos_ends = qos_ends(phys);
     for l in phys.links.iter().filter(|l| sel.link(l.id) && !opts.no_netem) {
         let Some(n) = stp::effective_netem(phys, &loops, l.id) else {
             continue;
         };
         for p in netem_ends(phys, l) {
-            c.push(in_ns_v(p.ns.as_deref(), netem::replace_argv(&p.ifname, &n)));
+            if !qos_ends.iter().any(|q| q.at == p) {
+                c.push(in_ns_v(p.ns.as_deref(), netem::replace_argv(&p.ifname, &n)));
+            }
         }
     }
     steps.extend(step(NETEM_STEP, c));
+
+    // QoS
+    let mut c = Vec::new();
+    for q in qos_ends.iter().filter(|q| sel.link(q.link)) {
+        let ns = q.at.ns.as_deref();
+        c.push(ign(in_ns_v(ns, netem::del_argv(&q.at.ifname))));
+        c.extend(
+            shaping(phys, &loops, opts, q.link, &q.at)
+                .into_iter()
+                .map(|a| in_ns_v(ns, a)),
+        );
+    }
+    steps.extend(step(QOS_STEP, c));
 
     // Routing
     let mut c = Vec::new();
@@ -1913,6 +1930,115 @@ fn ovs_add_bond(
 }
 
 const NETEM_STEP: &str = "Kabelegenskaper";
+const QOS_STEP: &str = "QoS";
+
+/// En kabelände med QoS.
+struct QosEnd {
+    link: LinkId,
+    at: crate::model::Placement,
+    qos: crate::qos::Qos,
+}
+
+/// Alla kabeländar vars gränssnitt har QoS och ligger i en egen namnrymd.
+fn qos_ends(t: &Topology) -> Vec<QosEnd> {
+    let mut out = Vec::new();
+    for l in &t.links {
+        for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(qos) = ep.iface.qos.as_ref().filter(|q| !q.is_empty()) else {
+                continue;
+            };
+            if !t.node(ep.node).is_some_and(crate::qos::applies) || bond::part_of(t, l.id, ep.node).is_some()
+            {
+                continue;
+            }
+            if let Some(at) = t.placement(ep, peer).filter(|p| p.ns.is_some()) {
+                out.push(QosEnd {
+                    link: l.id,
+                    at,
+                    qos: qos.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Köerna på en kabelände (`tc`-kommandon utan namnrymd), för ett gränssnitt
+/// utan rotkö: QoS-trädet, kabelns netem eller ingenting.
+fn shaping(
+    t: &Topology,
+    loops: &std::collections::BTreeSet<LinkId>,
+    opts: &PlanOptions,
+    link: LinkId,
+    at: &crate::model::Placement,
+) -> Vec<Vec<String>> {
+    let mut cable = stp::effective_netem(t, loops, link);
+    if opts.no_netem {
+        // Utan sch_netem blir bara bandbredden kvar, och den sköter HTB.
+        cable = cable.map(|n| netem::Netem {
+            rate_kbit: n.rate_kbit,
+            ..Default::default()
+        });
+    }
+    match qos_ends(t).into_iter().find(|q| q.link == link && q.at == *at) {
+        Some(q) => q.qos.argv(&at.ifname, cable),
+        None => cable
+            .filter(|_| !opts.no_netem)
+            .map(|n| netem::replace_argv(&at.ifname, &n))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Uppdateringen av QoS (och av kabelegenskaperna på gränssnitt som har QoS):
+/// köträdet byts, och varken kabeln eller noden rörs. Det andra värdet är det
+/// gamla tillståndet, som läggs tillbaka om uppdateringen misslyckas.
+fn qos_changes(
+    old: &Topology,
+    new: &Topology,
+    opts: &PlanOptions,
+    rebuilt: &HashSet<LinkId>,
+) -> (Vec<Cmd>, Vec<Cmd>) {
+    let (mut c, mut restore) = (Vec::new(), Vec::new());
+    let (old_loops, new_loops) = (stp::unprotected_loops(old), stp::unprotected_loops(new));
+    let (old_ends, new_ends) = (qos_ends(old), qos_ends(new));
+    for l in new.links.iter().filter(|l| !rebuilt.contains(&l.id)) {
+        if old.link(l.id).is_none() {
+            continue;
+        }
+        let mut ends: Vec<&crate::model::Placement> = Vec::new();
+        for q in old_ends.iter().chain(&new_ends).filter(|q| q.link == l.id) {
+            if !ends.contains(&&q.at) {
+                ends.push(&q.at);
+            }
+        }
+        for at in ends {
+            let before = shaping(old, &old_loops, opts, l.id, at);
+            let after = shaping(new, &new_loops, opts, l.id, at);
+            if before == after {
+                continue;
+            }
+            let ns = at.ns.as_deref();
+            let res = Resource::new(ResKind::Link, &at.ifname, ns);
+            let del = in_ns_v(ns, netem::del_argv(&at.ifname)).argv;
+            let mut x = ign(cmd_v(del.clone()));
+            x.res = Some(res.clone());
+            x.effect = Effect::Delete;
+            c.push(x);
+            for (i, a) in after.into_iter().enumerate() {
+                let mut x = in_ns_v(ns, a);
+                x.res = Some(res.clone());
+                x.effect = Effect::Change;
+                // Rotkön tar med sig resten när den tas bort.
+                x.undo = (i == 0).then(|| del.clone());
+                c.push(x);
+            }
+            restore.push(ign(cmd_v(del)));
+            restore.extend(before.into_iter().map(|a| ign(in_ns_v(ns, a))));
+        }
+    }
+    (c, restore)
+}
 
 /// Gränssnitten som får kabelns netem-kö: båda ändarna av ett veth-par, och
 /// TAP- eller VXLAN-enheten till en VM eller Azure-VM (då bara mot VM:en).
@@ -1938,6 +2064,12 @@ pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::mod
 fn netem_changes(old: &Topology, new: &Topology, rebuilt: &HashSet<LinkId>) -> Vec<Cmd> {
     let mut c = Vec::new();
     let (old_loops, new_loops) = (stp::unprotected_loops(old), stp::unprotected_loops(new));
+    // Ändar med QoS sköter `qos_changes`.
+    let queued: Vec<crate::model::Placement> = qos_ends(old)
+        .into_iter()
+        .chain(qos_ends(new))
+        .map(|q| q.at)
+        .collect();
     for l in new.links.iter().filter(|l| !rebuilt.contains(&l.id)) {
         if old.link(l.id).is_none() {
             continue;
@@ -1947,7 +2079,7 @@ fn netem_changes(old: &Topology, new: &Topology, rebuilt: &HashSet<LinkId>) -> V
         if before == after {
             continue;
         }
-        for p in netem_ends(new, l) {
+        for p in netem_ends(new, l).into_iter().filter(|p| !queued.contains(p)) {
             let ns = p.ns.as_deref();
             let set = |v: &Option<netem::Netem>| {
                 let argv = match v {
@@ -2099,6 +2231,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         a.is_some_and(|a| {
             let mut a = a.clone();
             a.netem = b.netem;
+            // Köerna byts för sig (`qos_changes`).
+            a.a.iface.qos = b.a.iface.qos.clone();
+            a.b.iface.qos = b.b.iface.qos.clone();
             // 802.1X byggs om för sig nedan.
             a.a.iface.dot1x = b.a.iface.dot1x;
             a.b.iface.dot1x = b.b.iface.dot1x;
@@ -2373,6 +2508,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     } else {
         netem_changes(old, new, &dl)
     };
+    let (queues, old_queues) = qos_changes(old, new, opts, &dl);
     // Det gamla tillståndet för samma delar, om uppbyggnaden misslyckas.
     let mut restore = build_sel(
         old,
@@ -2401,10 +2537,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut steps = down.steps;
     steps.extend(up.steps);
     steps.extend(step("ARP-tabeller", stale_neighbours));
+    restore.extend(step(QOS_STEP, old_queues));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
     // Läggs till efter märkningen: ångra-kommandot kräver det gamla värdet.
     p.steps.extend(step(NETEM_STEP, changes));
+    p.steps.extend(step(QOS_STEP, queues));
     p
 }
 
@@ -4348,6 +4486,75 @@ mod tests {
         assert!(del > pos(&v, "ip netns del dt-a"));
         assert!(del < pos(&v, "ip link add name v-dt-a type veth peer name eth0 netns dt-a"));
         assert_eq!(v.last().unwrap(), "ip netns exec dt-b ip neigh flush all");
+    }
+
+    #[test]
+    fn qos_queues_replace_netem_and_change_without_rebuild() {
+        let mut t = Topology::default();
+        let a = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let b = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let l = t.add_link(a, b);
+        t.link_mut(l).unwrap().netem = Some(netem::Netem {
+            rate_kbit: 10_000,
+            ..Default::default()
+        });
+        let plain = t.clone();
+        t.link_mut(l).unwrap().b.iface.qos = Some(crate::qos::Qos {
+            rate_kbit: 0,
+            classes: vec![crate::qos::QosClass {
+                name: "ping".into(),
+                priority: 0,
+                matches: vec![crate::qos::QosMatch {
+                    proto: crate::qos::QosProto::Icmp,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        });
+        let opts = PlanOptions {
+            no_netem: false,
+            ..PlanOptions::default()
+        };
+        let lines = |p: &Plan| p.cmds().map(|c| c.argv.join(" ")).collect::<Vec<_>>().join("\n");
+        let built = lines(&build_plan(&t, &opts));
+        let router = &t.node(b).unwrap().name;
+        assert!(
+            built.contains(&format!(
+                "netns exec {router} tc qdisc add dev eth0 root handle 1: htb"
+            )),
+            "{built}"
+        );
+        assert!(
+            !built.contains(&format!(
+                "netns exec {router} tc qdisc replace dev eth0 root netem"
+            )),
+            "{built}"
+        );
+        assert_eq!(built.matches("root netem").count(), 1, "{built}");
+
+        let added = diff_plan(&plain, &t, &opts);
+        let text = lines(&added);
+        assert!(
+            text.contains("htb") && !text.contains("netns add") && !text.contains("link add"),
+            "{text}"
+        );
+        assert!(added.restore.iter().any(|s| s.title == QOS_STEP));
+        let undo: Vec<_> = added.cmds().filter_map(|c| c.undo.clone()).collect();
+        assert_eq!(undo.len(), 1, "{undo:?}");
+        assert!(undo[0].join(" ").ends_with("tc qdisc del dev eth0 root"));
+
+        let removed = lines(&diff_plan(&t, &plain, &opts));
+        assert!(
+            removed.contains("root netem rate 10000kbit") && !removed.contains("htb"),
+            "{removed}"
+        );
+        assert!(diff_plan(&t, &t, &opts).cmds().next().is_none());
+
+        let mut slower = t.clone();
+        slower.link_mut(l).unwrap().netem.as_mut().unwrap().rate_kbit = 5_000;
+        let changed = lines(&diff_plan(&t, &slower, &opts));
+        assert!(changed.contains("rate 5000kbit ceil 5000kbit"), "{changed}");
+        assert_eq!(changed.matches("root netem").count(), 1, "{changed}");
     }
 
     fn netem(delay_ms: u32) -> Option<netem::Netem> {
