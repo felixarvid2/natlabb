@@ -193,6 +193,30 @@ pub enum Goal {
         name: String,
         ip: String,
     },
+    /// DHCP snooping och ARP-inspektion på `switch`, med `trusted` betrodd och `untrusted`
+    /// kvar på switchen men inte betrodd.
+    SnoopingOn {
+        switch: String,
+        trusted: String,
+        untrusted: String,
+    },
+    /// Port security på porten med högst en adress, och den är `mac`.
+    PortLocked {
+        switch: String,
+        port: String,
+        mac: String,
+    },
+    /// I det byggda nätet har `client` standardgatewayen `gateway` (kräver `live_check`).
+    LiveGateway {
+        client: String,
+        gateway: String,
+    },
+    /// I det byggda nätet har `client` MAC-adressen hos `owner` för adressen `ip`.
+    LiveArp {
+        client: String,
+        ip: String,
+        owner: String,
+    },
     AllOf(Vec<Goal>),
     AnyOf(Vec<Goal>),
 }
@@ -556,6 +580,26 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             Some(l) if l.ns.is_empty() => GoalStatus::NotYet("Nätet är inte byggt än. Tryck på Bygg.".into()),
             Some(_) => GoalStatus::Done,
         },
+        Goal::SnoopingOn {
+            switch,
+            trusted,
+            untrusted,
+        } => snooping_on(t, switch, trusted, untrusted),
+        Goal::PortLocked { switch, port, mac } => port_locked(t, switch, port, mac),
+        Goal::LiveGateway { client, gateway } => match env.pings.get(&live_key(goal)) {
+            None => GoalStatus::NeedsLive,
+            Some(true) => GoalStatus::Done,
+            Some(false) => GoalStatus::NotYet(format!(
+                "{client} har inte gatewayen {gateway} i det byggda nätet."
+            )),
+        },
+        Goal::LiveArp { client, ip, owner } => match env.pings.get(&live_key(goal)) {
+            None => GoalStatus::NeedsLive,
+            Some(true) => GoalStatus::Done,
+            Some(false) => GoalStatus::NotYet(format!(
+                "{client} har inte MAC-adressen till {owner} för {ip} i det byggda nätet."
+            )),
+        },
         Goal::LivePing { from, to, expect } => match env.pings.get(&ping_key(from, to)) {
             None => GoalStatus::NeedsLive,
             Some(r) if r == expect => GoalStatus::Done,
@@ -711,6 +755,114 @@ pub fn evaluate_env(goal: &Goal, env: &Env) -> GoalStatus {
             }
         }
     }
+}
+
+fn snooping_on(t: &Topology, switch: &str, trusted: &str, untrusted: &str) -> GoalStatus {
+    let Some(n) = node_id(t, switch).and_then(|id| t.node(id)) else {
+        return missing(switch);
+    };
+    let Some(s) = &n.switch.snooping else {
+        return GoalStatus::NotYet(format!("DHCP snooping är inte påslaget på {switch}."));
+    };
+    let ports = crate::span::switch_ports(t, n);
+    let name = |p: &str| crate::span::find(&ports, p).map(|p| p.name.clone());
+    let Some(untrusted_name) = name(untrusted) else {
+        return GoalStatus::NotYet(format!(
+            "Porten {untrusted} finns inte längre. Koppla in enheten igen: porten ska skyddas."
+        ));
+    };
+    let is_trusted: Vec<String> = s.trusted.iter().filter_map(|p| name(p)).collect();
+    if !name(trusted).is_some_and(|p| is_trusted.contains(&p)) {
+        return GoalStatus::NotYet("Porten mot den riktiga servern är inte betrodd.".into());
+    }
+    if is_trusted.contains(&untrusted_name) {
+        return GoalStatus::NotYet(format!("Porten {untrusted} ska inte vara betrodd."));
+    }
+    GoalStatus::Done
+}
+
+fn port_locked(t: &Topology, switch: &str, port: &str, mac: &str) -> GoalStatus {
+    let Some(id) = node_id(t, switch) else {
+        return missing(switch);
+    };
+    let found = t
+        .links_of(id)
+        .filter_map(|l| l.ends_for(id))
+        .find(|(me, _)| me.iface.name == port);
+    let Some((me, _)) = found else {
+        return GoalStatus::NotYet(format!(
+            "Porten {port} finns inte längre. Koppla in enheten igen: porten ska skyddas."
+        ));
+    };
+    let want = crate::model::mac_normalized(mac);
+    match &me.iface.port_security {
+        Some(p) if p.max_macs == 1 && p.allowed.iter().any(|a| crate::model::mac_normalized(a) == want) => {
+            GoalStatus::Done
+        }
+        Some(_) => GoalStatus::NotYet(format!(
+            "Port security på {port} ska tillåta högst en adress: skrivarens."
+        )),
+        None => GoalStatus::NotYet(format!("Porten {port} har ingen port security.")),
+    }
+}
+
+/// Nyckeln i `Env::pings` för ett levande mål som inte är en ping.
+pub fn live_key(goal: &Goal) -> String {
+    format!("{goal:?}")
+}
+
+/// De levande mål i `goal` som `live_check` avgör (pingarna har `pings_needed`).
+pub fn live_needed(goal: &Goal, out: &mut Vec<Goal>) {
+    match goal {
+        Goal::LiveGateway { .. } | Goal::LiveArp { .. } => out.push(goal.clone()),
+        Goal::AllOf(g) | Goal::AnyOf(g) => g.iter().for_each(|g| live_needed(g, out)),
+        _ => {}
+    }
+}
+
+/// Avgör ett levande mål i det byggda nätet. `run` kör ett läsande kommando som root och ger
+/// dess utdata, `None` om det misslyckades.
+pub fn live_check(goal: &Goal, built: &Topology, run: &dyn Fn(Vec<String>) -> Option<String>) -> bool {
+    // Kommandot i enhetens namnrymd, och gränssnittet på dess första kabel.
+    let end = |name: &str| -> Option<(String, String)> {
+        let id = node_id(built, name)?;
+        let ns = built.node_ns(id)?;
+        let (me, _) = built.links_of(id).next()?.ends_for(id)?;
+        Some((ns, me.iface.name.clone()))
+    };
+    let in_ns = |ns: &str, argv: &[&str]| -> Option<String> {
+        let mut v: Vec<String> = ["ip", "netns", "exec", ns].map(String::from).to_vec();
+        v.extend(argv.iter().map(|s| s.to_string()));
+        run(v)
+    };
+    let word_after = |text: &str, key: &str| -> Option<String> {
+        let mut w = text.split_whitespace();
+        w.find(|x| *x == key)?;
+        w.next().map(str::to_lowercase)
+    };
+    let check = || -> Option<bool> {
+        match goal {
+            Goal::LiveGateway { client, gateway } => {
+                let (ns, _) = end(client)?;
+                let out = in_ns(&ns, &["ip", "-4", "route", "show", "default"])?;
+                let via: Vec<String> = out.lines().filter_map(|l| word_after(l, "via")).collect();
+                Some(!via.is_empty() && via.iter().all(|v| v == gateway))
+            }
+            Goal::LiveArp { client, ip, owner } => {
+                let (ns, iface) = end(client)?;
+                let (owner_ns, owner_if) = end(owner)?;
+                let link = in_ns(&owner_ns, &["ip", "-o", "link", "show", "dev", &owner_if])?;
+                let mac = word_after(&link, "link/ether")?;
+                // Glöm det gamla svaret och fråga igen.
+                let _ = in_ns(&ns, &["ip", "neigh", "flush", "dev", &iface]);
+                let _ = in_ns(&ns, &["ping", "-c", "2", "-W", "2", ip]);
+                let seen = in_ns(&ns, &["ip", "neigh", "show", ip])?;
+                Some(word_after(&seen, "lladdr") == Some(mac))
+            }
+            _ => None,
+        }
+    };
+    check().unwrap_or(false)
 }
 
 /// Vilka pingar (från, till) som behöver köras i det byggda nätet för att avgöra `goal`.
@@ -913,14 +1065,14 @@ pub fn check_quiz_answer(want: &str, got: &str) -> bool {
 
 // ---------------------------------------------------------------- ritningar
 
-fn node(t: &mut Topology, kind: NodeKind, name: &str, pos: [f32; 2]) -> NodeId {
+pub(crate) fn node(t: &mut Topology, kind: NodeKind, name: &str, pos: [f32; 2]) -> NodeId {
     let id = t.add_node(kind, pos);
     t.node_mut(id).unwrap().name = name.into();
     id
 }
 
 /// Kabel med gränssnittsnamn och (valfria) adresser i båda ändar.
-fn cable(t: &mut Topology, a: (NodeId, &str, Option<&str>), b: (NodeId, &str, Option<&str>)) {
+pub(crate) fn cable(t: &mut Topology, a: (NodeId, &str, Option<&str>), b: (NodeId, &str, Option<&str>)) {
     let l = t.add_link(a.0, b.0);
     let link = t.link_mut(l).unwrap();
     for (ep, (_, name, addr)) in [(&mut link.a, a), (&mut link.b, b)] {
@@ -929,7 +1081,7 @@ fn cable(t: &mut Topology, a: (NodeId, &str, Option<&str>), b: (NodeId, &str, Op
     }
 }
 
-fn gw(t: &mut Topology, node: &str, gateway: &str) {
+pub(crate) fn gw(t: &mut Topology, node: &str, gateway: &str) {
     if let Some(n) = t.nodes.iter_mut().find(|n| n.name == node) {
         n.ns.gateway = gateway.into();
     }
@@ -966,7 +1118,7 @@ fn set_nft(t: &mut Topology, node: &str, nft: &str) {
     }
 }
 
-fn named(mut t: Topology, name: &str, notes: &str) -> Topology {
+pub(crate) fn named(mut t: Topology, name: &str, notes: &str) -> Topology {
     t.name = name.into();
     t.notes = notes.into();
     t
@@ -1663,6 +1815,7 @@ pub fn courses() -> Vec<Course> {
             ],
         },
         crate::company::course(),
+        crate::academy_sakerhet::course(),
         Course {
             id: "ospf".into(),
             title: "6. Dynamisk routing".into(),
@@ -2057,7 +2210,13 @@ mod tests {
                     assert!(p.is_done(&t.id));
                     continue;
                 }
-                Goal::Built | Goal::LivePing { .. } | Goal::AllOf(_) if t.solution.is_none() => {
+                Goal::Built
+                | Goal::LivePing { .. }
+                | Goal::LiveGateway { .. }
+                | Goal::LiveArp { .. }
+                | Goal::AllOf(_)
+                    if t.solution.is_none() =>
+                {
                     // Kräver det byggda nätet: kontrolleras nedan med påhittade svar.
                     continue;
                 }

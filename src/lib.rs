@@ -4,6 +4,7 @@
 #![recursion_limit = "512"]
 
 pub mod academy;
+pub mod academy_sakerhet;
 pub mod addressing;
 pub mod allow;
 pub mod annotate;

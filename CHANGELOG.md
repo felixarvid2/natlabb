@@ -2,6 +2,8 @@
 
 ## Kommande
 
+- **Academy-kursen Säkerhet:** en falsk DHCP-server, två enheter med gatewayens adress och en obehörig dator på en port. Du hittar felet och skyddar porten med DHCP snooping, ARP-inspektion eller port security.
+- ARP-inspektionen släpper inte längre fram en adress från en obetrodd port om samma adress finns bakom en betrodd port.
 - **Feltest med ett klick:** välj ett fel (dra ur en kabel, stäng av en switch eller router, stoppa eller krascha en tjänst eller routingdemon) och vilka som ska nå varandra. Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet. Nät → Feltest, `natlabb faulttest` eller genom en AI.
 - **Mät hastighet** mellan två enheter med `iperf3`: TCP eller UDP, riktning, antal strömmar och tid, med graf, fördröjning under last och förlust. Högerklicka på en enhet, eller `natlabb speedtest`.
 - **QoS:** klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Ny mall: `qos`.

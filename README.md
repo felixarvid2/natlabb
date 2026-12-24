@@ -247,7 +247,7 @@ En AI-assistent sätter samma sak med `natlabb_edit` och `set_device` `mirrors`:
 
 ## DHCP snooping och ARP-inspektion
 
-Markera switchen och slå på **DHCP snooping och ARP-inspektion**. Varje port är betrodd eller obetrodd. Betrodda är portarna mot DHCP-servern, DHCP-reläet och upplänken; **Föreslå** kryssar i dem efter ritningen.
+Markera switchen och slå på **DHCP snooping och ARP-inspektion**. Varje port är betrodd eller obetrodd. Betrodda är portarna mot DHCP-servern, DHCP-reläet och upplänken; **Föreslå** kryssar i dem efter ritningen. En fast adress som finns bakom en betrodd port släpps inte fram från en obetrodd port, även om ritningen ger en enhet där samma adress (VRRP:s gemensamma adresser undantagna).
 
 På en obetrodd port:
 
@@ -259,7 +259,7 @@ Tabellen har två delar:
 - **Utdelade adresser** lärs ur DHCP-svaren som kommer in på betrodda portar: MAC, IP, port, VLAN och lånetid. Förfrågan måste ha kommit från porten, med klientens egen MAC.
 - **Fasta adresser** tas ur ritningen: (port, IP) för allt som ligger bakom porten, även routrarnas virtuella VRRP-adresser. MAC-adresserna är okända innan nätet byggs, så för fasta adresser kontrolleras bara porten och IP-adressen.
 
-Lärandet sköts av tjänsten `natlabb snoopd` (en per switch, root, i `/run/natlabb/snoop/<id>/`). Dör den går bindningarna ut när lånen går ut, och ingenting öppnas. Startas den om läser den tillbaka de bindningar som fortfarande gäller. En Linuxbrygga får reglerna med nftables (`bridge natlabb_snoop_<id>`), en Open vSwitch med OpenFlow-flöden (egen kaka, tabell 210), även i användarläge. På en Linuxbrygga går det dessutom att takbegränsa ARP och DHCP per obetrodd port. Det går att ha samtidigt med port security, VLAN (klienten bakom en trunk) och DHCP-relä: riktigt testat i `tests/real_snoop_combo.rs`. 802.1X är inte provat i ett riktigt nät den här omgången; flödena är skilda (se kommentaren i `portsecurity.rs`), men påstå det inte som bevisat.
+Lärandet sköts av tjänsten `natlabb snoopd` (en per switch, root, i `/run/natlabb/snoop/<id>/`). Dör den går bindningarna ut när lånen går ut, och ingenting öppnas. Startas den om läser den tillbaka de bindningar som fortfarande gäller. En Linuxbrygga får reglerna med nftables (`bridge natlabb_snoop_<id>`), en Open vSwitch med OpenFlow-flöden (egen kaka, tabell 210), även i användarläge. På en Linuxbrygga går det dessutom att takbegränsa ARP och DHCP per obetrodd port. Det går att ha samtidigt med port security, 802.1X, VLAN (klienten bakom en trunk) och DHCP-relä: riktigt testat i `tests/real_snoop_combo.rs`.
 
 Inspektorn visar bindningarna och de kastade paketen per port. En AI-assistent sätter `set_device` `snooping`, `snooping_trusted` och `snooping_rate_limit`, och `natlabb_mac_table` ger även bindningarna.
 
@@ -1233,6 +1233,7 @@ Här övar du nätverk i små steg. Välj **Hjälp → Nätlabb Academy (övning
 - **5. Felsökning:** uppdrag med avsiktliga fel.
 - **6. Dynamisk routing:** OSPF (grannar, areor och kostnad), BGP mellan två AS och RIP mot OSPF. Uppgifterna kräver att rutten kommer från protokollet, inte läggs för hand.
 - **Projekt: Bygg företagsnätet:** ett företagsnät i fem steg.
+- **Säkerhet:** tre försvarsövningar. En andra DHCP-server delar ut fel gateway (skydd: DHCP snooping), en enhet har routerns adress (ARP-inspektion) och en dator sitter i fel port (port security). Den obehöriga enheten är en vanlig enhet i ritningen; ingenting skickar förfalskade paket. Att ta bort enheten räknas inte, porten ska skyddas. Bygg nätet för att se felet och för att få de levande målen rättade. Riktigt test: `tests/real_sakerhet.rs`.
 
 Uppgifterna rättas automatiskt. **Ledtråd** ger en vink och **Visa lösning** visar svaret. Dina framsteg sparas. Nästa lektion låses upp när den föregående är klar.
 

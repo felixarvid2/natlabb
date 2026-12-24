@@ -1100,14 +1100,20 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   port och IP (inte MAC), VXLAN räknas som betrott, takbegränsning bara på Linuxbrygga. Ihop med port
   security, VLAN (trunk/undergränssnitt) och relä nu riktigt provat (`tests/real_snoop_combo.rs`, en
   klient i VLAN bakom en trunk, relä till en annan router, port security på klientens port, en angripare i
-  samma VLAN), i Linuxbrygga och Open vSwitch. 802.1X är inte provat ihop med snooping i ett riktigt nät;
-  README säger det nu uttryckligen (flödena är skilda av konstruktion, se `portsecurity.rs`, men obevisat).
-  Riktigt test `tests/real_snooping.rs` (3 tester) och `tests/real_snoop_combo.rs` (2 tester) körde utan
+  samma VLAN), i Linuxbrygga och Open vSwitch. 802.1X med port security på samma port är också provat.
+  Riktigt test `tests/real_snooping.rs` (3 tester) och `tests/real_snoop_combo.rs` (4 tester) körde utan
   SKIPPAR på 6.8 och 7.0.
-- [ ] (claimed: claude) Attackövningar.
+- [x] Attackövningar.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
   datorn. Rättas automatiskt.
+  Klart (ändrad omfattning): försvarsövningar i stället för attacker. Academy-kursen "Säkerhet"
+  (`src/academy_sakerhet.rs`): falsk DHCP-server (skydd: DHCP snooping), två enheter med gatewayens adress
+  (ARP-inspektion) och obehörig dator på en port (port security). Den obehöriga enheten är bara en felinställd
+  enhet i ritningen; att ta bort den räknas inte. Nya mål `SnoopingOn`, `PortLocked`, `LiveGateway`, `LiveArp`.
+  Snoopingen binder inte längre en adress på en obetrodd port om den finns bakom en betrodd.
+  Medvetet inte med: ARP-förfalskning med påhittade paket, MAC-översvämning, angriparskript och VRRP-övertagande.
+  Riktigt test `tests/real_sakerhet.rs` (3 tester) körde utan SKIPPAR på 6.8 och 7.0. Fönstret är inte provkört.
 - [x] Egna uppdrag och prov, och slumpade fel.
   Skapa ett uppdrag eller prov i programmet (text, startnät, mål, tid) och dela det som en fil. Slumpade
   felsökningsuppdrag med svårighetsgrad, som går att spela om med samma frö.

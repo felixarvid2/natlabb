@@ -203,10 +203,35 @@ fn static_addrs(t: &Topology, n: &Node, iface: &str) -> Vec<Ipv4Addr> {
     out
 }
 
+/// Adresserna bakom de betrodda portarna. En enhet bakom en obetrodd port får inte svara
+/// för dem, inte ens om ritningen ger den samma adress. VRRP:s gemensamma adresser undantas.
+fn trusted_addrs(t: &Topology, n: &Node) -> BTreeSet<Ipv4Addr> {
+    let all = span::switch_ports(t, n);
+    let logical = bond::logical(t);
+    let shared: BTreeSet<Ipv4Addr> = t
+        .nodes
+        .iter()
+        .flat_map(|x| &x.ns.vrrp)
+        .filter_map(|v| v4(&v.address))
+        .collect();
+    let mut out = BTreeSet::new();
+    for p in ports(t, n).iter().filter(|p| p.trusted) {
+        let Some(link) = all.iter().find(|x| x.name == p.name).and_then(|x| x.link) else {
+            continue;
+        };
+        for (node, iface) in behind(&logical, n.id, link) {
+            out.extend(static_addrs(&logical, node, iface));
+        }
+    }
+    out.retain(|ip| !shared.contains(ip));
+    out
+}
+
 /// De fasta adresserna bakom varje obetrodd port: (enhet, adress).
 pub fn statics(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
     let all = span::switch_ports(t, n);
     let logical = bond::logical(t);
+    let taken = trusted_addrs(t, n);
     let mut out = BTreeSet::new();
     for p in ports(t, n).iter().filter(|p| !p.trusted) {
         let Some(link) = all.iter().find(|x| x.name == p.name).and_then(|x| x.link) else {
@@ -214,6 +239,9 @@ pub fn statics(t: &Topology, n: &Node) -> Vec<(String, Ipv4Addr)> {
         };
         for (node, iface) in behind(&logical, n.id, link) {
             for ip in static_addrs(&logical, node, iface) {
+                if taken.contains(&ip) {
+                    continue;
+                }
                 for d in &p.devs {
                     out.insert((d.clone(), ip));
                 }
@@ -294,10 +322,26 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, Severity, String)> {
                 ),
             ));
         }
+        let taken = trusted_addrs(t, n);
         for p in ports(t, n).iter().filter(|p| !p.trusted) {
             let Some(link) = all.iter().find(|x| x.name == p.name).and_then(|x| x.link) else {
                 continue;
             };
+            for (x, iface) in behind(&logical, n.id, link) {
+                for ip in static_addrs(&logical, x, iface) {
+                    if taken.contains(&ip) {
+                        out.push((
+                            n.id,
+                            Severity::Warning,
+                            format!(
+                                "`{}`: `{}` har adressen {ip}, som redan finns bakom en betrodd port. \
+                                 ARP om den kastas på porten `{}`.",
+                                n.name, x.name, p.name
+                            ),
+                        ));
+                    }
+                }
+            }
             let server = behind(&logical, n.id, link)
                 .into_iter()
                 .find(|(x, _)| !x.ns.dhcp_servers.is_empty() || x.ns.dhcp_relay.is_some());

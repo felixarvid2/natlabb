@@ -35,6 +35,8 @@ pub enum AcademyAction {
     LoadLesson(Topology, String),
     StartScenario(Scenario),
     CheckNow,
+    /// Ett annat levande mål (`academy::live_check`); svaret ges till `set_check_result`.
+    RunLiveCheck(academy::Goal),
     RunLivePing {
         from: String,
         to: String,
@@ -101,6 +103,7 @@ pub struct AcademyWindow {
     statuses: BTreeMap<String, GoalStatus>,
     pings: BTreeMap<String, bool>,
     pending_pings: Vec<(String, String)>,
+    pending_checks: Vec<academy::Goal>,
     answers: BTreeMap<String, String>,
     quiz_feedback: BTreeMap<String, bool>,
     hints_open: BTreeSet<String>,
@@ -150,6 +153,7 @@ impl AcademyWindow {
             statuses: BTreeMap::new(),
             pings: BTreeMap::new(),
             pending_pings: Vec::new(),
+            pending_checks: Vec::new(),
             answers: BTreeMap::new(),
             quiz_feedback: BTreeMap::new(),
             hints_open: BTreeSet::new(),
@@ -208,16 +212,25 @@ impl AcademyWindow {
         self.dirty_at = Some(0.0);
     }
 
+    /// Svar från `RunLiveCheck`.
+    pub fn set_check_result(&mut self, key: String, ok: bool) {
+        self.pings.insert(key, ok);
+        self.dirty_at = Some(0.0);
+    }
+
     /// Avläsningen av det byggda nätet (efter `CheckNow`) är klar: kontrollera om med den och
     /// köa de pingar som uppgifterna i vald lektion behöver.
     pub fn live_ready(&mut self, progress: &Progress) {
         if let Some(l) = self.selected.as_deref().and_then(|id| self.lesson(id)) {
             let mut need = Vec::new();
+            let mut checks = Vec::new();
             for t in l.tasks.iter().filter(|t| !progress.is_done(&t.id)) {
                 academy::pings_needed(&t.goal, &mut need);
+                academy::live_needed(&t.goal, &mut checks);
             }
             need.dedup();
             self.pending_pings = need;
+            self.pending_checks = checks;
         }
         self.dirty_at = Some(0.0);
     }
@@ -388,6 +401,12 @@ impl AcademyWindow {
             && let Some((from, to)) = self.pending_pings.pop()
         {
             action = Some(AcademyAction::RunLivePing { from, to });
+            ctx.request_repaint();
+        }
+        if action.is_none()
+            && let Some(goal) = self.pending_checks.pop()
+        {
+            action = Some(AcademyAction::RunLiveCheck(goal));
             ctx.request_repaint();
         }
         action
@@ -595,11 +614,14 @@ impl AcademyWindow {
                 self.recheck(topo, progress, live);
                 if live.is_some() {
                     let mut need = Vec::new();
+                    let mut checks = Vec::new();
                     for t in lesson.tasks.iter().filter(|t| !progress.is_done(&t.id)) {
                         academy::pings_needed(&t.goal, &mut need);
+                        academy::live_needed(&t.goal, &mut checks);
                     }
                     need.dedup();
                     self.pending_pings = need;
+                    self.pending_checks = checks;
                 }
                 if action.is_none() {
                     action = Some(AcademyAction::CheckNow);
