@@ -90,6 +90,7 @@ fn triangle() -> Triangle {
         dest: "10.88.99.0/24".into(),
         via: "10.88.13.1".into(),
         dev: String::new(),
+        vrf: String::new(),
     }];
     t.node_mut(pc1).unwrap().ns.gateway = "10.88.1.1".into();
     t.node_mut(pc2).unwrap().ns.gateway = "10.88.2.1".into();

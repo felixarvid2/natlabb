@@ -33,6 +33,7 @@ use crate::services;
 use crate::stp;
 use crate::syslog;
 use crate::vpn;
+use crate::vrf;
 use crate::vrrp;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -723,6 +724,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Namnrymder", c));
 
+    // VRF:erna finns och är uppe innan gränssnitten läggs under dem.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
+        for a in vrf::create_argv(n, t.ipv6_on(n.id)) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("VRF", c));
+
     // Nodernas egen resolv.conf under /etc/netns. `ip netns exec` monterar den
     // över /etc/resolv.conf i namnrymden; datorns egen fil rörs aldrig.
     let mut c = Vec::new();
@@ -1083,6 +1093,13 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 &format!("net.ipv6.conf.{name}.disable_ipv6=1"),
             ])));
         }
+        // Före adresserna: kärnan tömmer IPv6-adresserna när ett gränssnitt
+        // läggs under en VRF.
+        if let Some(n) = t.node(k.node).filter(|n| n.creates_netns())
+            && vrf::defined(n, &k.cfg.vrf)
+        {
+            c.push(in_ns(ns, &["ip", "link", "set", name, "master", &k.cfg.vrf]));
+        }
         // Med DHCP får gränssnittet sin adress av klienten, inte av modellen.
         // DHCP gäller bara IPv4; fasta IPv6-adresser sätts ändå.
         let no_v6 = t
@@ -1116,6 +1133,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 ));
                 if let Some(m) = sub.mtu {
                     c.push(in_ns(ns, &["ip", "link", "set", &sn, "mtu", &m.to_string()]));
+                }
+                if t.node(k.node)
+                    .is_some_and(|n| n.creates_netns() && vrf::defined(n, &sub.vrf))
+                {
+                    c.push(in_ns(ns, &["ip", "link", "set", &sn, "master", &sub.vrf]));
                 }
                 for a in &sub.addrs {
                     if let Some(cmd) = addr_add(ns, a, &sn, no_v6) {
@@ -1362,6 +1384,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             if !dev.is_empty() {
                 a.extend(["dev", dev]);
+            }
+            if vrf::defined(n, &r.vrf) {
+                a.extend(["vrf", &r.vrf]);
+            } else if !r.vrf.is_empty() {
+                // VRF:en finns inte: rutten ska inte hamna i fel tabell.
+                continue;
             }
             // `proto static` så att routtabellen kan visa dem som statiska.
             a.extend(["proto", "static"]);
@@ -3681,11 +3709,13 @@ mod tests {
                 vid: 10,
                 addrs: vec!["192.168.1.1/26".into()],
                 mtu: None,
+                vrf: String::new(),
             },
             SubIface {
                 vid: 110,
                 addrs: vec![],
                 mtu: Some(1450),
+                vrf: String::new(),
             },
         ];
         t.node_mut(r).unwrap().ns.nft = "table inet nordvik {\n  chain forward { }\n}\n".into();
@@ -4808,6 +4838,7 @@ mod tests {
             dest: "172.16.0.0/16".into(),
             via: "10.9.9.2".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let v = lines(&build_plan(&t, &PlanOptions::default()));
         assert!(

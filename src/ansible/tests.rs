@@ -135,6 +135,7 @@ fn adresser_rutter_nft_och_fri_text() {
         dest: "10.5.0.0/16".into(),
         via: "10.0.0.2".into(),
         dev: String::new(),
+        vrf: String::new(),
     });
     t.node_mut(web).unwrap().ns.gateway = "10.0.0.1".into();
     t.node_mut(web).unwrap().ns.services[0].page = "<p>{{ lookup('pipe', 'id') }}</p>".into();

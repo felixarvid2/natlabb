@@ -535,7 +535,9 @@ mod natlabb_cli {
     }
 
     pub fn routes_table(routes: &[natlabb::inspect::RouteEntry]) -> String {
-        let rows: Vec<Vec<String>> = routes
+        // VRF-kolumnen visas bara när någon rutt ligger i en VRF.
+        let vrfs = routes.iter().any(|r| !r.table.is_empty() && r.table != "main");
+        let mut rows: Vec<Vec<String>> = routes
             .iter()
             .map(|r| {
                 vec![
@@ -551,7 +553,18 @@ mod natlabb_cli {
                 ]
             })
             .collect();
-        text_table(&["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"], &rows)
+        let mut head = vec!["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"];
+        if vrfs {
+            head.push("VRF");
+            for (row, r) in rows.iter_mut().zip(routes) {
+                row.push(if r.table == "main" {
+                    "-".into()
+                } else {
+                    r.table.clone()
+                });
+            }
+        }
+        text_table(&head, &rows)
     }
 
     pub fn fdb_table(fdb: &[natlabb::inspect::FdbEntry]) -> String {
@@ -1609,6 +1622,7 @@ mod tests {
             dest: "10.9.0.0/16".into(),
             via: "10.0.1.1".into(),
             dev: String::new(),
+            vrf: String::new(),
         }];
         let routes = natlabb::pathtrace::model_routes(&t, a);
         assert_eq!(routes.len(), 3);

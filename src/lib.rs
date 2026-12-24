@@ -72,6 +72,7 @@ pub mod update;
 pub mod validate;
 pub mod vm;
 pub mod vpn;
+pub mod vrf;
 pub mod vrrp;
 
 #[cfg(feature = "gui")]

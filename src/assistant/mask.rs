@@ -34,7 +34,7 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
                 f(&mut a.password);
             }
         }
-        for x in n.ns.routing.bgp.iter_mut().flat_map(|b| &mut b.neighbors) {
+        for x in crate::vrf::bgp_instances_mut(n).flat_map(|b| &mut b.neighbors) {
             f(&mut x.password);
         }
         if let Some(d) = &mut n.switch.dot1x {
@@ -125,6 +125,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             name,
             service_accounts,
             bgp_neighbors,
+            vrf_routing,
             ..
         } = e
         else {
@@ -142,6 +143,21 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         {
             if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
                 x.password = o.password.clone();
+            }
+        }
+        // Grannar i VRF:er, per VRF.
+        for v in vrf_routing.iter_mut().flatten() {
+            let old = n.ns.routing.vrfs.iter().filter(|o| o.vrf == v.vrf);
+            let old = old.filter_map(|o| o.bgp.as_ref()).flat_map(|b| &b.neighbors);
+            for x in v
+                .bgp
+                .iter_mut()
+                .flat_map(|b| &mut b.neighbors)
+                .filter(|x| x.password.is_empty())
+            {
+                if let Some(o) = old.clone().find(|o| o.address == x.address.trim()) {
+                    x.password = o.password.clone();
+                }
             }
         }
         for a in service_accounts.iter_mut().flatten() {
@@ -196,6 +212,16 @@ pub(crate) mod tests {
             neighbors: vec![neighbor],
             ..Default::default()
         });
+        let mut neighbor = crate::frr::BgpNeighbor::default();
+        plant(&mut neighbor.password);
+        t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
+            vrf: "kund".into(),
+            bgp: Some(crate::frr::Bgp {
+                neighbors: vec![neighbor],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
         let mut dot1x = Dot1x {
             address: "10.0.0.250/24".into(),
             server: "10.0.0.99".into(),

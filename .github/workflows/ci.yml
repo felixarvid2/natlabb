@@ -99,6 +99,7 @@ jobs:
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
           sudo modprobe sch_netem || true
           sudo modprobe bonding || true
+          sudo modprobe vrf || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show
       # Bygg som runner-användaren (cargo och rustup finns bara i dess miljö) och kör själva

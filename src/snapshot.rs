@@ -111,6 +111,9 @@ pub struct RouteState {
     pub source: String,
     #[serde(default)]
     pub metric: Option<u32>,
+    /// VRF:en, tom för den vanliga tabellen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub table: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -473,6 +476,10 @@ fn ns_state(x: &inspect::NsState, only: Option<&BTreeSet<String>>, s: &mut NodeS
     }
     for r in x.routes.iter().filter(|r| r.dev != "lo" && wanted(&r.dev)) {
         s.routes.insert(RouteState {
+            table: match r.table.as_str() {
+                "main" => String::new(),
+                t => t.to_string(),
+            },
             dst: r.dst.clone(),
             via: r.via.clone(),
             dev: r.dev.clone(),
@@ -646,9 +653,11 @@ fn addr_lines(iface: &str, a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<St
 /// Rutterna per mål, på svenska.
 fn route_lines(a: &BTreeSet<RouteState>, b: &BTreeSet<RouteState>) -> Vec<String> {
     let group = |s: &BTreeSet<RouteState>| {
-        let mut m: BTreeMap<String, Vec<RouteState>> = BTreeMap::new();
+        let mut m: BTreeMap<(String, String), Vec<RouteState>> = BTreeMap::new();
         for r in s {
-            m.entry(r.dst.clone()).or_default().push(r.clone());
+            m.entry((r.table.clone(), r.dst.clone()))
+                .or_default()
+                .push(r.clone());
         }
         m
     };
@@ -678,11 +687,17 @@ fn route_lines(a: &BTreeSet<RouteState>, b: &BTreeSet<RouteState>) -> Vec<String
         }
     };
     let mut out = Vec::new();
-    for (dst, new) in &b {
-        let n = name(dst);
-        let Some(old) = a.get(dst) else {
+    for (key, new) in &b {
+        let (table, dst) = key;
+        let in_vrf = if table.is_empty() {
+            String::new()
+        } else {
+            format!(" i VRF {table}")
+        };
+        let n = format!("{}{in_vrf}", name(dst));
+        let Some(old) = a.get(key) else {
             out.push(format!(
-                "ny {} {} ({})",
+                "ny {} {}{in_vrf} ({})",
                 if dst == "default" { "standardrutt" } else { "rutt" },
                 if dst == "default" {
                     hop(new)
@@ -720,9 +735,15 @@ fn route_lines(a: &BTreeSet<RouteState>, b: &BTreeSet<RouteState>) -> Vec<String
             ));
         }
     }
-    for (dst, old) in &a {
-        if !b.contains_key(dst) {
-            out.push(format!("{} {} finns inte längre", name(dst), hop(old)));
+    for (key, old) in &a {
+        if !b.contains_key(key) {
+            let (table, dst) = key;
+            let in_vrf = if table.is_empty() {
+                String::new()
+            } else {
+                format!(" i VRF {table}")
+            };
+            out.push(format!("{}{in_vrf} {} finns inte längre", name(dst), hop(old)));
         }
     }
     out
@@ -1142,6 +1163,7 @@ fn node_diff(a: &Topology, b: &Topology, ma: &Topology, mb: &Topology, n: &Node,
                 dev: r.dev.clone(),
                 source: "statisk".into(),
                 metric: None,
+                table: r.vrf.clone(),
             })
             .chain(
                 [&x.ns.gateway, &x.ns.gateway6]
@@ -1154,6 +1176,7 @@ fn node_diff(a: &Topology, b: &Topology, ma: &Topology, mb: &Topology, n: &Node,
                         dev: String::new(),
                         source: "statisk".into(),
                         metric: None,
+                        table: String::new(),
                     }),
             )
             .collect::<BTreeSet<_>>()

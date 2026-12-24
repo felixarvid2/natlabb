@@ -525,6 +525,7 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         eap: None,
         stp_cost: None,
         stp_priority: None,
+        vrf: String::new(),
     }
 }
 
@@ -767,6 +768,7 @@ impl<'a> Builder<'a> {
                         dest: r.dst.clone(),
                         via: r.gateway.clone(),
                         dev,
+                        vrf: String::new(),
                     });
                 }
             }
@@ -969,6 +971,7 @@ impl<'a> Builder<'a> {
                     vid: v.vlan_id.unwrap_or(0),
                     addrs: v.addrs.clone(),
                     mtu: (v.mtu != 1500).then_some(v.mtu),
+                    vrf: String::new(),
                 };
                 let parent = v.parent.clone().unwrap_or_default();
                 let Some((lid, is_a)) = self.ends.get(&(ns.name.clone(), parent.clone())).copied() else {
@@ -1471,7 +1474,8 @@ info: Using default fan map value (33)"#;
             SubIface {
                 vid: 10,
                 addrs: vec!["192.168.1.1/26".into()],
-                mtu: Some(1450)
+                mtu: Some(1450),
+                vrf: String::new()
             }
         );
         assert_eq!(r.vlans[1].vid, 20);
@@ -1508,7 +1512,8 @@ info: Using default fan map value (33)"#;
             [Route {
                 dest: "10.9.0.0/16".into(),
                 via: "10.0.0.254".into(),
-                dev: String::new()
+                dev: String::new(),
+                vrf: String::new()
             }]
         );
         let rn = t.nodes.iter().find(|n| n.name == "r").unwrap();

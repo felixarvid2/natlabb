@@ -974,6 +974,16 @@ Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VR
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
+## VRF (flera routingtabeller)
+
+En router (eller en dator eller värd med egen namnrymd) kan ha flera skilda routingtabeller, en VRF per kund eller nät. Skriv namnen under **VRF** i inspektorn (`kund-a, kund-b`) och välj sedan **VRF** på varje gränssnitt, även VLAN-undergränssnitt, genom att markera kabeln. Varje VRF får ett tabellnummer (1000-1999) som ligger kvar även om listan ändras. Samma adresser får användas i olika VRF:er men inte två gånger i samma.
+
+Kärnan får `ip link add NAMN type vrf table N`, och gränssnittet läggs under VRF:en innan adresserna sätts. En standardrutt av typen `unreachable` hindrar att trafik utan rutt läcker ut i den vanliga tabellen. Statiska rutter har en VRF-kolumn, och **Routing i VRF** ger OSPF och BGP per VRF (`router ospf vrf X`, `router bgp AS vrf X` i FRR). Routingtabellen, rutterna i FRR:s statusvyer, Följ vägen, rapporten och ögonblicksbilder visar VRF:en.
+
+Med `natlabb mcp` sätts VRF:erna med `set_device` och `vrfs`, `vrf_routes` och `vrf_routing`, och gränssnitten med `set_interface` och `vrf`.
+
+Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det används på ett gränssnitt i en VRF: NAT, portvidarebefordran, standardbrandväggen och zoner, VRRP, DHCP (server och relä), router advertisements, RIP, VXLAN och alla tjänster (VPN, IPsec, webb, DNS med flera). Containrar kan inte ha VRF:er. Ansible- och containerlab-exporten utelämnar VRF:erna och säger det. Riktigt test i `tests/real_vrf.rs` (kräver kärnmodulen `vrf`).
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".

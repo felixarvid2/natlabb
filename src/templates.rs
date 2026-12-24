@@ -869,6 +869,7 @@ fn foretagsnat() -> Topology {
         dest: dest.into(),
         via: via.into(),
         dev: String::new(),
+        vrf: String::new(),
     };
     // Rutter: rt1 och ids1 når innernätet och DMZ genom brandväggen.
     for (n, via) in [(rt1, "10.80.0.2"), (ids1, "10.80.10.2")] {
@@ -1224,6 +1225,7 @@ fn nordvik() -> Topology {
         vid,
         addrs: vec![addr.into()],
         mtu,
+        vrf: String::new(),
     };
     end(&mut t, l, r).vlans = vec![
         sub(10, "192.168.1.1/26", None),
@@ -1299,6 +1301,7 @@ fn lab_dhcp() -> Topology {
         vid,
         addrs: vec![addr.into()],
         mtu: None,
+        vrf: String::new(),
     };
     end(&mut t, lr, r).vlans = vec![sub(10, "192.168.10.1/24"), sub(20, "192.168.20.1/24")];
 
@@ -1389,6 +1392,7 @@ fn dualstack() -> Topology {
         dest: dest.into(),
         via: via.into(),
         dev: String::new(),
+        vrf: String::new(),
     };
     let n = t.node_mut(r1).unwrap();
     n.ns.forwarding = true;

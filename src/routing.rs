@@ -858,6 +858,7 @@ mod tests {
             dest: "10.2.0.0/24".into(),
             via: "10.0.13.1".into(),
             dev: String::new(),
+            vrf: String::new(),
         });
         assert!(!learned(&t, "r3").iter().any(|r| r.starts_with("10.2.0.0/24")));
     }

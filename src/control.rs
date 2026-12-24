@@ -138,6 +138,8 @@ pub enum Edit {
     SetInterface {
         device: String,
         iface: String,
+        /// VRF:en gränssnittet hör till (tom = den vanliga tabellen).
+        vrf: Option<String>,
         addrs: Option<Vec<String>>,
         mtu: Option<u32>,
         up: Option<bool>,
@@ -187,6 +189,14 @@ pub enum Edit {
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
         name: String,
+        /// Bara för en nod med egen namnrymd: VRF:erna (skilda routingtabeller).
+        /// Ersätter listan; en tom lista tar bort dem.
+        vrfs: Option<Vec<String>>,
+        /// OSPF och BGP per VRF. Ersätter listan.
+        vrf_routing: Option<Vec<crate::vrf::VrfRouting>>,
+        /// Statiska rutter i VRF:er. Ersätter dem; rutterna i den vanliga
+        /// tabellen lämnas.
+        vrf_routes: Option<Vec<crate::model::Route>>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -784,6 +794,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         Edit::SetInterface {
             device,
             iface,
+            vrf,
             addrs,
             mtu,
             up,
@@ -965,8 +976,25 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                 }
             }
+            if let Some(v) = vrf
+                && !v.trim().is_empty()
+                && !t.node(id).is_some_and(|n| crate::vrf::defined(n, v.trim()))
+            {
+                bail!(
+                    "{device} har ingen VRF som heter \"{}\". Lägg till den med set_device vrfs först.",
+                    v.trim()
+                );
+            }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
+            if let Some(v) = vrf {
+                ep.iface.vrf = v.trim().to_string();
+                parts.push(if ep.iface.vrf.is_empty() {
+                    "ingen VRF".into()
+                } else {
+                    format!("VRF {}", ep.iface.vrf)
+                });
+            }
             if let Some(on) = dot1x {
                 ep.iface.dot1x = *on;
                 parts.push(if *on {
@@ -1079,6 +1107,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
         }
         Edit::SetDevice {
             name,
+            vrfs,
+            vrf_routing,
+            vrf_routes,
             gateway,
             gateway6,
             ipv6,
@@ -1655,6 +1686,12 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     );
                 }
             }
+            check_vrf_edit(
+                t.node(id).unwrap(),
+                vrfs.as_deref(),
+                vrf_routing.as_deref(),
+                vrf_routes.as_deref(),
+            )?;
             for i in rip_ifaces.iter().flatten() {
                 if !crate::frr::iface_name_ok(i.iface.trim()) {
                     bail!(
@@ -2334,6 +2371,27 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push(format!("RIP:s uppdateringstid {u} s"));
                 }
             }
+            if let Some(list) = vrfs {
+                let names: Vec<String> = list.iter().map(|x| x.trim().to_string()).collect();
+                crate::vrf::set_names(n, &names);
+                parts.push(if names.is_empty() {
+                    "VRF:erna borttagna".into()
+                } else {
+                    format!("VRF {}", names.join(", "))
+                });
+            }
+            if let Some(list) = vrf_routing {
+                if list.iter().any(|x| x.ospf.is_some() || x.bgp.is_some()) {
+                    n.ns.forwarding = true;
+                }
+                n.ns.routing.vrfs = list.clone();
+                parts.push("routing per VRF".into());
+            }
+            if let Some(list) = vrf_routes {
+                n.ns.routes.retain(|r| r.vrf.is_empty());
+                n.ns.routes.extend(list.iter().cloned());
+                parts.push("VRF-rutter".into());
+            }
             if let Some(ns) = nameservers {
                 n.ns.nameservers = ns
                     .iter()
@@ -2776,6 +2834,92 @@ fn node_name(t: &Topology, id: NodeId) -> String {
         .unwrap_or_else(|| format!("#{id}"))
 }
 
+/// Kontrollerar VRF-fälten i `set_device`.
+fn check_vrf_edit(
+    n: &crate::model::Node,
+    vrfs: Option<&[String]>,
+    routing: Option<&[crate::vrf::VrfRouting]>,
+    routes: Option<&[crate::model::Route]>,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, bail};
+    if vrfs.is_none() && routing.is_none() && routes.is_none() {
+        return Ok(());
+    }
+    if !n.creates_netns() {
+        bail!(
+            "VRF gäller en dator, router eller värd med egen namnrymd, inte {}.",
+            n.kind.label()
+        );
+    }
+    let names: Vec<&str> = match vrfs {
+        Some(list) => list.iter().map(|x| x.trim()).collect(),
+        None => n.ns.vrfs.iter().map(|v| v.name.as_str()).collect(),
+    };
+    for (i, name) in names.iter().enumerate() {
+        if let Err(e) = crate::vrf::check_name(name) {
+            bail!("{e}");
+        }
+        if names[..i].contains(name) {
+            bail!("VRF:en {name} står två gånger.");
+        }
+    }
+    let known = |vrf: &str| {
+        if names.contains(&vrf) {
+            Ok(())
+        } else {
+            Err(anyhow!("Det finns ingen VRF som heter \"{vrf}\"."))
+        }
+    };
+    for x in routing.unwrap_or_default() {
+        known(&x.vrf)?;
+        for i in x.ospf.iter().flat_map(|o| &o.ifaces) {
+            if !crate::frr::iface_name_ok(i.iface.trim()) || crate::frr::area_of(&i.area).is_none() {
+                bail!(
+                    "OSPF-gränssnittet \"{}\" eller dess area går inte att tolka.",
+                    i.iface
+                );
+            }
+        }
+        if let Some(b) = &x.bgp {
+            if b.asn == 0 {
+                bail!("AS-numret måste vara 1 eller större.");
+            }
+            for p in &b.neighbors {
+                if crate::frr::bgp_address(&p.address).is_none() || p.remote_as == 0 {
+                    bail!(
+                        "BGP-grannen \"{}\" behöver en IP-adress och ett AS-nummer från 1.",
+                        p.address
+                    );
+                }
+                if let Some(e) = crate::bgppol::problems(p).first() {
+                    bail!("BGP-grannen {}: {e}.", p.address);
+                }
+            }
+        }
+    }
+    for r in routes.unwrap_or_default() {
+        if r.vrf.is_empty() {
+            bail!("vrf_routes är rutter i VRF:er: ange vrf i varje rutt.");
+        }
+        known(&r.vrf)?;
+        let dest = r.dest.trim();
+        if dest != "default"
+            && crate::frr::prefix_of(dest).is_none()
+            && crate::frr::prefix6_of(dest).is_none()
+        {
+            bail!("Målet \"{dest}\" går inte att tolka (default eller t.ex. 10.1.0.0/24).");
+        }
+        let via = r.via.trim();
+        if !via.is_empty() && via.parse::<std::net::IpAddr>().is_err() {
+            bail!("Nästa hopp \"{via}\" är ingen IP-adress.");
+        }
+        if via.is_empty() && r.dev.trim().is_empty() {
+            bail!("Rutten till {dest} behöver via eller dev.");
+        }
+    }
+    Ok(())
+}
+
 /// En routingtabell som JSON (för `Request::Routes`).
 pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
     serde_json::json!(
@@ -2784,6 +2928,7 @@ pub fn routes_json(routes: &[crate::inspect::RouteEntry]) -> serde_json::Value {
             .map(|r| serde_json::json!({
                 "dst": r.dst, "via": r.via, "dev": r.dev, "src": r.src,
                 "proto": r.proto, "source": r.source(), "metric": r.metric,
+                "vrf": if r.table == "main" { "" } else { r.table.as_str() },
             }))
             .collect::<Vec<_>>()
     )

@@ -367,13 +367,17 @@ fn vlans(o: &mut String, t: &Topology) {
 fn ospf(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in t.nodes.iter().filter(|n| n.is_l3()) {
-        let Some(ospf) = &n.ns.routing.ospf else { continue };
-        for i in &ospf.ifaces {
+        let instances = crate::vrf::instances(n);
+        for (vrf, ospf, i) in instances
+            .into_iter()
+            .filter_map(|(vrf, o, _)| Some((vrf, o?)))
+            .flat_map(|(vrf, o)| o.ifaces.iter().map(move |i| (vrf, o, i)))
+        {
             rows.push(vec![
-                n.name.clone(),
+                with_vrf(&n.name, vrf),
                 addr(&ospf.router_id).unwrap_or_else(|| {
                     // Utan IPv4 härleds id:t, så det visas.
-                    crate::frr::router_id(t, n)
+                    crate::frr::router_id_in(t, n, "", vrf)
                         .filter(|id| *id == crate::frr::derived_router_id(n))
                         .map_or_else(|| "automatiskt".into(), |id| format!("{id} (härlett)"))
                 }),
@@ -423,10 +427,13 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
 fn bgp(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in t.nodes.iter().filter(|n| n.is_l3()) {
-        let Some(bgp) = &n.ns.routing.bgp else { continue };
-        for p in &bgp.neighbors {
+        for (vrf, bgp, p) in crate::vrf::instances(n)
+            .into_iter()
+            .filter_map(|(vrf, _, b)| Some((vrf, b?)))
+            .flat_map(|(vrf, b)| b.neighbors.iter().map(move |p| (vrf, b, p)))
+        {
             rows.push(vec![
-                n.name.clone(),
+                with_vrf(&n.name, vrf),
                 bgp.asn.to_string(),
                 addr(&p.address).unwrap_or_default(),
                 p.remote_as.to_string(),
@@ -454,6 +461,36 @@ fn rip(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// Enhetens namn, med VRF:en efter när det inte är den vanliga tabellen.
+fn with_vrf(node: &str, vrf: &str) -> String {
+    if vrf.is_empty() {
+        node.to_string()
+    } else {
+        format!("{node} (VRF {vrf})")
+    }
+}
+
+/// En rad per VRF: tabellen och gränssnitten i den.
+fn vrfs(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        for (vrf, table) in crate::vrf::tables(n) {
+            let ifaces: Vec<String> = crate::vrf::ifaces(t, n)
+                .into_iter()
+                .filter(|x| x.1 == vrf)
+                .filter_map(|x| name(&x.0))
+                .collect();
+            rows.push(vec![
+                n.name.clone(),
+                name(vrf).unwrap_or_default(),
+                table.to_string(),
+                ifaces.join(", "),
+            ]);
+        }
+    }
+    rows
+}
+
 fn routing(o: &mut String, t: &Topology) {
     let (mut routes, mut nat, mut tunnels) = (Vec::new(), Vec::new(), Vec::new());
     for n in &t.nodes {
@@ -467,8 +504,9 @@ fn routing(o: &mut String, t: &Topology) {
                 }
             }
             for r in &n.ns.routes {
+                let dest = addr(&r.dest).unwrap_or_default();
                 add(
-                    addr(&r.dest).unwrap_or_default(),
+                    with_vrf(&dest, crate::vrf::effective(n, &r.vrf)),
                     addr(&r.via).unwrap_or_default(),
                     name(&r.dev).unwrap_or_default(),
                 );
@@ -586,6 +624,7 @@ fn routing(o: &mut String, t: &Topology) {
         &bgp(t),
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
+    table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
     table(&mut b, &["Enhet", "NAT"], &nat);
     table(
         &mut b,
@@ -900,7 +939,7 @@ fn secrets(t: &Topology) -> Vec<String> {
             v.extend(s.accounts.iter().map(|a| a.password.clone()));
             v.push(s.radius_secret.clone());
         }
-        let neighbors = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
+        let neighbors = crate::vrf::bgp_instances(n).flat_map(|b| &b.neighbors);
         v.extend(neighbors.map(|x| x.password.clone()));
         v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
@@ -1168,6 +1207,16 @@ mod tests {
             plant(&mut s.accounts[0].password, secret());
             plant(&mut s.radius_secret, secret());
         }
+        let mut neighbor = crate::frr::BgpNeighbor::default();
+        plant(&mut neighbor.password, secret());
+        t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
+            vrf: "kund".into(),
+            bgp: Some(crate::frr::Bgp {
+                neighbors: vec![neighbor],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
         let mut dot1x = crate::model::Dot1x {
             address: "10.0.0.250/24".into(),
             server: "10.0.0.99".into(),
@@ -1251,6 +1300,7 @@ mod tests {
             dest: "10.9.0.0/24".into(),
             via: "10.0.0.3".into(),
             dev: String::new(),
+            vrf: String::new(),
         });
         t.node_mut(gw)
             .unwrap()

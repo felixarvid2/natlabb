@@ -657,6 +657,7 @@ fn deny_flags(prog: &str, args: &[String], deny: &[&str]) -> R {
 // ---------------------------------------------------------------- ip
 
 const LINK_TYPES: &[&str] = &[
+    "vrf",
     "veth",
     "bridge",
     "vxlan",
@@ -798,6 +799,9 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
             if !rest.iter().any(|a| a == "type") {
                 return Err("ip link add saknar type".into());
             }
+            if rest.iter().any(|a| a == "vrf") {
+                return ip_vrf_add(ctx, rest);
+            }
             Ok(())
         }
         "del" | "delete" => {
@@ -834,6 +838,22 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
         }
         other => Err(format!("ip link {} är inte tillåtet", short(other))),
     }
+}
+
+/// En VRF skapas bara i en namnrymd, i den form planen skriver och med ett
+/// tabellnummer ur VRF:ernas område.
+fn ip_vrf_add(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ["name", name, "type", "vrf", "table", table] = a.as_slice() else {
+        return Err("en VRF skapas som `ip link add name NAMN type vrf table NUMMER`".into());
+    };
+    need_ns(ctx, "en VRF")?;
+    crate::vrf::check_name(name)?;
+    let range = crate::vrf::FIRST_TABLE..=crate::vrf::LAST_TABLE;
+    if !table.parse::<u32>().is_ok_and(|t| range.contains(&t)) {
+        return Err(format!("VRF-tabellen {} är inte tillåten", short(table)));
+    }
+    Ok(())
 }
 
 fn ip_addr(ctx: Ctx, args: &[String]) -> R {
@@ -2704,6 +2724,9 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
             (crate::frr::neighbors6_script(), Script::FrrShow),
+            (crate::frr::neighbors_vrf_script(), Script::FrrShow),
+            (crate::frr::neighbors6_vrf_script(), Script::FrrShow),
+            (crate::frr::bgp_summary_vrf_script(), Script::FrrShow),
             (crate::frr::ripng_status_script(), Script::FrrShow),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
@@ -4324,6 +4347,40 @@ mod tests {
     }
 
     #[test]
+    fn vrf_bara_i_planens_former() {
+        let mut t = crate::model::Topology::default();
+        let r = t.add_node(crate::model::NodeKind::Router, [0.0, 0.0]);
+        let n = t.node_mut(r).unwrap();
+        n.name = "r1".into();
+        crate::vrf::set_names(n, &["rod".into(), "bla".into()]);
+        let cmds: Vec<Vec<String>> = crate::vrf::create_argv(t.node(r).unwrap(), true)
+            .into_iter()
+            .map(|a| in_ns("r1", a))
+            .collect();
+        all_ok("vrf", &cmds);
+        all_ok(
+            "vrf-anslut",
+            &[
+                in_ns("r1", v("ip link set eth0 master rod")),
+                in_ns(
+                    "r1",
+                    v("ip route add 10.0.0.0/24 via 10.0.1.1 vrf rod proto static"),
+                ),
+            ],
+        );
+        for bad in [
+            v("ip link add name rod type vrf table 1000"),
+            in_ns("r1", v("ip link add name rod type vrf table 254")),
+            in_ns("r1", v("ip link add name rod type vrf table 51820")),
+            in_ns("r1", v("ip link add name 1rod type vrf table 1000")),
+            in_ns("r1", v("ip link add rod type vrf table 1000")),
+            in_ns("r1", v("ip link add name rod type vrf table 1000 up")),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "borde nekas: {bad:?}");
+        }
+    }
+
+    #[test]
     fn frr_skripten_tillats_bara_i_sina_former() {
         let dir = "/run/natlabb/frr/r1";
         let sh = |script: &str, rest: &[&str]| -> Vec<String> {
@@ -4347,6 +4404,9 @@ mod tests {
                 crate::frr::bgp_summary_argv("r1"),
                 crate::frr::rip_status_argv("r1"),
                 crate::frr::neighbors6_argv("r1"),
+                sh(crate::frr::neighbors_vrf_script(), &["natlabb-frr-show", dir]),
+                sh(crate::frr::neighbors6_vrf_script(), &["natlabb-frr-show", dir]),
+                sh(crate::frr::bgp_summary_vrf_script(), &["natlabb-frr-show", dir]),
                 crate::frr::ripng_status_argv("r1"),
                 sh(setup, &["natlabb-frr", dir, "ospf6d", "aGVq", "ripngd", "aGVq"]),
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),

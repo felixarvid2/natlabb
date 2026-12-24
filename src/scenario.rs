@@ -821,6 +821,7 @@ fn vlan_cands(t: &Topology) -> Vec<Cand> {
                 vid: wrong,
                 addrs: s.addrs.clone(),
                 mtu: s.mtu,
+                vrf: String::new(),
             };
             out.push(Cand {
                 broken: b,
