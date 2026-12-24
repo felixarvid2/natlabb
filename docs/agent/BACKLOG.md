@@ -1018,3 +1018,78 @@ CLI/MCP, svensk text, tester och README). Dessutom:
   Begränsningar: live-vyn har ingen BGP-tabell, så communities, local preference och MED visas inte där;
   liveinfons lösenord och regler kommer ur ritningen. Lösenordet står i labbfilen och det exporterade
   skriptet. Gränssnittet är inte provat för hand och FRR 10 inte provat.
+
+## Avbrott, mätning, säkerhet och större nät (från användaren, december 2026)
+
+"Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också: modell, plan med `undo` och diff, `allow.rs`,
+validering, förhandsgranskning, `deps.rs`, `Suggests`, inspektor, liveinfo, CLI/MCP, rapport, README, enhetstester och
+ett riktigt test. Gamla labbfiler laddas och byggs som förut.
+
+- [ ] (claimed: claude) Dölj lösenord för externa AI-klienter (MCP).
+  `natlabb_get_network` och alla andra verktygssvar till en extern klient maskerar hemligheter på samma sätt som den
+  inbyggda assistenten. Skickar klienten tillbaka en maskerad ritning behålls de riktiga värdena. Test som går igenom
+  varje verktyg med hemligheter i alla fält som `report::secrets()` känner till.
+- [ ] (claimed: claude) AI:n som handledare.
+  Ett läge i AI-panelen, **Handledare**: ledtrådar i stegrande grad i stället för svar, frågor tillbaka och rättning av
+  lösningen med Academys och uppdragens egna kontroller. Den får läsa och testa men inte ändra ritningen. Verktygssvaren
+  får inte avslöja vilket fel ett uppdrag har lagt in, och läget är avstängt under ett prov.
+- [ ] (claimed: claude) Aktiv/reserv med fler än två kablar.
+  Ändarna får inte fastna på olika kablar när den aktiva går ner, i Linuxbryggor och Open vSwitch, med och utan 802.1X.
+  Riktigt test som drar ur varje kabel i tur och ordning med tre kablar.
+- [ ] (claimed: claude) MLAG när kabeln mellan switcharna går av.
+  Lever båda switcharna stänger den med högst id sina MLAG-portar tills kabeln är tillbaka, så att nätet inte delas.
+  Är den andra switchen död ska portarna vara kvar. Riktigt test av båda fallen.
+- [ ] (claimed: claude) MLAG med LACP mot två Open vSwitch.
+  Samma LACP-identitet på båda, och filtret mot dubbla ramar som OpenFlow. Riktigt test som för Linuxbryggor.
+- [ ] (claimed: claude) Feltest med ett klick.
+  Välj ett fel (dra ur en kabel, stäng av en switch eller router, döda en tjänst) och vilka enheter som ska nå varandra.
+  Nätlabb mäter avbrottet åt båda hållen, visar en tidslinje och återställer alltid felet, även om programmet avbryts.
+  Fönster, `natlabb faulttest` och MCP. Riktigt test med RSTP eller VRRP.
+- [ ] (claimed: claude) Hastighetstest mellan två enheter.
+  `iperf3` i namnrymderna, från högerklicksmenyn, `natlabb speedtest` och MCP: TCP eller UDP, riktning, antal strömmar och
+  tid. Graf över bandbredd, fördröjning under last och förlust. Riktigt test mot en kabel med begränsad bandbredd.
+- [ ] (claimed: claude) Ögonblicksbilder och jämförelse.
+  Spara ritningen och nätets läge (gränssnitt, adresser, rutter, grannar, MAC-tabeller, regler) med ett namn. Jämför två
+  bilder, eller en bild med läget nu, som en lista på svenska. Återställ ritningen (går att ångra) och bygg om skillnaden.
+- [ ] (claimed: claude) Portspegling (SPAN).
+  En switch kopierar trafik från valda portar (in, ut eller båda) till en målport, i Linuxbryggor och Open vSwitch. En
+  IDS-enhet kan lyssna på en speglad port. Riktigt test där Suricata larmar på trafik som inte går genom den.
+- [ ] (claimed: claude) DHCP snooping och ARP-inspektion.
+  Betrodda portar per switch. DHCP-svar från andra portar kastas, och ARP från dem måste stämma med en tabell från
+  DHCP-svaren och ritningens fasta adresser. Räknare i liveinfon. Riktigt test med en falsk DHCP-server och en
+  förfalskad ARP, i Linuxbryggor och Open vSwitch.
+- [ ] (claimed: claude) Attackövningar.
+  Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
+  användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
+  datorn. Rättas automatiskt.
+- [ ] (claimed: claude) Egna uppdrag och prov, och slumpade fel.
+  Skapa ett uppdrag eller prov i programmet (text, startnät, mål, tid) och dela det som en fil. Slumpade
+  felsökningsuppdrag med svårighetsgrad, som går att spela om med samma frö.
+- [ ] (claimed: claude) VRF.
+  Flera skilda routingtabeller i en router: VRF per gränssnitt, statiska rutter och OSPF/BGP per VRF. Spårning och
+  routingtabell visar VRF. Riktigt test med överlappande adresser.
+- [ ] (claimed: claude) Policybaserad routing och två internetleverantörer.
+  Regler (källa, mål, port) som väljer nästa hopp, och två WAN med hälsokontroll och automatisk växling. Riktigt test.
+- [ ] (claimed: claude) EVPN med VXLAN.
+  BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
+- [ ] (claimed: claude) IS-IS.
+  `isisd` i samma ramverk som OSPF, för IPv4 och IPv6, med nivå 1 och 2.
+- [ ] (claimed: claude) QoS.
+  Klasser per gränssnitt med garanterad och högsta bandbredd och prioritet, efter DSCP, port eller adress. Riktigt test
+  där en prioriterad ström behåller sin fördröjning under last.
+- [ ] (claimed: claude) IPsec med certifikat.
+  En egen certifikatutfärdare i labbet och certifikat per gateway, som val i stället för delad nyckel. Nycklarna
+  stannar på datorn och syns aldrig i logg, rapport eller verktygssvar. Riktigt test med rätt och fel certifikat.
+- [ ] (claimed: claude) Trådlöst nät.
+  Accesspunkt och klienter med WPA2 eller WPA3 på `mac80211_hwsim`. Datorns egna wifi-kort får aldrig röras. Riktigt
+  test med rätt och fel lösenord.
+- [ ] (claimed: claude) Multicast.
+  IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
+- [ ] (claimed: claude) PPPoE.
+  En leverantörsrouter med inloggning och en kundrouter som ringer upp och får adress och NAT. Riktigt test.
+- [ ] (claimed: claude) Import och export mot containerlab, och export till Ansible.
+  `.clab.yml` åt båda hållen för det som har en motsvarighet, med en lista över det som inte följde med. Ansible:
+  inventory och en playbook utan lösenord i klartext.
+- [ ] (claimed: claude) Cisco-lik kommandorad.
+  Terminal på routrar och switchar med lägena user, privileged och config, förkortningar, `?` och Tab. `show` läser det byggda
+  nätet, och `configure` ändrar ritningen (går att ångra). Kommandon som inte stöds säger det.
