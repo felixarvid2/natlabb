@@ -2,6 +2,8 @@
 
 ## Kommande
 
+- **Academy-kursen Säkerhet:** en falsk DHCP-server, två enheter med gatewayens adress och en obehörig dator på en port. Du hittar felet och skyddar porten med DHCP snooping, ARP-inspektion eller port security.
+- ARP-inspektionen släpper inte längre fram en adress från en obetrodd port om samma adress finns bakom en betrodd port.
 - **IPsec med certifikat:** labbet får en egen CA och varje gateway ett certifikat; utgånget, annan CA, spärrat och fel identitet går att prova. Ny mall: `ipsec-certifikat`. `natlabb ipsec-ca`.
 - IPsec-tunneln kommer upp igen när förhandlingen har nekats vid start eller den andra gatewayn har startats om.
 - **Multicast:** IGMP snooping på switchar (med querier, fast leave och fasta grupper i Linuxbryggor), PIM-SM mellan routrar, och Prova multicast som visar mottagna och förlorade paket per mottagare. Ny mall: `multicast`.

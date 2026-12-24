@@ -201,6 +201,7 @@ pub(super) struct AcademyState {
     pub(super) live: Option<LiveState>,
     live_rx: Option<Receiver<Option<LiveState>>>,
     ping_rx: Vec<Receiver<(String, String, bool)>>,
+    check_rx: Vec<Receiver<(String, bool)>>,
     /// Väntande prövning av ett uppdrags mål, och om det byggda nätet var inaktuellt.
     probe_rx: Option<Receiver<(std::collections::BTreeMap<usize, bool>, bool)>>,
     pub ask: Option<AcademyAsk>,
@@ -247,7 +248,20 @@ impl App {
         for (from, to, ok) in got {
             self.acad.win.set_ping_result(&from, &to, ok);
         }
-        if self.acad.live_rx.is_some() || self.acad.probe_rx.is_some() || !self.acad.ping_rx.is_empty() {
+        let mut checked = Vec::new();
+        self.acad.check_rx.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                checked.push(r);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (key, ok) in checked {
+            self.acad.win.set_check_result(key, ok);
+        }
+        let waiting = !self.acad.ping_rx.is_empty() || !self.acad.check_rx.is_empty();
+        if self.acad.live_rx.is_some() || self.acad.probe_rx.is_some() || waiting {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         // Avläsningen gäller bara så länge nätet är byggt.
@@ -261,6 +275,7 @@ impl App {
             Some(AcademyAction::StartScenario(s)) => self.academy_replace(s.broken),
             Some(AcademyAction::CheckNow) => self.academy_check_now(),
             Some(AcademyAction::RunLivePing { from, to }) => self.academy_ping(from, to),
+            Some(AcademyAction::RunLiveCheck(goal)) => self.academy_check(goal),
             Some(AcademyAction::ShowSolution(l, t)) => self.acad.ask = Some(AcademyAsk::Solution(l, t)),
             Some(AcademyAction::StartExam(t)) => self.academy_replace(t),
             Some(AcademyAction::ExamTask(t)) => self.academy_do_replace(t),
@@ -368,6 +383,21 @@ impl App {
     }
 
     /// `ping -c 2 -W 1` från `from` till `to` (nodnamn) i det byggda nätet.
+    fn academy_check(&mut self, goal: academy::Goal) {
+        let (Some(applied), Some(exec)) = (self.applied.clone(), self.live_exec()) else {
+            return;
+        };
+        let (tx, rx) = channel();
+        self.acad.check_rx.push(rx);
+        std::thread::spawn(move || {
+            let ok = academy::live_check(&goal, &applied, &|argv| {
+                let out = exec.run_blocking(argv, Duration::from_secs(10));
+                out.ok().then_some(out.stdout)
+            });
+            let _ = tx.send((academy::live_key(&goal), ok));
+        });
+    }
+
     fn academy_ping(&mut self, from: String, to: String) {
         let (Some(applied), Some(exec)) = (self.applied.clone(), self.live_exec()) else {
             return;
