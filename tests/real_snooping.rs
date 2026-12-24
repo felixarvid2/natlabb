@@ -259,10 +259,10 @@ fn check(test: &str, kind: NodeKind, userspace: bool) {
     let late = after(&seen, protected_since(net.sw));
     assert!(!late.contains(&evil), "den falska servern fick svara: {seen}");
     assert!(late.contains(&real_mac), "{seen}");
-    assert!(
-        dropped(&on, net.sw, "v-snond", "dhcp") > 0,
-        "inget kastat från den falska servern"
-    );
+    // Open vSwitch läser av sina räknare någon gång i sekunden.
+    wait("att räknaren visar det kastade svaret", || {
+        dropped(&on, net.sw, "v-snond", "dhcp") > 0
+    });
     let ip = leased().unwrap();
     wait("bindningen", || {
         bindings(net.sw)
@@ -281,7 +281,9 @@ fn check(test: &str, kind: NodeKind, userspace: bool) {
     let before = dropped(&on, net.sw, "v-snond", "arp");
     spoof_gateway();
     assert_eq!(neighbour(), real_mac, "förfalskningen kom igenom");
-    assert!(dropped(&on, net.sw, "v-snond", "arp") >= before + 6);
+    wait("att räknaren visar de sex stoppade ramarna", || {
+        dropped(&on, net.sw, "v-snond", "arp") >= before + 6
+    });
     assert!(ping_ok("snpc", GW).ok);
     // Angriparens egen adress (i ritningen) fungerar fortfarande.
     assert!(ping_ok("snond", GW).ok);
