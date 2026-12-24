@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use natlabb::faulttest::{self, Fault, Request, Run};
 use natlabb::frr;
-use natlabb::model::{NodeKind, Topology};
-use natlabb::vrrp;
+use natlabb::model::{NodeKind, Service, ServiceEngine, ServiceKind, Topology};
+use natlabb::{services, stp, vrrp};
 
 /// En mall med egna namn på allt som hamnar i kärnan.
 fn template(id: &str) -> Topology {
@@ -59,10 +59,15 @@ fn run_test(t: &Topology, fault: &str, pair: &str, seconds: u32) -> Run {
         faults: vec![faulttest::parse_fault(t, fault).unwrap()],
         pairs: vec![faulttest::parse_pair(pair).unwrap()],
         seconds,
+        services: Vec::new(),
     };
+    run_request(t, fault, &req)
+}
+
+fn run_request(t: &Topology, fault: &str, req: &Request) -> Run {
     let opts = natlabb::plan::PlanOptions::detect(None);
     let cancel = AtomicBool::new(false);
-    let r = faulttest::run(t, &opts, &req, faulttest::local_exec(), &cancel, &mut |l| {
+    let r = faulttest::run(t, &opts, req, faulttest::local_exec(), &cancel, &mut |l| {
         println!("{l}")
     })
     .unwrap_or_else(|e| panic!("{fault}: {e:#}"));
@@ -149,14 +154,39 @@ fn vrrp_tar_over_nar_den_aktiva_routern_stangs_av() {
     wait_for("r1 tog inte tillbaka rollen", || settled(&t));
     assert!(!std::path::Path::new(faulttest::RUN_DIR).exists());
 
-    // Stoppad keepalived startas igen av vakten.
-    let r = run_test(&t, "tjanst fltr1:vrrp", "fltpc1,fltsrv", 8);
+    // Snällt stopp: keepalived lämnar över direkt och vakten startar den igen.
+    let r = run_test(&t, "stoppa fltr1:vrrp", "fltpc1,fltsrv", 8);
     assert!(
         r.directions.iter().all(|d| d.returned && d.outage < 8.0),
         "{:?}",
         r.directions
     );
     wait_for("keepalived kom inte tillbaka", || settled(&t));
+
+    // Krasch (förvalet): adressen ligger kvar på r1 medan r2 tar över, och städas sedan bort.
+    let vip = || {
+        ns("fltr1", &["ip", "-4", "-o", "addr", "show", "dev", "eth0"])
+            .stdout
+            .contains("10.50.0.254/")
+    };
+    let pid = || std::fs::read_to_string(format!("{}/keepalived.pid", vrrp::node_dir("fltr1"))).ok();
+    let before = pid().expect("keepalived kör");
+    let r = run_test(&t, "tjanst fltr1:vrrp", "fltpc1,fltsrv", 10);
+    assert!(r.faults[0].starts_with("Krascha"), "{:?}", r.faults);
+    assert!(r.directions.iter().all(|d| !d.still_down()), "{r:?}");
+    assert!(
+        r.verdict.iter().any(|v| v.contains("utan att lämna över")),
+        "{:?}",
+        r.verdict
+    );
+    wait_for("keepalived kom inte tillbaka efter kraschen", || {
+        settled(&t) && pid().is_some_and(|p| p != before) && vip()
+    });
+    assert!(
+        !ns("fltr2", &["ip", "-4", "-o", "addr", "show", "dev", "eth0"])
+            .stdout
+            .contains("10.50.0.254/")
+    );
 }
 
 #[test]
@@ -210,6 +240,7 @@ fn utan_redundans_kommer_trafiken_forst_efter_aterstallningen() {
                 faults: vec![fault],
                 pairs: vec![("fltpc".into(), "fltsrv".into())],
                 seconds: 300,
+                services: Vec::new(),
             };
             let opts = natlabb::plan::PlanOptions::detect(None);
             faulttest::run(&t, &opts, &req, faulttest::local_exec(), &cancel, &mut |_| {})
@@ -355,6 +386,15 @@ fn stoppad_routingdemon_startas_igen() {
     });
     wait_for("OSPF-rutterna kom inte tillbaka", learned);
 
+    // Krasch: pid-fil och sockets blir kvar och demonen startar ändå.
+    let before = daemon().expect("ospfd kör");
+    let r = run_test(&t, "krascha fltr1:ospfd", "fltpc1,fltpc2", 8);
+    assert!(r.directions.iter().all(|d| !d.still_down()), "{r:?}");
+    wait_for("ospfd startades inte efter kraschen", || {
+        daemon().is_some_and(|p| p != before)
+    });
+    wait_for("OSPF-rutterna kom inte tillbaka efter kraschen", learned);
+
     // Med en annan väg tar OSPF över medan kabeln är ur.
     let r = run_test(&t, "kabel fltr1-fltr2", "fltpc1,fltpc2", 15);
     for d in &r.directions {
@@ -362,4 +402,130 @@ fn stoppad_routingdemon_startas_igen() {
     }
     assert!(r.verdict[0].contains("OSPF"), "{:?}", r.verdict);
     wait_for("vägen direkt till r2 kom inte tillbaka", learned);
+}
+
+#[test]
+fn stoppad_tjanst_syns_pa_egen_rad() {
+    if !real("stoppad_tjanst_syns_pa_egen_rad") {
+        return;
+    }
+    if !services::installed(ServiceEngine::Nginx) || !services::installed(ServiceEngine::Dnsmasq) {
+        eprintln!("SKIPPAR feltest tjänster: nginx och dnsmasq behövs");
+        return;
+    }
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "fltpc");
+    let sw = node(&mut t, NodeKind::Switch, "fltsw");
+    let srv = node(&mut t, NodeKind::Pc, "fltsrv");
+    cable(&mut t, (sw, "v-fltpc", None), (pc, "eth0", Some("10.62.0.1/24")));
+    cable(
+        &mut t,
+        (sw, "v-fltsrv", None),
+        (srv, "eth0", Some("10.62.0.10/24")),
+    );
+    t.node_mut(srv).unwrap().ns.services = vec![
+        Service::default(),
+        Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Dnsmasq,
+            ..Service::default()
+        },
+    ];
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    let web = || ns("fltpc", &["curl", "-s", "-m", "1", "http://10.62.0.10/"]).ok;
+    wait_for("webbservern kom inte igång", web);
+
+    let req = Request {
+        faults: ["tjanst fltsrv:nginx", "tjanst fltsrv:dnsmasq"]
+            .map(|f| faulttest::parse_fault(&t, f).unwrap())
+            .to_vec(),
+        pairs: vec![faulttest::parse_pair("fltpc,fltsrv").unwrap()],
+        seconds: 6,
+        services: Vec::new(),
+    };
+    let r = run_request(&t, "tjänsterna", &req);
+    let (ping, svc): (Vec<_>, Vec<_>) = r.directions.iter().partition(|d| d.service.is_empty());
+    assert_eq!((ping.len(), svc.len()), (2, 2), "{r:?}");
+    assert!(ping.iter().all(|d| d.outage == 0.0), "{r:?}");
+    for d in svc {
+        assert!(!d.returned && !d.still_down(), "{d:?}");
+        assert!(d.outage > 5.0 && d.outage < 15.0, "{d:?}");
+    }
+    assert!(
+        r.verdict.iter().any(|v| v.contains("Ping märkte inget")),
+        "{:?}",
+        r.verdict
+    );
+    wait_for("webbservern kom inte tillbaka", web);
+
+    // En vald tjänst mäts också när felet är i nätet.
+    let req = Request {
+        faults: vec![faulttest::parse_fault(&t, "kabel fltsw:v-fltsrv").unwrap()],
+        services: vec![faulttest::parse_service(&t, "fltsrv:nginx").unwrap()],
+        ..req
+    };
+    let r = run_request(&t, "kabel med tjänst", &req);
+    let svc = r.directions.iter().find(|d| !d.service.is_empty()).unwrap();
+    assert!(svc.service.contains("TCP 80") && svc.outage > 5.0, "{svc:?}");
+}
+
+/// Mallen **Spanning tree** med Open vSwitch och RSTP.
+#[test]
+fn rstp_tar_over_nar_den_anvanda_kabeln_dras_ur() {
+    if !real("rstp_tar_over_nar_den_anvanda_kabeln_dras_ur") {
+        return;
+    }
+    if !have_ovs() {
+        eprintln!("SKIPPAR feltest RSTP: Open vSwitch saknas");
+        return;
+    }
+    let mut t = template("stp");
+    for n in t.nodes.iter_mut().filter(|n| n.kind.is_switch()) {
+        n.kind = NodeKind::OvsSwitch;
+        n.switch.rstp = true;
+    }
+    for l in &mut t.links {
+        for ep in [&mut l.a, &mut l.b] {
+            if ep.iface.name.starts_with('s') {
+                ep.iface.name = format!("f{}", ep.iface.name);
+            }
+        }
+    }
+    let mut lab = Lab::new();
+    lab.apply(&t);
+    // Precis en port i ringen ska vara spärrad och datorerna nå varandra.
+    let blocked = || {
+        t.nodes
+            .iter()
+            .filter(|n| n.kind.is_switch())
+            .flat_map(|n| {
+                let o = run(&["ovs-appctl", "rstp/show", &n.name]).stdout;
+                stp::parse_ovs(&o).ports
+            })
+            .filter(|p| stp::is_blocked(&p.state))
+            .count()
+    };
+    wait_for("RSTP kom inte igång", || {
+        blocked() == 1 && reach("fltpc1", "10.0.0.2")
+    });
+
+    let r = run_test(&t, "kabel fltsw1-fltsw2", "fltpc1,fltpc2", 15);
+    for d in &r.directions {
+        assert!(d.returned && d.outage < 8.0, "{d:?}");
+    }
+    assert_eq!(r.takeover.len(), 1, "{r:?}");
+    let took = &r.takeover[0];
+    assert!(
+        took == "porten fs2-s3 på fltsw2" || took == "porten fs3-s2 på fltsw3",
+        "{took}"
+    );
+    assert!(
+        r.verdict[0].contains("RSTP") && r.verdict[0].contains(took),
+        "{:?}",
+        r.verdict
+    );
+    wait_for("ringen kom inte tillbaka", || {
+        blocked() == 1 && reach("fltpc1", "10.0.0.2")
+    });
 }

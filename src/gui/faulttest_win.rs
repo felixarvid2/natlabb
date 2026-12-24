@@ -12,8 +12,8 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::control::{Pending, Response};
-use crate::faulttest::{self, Exec, Fault, Request, Run, Saved};
-use crate::model::Topology;
+use crate::faulttest::{self, Exec, Fault, Request, Run, Saved, probe};
+use crate::model::{NodeId, Topology};
 use crate::plan::PlanOptions;
 
 const OK: Color32 = Color32::from_rgb(60, 160, 90);
@@ -38,6 +38,8 @@ pub struct FaulttestWindow {
     faults: Vec<Fault>,
     picked: Option<Fault>,
     pairs: Vec<(String, String)>,
+    /// Tjänster att också prova: (nod, index).
+    services: Vec<(NodeId, usize)>,
     from: String,
     to: String,
     seconds: u32,
@@ -232,6 +234,7 @@ impl FaulttestWindow {
                     faults: self.faults.clone(),
                     pairs: self.pairs.clone(),
                     seconds: self.seconds,
+                    services: self.services.clone(),
                 }));
             }
             ui.label(&self.status);
@@ -333,6 +336,31 @@ impl FaulttestWindow {
                 self.pairs.push(pair);
             }
         });
+        let services: Vec<((NodeId, usize), String)> = t
+            .nodes
+            .iter()
+            .filter(|n| n.netns().is_some())
+            .flat_map(|n| {
+                n.ns.services.iter().enumerate().filter_map(move |(i, s)| {
+                    probe::method(s)?;
+                    Some(((n.id, i), format!("{}: {}", n.name, probe::row_name(s))))
+                })
+            })
+            .collect();
+        self.services.retain(|s| services.iter().any(|x| x.0 == *s));
+        if !services.is_empty() {
+            ui.label("Prova också tjänsten (stoppade tjänster provas alltid)");
+            for (id, name) in &services {
+                let mut on = self.services.contains(id);
+                if ui.checkbox(&mut on, name).changed() {
+                    if on {
+                        self.services.push(*id);
+                    } else {
+                        self.services.retain(|x| x != id);
+                    }
+                }
+            }
+        }
         ui.horizontal(|ui| {
             ui.label("Felet är kvar i");
             ui.add(
@@ -437,11 +465,15 @@ fn show_run(ui: &mut egui::Ui, title: &str, run: &Run) {
     let width = (ui.available_width() - 8.0).clamp(200.0, 560.0);
     for d in &run.directions {
         ui.label(format!(
-            "{} till {}: {} av {} paket borta, avbrott {}",
-            d.from,
-            d.to,
+            "{}: {} av {} {}, avbrott {}",
+            d.title(),
             d.lost,
             d.sent,
+            if d.service.is_empty() {
+                "paket borta"
+            } else {
+                "försök misslyckades"
+            },
             seconds(d.outage)
         ));
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), egui::Sense::hover());

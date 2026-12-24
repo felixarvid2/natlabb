@@ -111,7 +111,7 @@ fn fault_tests(saved: &[crate::faulttest::Saved]) -> Option<String> {
             .iter()
             .map(|d| {
                 vec![
-                    format!("{} till {}", d.from, d.to),
+                    d.title(),
                     format!("{} av {}", d.lost, d.sent),
                     d.duplicates.to_string(),
                     format!("{:.1} s", d.outage).replace('.', ","),
