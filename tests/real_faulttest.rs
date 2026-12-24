@@ -395,7 +395,8 @@ fn stoppad_routingdemon_startas_igen() {
     });
     wait_for("OSPF-rutterna kom inte tillbaka efter kraschen", learned);
 
-    // Med en annan väg tar OSPF över medan kabeln är ur.
+    // Med en annan väg tar OSPF över medan kabeln är ur. På en snabb dator
+    // försvinner inte ett enda paket, och då säger omdömet vad som kan ta över.
     let r = run_test(&t, "kabel fltr1-fltr2", "fltpc1,fltpc2", 15);
     for d in &r.directions {
         assert!(d.returned, "{d:?}");

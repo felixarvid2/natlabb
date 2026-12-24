@@ -130,6 +130,7 @@ fn replies(during: impl FnOnce()) -> String {
             "-nn",
             "-e",
             "-l",
+            "-tt",
             "-Q",
             "in",
             "-i",
@@ -144,6 +145,25 @@ fn replies(during: impl FnOnce()) -> String {
     let dump = listening(child);
     during();
     dump.text()
+}
+
+/// När skyddet var på: tjänsten skriver sin pid-fil när reglerna är laddade
+/// och den lyssnar. Klienten begär sin nya adress efter det.
+fn protected_since(sw: NodeId) -> f64 {
+    let file = format!("/run/natlabb/snoop/{sw}/pid");
+    let time = std::fs::metadata(file).unwrap().modified().unwrap();
+    time.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+/// Paketen ur `seen` från och med `since`. Den falska servern kan ha ett svar på
+/// klientens förra begäran i kö (den pingar adressen i tre sekunder först), och
+/// det får komma fram innan skyddet slås på.
+fn after(seen: &str, since: f64) -> String {
+    let time = |l: &str| l.split(' ').next().and_then(|t| t.parse::<f64>().ok());
+    seen.lines()
+        .filter(|l| time(l).is_some_and(|t| t >= since))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// Kastade paket av slaget `what` från porten.
@@ -236,7 +256,9 @@ fn check(test: &str, kind: NodeKind, userspace: bool) {
         seen.contains(&real_mac),
         "inget svar från den riktiga servern: {seen}"
     );
-    assert!(!seen.contains(&evil), "den falska servern fick svara: {seen}");
+    let late = after(&seen, protected_since(net.sw));
+    assert!(!late.contains(&evil), "den falska servern fick svara: {seen}");
+    assert!(late.contains(&real_mac), "{seen}");
     assert!(
         dropped(&on, net.sw, "v-snond", "dhcp") > 0,
         "inget kastat från den falska servern"

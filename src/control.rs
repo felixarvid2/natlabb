@@ -449,6 +449,36 @@ pub enum Edit {
         /// ingen motor angavs.
         service_targets: Option<Vec<String>>,
     },
+    /// Statiska rutter i den vanliga tabellen i en nod med egen namnrymd.
+    /// Ersätter dem; rutterna i VRF:er lämnas.
+    SetStaticRoutes {
+        device: String,
+        routes: Vec<crate::model::Route>,
+    },
+    /// VLAN-undergränssnittet `iface.vid` (router på en pinne). Skapas om det
+    /// saknas; fält som är `None` lämnas.
+    SetSubInterface {
+        device: String,
+        iface: String,
+        vid: u16,
+        addrs: Option<Vec<String>>,
+        vrf: Option<String>,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// Otaggat VLAN på en trunkport i en switch (0 = inget).
+    SetNativeVlan {
+        device: String,
+        iface: String,
+        vlan: u16,
+    },
+    /// DHCP-servrarna och DHCP-reläet i en nod. Det som är `None` lämnas; ett
+    /// relä utan gränssnitt tas bort.
+    SetDhcp {
+        device: String,
+        servers: Option<Vec<crate::model::DhcpServer>>,
+        relay: Option<crate::model::DhcpRelay>,
+    },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
     /// Ersätt hela ritningen med en mall.
@@ -833,6 +863,138 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.join(", ")
                 }
             ))
+        }
+        Edit::SetStaticRoutes { device, routes } => {
+            let id = find_ns_node(t, device)?;
+            for r in routes {
+                if !r.vrf.is_empty() {
+                    bail!("Rutter i en VRF sätts med set_device vrf_routes.");
+                }
+                check_cidr(&r.dest)?;
+                let v6 = r.dest.contains(':');
+                if !r.via.is_empty() {
+                    let via: std::net::IpAddr = r
+                        .via
+                        .parse()
+                        .map_err(|_| anyhow!("\"{}\" är ingen adress för nästa hopp.", r.via))?;
+                    if via.is_ipv6() != v6 {
+                        bail!("Målet och nästa hopp i {} har olika adressfamilj.", r.dest);
+                    }
+                } else if r.dev.is_empty() {
+                    bail!("Rutten till {} saknar både nästa hopp och gränssnitt.", r.dest);
+                }
+                if !r.dev.is_empty() && !crate::frr::iface_name_ok(&r.dev) {
+                    bail!("Gränssnittsnamnet \"{}\" är ogiltigt.", r.dev);
+                }
+            }
+            let n = t.node_mut(id).unwrap();
+            n.ns.routes.retain(|r| !r.vrf.is_empty());
+            n.ns.routes.extend(routes.iter().cloned());
+            Ok(format!("{} statiska rutter på {device}.", routes.len()))
+        }
+        Edit::SetSubInterface {
+            device,
+            iface,
+            vid,
+            addrs,
+            vrf,
+            remove,
+        } => {
+            let id = find_ns_node(t, device)?;
+            if !(1..=4094).contains(vid) {
+                bail!("VLAN-id {vid} är ogiltigt (1-4094).");
+            }
+            for a in addrs.iter().flatten() {
+                check_cidr(a)?;
+            }
+            if let Some(v) = vrf
+                && !v.is_empty()
+                && !t.node(id).is_some_and(|n| crate::vrf::defined(n, v))
+            {
+                bail!("{device} har ingen VRF som heter \"{v}\".");
+            }
+            let (lid, is_a) = iface_end(t, id, iface)?;
+            let l = t.link_mut(lid).unwrap();
+            let ep = if is_a { &mut l.a } else { &mut l.b };
+            let name = format!("{iface}.{vid}");
+            if *remove {
+                ep.iface.vlans.retain(|v| v.vid != *vid);
+                return Ok(format!("Tog bort {name} på {device}."));
+            }
+            let i = ep
+                .iface
+                .vlans
+                .iter()
+                .position(|v| v.vid == *vid)
+                .unwrap_or_else(|| {
+                    ep.iface.vlans.push(crate::model::SubIface {
+                        vid: *vid,
+                        ..Default::default()
+                    });
+                    ep.iface.vlans.len() - 1
+                });
+            let sub = &mut ep.iface.vlans[i];
+            if let Some(a) = addrs {
+                sub.addrs = a.clone();
+            }
+            if let Some(v) = vrf {
+                sub.vrf = v.clone();
+            }
+            Ok(format!("Ändrade {name} på {device}."))
+        }
+        Edit::SetNativeVlan { device, iface, vlan } => {
+            let id = find_node(t, device)?;
+            if *vlan > 4094 {
+                bail!("VLAN-id {vlan} är ogiltigt (1-4094, 0 = inget).");
+            }
+            let (lid, is_a) = iface_end(t, id, iface)?;
+            let l = t.link(lid).unwrap();
+            let owner = if is_a { l.a.node } else { l.b.node };
+            if !t.node(owner).is_some_and(|n| n.kind.is_switch()) {
+                bail!("Otaggat VLAN sätts på en port i en switch.");
+            }
+            let l = t.link_mut(lid).unwrap();
+            let ep = if is_a { &mut l.a } else { &mut l.b };
+            ep.iface.native_vlan = (*vlan > 0).then_some(*vlan);
+            Ok(format!("Otaggat VLAN på {device} {iface}: {vlan}."))
+        }
+        Edit::SetDhcp {
+            device,
+            servers,
+            relay,
+        } => {
+            let id = find_ns_node(t, device)?;
+            let v4 = |a: &str| {
+                a.parse::<std::net::Ipv4Addr>()
+                    .map_err(|_| anyhow!("\"{a}\" är ingen IPv4-adress."))
+            };
+            for s in servers.iter().flatten() {
+                if !crate::frr::iface_name_ok(&s.iface) {
+                    bail!("Gränssnittsnamnet \"{}\" är ogiltigt.", s.iface);
+                }
+                if v4(&s.pool_start)? > v4(&s.pool_end)? {
+                    bail!("Poolens första adress ligger efter den sista.");
+                }
+                for a in s.dns.iter().chain(Some(&s.gateway).filter(|g| !g.is_empty())) {
+                    v4(a)?;
+                }
+            }
+            if let Some(r) = relay
+                && !r.ifaces.is_empty()
+            {
+                v4(&r.server)?;
+                if let Some(i) = r.ifaces.iter().find(|i| !crate::frr::iface_name_ok(i)) {
+                    bail!("Gränssnittsnamnet \"{i}\" är ogiltigt.");
+                }
+            }
+            let n = t.node_mut(id).unwrap();
+            if let Some(s) = servers {
+                n.ns.dhcp_servers = s.clone();
+            }
+            if let Some(r) = relay {
+                n.ns.dhcp_relay = (!r.ifaces.is_empty()).then(|| r.clone());
+            }
+            Ok(format!("Ändrade DHCP på {device}."))
         }
         Edit::SetBond { a, b, mode } => {
             let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
@@ -3457,6 +3619,30 @@ fn check_cidr(s: &str) -> anyhow::Result<()> {
         return Err(bad());
     }
     Ok(())
+}
+
+/// En nod som har en egen namnrymd (och därmed rutter och tjänster).
+fn find_ns_node(t: &Topology, name: &str) -> anyhow::Result<NodeId> {
+    let id = find_node(t, name)?;
+    if !matches!(
+        t.node(id).map(|n| n.kind),
+        Some(NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+    ) {
+        anyhow::bail!("{name} är ingen dator, router eller värd.");
+    }
+    Ok(id)
+}
+
+/// Som [`find_end`], men tar också ett bonds namn (`bond3`).
+pub(crate) fn iface_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {
+    let whole = bond::all_parts(t)
+        .into_iter()
+        .map(|x| x.1)
+        .find(|p| p.node == node && bond::iface_name(t, node, p.primary()) == iface.trim());
+    match whole {
+        Some(p) => Ok((p.primary(), t.link(p.primary()).is_some_and(|l| l.a.node == node))),
+        None => find_end(t, node, iface),
+    }
 }
 
 /// Hittar kabeländen att ändra för `iface` på enheten. För VM och befintliga

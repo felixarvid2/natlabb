@@ -81,6 +81,53 @@ fn channel_label(ch: u8) -> String {
     format!("{ch} ({band} GHz)")
 }
 
+/// Är `node`s ände av länken accesspunktens sida av en trådlös länk? Den har
+/// inget eget gränssnitt och inget att ställa in.
+pub(super) fn is_shared_end(topo: &Topology, id: LinkId, node: NodeId) -> bool {
+    topo.link(id)
+        .and_then(|l| l.ends_for(node))
+        .is_some_and(|(_, peer)| peer.iface.wifi.is_some())
+}
+
+/// Raden för en trådlös dator i accesspunktens panel.
+pub(super) fn client_row(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    ap: NodeId,
+    id: LinkId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some((_, peer)) = topo.link(id).and_then(|l| l.ends_for(ap)) else {
+        return;
+    };
+    let Some(n) = topo.node(peer.node) else { return };
+    ui.label(RichText::new(format!("{} (trådlös)", n.name)).strong());
+    if info.applied {
+        let argv = wifi::show_argv(&n.name, &peer.iface.name, false);
+        let key = format!("wifi-sta:{:?}", n.id);
+        if let Some(s) = read(ui, info, actions, key, argv) {
+            match &s.ssid {
+                Some(_) => {
+                    let signal = s.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
+                    ui.label(format!("Ansluten{signal}"));
+                }
+                None => {
+                    ui.colored_label(yellow(ui), "Inte ansluten");
+                }
+            }
+        }
+    }
+    if ui
+        .small_button("Visa den trådlösa länken")
+        .on_hover_text("Lösenord och datorns inställningar finns på länken.")
+        .clicked()
+    {
+        actions.push(InspectorAction::SelectLink(id));
+    }
+    ui.add_space(4.0);
+}
+
 /// Valet mellan kabel och trådlöst på en länk till en accesspunkt, och datorns
 /// lösenord.
 pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {

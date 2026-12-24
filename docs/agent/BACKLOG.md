@@ -1098,8 +1098,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   rapport, MCP (`snooping`, `snooping_trusted`, `snooping_rate_limit`, bindningar i `natlabb_mac_table`), README.
   Gränser: bara IPv4 (ingen DHCPv6/ND-inspektion), ingen IP source guard, fasta adresser kontrolleras på
   port och IP (inte MAC), VXLAN räknas som betrott, takbegränsning bara på Linuxbrygga. Ihop med port
-  security, 802.1X och relä bara genom flödesprioriteter och validering, inte provat i riktigt nät.
-  Riktigt test `tests/real_snooping.rs` (3 tester) körde utan SKIPPAR på 6.8 och 7.0.
+  security, VLAN (trunk/undergränssnitt) och relä nu riktigt provat (`tests/real_snoop_combo.rs`, en
+  klient i VLAN bakom en trunk, relä till en annan router, port security på klientens port, en angripare i
+  samma VLAN), i Linuxbrygga och Open vSwitch. 802.1X är inte provat ihop med snooping i ett riktigt nät;
+  README säger det nu uttryckligen (flödena är skilda av konstruktion, se `portsecurity.rs`, men obevisat).
+  Riktigt test `tests/real_snooping.rs` (3 tester) och `tests/real_snoop_combo.rs` (2 tester) körde utan
+  SKIPPAR på 6.8 och 7.0.
 - [ ] (claimed: claude) Attackövningar.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
@@ -1154,7 +1158,7 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   WPA2, WPA3 med PMF och öppet, kanal, VLAN, `natlabb wifi-radio` (generiskt netlink) som skapar korten i
   accesspunktens namnrymd, plan med undo och diff, inspektor med anslutna och signal, MCP, rapport, mallen "Trådlöst
   nät" och README. `tests/real_wifi.rs` (WPA2, sedan WPA3 i VLAN 30, rätt och fel lösenord) kördes i VM (kärna 6.8
-  och 7.0). Öppet nät är inte provat mot kärnan. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
+  och 7.0), liksom ett öppet nät med en trådlös router. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
   accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
   eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
 - [ ] (claimed: claude) Multicast.
@@ -1164,9 +1168,10 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Klart: `NsConfig::pppoe` och `pppoe_server`, `src/pppoe.rs` (pppoe-server och pppd i egen mountnamnrymd med eget
   `/etc/ppp` och `/run`, CHAP, fast adress eller pool, MTU 1492, NAT och MSS-klämning), plan med undo och diff,
   inspektor med status och upptid, MCP, rapport och README. `tests/real_pppoe.rs` kördes i VM (kärna 6.8 och 7.0).
-  Gränser: bara IPv4 och ett gränssnitt per sida; vägspårning och paketflöde räknar inte med PPPoE; lösenorden går
+  Vägspårning och paketflöde följer sessionen; mallen "PPPoE mot en leverantör".
+  Gränser: bara IPv4 och ett gränssnitt per sida; lösenorden går
   som i övriga tjänster base64-kodade i argumentet till det fasta skriptet som skriver filerna (maskade i logg,
-  journal och förhandsgranskning), aldrig till `pppd` eller `pppoe-server`; ingen mall.
+  journal och förhandsgranskning), aldrig till `pppd` eller `pppoe-server`.
 - [x] Import och export mot containerlab, och export till Ansible.
   `.clab.yml` åt båda hållen för det som har en motsvarighet, med en lista över det som inte följde med. Ansible:
   inventory och en playbook utan lösenord i klartext.
@@ -1174,6 +1179,7 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   variabler), Arkiv-menyn, `natlabb export|import` och MCP-verktyget natlabb_export. Testat med tur och retur, egna
   exempelfiler, alla mallar och läckagetest. Varken containerlab eller ansible-playbook finns här: exporten är inte körd mot
   dem (--syntax-check körs i testet om ansible-playbook finns). Inget kärnberoende, så inget riktigt test.
-- [ ] (claimed: claude) Cisco-lik kommandorad.
+- [x] Cisco-lik kommandorad.
   Terminal på routrar och switchar med lägena user, privileged och config, förkortningar, `?` och Tab. `show` läser det byggda
   nätet, och `configure` ändrar ritningen (går att ångra). Kommandon som inte stöds säger det.
+  Klart: Kommandorad (IOS-lik) på routrar och switchar: motorn i `src/ios/` (en kommandotabell för hjälp, Tab, körning och README), `show` mot det byggda nätet, `configure` som ändrar ritningen (ett ångra-steg per session), fönster i programmet och `natlabb kommandorad FIL ENHET`. Gränser: access-listor, VLAN-namn, `description`, SVI, `standby`/`vrrp` (bara `show`), VRF-routing, DHCP-klient och linjelösenord svarar "Stöds inte"; skalet utgår från att ett befintligt nät stämmer med filen. `tests/real_ios.rs` har körts med `NATLABB_REAL=1` på kärna 6.8 och 7.0 (router på en pinne, show, ändring byggd som diff och via skalet); OSPF/BGP/RIP-, NAT-, bond- och DHCP-visningarna är bara enhetstestade. Fönstret är provat under Xvfb (högerklick, show, konfiguration, Tab, Ctrl+Z); inklistring är bara enhetstestad.

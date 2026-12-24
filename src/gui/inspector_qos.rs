@@ -39,7 +39,7 @@ fn dscp(ui: &mut egui::Ui, v: &mut Option<u8>) {
 }
 
 fn match_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, m: &mut QosMatch) {
-    let salt = egui::Id::new(key);
+    let salt = egui::IdSalt::new(key);
     egui::Grid::new(salt)
         .num_columns(2)
         .spacing([4.0, 4.0])
@@ -138,7 +138,7 @@ pub(super) fn qos_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt
         format!("QoS ({count} klasser)")
     };
     // Id:t måste skilja gränssnitten åt även inuti rutan.
-    let id = egui::Id::new(("qos", key));
+    let id = egui::IdSalt::new(("qos", key));
     egui::CollapsingHeader::new(title)
         .id_salt(id)
         .show(ui, |ui| ui.push_id(id, |ui| class_list(ui, iface)));

@@ -204,6 +204,12 @@ pub fn all() -> Vec<Template> {
             description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
             build: tradlost,
         },
+        Template {
+            id: "pppoe",
+            title: "PPPoE mot en leverantör",
+            description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
+            build: pppoe,
+        },
     ]
 }
 
@@ -240,6 +246,47 @@ fn tradlost() -> Topology {
                ap1 och pinga server (10.80.0.10) från pc1. Byt skydd till WPA3, eller ge pc2 fel \
                lösenord på länken, och bygg igen. Radiokorten är simulerade (mac80211_hwsim); datorns \
                egna wifi rörs inte."
+        .into();
+    t
+}
+
+/// Kundrouter och leverantör med PPPoE, en dator på LAN:et och en server
+/// bakom leverantören.
+fn pppoe() -> Topology {
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [100.0, 200.0]);
+    let kund = node(&mut t, NodeKind::Router, "kund", [300.0, 200.0]);
+    let isp = node(&mut t, NodeKind::Router, "isp", [520.0, 200.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [720.0, 200.0]);
+    let lan = t.add_link(pc, kund);
+    set(&mut t, lan, pc, "eth0", Some("192.168.1.10/24"));
+    set(&mut t, lan, kund, "eth1", Some("192.168.1.1/24"));
+    let wan = t.add_link(kund, isp);
+    set(&mut t, wan, kund, "eth0", None);
+    set(&mut t, wan, isp, "eth0", None);
+    let net = t.add_link(isp, srv);
+    set(&mut t, net, isp, "eth1", Some("203.0.113.1/24"));
+    set(&mut t, net, srv, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "192.168.1.1".into();
+    t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
+    let k = &mut t.node_mut(kund).unwrap().ns;
+    k.forwarding = true;
+    k.pppoe = Some(crate::pppoe::PppoeClient::default());
+    let p = &mut t.node_mut(isp).unwrap().ns;
+    p.forwarding = true;
+    p.pppoe_server = Some(crate::pppoe::PppoeServer {
+        accounts: ["anna", "bertil"]
+            .map(|name| crate::pppoe::PppoeAccount {
+                name: name.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        ..Default::default()
+    });
+    t.name = "PPPoE mot en leverantör".into();
+    t.notes = "kund ringer upp hos isp som anna (lösenord natlabb) och får adress och standardrutt på \
+               ppp0. pc1 går ut med NAT. Starta nätet och pinga server (203.0.113.10) från pc1, eller \
+               spåra vägen dit. Ändra lösenordet på kund och se vad PPPoE-status och spårningen säger."
         .into();
     t
 }
@@ -1903,7 +1950,8 @@ mod tests {
                 "vrrp",
                 "bgp",
                 "qos",
-                "tradlost"
+                "tradlost",
+                "pppoe"
             ]
         );
     }

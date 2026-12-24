@@ -196,6 +196,7 @@ impl Editor {
         let mut action = None;
         let max_h = (ctx.content_rect().height() - 140.0).max(200.0);
         egui::Window::new("Uppdragsredigeraren")
+            .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_size([560.0, 560.0])
             .show(ctx, |ui| {

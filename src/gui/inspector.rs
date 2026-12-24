@@ -102,6 +102,10 @@ pub struct AzureUi<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
+    /// Markera länken på ritytan.
+    SelectLink(LinkId),
+    /// Kommandoraden (IOS-lik) på en router eller switch.
+    Kommandorad(NodeId),
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -1196,11 +1200,24 @@ fn node_view(
         ui.weak("Inga kablar är dragna till enheten.");
     }
     for lid in link_ids {
+        // En accesspunkts trådlösa datorer är inga portar med inställningar.
+        if wifi::is_shared_end(topo, lid, id) {
+            wifi::client_row(ui, topo, id, lid, info, actions);
+            continue;
+        }
         let title = end_title(topo, lid, id, true);
         end_editor(ui, topo, lid, id, info, &title, true, actions);
     }
 
     ui.add_space(10.0);
+    if topo.node(id).is_some_and(|n| crate::ios::has_cli(n.kind))
+        && ui
+            .button("Kommandorad")
+            .on_hover_text("Kommandorad (IOS-lik)")
+            .clicked()
+    {
+        actions.push(InspectorAction::Kommandorad(id));
+    }
     if ui.button("Ta bort enheten").clicked() {
         remove = true;
     }
@@ -1262,11 +1279,7 @@ fn link_view(
     }
     for node in [a, b] {
         // Accesspunktens ände av en trådlös länk har inget att ställa in.
-        let shared = topo
-            .link(id)
-            .and_then(|l| l.ends_for(node))
-            .is_some_and(|(_, peer)| peer.iface.wifi.is_some());
-        if !shared {
+        if !wifi::is_shared_end(topo, id, node) {
             let title = end_title(topo, id, node, false);
             end_editor(ui, topo, id, node, info, &title, false, actions);
         }

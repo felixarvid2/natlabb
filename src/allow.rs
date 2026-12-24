@@ -2190,6 +2190,7 @@ fn rm(args: &[String]) -> R {
                     || crate::wan::dir_ok(d)
                     || d == crate::pppoe::RUN_DIR
                     || crate::pppoe::node_dir_ok(d)
+                    || crate::pppoe::dir_ok(d)
                     || d == crate::wifi::RUN_DIR
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)

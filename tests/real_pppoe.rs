@@ -12,45 +12,52 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
-use natlabb::model::{NodeKind, Topology};
-use natlabb::pppoe::{self, PppoeAccount, PppoeClient, PppoeServer, State, Status};
+use natlabb::model::Topology;
+use natlabb::pathtrace::Outcome;
+use natlabb::pppoe::{self, PppoeAccount, State, Status};
 
 const PASSWORD: &str = "Kund-losen-4711";
 
-/// pc - kundrouter = leverantör - server.
+/// Mallen "PPPoE" (pc - kundrouter = leverantör - server) med testets namn,
+/// adresser och lösenord.
 fn lab(password: &str) -> Topology {
-    let mut t = Topology::default();
-    let pc = node(&mut t, NodeKind::Pc, "ppepc");
-    let kund = node(&mut t, NodeKind::Router, "ppekund");
-    let isp = node(&mut t, NodeKind::Router, "ppeisp");
-    let srv = node(&mut t, NodeKind::Pc, "ppesrv");
-    cable(
-        &mut t,
-        (pc, "eth0", Some("10.1.0.10/24")),
-        (kund, "eth1", Some("10.1.0.1/24")),
-    );
-    cable(&mut t, (kund, "eth0", None), (isp, "eth0", None));
-    cable(
-        &mut t,
-        (isp, "eth1", Some("203.0.113.1/24")),
-        (srv, "eth0", Some("203.0.113.10/24")),
-    );
-    t.node_mut(pc).unwrap().ns.gateway = "10.1.0.1".into();
-    t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
-    t.node_mut(kund).unwrap().ns.pppoe = Some(PppoeClient {
-        username: "anna".into(),
-        password: password.into(),
-        ..Default::default()
-    });
-    t.node_mut(isp).unwrap().ns.pppoe_server = Some(PppoeServer {
-        accounts: vec![PppoeAccount {
-            name: "anna".into(),
-            password: PASSWORD.into(),
-            address: "10.64.0.5".into(),
-        }],
-        ..Default::default()
-    });
+    let mut t = (natlabb::templates::all()
+        .into_iter()
+        .find(|t| t.id == "pppoe")
+        .unwrap()
+        .build)();
+    for n in &mut t.nodes {
+        n.name = match n.name.as_str() {
+            "pc1" => "ppepc",
+            "kund" => "ppekund",
+            "isp" => "ppeisp",
+            _ => "ppesrv",
+        }
+        .into();
+        if let Some(c) = &mut n.ns.pppoe {
+            c.password = password.into();
+        }
+        if let Some(server) = &mut n.ns.pppoe_server {
+            server.accounts = vec![PppoeAccount {
+                name: "anna".into(),
+                password: PASSWORD.into(),
+                address: "10.64.0.5".into(),
+            }];
+        }
+    }
     t
+}
+
+/// Vägen från `ppepc` till servern enligt det byggda nätet.
+fn trace(t: &Topology) -> natlabb::pathtrace::Trace {
+    let runner = |argv: &[String]| -> anyhow::Result<String> {
+        let o = run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+        anyhow::ensure!(o.ok, "{}", o.text());
+        Ok(o.stdout)
+    };
+    let live = natlabb::inspect::collect(t, &runner);
+    let pc = t.nodes.iter().find(|n| n.name == "ppepc").unwrap().id;
+    natlabb::pathtrace::trace(t, pc, "203.0.113.10", Some(&live)).unwrap()
 }
 
 /// Läget, läst som liveinfon gör, med hjälpprocessens kontroll.
@@ -187,6 +194,11 @@ fn kunden_far_natet_med_ratt_losenord_men_inte_med_fel() {
     assert_eq!(std::fs::read("/etc/ppp/chap-secrets").ok(), host_ppp);
     assert!(!std::path::Path::new("/run/ppp0.pid").exists());
 
+    // Spårningen mot det byggda nätet säger att vägen fungerar.
+    let tr = trace(&good);
+    assert_eq!(tr.outcome, Outcome::Reached, "{:?}", tr.findings);
+    assert!(tr.findings.is_empty(), "{:?}", tr.findings);
+
     let start = Instant::now();
     transfer(false);
     transfer(true);
@@ -210,6 +222,9 @@ fn kunden_far_natet_med_ratt_losenord_men_inte_med_fel() {
     });
     assert!(status("ppekund", "client").sessions.is_empty());
     assert!(ping_fails("ppepc", "203.0.113.10"), "{}", diag());
+    let tr = trace(&bad);
+    assert!(matches!(tr.outcome, Outcome::Stopped { .. }), "{tr:?}");
+    assert!(tr.findings[0].message.contains("lösenordet"), "{:?}", tr.findings);
 
     lab_.apply_diff(&bad, &good);
     connected();

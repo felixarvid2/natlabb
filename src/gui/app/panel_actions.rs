@@ -12,6 +12,7 @@ impl App {
                     self.bottom.open_console(&self.topo, n);
                 }
                 CanvasAction::OpenTerminal(n) => self.open_terminal(n),
+                CanvasAction::Kommandorad(n) => self.term.win.open(n),
                 CanvasAction::ContainerConsole(n) => self.ct_console(n),
                 CanvasAction::ContainerLogs(n) => self.ct_logs(n),
                 CanvasAction::Capture { link, at } => self.open_capture(link, at),
@@ -46,6 +47,7 @@ impl App {
         for a in actions {
             match a {
                 InspectorAction::OpenOverview => self.ov.panel.open = true,
+                InspectorAction::Kommandorad(n) => self.term.win.open(n),
                 InspectorAction::StartVm(n) => self.vm_start(n, None),
                 InspectorAction::DownloadImage(i) => self.start_img_download(&i),
                 InspectorAction::StopVm(n) => self.vm_stop(n),
@@ -72,6 +74,9 @@ impl App {
                 InspectorAction::InstallQemu => {
                     let pk = self.qemu_packages();
                     self.install_deps(pk);
+                }
+                InspectorAction::SelectLink(l) => {
+                    self.canvas.selection = Selection::Link(l);
                 }
                 InspectorAction::RemoveLink(l) => {
                     self.topo.remove_link(l);

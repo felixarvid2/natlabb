@@ -39,6 +39,8 @@ mod container_feat;
 mod direct;
 #[path = "../features.rs"]
 mod features;
+#[path = "../kommandorad_feat.rs"]
+mod kommandorad_feat;
 #[path = "../live_feat.rs"]
 mod live_feat;
 #[path = "../speedtest_feat.rs"]
@@ -249,6 +251,7 @@ impl eframe::App for App {
         self.exam_guard();
         self.trace_windows(&ctx);
         self.speedtest_windows(&ctx);
+        self.kommandorad_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
         self.ct_windows(&ctx);

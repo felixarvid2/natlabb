@@ -368,6 +368,13 @@ fn forklaringen_namnger_mekanismen() {
     assert_eq!(s.len(), 1);
     assert!(s[0].contains("3,2 s") && s[0].contains("VRRP"), "{s:?}");
 
+    // Utan avbrott nämns reserven ändå.
+    let s = verdict(&t, &f, &run_of(&[("pc1", "srv", 0.0, true)]));
+    assert!(
+        s[0].contains("märkte inte felet") && s[0].contains("VRRP"),
+        "{s:?}"
+    );
+
     // En dator har ingen annan väg.
     let f = [parse_fault(&t, "kabel br0:v-pc1").unwrap()];
     let s = verdict(&t, &f, &run_of(&[("pc1", "pc2", 10.0, false)]));

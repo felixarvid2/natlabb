@@ -102,6 +102,8 @@ pub enum CanvasAction {
     Changed,
     /// Öppna konsolen för en enhet (dubbelklick eller högerklick).
     OpenConsole(NodeId),
+    /// Kommandoraden (IOS-lik) på en router eller switch.
+    Kommandorad(NodeId),
     /// Öppna ett riktigt terminalfönster i enhetens namnrymd.
     OpenTerminal(NodeId),
     /// Fånga trafik på kabeln, på den här enhetens ände.
@@ -693,6 +695,9 @@ pub fn show(
                 let on = live.applied;
                 if menu_item(ui, "Konsol", on) {
                     actions.push(CanvasAction::OpenConsole(id));
+                }
+                if kind.is_some_and(crate::ios::has_cli) && menu_item(ui, "Kommandorad", true) {
+                    actions.push(CanvasAction::Kommandorad(id));
                 }
                 if menu_item(ui, "Öppna terminal", on) {
                     actions.push(CanvasAction::OpenTerminal(id));

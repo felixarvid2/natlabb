@@ -17,7 +17,7 @@
 //!
 //! Inget här ritar något eller kör något: allt är rena funktioner på modellen.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use anyhow::{Result, bail};
@@ -770,6 +770,8 @@ struct Sim<'a> {
     arp: HashSet<(NodeId, IpAddr)>,
     tables: BTreeMap<NodeId, MacTable>,
     observed_macs: bool,
+    /// Adresserna på PPPoE-sessionernas gränssnitt, per (nod, gränssnitt).
+    sessions: HashMap<(NodeId, String), IpAddr>,
 }
 
 impl<'a> Sim<'a> {
@@ -818,7 +820,11 @@ impl<'a> Sim<'a> {
             .filter(|v| {
                 endpoint(self.t, link, node).is_some_and(|ep| ep.iface.vlans.iter().any(|s| s.vid == *v))
             });
-        let addrs = parse_addrs(&addressing::end_addrs_vid(self.t, link, node, vid));
+        // En PPPoE-sessions adress finns inte på kabeln.
+        let addrs = match self.sessions.get(&(node, hint.to_string())) {
+            Some(a) => vec![(*a, 32)],
+            None => parse_addrs(&addressing::end_addrs_vid(self.t, link, node, vid)),
+        };
         let mac = self.mac_of(node, &parent);
         End { vid, addrs, mac }
     }
@@ -1565,7 +1571,19 @@ impl<'a> Sim<'a> {
             };
             let cur_l2 = Location::Node(cur);
             let nx_name = self.name(end_node);
-            if self.arp.contains(&(cur, nh)) {
+            if self.sessions.contains_key(&(cur, hop.out_iface.clone())) {
+                self.push(Step::new(
+                    StepKind::ArpCached,
+                    cur_l2,
+                    Layer::L2,
+                    Headers::default(),
+                    format!(
+                        "{cname} skickar paketet i PPPoE-sessionen ({}) till {nx_name}: en punkt-till-punkt-länk, \
+                         så ingen ARP behövs.",
+                        hop.out_iface
+                    ),
+                ));
+            } else if self.arp.contains(&(cur, nh)) {
                 self.push(Step::new(
                     StepKind::ArpCached,
                     cur_l2,
@@ -1789,6 +1807,7 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
         arp: HashSet::new(),
         tables: BTreeMap::new(),
         observed_macs: false,
+        sessions: pathtrace::session_addresses(t, live),
     };
     let dst_ip: IpAddr = fwd.to_ip.parse()?;
     let unspecified: IpAddr = if dst_ip.is_ipv6() {

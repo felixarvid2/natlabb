@@ -314,6 +314,7 @@ impl AcademyWindow {
         let mut open = self.open;
         let max_h = (ctx.content_rect().height() - 140.0).max(200.0);
         egui::Window::new("Nätlabb Academy")
+            .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .collapsible(false)
             .default_size([860.0, 560.0])

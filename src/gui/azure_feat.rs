@@ -655,7 +655,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Så kopplar du in Azure").open(&mut open).default_width(500.0).show(ctx, |ui| {
+        egui::Window::new("Så kopplar du in Azure").default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(500.0).show(ctx, |ui| {
             for (i, t) in [
                 "Installera az (Azure CLI). Tryck på Azure i verktygsfältet så erbjuder fönstret att installera det åt dig.",
                 "Logga in: fönstret visar en kod och en webbadress. Öppna adressen i en webbläsare, skriv koden och logga in med ditt Azure-konto.",
