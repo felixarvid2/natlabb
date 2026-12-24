@@ -29,6 +29,7 @@ pub(super) fn settings(
         n.ns.routing.rip.is_some(),
         n.ns.routing.isis.is_some(),
         n.ns.routing.evpn.is_some(),
+        n.ns.routing.pim.is_some(),
     ];
     ui.horizontal(|ui| {
         if ui
@@ -71,12 +72,21 @@ pub(super) fn settings(
             n.ns.forwarding |= on[4];
             n.ns.routing.evpn = defaults.evpn.clone().filter(|_| on[4]);
         }
+        if ui
+            .checkbox(&mut on[5], "PIM")
+            .on_hover_text("Multicast mellan routrar med PIM-SM (pimd) och IGMP mot datorerna.")
+            .changed()
+        {
+            n.ns.forwarding |= on[5];
+            n.ns.routing.pim = defaults.pim.clone().filter(|_| on[5]);
+        }
     });
     ospf_settings(ui, n, id, ifaces, router_id);
     bgp_settings(ui, n, id, router_id);
     rip_settings(ui, n, id, ifaces);
     super::isis_ui::settings(ui, n, id, ifaces);
     super::evpn_ui::settings(ui, n, id, ifaces);
+    super::mcast_ui::pim_settings(ui, n, id, ifaces);
     vrf_settings(ui, n, id, defaults, vrf_ifaces);
 }
 
@@ -561,7 +571,15 @@ pub(super) fn live_section(
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
-    let protocols: [Protocol; 7] = [
+    let protocols: [Protocol; 8] = [
+        (
+            frr::runs(topo, n, "pimd"),
+            "PIM",
+            "PIM: grannar, RP, grupper och rutter",
+            "pimd",
+            crate::pim::show_argv(&n.name),
+            super::mcast_ui::pim_live,
+        ),
         (
             crate::evpn::of(n).is_some(),
             "EVPN",

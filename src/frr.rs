@@ -49,7 +49,9 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 7] = ["zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd"];
+pub const DAEMONS: [&str; 8] = [
+    "zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd",
+];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
 /// Samma skript när konfigurationen har lösenord, så att den inte visas.
@@ -80,6 +82,9 @@ pub struct Routing {
     /// BGP EVPN med VXLAN. Se `crate::evpn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evpn: Option<crate::evpn::Evpn>,
+    /// PIM-SM (multicast). Se `crate::pim`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pim: Option<crate::pim::Pim>,
     /// IS-IS. `None` = av. Se `crate::isis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isis: Option<crate::isis::Isis>,
@@ -97,6 +102,7 @@ impl Routing {
             && self.rip.is_none()
             && self.isis.is_none()
             && self.evpn.is_none()
+            && self.pim.is_none()
             && !self.has_vrf()
     }
 
@@ -113,6 +119,7 @@ impl Routing {
             self.rip.is_some().then_some("RIP"),
             self.isis.is_some().then_some("IS-IS"),
             self.evpn.is_some().then_some("EVPN"),
+            self.pim.is_some().then_some("PIM"),
         ]
         .into_iter()
         .flatten()
@@ -743,6 +750,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     if let Some(conf) = crate::isis::conf(t, n) {
         out.push(("isisd", conf));
     }
+    if let Some(conf) = crate::pim::conf(t, n) {
+        out.push(("pimd", conf));
+    }
     out
 }
 
@@ -805,6 +815,17 @@ done
 if [ ! -x "$bin/zebra" ]; then
     echo "Nätlabb: FRR är inte installerat, ingen dynamisk routing startas" | tee -a "$d/error.log" >&2
     exit 0
+fi
+# Saknas pimd startas resten ändå.
+if [ ! -x "$bin/pimd" ]; then
+    for x in "$@"; do
+        shift
+        if [ "$x" = pimd ]; then
+            echo "Nätlabb: pimd saknas, ingen PIM startas" | tee -a "$d/error.log" >&2
+        else
+            set -- "$@" "$x"
+        fi
+    done
 fi
 # Saknas en demon startas inte heller de andra.
 for x in "$@"; do

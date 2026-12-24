@@ -562,6 +562,8 @@ fn set_device(
         policy: None,
         isis: None,
         evpn: None,
+        pim: None,
+        multicast: None,
         name: name.into(),
         gateway,
         gateway6: None,
@@ -3855,6 +3857,12 @@ fn trace_with(
     let t: &Topology = &logical;
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
+    }
+    if to.trim().parse::<IpAddr>().is_ok_and(|a| a.is_multicast()) {
+        bail!(
+            "Multicast spåras inte: vägen beror på vilka som har anmält sig. Prova med `natlabb multicast` \
+             eller Nät, Prova multicast, och se grupper och mroutes i inspektorn."
+        );
     }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let dst: IpAddr = to_ip.parse()?;

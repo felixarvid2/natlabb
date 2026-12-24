@@ -1151,8 +1151,9 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   och 7.0). Öppet nät är inte provat mot kärnan. Gränser: ett trådlöst gränssnitt per dator och ett SSID per
   accesspunkt; alla trådlösa ändringar bygger om alla radiokort; inget länkaggregat, VLAN-undergränssnitt, 802.1X
   eller kabelegenskaper på en trådlös länk; containerlab- och Ansible-exporten tar inte med det.
-- [ ] (claimed: claude) Multicast.
+- [x] Multicast.
   IGMP snooping på switchar och PIM-SM i FRR. Riktigt test där en grupp går genom två routrar bara till dem som är med.
+  Klart: `src/mcast.rs` (snooping i Linuxbrygga med querier, fast leave och fasta grupper; OVS av/på), `src/pim.rs` (pimd, statisk RP, IGMP), `src/stream.rs` (`natlabb multicast`, fönster och MCP), mallen "Multicast med PIM". Finns inte: IPv6-PIM, SSM mellan routrar, querier i OVS, spårning av multicast. Riktigt test `tests/real_multicast.rs` har gått i VM med kärna 6.8 och 7.0.
 - [x] PPPoE.
   En leverantörsrouter med inloggning och en kundrouter som ringer upp och får adress och NAT. Riktigt test.
   Klart: `NsConfig::pppoe` och `pppoe_server`, `src/pppoe.rs` (pppoe-server och pppd i egen mountnamnrymd med eget

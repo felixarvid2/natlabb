@@ -1956,6 +1956,10 @@ pub struct SwitchConfig {
     /// DHCP snooping och ARP-inspektion, se `crate::snoop`. `None` = av.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooping: Option<Snooping>,
+    /// IGMP/MLD snooping och querier, se `crate::mcast`. `None` = kärnans
+    /// eller Open vSwitchs standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multicast: Option<crate::mcast::McastSwitch>,
 }
 
 /// DHCP snooping och ARP-inspektion på en switch.

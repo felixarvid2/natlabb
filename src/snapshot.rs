@@ -82,6 +82,10 @@ pub struct NodeState {
     /// `"VNI 110: VTEP 10.255.0.12"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub evpn: BTreeSet<String>,
+    /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
+    /// IGMP-grupper på routrar.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub multicast: BTreeSet<String>,
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
@@ -428,6 +432,27 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                     };
                     s.evpn.insert(format!("VNI {}: {} {at}", x.vni, m.mac));
                 }
+            }
+        }
+        if !s.missing
+            && crate::frr::runs(t, n, "pimd")
+            && let Ok(out) = run(&crate::pim::show_argv(&n.name))
+        {
+            let p = crate::pim::parse_show(&out);
+            s.multicast
+                .extend(p.neighbors.iter().map(|x| format!("PIM-granne {x}")));
+            s.multicast.extend(p.rp.iter().map(|x| format!("RP {x}")));
+            s.multicast
+                .extend(p.groups.iter().map(|x| format!("IGMP-grupp {x}")));
+        }
+        if !s.missing && n.switch.multicast.is_some() && n.kind.is_switch() {
+            let read = |a: &[String]| run(a).ok();
+            if let Some(x) = crate::mcast::read(n, &read) {
+                s.multicast.extend(
+                    x.groups
+                        .iter()
+                        .map(|g| format!("grupp {} på {}", g.group, g.port)),
+                );
             }
         }
         if !s.missing
@@ -1054,6 +1079,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.evpn.difference(&x.evpn) {
             d.add(name, format!("EVPN ny: {new}"));
+        }
+        for gone in x.multicast.difference(&y.multicast) {
+            d.add(name, format!("Multicast borta: {gone}"));
+        }
+        for new in y.multicast.difference(&x.multicast) {
+            d.add(name, format!("Multicast ny: {new}"));
         }
         for gone in x.isis.difference(&y.isis) {
             d.add(name, format!("IS-IS-granne borta: {gone}"));

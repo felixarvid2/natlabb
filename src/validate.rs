@@ -150,6 +150,15 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
                 link: None,
             }),
     );
+    let multicast = crate::mcast::problems(t)
+        .into_iter()
+        .chain(crate::pim::problems(t));
+    out.extend(multicast.map(|(severity, node, message)| Problem {
+        severity,
+        message,
+        node: Some(node),
+        link: None,
+    }));
     out.extend(
         crate::wan::problems(t)
             .into_iter()
@@ -197,6 +206,16 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         .iter()
         .flat_map(|l| [&l.a.iface, &l.b.iface])
         .any(|i| i.qos.is_some());
+    if t.nodes.iter().any(|n| crate::pim::of(n).is_some())
+        && !std::path::Path::new("/proc/net/ip_mr_vif").exists()
+    {
+        warning(
+            out,
+            None,
+            None,
+            "Kärnan saknar multicastrouting (CONFIG_IP_MROUTE): PIM vidarebefordrar ingenting.".into(),
+        );
+    }
     let needs: [(bool, &str, &[&'static str]); 3] = [
         (
             mirrors,

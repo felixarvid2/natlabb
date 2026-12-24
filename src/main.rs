@@ -312,6 +312,33 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: sänder eller tar emot en multicastström (se `natlabb multicast`).
+    #[command(hide = true)]
+    Mcast {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Sänd en multicastström i det byggda nätet och räkna vad mottagarna får (kräver root).
+    Multicast {
+        file: PathBuf,
+        /// Enheten som sänder.
+        #[arg(long = "fran", value_name = "ENHET")]
+        from: String,
+        /// Enheterna som tar emot, med komma emellan.
+        #[arg(long = "till", value_name = "ENHET", value_delimiter = ',', required = true)]
+        to: Vec<String>,
+        /// Gruppen (239/8, 232/8 eller 224.0.1.x).
+        #[arg(long = "grupp", default_value = natlabb::stream::DEFAULT_GROUP)]
+        group: String,
+        /// Paket per sekund (1-1000).
+        #[arg(long = "takt", default_value_t = 50)]
+        pps: u32,
+        /// Sekunder (1-60).
+        #[arg(long = "tid", default_value_t = 10)]
+        seconds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Intern: skapar eller tar bort ett simulerat radiokort.
     #[command(hide = true, name = "wifi-radio")]
     WifiRadio { args: Vec<String> },
@@ -1273,6 +1300,41 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Multicast {
+                file,
+                from,
+                to,
+                group,
+                pps,
+                seconds,
+                json,
+            } => {
+                use natlabb::stream;
+                // SAFETY: geteuid rör inget minne.
+                if unsafe { libc::geteuid() } != 0 {
+                    bail!("Kör med sudo: sudo natlabb multicast FIL --fran A --till B");
+                }
+                let t = Topology::load(&file)?;
+                let options = stream::Options { group, pps, seconds };
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let r = stream::test(
+                    &natlabb::speedtest::run_local,
+                    &t,
+                    &from,
+                    &to,
+                    &options,
+                    &never,
+                    &|p| eprintln!("{p}"),
+                )
+                .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    println!("{}", r.lines().join("\n"));
+                }
+                Ok(())
+            }
             Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
     }

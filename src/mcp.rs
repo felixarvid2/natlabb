@@ -97,6 +97,7 @@ fn request_timeout(req: &Request) -> Duration {
         | Request::Troubleshoot { .. } => 120,
         // Två körningar på upp till en minut var.
         Request::Speedtest { .. } => 300,
+        Request::Multicast { .. } => 120,
         // Användaren ska hinna läsa och godkänna.
         Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
         _ => 60,
@@ -369,6 +370,8 @@ fn edit_schema() -> Value {
                 "wan": {"type": "object", "properties": {"uplinks": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string", "description": "interface towards the provider"}, "gateway": {"type": "string", "description": "the provider's IPv4 address"}, "gateway6": {"type": "string"}, "weight": {"type": "integer", "minimum": 0, "maximum": 100, "description": "share when balancing, 0 = 1"}, "check": {"type": "string", "description": "IPv4 address beyond the provider pinged through this link; empty = the gateway"}, "check6": {"type": "string", "description": "same for IPv6, probed separately; empty = gateway6"}}, "required": ["iface", "gateway"], "additionalProperties": false}}, "balance": {"type": "boolean", "description": "share the load instead of failover"}, "interval": {"type": "integer", "description": "seconds between checks, 0 = 2"}, "fail": {"type": "integer", "description": "missed replies before down, 0 = 3"}, "recover": {"type": "integer", "description": "replies before up again, 0 = 3"}, "nat": {"type": "boolean", "description": "masquerade out of the uplinks, default true"}}, "additionalProperties": false, "description": "Two or more internet uplinks, the preferred first, with health checks that switch the default route. Replaces; an empty uplinks list removes. Do not also set gateway or nat_iface"},
                 "policy": {"type": "array", "items": {"type": "object", "properties": {"src": {"type": "string", "description": "address or prefix, empty = any"}, "dst": {"type": "string"}, "proto": {"type": "string", "enum": ["", "tcp", "udp", "icmp"]}, "port": {"type": "integer", "description": "destination port, needs tcp or udp"}, "iif": {"type": "string", "description": "incoming interface"}, "uplink": {"type": "string", "description": "interface of an uplink in wan"}, "via": {"type": "string", "description": "or a next hop address"}}, "additionalProperties": false}, "description": "Policy based routing rules (ip rule): choose the next hop for some traffic. Replaces the list"},
                 "evpn": {"type": "object", "properties": {"loopback": {"type": "string", "description": "VTEP and BGP address like 10.255.0.11; empty turns EVPN off"}, "asn": {"type": "integer", "description": "iBGP AS, 0 = 65000"}, "peers": {"type": "array", "items": {"type": "string"}, "description": "loopbacks of the BGP neighbours (on a leaf: the spines)"}, "reflector": {"type": "boolean", "description": "route reflector (spine)"}, "vnis": {"type": "array", "items": {"type": "object", "properties": {"vni": {"type": "integer"}, "ifaces": {"type": "array", "items": {"type": "string"}, "description": "ports in this L2 segment, without IP addresses"}}, "required": ["vni"], "additionalProperties": false}}}, "additionalProperties": false, "description": "BGP EVPN with VXLAN on a router acting as leaf or spine. Replaces. The underlay needs OSPF, IS-IS or static routes; no plain bgp on the same router; no distributed gateway"},
+                "pim": {"oneOf": [{"type": "boolean"}, {"type": "object", "properties": {"rp": {"type": "string", "description": "RP address: an address of one of the PIM routers"}, "range": {"type": "string", "description": "group range, default 224.0.0.0/4"}, "ifaces": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "igmp": {"type": "boolean"}}, "required": ["iface"], "additionalProperties": false}, "description": "empty = every interface with IPv4"}}, "required": ["rp"], "additionalProperties": false}], "description": "PIM-SM with a static RP on a router (IPv4 only). Needs unicast routes. false turns it off"},
+                "multicast": {"oneOf": [{"type": "boolean"}, {"type": "object", "properties": {"snooping": {"type": "boolean"}, "querier": {"type": "boolean", "description": "switch sends IGMP queries (Linux bridge only)"}, "fast_leave": {"type": "boolean", "description": "Linux bridge only"}, "groups": {"type": "array", "items": {"type": "object", "properties": {"group": {"type": "string"}, "port": {"type": "string"}}, "required": ["group", "port"], "additionalProperties": false}, "description": "static groups, Linux bridge only"}}, "additionalProperties": false}], "description": "IGMP/MLD snooping on a switch. false removes the setting (platform default)"},
                 "isis": {"oneOf": [{"type": "boolean"}, {"type": "object", "properties": {"area": {"type": "string", "description": "like 49.0001 (default)"}, "system_id": {"type": "string", "description": "like 0000.0000.0001, empty = automatic"}, "level": {"type": "string", "enum": ["", "1", "2"], "description": "empty = both levels"}, "ifaces": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "level": {"type": "string", "enum": ["", "1", "2"]}, "metric": {"type": "integer", "description": "0 = 10"}, "passive": {"type": "boolean"}}, "required": ["iface"], "additionalProperties": false}}, "hello": {"type": "integer"}, "password": {"type": "string"}, "redistribute_connected": {"type": "boolean"}, "redistribute_static": {"type": "boolean"}, "default_originate": {"type": "boolean"}}, "additionalProperties": false}], "description": "IS-IS (FRR isisd) on or off, or all settings (replaces; no ifaces = all interfaces). FRR does not leak level 1 prefixes into level 2"},
                 "ospf_default_originate": {"type": "boolean", "description": "Advertise the device's default route to OSPF neighbors"},
                 "ap": {"type": "object", "properties": {"ssid": {"type": "string", "description": "empty = off"}, "security": {"type": "string", "enum": ["wpa2", "wpa3", "open"]}, "password": {"type": "string", "description": "secret, 8-63 characters; default natlabb123; omit to keep the old one"}, "channel": {"type": "integer", "description": "1-11, 36, 40, 44 or 48"}, "vlan": {"type": "integer", "minimum": 1, "maximum": 4094, "description": "VLAN on the cables for this SSID"}}, "required": ["ssid"], "additionalProperties": false, "description": "Wireless access point on a host (bridges its radio to its cables)"},
@@ -572,6 +575,18 @@ fn tool_list() -> Vec<Value> {
                 "streams": {"type": "integer", "minimum": 1, "maximum": 16},
                 "seconds": {"type": "integer", "minimum": 3, "maximum": 60, "description": "Default 10"},
                 "udp_mbit": {"type": "number", "description": "UDP only: target rate in total, default 10"}
+            }),
+            &["from", "to"],
+        ),
+        tool(
+            "natlabb_multicast",
+            "Send a numbered UDP multicast stream from one device to a group and count, per receiver, the received and lost packets (tests IGMP snooping and PIM). Only computers, routers and hosts in the built network; refused if the lab has a way out of the computer. Multicast is not path traced; use get_network and diagnose to look further.",
+            json!({
+                "from": {"type": "string", "description": "Sending device"},
+                "to": {"type": "array", "items": {"type": "string"}, "description": "Receiving devices (1-8). Devices not listed do not join"},
+                "group": {"type": "string", "description": "239.x.x.x (default 239.1.1.1), 232.x.x.x or 224.0.1.x. 232 is not routed by PIM here"},
+                "pps": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Packets per second, default 50"},
+                "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Default 10"}
             }),
             &["from", "to"],
         ),
@@ -850,6 +865,28 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
             Request::Speedtest {
                 from: s("from")?,
                 to: s("to")?,
+                options,
+            }
+        }
+        "natlabb_multicast" => {
+            let mut a = args.clone();
+            if let Some(o) = a.as_object_mut() {
+                o.retain(|k, _| !matches!(k.as_str(), "from" | "to"));
+            }
+            let options: crate::stream::Options =
+                serde_json::from_value(a).map_err(|e| format!("Ogiltiga inställningar: {e}"))?;
+            options.check()?;
+            // En ensam mottagare får skrivas som en sträng.
+            let to = match args["to"].as_str() {
+                Some(one) => vec![one.to_string()],
+                None => args["to"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .ok_or("to ska vara en lista med enheter.")?,
+            };
+            Request::Multicast {
+                from: s("from")?,
+                to,
                 options,
             }
         }
@@ -1138,6 +1175,7 @@ mod tests {
                 "natlabb_faulttest",
                 "natlabb_diagnose",
                 "natlabb_speedtest",
+                "natlabb_multicast",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",
@@ -1232,6 +1270,8 @@ mod tests {
             "wan",
             "policy",
             "isis",
+            "pim",
+            "multicast",
             "evpn",
             "vrrp",
             "pppoe",

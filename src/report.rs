@@ -677,6 +677,36 @@ fn vrfs(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per router med PIM och per switch med multicastinställningar.
+fn multicast(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let text = if let Some(p) = &n.ns.routing.pim {
+                let ifaces: Vec<String> = p.ifaces.iter().filter_map(|i| name(&i.iface)).collect();
+                let ifaces = if ifaces.is_empty() {
+                    "alla gränssnitt".into()
+                } else {
+                    ifaces.join(", ")
+                };
+                let rp = addr(&p.rp).unwrap_or_else(|| "saknas".into());
+                format!("PIM-SM, RP {rp}, {ifaces}")
+            } else {
+                let m = n.switch.multicast.as_ref()?;
+                let on = |v: bool| if v { "på" } else { "av" };
+                format!(
+                    "snooping {}, querier {}, fast leave {}, {} fasta grupper",
+                    on(m.snooping),
+                    on(m.querier),
+                    on(m.fast_leave),
+                    m.groups.len()
+                )
+            };
+            Some(vec![n.name.clone(), text])
+        })
+        .collect()
+}
+
 /// En rad per router med EVPN.
 fn evpn(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -931,6 +961,7 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
+    table(&mut b, &["Enhet", "Multicast"], &multicast(t));
     table(
         &mut b,
         &["Enhet", "Loopback", "Roll", "EVPN-grannar", "VNI (portar)"],
