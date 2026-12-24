@@ -259,7 +259,7 @@ Tabellen har två delar:
 - **Utdelade adresser** lärs ur DHCP-svaren som kommer in på betrodda portar: MAC, IP, port, VLAN och lånetid. Förfrågan måste ha kommit från porten, med klientens egen MAC.
 - **Fasta adresser** tas ur ritningen: (port, IP) för allt som ligger bakom porten, även routrarnas virtuella VRRP-adresser. MAC-adresserna är okända innan nätet byggs, så för fasta adresser kontrolleras bara porten och IP-adressen.
 
-Lärandet sköts av tjänsten `natlabb snoopd` (en per switch, root, i `/run/natlabb/snoop/<id>/`). Dör den går bindningarna ut när lånen går ut, och ingenting öppnas. Startas den om läser den tillbaka de bindningar som fortfarande gäller. En Linuxbrygga får reglerna med nftables (`bridge natlabb_snoop_<id>`), en Open vSwitch med OpenFlow-flöden (egen kaka, tabell 210), även i användarläge. På en Linuxbrygga går det dessutom att takbegränsa ARP och DHCP per obetrodd port. Det går att ha samtidigt med port security, 802.1X, VLAN och DHCP-relä.
+Lärandet sköts av tjänsten `natlabb snoopd` (en per switch, root, i `/run/natlabb/snoop/<id>/`). Dör den går bindningarna ut när lånen går ut, och ingenting öppnas. Startas den om läser den tillbaka de bindningar som fortfarande gäller. En Linuxbrygga får reglerna med nftables (`bridge natlabb_snoop_<id>`), en Open vSwitch med OpenFlow-flöden (egen kaka, tabell 210), även i användarläge. På en Linuxbrygga går det dessutom att takbegränsa ARP och DHCP per obetrodd port. Det går att ha samtidigt med port security, VLAN (klienten bakom en trunk) och DHCP-relä: riktigt testat i `tests/real_snoop_combo.rs`. 802.1X är inte provat i ett riktigt nät den här omgången; flödena är skilda (se kommentaren i `portsecurity.rs`), men påstå det inte som bevisat.
 
 Inspektorn visar bindningarna och de kastade paketen per port. En AI-assistent sätter `set_device` `snooping`, `snooping_trusted` och `snooping_rate_limit`, och `natlabb_mac_table` ger även bindningarna.
 
@@ -272,7 +272,7 @@ Begränsningar:
 - Byggs switchen om töms inte tabellen, men en port som blir obetrodd får sin bindning först när klienten begär en ny adress (programmet startar om klienterna bakom porten).
 - Takbegränsningen finns inte i Open vSwitch.
 
-Riktigt test: `tests/real_snooping.rs`.
+Riktigt test: `tests/real_snooping.rs`, och tillsammans med andra skydd `tests/real_snoop_combo.rs`.
 
 ## DHCP
 

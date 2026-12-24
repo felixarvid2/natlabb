@@ -1098,8 +1098,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   rapport, MCP (`snooping`, `snooping_trusted`, `snooping_rate_limit`, bindningar i `natlabb_mac_table`), README.
   Gränser: bara IPv4 (ingen DHCPv6/ND-inspektion), ingen IP source guard, fasta adresser kontrolleras på
   port och IP (inte MAC), VXLAN räknas som betrott, takbegränsning bara på Linuxbrygga. Ihop med port
-  security, 802.1X och relä bara genom flödesprioriteter och validering, inte provat i riktigt nät.
-  Riktigt test `tests/real_snooping.rs` (3 tester) körde utan SKIPPAR på 6.8 och 7.0.
+  security, VLAN (trunk/undergränssnitt) och relä nu riktigt provat (`tests/real_snoop_combo.rs`, en
+  klient i VLAN bakom en trunk, relä till en annan router, port security på klientens port, en angripare i
+  samma VLAN), i Linuxbrygga och Open vSwitch. 802.1X är inte provat ihop med snooping i ett riktigt nät;
+  README säger det nu uttryckligen (flödena är skilda av konstruktion, se `portsecurity.rs`, men obevisat).
+  Riktigt test `tests/real_snooping.rs` (3 tester) och `tests/real_snoop_combo.rs` (2 tester) körde utan
+  SKIPPAR på 6.8 och 7.0.
 - [ ] (claimed: claude) Attackövningar.
   Uppdrag där en angripare i labbet kör en falsk DHCP-server, förfalskar ARP eller översvämmar MAC-tabellen, och
   användaren ska upptäcka och stoppa det. Bara fasta skript i labbets egna namnrymder, aldrig i ett nät som når ut ur
