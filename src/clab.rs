@@ -137,6 +137,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("tjänster", !ns.services.is_empty()),
         ("dynamisk routing", !ns.routing.is_empty()),
         ("VRRP", !ns.vrrp.is_empty()),
+        ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
         (
             "brandvägg och NAT",
             !ns.nft.trim().is_empty()

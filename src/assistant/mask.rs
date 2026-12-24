@@ -40,6 +40,12 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(d) = &mut n.switch.dot1x {
             f(&mut d.secret);
         }
+        if let Some(c) = &mut n.ns.pppoe {
+            f(&mut c.password);
+        }
+        for a in n.ns.pppoe_server.iter_mut().flat_map(|s| &mut s.accounts) {
+            f(&mut a.password);
+        }
         f(&mut n.vm.password);
         f(&mut n.vm.extra_args);
         for c in &mut n.container.command {
@@ -125,6 +131,8 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             name,
             service_accounts,
             bgp_neighbors,
+            pppoe,
+            pppoe_server,
             ..
         } = e
         else {
@@ -133,6 +141,22 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
+        if let Some(c) = pppoe.as_mut().filter(|c| c.password.is_empty())
+            && let Some(o) = &n.ns.pppoe
+            && o.username == c.username.trim()
+        {
+            c.password = o.password.clone();
+        }
+        let old_accounts = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
+        for a in pppoe_server
+            .iter_mut()
+            .flat_map(|s| &mut s.accounts)
+            .filter(|a| a.password.is_empty())
+        {
+            if let Some(o) = old_accounts.clone().find(|o| o.name == a.name.trim()) {
+                a.password = o.password.clone();
+            }
+        }
         // Grannar känns igen på adressen.
         let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
         for x in bgp_neighbors
@@ -203,6 +227,15 @@ pub(crate) mod tests {
         };
         plant(&mut dot1x.secret);
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        let mut dial = crate::pppoe::PppoeClient::default();
+        plant(&mut dial.password);
+        let mut account = crate::pppoe::PppoeAccount::default();
+        plant(&mut account.password);
+        t.node_mut(gw).unwrap().ns.pppoe = Some(dial);
+        t.node_mut(gw).unwrap().ns.pppoe_server = Some(crate::pppoe::PppoeServer {
+            accounts: vec![account],
+            ..Default::default()
+        });
         let l = t.add_link(sw, radius);
         let mut login = EapLogin {
             identity: "anna".into(),

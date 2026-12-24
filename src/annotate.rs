@@ -436,6 +436,30 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             ));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, ..] if *script == crate::pppoe::setup_script() => {
+            // Skriptet skriver nodens PPPoE-filer.
+            let dir = a.get(4).copied().unwrap_or(crate::pppoe::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&["rm", "-rf", dir]));
+        }
+        ["sh", "-c", script, _, dir, ..]
+            if *script == crate::pppoe::server_script() || *script == crate::pppoe::client_script() =>
+        {
+            i.res = Some(Resource::new(ResKind::Process, &format!("pppoe {dir}"), None));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::pppoe::stop_script(),
+                crate::pppoe::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::pppoe::stop_script() => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("pppoe {dir}"), None));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, ..] if *script == crate::vrrp::setup_script() => {
             // Skriptet skriver nodens keepalived-konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::vrrp::RUN_DIR);

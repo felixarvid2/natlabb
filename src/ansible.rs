@@ -755,6 +755,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             ifaces().any(|i| i.dhcp || !i.auto6.is_off()),
         ),
         ("802.1X", ifaces().any(|i| i.eap.is_some())),
+        ("PPPoE", n.ns.pppoe.is_some() || n.ns.pppoe_server.is_some()),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
         ("namnservrar", !n.ns.nameservers.is_empty()),

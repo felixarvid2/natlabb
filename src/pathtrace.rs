@@ -574,6 +574,8 @@ fn set_device(
         ospf_default_originate: None,
         ospf_hello: None,
         vrrp: None,
+        pppoe: None,
+        pppoe_server: None,
         bgp: None,
         bgp_asn: None,
         bgp_router_id: None,

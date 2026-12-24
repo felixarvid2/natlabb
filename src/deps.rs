@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 54] = [
+static TOOLS: [Tool; 56] = [
     tool(
         "ip",
         "iproute2",
@@ -195,6 +195,13 @@ static TOOLS: [Tool; 54] = [
         "dynamisk routing (OSPF, BGP, RIP) på labbets routrar, med FRR",
         false,
     ),
+    tool(
+        "pppd",
+        "ppp",
+        "PPPoE-uppringningen (och sessionerna hos leverantören)",
+        false,
+    ),
+    tool("pppoe-server", "pppoe", "PPPoE-leverantören i labbet", false),
     tool(
         "keepalived",
         "keepalived",

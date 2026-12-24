@@ -1489,6 +1489,12 @@ pub struct NsConfig {
     /// Virtuella gatewayadresser med VRRP (keepalived), se `crate::vrrp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrrp: Vec<crate::vrrp::VrrpInstance>,
+    /// PPPoE-uppringning (kundrouter), se `crate::pppoe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pppoe: Option<crate::pppoe::PppoeClient>,
+    /// PPPoE-leverantör, se `crate::pppoe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pppoe_server: Option<crate::pppoe::PppoeServer>,
 }
 
 /// En DHCP-server på ett gränssnitt i en namnrymd.
@@ -1611,6 +1617,8 @@ impl Default for NsConfig {
             services: Vec::new(),
             routing: Default::default(),
             vrrp: Vec::new(),
+            pppoe: None,
+            pppoe_server: None,
         }
     }
 }

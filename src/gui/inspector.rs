@@ -12,6 +12,8 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_pppoe.rs"]
+mod pppoe;
 #[path = "inspector_qos.rs"]
 mod qos_ui;
 #[path = "inspector_routing.rs"]
@@ -883,6 +885,7 @@ fn node_view(
 
             routing::settings(ui, n, id, &ospf_ifaces, &routing_defaults, auto_router_id);
             vrrp::settings(ui, n, id, &ospf_ifaces);
+            pppoe::settings(ui, n, id, &ospf_ifaces);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -1056,6 +1059,7 @@ fn node_view(
     live::tables_section(ui, topo, id, info, actions);
     routing::live_section(ui, topo, id, info, actions);
     vrrp::live_section(ui, topo, id, info, actions);
+    pppoe::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info);

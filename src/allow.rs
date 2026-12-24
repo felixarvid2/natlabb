@@ -520,6 +520,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || d == crate::dot1x::RUN_DIR
+                    || d == crate::pppoe::RUN_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
@@ -2051,6 +2052,8 @@ fn rm(args: &[String]) -> R {
                     || crate::frr::dir_ok(d)
                     || d == crate::vrrp::RUN_DIR
                     || crate::vrrp::dir_ok(d)
+                    || d == crate::pppoe::RUN_DIR
+                    || crate::pppoe::node_dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2453,6 +2456,11 @@ enum Script {
     VrrpStart,
     VrrpStop,
     VrrpShow,
+    PppoeSetup,
+    PppoeServer,
+    PppoeClient,
+    PppoeStop,
+    PppoeShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2723,6 +2731,11 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
             (crate::vrrp::show_script(), Script::VrrpShow),
+            (crate::pppoe::setup_script(), Script::PppoeSetup),
+            (crate::pppoe::server_script(), Script::PppoeServer),
+            (crate::pppoe::client_script(), Script::PppoeClient),
+            (crate::pppoe::stop_script(), Script::PppoeStop),
+            (crate::pppoe::show_script(), Script::PppoeShow),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
             (crate::frr::neighbors6_script(), Script::FrrShow),
@@ -3615,6 +3628,69 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             match rest {
                 [n, dir] if n == crate::vrrp::SHOW_NAME => vrrp_dir(dir),
                 _ => Err("keepaliveds skript för tillståndet tar nodens katalog".into()),
+            }
+        }
+        Script::PppoeSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("PPPoE-skriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::pppoe::SETUP_NAME || !crate::pppoe::dir_ok(dir) || pairs.len() % 2 != 0 {
+                return Err("PPPoE-skriptet tar en sidas katalog och par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::pppoe::file_ok(&pair[0]) {
+                    return Err(format!("PPPoE-skriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::PppoeServer => {
+            need_ns(ctx, "PPPoE-serverns startskript")?;
+            match rest {
+                [n, dir, iface, local, first, count]
+                    if n == crate::pppoe::SERVER_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && dir.ends_with("/server")
+                        && local.parse::<std::net::Ipv4Addr>().is_ok()
+                        && first.parse::<std::net::Ipv4Addr>().is_ok()
+                        && count
+                            .parse::<u16>()
+                            .is_ok_and(|c| (1..=crate::pppoe::MAX_POOL).contains(&c)) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("PPPoE-serverns startskript tar katalog, gränssnitt, adresser och antal".into()),
+            }
+        }
+        Script::PppoeClient => {
+            need_ns(ctx, "PPPoE-klientens startskript")?;
+            match rest {
+                [n, dir]
+                    if n == crate::pppoe::CLIENT_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && dir.ends_with("/client") =>
+                {
+                    Ok(())
+                }
+                _ => Err("PPPoE-klientens startskript tar nodens katalog".into()),
+            }
+        }
+        Script::PppoeStop => match rest {
+            [n, dir] if n == crate::pppoe::STOP_NAME && crate::pppoe::dir_ok(dir) => Ok(()),
+            _ => Err("PPPoE-stoppskriptet tar en sidas katalog".into()),
+        },
+        Script::PppoeShow => {
+            need_ns(ctx, "PPPoE-skriptet för tillståndet")?;
+            match rest {
+                [n, dir, log]
+                    if n == crate::pppoe::SHOW_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && matches!(log.as_str(), "client.log" | "session.log") =>
+                {
+                    Ok(())
+                }
+                _ => Err("PPPoE-skriptet för tillståndet tar en sidas katalog och loggen".into()),
             }
         }
         Script::PsGuard => {

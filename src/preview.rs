@@ -176,6 +176,7 @@ pub fn preview_with(
             crate::services::start_line(desired, &c.argv)
                 .or_else(|| crate::frr::start_line(&c.argv))
                 .or_else(|| crate::vrrp::start_line(&c.argv))
+                .or_else(|| crate::pppoe::start_line(&c.argv))
         })
         .collect();
 

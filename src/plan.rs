@@ -27,6 +27,7 @@ use crate::model::{
 use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
+use crate::pppoe;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
@@ -1419,7 +1420,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
         // Nodens egen nft-text, Linux-routerns NAT och brandväggen i `natlabb_fw`.
         // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
-        let mut scripts = vec![crate::nat::script(n), crate::firewall::script(n)];
+        let mut scripts = vec![
+            crate::nat::script(n),
+            crate::firewall::script(n),
+            pppoe::nft_script(n),
+        ];
         // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
         if t.ipv6_on(n.id) {
             scripts.push(crate::nat::script6(n));
@@ -1432,6 +1437,33 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
+
+    // PPPoE: leverantörerna först, så att de svarar när kunderna ringer upp.
+    // En orörd nods tabell för NAT och MSS skrivs om när bara PPPoE ändrats.
+    let mut c = Vec::new();
+    let wanted = |n: &&Node| pppoe::enabled(n) && (sel.node(n.id) || sel.pppoe.contains(&n.id));
+    for n in t
+        .nodes
+        .iter()
+        .filter(wanted)
+        .filter(|n| pppoe::server(n).is_some())
+    {
+        c.push(cmd_v(pppoe::server_setup_argv(n)));
+        c.push(in_ns_v(n.netns(), pppoe::server_argv(n)));
+    }
+    for n in t
+        .nodes
+        .iter()
+        .filter(wanted)
+        .filter(|n| pppoe::client(n).is_some())
+    {
+        if !sel.node(n.id) {
+            c.push(in_ns(n.netns(), &["nft", &pppoe::nft_script(n)]));
+        }
+        c.push(cmd_v(pppoe::client_setup_argv(n)));
+        c.push(in_ns_v(n.netns(), pppoe::client_argv(n)));
+    }
+    steps.extend(step("PPPoE", c));
 
     // DHCP: servrar och reläer först, sedan klienterna. Allt körs i nodens
     // namnrymd och startas i bakgrunden när adresserna och rutterna finns.
@@ -2124,6 +2156,8 @@ struct Sel {
     mlag: bool,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
+    /// Orörda noder vars PPPoE ska startas om.
+    pppoe: HashSet<NodeId>,
 }
 
 impl Sel {
@@ -2141,6 +2175,7 @@ impl Sel {
             dot1x: true,
             mlag: true,
             vrrp: HashSet::new(),
+            pppoe: HashSet::new(),
         }
     }
     fn node(&self, id: NodeId) -> bool {
@@ -2160,6 +2195,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
+    let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
             None => {
@@ -2203,6 +2239,12 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.vrrp = n.ns.vrrp.clone();
                 if o.ns.vrrp != n.ns.vrrp {
                     vrrp_changed.insert(o.id);
+                }
+                // PPPoE startas också om för sig.
+                o2.ns.pppoe = n.ns.pppoe.clone();
+                o2.ns.pppoe_server = n.ns.pppoe_server.clone();
+                if o.ns.pppoe != n.ns.pppoe || o.ns.pppoe_server != n.ns.pppoe_server {
+                    pppoe_changed.insert(o.id);
                 }
                 // Open vSwitch i användarläge: `fail_mode` sätts när bryggan
                 // skapas (ett byte senare tömmer alla flöden).
@@ -2330,8 +2372,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 dhcp_changed.insert(id);
                 // Tjänsternas startsida visar adressen, så den skrivs om.
                 svc_changed.insert(id);
-                // keepalived följer inte med när kortet byts.
+                // keepalived följer inte med när kortet byts, och inte pppd.
                 vrrp_changed.insert(id);
+                pppoe_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
@@ -2444,6 +2487,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             vrrp: vrrp_changed.clone(),
+            pppoe: pppoe_changed.clone(),
         },
     );
     // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
@@ -2490,6 +2534,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             vrrp: vrrp_changed.clone(),
+            pppoe: pppoe_changed.clone(),
         },
     );
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
@@ -2526,6 +2571,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             vrrp: vrrp_changed,
+            pppoe: pppoe_changed,
         },
     )
     .steps;
@@ -2700,6 +2746,44 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    // PPPoE stoppas före namnrymderna, kunderna före leverantörerna.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for side in ["client", "server"] {
+        for n in t.nodes.iter().filter(|n| pppoe::enabled(n)) {
+            any = true;
+            if !(dirty(n.id) || sel.pppoe.contains(&n.id)) {
+                all = false;
+                continue;
+            }
+            let has = match side {
+                "client" => pppoe::client(n).is_some(),
+                _ => pppoe::server(n).is_some(),
+            };
+            if !has {
+                continue;
+            }
+            c.push(ign(cmd_v(pppoe::stop_argv(&n.name, side))));
+            if side == "client" && !dirty(n.id) {
+                let delete = format!("delete table ip {}", pppoe::TABLE);
+                c.push(ign(in_ns(n.netns(), &["nft", &delete])));
+            }
+        }
+    }
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| pppoe::enabled(n) && (dirty(n.id) || sel.pppoe.contains(&n.id)))
+    {
+        c.push(ign(cmd(&["rm", "-rf", &pppoe::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", pppoe::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("PPPoE", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();
@@ -3044,7 +3128,8 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 11] = [
+const SECRET_SCRIPTS: [&str; 12] = [
+    crate::pppoe::SETUP_NAME,
     crate::frr::SECRET_SETUP_NAME,
     crate::fileserver::SETUP_NAME,
     crate::radius::SETUP_NAME,
@@ -3077,7 +3162,10 @@ fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
 /// Argumenten som journalen sparar: FRR:s konfiguration med BGP-lösenord
 /// skrivs aldrig dit.
 pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
-    if argv.iter().any(|a| a == crate::frr::SECRET_SETUP_NAME) {
+    if argv
+        .iter()
+        .any(|a| a == crate::frr::SECRET_SETUP_NAME || a == crate::pppoe::SETUP_NAME)
+    {
         masked(argv).into_owned()
     } else {
         argv.to_vec()

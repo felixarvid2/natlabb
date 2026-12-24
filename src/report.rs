@@ -452,6 +452,42 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// PPPoE: kunder och leverantörer, utan lösenord.
+fn pppoe(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3()) {
+        if let Some(c) = &n.ns.pppoe {
+            rows.push(vec![
+                n.name.clone(),
+                "kund".into(),
+                name(&c.iface).unwrap_or_default(),
+                name(&c.username).unwrap_or_default(),
+                if c.no_nat {
+                    "ingen NAT".into()
+                } else {
+                    "NAT ut genom ppp0".into()
+                },
+            ]);
+        }
+        if let Some(s) = &n.ns.pppoe_server {
+            let users: Vec<String> = s.accounts.iter().filter_map(|a| name(&a.name)).collect();
+            rows.push(vec![
+                n.name.clone(),
+                "leverantör".into(),
+                name(&s.iface).unwrap_or_default(),
+                users.join(", "),
+                format!(
+                    "adress {}, pool från {} ({} st)",
+                    addr(&s.local).unwrap_or_default(),
+                    addr(&s.pool_start).unwrap_or_default(),
+                    s.pool_size
+                ),
+            ]);
+        }
+    }
+    rows
+}
+
 /// BGP-grannarna per router.
 fn bgp(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -604,6 +640,11 @@ fn routing(o: &mut String, t: &Topology) {
             "Bevakar",
         ],
         &vrrp(t),
+    );
+    table(
+        &mut b,
+        &["Enhet", "PPPoE", "Gränssnitt", "Användare", "Adresser"],
+        &pppoe(t),
     );
     table(
         &mut b,
@@ -936,6 +977,9 @@ fn secrets(t: &Topology) -> Vec<String> {
         let neighbors = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
         v.extend(neighbors.map(|x| x.password.clone()));
         v.extend(n.switch.dot1x.iter().map(|d| d.secret.clone()));
+        v.extend(n.ns.pppoe.iter().map(|c| c.password.clone()));
+        let accounts = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
+        v.extend(accounts.map(|a| a.password.clone()));
         v.extend([n.vm.password.clone(), n.vm.extra_args.clone()]);
         v.extend(n.container.command.iter().cloned());
     }
@@ -1208,6 +1252,22 @@ mod tests {
         };
         plant(&mut dot1x.secret, secret());
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        {
+            let r = t.add_node(NodeKind::Router, [800.0, 0.0]);
+            let mut c = crate::pppoe::PppoeClient::default();
+            plant(&mut c.password, secret());
+            let mut a = crate::pppoe::PppoeAccount {
+                name: "anna".into(),
+                ..Default::default()
+            };
+            plant(&mut a.password, secret());
+            let n = t.node_mut(r).unwrap();
+            n.ns.pppoe = Some(c);
+            n.ns.pppoe_server = Some(crate::pppoe::PppoeServer {
+                accounts: vec![a],
+                ..Default::default()
+            });
+        }
         let l = t.add_link(sw, radius);
         let mut login = crate::model::EapLogin {
             identity: "anna".into(),

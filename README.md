@@ -989,6 +989,21 @@ Den virtuella adressen får vara IPv6 (`fd00:10::254/64`). Då blir instansen VR
 
 Mallen **Redundant gateway** har två Linux-routrar med NAT mot en uppströmsrouter. Stäng av `eth0` på r1 (`ip link set eth0 down`) medan pc1 pingar 203.0.113.10. För att bryta upplänken stänger du i stället av `eth0` på isp, som när en kabel dras ur. Stänger du av `eth1` på r1 själv tar Linux bort standardrutten där, och den måste läggas tillbaka för hand (`ip route add default via 100.64.1.1`) eller genom att bygga om nätet. Routrarna delar inte sina NAT-tabeller, så TCP-förbindelser som redan är öppna bryts vid bytet.
 
+## PPPoE (uppringning mot en leverantör)
+
+En router kan spela internetleverantör och en annan kunden som ringer upp, precis som med fiber eller DSL. Det kräver paketen `ppp` och `pppoe` (rp-pppoe) och kärnans modul `pppoe`.
+
+- **Leverantören** (**Tar emot** under **PPPoE** i inspektorn) får ett gränssnitt mot kunderna, routerns adress i sessionerna (`10.64.0.1`), en adresspool (`10.64.0.100`, 50 adresser) och konton med namn, lösenord och eventuellt en fast adress utanför poolen. Inloggningen är CHAP. `pppoe-server` startas i nodens namnrymd.
+- **Kunden** (**Ringer upp**) får ett WAN-gränssnitt utan egen adress, användarnamn och lösenord. `pppd` ringer upp med kärnans PPPoE-modul och ger `ppp0` adressen, standardrutten och MTU 1492. Trafiken från LAN:et maskeras ut genom `ppp0` (går att stänga av) och TCP:s MSS kläms till 1452. Försvinner länken ringer `pppd` upp igen av sig själv.
+
+Ta inte med någon standardgateway på kunden. Lösenord tomma i ritningen blir `natlabb`, och de får inte börja med `@` eller innehålla citattecken eller bakstreck. De står bara i `/run/natlabb/pppoe/<nod>/` (filer med rättigheterna 0600), aldrig på `pppd`:s kommandorad, och visas inte i förhandsgranskningen, loggen eller rapporten.
+
+`pppd` läser alltid `/etc/ppp` (där datorns egna skript startar om tjänster) och skriver pid-filer i `/run`. Nätlabb kör därför programmen i en egen mountnamnrymd, där `/etc/ppp` är nodens egen katalog och `/run` ett eget tmpfs, så att datorns filer och PPPoE-anslutning inte berörs.
+
+**PPPoE-status** visar läget (ansluten, kopplar upp, inloggningen nekades), adressen, upptiden och loggen, och hos leverantören sessionerna. Med `natlabb mcp` sätts det med `set_device` och `pppoe` respektive `pppoe_server`.
+
+Gränser: vägspårningen och paketflödet räknar inte med PPPoE, bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".
