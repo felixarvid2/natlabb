@@ -443,9 +443,17 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
     let Some(first) = argv.first() else {
         return Err("tomt kommando efter ip netns exec".into());
     };
-    // Det här programmet självt, bara som RSTP- eller snoopingtjänsten och bara
-    // på datorn.
+    // Det här programmet självt: som RSTP- eller snoopingtjänsten på datorn,
+    // eller för att skapa och ta bort simulerade radiokort i en nods namnrymd.
     if *first == crate::rstpd::exe() {
+        if argv.get(1).is_some_and(|c| c == crate::wifi::COMMAND) {
+            need_ns(ctx, "radiokort")?;
+            return if crate::wifi::args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("wifi-radio tar add eller del och ett radiokort som heter nl-NOD".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -530,6 +538,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::portsecurity::RUN_DIR
                     || d == crate::portsecurity::RUN_PARENT
                     || d == crate::dot1x::RUN_DIR
+                    || d == crate::pppoe::RUN_DIR
+                    || d == crate::wifi::RUN_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
             {
@@ -2167,6 +2177,10 @@ fn rm(args: &[String]) -> R {
                     || crate::vrrp::dir_ok(d)
                     || d == crate::wan::RUN_DIR
                     || crate::wan::dir_ok(d)
+                    || d == crate::pppoe::RUN_DIR
+                    || crate::pppoe::node_dir_ok(d)
+                    || d == crate::wifi::RUN_DIR
+                    || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || crate::portsecurity::path_ok(d)
@@ -2606,6 +2620,19 @@ enum Script {
     VrrpStart,
     VrrpStop,
     VrrpShow,
+    PppoeSetup,
+    PppoeServer,
+    PppoeClient,
+    PppoeStop,
+    PppoeShow,
+    WifiCheck,
+    WifiSetup,
+    WifiMove,
+    WifiIface,
+    WifiAp,
+    WifiSta,
+    WifiStop,
+    WifiShow,
     Pcap,
     Fdb,
     AzInstall,
@@ -2882,6 +2909,19 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
             (crate::vrrp::show_script(), Script::VrrpShow),
+            (crate::pppoe::setup_script(), Script::PppoeSetup),
+            (crate::pppoe::server_script(), Script::PppoeServer),
+            (crate::pppoe::client_script(), Script::PppoeClient),
+            (crate::pppoe::stop_script(), Script::PppoeStop),
+            (crate::pppoe::show_script(), Script::PppoeShow),
+            (crate::wifi::preflight_script(), Script::WifiCheck),
+            (crate::wifi::setup_script(), Script::WifiSetup),
+            (crate::wifi::move_script(), Script::WifiMove),
+            (crate::wifi::iface_script(), Script::WifiIface),
+            (crate::wifi::ap_script(), Script::WifiAp),
+            (crate::wifi::sta_script(), Script::WifiSta),
+            (crate::wifi::stop_script(), Script::WifiStop),
+            (crate::wifi::show_script(), Script::WifiShow),
             (crate::frr::bgp_summary_script(), Script::FrrShow),
             (crate::frr::rip_status_script(), Script::FrrShow),
             (crate::frr::neighbors6_script(), Script::FrrShow),
@@ -3901,6 +3941,134 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             match rest {
                 [n, dir] if n == crate::vrrp::SHOW_NAME => vrrp_dir(dir),
                 _ => Err("keepaliveds skript för tillståndet tar nodens katalog".into()),
+            }
+        }
+        Script::PppoeSetup => {
+            let [n, dir, pairs @ ..] = rest else {
+                return Err("PPPoE-skriptet tar katalog och par av filnamn och innehåll".into());
+            };
+            if n != crate::pppoe::SETUP_NAME || !crate::pppoe::dir_ok(dir) || pairs.len() % 2 != 0 {
+                return Err("PPPoE-skriptet tar en sidas katalog och par av filnamn och innehåll".into());
+            }
+            for pair in pairs.chunks(2) {
+                if !crate::pppoe::file_ok(&pair[0]) {
+                    return Err(format!("PPPoE-skriptet får inte skriva {}", short(&pair[0])));
+                }
+                base64_ok(&pair[1])?;
+            }
+            Ok(())
+        }
+        Script::PppoeServer => {
+            need_ns(ctx, "PPPoE-serverns startskript")?;
+            match rest {
+                [n, dir, iface, local, first, count]
+                    if n == crate::pppoe::SERVER_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && dir.ends_with("/server")
+                        && local.parse::<std::net::Ipv4Addr>().is_ok()
+                        && first.parse::<std::net::Ipv4Addr>().is_ok()
+                        && count
+                            .parse::<u16>()
+                            .is_ok_and(|c| (1..=crate::pppoe::MAX_POOL).contains(&c)) =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("PPPoE-serverns startskript tar katalog, gränssnitt, adresser och antal".into()),
+            }
+        }
+        Script::PppoeClient => {
+            need_ns(ctx, "PPPoE-klientens startskript")?;
+            match rest {
+                [n, dir]
+                    if n == crate::pppoe::CLIENT_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && dir.ends_with("/client") =>
+                {
+                    Ok(())
+                }
+                _ => Err("PPPoE-klientens startskript tar nodens katalog".into()),
+            }
+        }
+        Script::PppoeStop => match rest {
+            [n, dir] if n == crate::pppoe::STOP_NAME && crate::pppoe::dir_ok(dir) => Ok(()),
+            _ => Err("PPPoE-stoppskriptet tar en sidas katalog".into()),
+        },
+        Script::PppoeShow => {
+            need_ns(ctx, "PPPoE-skriptet för tillståndet")?;
+            match rest {
+                [n, dir, log]
+                    if n == crate::pppoe::SHOW_NAME
+                        && crate::pppoe::dir_ok(dir)
+                        && matches!(log.as_str(), "client.log" | "session.log") =>
+                {
+                    Ok(())
+                }
+                _ => Err("PPPoE-skriptet för tillståndet tar en sidas katalog och loggen".into()),
+            }
+        }
+        Script::WifiCheck => match rest {
+            [n] if n == crate::wifi::PREFLIGHT_NAME && !ctx.in_ns => Ok(()),
+            _ => Err("kontrollen av trådlöst tar inga argument och körs på datorn".into()),
+        },
+        Script::WifiSetup => match rest {
+            [n, dir, file, data]
+                if n == crate::wifi::SETUP_NAME
+                    && crate::wifi::dir_ok(dir)
+                    && matches!(file.as_str(), "hostapd.conf" | "wpa.conf") =>
+            {
+                base64_ok(data)
+            }
+            _ => Err("det trådlösa skriptet tar nodens katalog, filnamn och innehåll".into()),
+        },
+        // Radiokorten flyttas och får gränssnitt bara inne i en namnrymd;
+        // skripten kontrollerar att kortet är simulerat.
+        Script::WifiMove => {
+            need_ns(ctx, "skriptet som flyttar radiokort")?;
+            match rest {
+                [n, phy, ns] if n == crate::wifi::MOVE_NAME && crate::wifi::phy_ok(phy) => {
+                    need_name("Namnrymden", ns)
+                }
+                _ => Err("flytten tar radiokortet nl-NOD och namnrymden".into()),
+            }
+        }
+        Script::WifiIface => match rest {
+            [n, phy, iface] if n == crate::wifi::IFACE_NAME && crate::wifi::phy_ok(phy) => {
+                need_ns(ctx, "trådlösa gränssnitt")?;
+                need_name("Gränssnittet", iface)
+            }
+            _ => Err("skriptet tar radiokortet nl-NOD och gränssnittet".into()),
+        },
+        Script::WifiAp => {
+            need_ns(ctx, "accesspunktens startskript")?;
+            match rest {
+                [n, dir] if n == crate::wifi::AP_NAME && crate::wifi::dir_ok(dir) => Ok(()),
+                _ => Err("accesspunktens startskript tar nodens katalog".into()),
+            }
+        }
+        Script::WifiSta => {
+            need_ns(ctx, "den trådlösa datorns startskript")?;
+            match rest {
+                [n, dir, iface] if n == crate::wifi::STA_NAME && crate::wifi::dir_ok(dir) => {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("startskriptet tar nodens katalog och gränssnittet".into()),
+            }
+        }
+        Script::WifiStop => match rest {
+            [n, dir] if n == crate::wifi::STOP_NAME && crate::wifi::dir_ok(dir) => Ok(()),
+            _ => Err("det trådlösa stoppskriptet tar nodens katalog".into()),
+        },
+        Script::WifiShow => {
+            need_ns(ctx, "skriptet för det trådlösa läget")?;
+            match rest {
+                [n, dir, iface, role]
+                    if n == crate::wifi::SHOW_NAME
+                        && crate::wifi::dir_ok(dir)
+                        && matches!(role.as_str(), "ap" | "sta") =>
+                {
+                    need_name("Gränssnittet", iface)
+                }
+                _ => Err("skriptet tar nodens katalog, gränssnittet och ap eller sta".into()),
             }
         }
         Script::PsGuard => {

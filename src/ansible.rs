@@ -306,7 +306,7 @@ fn var_name(what: &str, node: &str, nr: usize) -> String {
 
 fn node_ifaces(t: &Topology, n: &Node) -> BTreeSet<String> {
     let mut v = BTreeSet::new();
-    for l in t.links_of(n.id) {
+    for l in t.links_of(n.id).filter(|l| !l.is_radio()) {
         let Some((e, _)) = l.ends_for(n.id) else { continue };
         if !ifname_ok(&e.iface.name) {
             continue;
@@ -323,7 +323,7 @@ fn node_ifaces(t: &Topology, n: &Node) -> BTreeSet<String> {
 /// tolkade och skrivs om, så ingen fri text når skalet.
 fn net_script(t: &Topology, n: &Node, nft: bool) -> String {
     let mut x = format!("#!/bin/sh\n# Nätlabb: nätet på {}.\nset -e\n", n.name);
-    for l in t.links_of(n.id) {
+    for l in t.links_of(n.id).filter(|l| !l.is_radio()) {
         let Some((e, _)) = l.ends_for(n.id) else { continue };
         let i = &e.iface;
         if !ifname_ok(&i.name) {
@@ -751,6 +751,8 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
             ifaces().any(|i| i.dhcp || !i.auto6.is_off()),
         ),
         ("802.1X", ifaces().any(|i| i.eap.is_some())),
+        ("PPPoE", n.ns.pppoe.is_some() || n.ns.pppoe_server.is_some()),
+        ("trådlös accesspunkt", n.ns.ap.is_some()),
         ("DHCP-relä", n.ns.dhcp_relay.is_some()),
         ("router advertisements", !n.ns.ra.is_empty()),
         (

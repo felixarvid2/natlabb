@@ -27,6 +27,7 @@ use crate::model::{
 use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
+use crate::pppoe;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
@@ -38,6 +39,7 @@ use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
 use crate::wan;
+use crate::wifi;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -446,6 +448,10 @@ enum LinkKind<'a> {
 }
 
 fn classify<'a>(t: &Topology, a: &'a Endpoint, b: &'a Endpoint) -> LinkKind<'a> {
+    // En trådlös länk är ingen kabel; korten byggs för sig.
+    if a.iface.wifi.is_some() || b.iface.wifi.is_some() {
+        return LinkKind::None;
+    }
     let single = |e: &Endpoint| t.node(e.node).is_some_and(|n| n.kind.is_single_iface());
     match (single(a), single(b)) {
         (false, false) => LinkKind::Veth(a, b),
@@ -542,9 +548,10 @@ fn vxlan_add(ns: Option<&str>, v: &Vxlan) -> Cmd {
 /// Behöver värden en brygga? Bara om något kopplas till den.
 fn needs_bridge(t: &Topology, n: &Node) -> bool {
     n.kind == NodeKind::Host
-        && (n.ns.vxlans.iter().any(|v| v.bridged)
+        && (wifi::ap(n).is_some()
+            || n.ns.vxlans.iter().any(|v| v.bridged)
             || t.links_of(n.id)
-                .any(|l| l.ends_for(n.id).is_some_and(|(me, _)| me.iface.bridged)))
+                .any(|l| !l.is_radio() && l.ends_for(n.id).is_some_and(|(me, _)| me.iface.bridged)))
 }
 
 fn is_root_host(n: &Node) -> bool {
@@ -649,8 +656,19 @@ fn addr_add(ns: Option<&str>, addr: &str, dev: &str, no_v6: bool) -> Option<Cmd>
 }
 
 /// Kommandona som bygger hela topologin från noll.
+/// Kontrollen som läggs allra först när planen bygger något trådlöst:
+/// saknas modulen eller programmen har ingenting hunnit ändras.
+fn wifi_preflight(steps: &mut Vec<Step>) {
+    let starts = |c: &Cmd| c.argv.iter().any(|a| a == wifi::AP_NAME);
+    if steps.iter().any(|s| s.cmds.iter().any(starts)) {
+        let first = step("Kontroll av trådlöst", vec![cmd_v(wifi::preflight_argv())]);
+        steps.splice(0..0, first);
+    }
+}
+
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
     let mut p = build_sel(t, opts, &Sel::all());
+    wifi_preflight(&mut p.steps);
     crate::annotate::annotate(&mut p, &[t], opts.mark.as_deref());
     p
 }
@@ -853,9 +871,41 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     );
     steps.extend(step(&title, c));
 
+    // Radiokorten skapas i accesspunktens namnrymd och flyttas sedan till
+    // datorerna, så att datorns egna namnrymd aldrig ser dem.
+    let mut ifaces: Vec<KIface> = Vec::new();
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|_| sel.wifi) {
+        let Some(cfg) = wifi::ap(n) else { continue };
+        let ap_ns = Some(n.name.as_str());
+        c.push(in_ns_v(ap_ns, wifi::radio_argv("add", &n.name)));
+        c.push(in_ns_v(ap_ns, wifi::iface_argv(&n.name, wifi::AP_IFACE)));
+        for s in wifi::stations(phys, n.id) {
+            let ns = s.node.netns();
+            c.push(in_ns_v(ap_ns, wifi::radio_argv("add", &s.node.name)));
+            c.push(in_ns_v(ap_ns, wifi::move_argv(&s.node.name, &s.node.name)));
+            c.push(in_ns_v(ns, wifi::iface_argv(&s.node.name, s.iface)));
+            if let Some((ep, _)) = s.link.ends_for(s.node.id) {
+                ifaces.push(KIface {
+                    ns: ns.map(String::from),
+                    name: s.iface.to_string(),
+                    cfg: &ep.iface,
+                    node: s.node.id,
+                });
+            }
+        }
+        // Ett SSID med VLAN får en egen brygga med taggade undergränssnitt på
+        // kablarna.
+        if cfg.vlan.is_some() {
+            let br = wifi::VLAN_BRIDGE;
+            c.push(in_ns(ap_ns, &["ip", "link", "add", "name", br, "type", "bridge"]));
+            c.push(in_ns(ap_ns, &["ip", "link", "set", br, "up"]));
+        }
+    }
+    steps.extend(step("Trådlösa radiokort", c));
+
     // Kablar
     let mut c = Vec::new();
-    let mut ifaces: Vec<KIface> = Vec::new();
     for l in phys.links.iter().filter(|l| sel.link(l.id)) {
         match classify(phys, &l.a, &l.b) {
             LinkKind::Veth(a, b) => {
@@ -1497,7 +1547,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
         // Nodens egen nft-text, Linux-routerns NAT och brandväggen i `natlabb_fw`.
         // Varje tabell skrivs för sig, så att en ändrad brandvägg inte rör NAT:en.
-        let mut scripts = vec![crate::nat::script(n), crate::firewall::script(n)];
+        let mut scripts = vec![
+            crate::nat::script(n),
+            crate::firewall::script(n),
+            pppoe::nft_script(n),
+        ];
         // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
         if t.ipv6_on(n.id) {
             scripts.push(crate::nat::script6(n));
@@ -1510,6 +1564,72 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
+
+    // Trådlöst: accesspunkterna först, sedan datorerna.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|_| sel.wifi) {
+        let Some(cfg) = wifi::ap(n) else { continue };
+        let ns = Some(n.name.as_str());
+        if let Some(vid) = cfg.vlan {
+            for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
+                let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
+                let Some(p) = port else { continue };
+                let sub = format!("{}.{vid}", p.ifname);
+                let id = vid.to_string();
+                c.push(in_ns(
+                    ns,
+                    &[
+                        "ip", "link", "add", "link", &p.ifname, "name", &sub, "type", "vlan", "id", &id,
+                    ],
+                ));
+                c.push(in_ns(
+                    ns,
+                    &["ip", "link", "set", &sub, "master", wifi::VLAN_BRIDGE],
+                ));
+                c.push(in_ns(ns, &["ip", "link", "set", &sub, "up"]));
+            }
+        }
+        c.push(cmd_v(wifi::ap_setup_argv(n, cfg)));
+        c.push(in_ns_v(ns, wifi::ap_start_argv(&n.name)));
+    }
+    for n in t.nodes.iter().filter(|_| sel.wifi) {
+        let Some(cfg) = wifi::ap(n) else { continue };
+        for s in wifi::stations(phys, n.id) {
+            c.push(cmd_v(wifi::sta_setup_argv(&s.node.name, cfg, s.login)));
+            c.push(in_ns_v(
+                s.node.netns(),
+                wifi::sta_start_argv(&s.node.name, s.iface),
+            ));
+        }
+    }
+    steps.extend(step("Trådlöst nät", c));
+
+    // PPPoE: leverantörerna först, så att de svarar när kunderna ringer upp.
+    // En orörd nods tabell för NAT och MSS skrivs om när bara PPPoE ändrats.
+    let mut c = Vec::new();
+    let wanted = |n: &&Node| pppoe::enabled(n) && (sel.node(n.id) || sel.pppoe.contains(&n.id));
+    for n in t
+        .nodes
+        .iter()
+        .filter(wanted)
+        .filter(|n| pppoe::server(n).is_some())
+    {
+        c.push(cmd_v(pppoe::server_setup_argv(n)));
+        c.push(in_ns_v(n.netns(), pppoe::server_argv(n)));
+    }
+    for n in t
+        .nodes
+        .iter()
+        .filter(wanted)
+        .filter(|n| pppoe::client(n).is_some())
+    {
+        if !sel.node(n.id) {
+            c.push(in_ns(n.netns(), &["nft", &pppoe::nft_script(n)]));
+        }
+        c.push(cmd_v(pppoe::client_setup_argv(n)));
+        c.push(in_ns_v(n.netns(), pppoe::client_argv(n)));
+    }
+    steps.extend(step("PPPoE", c));
 
     // DHCP: servrar och reläer först, sedan klienterna. Allt körs i nodens
     // namnrymd och startas i bakgrunden när adresserna och rutterna finns.
@@ -2252,6 +2372,11 @@ struct Sel {
     span: Option<HashSet<NodeId>>,
     /// Orörda noder vars keepalived ska startas om.
     vrrp: HashSet<NodeId>,
+    /// Orörda noder vars PPPoE ska startas om.
+    pppoe: HashSet<NodeId>,
+    /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
+    /// gång)?
+    wifi: bool,
 }
 
 impl Sel {
@@ -2271,6 +2396,8 @@ impl Sel {
             snoop: None,
             span: None,
             vrrp: HashSet::new(),
+            pppoe: HashSet::new(),
+            wifi: true,
         }
     }
     fn snoops(&self, id: NodeId) -> bool {
@@ -2296,6 +2423,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
+    let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
             None => {
@@ -2343,6 +2471,13 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.vrrp = n.ns.vrrp.clone();
                 if o.ns.vrrp != n.ns.vrrp {
                     vrrp_changed.insert(o.id);
+                }
+                // PPPoE startas också om för sig.
+                o2.ns.ap = n.ns.ap.clone();
+                o2.ns.pppoe = n.ns.pppoe.clone();
+                o2.ns.pppoe_server = n.ns.pppoe_server.clone();
+                if o.ns.pppoe != n.ns.pppoe || o.ns.pppoe_server != n.ns.pppoe_server {
+                    pppoe_changed.insert(o.id);
                 }
                 // Open vSwitch i användarläge: `fail_mode` sätts när bryggan
                 // skapas (ett byte senare tömmer alla flöden).
@@ -2423,6 +2558,26 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             break;
         }
     }
+    // Det trådlösa byggs om i sin helhet när något i det ändrats eller när en
+    // av dess noder eller kablar byggs om: korten hör till accesspunktens
+    // namnrymd.
+    let wireless = |t: &Topology, id: NodeId| {
+        t.node(id).is_some_and(|n| wifi::ap(n).is_some()) || t.links_of(id).any(|l| l.is_radio())
+    };
+    let wifi_changed = (wifi::involved(old) || wifi::involved(new))
+        && (wifi::signature(old) != wifi::signature(new)
+            || dn.iter().any(|id| wireless(old, *id) || wireless(new, *id))
+            || [old, new].iter().any(|t| {
+                t.links
+                    .iter()
+                    .filter(|l| dl.contains(&l.id))
+                    .any(|l| l.is_radio() || [l.a.node, l.b.node].iter().any(|id| wireless(t, *id)))
+            }));
+    if wifi_changed {
+        for t in [old, new] {
+            dl.extend(t.links.iter().filter(|l| l.is_radio()).map(|l| l.id));
+        }
+    }
     // Orörda switchar vars port security ändras (en port får eller tappar
     // regler): bara nft-reglerna eller OpenFlow-flödena skrivs om, inte
     // bryggan.
@@ -2486,8 +2641,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 dhcp_changed.insert(id);
                 // Tjänsternas startsida visar adressen, så den skrivs om.
                 svc_changed.insert(id);
-                // keepalived följer inte med när kortet byts.
+                // keepalived följer inte med när kortet byts, och inte pppd.
                 vrrp_changed.insert(id);
+                pppoe_changed.insert(id);
             }
             if n.kind == NodeKind::Host && !n.ns.vxlans.is_empty() {
                 vx.insert(id);
@@ -2652,6 +2808,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             snoop: Some(snooped.clone()),
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
+            pppoe: pppoe_changed.clone(),
+            wifi: wifi_changed,
         },
     );
     // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
@@ -2710,6 +2868,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             snoop: Some(snooped.clone()),
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
+            pppoe: pppoe_changed.clone(),
+            wifi: wifi_changed,
         },
     );
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
@@ -2748,6 +2908,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             snoop: Some(snooped),
             span: Some(mirrored),
             vrrp: vrrp_changed,
+            pppoe: pppoe_changed,
+            wifi: wifi_changed,
         },
     )
     .steps;
@@ -2759,6 +2921,8 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut steps = down.steps;
     steps.extend(up.steps);
     steps.extend(step("ARP-tabeller", stale_neighbours));
+    // Före rivningen: saknas något har ingenting ändrats.
+    wifi_preflight(&mut steps);
     restore.extend(step(QOS_STEP, old_queues));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
@@ -2788,6 +2952,39 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     if sel.mlag {
         steps.extend(step("MLAG (två switchar)", mlag_stop(phys)));
     }
+
+    // Det trådlösa: programmen stoppas och korten tas bort.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|_| sel.wifi) {
+        let Some(cfg) = wifi::ap(n) else { continue };
+        let ns = Some(n.name.as_str());
+        for s in wifi::stations(phys, n.id) {
+            c.push(ign(cmd_v(wifi::stop_argv(&s.node.name))));
+            c.push(ign(in_ns_v(
+                s.node.netns(),
+                wifi::radio_argv("del", &s.node.name),
+            )));
+            c.push(ign(cmd(&["rm", "-rf", &wifi::node_dir(&s.node.name)])));
+        }
+        c.push(ign(cmd_v(wifi::stop_argv(&n.name))));
+        c.push(ign(in_ns_v(ns, wifi::radio_argv("del", &n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &wifi::node_dir(&n.name)])));
+        if let Some(vid) = cfg.vlan.filter(|_| !dirty(n.id)) {
+            for l in phys.links_of(n.id).filter(|l| !l.is_radio()) {
+                let port = l.ends_for(n.id).and_then(|(me, peer)| phys.placement(me, peer));
+                if let Some(p) = port {
+                    let sub = format!("{}.{vid}", p.ifname);
+                    c.push(ign(in_ns(ns, &["ip", "link", "del", &sub])));
+                }
+            }
+            c.push(ign(in_ns(ns, &["ip", "link", "del", wifi::VLAN_BRIDGE])));
+        }
+    }
+    if !c.is_empty() {
+        c.push(ign(cmd(&["rm", "-rf", wifi::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("Trådlöst nät", c));
 
     // 802.1X först: datorerna loggar ut och portarna öppnas inte förrän allt
     // annat rivs eller byggs om.
@@ -2945,6 +3142,44 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Internetlänkar och regler", c));
+
+    // PPPoE stoppas före namnrymderna, kunderna före leverantörerna.
+    let mut c = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for side in ["client", "server"] {
+        for n in t.nodes.iter().filter(|n| pppoe::enabled(n)) {
+            any = true;
+            if !(dirty(n.id) || sel.pppoe.contains(&n.id)) {
+                all = false;
+                continue;
+            }
+            let has = match side {
+                "client" => pppoe::client(n).is_some(),
+                _ => pppoe::server(n).is_some(),
+            };
+            if !has {
+                continue;
+            }
+            c.push(ign(cmd_v(pppoe::stop_argv(&n.name, side))));
+            if side == "client" && !dirty(n.id) {
+                let delete = format!("delete table ip {}", pppoe::TABLE);
+                c.push(ign(in_ns(n.netns(), &["nft", &delete])));
+            }
+        }
+    }
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| pppoe::enabled(n) && (dirty(n.id) || sel.pppoe.contains(&n.id)))
+    {
+        c.push(ign(cmd(&["rm", "-rf", &pppoe::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", pppoe::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("PPPoE", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();
@@ -3308,8 +3543,10 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 12] = [
+const SECRET_SCRIPTS: [&str; 14] = [
     crate::vpn::OPENVPN_SETUP_NAME,
+    crate::pppoe::SETUP_NAME,
+    crate::wifi::SETUP_NAME,
     crate::frr::SECRET_SETUP_NAME,
     crate::fileserver::SETUP_NAME,
     crate::radius::SETUP_NAME,
@@ -3342,7 +3579,14 @@ fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
 /// Argumenten som journalen sparar: FRR:s konfiguration med BGP-lösenord
 /// skrivs aldrig dit.
 pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
-    if argv.iter().any(|a| a == crate::frr::SECRET_SETUP_NAME) {
+    if argv.iter().any(|a| {
+        [
+            crate::frr::SECRET_SETUP_NAME,
+            crate::pppoe::SETUP_NAME,
+            crate::wifi::SETUP_NAME,
+        ]
+        .contains(&a.as_str())
+    }) {
         masked(argv).into_owned()
     } else {
         argv.to_vec()

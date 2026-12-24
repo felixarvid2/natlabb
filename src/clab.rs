@@ -137,6 +137,8 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("tjänster", !ns.services.is_empty()),
         ("dynamisk routing", !ns.routing.is_empty()),
         ("VRRP", !ns.vrrp.is_empty()),
+        ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
+        ("trådlös accesspunkt", ns.ap.is_some()),
         (
             "internetlänkar och regler",
             ns.wan.is_some() || !ns.policy.is_empty(),
@@ -358,6 +360,15 @@ pub fn export(t: &Topology) -> Export {
     }
     let mut links = String::new();
     for l in &t.links {
+        if l.is_radio() {
+            let name = |id| t.node(id).map(|n| n.name.clone()).unwrap_or_default();
+            skipped.push(format!(
+                "den trådlösa länken mellan {} och {}",
+                name(l.a.node),
+                name(l.b.node)
+            ));
+            continue;
+        }
         let ends = [&l.a, &l.b].map(|e| {
             let name = names.get(&e.node)?;
             let by = i64::from(shifted.contains(&e.node));

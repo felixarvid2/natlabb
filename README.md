@@ -1058,6 +1058,33 @@ En router (eller en dator eller värd med egen namnrymd) kan ha flera internetl�
 
 **Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och regler utan port och protokoll; den räknar inte på hälsokontrollen. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
 
+## Trådlöst nät
+
+Dra in en **Accesspunkt** från paletten, koppla en kabel till en switch och en länk till varje dator. Datorns länk blir trådlös (prickad på ritytan): den får gränssnittet `wlan0` och adresser, DHCP och gateway ställs in precis som på en kabel. En router kan också vara trådlös (kryssa i **Trådlös** på länken). Mallen **Trådlöst nät** visar det. Det kräver paketen `iw`, `hostapd` och `wpasupplicant` och kärnans modul `mac80211_hwsim`.
+
+- Skydd: WPA2-PSK, WPA3-SAE (med PMF) eller öppet. Lösenordet är 8 till 63 tecken, tomt = `natlabb123`. Varje dator kan få ett eget lösenord på länken, till exempel för att visa vad som händer med fel lösenord.
+- Kanal 1-11 (2,4 GHz) eller 36, 40, 44, 48 (5 GHz), och eventuellt ett VLAN på kablarna för nätet.
+- Panelen visar anslutna datorer hos accesspunkten och datorns anslutning och signal. Med `natlabb mcp` sätts det med `set_device ap` och `set_interface wifi`.
+
+**Datorns eget wifi rörs aldrig.** Radiokorten är simulerade och skapas av Nätlabb inne i accesspunktens namnrymd, så NetworkManager och andra program ser dem aldrig. Nätlabb kör bara `iw` mot kort som heter `nl-<nod>` och har drivrutinen `mac80211_hwsim`. Modulen laddas med `radios=0` om den inte redan finns och laddas aldrig ur. Korten hos en accesspunkt hör bara varandra, så olika accesspunkter och labb stör inte varandra. Spärrar datorns flygplansläge eller `rfkill` all radio gäller det även de simulerade korten.
+
+Lösenorden står bara i `/run/natlabb/wifi/<nod>/` (filer med rättigheterna 0600) och visas inte i förhandsgranskningen, loggen eller rapporten. Gränser: ett trådlöst gränssnitt per dator, ett SSID per accesspunkt, ingen roaming mellan accesspunkter, ingen WPA2-Enterprise, inget länkaggregat, VLAN-undergränssnitt, 802.1X eller kabelegenskaper på en trådlös länk, och containerlab- och Ansible-exporten tar inte med det. Alla ändringar i det trådlösa bygger om alla radiokort. Riktigt test i `tests/real_wifi.rs`.
+
+## PPPoE (uppringning mot en leverantör)
+
+En router kan spela internetleverantör och en annan kunden som ringer upp, precis som med fiber eller DSL. Det kräver paketen `ppp` och `pppoe` (rp-pppoe) och kärnans modul `pppoe`.
+
+- **Leverantören** (**Tar emot** under **PPPoE** i inspektorn) får ett gränssnitt mot kunderna, routerns adress i sessionerna (`10.64.0.1`), en adresspool (`10.64.0.100`, 50 adresser) och konton med namn, lösenord och eventuellt en fast adress utanför poolen. Inloggningen är CHAP. `pppoe-server` startas i nodens namnrymd.
+- **Kunden** (**Ringer upp**) får ett WAN-gränssnitt utan egen adress, användarnamn och lösenord. `pppd` ringer upp med kärnans PPPoE-modul och ger `ppp0` adressen, standardrutten och MTU 1492. Trafiken från LAN:et maskeras ut genom `ppp0` (går att stänga av) och TCP:s MSS kläms till 1452. Försvinner länken ringer `pppd` upp igen av sig själv.
+
+Ta inte med någon standardgateway på kunden. Lösenord tomma i ritningen blir `natlabb`, och de får inte börja med `@` eller innehålla citattecken eller bakstreck. De står bara i `/run/natlabb/pppoe/<nod>/` (filer med rättigheterna 0600), aldrig på `pppd`:s kommandorad, och visas inte i förhandsgranskningen, loggen eller rapporten.
+
+`pppd` läser alltid `/etc/ppp` (där datorns egna skript startar om tjänster) och skriver pid-filer i `/run`. Nätlabb kör därför programmen i en egen mountnamnrymd, där `/etc/ppp` är nodens egen katalog och `/run` ett eget tmpfs, så att datorns filer och PPPoE-anslutning inte berörs.
+
+**PPPoE-status** visar läget (ansluten, kopplar upp, inloggningen nekades), adressen, upptiden och loggen, och hos leverantören sessionerna. Med `natlabb mcp` sätts det med `set_device` och `pppoe` respektive `pppoe_server`.
+
+Gränser: vägspårningen och paketflödet räknar inte med PPPoE, bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".

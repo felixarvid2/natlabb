@@ -137,6 +137,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         warning(&mut out, Some(id), None, message);
     }
     check_dns(t, &mut out);
+    check_wifi(t, &mut out);
     out.extend(
         crate::wan::problems(t)
             .into_iter()
@@ -161,6 +162,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         crate::frr::problems(t)
             .into_iter()
             .chain(crate::vrrp::problems(t))
+            .chain(crate::pppoe::problems(t))
             .map(|(node, message)| Problem {
                 severity: Severity::Warning,
                 message,
@@ -170,6 +172,22 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     );
     out.sort_by_key(|p| p.severity);
     out
+}
+
+/// Trådlöst: modulen, programmen och vad som inte går att kombinera.
+fn check_wifi(t: &Topology, out: &mut Vec<Problem>) {
+    if !t.nodes.iter().any(|n| n.ns.ap.is_some()) && !t.links.iter().any(|l| l.is_radio()) {
+        return;
+    }
+    let found = crate::wifi::problems(t, crate::wifi::module_available(), crate::wifi::installed());
+    for (error, node, message) in found {
+        out.push(Problem {
+            severity: if error { Severity::Error } else { Severity::Warning },
+            message,
+            node: Some(node),
+            link: None,
+        });
+    }
 }
 
 pub fn has_errors(problems: &[Problem]) -> bool {

@@ -510,6 +510,7 @@ fn kind_is(i: &RawIf, k: &str) -> bool {
 
 fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
     Iface {
+        wifi: None,
         name: i.name.clone(),
         addrs: if addrs { i.addrs.clone() } else { Vec::new() },
         mtu: (i.mtu != 1500).then_some(i.mtu),

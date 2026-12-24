@@ -46,6 +46,15 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(d) = &mut n.switch.dot1x {
             f(&mut d.secret);
         }
+        if let Some(c) = &mut n.ns.pppoe {
+            f(&mut c.password);
+        }
+        for a in n.ns.pppoe_server.iter_mut().flat_map(|s| &mut s.accounts) {
+            f(&mut a.password);
+        }
+        if let Some(a) = &mut n.ns.ap {
+            f(&mut a.password);
+        }
         f(&mut n.vm.password);
         f(&mut n.vm.extra_args);
         for c in &mut n.container.command {
@@ -56,6 +65,9 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         for ep in [&mut l.a, &mut l.b] {
             if let Some(e) = &mut ep.iface.eap {
                 f(&mut e.password);
+            }
+            if let Some(w) = &mut ep.iface.wifi {
+                f(&mut w.password);
             }
         }
     }
@@ -182,6 +194,9 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             bgp_neighbors,
             vrf_routing,
             dot1x_secret,
+            pppoe,
+            pppoe_server,
+            ap,
             ..
         } => {
             let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
@@ -221,6 +236,17 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                     .find(|o| o.name == a.name);
                 back(&mut a.password, old.map(|o| o.password.as_str()));
             }
+            if let (Some(c), Some(o)) = (pppoe, &n.ns.pppoe) {
+                back(&mut c.password, Some(&o.password));
+            }
+            for a in pppoe_server.iter_mut().flat_map(|s| &mut s.accounts) {
+                let mut old = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
+                let old = old.find(|o| o.name == a.name);
+                back(&mut a.password, old.map(|o| o.password.as_str()));
+            }
+            if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
+                back(&mut a.password, Some(&o.password));
+            }
             for r in service_ids_rules.iter_mut().flatten() {
                 let old = services
                     .iter()
@@ -245,7 +271,8 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
         Edit::SetInterface {
             device,
             iface,
-            dot1x_password: Some(p),
+            dot1x_password,
+            wifi_password,
             ..
         } => {
             let Some(n) = t.nodes.iter().find(|n| &n.name == device) else {
@@ -255,7 +282,12 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 && let Some(l) = t.link(link)
             {
                 let end = if is_a { &l.a } else { &l.b };
-                back(p, end.iface.eap.as_ref().map(|e| e.password.as_str()));
+                if let Some(p) = dot1x_password {
+                    back(p, end.iface.eap.as_ref().map(|e| e.password.as_str()));
+                }
+                if let Some(p) = wifi_password {
+                    back(p, end.iface.wifi.as_ref().map(|w| w.password.as_str()));
+                }
             }
         }
         _ => {}
@@ -305,6 +337,9 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             service_accounts,
             bgp_neighbors,
             vrf_routing,
+            pppoe,
+            pppoe_server,
+            ap,
             ..
         } = e
         else {
@@ -313,6 +348,27 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         let Some(n) = t.nodes.iter().find(|n| &n.name == name) else {
             continue;
         };
+        if let Some(c) = pppoe.as_mut().filter(|c| c.password.is_empty())
+            && let Some(o) = &n.ns.pppoe
+            && o.username == c.username.trim()
+        {
+            c.password = o.password.clone();
+        }
+        let old_accounts = n.ns.pppoe_server.iter().flat_map(|s| &s.accounts);
+        for a in pppoe_server
+            .iter_mut()
+            .flat_map(|s| &mut s.accounts)
+            .filter(|a| a.password.is_empty())
+        {
+            if let Some(o) = old_accounts.clone().find(|o| o.name == a.name.trim()) {
+                a.password = o.password.clone();
+            }
+        }
+        if let Some(c) = ap.as_mut().filter(|c| c.password.is_empty())
+            && let Some(o) = &n.ns.ap
+        {
+            c.password = o.password.clone();
+        }
         // Grannar känns igen på adressen.
         let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
         for x in bgp_neighbors
@@ -408,6 +464,18 @@ pub(crate) mod tests {
         };
         plant(&mut dot1x.secret);
         t.node_mut(sw).unwrap().switch.dot1x = Some(dot1x);
+        let mut ap = crate::wifi::ApConfig::default();
+        plant(&mut ap.password);
+        t.node_mut(web).unwrap().ns.ap = Some(ap);
+        let mut dial = crate::pppoe::PppoeClient::default();
+        plant(&mut dial.password);
+        let mut account = crate::pppoe::PppoeAccount::default();
+        plant(&mut account.password);
+        t.node_mut(gw).unwrap().ns.pppoe = Some(dial);
+        t.node_mut(gw).unwrap().ns.pppoe_server = Some(crate::pppoe::PppoeServer {
+            accounts: vec![account],
+            ..Default::default()
+        });
         let l = t.add_link(sw, radius);
         let mut login = EapLogin {
             identity: "anna".into(),
@@ -415,6 +483,10 @@ pub(crate) mod tests {
         };
         plant(&mut login.password);
         t.link_mut(l).unwrap().b.iface.eap = Some(login);
+        let l = t.add_link(sw, web);
+        let mut login = crate::wifi::WifiLogin::default();
+        plant(&mut login.password);
+        t.link_mut(l).unwrap().b.iface.wifi = Some(login);
         let vm = t.add_node(NodeKind::Vm, [500.0, 0.0]);
         plant(&mut t.node_mut(vm).unwrap().vm.password);
         plant(&mut t.node_mut(vm).unwrap().vm.extra_args);
@@ -451,7 +523,11 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 9] = [
+        const MASKED: [(&str, &str); 13] = [
+            ("ApConfig", "password"),
+            ("PppoeAccount", "password"),
+            ("PppoeClient", "password"),
+            ("WifiLogin", "password"),
             ("Account", "password"),
             ("BgpNeighbor", "password"),
             ("Dot1x", "secret"),
@@ -586,6 +662,15 @@ pub(crate) mod tests {
             if !m.ns.routing.vrfs.is_empty() {
                 e["vrf_routing"] = serde_json::to_value(&m.ns.routing.vrfs).unwrap();
             }
+            if let Some(c) = &m.ns.pppoe {
+                e["pppoe"] = serde_json::to_value(c).unwrap();
+            }
+            if let Some(c) = &m.ns.pppoe_server {
+                e["pppoe_server"] = serde_json::to_value(c).unwrap();
+            }
+            if let Some(c) = &m.ns.ap {
+                e["ap"] = serde_json::to_value(c).unwrap();
+            }
             if let Some(d) = &m.switch.dot1x {
                 e["dot1x_secret"] = d.secret.clone().into();
             }
@@ -595,6 +680,14 @@ pub(crate) mod tests {
             edits.push(serde_json::from_value::<Edit>(e).unwrap());
         }
         for l in &masked.links {
+            if let Some(login) = &l.b.iface.wifi {
+                let device = &t.node(l.b.node).unwrap().name;
+                edits.push(
+                    serde_json::from_value(serde_json::json!({"op": "set_interface", "device": device,
+                        "iface": l.b.iface.name, "wifi_password": login.password}))
+                    .unwrap(),
+                );
+            }
             if let Some(eap) = &l.b.iface.eap {
                 let device = &t.node(l.b.node).unwrap().name;
                 edits.push(

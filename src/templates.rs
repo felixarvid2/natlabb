@@ -180,7 +180,50 @@ pub fn all() -> Vec<Template> {
             description: "En router med QoS på en kabel på 10 Mbit/s: samtalen går före när en dator laddar ner.",
             build: qos_telefoni,
         },
+        Template {
+            id: "tradlost",
+            title: "Trådlöst nät",
+            description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
+            build: tradlost,
+        },
     ]
+}
+
+/// Två trådlösa datorer och en kabelansluten server bakom en accesspunkt.
+fn tradlost() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [120.0, 80.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [320.0, 180.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [120.0, 300.0]);
+    let ap = t.add_appliance(Appliance::Accesspunkt, [520.0, 180.0]);
+    t.node_mut(ap).unwrap().name = "ap1".into();
+    let lr = t.add_link(sw1, r1);
+    set(&mut t, lr, r1, "eth0", Some("10.80.0.1/24"));
+    let ls = t.add_link(sw1, srv);
+    set(&mut t, ls, srv, "eth0", Some("10.80.0.10/24"));
+    let la = t.add_link(sw1, ap);
+    end(&mut t, la, ap).name = "eth0".into();
+    for (name, y) in [("pc1", 80.0), ("pc2", 300.0)] {
+        let pc = node(&mut t, NodeKind::Pc, name, [720.0, y]);
+        let l = t.add_link(pc, ap);
+        end(&mut t, l, pc).dhcp = true;
+    }
+    t.node_mut(r1).unwrap().ns.dhcp_servers = vec![DhcpServer {
+        iface: "eth0".into(),
+        pool_start: "10.80.0.100".into(),
+        pool_end: "10.80.0.150".into(),
+        gateway: "10.80.0.1".into(),
+        dns: Vec::new(),
+        lease_secs: 3600,
+    }];
+    t.name = "Trådlöst nät".into();
+    t.notes = "ap1 sänder nätet natlabb (WPA2, lösenord natlabb123) på kanal 6. pc1 och pc2 är \
+               trådlösa och får adress av r1. Starta nätet, se de anslutna datorerna i panelen för \
+               ap1 och pinga server (10.80.0.10) från pc1. Byt skydd till WPA3, eller ge pc2 fel \
+               lösenord på länken, och bygg igen. Radiokorten är simulerade (mac80211_hwsim); datorns \
+               egna wifi rörs inte."
+        .into();
+    t
 }
 
 fn node(t: &mut Topology, kind: NodeKind, name: &str, pos: [f32; 2]) -> NodeId {
@@ -1673,7 +1716,8 @@ mod tests {
                 "tvaisp",
                 "vrrp",
                 "bgp",
-                "qos"
+                "qos",
+                "tradlost"
             ]
         );
     }

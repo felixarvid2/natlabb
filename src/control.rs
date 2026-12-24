@@ -169,6 +169,13 @@ pub enum Edit {
         dot1x_identity: Option<String>,
         /// Lösenordet för 802.1X-inloggningen (tomt = `natlabb`).
         dot1x_password: Option<String>,
+        /// Bara för en dator eller router vars länk går till en accesspunkt:
+        /// trådlöst (sant) eller kabel (falskt).
+        #[serde(default)]
+        wifi: Option<bool>,
+        /// Datorns trådlösa lösenord (tomt = accesspunktens).
+        #[serde(default)]
+        wifi_password: Option<String>,
         /// Bara för en port i en switch: kostnaden i spanning tree
         /// (1-65535, 0 = standard).
         #[serde(default)]
@@ -378,6 +385,12 @@ pub enum Edit {
         /// Virtuella gatewayadresser med VRRP (keepalived). Ersätter listan;
         /// tom lista = av. När den sätts slås vidarebefordran på.
         vrrp: Option<Vec<crate::vrrp::VrrpInstance>>,
+        /// PPPoE-uppringning (kundrouter). Tomt `iface` = av.
+        pppoe: Option<crate::pppoe::PppoeClient>,
+        /// PPPoE-leverantör. Tomt `iface` = av.
+        pppoe_server: Option<crate::pppoe::PppoeServer>,
+        /// Trådlös accesspunkt på en värd. Tomt `ssid` = av.
+        ap: Option<crate::wifi::ApConfig>,
         /// BGP (FRR) på eller av. Något av de andra `bgp_`-fälten slår också
         /// på BGP. Utan `bgp_asn` blir AS-numret 65001.
         bgp: Option<bool>,
@@ -849,11 +862,38 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             dot1x,
             dot1x_identity,
             dot1x_password,
+            wifi,
+            wifi_password,
             stp_cost,
             stp_priority,
             qos,
         } => {
             let id = find_node(t, device)?;
+            // Trådlöst byter gränssnittets namn (wlanN respektive ethN).
+            let mut iface = iface.clone();
+            if let Some(on) = *wifi {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let changed = crate::wifi::set_radio(t, lid, on);
+                let link = t.link(lid).unwrap();
+                if !changed && link.is_radio() != on {
+                    bail!("Bara en länk mellan en dator eller router och en accesspunkt kan vara trådlös.");
+                }
+                let end = if is_a { &link.a } else { &link.b };
+                iface = end.iface.name.clone();
+            }
+            if let Some(password) = wifi_password {
+                let (lid, is_a) = find_end(t, id, &iface)?;
+                let link = t.link_mut(lid).unwrap();
+                let end = if is_a { &mut link.a } else { &mut link.b };
+                let Some(login) = &mut end.iface.wifi else {
+                    bail!("{device} {iface} är inte trådlöst.");
+                };
+                if !password.is_empty() && !crate::wifi::password_ok(password) {
+                    bail!("Det trådlösa lösenordet ska vara 8 till 63 vanliga tecken.");
+                }
+                login.password = password.clone();
+            }
+            let iface = &iface;
             // Ett bonds gränssnitt (`bond3`) har sina inställningar på den
             // första kabeln.
             let whole = bond::all_parts(t)
@@ -1243,6 +1283,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ospf_default_originate,
             ospf_hello,
             vrrp,
+            pppoe,
+            pppoe_server,
+            ap,
             bgp,
             bgp_asn,
             bgp_router_id,
@@ -1722,6 +1765,36 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Err(e) = crate::vrrp::check(v) {
                         bail!("{e}");
                     }
+                }
+            }
+            let dials = pppoe.as_ref().is_some_and(|c| !c.iface.trim().is_empty());
+            let serves = pppoe_server.as_ref().is_some_and(|s| !s.iface.trim().is_empty());
+            if (dials || serves) && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "PPPoE gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(c) = pppoe.as_ref().filter(|_| dials)
+                && (!crate::mail::account_ok(c.username.trim()) || !crate::pppoe::password_ok(&c.password))
+            {
+                bail!("PPPoE-uppringningens användarnamn eller lösenord går inte att använda.");
+            }
+            if let Some(a) = ap.as_ref().filter(|a| !a.ssid.trim().is_empty()) {
+                if kind != NodeKind::Host || !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "En accesspunkt är en värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if !crate::wifi::ssid_ok(a.ssid.trim())
+                    || !crate::wifi::CHANNELS.contains(&a.channel)
+                    || (!a.password.is_empty() && !crate::wifi::password_ok(&a.password))
+                    || a.vlan.is_some_and(|v| !(1..=4094).contains(&v))
+                {
+                    bail!(
+                        "Accesspunktens SSID, kanal, lösenord (8 till 63 tecken) eller VLAN går inte att använda."
+                    );
                 }
             }
             let bgp_fields = bgp_asn.is_some()
@@ -2434,6 +2507,47 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.forwarding = true;
                     parts.push("VRRP".into());
                 }
+            }
+            if let Some(c) = pppoe {
+                n.ns.pppoe = (!c.iface.trim().is_empty()).then(|| crate::pppoe::PppoeClient {
+                    iface: c.iface.trim().to_string(),
+                    username: c.username.trim().to_string(),
+                    ..c.clone()
+                });
+                n.ns.forwarding |= n.ns.pppoe.is_some();
+                parts.push(
+                    if n.ns.pppoe.is_some() {
+                        "PPPoE-uppringning"
+                    } else {
+                        "PPPoE-uppringning av"
+                    }
+                    .into(),
+                );
+            }
+            if let Some(a) = ap {
+                let on = !a.ssid.trim().is_empty();
+                n.ns.ap = on.then(|| crate::wifi::ApConfig {
+                    ssid: a.ssid.trim().to_string(),
+                    ..a.clone()
+                });
+                if on {
+                    n.appliance = crate::model::Appliance::Accesspunkt;
+                } else if n.appliance == crate::model::Appliance::Accesspunkt {
+                    n.appliance = crate::model::Appliance::None;
+                }
+                parts.push(if on { "accesspunkt" } else { "accesspunkt av" }.into());
+            }
+            if let Some(s) = pppoe_server {
+                n.ns.pppoe_server = (!s.iface.trim().is_empty()).then(|| s.clone());
+                n.ns.forwarding |= n.ns.pppoe_server.is_some();
+                parts.push(
+                    if n.ns.pppoe_server.is_some() {
+                        "PPPoE-leverantör"
+                    } else {
+                        "PPPoE-leverantör av"
+                    }
+                    .into(),
+                );
             }
             if *bgp == Some(false) {
                 n.ns.routing.bgp = None;
@@ -5743,6 +5857,35 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes[0].switch.dot1x.is_none());
+    }
+
+    #[test]
+    fn set_device_pppoe() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "r1"}),
+        )
+        .unwrap();
+        let msg = apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r1",
+                   "pppoe": {"iface": "eth0", "username": "anna", "password": "Hemlig-77"},
+                   "pppoe_server": {"iface": "eth1", "accounts": [{"name": "bo"}]}}),
+        )
+        .unwrap();
+        assert!(!msg.contains("Hemlig"), "{msg}");
+        assert_eq!(t.nodes[0].ns.pppoe.as_ref().unwrap().username, "anna");
+        assert_eq!(t.nodes[0].ns.pppoe_server.as_ref().unwrap().local, "10.64.0.1");
+        let bad = json!({"op": "set_device", "name": "r1",
+                         "pppoe": {"iface": "eth0", "username": "anna", "password": "a\"b"}});
+        assert!(apply(&mut t, bad).is_err());
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "r1", "pppoe": {"iface": ""}, "pppoe_server": {"iface": ""}}),
+        )
+        .unwrap();
+        assert!(t.nodes[0].ns.pppoe.is_none() && t.nodes[0].ns.pppoe_server.is_none());
     }
 
     #[test]
