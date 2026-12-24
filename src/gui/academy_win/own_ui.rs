@@ -370,7 +370,16 @@ impl OwnUi {
         };
         ui.heading(&e.title);
         ui.label(&e.description);
-        let mut facts = vec![format!("{} uppgifter, {} poäng", e.tasks.len(), e.max_points())];
+        let mut facts = vec![format!(
+            "{} {}, {} poäng",
+            e.tasks.len(),
+            if e.tasks.len() == 1 {
+                "uppgift"
+            } else {
+                "uppgifter"
+            },
+            e.max_points()
+        )];
         if let Some(m) = e.minutes {
             facts.push(format!("{m} minuter"));
         }
