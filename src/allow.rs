@@ -502,6 +502,9 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
             [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
             [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
+            // Feltestet stoppar en routingdemon i en nods namnrymd.
+            [f, p] if f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
+            [z, f, p] if z == "-0" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             _ => Err(
                 "pkill får bara köras som `pkill -F PID-FIL` eller `pkill -0 -F PID-FIL` mot en pid-fil under /run/natlabb/dhcp eller /run/natlabb/svc"
                     .into(),
@@ -2464,6 +2467,9 @@ enum Script {
     MlagWatch,
     MlagStop,
     Data,
+    FaultGuard,
+    FaultStatus,
+    FaultStop,
 }
 
 /// Skripten Nätlabb skickar med `sh -c`. Texten hämtas från producenterna så
@@ -2732,6 +2738,13 @@ fn scripts() -> &'static [(String, Script)] {
         }
         add(crate::azure::install_argv(), Script::AzInstall);
         for (script, kind) in [
+            (crate::faulttest::guard_script(), Script::FaultGuard),
+            (crate::faulttest::status_script(), Script::FaultStatus),
+            (crate::faulttest::stop_script(), Script::FaultStop),
+        ] {
+            add(["sh", "-c", script].map(String::from).to_vec(), kind);
+        }
+        for (script, kind) in [
             (crate::mlag::watch_script(), Script::MlagWatch),
             (crate::mlag::stop_script(), Script::MlagStop),
         ] {
@@ -2814,7 +2827,11 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
             let Some((_, kind)) = scripts().iter().find(|(s, _)| s == script) else {
                 return Err("sh -c får bara köra skript som Nätlabb själv skickar; det här är okänt".into());
             };
-            plain_all(rest)?;
+            // Vaktens argument är hela kommandon (skripten har radbrytningar); de
+            // kontrolleras ett och ett.
+            if *kind != Script::FaultGuard {
+                plain_all(rest)?;
+            }
             script_args(ctx, *kind, rest)
         }
         [file, rest @ ..] if file.ends_with(".sh") && write_path_ok(file) => plain_all(rest),
@@ -2856,8 +2873,62 @@ fn frr_daemon(d: &str) -> R {
     }
 }
 
+/// Feltestets vakt: katalogen, feltiden och grupper `f|u ANTAL ARG...`. Varje kommando ska vara en
+/// av feltestets former och klara samma kontroll som om det kördes direkt.
+fn fault_guard(ctx: Ctx, rest: &[String]) -> R {
+    let [n, dir, secs, groups @ ..] = rest else {
+        return Err("feltestets vakt tar katalog, tid och kommandon".into());
+    };
+    if ctx.in_ns || n != crate::faulttest::GUARD_NAME || dir != crate::faulttest::RUN_DIR {
+        return Err("feltestets vakt har fel namn eller katalog".into());
+    }
+    plain(secs)?;
+    if !is_num(secs) || !(1..=u64::from(crate::faulttest::MAX_SECS)).contains(&secs.parse().unwrap_or(0)) {
+        return Err("feltiden ska vara 1 till 600 sekunder".into());
+    }
+    let mut left = groups;
+    while let [kind, count, tail @ ..] = left {
+        let restore = match kind.as_str() {
+            "f" => false,
+            "u" => true,
+            _ => return Err("feltestets vakt får bara införa (f) eller återställa (u)".into()),
+        };
+        let count: usize = count
+            .parse()
+            .ok()
+            .filter(|c| (1..=tail.len()).contains(c) && is_num(count))
+            .ok_or("feltestets vakt har fel antal argument")?;
+        let (cmd, more) = tail.split_at(count);
+        if !crate::faulttest::guard_cmd_ok(restore, cmd) {
+            return Err(format!(
+                "feltestets vakt får inte köra: {}",
+                short(&cmd.join(" "))
+            ));
+        }
+        run(ctx, cmd)?;
+        left = more;
+    }
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err("feltestets vakt har överblivna argument".into())
+    }
+}
+
 fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
     match kind {
+        Script::FaultGuard => fault_guard(ctx, rest),
+        Script::FaultStatus | Script::FaultStop => {
+            let name = if kind == Script::FaultStatus {
+                crate::faulttest::STATUS_NAME
+            } else {
+                crate::faulttest::STOP_NAME
+            };
+            match rest {
+                [n, dir] if !ctx.in_ns && n == name && dir == crate::faulttest::RUN_DIR => Ok(()),
+                _ => Err("feltestets skript tar bara sin egen katalog".into()),
+            }
+        }
         Script::DhcpSetup | Script::AzInstall => {
             if rest.is_empty() {
                 Ok(())
@@ -3574,10 +3645,18 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             let [n, dir, daemons @ ..] = rest else {
                 return Err("FRR:s startskript tar katalog och demoner".into());
             };
-            if n != crate::frr::START_NAME {
+            if n != crate::frr::START_NAME && n != crate::frr::RESTART_NAME {
                 return Err("FRR:s startskript har fel skriptnamn".into());
             }
             frr_dir(dir)?;
+            // Feltestet startar en stoppad demon igen, bredvid en zebra som kör.
+            if n == crate::frr::RESTART_NAME {
+                frr_dir(dir)?;
+                return match daemons {
+                    [d] if d != "zebra" => frr_daemon(d),
+                    _ => Err("FRR:s omstart tar en demon, inte zebra".into()),
+                };
+            }
             if daemons.first().map(String::as_str) != Some("zebra") {
                 return Err("FRR:s startskript måste starta zebra först".into());
             }

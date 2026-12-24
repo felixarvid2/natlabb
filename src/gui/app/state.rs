@@ -199,6 +199,8 @@ pub struct App {
     pub(super) interop: interop::InteropState,
     /// Ögonblicksbilderna (se `snapshots.rs`).
     pub(super) snap: snapshots::SnapState,
+    /// Feltest med ett klick (se `faulttest.rs`).
+    pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
 }
 
 impl App {
@@ -312,6 +314,7 @@ impl App {
             asst: assistant::AssistantState::default(),
             snap: snapshots::SnapState::default(),
             interop: interop::InteropState::default(),
+            ft: Default::default(),
         };
         if gone {
             app.bottom.push_log(

@@ -1199,6 +1199,11 @@ impl App {
                     &self.prefs.progress,
                 ));
             }
+            Request::FaultTest {
+                fel,
+                mellan,
+                sekunder,
+            } => self.ai_faulttest(p, &fel, &mellan, sekunder),
             Request::Build => self.feat.waits.push(AiWait {
                 pending: p,
                 kind: WaitKind::Build,

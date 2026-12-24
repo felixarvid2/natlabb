@@ -55,6 +55,8 @@ pub const SETUP_NAME: &str = "natlabb-frr";
 pub const SECRET_SETUP_NAME: &str = "natlabb-frr-hemlig";
 /// `$0` i startskriptet.
 pub const START_NAME: &str = "natlabb-frr-start";
+/// `$0` när startskriptet startar en enda stoppad demon igen (feltestet).
+pub const RESTART_NAME: &str = "natlabb-frr-omstart";
 /// `$0` i stoppskriptet.
 pub const STOP_NAME: &str = "natlabb-frr-stop";
 /// `$0` i skripten som läser grannar och sessioner.
@@ -642,6 +644,16 @@ pub fn dir_ok(d: &str) -> bool {
     d.strip_prefix(RUN_DIR)
         .and_then(|r| r.strip_prefix('/'))
         .is_some_and(|node| iface_name_ok(node) && node != "." && node != "..")
+}
+
+/// Är `p` pid-filen för en routingdemon (inte `zebra`) i en nods katalog? Används av feltestet.
+pub fn pid_file_ok(p: &str) -> bool {
+    p.rsplit_once('/').is_some_and(|(dir, file)| {
+        dir_ok(dir)
+            && file
+                .strip_suffix(".pid")
+                .is_some_and(|d| d != "zebra" && DAEMONS.contains(&d))
+    })
 }
 
 /// Skriptet som skriver konfigurationen: `$1` är katalogen, därefter par av

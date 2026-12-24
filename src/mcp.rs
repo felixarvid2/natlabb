@@ -78,6 +78,8 @@ fn gui_backend(req: &Request) -> anyhow::Result<Response> {
 
 fn request_timeout(req: &Request) -> Duration {
     Duration::from_secs(match req {
+        // Upp till tio minuter fel, plus mätningen före och efter.
+        Request::FaultTest { .. } => 900,
         Request::Build
         | Request::Teardown
         | Request::StartVm { .. }
@@ -404,8 +406,9 @@ const READ_ONLY: [&str; 17] = [
 ];
 
 /// Verktyg som kan ta bort eller stoppa något.
-const DESTRUCTIVE: [&str; 7] = [
+const DESTRUCTIVE: [&str; 8] = [
     "natlabb_snapshot_restore",
+    "natlabb_faulttest",
     "natlabb_edit",
     "natlabb_propose_edits",
     "natlabb_teardown",
@@ -518,6 +521,16 @@ fn tool_list() -> Vec<Value> {
             &[],
         ),
         tool("natlabb_teardown", "Tear down the built network.", json!({}), &[]),
+        tool(
+            "natlabb_faulttest",
+            "Fault test on the built network: introduce a fault, measure the outage with continuous pings, then always restore. Returns per direction time to first loss, outage length, lost and duplicated packets, whether traffic came back while the fault remained, and a Swedish explanation. Waits until done. Needs the same approval as building; the network must be built.",
+            json!({
+                "faults": {"type": "array", "items": {"type": "string"}, "description": "One or more of: \"kabel DEVICE:PORT\" or \"kabel A-B\" (unplug a cable), \"switch NAME\", \"router NAME\" (power off), \"tjanst DEVICE:NAME\" (stop vrrp, ospfd, bgpd, ripd, nginx ...)"},
+                "between": {"type": "array", "items": {"type": "string"}, "description": "Pairs that should reach each other, e.g. [\"pc1,pc2\"] (the second may be an IP address)"},
+                "seconds": {"type": "integer", "minimum": 1, "maximum": 600, "description": "How long the fault lasts, default 10"}
+            }),
+            &["faults", "between"],
+        ),
         tool(
             "natlabb_diagnose",
             "Run a read-only diagnostic command inside a device (its namespace) and return the output. Allowed: ping -c N (N<=10), curl [-i|-I|-k|-m SEC] http(s)://... (one page, to test a web server), dig [@server] name [type], traceroute, tracepath, ip [-br|-s|-d] addr|link|route|neigh [show], bridge fdb|link|vlan show, ovs-vsctl show|list-br|list-ports BR, ovs-appctl fdb/show BR, nft list ..., tcpdump -c N (N<=50), cat /proc/sys/net/..., sysctl net.... Anything else is refused. The network must be built first.",
@@ -737,6 +750,25 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         "natlabb_grade" => Request::Grade,
         "natlabb_build" => Request::Build,
         "natlabb_teardown" => Request::Teardown,
+        "natlabb_faulttest" => {
+            let list = |k: &str| -> Result<Vec<String>, String> {
+                args.get(k)
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .ok_or_else(|| format!("Parametern \"{k}\" saknas (lista av strängar)."))
+            };
+            Request::FaultTest {
+                fel: list("faults")?,
+                mellan: list("between")?,
+                sekunder: match args.get("seconds") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or("\"seconds\" ska vara ett heltal.")?,
+                    ),
+                },
+            }
+        }
         "natlabb_edit" => Request::Edit {
             edits: parse_edits(args)?,
         },
@@ -1000,6 +1032,14 @@ mod tests {
         }
     }
 
+    /// README säger hur många verktyg som finns.
+    #[test]
+    fn readme_raknar_verktygen_ratt() {
+        let readme = include_str!("../README.md");
+        let n = tools().len();
+        assert!(readme.contains(&format!("Det finns {n} verktyg.")), "{n} verktyg");
+    }
+
     #[test]
     fn initialize_negotiates_version() {
         let (r, _) = exchange(
@@ -1070,6 +1110,7 @@ mod tests {
                 "natlabb_check",
                 "natlabb_build",
                 "natlabb_teardown",
+                "natlabb_faulttest",
                 "natlabb_diagnose",
                 "natlabb_speedtest",
                 "natlabb_start_vm",

@@ -308,7 +308,7 @@ fn tva_switchar() -> Topology {
         name: "Länkaggregering mot två switchar".into(),
         notes: "Servern srv1 har en kabel till vardera switchen i ett LACP-bond. Bygg nätet, \
                 pinga 10.0.0.10 från pc1 och pc2 och stäng av en av serverns kablar: trafiken \
-                fortsätter."
+                fortsätter. Nät, Feltest drar ur en kabel och mäter avbrottet."
             .into(),
         ..Topology::default()
     };
@@ -347,7 +347,8 @@ fn spanning_tree() -> Topology {
         name: "Spanning tree i en triangel".into(),
         notes: "Tre switchar i en ring med spanning tree. sw1 blir rot. Bygg nätet, vänta \
                 tio sekunder, markera en switch och se vilken port som är spärrad. Pinga \
-                10.0.0.2 från pc1 och stäng av kabeln som används."
+                10.0.0.2 från pc1 och stäng av kabeln som används. Nät, Feltest mäter hur länge \
+                det tar innan trafiken går den andra vägen."
             .into(),
         ..Topology::default()
     };
@@ -420,7 +421,7 @@ fn ospf() -> Topology {
     t.notes = "r1, r2 och r3 kör OSPF och lär sig varandras nät utan statiska rutter. Starta nätet, \
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
-               att trafiken går via r3. Kräver paketet frr."
+               att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
         .into();
     t
 }
@@ -480,7 +481,8 @@ fn vrrp() -> Topology {
                eth0 på r1: r2 tar över och pingen fortsätter. Slå på det igen, så tar r1 tillbaka rollen. Båda \
                bevakar sin upplänk eth1, så r2 tar över även när bara upplänken går ner: prova att stänga av \
                eth0 på isp, som när en kabel dras ur. Liveinfon \
-               visar vem som är MASTER. Kräver paketet keepalived."
+               visar vem som är MASTER. Nät, Feltest kan stänga av r1 och mäta hur länge bytet tar. Kräver \
+               paketet keepalived."
         .into();
     t
 }

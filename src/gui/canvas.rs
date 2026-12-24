@@ -126,6 +126,8 @@ pub enum CanvasAction {
     ContainerConsole(NodeId),
     /// Visa containerns logg.
     ContainerLogs(NodeId),
+    /// Öppna Feltest med det här felet valt.
+    Faulttest(crate::faulttest::Fault),
 }
 
 const ZOOM_MIN: f32 = 0.3;
@@ -712,6 +714,16 @@ pub fn show(
                 if menu_item(ui, "Fråga AI:n", true) {
                     actions.push(CanvasAction::AskAi(id));
                 }
+                let off = match kind {
+                    Some(k) if k.is_switch() => Some(crate::faulttest::Fault::Switch(id)),
+                    Some(NodeKind::Router) => Some(crate::faulttest::Fault::Router(id)),
+                    _ => None,
+                };
+                if let Some(f) = off
+                    && menu_item(ui, "Feltest: stäng av…", true)
+                {
+                    actions.push(CanvasAction::Faulttest(f));
+                }
                 if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
                     actions.push(CanvasAction::StartVm(id));
                 }
@@ -764,6 +776,9 @@ pub fn show(
                 }
                 if !ends.is_empty() {
                     ui.separator();
+                }
+                if menu_item(ui, "Feltest: dra ur kabeln…", true) {
+                    actions.push(CanvasAction::Faulttest(crate::faulttest::Fault::Cable(id)));
                 }
                 if menu_item(ui, "Ta bort kabel", true) {
                     topo.remove_link(id);

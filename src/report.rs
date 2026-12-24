@@ -76,8 +76,65 @@ pub fn write(t: &Topology, out: &Path, lab: Option<&Path>) -> anyhow::Result<()>
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    std::fs::write(out, html(t, &crate::exam::local_time(now)))
-        .with_context(|| format!("kunde inte skriva {}", out.display()))
+    let mut text = html(t, &crate::exam::local_time(now));
+    // Sparade feltest som användaren har valt att ta med.
+    if let Some(lab) = lab {
+        let saved = crate::faulttest::load_saved(lab)?;
+        if let Some(part) = fault_tests(&saved)
+            && let Some(at) = text.rfind("</body>")
+        {
+            text.insert_str(at, &part);
+        }
+    }
+    std::fs::write(out, text).with_context(|| format!("kunde inte skriva {}", out.display()))
+}
+
+/// Avsnittet om feltest, om någon sparad körning ska med.
+fn fault_tests(saved: &[crate::faulttest::Saved]) -> Option<String> {
+    let chosen: Vec<_> = saved.iter().filter(|s| s.in_report).collect();
+    if chosen.is_empty() {
+        return None;
+    }
+    let mut o = String::from("<h2>Feltest</h2>\n");
+    for s in chosen {
+        let run = &s.run;
+        let _ = writeln!(o, "<h3>{}</h3>", esc(&s.name));
+        let _ = writeln!(
+            o,
+            "<p>{} i {} s, {}.</p>",
+            esc(&run.faults.join(" och ")),
+            run.seconds,
+            esc(&crate::exam::local_time(s.when))
+        );
+        let rows: Vec<Vec<String>> = run
+            .directions
+            .iter()
+            .map(|d| {
+                vec![
+                    format!("{} till {}", d.from, d.to),
+                    format!("{} av {}", d.lost, d.sent),
+                    d.duplicates.to_string(),
+                    format!("{:.1} s", d.outage).replace('.', ","),
+                    if d.returned { "ja" } else { "nej" }.to_string(),
+                ]
+            })
+            .collect();
+        table(
+            &mut o,
+            &[
+                "Riktning",
+                "Förlorade paket",
+                "Dubbletter",
+                "Avbrott",
+                "Tillbaka trots felet",
+            ],
+            &rows,
+        );
+        for v in &run.verdict {
+            let _ = writeln!(o, "<p>{}</p>", esc(v));
+        }
+    }
+    Some(o)
 }
 
 // ---------------------------------------------------------------- tillåtna värden

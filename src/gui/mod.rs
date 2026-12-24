@@ -7,6 +7,7 @@ mod azure_win;
 mod bottom;
 mod canvas;
 mod design;
+mod faulttest_win;
 mod graphs;
 mod inspector;
 mod overview_win;

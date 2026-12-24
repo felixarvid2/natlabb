@@ -464,6 +464,15 @@ pub enum Request {
     Build,
     /// Riv det byggda nätet.
     Teardown,
+    /// Feltest i det byggda nätet: inför felen (`fel` som i `natlabb faulttest --fel`), mät mellan
+    /// paren (`mellan`: "pc1,pc2") och återställ. `data` = `faulttest::Run`. Kräver samma
+    /// godkännande som bygge; svarar när testet är klart.
+    FaultTest {
+        fel: Vec<String>,
+        mellan: Vec<String>,
+        #[serde(default)]
+        sekunder: Option<u32>,
+    },
     /// Kör ett felsökningskommando i en enhet och vänta på svaret. Bara läsande
     /// kommandon är tillåtna (se `diag_allowed`).
     Diagnose { device: String, command: String },
