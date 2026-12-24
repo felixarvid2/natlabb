@@ -1084,6 +1084,10 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
     {
         out.insert("VRRP".into());
     }
+    // Två internetlänkar: hälsokontrollen byter när leverantören inte svarar.
+    for n in t.nodes.iter().filter(|n| crate::wan::uplinks(n).len() > 1) {
+        out.insert(format!("den andra internetlänken på {}", n.name));
+    }
     // Dynamisk routing: felet ligger i vägen mellan routrar (direkt eller genom en switch).
     if ends.iter().any(|n| t.node(*n).is_some_and(is_router)) {
         for n in t.nodes.iter().filter(|n| frr::enabled(n)) {

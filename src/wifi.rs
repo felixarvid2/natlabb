@@ -575,14 +575,7 @@ pub fn parse_status(out: &str) -> Status {
 
 /// Går modulen att använda (laddad, eller `modprobe` hittar den)?
 pub fn module_available() -> bool {
-    Path::new("/sys/module/mac80211_hwsim").exists()
-        || std::process::Command::new("modprobe")
-            .args(["-n", "-q", "mac80211_hwsim"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+    crate::netem::kernel_has("mac80211_hwsim")
 }
 
 /// Finns programmen?

@@ -40,7 +40,12 @@ fn endpoints(t: &Topology) -> Vec<(NodeId, String)> {
 }
 
 fn mbit(v: f32) -> String {
-    format!("{} Mbit/s", speedtest::num(f64::from(v)))
+    let v = f64::from(v);
+    if v >= 1000.0 {
+        format!("{} Gbit/s", speedtest::num(v / 1000.0))
+    } else {
+        format!("{} Mbit/s", speedtest::num(v))
+    }
 }
 
 impl SpeedtestWindow {
@@ -74,6 +79,7 @@ impl SpeedtestWindow {
         egui::Window::new("Mät hastighet")
             .open(&mut open)
             .default_width(420.0)
+            .default_pos(egui::pos2(240.0, 100.0))
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     egui::Grid::new("sp_pick")

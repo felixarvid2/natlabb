@@ -189,6 +189,7 @@ impl FaulttestWindow {
         egui::Window::new("Feltest")
             .open(&mut open)
             .default_width(620.0)
+            .default_pos(egui::pos2(240.0, 100.0))
             .default_height(560.0)
             .vscroll(true)
             .show(ctx, |ui| action = self.body(ui, t, built, lab));
@@ -217,6 +218,15 @@ impl FaulttestWindow {
         let running = self.running();
         ui.add_enabled_ui(!running, |ui| self.setup(ui, t));
         ui.separator();
+        // Det som är valt men inte tillagt räknas om listan är tom.
+        let mut faults = self.faults.clone();
+        if faults.is_empty() {
+            faults.extend(self.picked.clone().filter(|f| faulttest::choices(t).contains(f)));
+        }
+        let mut pairs = self.pairs.clone();
+        if pairs.is_empty() && !self.from.is_empty() && !self.to.is_empty() && self.from != self.to {
+            pairs.push((self.from.clone(), self.to.clone()));
+        }
         ui.horizontal(|ui| {
             if running {
                 if ui.button("Avbryt och återställ").clicked() {
@@ -225,14 +235,14 @@ impl FaulttestWindow {
                 ui.spinner();
             } else if ui
                 .add_enabled(
-                    built && !self.faults.is_empty() && !self.pairs.is_empty(),
+                    built && !faults.is_empty() && !pairs.is_empty(),
                     egui::Button::new("Starta feltestet"),
                 )
                 .clicked()
             {
                 action = Some(FaulttestAction::Start(Request {
-                    faults: self.faults.clone(),
-                    pairs: self.pairs.clone(),
+                    faults,
+                    pairs,
                     seconds: self.seconds,
                     services: self.services.clone(),
                 }));
