@@ -1115,7 +1115,7 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   `tests/real_vrf.rs` kört och godkänt på kärna 6.8 och 7.0 (kärnmodul `vrf`).
 - [x] Policybaserad routing och två internetleverantörer.
   Regler (källa, mål, port) som väljer nästa hopp, och två WAN med hälsokontroll och automatisk växling. Riktigt test.
-  Klart: `src/wan.rs` (regler med `ip rule` i tabell 2000+, länkar i 3000+, vakt som pingar genom varje länk, växling eller lastdelning, `ct mark`, NAT), mallen "Två internetleverantörer", inspektor, `set_device wan/policy`, ögonblicksbild och rapport. Begränsningar: hälsokontrollen är bara IPv4 (IPv6 följer den), inga VRF:er, ingen brandvägg eller portvidarebefordran på länkarna, vägspårningen tar inte med port och protokoll, inte med i Ansible/containerlab. Riktigt test `tests/real_multiwan.rs` körs i VM med kärna 6.8 och 7.0.
+  Klart: `src/wan.rs` (regler med `ip rule` i tabell 2000+, länkar i 3000+, vakt som pingar genom varje länk, växling eller lastdelning, `ct mark`, NAT), mallen "Två internetleverantörer", inspektor, `set_device wan/policy`, ögonblicksbild och rapport. Begränsningar: varje länk kräver en IPv4-gateway (IPv6 provas för sig), inga VRF:er, ingen brandvägg eller portvidarebefordran på länkarna, vägspårningen tar inte med port och protokoll, inte med i Ansible/containerlab. Riktigt test `tests/real_multiwan.rs` (IPv4, IPv6 med egen hälsokontroll och regel, lastdelning av många förbindelser) har gått i VM med kärna 6.8 och 7.0.
 - [ ] (claimed: claude) EVPN med VXLAN.
   BGP EVPN i FRR mellan switchar som lär ut MAC-adresser och utsändningar, utan fasta grannlistor. Mall "spine och leaf".
 - [ ] (claimed: claude) IS-IS.

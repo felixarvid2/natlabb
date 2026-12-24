@@ -410,6 +410,9 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             && let Ok(out) = run(&crate::wan::show_argv(&n.name))
         {
             for u in crate::wan::parse_status(&out).uplinks {
+                if let Some(up6) = u.up6 {
+                    s.uplinks.insert(format!("{} (IPv6)", u.iface), up6);
+                }
                 s.uplinks.insert(u.iface, u.up);
             }
         }

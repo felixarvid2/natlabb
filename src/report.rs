@@ -630,7 +630,11 @@ fn uplinks(t: &Topology) -> Vec<Vec<String>> {
                 n.name.clone(),
                 name(&u.iface).unwrap_or_default(),
                 addr(&u.gateway).unwrap_or_default(),
-                addr(&u.check).unwrap_or_default(),
+                [addr(&u.check), addr(&u.check6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if w.balance {
                     format!("delar lasten, vikt {}", u.weight.max(1))
                 } else {
