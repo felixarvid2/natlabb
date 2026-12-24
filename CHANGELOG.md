@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.9.0
 
 - **Länkaggregering mot två switchar (MLAG):** en dator, router eller switch kan bonda kablar till två switchar som uppträder som en, så att trafiken fortsätter när en kabel eller en hel switch går ner. LACP mot Linuxbryggor, aktiv/reserv även mot Open vSwitch. Ny mall: `mlag`.
 - **RSTP på Linuxbryggor:** kryssrutan RSTP fungerar nu även där, inte bara i Open vSwitch. En ny väg tar några sekunder i stället för en halv minut.
