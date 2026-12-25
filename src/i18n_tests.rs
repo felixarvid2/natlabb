@@ -17,7 +17,16 @@ struct Literal {
 
 /// Texterna i en källfil, utan kommentarer och utan testmodulen sist.
 fn literals(src: &str) -> Vec<Literal> {
-    let end = src.find("#[cfg(test)]\nmod ").unwrap_or(src.len());
+    // `mod tests;` högt upp är bara en rad; `mod tests {` är resten av filen.
+    let end = src
+        .match_indices("#[cfg(test)]\nmod ")
+        .find(|(i, m)| {
+            src[i + m.len()..]
+                .lines()
+                .next()
+                .is_some_and(|l| l.ends_with('{'))
+        })
+        .map_or(src.len(), |(i, _)| i);
     let c: Vec<char> = src[..end].chars().collect();
     let (mut i, mut line, mut out) = (0, 1, Vec::new());
     let mut code = String::new();
@@ -578,7 +587,14 @@ fn menyer_och_etiketter_har_engelska() {
     all.extend(model::ServiceKind::ALL.iter().map(|k| k.label()));
     all.extend(model::FirewallAction::ALL.iter().map(|k| k.label()));
     all.extend(scenario::FaultKind::ALL.iter().map(|k| k.label()));
-    let same = ["Azure…", "Svenska", "English", "Router", "Switch (Open vSwitch)", "Språk / Language"];
+    let same = [
+        "Azure…",
+        "Svenska",
+        "English",
+        "Router",
+        "Switch (Open vSwitch)",
+        "Språk / Language",
+    ];
     let missing: Vec<&str> = all
         .into_iter()
         .filter(|s| !same.contains(s) && !CATALOG.fixed.contains_key(*s))
