@@ -35,7 +35,28 @@ fn theme_of(cmd: Cmd) -> Option<Theme> {
     }
 }
 
+fn language_of(cmd: Cmd) -> Option<Language> {
+    match cmd {
+        Cmd::SprakSystem => Some(Language::System),
+        Cmd::SprakSvenska => Some(Language::Svenska),
+        Cmd::SprakEnglish => Some(Language::English),
+        _ => None,
+    }
+}
+
 impl App {
+    fn choose_language(&mut self, l: Language) {
+        self.language = l;
+        // Testerna delar språket och får inte skriva i användarens inställningar.
+        if cfg!(test) {
+            return;
+        }
+        i18n::set(l);
+        if let Err(e) = i18n::save(l) {
+            self.toast(trf(format!("Språkvalet gick inte att spara: {e}")));
+        }
+    }
+
     pub(super) fn cmd_enabled(&self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Angra => !self.undo.is_empty(),
@@ -119,6 +140,11 @@ impl App {
             Cmd::Etiketter => self.canvas.show_labels = !self.canvas.show_labels,
             Cmd::Zooma => self.want_fit = true,
             Cmd::TemaMorkt | Cmd::TemaLjust | Cmd::TemaKontrast => self.prefs.theme = theme_of(cmd),
+            Cmd::SprakSystem | Cmd::SprakSvenska | Cmd::SprakEnglish => {
+                if let Some(l) = language_of(cmd) {
+                    self.choose_language(l);
+                }
+            }
             Cmd::Valkommen => self.feat.welcome = true,
             Cmd::Academy => self.acad.win.open = true,
             Cmd::HjalpAzure => self.az.help = true,

@@ -41,6 +41,7 @@ pub mod fileserver;
 pub mod firewall;
 pub mod frr;
 pub mod helper;
+pub mod i18n;
 pub mod ids;
 pub mod inspect;
 pub mod ios;

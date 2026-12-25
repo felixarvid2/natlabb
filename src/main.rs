@@ -534,6 +534,7 @@ enum ContainerCmd {
 }
 
 fn main() -> anyhow::Result<()> {
+    natlabb::i18n::set(natlabb::i18n::from_env(natlabb::i18n::saved()));
     let cli = Cli::parse();
     match cli.cmd {
         Some(c) => natlabb_cli::run(c),
