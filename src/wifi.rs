@@ -344,10 +344,17 @@ pub fn move_script() -> &'static str {
 }
 
 /// Skapar gränssnittet `$2` på kortet `$1`.
+///
+/// Fragmenteringsgränsen är den högsta och delar aldrig en ram (MTU är 1500),
+/// men den stänger av kärnans snabba sändväg (`ieee80211_check_fast_xmit`). I
+/// Linux 7.3 krypterar `mac80211_hwsim` ramarna själv, och den snabba vägen
+/// lämnar inte plats för krypteringen: allt som kommer via en brygga eller
+/// routas in till det trådlösa nätet kastas då.
 pub fn iface_script() -> &'static str {
     concat!(
         "#!/bin/sh\n# Nätlabb: skapar ett trådlöst gränssnitt.\nset -e\n",
         only_hwsim!(),
+        "iw phy \"$1\" set frag 2346\n",
         "iw phy \"$1\" interface add \"$2\" type managed\n"
     )
 }
