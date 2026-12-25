@@ -172,14 +172,18 @@ fail() {
     echo "Nätlabb: $1" >&2
     exit 1
 }
+# Öppnar filen på 3 och kontrollerar den öppnade filen, så att den inte kan
+# bytas ut mellan kontrollen och kopieringen. Läses sedan genom $f.
 resolve() {
-    f=$(readlink -f -- "$1") || fail "filen $1 finns inte"
-    case "$f" in
+    [ -f "$1" ] || fail "filen $1 finns inte"
+    exec 3<"$1" || fail "filen $1 går inte att öppna"
+    f="/proc/$$/fd/3"
+    [ -f "$f" ] || fail "$1 är ingen vanlig fil"
+    case "$(readlink -- "$f")" in
         */.*) fail "$1 leder till en dold fil" ;;
         /boot/*|/home/*|/srv/*|/opt/*|/tmp/*|/var/tmp/*|/usr/local/*) ;;
         *) fail "$1 leder utanför de tillåtna mapparna" ;;
     esac
-    [ -f "$f" ] || fail "filen $1 finns inte"
 }
 if [ -n "$4" ]; then
     resolve "$4"
