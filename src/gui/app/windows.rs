@@ -52,12 +52,19 @@ fn in_ns(ns: Option<String>, argv: Vec<String>) -> Vec<String> {
 }
 
 /// Fångstkommandot för en länk under en observerad ping.
-fn observe_capture_argv(ns: Option<String>, iface: &str) -> Vec<String> {
+fn observe_capture_argv(ns: Option<String>, iface: &str, mpls: bool) -> Vec<String> {
     let tcpdump = "tcpdump -e -n -tt -v -l -c 50 -i"
         .split(' ')
         .map(String::from)
         .chain([iface.to_string()])
         .chain(["icmp", "or", "arp"].map(String::from))
+        // `mpls` sist: orden efter det skulle räknas innanför etiketten.
+        .chain(
+            mpls.then_some(["or", "mpls"])
+                .into_iter()
+                .flatten()
+                .map(String::from),
+        )
         .collect();
     in_ns(ns, tcpdump)
 }
@@ -89,7 +96,7 @@ fn observe_blocking(topo: &Topology, from: NodeId, to: &str, exec: &Executor) ->
         let Some(p) = capture::point(topo, l, None) else {
             continue;
         };
-        let argv = observe_capture_argv(p.ns, &p.iface);
+        let argv = observe_capture_argv(p.ns, &p.iface, crate::mpls::used(topo));
         let e = exec.clone();
         caps.push((
             l,
@@ -428,9 +435,9 @@ mod tests {
 
     #[test]
     fn observe_commands_are_allowed() {
-        let cap = observe_capture_argv(Some("pc1".into()), "eth0");
+        let cap = observe_capture_argv(Some("pc1".into()), "eth0", true);
         crate::allow::check(&cap).unwrap();
-        crate::allow::check(&observe_capture_argv(None, "br0")).unwrap();
+        crate::allow::check(&observe_capture_argv(None, "br0", false)).unwrap();
         crate::allow::check(&observe_ping_argv(Some("pc1".into()), "10.0.0.2")).unwrap();
         crate::allow::check(&observe_ping_argv(None, "10.0.0.2")).unwrap();
         let ping = ["ping", "-c", "2", "-W", "1", "10.0.0.2"]

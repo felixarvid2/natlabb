@@ -83,6 +83,8 @@ pub enum StepKind {
     Firewall,
     /// Ramen kapslas in i VXLAN (UDP) över underlay.
     VxlanEncap,
+    /// En MPLS-etikett läggs på, byts eller tas bort.
+    Mpls,
     /// Ramen packas upp ur VXLAN.
     VxlanDecap,
     /// Paketet kapslas in i en VPN-tunnel (WireGuard eller OpenVPN i UDP, IPsec i ESP).
@@ -242,6 +244,8 @@ pub struct Headers {
     pub icmp: Option<IcmpHdr>,
     pub vxlan: Option<VxlanHdr>,
     pub vpn: Option<VpnHdr>,
+    /// MPLS-etiketterna på ramen, den yttre först.
+    pub mpls: Vec<String>,
     pub inner: Option<Box<Headers>>,
 }
 
@@ -262,7 +266,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(kind: StepKind, at: Location, layer: Layer, headers: Headers, text: String) -> Step {
+    pub(crate) fn new(kind: StepKind, at: Location, layer: Layer, headers: Headers, text: String) -> Step {
         Step {
             kind,
             at,
@@ -289,6 +293,8 @@ impl Step {
             StepKind::Firewall => "FW",
             StepKind::VxlanEncap | StepKind::VxlanDecap => "VXLAN",
             StepKind::VpnEncap | StepKind::VpnDecap => "VPN",
+            StepKind::Mpls => "MPLS",
+            _ if !self.headers.mpls.is_empty() => "MPLS",
             _ if self.headers.vpn.is_some() => "VPN",
             _ if self.headers.vxlan.is_some() => "VXLAN",
             _ if self.headers.arp.is_some() && self.is_nd() => "ND",
@@ -1870,7 +1876,9 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
 
     // Källadressen innan källNAT skrev om den (för svaret tillbaka).
     let orig_src = pkt.src;
+    let sent = sim.steps.len();
     let end = sim.run_path(&fwd, &mut pkt);
+    crate::packetflow_mpls::annotate(t, &fwd.hops, &mut sim.steps, sent);
     let mut delivered = false;
     let mut findings = fwd.findings.clone();
     // Routern som maskerade (källNAT): svaret går först till WAN-adressen.
@@ -1954,7 +1962,10 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                             ..back.nat.clone().unwrap_or_default()
                         });
                     }
-                    sim.run_path(&bt, &mut rep) == PathEnd::Arrived
+                    let sent = sim.steps.len();
+                    let end = sim.run_path(&bt, &mut rep);
+                    crate::packetflow_mpls::annotate(t, &bt.hops, &mut sim.steps, sent);
+                    end == PathEnd::Arrived
                 }
                 Err(e) => {
                     let h = sim.icmp_headers(&rep, None);
@@ -2070,8 +2081,12 @@ pub fn parse_tcpdump_line(line: &str) -> Option<CapturedFrame> {
         vlan,
         ethertype: ETH_IPV4,
     };
-    let mut h = Headers::default();
-    let ttl: u8 = num_after(rest, "ttl ").unwrap_or(0);
+    let mut h = Headers {
+        mpls: crate::packetflow_mpls::labels_in(rest),
+        ..Headers::default()
+    };
+    // Med MPLS har etiketterna egna TTL före IP-huvudets.
+    let ttl: u8 = num_after(rest.split_once("IP (").map_or(rest, |x| x.1), "ttl ").unwrap_or(0);
     if let Some(r) = after(rest, "Request who-has ") {
         let (target, tell) = r.split_once(" tell ")?;
         let sender = tell.split([',', ' ']).next()?;

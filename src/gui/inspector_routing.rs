@@ -30,6 +30,7 @@ pub(super) fn settings(
         n.ns.routing.isis.is_some(),
         n.ns.routing.evpn.is_some(),
         n.ns.routing.pim.is_some(),
+        n.ns.routing.mpls.is_some(),
     ];
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -80,6 +81,14 @@ pub(super) fn settings(
             n.ns.forwarding |= on[5];
             n.ns.routing.pim = defaults.pim.clone().filter(|_| on[5]);
         }
+        if ui
+            .checkbox(&mut on[6], "MPLS")
+            .on_hover_text("Etiketter mellan routrar med LDP, och L3VPN: kunder skilda åt genom operatörens nät.")
+            .changed()
+        {
+            n.ns.forwarding |= on[6];
+            n.ns.routing.mpls = defaults.mpls.clone().filter(|_| on[6]);
+        }
     });
     ospf_settings(ui, n, id, ifaces, router_id);
     bgp_settings(ui, n, id, router_id);
@@ -87,6 +96,7 @@ pub(super) fn settings(
     super::isis_ui::settings(ui, n, id, ifaces);
     bfd_settings(ui, n, id);
     super::evpn_ui::settings(ui, n, id, ifaces);
+    super::mpls_ui::settings(ui, n, id, ifaces);
     super::mcast_ui::pim_settings(ui, n, id, ifaces);
     vrf_settings(ui, n, id, defaults, vrf_ifaces);
 }
@@ -604,7 +614,15 @@ pub(super) fn live_section(
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
-    let protocols: [Protocol; 9] = [
+    let protocols: [Protocol; 10] = [
+        (
+            frr::runs(topo, n, "ldpd"),
+            "MPLS",
+            "MPLS: LDP-grannar, LFIB och VPN-rutter",
+            "ldpd",
+            crate::mpls::show_argv(&n.name),
+            super::mpls_ui::live,
+        ),
         (
             frr::runs(topo, n, "bfdd"),
             "BFD",
@@ -746,7 +764,7 @@ pub(super) fn live_section(
     }
 }
 
-fn table(ui: &mut egui::Ui, id: (&str, NodeId), head: &[&str], rows: Vec<Vec<String>>) {
+pub(super) fn table(ui: &mut egui::Ui, id: (&str, NodeId), head: &[&str], rows: Vec<Vec<String>>) {
     egui::Grid::new(id)
         .num_columns(head.len())
         .striped(true)

@@ -49,8 +49,8 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 9] = [
-    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd",
+pub const DAEMONS: [&str; 10] = [
+    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd",
 ];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
@@ -88,6 +88,9 @@ pub struct Routing {
     /// IS-IS. `None` = av. Se `crate::isis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isis: Option<crate::isis::Isis>,
+    /// MPLS med LDP och L3VPN. Se `crate::mpls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mpls: Option<crate::mpls::Mpls>,
     /// BFD-tiderna för routern. BFD slås på per gränssnitt och granne, se
     /// `crate::bfd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +110,7 @@ impl Routing {
             && self.isis.is_none()
             && self.evpn.is_none()
             && self.pim.is_none()
+            && self.mpls.is_none()
             && !self.has_vrf()
     }
 
@@ -124,6 +128,7 @@ impl Routing {
             self.isis.is_some().then_some("IS-IS"),
             self.evpn.is_some().then_some("EVPN"),
             self.pim.is_some().then_some("PIM"),
+            self.mpls.is_some().then_some("MPLS"),
         ]
         .into_iter()
         .flatten()
@@ -441,11 +446,12 @@ pub fn ospfd_conf(t: &Topology, n: &Node) -> String {
     out
 }
 
-/// EVPN:s loopback annonseras i underlaget av sig själv, i första gränssnittets
+/// EVPN:s och MPLS loopback annonseras i underlaget av sig själv, i första gränssnittets
 /// area.
 fn ospf_loopback(n: &Node, o: &Ospf) -> String {
     let area = o.ifaces.iter().find_map(|i| area_of(&i.area));
-    match (crate::evpn::of(n).and_then(crate::evpn::loopback), area) {
+    let evpn = crate::evpn::of(n).and_then(crate::evpn::loopback);
+    match (evpn.or_else(|| crate::mpls::underlay_loopback(n)), area) {
         (Some(_), Some(area)) => format!("interface lo\n ip ospf area {area}\nexit\n"),
         _ => String::new(),
     }
@@ -487,6 +493,10 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
     }
     if o.default_originate {
         out.push_str(" default-information originate\n");
+    }
+    // Kundens routrar i VRF:en får de andra platsernas nät från BGP.
+    if !vrf.is_empty() && crate::mpls::exports(n, vrf) {
+        out.push_str(" redistribute bgp\n");
     }
     out.push_str("exit\n");
     out
@@ -764,7 +774,7 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if instances.iter().any(|i| i.2.is_some()) {
         out.push(("bgpd", bgpd_conf(t, n)));
-    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n) {
+    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n).or_else(|| crate::mpls::bgpd_conf(n)) {
         out.push(("bgpd", conf));
     }
     if let Some(r) = &n.ns.routing.rip {
@@ -781,6 +791,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if let Some(conf) = crate::pim::conf(t, n) {
         out.push(("pimd", conf));
+    }
+    if let Some(conf) = crate::mpls::ldpd_conf(t, n) {
+        out.push(("ldpd", conf));
     }
     out
 }
@@ -965,7 +978,8 @@ pub fn setup_argv(t: &Topology, n: &Node) -> Vec<String> {
     let secret = vrf::bgp_instances(n)
         .flat_map(|b| &b.neighbors)
         .any(|x| !x.password.is_empty())
-        || n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty());
+        || n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty())
+        || n.ns.routing.mpls.as_ref().is_some_and(|m| !m.password.is_empty());
     let script_name = if secret { SECRET_SETUP_NAME } else { SETUP_NAME };
     let mut a = script_argv(setup_script(), script_name, &n.name);
     for (daemon, conf) in files {
@@ -1328,6 +1342,7 @@ fn protocols(daemons: &[&str]) -> String {
             "ospf6d" => Some("OSPFv3"),
             "bgpd" => Some("BGP"),
             "bfdd" => Some("BFD"),
+            "ldpd" => Some("LDP"),
             "ripd" => Some("RIP"),
             "ripngd" => Some("RIPng"),
             "isisd" => Some("IS-IS"),
@@ -1538,6 +1553,12 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     out.extend(rip_problems(t));
     out.extend(crate::isis::problems(t));
     out.extend(crate::bfd::problems(t));
+    out.extend(
+        crate::mpls::problems(t)
+            .into_iter()
+            .filter(|p| !p.0)
+            .map(|p| (p.1, p.2)),
+    );
     out.extend(
         crate::evpn::problems(t)
             .into_iter()

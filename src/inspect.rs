@@ -117,7 +117,8 @@ fn json_array(json: &str, what: &str) -> Result<Vec<Value>> {
 /// [`crate::vrf::label_routes`] ger dem namn.
 pub fn parse_routes(json: &str) -> Result<Vec<RouteEntry>> {
     let mut out = Vec::new();
-    for r in json_array(json, "routingtabell")? {
+    let json = crate::mpls::fix_route_json(json);
+    for r in json_array(&json, "routingtabell")? {
         let table = Some(jstr(&r, "table"))
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "main".into());
@@ -508,6 +509,7 @@ pub struct LiveState {
     /// IS-IS-grannarna per nod, på samma sätt.
     pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
     pub bfd: BTreeMap<String, Vec<crate::bfd::Session>>,
+    pub mpls: BTreeMap<String, crate::mpls::Live>,
     /// EVPN:s VNI:er, VTEP:ar och MAC-adresser per nod.
     pub evpn: BTreeMap<String, Vec<crate::evpn::VniLive>>,
     /// PIM-läget per router.
@@ -636,6 +638,12 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 .map(|o| crate::pim::parse_show(&o))
                 .unwrap_or_default();
             live.pim.insert(n.name.clone(), pim);
+        }
+        if crate::frr::runs(t, n, "ldpd") {
+            let state = run(&crate::mpls::show_argv(&n.name))
+                .map(|o| crate::mpls::parse_show(&o))
+                .unwrap_or_default();
+            live.mpls.insert(n.name.clone(), state);
         }
         if crate::frr::runs(t, n, "bfdd") {
             let sessions = run(&crate::bfd::show_argv(&n.name))

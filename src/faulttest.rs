@@ -1105,6 +1105,7 @@ fn protocol(daemon: &str) -> &'static str {
         "bgpd" => "BGP",
         "isisd" => "IS-IS",
         "bfdd" => "BFD",
+        "ldpd" => "LDP",
         _ => "RIP",
     }
 }

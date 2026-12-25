@@ -89,6 +89,9 @@ pub struct NodeState {
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
+    /// MPLS: LDP-grannar, etikettabellen och VPN-rutterna.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub mpls: BTreeSet<String>,
     /// BFD-sessionerna: `"granne på gränssnitt: uppe"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub bfd: BTreeSet<String>,
@@ -457,6 +460,34 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                         .map(|g| format!("grupp {} på {}", g.group, g.port)),
                 );
             }
+        }
+        if !s.missing
+            && crate::frr::runs(t, n, "ldpd")
+            && let Ok(out) = run(&crate::mpls::show_argv(&n.name))
+        {
+            let m = crate::mpls::parse_show(&out);
+            s.mpls.extend(
+                m.neighbors
+                    .iter()
+                    .map(|x| format!("LDP-granne {}: {}", x.router_id, x.state)),
+            );
+            s.mpls.extend(m.lfib.iter().map(|x| {
+                format!(
+                    "etikett {} -> {} via {}",
+                    x.in_label,
+                    if x.out_labels.is_empty() {
+                        "bort"
+                    } else {
+                        &x.out_labels
+                    },
+                    x.next
+                )
+            }));
+            s.mpls.extend(
+                m.routes
+                    .iter()
+                    .map(|x| format!("VPN-rutt {} {} {}", x.rd, x.prefix, x.next_hop)),
+            );
         }
         if !s.missing
             && crate::frr::runs(t, n, "bfdd")
@@ -1103,6 +1134,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.isis.difference(&x.isis) {
             d.add(name, format!("IS-IS-granne ny: {new}"));
+        }
+        for gone in x.mpls.difference(&y.mpls) {
+            d.add(name, format!("MPLS borta: {gone}"));
+        }
+        for new in y.mpls.difference(&x.mpls) {
+            d.add(name, format!("MPLS ny: {new}"));
         }
         for gone in x.bfd.difference(&y.bfd) {
             d.add(name, format!("BFD-session borta: {gone}"));

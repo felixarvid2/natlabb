@@ -63,6 +63,9 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(i) = &mut n.ns.routing.isis {
             f(&mut i.password);
         }
+        if let Some(m) = &mut n.ns.routing.mpls {
+            f(&mut m.password);
+        }
         if let Some(c) = &mut n.ns.pppoe {
             f(&mut c.password);
         }
@@ -223,6 +226,7 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             bgp_neighbors,
             vrf_routing,
             isis,
+            mpls,
             dot1x_secret,
             pppoe,
             pppoe_server,
@@ -288,6 +292,10 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
                 let old = n.ns.routing.bgp.iter().flat_map(|b| &b.neighbors);
                 let old = old.clone().find(|o| o.address == x.address.trim());
                 back(&mut x.password, old.map(|o| o.password.as_str()));
+            }
+            if let Some(m) = mpls {
+                let old = n.ns.routing.mpls.as_ref().map(|m| m.password.as_str());
+                back(&mut m.password, old);
             }
             if let Some(control::IsisSet::Config(c)) = isis {
                 let old = n.ns.routing.isis.as_ref().map(|i| i.password.as_str());
@@ -375,6 +383,7 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             pppoe_server,
             ap,
             isis,
+            mpls,
             ..
         } = e
         else {
@@ -420,6 +429,11 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             && let Some(old) = &n.ns.routing.isis
         {
             c.password = old.password.clone();
+        }
+        if let Some(m) = mpls.as_mut().filter(|m| m.password.is_empty())
+            && let Some(old) = &n.ns.routing.mpls
+        {
+            m.password = old.password.clone();
         }
         // Grannar i VRF:er, per VRF.
         for v in vrf_routing.iter_mut().flatten() {
@@ -493,6 +507,9 @@ pub(crate) mod tests {
         let mut isis = crate::isis::Isis::default();
         plant(&mut isis.password);
         t.node_mut(gw).unwrap().ns.routing.isis = Some(isis);
+        let mut mpls = crate::mpls::Mpls::default();
+        plant(&mut mpls.password);
+        t.node_mut(gw).unwrap().ns.routing.mpls = Some(mpls);
         t.node_mut(gw).unwrap().ns.routing.vrfs = vec![crate::vrf::VrfRouting {
             vrf: "kund".into(),
             bgp: Some(crate::frr::Bgp {
@@ -567,7 +584,7 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 14] = [
+        const MASKED: [(&str, &str); 15] = [
             ("ApConfig", "password"),
             ("PppoeAccount", "password"),
             ("PppoeClient", "password"),
@@ -577,6 +594,7 @@ pub(crate) mod tests {
             ("Dot1x", "secret"),
             ("EapLogin", "password"),
             ("Isis", "password"),
+            ("Mpls", "password"),
             ("Service", "community"),
             ("Service", "db_password"),
             ("Service", "ipsec_psk"),
@@ -706,6 +724,9 @@ pub(crate) mod tests {
             }
             if let Some(i) = &m.ns.routing.isis {
                 e["isis"] = serde_json::to_value(i).unwrap();
+            }
+            if let Some(x) = &m.ns.routing.mpls {
+                e["mpls"] = serde_json::to_value(x).unwrap();
             }
             if !m.ns.routing.vrfs.is_empty() {
                 e["vrf_routing"] = serde_json::to_value(&m.ns.routing.vrfs).unwrap();

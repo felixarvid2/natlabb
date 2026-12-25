@@ -18,6 +18,8 @@ mod evpn_ui;
 mod isis_ui;
 #[path = "inspector_mcast.rs"]
 mod mcast_ui;
+#[path = "inspector_mpls.rs"]
+mod mpls_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -789,6 +791,7 @@ fn node_view(
         isis: Some(crate::isis::defaults(topo, node)),
         evpn: Some(crate::evpn::Evpn::default()),
         bfd: None,
+        mpls: Some(crate::mpls::defaults(topo, node)),
         pim: Some(crate::pim::Pim::default()),
         vrfs: Vec::new(),
     };

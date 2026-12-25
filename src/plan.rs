@@ -1575,11 +1575,19 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
     // inte rutterna som planen lagt.
     let mut c = Vec::new();
-    for n in t
+    let routed: Vec<&Node> = t
         .nodes
         .iter()
         .filter(|n| frr::enabled(n) && (sel.node(n.id) || sel.frr.contains(&n.id)))
-    {
+        .collect();
+    // MPLS: kärnmodulerna, och loopbacken och kärnans inställningar före FRR.
+    if routed.iter().any(|n| crate::mpls::of(n).is_some()) {
+        c.extend(crate::mpls::module_argv().into_iter().map(|a| ign(cmd_v(a))));
+    }
+    for n in routed {
+        for a in crate::mpls::plan_argv(t, n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
         c.push(cmd_v(frr::setup_argv(t, n)));
         c.push(in_ns_v(n.netns(), frr::start_argv(t, n)));
     }
@@ -2563,6 +2571,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.routing = n.ns.routing.clone();
                 // Utom EVPN, vars bryggor och loopback byggs med noden.
                 o2.ns.routing.evpn = o.ns.routing.evpn.clone();
+                // Och MPLS-loopbacken, när den byts (annars blir den gamla kvar).
+                let loopback = |n: &Node| crate::mpls::underlay_loopback(n);
+                if loopback(o) != loopback(n) {
+                    o2.ns.routing.mpls = o.ns.routing.mpls.clone();
+                }
                 // keepalived startas om för sig, inte noden.
                 o2.ns.vrrp = n.ns.vrrp.clone();
                 if o.ns.vrrp != n.ns.vrrp {
@@ -2601,7 +2614,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     for n in new
         .nodes
         .iter()
-        .filter(|n| wan::enabled(n) || evpn::of(n).is_some())
+        .filter(|n| wan::enabled(n) || evpn::of(n).is_some() || crate::mpls::of(n).is_some())
     {
         let cables = |t: &Topology| -> Vec<crate::model::Link> {
             t.links_of(n.id)
