@@ -196,7 +196,12 @@ impl Exam {
             };
             tpls.sort_by_key(|t| used(t.id));
             let found = tpls.iter().find_map(|t| {
-                let mut s = scenario::generate(&(t.build)(), Some(kind), rng.next_u64()).ok()?;
+                // Utan slumpade mappnamn, så att samma frö ger samma prov.
+                let mut base = (t.build)();
+                for s in base.nodes.iter_mut().flat_map(|n| &mut n.ns.services) {
+                    s.data_id.clear();
+                }
+                let mut s = scenario::generate(&base, Some(kind), rng.next_u64()).ok()?;
                 // Mallens namn och anteckningar beskriver det fungerande nätet: de följer inte med.
                 s.broken.name = "Provuppdrag".into();
                 s.broken.notes.clear();
@@ -416,6 +421,23 @@ mod tests {
         assert_eq!(a.questions.len(), 10);
         for (x, y) in a.questions.iter().zip(&b.questions) {
             assert_eq!((&x.template, &x.scenario), (&y.template, &y.scenario));
+        }
+        // Även med e-post- och filservrar, som annars får slumpade mappnamn.
+        for seed in 0..40 {
+            let make = || {
+                Exam::generate(cfg(1, 20), seed).unwrap().questions[0]
+                    .scenario
+                    .clone()
+            };
+            let s = make();
+            if s.base
+                .nodes
+                .iter()
+                .any(|n| n.ns.services.iter().any(|x| crate::svcdata::kind(x).is_some()))
+            {
+                assert_eq!(s, make(), "frö {seed}");
+                break;
+            }
         }
         // Alla ämnen går att välja ensamma, och uppdraget är inte löst från början.
         for k in FaultKind::ALL {
