@@ -1044,6 +1044,12 @@ Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre ro
 
 Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 
+### BFD
+
+Utan hjälp märker OSPF inte förrän efter dead-tiden (40 s) och BGP inte förrän efter hold-tiden (180 s) att en granne har slutat svara, om gränssnittet ändå är uppe, till exempel när vägen går genom en switch. BFD (FRR:s `bfdd`) skickar små paket tätt och säger till protokollet på under en sekund. Kryssa i **BFD** på ett OSPF- eller IS-IS-gränssnitt eller en BGP-granne (båda ändar måste ha det). **BFD-tider** ställs per router: standard är 300 ms mellan paketen och 3 missade, alltså ungefär 0,9 s. Live-läget visar sessionerna, hur länge de varit uppe och varför de senast gick ner, ögonblicksbilder jämför dem, och feltestet säger hur lång tid protokollen hade tagit utan BFD. Med `natlabb mcp`: `bfd: true` i `ospf_ifaces`, `bgp_neighbors` eller `isis`, och `bfd` (`interval`, `multiplier`) för tiderna.
+
+Riktigt test (`tests/real_bfd.rs`): porten mot den ena routern spärras i switchen. Utan BFD ligger rutten kvar, med BFD går trafiken genom en tredje router, för OSPF och för BGP. Begränsningar: inga ekopaket eller multihop-BFD, och bara en profil per router.
+
 ## Redundant gateway (VRRP med keepalived)
 
 Två eller fler routrar kan dela en virtuell IP-adress. Datorerna har den som gateway, routern med högst prioritet svarar på den (MASTER), och går den ner tar nästa (BACKUP) över inom några sekunder. Det kräver paketet `keepalived`.

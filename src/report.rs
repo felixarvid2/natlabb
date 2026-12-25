@@ -767,6 +767,33 @@ fn isis(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per router med BFD.
+fn bfd(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3() && crate::bfd::used(n)) {
+        let (interval, multiplier) = crate::bfd::profile(n).timers();
+        let mut on = Vec::new();
+        for (_, o, b) in crate::vrf::instances(n) {
+            let ifaces = o.into_iter().flat_map(|o| &o.ifaces).filter(|i| i.bfd);
+            on.extend(ifaces.filter_map(|i| name(&i.iface)));
+            let peers = b.into_iter().flat_map(|b| &b.neighbors).filter(|x| x.bfd);
+            on.extend(peers.filter_map(|x| addr(&x.address)));
+        }
+        let isis = crate::isis::of(n)
+            .into_iter()
+            .flat_map(|i| &i.ifaces)
+            .filter(|i| i.bfd);
+        on.extend(isis.filter_map(|i| name(&i.iface)));
+        rows.push(vec![
+            n.name.clone(),
+            interval.to_string(),
+            multiplier.to_string(),
+            on.join(", "),
+        ]);
+    }
+    rows
+}
+
 /// En rad per internetlänk, den föredragna först.
 fn uplinks(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -972,6 +999,7 @@ fn routing(o: &mut String, t: &Topology) {
         &["Enhet", "IS-IS-area", "System-id", "Nivå", "Gränssnitt"],
         &isis(t),
     );
+    table(&mut b, &["Enhet", "BFD-tid (ms)", "Missade", "BFD på"], &bfd(t));
     table(
         &mut b,
         &["Enhet", "Internetlänk", "Gateway", "Provmål", "Ordning"],

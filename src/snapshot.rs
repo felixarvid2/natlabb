@@ -89,6 +89,9 @@ pub struct NodeState {
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
+    /// BFD-sessionerna: `"granne på gränssnitt: uppe"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub bfd: BTreeSet<String>,
     /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uplinks: BTreeMap<String, bool>,
@@ -453,6 +456,15 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                         .iter()
                         .map(|g| format!("grupp {} på {}", g.group, g.port)),
                 );
+            }
+        }
+        if !s.missing
+            && crate::frr::runs(t, n, "bfdd")
+            && let Ok(out) = run(&crate::bfd::show_argv(&n.name))
+        {
+            for x in crate::bfd::parse_show(&out) {
+                let state = if x.up { "uppe" } else { "nere" };
+                s.bfd.insert(format!("{} på {}: {state}", x.peer, x.iface));
             }
         }
         if !s.missing
@@ -1091,6 +1103,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.isis.difference(&x.isis) {
             d.add(name, format!("IS-IS-granne ny: {new}"));
+        }
+        for gone in x.bfd.difference(&y.bfd) {
+            d.add(name, format!("BFD-session borta: {gone}"));
+        }
+        for new in y.bfd.difference(&x.bfd) {
+            d.add(name, format!("BFD-session ny: {new}"));
         }
         for (iface, up) in &x.uplinks {
             match y.uplinks.get(iface) {

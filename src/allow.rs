@@ -2968,6 +2968,7 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
             (crate::isis::neighbors_script(), Script::FrrShow),
+            (crate::bfd::show_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
@@ -5180,6 +5181,8 @@ mod tests {
                 sh(crate::frr::neighbors6_vrf_script(), &["natlabb-frr-show", dir]),
                 sh(crate::frr::bgp_summary_vrf_script(), &["natlabb-frr-show", dir]),
                 crate::frr::ripng_status_argv("r1"),
+                crate::bfd::show_argv("r1"),
+                sh(setup, &["natlabb-frr", dir, "bfdd", "aGVq"]),
                 sh(setup, &["natlabb-frr", dir, "ospf6d", "aGVq", "ripngd", "aGVq"]),
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
                 s(sh(
@@ -5198,6 +5201,11 @@ mod tests {
             sh(setup, &["natlabb-frr", dir]),
             sh(stop, &["natlabb-frr-stop", "/run/frr"]),
             sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(crate::bfd::show_script(), &["natlabb-frr-show", "/etc"]),
+            sh(
+                crate::bfd::show_script(),
+                &["natlabb-frr-show", dir, "/etc/shadow"],
+            ),
             sh(
                 crate::frr::neighbors_script(),
                 &["natlabb-frr-show", dir, "show run"],

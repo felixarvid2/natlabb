@@ -788,6 +788,7 @@ fn node_view(
         rip: Some(crate::frr::rip_defaults(topo, node)),
         isis: Some(crate::isis::defaults(topo, node)),
         evpn: Some(crate::evpn::Evpn::default()),
+        bfd: None,
         pim: Some(crate::pim::Pim::default()),
         vrfs: Vec::new(),
     };

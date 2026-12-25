@@ -79,6 +79,9 @@ pub struct IsisIface {
     /// Näten annonseras men inga grannar söks.
     #[serde(default, skip_serializing_if = "no")]
     pub passive: bool,
+    /// BFD mot grannarna på gränssnittet.
+    #[serde(default, skip_serializing_if = "no")]
+    pub bfd: bool,
 }
 
 /// Nivåerna (1, 2) som texten anger. Tomt = båda, fel = `None`.
@@ -210,6 +213,8 @@ pub fn conf(t: &Topology, n: &Node) -> Option<String> {
         }
         if x.passive {
             out.push_str(" isis passive\n");
+        } else if x.bfd {
+            out.push_str(&format!(" isis bfd\n isis bfd profile {}\n", crate::bfd::PROFILE));
         }
         if i.hello > 0 {
             out.push_str(&format!(

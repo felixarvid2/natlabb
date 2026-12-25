@@ -507,6 +507,7 @@ pub struct LiveState {
     pub bgp: BTreeMap<String, Vec<crate::frr::BgpPeer>>,
     /// IS-IS-grannarna per nod, på samma sätt.
     pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
+    pub bfd: BTreeMap<String, Vec<crate::bfd::Session>>,
     /// EVPN:s VNI:er, VTEP:ar och MAC-adresser per nod.
     pub evpn: BTreeMap<String, Vec<crate::evpn::VniLive>>,
     /// PIM-läget per router.
@@ -635,6 +636,12 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 .map(|o| crate::pim::parse_show(&o))
                 .unwrap_or_default();
             live.pim.insert(n.name.clone(), pim);
+        }
+        if crate::frr::runs(t, n, "bfdd") {
+            let sessions = run(&crate::bfd::show_argv(&n.name))
+                .map(|o| crate::bfd::parse_show(&o))
+                .unwrap_or_default();
+            live.bfd.insert(n.name.clone(), sessions);
         }
         if crate::frr::runs(t, n, "isisd") {
             let neighbors = run(&crate::isis::neighbors_argv(&n.name))

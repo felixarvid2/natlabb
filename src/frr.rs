@@ -49,8 +49,8 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 8] = [
-    "zebra", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd",
+pub const DAEMONS: [&str; 9] = [
+    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd",
 ];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
@@ -88,6 +88,10 @@ pub struct Routing {
     /// IS-IS. `None` = av. Se `crate::isis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isis: Option<crate::isis::Isis>,
+    /// BFD-tiderna för routern. BFD slås på per gränssnitt och granne, se
+    /// `crate::bfd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bfd: Option<crate::bfd::Bfd>,
     /// OSPF och BGP i VRF:er (`ospf` och `bgp` ovan gäller den vanliga
     /// tabellen). RIP körs bara i den vanliga.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -161,6 +165,9 @@ pub struct OspfIface {
     /// Nätet annonseras, men inga grannar söks på gränssnittet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passive: bool,
+    /// BFD mot grannarna på gränssnittet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bfd: bool,
 }
 
 /// BGP-inställningarna för en nod.
@@ -196,6 +203,9 @@ pub struct BgpNeighbor {
     /// oftast mot iBGP-grannar).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub next_hop_self: bool,
+    /// BFD mot grannen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bfd: bool,
     /// Lösenord för sessionen (TCP MD5). Tomt = inget. Båda sidor måste ha
     /// samma, se [`crate::bgppol`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -463,6 +473,11 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
         }
         if i.passive {
             out.push_str(" ip ospf passive\n");
+        } else if i.bfd {
+            out.push_str(&format!(
+                " ip ospf bfd\n ip ospf bfd profile {}\n",
+                crate::bfd::PROFILE
+            ));
         }
         out.push_str("exit\n");
     }
@@ -515,6 +530,11 @@ fn ospf6_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
         }
         if i.passive {
             out.push_str(" ipv6 ospf6 passive\n");
+        } else if i.bfd {
+            out.push_str(&format!(
+                " ipv6 ospf6 bfd\n ipv6 ospf6 bfd profile {}\n",
+                crate::bfd::PROFILE
+            ));
         }
         out.push_str("exit\n");
     }
@@ -595,6 +615,12 @@ fn bgp_instance(t: &Topology, n: &Node, b: &Bgp, vrf: &str) -> String {
         let password = bgppol::password(x);
         if !password.is_empty() {
             out.push_str(&format!(" neighbor {a} password {password}\n"));
+        }
+        if x.bfd {
+            out.push_str(&format!(
+                " neighbor {a} bfd\n neighbor {a} bfd profile {}\n",
+                crate::bfd::PROFILE
+            ));
         }
     }
     out.push_str(" address-family ipv4 unicast\n");
@@ -718,6 +744,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
         name = host_name(&n.name)
     );
     let mut out = vec![("zebra", zebra)];
+    if let Some(conf) = crate::bfd::conf(n) {
+        out.push(("bfdd", conf));
+    }
     let instances = vrf::instances(n);
     let ospf_ifaces: Vec<&str> = instances
         .iter()
@@ -1298,6 +1327,7 @@ fn protocols(daemons: &[&str]) -> String {
             "ospfd" => Some("OSPF"),
             "ospf6d" => Some("OSPFv3"),
             "bgpd" => Some("BGP"),
+            "bfdd" => Some("BFD"),
             "ripd" => Some("RIP"),
             "ripngd" => Some("RIPng"),
             "isisd" => Some("IS-IS"),
@@ -1507,6 +1537,7 @@ pub fn problems(t: &Topology) -> Vec<(NodeId, String)> {
     out.extend(bgp_problems(t));
     out.extend(rip_problems(t));
     out.extend(crate::isis::problems(t));
+    out.extend(crate::bfd::problems(t));
     out.extend(
         crate::evpn::problems(t)
             .into_iter()
@@ -1743,6 +1774,7 @@ mod tests {
                 area: "1".into(),
                 cost: 5,
                 passive: true,
+                bfd: false,
             }],
             default_originate: true,
             hello: 2,
