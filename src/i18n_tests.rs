@@ -431,7 +431,8 @@ fn left(s: &str, names: &BTreeSet<String>) -> Option<String> {
                 .filter(|w| !names.contains(*w))
                 .collect::<Vec<_>>()
                 .join(" ");
-            swedish_left(&words)
+            // Småorden i förhandsgranskningen: "rutt … (i pc1)" och "fil …".
+            swedish_left(&words) || l.contains(" (i ") || l.trim_start().starts_with("fil /")
         })
         .collect();
     (!bad.is_empty()).then(|| bad.join("\n"))
@@ -559,7 +560,10 @@ fn varje_mening_far_sin_mall() {
         to_english("pc1 når inte pc2 än. `pc2` har ingen adress att pinga. Ge den en adress först."),
         "pc1 cannot reach pc2 yet. `pc2` has no address to ping. Give it an address first."
     );
-    assert_eq!(to_english("Mall: Brandvägg med DMZ"), "Template: Firewall with DMZ");
+    assert_eq!(
+        to_english("Mall: Brandvägg med DMZ"),
+        "Template: Firewall with DMZ"
+    );
     assert_eq!(
         to_english("  1. [Varning] pc1 har ingen adress. (pc1)"),
         "  1. [Warning] pc1 has no address. (pc1)"

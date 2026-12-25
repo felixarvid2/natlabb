@@ -309,7 +309,10 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
         }
         let args = fits(&p.from, s)?;
         // Mallen gäller en mening längre fram i texten: då finns den första för sig.
-        if matches!(p.from[0], Part::Arg(_)) && args[0].1.contains(". ") {
+        // Bara indrag är inget värde: mallen passar då raden utan indrag.
+        let first = args.first().map_or("", |a| a.1);
+        let blank = !first.is_empty() && first.trim().is_empty();
+        if matches!(p.from[0], Part::Arg(_)) && (first.contains(". ") || blank) {
             return None;
         }
         let to = p.to.iter().map(|x| match x {
@@ -352,7 +355,11 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
         if let Some((text, note)) = s.strip_suffix(')').and_then(|t| t.rsplit_once(" ("))
             && let Some(en) = part(text)
         {
-            let note = part(note).unwrap_or_else(|| note.to_string());
+            // "gränssnitt eth0 (i pc1)": för kort för en mall.
+            let note = match note.strip_prefix("i ") {
+                Some(place) if !place.contains(' ') => format!("in {place}"),
+                _ => part(note).unwrap_or_else(|| note.to_string()),
+            };
             return Some(format!("{en} ({note})"));
         }
     }

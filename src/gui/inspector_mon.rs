@@ -174,7 +174,7 @@ pub(super) fn community_field(ui: &mut egui::Ui, s: &mut Service) {
 /// Fälten för en övervakare.
 pub(super) fn monitor_fields(ui: &mut egui::Ui, s: &mut Service) {
     community_field(ui, s);
-    ui.label(RichText::new(tr("Mål")).strong());
+    ui.label(RichText::new(tr("Mål att övervaka")).strong());
     ui.weak(tr("Adresser till enheter med SNMP-agent."));
     list_edit(ui, &mut s.targets, "10.0.0.1", tr("+ Lägg till mål"));
 }

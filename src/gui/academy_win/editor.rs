@@ -305,7 +305,7 @@ impl Editor {
             });
         }
         ui.separator();
-        ui.label(RichText::new(tr("Mål")).strong());
+        ui.label(RichText::new(tr("Mål för uppgiften")).strong());
         let mut drop = None;
         for (i, g) in task.goals.iter().enumerate() {
             ui.horizontal(|ui| {

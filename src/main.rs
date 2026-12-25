@@ -562,17 +562,17 @@ fn parse_args() -> Cli {
 /// Byter ut hjälptexterna i hela trädet av kommandon mot översättningarna.
 fn translate_help(mut c: clap::Command) -> clap::Command {
     let t = |s: &clap::builder::StyledStr| natlabb::i18n::trl(&s.to_string()).into_owned();
-    if let Some(s) = c.get_about().map(&t) {
+    if let Some(s) = c.get_about().map(t) {
         c = c.about(s);
     }
-    if let Some(s) = c.get_long_about().map(&t) {
+    if let Some(s) = c.get_long_about().map(t) {
         c = c.long_about(s);
     }
     c.mut_args(|mut a| {
-        if let Some(s) = a.get_help().map(&t) {
+        if let Some(s) = a.get_help().map(t) {
             a = a.help(s);
         }
-        if let Some(s) = a.get_long_help().map(&t) {
+        if let Some(s) = a.get_long_help().map(t) {
             a = a.long_help(s);
         }
         let name = a

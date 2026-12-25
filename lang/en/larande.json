@@ -345,7 +345,7 @@
 "Titta på vilka VLAN trunkarna släpper igenom i {owner}.": "Look at which VLANs the trunks let through in {owner}.",
 "Titta på vilka gränssnitt som är passiva i {}.": "Look at which interfaces are passive in {}.",
 "Titta på vilka rutter routrarna har lärt sig av varandra.": "Look at which routes the routers have learned from each other.",
-"Titta på vilken namnserver {cname} använder (nameservers i nodens resolv.conf).": "Look at which name server {cname} uses (nameservers in the node's resolv.conf).",
+"Titta på vilken namnserver {cname} använder (nameservers i nodens resolv.conf).": "Look at which name server {cname} uses (nameservers in the device's resolv.conf).",
 "Titta på zonerna och reglerna i brandväggen {nm}.": "Look at the zones and rules in the firewall {nm}.",
 "Tjänst på fel port": "Service on the wrong port",
 "Trafiken går omvägen genom r3. Varför?": "The traffic takes the detour through r3. Why?",
