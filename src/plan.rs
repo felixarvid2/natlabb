@@ -27,6 +27,7 @@ use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
     VlanMode, Vxlan, is_v6,
 };
+use crate::nat64;
 use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
@@ -1606,6 +1607,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             crate::nat::script(n),
             crate::firewall::script(n),
             pppoe::nft_script(n),
+            nat64::nft_script(n),
         ];
         // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
         if t.ipv6_on(n.id) {
@@ -1619,6 +1621,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
+
+    // NAT64: efter adresserna, så att poolens och prefixets rutter går att lägga.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
+        if let Some(a) = nat64::start_argv(n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("NAT64", c));
 
     // Trådlöst: accesspunkterna först, sedan datorerna.
     let mut c = Vec::new();
@@ -3288,6 +3299,25 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("PPPoE", c));
+
+    // NAT64-översättaren stoppas före namnrymden.
+    let mut c = Vec::new();
+    let mut all = true;
+    let mut any = false;
+    for n in t.nodes.iter().filter(|n| nat64::of(n).is_some()) {
+        any = true;
+        if !dirty(n.id) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(nat64::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &nat64::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", nat64::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("NAT64", c));
 
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();

@@ -18,6 +18,8 @@ mod evpn_ui;
 mod isis_ui;
 #[path = "inspector_mcast.rs"]
 mod mcast_ui;
+#[path = "inspector_nat64.rs"]
+mod nat64_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -1005,6 +1007,7 @@ fn node_view(
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
             wifi::settings(ui, n, id);
+            nat64_ui::settings(ui, n, id);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -1191,6 +1194,7 @@ fn node_view(
     vrrp::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
+    nat64_ui::live_section(ui, topo, id, info, actions);
     wifi::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);

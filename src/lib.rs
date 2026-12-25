@@ -53,6 +53,7 @@ pub mod mlag;
 pub mod model;
 pub mod monitor;
 pub mod nat;
+pub mod nat64;
 pub mod netem;
 pub mod ntp;
 pub mod overview;

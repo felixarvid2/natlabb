@@ -554,6 +554,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                     || d == crate::portsecurity::RUN_PARENT
                     || d == crate::dot1x::RUN_DIR
                     || d == crate::pppoe::RUN_DIR
+                    || d == crate::nat64::RUN_DIR
                     || d == crate::wifi::RUN_DIR
                     || crate::portsecurity::path_ok(d)
                     || resolv_dir_ok(d) =>
@@ -2229,6 +2230,8 @@ fn rm(args: &[String]) -> R {
                     || d == crate::pppoe::RUN_DIR
                     || crate::pppoe::node_dir_ok(d)
                     || crate::pppoe::dir_ok(d)
+                    || d == crate::nat64::RUN_DIR
+                    || crate::nat64::dir_ok(d)
                     || d == crate::wifi::RUN_DIR
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
@@ -2676,6 +2679,9 @@ enum Script {
     PppoeClient,
     PppoeStop,
     PppoeShow,
+    Nat64Start,
+    Nat64Stop,
+    Nat64Show,
     WifiCheck,
     WifiSetup,
     WifiMove,
@@ -2979,6 +2985,9 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::pppoe::client_script(), Script::PppoeClient),
             (crate::pppoe::stop_script(), Script::PppoeStop),
             (crate::pppoe::show_script(), Script::PppoeShow),
+            (crate::nat64::start_script(), Script::Nat64Start),
+            (crate::nat64::stop_script(), Script::Nat64Stop),
+            (crate::nat64::show_script(), Script::Nat64Show),
             (crate::wifi::preflight_script(), Script::WifiCheck),
             (crate::wifi::setup_script(), Script::WifiSetup),
             (crate::wifi::move_script(), Script::WifiMove),
@@ -4135,6 +4144,43 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                     Ok(())
                 }
                 _ => Err("PPPoE-skriptet för tillståndet tar en sidas katalog och loggen".into()),
+            }
+        }
+        Script::Nat64Start => {
+            need_ns(ctx, "NAT64-startskriptet")?;
+            match rest {
+                [n, dir, conf, pool, prefix]
+                    if n == crate::nat64::START_NAME && crate::nat64::dir_ok(dir) =>
+                {
+                    let node = dir.rsplit('/').next().unwrap_or_default();
+                    let (Some(p), Some(a)) =
+                        (crate::nat64::parse_prefix(prefix), crate::nat64::parse_pool(pool))
+                    else {
+                        return Err("NAT64 kräver ett giltigt prefix och en giltig pool".into());
+                    };
+                    let want = crate::services::base64(&crate::nat64::tayga_conf(node, p, a));
+                    if *conf != want
+                        || *prefix != crate::nat64::prefix_text(p)
+                        || *pool != format!("{}/{}", a.0, a.1)
+                    {
+                        return Err("NAT64-konfigurationen är inte den som Nätlabb skriver".into());
+                    }
+                    Ok(())
+                }
+                _ => {
+                    Err("NAT64-startskriptet tar nodens katalog, konfigurationen, poolen och prefixet".into())
+                }
+            }
+        }
+        Script::Nat64Stop => match rest {
+            [n, dir] if n == crate::nat64::STOP_NAME && crate::nat64::dir_ok(dir) => Ok(()),
+            _ => Err("NAT64-stoppskriptet tar en nods katalog".into()),
+        },
+        Script::Nat64Show => {
+            need_ns(ctx, "NAT64-skriptet för tillståndet")?;
+            match rest {
+                [n, dir] if n == crate::nat64::SHOW_NAME && crate::nat64::dir_ok(dir) => Ok(()),
+                _ => Err("NAT64-skriptet för tillståndet tar en nods katalog".into()),
             }
         }
         Script::WifiCheck => match rest {

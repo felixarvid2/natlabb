@@ -588,6 +588,21 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// NAT64: prefixet och poolen per router.
+fn nat64(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let (prefix, (pool, len)) = crate::nat64::config_of(n)?;
+            Some(vec![
+                n.name.clone(),
+                crate::nat64::prefix_text(prefix),
+                format!("{pool}/{len}"),
+            ])
+        })
+        .collect()
+}
+
 /// Accesspunkter och deras trådlösa datorer, utan lösenord.
 fn wifi(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -941,6 +956,7 @@ fn routing(o: &mut String, t: &Topology) {
         &["Enhet", "PPPoE", "Gränssnitt", "Användare", "Adresser"],
         &pppoe(t),
     );
+    table(&mut b, &["Enhet", "NAT64-prefix", "IPv4-pool"], &nat64(t));
     table(
         &mut b,
         &["Accesspunkt", "SSID", "Skydd", "Kanal", "VLAN", "Datorer"],
@@ -1150,6 +1166,13 @@ fn service_details(s: &Service) -> Vec<String> {
     match s.kind {
         ServiceKind::Dns => {
             push("lyssnar på", addr(&s.listen).unwrap_or_default());
+            push(
+                "DNS64",
+                crate::nat64::parse_prefix(&s.dns64)
+                    .filter(|_| !s.dns64.is_empty())
+                    .map(crate::nat64::prefix_text)
+                    .unwrap_or_default(),
+            );
             push("vidarebefordrar till", addrs(&s.forwarders));
             for z in &s.zones {
                 let records: Vec<String> = z

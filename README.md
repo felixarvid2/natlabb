@@ -1131,6 +1131,20 @@ Vägspårningen och paketflödet följer sessionen och säger varför den inte k
 
 Gränser: bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
 
+## NAT64 och DNS64
+
+Datorer med bara IPv6 kan nå servrar med bara IPv4. Det kräver paketet `tayga` (översättningen sker i vanlig användarrymd genom ett TUN-gränssnitt, utan egna kärnmoduler) och `bind9` för DNS64.
+
+- **NAT64** (kryssrutan i routerns inspektor) ger routern gränssnittet `nat64` med `tayga`. Routern behöver IPv6 påslaget, en IPv6-adress mot datorerna, en IPv4-adress mot servrarna och vidarebefordran. Paketen ur IPv4-poolen maskeras bakom routerns vanliga adress, så servrarna behöver ingen rutt tillbaka. **Prefix** är tomt = `fd64:ff9b::/96`, **IPv4-pool** tom = `192.168.255.0/24` (får inte krocka med adresser i labbet).
+- **DNS64** (i en Bind9-servers inställningar) svarar med en IPv6-adress i prefixet för namn som bara har en IPv4-adress. Prefixet måste vara samma som NAT64-routerns.
+- Datorerna har bara IPv6: adress, standardgateway mot routern och namnservern (DNS-servern).
+
+Det välkända prefixet `64:ff9b::/96` går att skriva in, men RFC 6052 förbjuder det för privata IPv4-adresser och `tayga` följer det (även dokumentationsnäten räknas dit), så ritningen varnar.
+
+**NAT64-status** visar om `tayga` kör, paketräknarna och vilka IPv6-datorer som har fått en IPv4-adress (tabellen skrivs då och då). Vägspårningen och paketflödet visar översättningen åt båda hållen. Med `natlabb mcp` sätts det med `set_device` och `nat64` respektive `service_dns64`. Mallen **NAT64 och DNS64** (`natlabb template nat64`) visar det: `ping server.lab.test` från `pc1`.
+
+Gränser: en `tayga` per router, bara /96-prefix, brandväggens zoner gäller inte gränssnittet `nat64`, och IPv4 till IPv6 (servrar med bara IPv6) stöds inte. Riktigt test i `tests/real_nat64.rs`.
+
 ## Routingstabell, ARP och MAC-tabell
 
 Inspektorn för routrar och datorer visar **Routingtabell** och **ARP-tabell**. Routingtabellen har mål, nästa hopp, gränssnitt och källa: ansluten, statisk eller dynamisk. Innan nätet är byggt visas tabellen som ritningen ger, "enligt ritningen".

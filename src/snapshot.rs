@@ -82,6 +82,9 @@ pub struct NodeState {
     /// `"VNI 110: VTEP 10.255.0.12"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub evpn: BTreeSet<String>,
+    /// NAT64: om översättaren kör och vilka IPv6-datorer som har en adress.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub nat64: BTreeSet<String>,
     /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -416,6 +419,17 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             continue;
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
+        if !s.missing
+            && crate::nat64::of(n).is_some()
+            && let Ok(out) = run(&crate::nat64::show_argv(&n.name))
+        {
+            let live = crate::nat64::parse_show(&out);
+            let state = if live.running { "kör" } else { "stoppad" };
+            s.nat64.insert(format!("NAT64 {state}"));
+            for (v6, v4) in live.mappings {
+                s.nat64.insert(format!("{v6} är {v4}"));
+            }
+        }
         if !s.missing
             && crate::evpn::of(n).is_some()
             && let Ok(out) = run(&crate::evpn::show_argv(&n.name))
@@ -1073,6 +1087,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for l in rules_lines("Open vSwitch-flöden", x.flows.iter(), y.flows.iter(), &oa, &ob) {
             d.add(name, l);
+        }
+        for gone in x.nat64.difference(&y.nat64) {
+            d.add(name, format!("NAT64 borta: {gone}"));
+        }
+        for new in y.nat64.difference(&x.nat64) {
+            d.add(name, format!("NAT64 ny: {new}"));
         }
         for gone in x.evpn.difference(&y.evpn) {
             d.add(name, format!("EVPN borta: {gone}"));

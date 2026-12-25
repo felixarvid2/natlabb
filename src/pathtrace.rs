@@ -605,6 +605,8 @@ fn set_device(
         service_records: None,
         service_forwarders: None,
         service_listen: None,
+        nat64: None,
+        service_dns64: None,
         service_backends: None,
         service_algorithm: None,
         service_health_check: None,
@@ -1372,6 +1374,23 @@ impl<'a> Ctx<'a> {
     }
 
     /// Ligger `dst` i ett nät som `n` är direkt ansluten till?
+    /// Har noden bara IPv6-adresser?
+    fn only_v6(&self, n: NodeId) -> bool {
+        let mut all = self
+            .node_ifs(n)
+            .into_iter()
+            .flat_map(|i| self.ifs[i].addrs.iter());
+        self.has_v6(n) && all.all(|a| a.0.is_ipv6())
+    }
+
+    /// Har noden en IPv6-adress som inte är länklokal?
+    fn has_v6(&self, n: NodeId) -> bool {
+        self.node_ifs(n)
+            .into_iter()
+            .flat_map(|i| self.ifs[i].addrs.iter())
+            .any(|a| matches!(a.0, IpAddr::V6(a) if !a.is_unicast_link_local()))
+    }
+
     fn net_of_node(&self, n: NodeId, dst: IpAddr) -> bool {
         self.node_ifs(n)
             .iter()
@@ -1970,6 +1989,8 @@ struct Walk {
     src_now: Option<IpAddr>,
     /// VRF:en paketet är i just nu (tom = den vanliga tabellen).
     vrf: String,
+    /// Routern som översatte paketet från IPv6 till IPv4 (NAT64), om någon.
+    nat64: Option<NodeId>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2215,12 +2236,13 @@ impl<'a> Ctx<'a> {
             src_ip: None,
             src_now: None,
             vrf: vrf.unwrap_or_else(|| self.start_vrf(start, dst)),
+            nat64: None,
         };
         let mut cur = start;
         let mut prev: Option<NodeId> = None;
         let mut in_name = String::new();
         let mut dst = dst;
-        let v6 = dst.is_ipv6();
+        let mut v6 = dst.is_ipv6();
         // En portvidarebefordran skriver bara om målet en gång.
         let mut translated = false;
         let mut ttl = 32;
@@ -2454,6 +2476,26 @@ impl<'a> Ctx<'a> {
             } else {
                 None
             };
+            // NAT64: målet i prefixet blir IPv4-adressen i det, och källan
+            // en adress ur routerns pool (och sedan den utgående adressen).
+            let mut translating = false;
+            if cur != start
+                && w.nat64.is_none()
+                && let IpAddr::V6(d) = dst
+                && let Some((prefix, _)) = self.t.node(cur).and_then(crate::nat64::config_of)
+                && let Some(v4) = crate::nat64::extract(prefix, d)
+            {
+                nat_note = format!("NAT64 {d} -> {v4}");
+                nat = Some(Nat {
+                    src: None,
+                    dst: Some(v4.into()),
+                    port: 0,
+                });
+                dst = v4.into();
+                v6 = false;
+                w.nat64 = Some(cur);
+                translating = true;
+            }
             let (rts, bad) = self.routes(cur);
             let best = rts
                 .iter()
@@ -2556,6 +2598,17 @@ impl<'a> Ctx<'a> {
                     w.stopped = Some(cur);
                     return w;
                 }
+            }
+            // Ett översatt paket maskeras bakom routerns adress på utgången.
+            if translating && let Some(out) = first_v4(&self.ifs[e].addrs) {
+                let out = IpAddr::V4(out);
+                if let Some(old) = w.src_now {
+                    nat_note = format!("{nat_note}, källa {old} -> {out}");
+                }
+                if let Some(n) = &mut nat {
+                    n.src = Some(out);
+                }
+                w.src_now = Some(out);
             }
             // KällNAT (masquerade) ut genom WAN: källadressen blir WAN-adressen.
             if let Some(wan_ip) = self.masquerade(cur, e, v6) {
@@ -3991,8 +4044,20 @@ fn trace_with(
         );
     }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
-    let dst: IpAddr = to_ip.parse()?;
+    let mut dst: IpAddr = to_ip.parse()?;
+    let mut to_ip = to_ip;
     let ctx = Ctx::new(t, live);
+    // En dator med bara IPv6 når en server med bara IPv4 på namn: DNS64 ger
+    // adressen i NAT64-prefixet.
+    if to.trim().parse::<IpAddr>().is_err()
+        && let IpAddr::V4(v4) = dst
+        && t.nodes.iter().any(|n| crate::nat64::of(n).is_some())
+        && ctx.only_v6(from)
+        && to_node.is_some_and(|n| !ctx.has_v6(n))
+    {
+        dst = crate::nat64::embed(crate::nat64::lab_prefix(t), v4).into();
+        to_ip = dst.to_string();
+    }
     let mut walk = ctx.walk(from, dst, to_node, established, None);
     let mut findings = std::mem::take(&mut walk.findings);
     let mut hops = std::mem::take(&mut walk.hops);
@@ -4015,6 +4080,18 @@ fn trace_with(
         }
         if let Some(at) = back.stopped {
             outcome = Outcome::Stopped { at };
+        }
+        // Efter NAT64 går svaret till routern, som översätter tillbaka och
+        // skickar det med IPv6 till den som frågade.
+        if let (Some(router), Some(orig)) = (walk.nat64, walk.src_ip) {
+            let back = ctx.walk(router, orig, Some(from), true, None);
+            for mut f in back.findings {
+                f.message = format!("Svarsvägen: {}", f.message);
+                findings.push(f);
+            }
+            if let Some(at) = back.stopped {
+                outcome = Outcome::Stopped { at };
+            }
         }
     }
     // Med VRF kan samma adress finnas på flera enheter.
@@ -4519,6 +4596,7 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
                 src_ip: None,
                 src_now: None,
                 vrf: String::new(),
+                nat64: None,
             };
             ctx.no_segment(&mut w, i);
             out.extend(w.findings);

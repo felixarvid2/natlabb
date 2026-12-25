@@ -1228,9 +1228,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) EVPN med distribuerad gateway.
   Samma gatewayadress och MAC i varje leaf, symmetrisk routing med ett L3VNI per VRF, och ARP-dämpning (`neigh_suppress`).
   En flyttad dator behåller sin gateway. Bygger på `src/evpn.rs`. Mall eller ett val i mallen `spineleaf`.
-- [ ] (claimed: claude) NAT64 och DNS64.
+- [x] NAT64 och DNS64.
   NAT64 i en router med `tayga` (inga egna kärnmoduler) och DNS64 i Bind9 (`dns64`). Prefix `64:ff9b::/96` eller ett eget.
   En dator med bara IPv6 når en server med bara IPv4 på namn. Paketflödet visar översättningen. Mall `nat64`.
+  Klart: `ns.nat64` och `src/nat64.rs` (`tayga` i routerns namnrymd, maskering av poolen bakom routern), `dns64` på
+  Bind9, vägspårning och paketflöde med översättningen, inspektor med status, rapport, ögonblicksbild, MCP
+  (`nat64`, `service_dns64`) och mallen `nat64`. Förvalt prefix är `fd64:ff9b::/96`: `tayga` nekar `64:ff9b::/96` för
+  privata adresser (RFC 6052), och ritningen varnar. Begränsningar: bara /96, en översättare per router,
+  brandväggszonerna gäller inte gränssnittet `nat64`, adresstabellen i liveinfon skrivs av `tayga` då och då.
+  Riktigt test `tests/real_nat64.rs` kördes i VM (kärna 6.8 och 7.0).
 - [ ] (claimed: claude) Nätverksstart (PXE) för virtuella maskiner.
   DHCP-servern får startfil och TFTP-rot (`dnsmasq`), med iPXE och ett val av avbild. En VM kan sättas att starta från nätet, med
   kärna och initrd från värddatorn eller en liten inbyggd testavbild. Inget laddas ner utan att användaren väljer det. Riktigt

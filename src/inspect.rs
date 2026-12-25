@@ -509,6 +509,8 @@ pub struct LiveState {
     pub isis: BTreeMap<String, Vec<crate::isis::Neighbor>>,
     /// EVPN:s VNI:er, VTEP:ar och MAC-adresser per nod.
     pub evpn: BTreeMap<String, Vec<crate::evpn::VniLive>>,
+    /// NAT64-översättaren per router.
+    pub nat64: BTreeMap<String, crate::nat64::Live>,
     /// PIM-läget per router.
     pub pim: BTreeMap<String, crate::pim::PimLive>,
     /// IGMP snooping per switch med egna inställningar.
@@ -618,6 +620,16 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             }
         }
         live.ipsec.insert(n.name.clone(), v);
+    }
+    for n in t.nodes.iter().filter(|n| crate::nat64::of(n).is_some()) {
+        let Some(ns) = n.netns() else { continue };
+        if live.missing_ns.iter().any(|m| m == ns) {
+            continue;
+        }
+        let state = run(&crate::nat64::show_argv(&n.name))
+            .map(|o| crate::nat64::parse_show(&o))
+            .unwrap_or_default();
+        live.nat64.insert(n.name.clone(), state);
     }
     for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
         let Some(ns) = n.netns() else { continue };

@@ -1367,7 +1367,25 @@ impl<'a> Sim<'a> {
                 if let Some(d) = nat.dst {
                     pkt.dst = d;
                 }
-                if pkt.src != old_src && !pkt.req && nat.port != 0 {
+                if pkt.dst.is_ipv6() != old_dst.is_ipv6() {
+                    let back = if pkt.req { "" } else { " tillbaka" };
+                    let (from, to) = if old_dst.is_ipv6() {
+                        ("IPv6", "IPv4")
+                    } else {
+                        ("IPv4", "IPv6")
+                    };
+                    self.push(Step::new(
+                        StepKind::Nat,
+                        Location::Node(cur),
+                        Layer::L3,
+                        self.icmp_headers(pkt, None),
+                        format!(
+                            "{cname} översätter{back} (NAT64): {from}-paketet {old_src} -> {old_dst} blir \
+                             {to}-paketet {} -> {}.",
+                            pkt.src, pkt.dst
+                        ),
+                    ));
+                } else if pkt.src != old_src && !pkt.req && nat.port != 0 {
                     self.push(Step::new(
                         StepKind::Nat,
                         Location::Node(cur),

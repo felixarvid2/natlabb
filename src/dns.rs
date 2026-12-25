@@ -425,6 +425,8 @@ fn named_conf(n: &Node, index: usize) -> String {
         v4 = v4,
         v6 = v6
     );
+    let dns64 = Some(s.dns64.as_str()).filter(|p| !p.trim().is_empty());
+    out.push_str(&crate::nat64::dns64_conf(dns64));
     let fwd = forwarders(s);
     if !fwd.is_empty() {
         out.push_str(&format!("    forwarders {{ {}; }};\n", fwd.join("; ")));

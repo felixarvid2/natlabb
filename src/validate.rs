@@ -150,6 +150,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
                 link: None,
             }),
     );
+    out.extend(
+        crate::nat64::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     let multicast = crate::mcast::problems(t)
         .into_iter()
         .chain(crate::pim::problems(t));
