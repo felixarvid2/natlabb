@@ -767,6 +767,64 @@ fn isis(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per MPLS-router.
+fn mpls(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let m = n.ns.routing.mpls.as_ref()?;
+            let ifaces: Vec<String> = m.ifaces.iter().filter_map(|i| name(i)).collect();
+            let vrfs: Vec<String> = m
+                .vrfs
+                .iter()
+                .filter_map(|v| {
+                    let rd = Some(v.rd.trim()).filter(|x| crate::mpls::rd_ok(x));
+                    Some(format!("{} ({})", name(&v.vrf)?, rd.unwrap_or("-")))
+                })
+                .collect();
+            Some(vec![
+                n.name.clone(),
+                addr(&m.loopback).unwrap_or_default(),
+                ifaces.join(", "),
+                m.peers
+                    .iter()
+                    .filter_map(|p| addr(p))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                vrfs.join(", "),
+                if m.password.is_empty() { "nej" } else { "ja" }.into(),
+            ])
+        })
+        .collect()
+}
+
+/// En rad per router med BFD.
+fn bfd(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.is_l3() && crate::bfd::used(n)) {
+        let (interval, multiplier) = crate::bfd::profile(n).timers();
+        let mut on = Vec::new();
+        for (_, o, b) in crate::vrf::instances(n) {
+            let ifaces = o.into_iter().flat_map(|o| &o.ifaces).filter(|i| i.bfd);
+            on.extend(ifaces.filter_map(|i| name(&i.iface)));
+            let peers = b.into_iter().flat_map(|b| &b.neighbors).filter(|x| x.bfd);
+            on.extend(peers.filter_map(|x| addr(&x.address)));
+        }
+        let isis = crate::isis::of(n)
+            .into_iter()
+            .flat_map(|i| &i.ifaces)
+            .filter(|i| i.bfd);
+        on.extend(isis.filter_map(|i| name(&i.iface)));
+        rows.push(vec![
+            n.name.clone(),
+            interval.to_string(),
+            multiplier.to_string(),
+            on.join(", "),
+        ]);
+    }
+    rows
+}
+
 /// En rad per internetlänk, den föredragna först.
 fn uplinks(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -971,6 +1029,19 @@ fn routing(o: &mut String, t: &Topology) {
         &mut b,
         &["Enhet", "IS-IS-area", "System-id", "Nivå", "Gränssnitt"],
         &isis(t),
+    );
+    table(&mut b, &["Enhet", "BFD-tid (ms)", "Missade", "BFD på"], &bfd(t));
+    table(
+        &mut b,
+        &[
+            "Enhet",
+            "Loopback",
+            "LDP-gränssnitt",
+            "PE-grannar",
+            "VRF (RD)",
+            "Lösenord",
+        ],
+        &mpls(t),
     );
     table(
         &mut b,

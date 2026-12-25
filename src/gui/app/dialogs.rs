@@ -260,20 +260,7 @@ impl App {
                 }
                 Help::Keys => {
                     egui::Grid::new("keys_grid").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                        for (k, d) in [
-                            ("Ctrl+N", "Nytt nät"),
-                            ("Ctrl+O", "Öppna"),
-                            ("Ctrl+S", "Spara"),
-                            ("Ctrl+Z", "Ångra"),
-                            ("Ctrl+Y / Ctrl+Skift+Z", "Gör om"),
-                            ("F5", "Bygg nätet"),
-                            ("Ctrl+J", "Öppna eller stäng AI-assistenten"),
-                            ("Enter / Skift+Enter", "Skicka till assistenten / ny rad"),
-                            ("Dubbelklick på enhet", "Öppna konsol"),
-                            ("Högerklick", "Fler val (terminal, ping, fångst ...)"),
-                            ("Upp / Ner i konsolen", "Bläddra i kommandohistoriken"),
-                            ("Ctrl+C i konsolen", "Avbryt kommandot"),
-                        ] {
+                        for (k, d) in crate::actions::key_help() {
                             ui.label(RichText::new(k).monospace());
                             ui.label(d);
                             ui.end_row();

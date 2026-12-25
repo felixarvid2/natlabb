@@ -173,6 +173,9 @@ pub enum Edit {
         bridged: Option<bool>,
         /// IPv6 av sig självt: `off`, `slaac` eller `dhcp6`.
         auto6: Option<Auto6>,
+        /// Fri text om porten; tom tar bort den. Påverkar inte bygget.
+        #[serde(default)]
+        description: Option<String>,
         /// Bara för en port i en switch: port security på (sant) eller av
         /// (falskt). De andra port security-fälten slår också på den.
         port_security: Option<bool>,
@@ -237,6 +240,13 @@ pub enum Edit {
         /// Bara för en nod med egen namnrymd: internetlänkar med hälsokontroll.
         /// En tom länklista tar bort dem.
         wan: Option<crate::wan::Wan>,
+        /// MPLS med L3VPN. Tom loopback stänger av.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mpls: Option<crate::mpls::Mpls>,
+        /// BFD-tiderna i routern (FRR bfdd). BFD slås på per OSPF-gränssnitt,
+        /// BGP-granne eller IS-IS-gränssnitt med fältet `bfd`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bfd: Option<crate::bfd::Bfd>,
         /// Regler för policybaserad routing. Ersätter listan.
         policy: Option<Vec<crate::wan::PolicyRule>>,
         /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
@@ -629,10 +639,21 @@ pub enum Request {
         #[serde(default)]
         b: Option<String>,
     },
+    /// Gör en ritning av Cisco-inställningar. Användaren godkänner innan den
+    /// ersätter ritningen.
+    ImportCisco { configs: Vec<CiscoConfig> },
     /// Sätt ritningen som den var i bilden. Användaren godkänner först.
     SnapshotRestore { name: String },
     /// Ritningen som en containerlab-fil eller Ansible-filer (`message`), utan hemligheter.
     Export { format: ExportFormat },
+}
+
+/// En fil till [`Request::ImportCisco`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CiscoConfig {
+    #[serde(default)]
+    pub name: String,
+    pub config: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1065,6 +1086,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vlan,
             bridged,
             auto6,
+            description,
             port_security,
             port_security_max_macs,
             port_security_allowed,
@@ -1293,6 +1315,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
+            if let Some(d) = description {
+                ep.iface.description = d.chars().filter(|c| !c.is_control()).take(80).collect();
+                parts.push("beskrivning".to_string());
+            }
             if let Some(v) = vrf {
                 ep.iface.vrf = v.trim().to_string();
                 parts.push(if ep.iface.vrf.is_empty() {
@@ -1427,6 +1453,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             policy,
             isis,
             evpn,
+            bfd,
+            mpls,
             pim,
             multicast,
             gateway,
@@ -2084,6 +2112,44 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if let Some(m) = mpls
+                && !m.loopback.is_empty()
+            {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!("mpls gäller en router med egen namnrymd, inte {}.", kind.label());
+                }
+                if crate::mpls::loopback(m).is_none() {
+                    bail!("mpls.loopback ska vara en IPv4-adress.");
+                }
+                if m.peers.iter().any(|p| p.parse::<std::net::Ipv4Addr>().is_err()) {
+                    bail!("mpls.peers ska vara IPv4-adresser.");
+                }
+                if !crate::mpls::password_ok(&m.password) {
+                    bail!("mpls.password får bara ha synliga ASCII-tecken utan blanksteg.");
+                }
+                if m.ifaces.iter().any(|i| !crate::frr::iface_name_ok(i)) {
+                    bail!("Ogiltigt gränssnittsnamn i mpls.");
+                }
+                let rd = |x: &String| crate::mpls::rd_ok(x);
+                if m.vrfs
+                    .iter()
+                    .any(|v| !rd(&v.rd) || !v.import.iter().chain(&v.export).all(rd))
+                {
+                    bail!("mpls.vrfs behöver rd (och rt) skrivna som 65000:1.");
+                }
+            }
+            if let Some(b) = bfd {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!(
+                        "bfd gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                let interval = crate::bfd::MIN_INTERVAL..=crate::bfd::MAX_INTERVAL;
+                if (b.interval != 0 && !interval.contains(&b.interval)) || b.multiplier == 1 {
+                    bail!("bfd: interval ska vara 0 eller 50-60000 ms och multiplier 0 eller minst 2.");
+                }
             }
             if let Some(e) = evpn
                 && !e.loopback.is_empty()
@@ -2931,6 +2997,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.routes.retain(|r| r.vrf.is_empty());
                 n.ns.routes.extend(list.iter().cloned());
                 parts.push("VRF-rutter".into());
+            }
+            if let Some(m) = mpls {
+                if m.loopback.is_empty() {
+                    n.ns.routing.mpls = None;
+                    parts.push("MPLS av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    n.ns.routing.mpls = Some(m.clone());
+                    parts.push("MPLS".into());
+                }
+            }
+            if let Some(b) = bfd {
+                n.ns.routing.bfd = (*b != crate::bfd::Bfd::default()).then_some(*b);
+                parts.push(format!("BFD-tider {} ms", b.timers().0));
             }
             if let Some(e) = evpn {
                 if e.loopback.is_empty() {

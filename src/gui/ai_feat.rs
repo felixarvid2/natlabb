@@ -14,6 +14,8 @@ pub(super) struct Approval {
     lines: Vec<String>,
     /// En ögonblicksbild att återställa i stället för ändringar.
     restore: Option<String>,
+    /// En importerad ritning att byta till.
+    import: Option<Box<crate::cisco_import::Import>>,
 }
 
 fn reply(p: Option<Pending>, r: Response) {
@@ -65,6 +67,7 @@ impl App {
             reason,
             lines,
             restore: None,
+            import: None,
         });
     }
 
@@ -87,7 +90,69 @@ impl App {
             reason,
             lines,
             restore: None,
+            import: None,
         });
+    }
+
+    /// En AI vill ersätta ritningen med Cisco-inställningar. Utifrån: användaren
+    /// godkänner, och inget byggs förrän hen har tittat.
+    pub(super) fn cisco_request(&mut self, p: Pending) {
+        let Request::ImportCisco { configs } = p.request.clone() else {
+            return;
+        };
+        if self.acad.win.exam_active() {
+            return p.reply(resp(false, "Avsluta eller avbryt provet först."));
+        }
+        let files: Vec<(String, String)> = configs.into_iter().map(|c| (c.name, c.config)).collect();
+        let import = match crate::cisco_import::import(&files) {
+            Ok(i) => i,
+            Err(e) => return p.reply(resp(false, format!("{e:#}"))),
+        };
+        // Assistenten har redan frågat i panelen.
+        if !matches!(p.origin, control::Origin::External(_)) || self.prefs.ai_auto_apply {
+            let r = self.cisco_apply(import);
+            return p.reply(r);
+        }
+        self.feat_event_ai_waiting();
+        let mut lines = vec![format!(
+            "{} enheter och {} kablar ersätter ritningen",
+            import.topo.nodes.len(),
+            import.topo.links.len()
+        )];
+        lines.extend(import.report.lines());
+        self.ai.approvals.push_back(Approval {
+            pending: Some(p),
+            edits: Vec::new(),
+            reason: "Importera Cisco-konfiguration.".into(),
+            lines,
+            restore: None,
+            import: Some(Box::new(import)),
+        });
+    }
+
+    fn cisco_apply(&mut self, i: crate::cisco_import::Import) -> Response {
+        if self.mode == Mode::Direct {
+            self.mode = Mode::Manual;
+            self.pending_since = None;
+        }
+        let report = i.report.lines();
+        let data = serde_json::to_value(&i.topo).unwrap_or_default();
+        self.topo = i.topo;
+        self.feat.from_ai = true;
+        self.last_edit = None;
+        self.want_fit = true;
+        self.canvas.selection = Selection::None;
+        for line in &report {
+            self.bottom.push_log(format!("Import: {line}"), LogStatus::Info);
+        }
+        Response {
+            ok: true,
+            message: format!(
+                "Ritningen är importerad och kan ångras. Direktbygget är avslaget.\n{}",
+                report.join("\n")
+            ),
+            data,
+        }
     }
 
     /// En extern AI vill återställa en ögonblicksbild: användaren får godkänna.
@@ -99,6 +164,7 @@ impl App {
             reason: format!("Återställ ritningen till ögonblicksbilden \"{name}\"."),
             lines,
             restore: Some(name),
+            import: None,
         });
     }
 
@@ -191,9 +257,12 @@ impl App {
                 });
             });
         if let Some(ok) = decision
-            && let Some(a) = self.ai.approvals.pop_front()
+            && let Some(mut a) = self.ai.approvals.pop_front()
         {
-            if ok && let Some(name) = &a.restore {
+            if ok && let Some(import) = a.import.take() {
+                let r = self.cisco_apply(*import);
+                reply(a.pending, r);
+            } else if ok && let Some(name) = &a.restore {
                 reply(a.pending, self.snapshot_restore_reply(name));
             } else if ok {
                 self.ai_apply(a.pending, a.edits, a.lines, &a.reason, false);

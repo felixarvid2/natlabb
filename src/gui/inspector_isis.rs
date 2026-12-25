@@ -84,13 +84,14 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         }
     }
     egui::Grid::new(("isis_ifaces", id))
-        .num_columns(4)
+        .num_columns(5)
         .spacing([6.0, 4.0])
         .show(ui, |ui| {
             ui.weak("Gränssnitt");
             ui.weak("Nivå");
             ui.weak("Metrik");
             ui.weak("Passivt");
+            ui.weak("BFD");
             ui.end_row();
             for name in &names {
                 let at = i.ifaces.iter().position(|x| &x.iface == name);
@@ -113,6 +114,8 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                     ui.add(super::routing::auto(&mut x.metric, isis::MAX_METRIC, "10"));
                     ui.checkbox(&mut x.passive, "")
                         .on_hover_text("Nätet annonseras, men inga grannar söks här.");
+                    ui.checkbox(&mut x.bfd, "")
+                        .on_hover_text("Upptäck avbrott på under en sekund. Båda ändar måste ha BFD.");
                 }
                 ui.end_row();
             }

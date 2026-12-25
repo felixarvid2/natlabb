@@ -64,6 +64,7 @@ mod jobs;
 mod keyboard;
 mod menu;
 mod overview;
+mod palette;
 mod panel_actions;
 mod persistence;
 mod report_export;
@@ -227,6 +228,7 @@ impl eframe::App for App {
         self.inspector_actions(&ctx, ins_actions);
         self.bottom_actions(bottom_actions);
         self.dialogs(&ctx);
+        self.palette_window(&ctx);
         self.academy_dialogs(&ctx);
         self.tx_dialogs(&ctx);
         self.journal_window(&ctx);

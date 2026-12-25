@@ -14,7 +14,8 @@ use crate::control::{self, ControlServer, Origin, Response};
 fn args() -> Value {
     json!({"device": "db", "from": "a", "to": "b", "iface": "eth0", "reason": "prov",
         "edits": [{"op": "auto_address"}], "command": "ip -br addr", "action": "start",
-        "format": "containerlab", "name": "bild", "a": "bild", "faults": ["switch sw"], "between": ["a,b"]})
+        "format": "containerlab", "name": "bild", "a": "bild", "faults": ["switch sw"], "between": ["a,b"],
+        "configs": [{"config": "hostname r1\n"}]})
 }
 
 #[test]

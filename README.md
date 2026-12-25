@@ -1044,6 +1044,20 @@ Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre ro
 
 Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 
+### BFD
+
+Utan hjälp märker OSPF inte förrän efter dead-tiden (40 s) och BGP inte förrän efter hold-tiden (180 s) att en granne har slutat svara, om gränssnittet ändå är uppe, till exempel när vägen går genom en switch. BFD (FRR:s `bfdd`) skickar små paket tätt och säger till protokollet på under en sekund. Kryssa i **BFD** på ett OSPF- eller IS-IS-gränssnitt eller en BGP-granne (båda ändar måste ha det). **BFD-tider** ställs per router: standard är 300 ms mellan paketen och 3 missade, alltså ungefär 0,9 s. Live-läget visar sessionerna, hur länge de varit uppe och varför de senast gick ner, ögonblicksbilder jämför dem, och feltestet säger hur lång tid protokollen hade tagit utan BFD. Med `natlabb mcp`: `bfd: true` i `ospf_ifaces`, `bgp_neighbors` eller `isis`, och `bfd` (`interval`, `multiplier`) för tiderna.
+
+Riktigt test (`tests/real_bfd.rs`): porten mot den ena routern spärras i switchen. Utan BFD ligger rutten kvar, med BFD går trafiken genom en tredje router, för OSPF och för BGP. Begränsningar: inga ekopaket eller multihop-BFD, och bara en profil per router.
+
+### MPLS med L3VPN
+
+Så här håller en operatör sina kunder isär. **P**-routrarna inne i nätet och **PE**-routrarna i kanten delar ut etiketter till varandra med LDP (FRR:s `ldpd`) ovanpå OSPF eller IS-IS. Varje PE har kundens VRF med en RD och route targets, och PE-routrarna byter kundernas rutter med VPNv4 i iBGP. Ett paket får två etiketter: den yttre tar det till den andra PE:n och den inre säger vilken kund det hör till, så två kunder kan ha samma adresser.
+
+Kryssa i **MPLS** i routerns routingdel och ange en loopback-adress och kärnnätets gränssnitt. I en PE anger du också de andra PE-routrarnas loopbackar och en rad per kund (VRF, RD och vid behov import och export). Sätt MTU 1508 på kärnnätets länkar, annars får kundens paket på 1500 byte inte plats. Paketflödet visar var etiketterna sätts på, byts och tas bort, och en observerad ping visar numren. Live-läget visar LDP-grannarna, etikettabellen (LFIB) och VPN-rutterna. Med `natlabb mcp`: fältet `mpls`. Mallen **MPLS L3VPN för två kunder** har två kunder med samma adresser.
+
+Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), bara IPv4, ingen TE eller segment routing, ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+
 ## Redundant gateway (VRRP med keepalived)
 
 Två eller fler routrar kan dela en virtuell IP-adress. Datorerna har den som gateway, routern med högst prioritet svarar på den (MASTER), och går den ner tar nästa (BACKUP) över inom några sekunder. Det kräver paketet `keepalived`.
@@ -1360,6 +1374,24 @@ natlabb export ansible lab.json -o ansible/      # inventory.yml, playbook.yml, 
 
 AI-verktyget `natlabb_export` ger samma filer som text, utan lösenord.
 
+## Importera Cisco-konfiguration
+
+**Arkiv → Importera Cisco-konfiguration…** gör en ritning av en eller flera `show running-config` (IOS och IOS-XE). Skriv en sökväg per rad; flera enheter får stå i samma fil, och en mapp tar med sina `.txt`-, `.cfg`-, `.conf`- och `.log`-filer. Lägg gärna till `show cdp neighbors detail` eller `show lldp neighbors detail`, så blir kablarna säkrare.
+
+```sh
+natlabb import-cisco R1.cfg SW1.cfg -o lab.json   # skriver inte över; rapporten på stderr
+```
+
+AI-verktyget `natlabb_import_cisco` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
+
+**Det här tas med:** gränssnitt och beskrivningar, VLAN, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+
+**Så blir enheterna:** en switch som routar (L3-switch) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Cisconamnet står i portens beskrivning.
+
+**Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
+
+**Gränser:** bara IPv4-delen av BGP, inga ACL:er, route-maps eller zonbrandväggar, inga VRF:er utöver det kommandoraden själv förstår och inga VLAN-namn. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -1426,6 +1458,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
+| l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
 
 ## Egna skript och nät som redan finns
 
@@ -1533,7 +1566,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 31 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 32 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1658,6 +1691,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `shutdown` | config-if | båda | Stäng av porten |
 | `no shutdown` | config-if | båda | Slå på porten |
 | `mtu <num>` | config-if | båda | MTU i byte |
+| `description <line>` | config-if | båda | Text om porten |
+| `no description` | config-if | båda | Ta bort texten |
 | `vrf forwarding <name>` | config-if | router | Lägg gränssnittet i en VRF |
 | `ip vrf forwarding <name>` | config-if | router | Lägg gränssnittet i en VRF |
 | `no vrf forwarding` | config-if | router | Tillbaka till den vanliga tabellen |
@@ -1666,6 +1701,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip helper-address <ip>` | config-if | router | Skicka DHCP vidare till servern |
 | `no ip helper-address <ip>` | config-if | router | Sluta skicka DHCP vidare |
 | `ip ospf cost <num>` | config-if | router | Kostnad i OSPF |
+| `ip ospf hello-interval <num>` | config-if | router | Hello-tid (gäller hela routern) |
 | `ip ospf <num> area <host>` | config-if | router | Gränssnittet i en OSPF-area |
 | `ip nat {inside\|outside}` | config-if | router | Behövs inte: se ip nat inside source |
 | `switchport mode {access\|trunk}` | config-if | switch | Access- eller trunkport |
@@ -1789,7 +1825,9 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 
 Nätet finns kvar när programmet stängs. Stängning river inte nätet. Använd **Töm** eller **Riv** för att ta bort det.
 
-Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel.
+Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel. Alla kortkommandon står under **Hjälp, Kortkommandon**.
+
+**Kommandopaletten** (Ctrl+K, eller Hjälp, Kommandopalett) är en sökruta med allt i menyerna, alla mallar och ritningens enheter (**Gå till** markerar enheten och flyttar dit ritytan). Sökningen bryr sig inte om stora bokstäver eller å, ä och ö, och tecknen behöver bara komma i rätt ordning. Utan sökord står de senast valda överst. Piltangenterna väljer, Enter kör och Esc stänger. Ett kommando från paletten ger samma frågor och spärrar som från menyn, och det som är avslaget där går inte att köra. Medan man skriver i ett textfält gäller bara Ctrl+S och Ctrl+J.
 
 ## Utveckling
 

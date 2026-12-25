@@ -786,6 +786,12 @@ pub fn export(t: &Topology) -> Bundle {
         }
     }
     for n in &mut work.nodes {
+        if n.ns.routing.mpls.take().is_some() {
+            skipped.push(format!(
+                "{}: MPLS (etiketterna och L3VPN följde inte med)",
+                n.name
+            ));
+        }
         if n.switch.multicast.take().is_some() {
             skipped.push(format!(
                 "{}: IGMP snooping (inställningarna följde inte med)",

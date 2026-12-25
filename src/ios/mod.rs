@@ -22,6 +22,7 @@ pub mod table;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use config::vlan_list;
 pub use running::running_config;
 use table::{COMMANDS, Cmd, Dev, mode};
 

@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 
 use super::ifname;
 use crate::assistant::mask;
+use crate::model::NodeKind;
 use crate::model::{Iface, MirrorDirection, Node, NodeId, PortSecurityAction, Topology, VlanMode};
 
 fn dotted(len: u8) -> Ipv4Addr {
@@ -64,6 +65,9 @@ fn vlan_text(v: &[u16]) -> String {
 /// Raderna inne i ett kabelgränssnitt.
 fn port_lines(n: &Node, i: &Iface) -> Vec<String> {
     let mut out = Vec::new();
+    if !i.description.is_empty() {
+        out.push(format!(" description {}", i.description));
+    }
     if !i.vrf.is_empty() {
         out.push(format!(" vrf forwarding {}", i.vrf));
     }
@@ -146,7 +150,17 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         let mut settings = primary.clone();
         settings.up = mine.iface.up;
         let peer = t.node(peer.node).map_or("?", |p| p.name.as_str());
-        out.push(format!("! {} = {}, kabel till {peer}", port.alias(), port.name));
+        // Cisco har inget aktiv/reserv-läge, så det står bara i kommentaren.
+        let backup = if link.bond == Some(crate::bond::BondMode::ActiveBackup) {
+            ", aktiv/reserv"
+        } else {
+            ""
+        };
+        out.push(format!(
+            "! {} = {}, kabel till {peer}{backup}",
+            port.alias(),
+            port.name
+        ));
         out.push(format!("interface {}", port.alias()));
         out.extend(port_lines(n, &settings));
         if let Some(g) = group {
@@ -187,6 +201,12 @@ fn ospf_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
             .map_or(0, |i| i.cost);
     if cost > 0 {
         out.push(format!(" ip ospf cost {cost}"));
+    }
+    if let Some(o) = &n.ns.routing.ospf
+        && o.hello > 0
+        && o.ifaces.iter().any(|i| i.iface == iface)
+    {
+        out.push(format!(" ip ospf hello-interval {}", o.hello));
     }
 }
 
@@ -392,13 +412,23 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
         out.push(format!("logging host {}", n.ns.syslog_server));
     }
     for i in &n.ns.vrrp {
-        out.push(format!(
+        let mut line = format!(
             "! VRRP {} på {}: {}, prioritet {}",
             i.vrid,
             name_of(t, n.id, &i.iface),
             i.address,
             i.priority
-        ));
+        );
+        if i.nopreempt {
+            line.push_str(", ingen preempt");
+        }
+        if i.advert > 0 {
+            line.push_str(&format!(", intervall {}", i.advert));
+        }
+        if !i.track.is_empty() {
+            line.push_str(&format!(", bevakar {}", name_of(t, n.id, &i.track)));
+        }
+        out.push(line);
     }
     for s in &n.ns.services {
         out.push(format!("! tjänst: {} (ställs in i inspektorn)", s.engine.label()));
@@ -465,6 +495,12 @@ pub fn running_config(t: &Topology, node: NodeId) -> String {
     };
     let mut out = vec![
         "! Kommandorad (IOS-lik): ritningens inställningar, hemligheter dolda.".to_string(),
+        match n.kind {
+            NodeKind::OvsSwitch => "! enhetstyp: switch ovs",
+            NodeKind::Switch => "! enhetstyp: switch",
+            _ => "! enhetstyp: router",
+        }
+        .to_string(),
         format!("hostname {}", n.name),
         "!".into(),
     ];

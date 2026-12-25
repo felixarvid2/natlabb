@@ -198,6 +198,8 @@ pub static COMMANDS: &[Cmd] = &[
     set(IF, Any, "shutdown", "Stäng av porten", config::shutdown),
     set(IF, Any, "no shutdown", "Slå på porten", config::no_shutdown),
     set(IF, Any, "mtu <num>", "MTU i byte", config::mtu),
+    set(IF, Any, "description <line>", "Text om porten", config::description),
+    set(IF, Any, "no description", "Ta bort texten", config::no_description),
     set(IF, Router, "vrf forwarding <name>", "Lägg gränssnittet i en VRF", config::vrf_forwarding),
     set(IF, Router, "ip vrf forwarding <name>", "Lägg gränssnittet i en VRF", config::vrf_forwarding),
     set(IF, Router, "no vrf forwarding", "Tillbaka till den vanliga tabellen", config::no_vrf_forwarding),
@@ -206,6 +208,7 @@ pub static COMMANDS: &[Cmd] = &[
     set(IF, Router, "ip helper-address <ip>", "Skicka DHCP vidare till servern", config::helper_address),
     set(IF, Router, "no ip helper-address <ip>", "Sluta skicka DHCP vidare", config::no_helper_address),
     set(IF, Router, "ip ospf cost <num>", "Kostnad i OSPF", config::ospf_cost),
+    set(IF, Router, "ip ospf hello-interval <num>", "Hello-tid (gäller hela routern)", config::ospf_hello),
     set(IF, Router, "ip ospf <num> area <host>", "Gränssnittet i en OSPF-area", config::ospf_area),
     cmd(IF, Router, "ip nat {inside|outside}", "Behövs inte: se ip nat inside source", config::nat_side),
     set(IF, Switch, "switchport mode {access|trunk}", "Access- eller trunkport", config::switchport_mode),
@@ -308,7 +311,6 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
 
 /// Kända kommandon som inte finns i Nätlabb, och varför.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("description", "Gränssnitt har ingen beskrivning."),
     ("name", "Nätlabb har ingen VLAN-databas, så VLAN har inga namn."),
     (
         "access-list",

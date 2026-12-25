@@ -1202,3 +1202,73 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Terminal på routrar och switchar med lägena user, privileged och config, förkortningar, `?` och Tab. `show` läser det byggda
   nätet, och `configure` ändrar ritningen (går att ångra). Kommandon som inte stöds säger det.
   Klart: Kommandorad (IOS-lik) på routrar och switchar: motorn i `src/ios/` (en kommandotabell för hjälp, Tab, körning och README), `show` mot det byggda nätet, `configure` som ändrar ritningen (ett ångra-steg per session), fönster i programmet och `natlabb kommandorad FIL ENHET`. Gränser: access-listor, VLAN-namn, `description`, SVI, `standby`/`vrrp` (bara `show`), VRF-routing, DHCP-klient och linjelösenord svarar "Stöds inte"; skalet utgår från att ett befintligt nät stämmer med filen. `tests/real_ios.rs` har körts med `NATLABB_REAL=1` på kärna 6.8 och 7.0 (router på en pinne, show, ändring byggd som diff och via skalet); OSPF/BGP/RIP-, NAT-, bond- och DHCP-visningarna är bara enhetstestade. Fönstret är provat under Xvfb (högerklick, show, konfiguration, Tab, Ctrl+Z); inklistring är bara enhetstestad.
+
+## Operatörsnät, start över nätet, flera datorer och engelska (från användaren, december 2026)
+
+"Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
+
+- [x] BFD för OSPF och BGP.
+  FRR:s `bfdd`. Kryssruta per OSPF-gränssnitt och per BGP-granne, och IS-IS om det är enkelt. Tider i en profil per router
+  (standard 300 ms och 3 missade). Liveinfon visar sessionen, tiden den varit uppe och senaste orsak. Feltestet visar skillnaden
+  mot utan BFD. Riktigt test: länken bryts så att gränssnittet är kvar uppe (en switch emellan), och rutten byts på under två
+  sekunder på en vanlig maskin.
+  Klart: kryssruta per OSPF-, IS-IS-gränssnitt och BGP-granne, en tidsprofil per router, liveinfo med orsak,
+  ögonblicksbilder, feltestets jämförelse och MCP. Det riktiga testet (`tests/real_bfd.rs`) gick på kärna 6.8 och 7.0:
+  rutten byttes efter 1,1 till 2,0 s för OSPF och BGP i en emulerad VM utan KVM. Testet kräver under 10 s, så gränsen
+  två sekunder är mätt men inte hårt testad. Begränsningar: inga ekopaket eller multihop, en profil per router, och
+  IS-IS med BFD har bara enhetstest.
+- [x] MPLS med L3VPN.
+  P- och PE-routrar med LDP (`ldpd`) över OSPF eller IS-IS, kundens VRF i PE med RD och RT, och VPNv4 mellan PE med iBGP.
+  Samma adresser hos två kunder. Paketflödet visar etiketterna, liveinfon LFIB och VPN-rutter. Mall `l3vpn`.
+  Klart: LDP över OSPF eller IS-IS, VRF med RD och RT, VPNv4 i iBGP, etiketter i paketflödet, LFIB och VPN-rutter
+  i liveinfon, inspektör, MCP och mallen `l3vpn`. Det riktiga testet (`tests/real_mpls.rs`) gick på kärna 6.8 och 7.0.
+  Begränsningar: inte tillsammans med vanlig BGP eller EVPN i samma router, ingen BGP mellan PE och kund, bara IPv4,
+  vägberäkningen räknar inte kundrutter som PE lär med OSPF, och Ansible-exporten hoppar över MPLS.
+- [ ] (claimed: claude) LLDP.
+  Programmet `lldpd`, ett per nod i nodens namnrymd med egen socket och egna filer. Kryssruta per nod. Liveinfon visar grannar,
+  och Nätlabb jämför dem med ritningens kablar: saknad, oväntad och fel port. `show lldp neighbors` i kommandoraden.
+- [ ] (claimed: claude) MSTP.
+  Byggs ut ur den egna RSTP-tjänsten (`src/rstpd.rs`) för Linuxbryggor: IST och ett antal instanser med VLAN, region (namn och
+  revision), prioritet per instans, och kärnans `mst_enabled`. Fungerar mot en brygga med vanlig RSTP. Open vSwitch stöder inte
+  MSTP: valideringen säger det. Liveinfon visar roll och läge per port och instans. Mall med två VLAN på var sin väg.
+- [ ] (claimed: claude) QinQ (802.1ad).
+  En kundport lägger på en yttre tagg och släpper igenom kundens egna VLAN, i Linuxbryggor (`vlan_protocol 802.1ad`) och Open
+  vSwitch (`dot1q-tunnel`). MTU-varning. Paketflödet visar båda taggarna. Mall med två kunder som använder samma VLAN-nummer.
+- [ ] (claimed: claude) EVPN med distribuerad gateway.
+  Samma gatewayadress och MAC i varje leaf, symmetrisk routing med ett L3VNI per VRF, och ARP-dämpning (`neigh_suppress`).
+  En flyttad dator behåller sin gateway. Bygger på `src/evpn.rs`. Mall eller ett val i mallen `spineleaf`.
+- [ ] (claimed: claude) NAT64 och DNS64.
+  NAT64 i en router med `tayga` (inga egna kärnmoduler) och DNS64 i Bind9 (`dns64`). Prefix `64:ff9b::/96` eller ett eget.
+  En dator med bara IPv6 når en server med bara IPv4 på namn. Paketflödet visar översättningen. Mall `nat64`.
+- [ ] (claimed: claude) Nätverksstart (PXE) för virtuella maskiner.
+  DHCP-servern får startfil och TFTP-rot (`dnsmasq`), med iPXE och ett val av avbild. En VM kan sättas att starta från nätet, med
+  kärna och initrd från värddatorn eller en liten inbyggd testavbild. Inget laddas ner utan att användaren väljer det. Riktigt
+  test: en VM hämtar en liten kärna över nätet och skriver en känd rad på serieporten.
+- [ ] (claimed: claude) Certifikat för webbservrar från labbets CA, och DNSSEC.
+  HTTPS i nginx, Apache och HAProxy med certifikat ur samma CA som IPsec (`src/ipsec_cert.rs`), med valen giltigt, utgånget,
+  fel namn och okänd CA. Labbets datorer litar på CA:n i sin egen namnrymd, aldrig värddatorn. DNSSEC: signerad zon och en
+  resolver som validerar i Bind9, med ett val för trasig signatur. Nycklarna är hemligheter.
+- [ ] (claimed: claude) Ett labb över flera datorer.
+  Ritningen har en lista med datorer (namn, adress, ssh-mål) och varje nod kan höra till en av dem. En kabel mellan två datorer
+  blir en VXLAN-tunnel med eget VNI. Nätlabb startar `natlabb helper` på den andra datorn genom användarens egen `ssh` och `sudo`,
+  samma protokoll som lokalt. Aldrig sparade lösenord, och samma version krävs. Går en dator ner visas det, och resten går att
+  riva. Ritytan visar vilken dator en nod ligger på. Valideringen säger vad som inte går att dela.
+- [x] Import av konfiguration från Cisco.
+  En eller flera `show running-config` (IOS och IOS-XE) blir en ritning: gränssnitt, VLAN, trunkar, SVI, statiska rutter, OSPF,
+  BGP, HSRP som VRRP, NAT och port security. Kablarna tas ur gemensamma nät, `description` och `show cdp`/`lldp neighbors` om de
+  finns. En rapport visar vad som inte togs med, rad för rad. Lösenord och hashar tas aldrig med. Återanvänder `src/ios/`.
+
+  Klart: Arkiv → Importera Cisco-konfiguration…, `natlabb import-cisco FILER -o lab.json` och AI-verktyget
+  `natlabb_import_cisco`. L3-switchar blir en switch och routern `namn-l3`. Kommandoraden har fått `description` och
+  `ip ospf hello-interval`, och kabeländar ett fält för beskrivning. Gränser: inga ACL:er, route-maps, VRF:er ur filen,
+  VLAN-namn eller HSRP-autentisering; bara IPv4 i BGP. Riktigt test (`tests/real_cisco_import.rs`, HSRP-exemplet byggt och
+  ping mellan VLAN) har körts på kärnorna 6.8 och 7.0.
+- [x] Kortkommandon och en kommandopalett.
+  Ctrl+K öppnar en sökruta med allt i menyerna, noder att hoppa till och mallar, med otydlig sökning och senast använda. En lista
+  över alla kortkommandon under Hjälp. En gemensam tabell för meny, palett och hjälp, så att de aldrig säger olika.
+  Klart: tabellen i `src/actions.rs` ger menyerna, kortkommandona, paletten och listan under Hjälp. Ctrl+K söker i menyerna,
+  mallarna och enheterna, senast valda först. Gränser: verktygen i vänsterpanelen och högerklicksmenyerna finns inte i
+  paletten. Inget riktigt test behövs (bara gränssnittet); enhetstester kör hela programmet i torrkörning.
+- [ ] (claimed: claude) Engelska som andra språk.
+  Byggs sist. Val under Inställningar, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
+  En text utan översättning visas på svenska, och ett test hittar dem.

@@ -150,6 +150,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
                 link: None,
             }),
     );
+    out.extend(
+        crate::mpls::problems(t)
+            .into_iter()
+            .filter(|p| p.0)
+            .map(|(_, node, message)| Problem {
+                severity: Severity::Error,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     let multicast = crate::mcast::problems(t)
         .into_iter()
         .chain(crate::pim::problems(t));
@@ -221,7 +232,7 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         .iter()
         .flat_map(|n| &n.ns.services)
         .any(|s| s.engine == crate::model::ServiceEngine::Strongswan);
-    let needs: [(bool, &str, &[&'static str]); 4] = [
+    let needs: [(bool, &str, &[&'static str]); 5] = [
         (ipsec, "IPsec-tunneln", &["esp4"]),
         (
             mirrors,
@@ -230,6 +241,7 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         ),
         (qos, "QoS", &["sch_htb", "sch_fq_codel", "cls_flower"]),
         (crate::vrf::used(t), "VRF", &["vrf"]),
+        (crate::mpls::used(t), "MPLS", &crate::mpls::MODULES),
     ];
     for (_, what, modules) in needs.into_iter().filter(|n| n.0) {
         let missing: Vec<String> = modules

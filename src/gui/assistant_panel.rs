@@ -112,6 +112,9 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             }
         }
         Request::Teardown => confirm("Riva det byggda nätet?".into()),
+        Request::ImportCisco { .. } => {
+            confirm("Ersätta ritningen med en import av Cisco-konfiguration?".into())
+        }
         Request::SnapshotRestore { name } => {
             confirm(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?"))
         }

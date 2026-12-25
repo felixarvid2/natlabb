@@ -2289,6 +2289,10 @@ pub struct Iface {
     /// inte som en kabel. Se `crate::wifi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wifi: Option<crate::wifi::WifiLogin>,
+    /// Fri text om porten (`description`), t.ex. namnet i en importerad
+    /// inställning. Påverkar inte bygget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// Port security på en switchport: vilka MAC-adresser som får använda porten
