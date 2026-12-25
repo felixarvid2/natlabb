@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.10.0
 
 - **Academy-kursen Säkerhet:** en falsk DHCP-server, två enheter med gatewayens adress och en obehörig dator på en port. Du hittar felet och skyddar porten med DHCP snooping, ARP-inspektion eller port security.
 - ARP-inspektionen släpper inte längre fram en adress från en obetrodd port om samma adress finns bakom en betrodd port.
