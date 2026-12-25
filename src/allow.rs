@@ -1655,7 +1655,7 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
     let mut writes = Vec::new();
     for a in args {
         match a.as_str() {
-            "-w" | "--write" | "-n" | "--values" | "-q" | "--quiet" => {}
+            "-w" | "--write" | "-n" | "--values" | "-q" | "--quiet" | "-e" | "--ignore" => {}
             s if s.starts_with('-') => return Err(format!("sysctl-flaggan {} är inte tillåten", short(s))),
             s if s.contains('=') => writes.push(s),
             s => {

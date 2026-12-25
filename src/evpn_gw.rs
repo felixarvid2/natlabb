@@ -11,6 +11,12 @@
 //! besvaras av leafen i stället för att skickas över underlaget
 //! (`neigh_suppress`). Leafen lär sig datorns adress när den pratar med sin
 //! gateway.
+//!
+//! En dator som ännu inte har sagt något kan efterfrågas från en annan leaf än
+//! sin egen. Den svarar till den gemensamma MAC:en, och svaret stannar i dess
+//! egen leaf, som inte har frågat. Därför tar gatewayerna emot även svar som de
+//! inte har bett om (`arp_accept`, `accept_untracked_na`): då lär sig leafen
+//! adressen och annonserar den.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -231,6 +237,15 @@ pub fn plan_argv(t: &Topology, n: &Node) -> Vec<Vec<String>> {
                 argv.push("nodad".into());
             }
             out.push(argv);
+        }
+        // `-e`: IPv6-nyckeln finns från Linux 5.19.
+        for (v6, key) in [
+            (false, format!("net.ipv4.conf.{br}.arp_accept=1")),
+            (true, format!("net.ipv6.conf.{br}.accept_untracked_na=1")),
+        ] {
+            if g.addrs.iter().any(|(ip, _)| ip.is_ipv6() == v6) {
+                out.push(words(&["sysctl", "-e", "-w", &key]));
+            }
         }
         out.push(words(&[
             "bridge",
