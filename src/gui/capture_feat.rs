@@ -98,6 +98,9 @@ impl App {
             self.message("Kunde inte förbereda Wireshark", format!("{e:#}"));
             return;
         }
+        if self.capture_elsewhere(&capture::tcpdump_fifo_argv(&p, filter, &fifo)) {
+            return;
+        }
         let id = self.new_capture(CapKind::Wireshark, &p, link, node, filter);
         // Wireshark först (som användaren), så att den hinner öppna pipen; tcpdump skriver sedan.
         let mut argv = capture::wireshark_argv(&fifo, &p.label, "");
@@ -167,6 +170,9 @@ impl App {
             return;
         };
         let file = PathBuf::from(d.path.trim());
+        if self.capture_elsewhere(&capture::tcpdump_pcap_argv(&p, &d.filter, &file, tap_owner())) {
+            return;
+        }
         if let Some(dir) = file.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {

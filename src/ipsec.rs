@@ -748,6 +748,7 @@ mod tests {
 
     fn router(name: &str, nets: &[&str]) -> Node {
         let mut n = Node {
+            machine: None,
             id: 0,
             name: name.into(),
             kind: NodeKind::Router,

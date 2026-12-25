@@ -2,6 +2,8 @@
 //! kommandoraden.
 
 use crate::helper::{JobId, Request, Response, Stream};
+use crate::machines::{Fleet, LOCAL};
+use crate::model::Topology;
 use crate::plan::{Cmd, Plan};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -54,6 +56,14 @@ impl Backend {
 
 fn in_path(prog: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+}
+
+/// Kommandots argument, märkta med datorn det ska till.
+fn tagged(c: &Cmd) -> Vec<String> {
+    match c.machine {
+        Some(m) => crate::machines::on(m, &c.argv),
+        None => c.argv.clone(),
+    }
 }
 
 /// Händelser från körningen, hämtas med `Executor::poll`.
@@ -123,6 +133,8 @@ struct Shared {
     uid: Mutex<Option<u32>>,
     /// Hjälpprocessens stderr hittills.
     stderr: Mutex<String>,
+    /// Version från `Hello`.
+    version: Mutex<String>,
 }
 
 struct Inner {
@@ -131,6 +143,10 @@ struct Inner {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
     next_id: AtomicU64,
+    /// De andra datorerna i ett labb på flera datorer, se `crate::machines`.
+    fleet: Mutex<Option<Arc<Fleet>>>,
+    /// Jobb som körs på en annan dator: vårt nummer till (dator, deras nummer).
+    remote_jobs: Mutex<HashMap<JobId, (u32, JobId)>>,
 }
 
 impl Drop for Inner {
@@ -159,26 +175,16 @@ impl Executor {
     /// Startar hjälpprocessen och väntar på `Hello` (högst 60 s, så att
     /// användaren hinner skriva lösenordet).
     pub fn start(backend: Backend) -> anyhow::Result<Executor> {
-        let shared = Arc::new(Shared {
-            events: Mutex::new(Vec::new()),
-            blocking: Mutex::new(HashMap::new()),
-            alive: AtomicBool::new(true),
-            uid: Mutex::new(None),
-            stderr: Mutex::new(String::new()),
-        });
-        let mk = |stdin, child| Executor {
-            inner: Arc::new(Inner {
-                backend,
-                shared: shared.clone(),
-                stdin: Mutex::new(stdin),
-                child: Mutex::new(child),
-                next_id: AtomicU64::new(1),
-            }),
-        };
         if backend == Backend::DryRun {
-            return Ok(mk(None, None));
+            return Executor::launch(backend, None);
         }
-        let exe = std::env::current_exe()?;
+        #[allow(unused_mut)]
+        let mut exe = std::env::current_exe()?;
+        // Testerna är inte programmet och pekar ut det som har `helper`.
+        #[cfg(debug_assertions)]
+        if let Some(p) = std::env::var_os("NATLABB_HELPER") {
+            exe = p.into();
+        }
         let mut cmd = match backend {
             Backend::Direct => Command::new(&exe),
             Backend::Pkexec => {
@@ -197,8 +203,48 @@ impl Executor {
                 c
             }
         };
-        cmd.arg("helper")
-            .stdin(Stdio::piped())
+        cmd.arg("helper");
+        Executor::launch(backend, Some(cmd))
+    }
+
+    /// Ansluter till hjälpprocessen på en annan dator. `cmd` startar den
+    /// (`ssh ... natlabb helper`); den måste ha samma version som vi.
+    pub fn start_remote(cmd: Command) -> anyhow::Result<Executor> {
+        let ex = Executor::launch(Backend::Sudo, Some(cmd))?;
+        let theirs = lock(&ex.inner.shared.version).clone();
+        let ours = env!("CARGO_PKG_VERSION");
+        if theirs != ours {
+            anyhow::bail!(
+                "datorn kör Nätlabb {theirs} och den här {ours}. Installera samma version på båda."
+            );
+        }
+        Ok(ex)
+    }
+
+    fn launch(backend: Backend, cmd: Option<Command>) -> anyhow::Result<Executor> {
+        let shared = Arc::new(Shared {
+            events: Mutex::new(Vec::new()),
+            blocking: Mutex::new(HashMap::new()),
+            alive: AtomicBool::new(true),
+            uid: Mutex::new(None),
+            stderr: Mutex::new(String::new()),
+            version: Mutex::new(String::new()),
+        });
+        let mk = |stdin, child| Executor {
+            inner: Arc::new(Inner {
+                backend,
+                shared: shared.clone(),
+                stdin: Mutex::new(stdin),
+                child: Mutex::new(child),
+                next_id: AtomicU64::new(1),
+                fleet: Mutex::new(None),
+                remote_jobs: Mutex::new(HashMap::new()),
+            }),
+        };
+        let Some(mut cmd) = cmd else {
+            return Ok(mk(None, None));
+        };
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd
@@ -236,6 +282,49 @@ impl Executor {
                 };
                 Err(anyhow::anyhow!("hjälpprocessen startade inte: {why}"))
             }
+        }
+    }
+
+    /// Säger vad som ligger på vilken dator, ur det byggda och det ritade.
+    /// Kommandon och frågor går sedan till nodens dator.
+    pub fn set_topologies(&self, topos: &[&Topology]) {
+        if self.backend() == Backend::DryRun {
+            return;
+        }
+        let mut g = lock(&self.inner.fleet);
+        match &*g {
+            Some(f) => f.update(topos),
+            None if topos.iter().any(|t| !t.machines.is_empty()) => *g = Some(Arc::new(Fleet::new(topos))),
+            None => {}
+        }
+    }
+
+    /// De andra datorernas anslutningar, om labbet har några.
+    pub fn fleet(&self) -> Option<Arc<Fleet>> {
+        lock(&self.inner.fleet).clone()
+    }
+
+    /// Delar upp ett kommando i (dator, argument).
+    fn route(&self, argv: Vec<String>) -> (u32, Vec<String>) {
+        let (m, rest) = match self.fleet() {
+            Some(f) => {
+                let (m, rest) = f.route(&argv);
+                (m, rest.len())
+            }
+            None => {
+                let (m, rest) = crate::machines::untag(&argv);
+                (m.unwrap_or(LOCAL), rest.len())
+            }
+        };
+        let skip = argv.len() - rest;
+        (m, argv.into_iter().skip(skip).collect())
+    }
+
+    /// Anslutningen till en annan dator.
+    fn remote(&self, m: u32) -> Result<Executor, String> {
+        match self.fleet() {
+            Some(f) => f.connect(m),
+            None => Err(format!("dator {m} finns inte i listan")),
         }
     }
 
@@ -291,6 +380,24 @@ impl Executor {
                 job: id,
                 code: Some(0),
             });
+            return;
+        }
+        let (m, argv) = self.route(argv);
+        if m != LOCAL {
+            // Anslutningen kan ta flera sekunder: inte i gränssnittets tråd.
+            lock(&self.inner.remote_jobs).insert(id, (m, 0));
+            let me = self.clone();
+            std::thread::spawn(move || match me.remote(m) {
+                Ok(ex) => {
+                    let theirs = ex.next_id();
+                    lock(&me.inner.remote_jobs).insert(id, (m, theirs));
+                    ex.spawn_with_id(theirs, argv);
+                }
+                Err(message) => {
+                    lock(&me.inner.remote_jobs).remove(&id);
+                    me.push(Event::Error { job: id, message });
+                }
+            });
         } else if !self.send(&Request::Run { id, argv }) {
             self.push(Event::Error {
                 job: id,
@@ -299,8 +406,17 @@ impl Executor {
         }
     }
 
+    /// Jobbet på den andra datorn, om `job` körs där.
+    fn remote_job(&self, job: JobId) -> Option<(Executor, JobId)> {
+        let (m, theirs) = *lock(&self.inner.remote_jobs).get(&job)?;
+        let ex = self.fleet()?.open().into_iter().find(|(id, _)| *id == m)?.1;
+        Some((ex, theirs))
+    }
+
     pub fn write_stdin(&self, job: JobId, data: &str) {
-        if self.backend() != Backend::DryRun {
+        if let Some((ex, theirs)) = self.remote_job(job) {
+            ex.write_stdin(theirs, data);
+        } else if self.backend() != Backend::DryRun {
             self.send(&Request::Stdin {
                 id: job,
                 data: data.to_string(),
@@ -309,7 +425,9 @@ impl Executor {
     }
 
     pub fn kill(&self, job: JobId) {
-        if self.backend() != Backend::DryRun {
+        if let Some((ex, theirs)) = self.remote_job(job) {
+            ex.kill(theirs);
+        } else if self.backend() != Backend::DryRun {
             self.send(&Request::Kill { id: job });
         }
     }
@@ -327,6 +445,13 @@ impl Executor {
         if self.backend() == Backend::DryRun {
             out.code = Some(0);
             return out;
+        }
+        let (m, argv) = self.route(argv);
+        if m != LOCAL {
+            return match self.remote(m) {
+                Ok(ex) => ex.run_cancellable(argv, timeout, cancel),
+                Err(e) => Output { stderr: e, ..out },
+            };
         }
         let id = self.next_id();
         let (tx, rx) = mpsc::channel();
@@ -395,7 +520,7 @@ impl Executor {
     /// Kör ett plankommando och väntar (högst 30 s; en container får längre, se `cmd_timeout`). Samma tillåtelsekontroll som alla andra
     /// kommandon (hjälpprocessen), så det är säkert att skicka vidare från en bakgrundstråd.
     pub fn run_cmd_blocking(&self, cmd: &Cmd) -> Output {
-        self.run_blocking(cmd.argv.clone(), cmd_timeout(&cmd.argv))
+        self.run_blocking(tagged(cmd), cmd_timeout(&cmd.argv))
     }
 
     /// En körare för `backend::LinuxBackend` som skickar varje kommando till hjälpprocessen.
@@ -426,7 +551,7 @@ impl Executor {
                     total,
                     line: crate::plan::cmd_line(&cmd.argv),
                 });
-                let o = ex.run_blocking(cmd.argv.clone(), cmd_timeout(&cmd.argv));
+                let o = ex.run_cmd_blocking(cmd);
                 let ok = o.ok();
                 let output = format!("{}{}", o.stdout, o.stderr).trim().to_string();
                 ex.push(Event::PlanCmdDone {
@@ -448,7 +573,48 @@ impl Executor {
 
     /// Alla händelser sedan förra anropet. Blockerar inte.
     pub fn poll(&self) -> Vec<Event> {
-        std::mem::take(&mut *lock(&self.inner.shared.events))
+        let mut all = std::mem::take(&mut *lock(&self.inner.shared.events));
+        for (m, ex) in self.fleet().map(|f| f.open()).unwrap_or_default() {
+            let mut jobs = lock(&self.inner.remote_jobs);
+            let mine = |jobs: &HashMap<JobId, (u32, JobId)>, theirs: JobId| {
+                jobs.iter().find(|(_, v)| **v == (m, theirs)).map(|(k, _)| *k)
+            };
+            for e in ex.poll() {
+                match e {
+                    Event::Line { job, stream, text } => {
+                        if let Some(job) = mine(&jobs, job) {
+                            all.push(Event::Line { job, stream, text });
+                        }
+                    }
+                    Event::Exit { job, code } => {
+                        if let Some(job) = mine(&jobs, job) {
+                            jobs.remove(&job);
+                            all.push(Event::Exit { job, code });
+                        }
+                    }
+                    Event::Error { job, message } => {
+                        if let Some(job) = mine(&jobs, job) {
+                            jobs.remove(&job);
+                            all.push(Event::Error { job, message });
+                        }
+                    }
+                    // Anslutningen bröts: bara dess jobb tar slut.
+                    Event::HelperDown { message } => {
+                        jobs.retain(|k, v| {
+                            if v.0 == m {
+                                all.push(Event::Error {
+                                    job: *k,
+                                    message: message.clone(),
+                                });
+                            }
+                            v.0 != m
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        all
     }
 }
 
@@ -465,8 +631,9 @@ fn reader_loop(
             continue;
         };
         let id = match &resp {
-            Response::Hello { uid, .. } => {
+            Response::Hello { uid, version } => {
                 *lock(&sh.uid) = Some(*uid);
+                *lock(&sh.version) = version.clone();
                 if let Some(tx) = hello_tx.take() {
                     let _ = tx.send(());
                 }
@@ -585,6 +752,24 @@ mod tests {
         );
         let o = ex.run_blocking(vec!["x".into()], Duration::from_secs(1));
         assert!(o.ok() && o.stdout.is_empty());
+    }
+
+    fn says(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn en_annan_version_pa_den_andra_datorn_nekas() {
+        let hello = r#"echo '{"t":"Hello","uid":0,"version":"0.0.1"}'; cat >/dev/null"#;
+        let e = Executor::start_remote(says(hello)).err().unwrap().to_string();
+        assert!(e.contains("0.0.1") && e.contains("samma version"), "{e}");
+        let e = Executor::start_remote(says("echo 'sudo: a password is required' >&2; exit 1"))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(crate::machines::explain(&e).contains("sudoers"), "{e}");
     }
 
     #[test]

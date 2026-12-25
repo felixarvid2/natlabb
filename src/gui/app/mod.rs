@@ -62,6 +62,7 @@ mod helpers;
 mod interop;
 mod jobs;
 mod keyboard;
+mod machines_feat;
 mod menu;
 mod overview;
 mod panel_actions;
@@ -232,6 +233,7 @@ impl eframe::App for App {
         self.journal_window(&ctx);
         self.report_dialog(&ctx);
         self.snapshot_windows(&ctx);
+        self.machines_tick(&ctx);
         self.interop_dialog(&ctx);
         self.direct_dialogs(&ctx);
         self.update_windows(&ctx);

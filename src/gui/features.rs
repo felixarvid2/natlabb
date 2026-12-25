@@ -1125,6 +1125,7 @@ impl App {
         let read = match &p.request {
             Request::GetNetwork => Some("ritningen".to_string()),
             Request::Check => Some("kontroll av ritningen".to_string()),
+            Request::ListMachines => Some("datorerna".to_string()),
             Request::Speedtest { from, to, .. } => Some(format!("hastighetstest {from} till {to}")),
             Request::Multicast { from, to, .. } => {
                 Some(format!("multicast från {from} till {}", to.join(", ")))
@@ -1168,6 +1169,7 @@ impl App {
             | Request::Neighbors { .. }
             | Request::Trace { .. }
             | Request::Troubleshoot { .. } => self.ai_read(p),
+            Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);
                 let list: Vec<String> = self.problems.iter().map(|p| p.message.clone()).collect();

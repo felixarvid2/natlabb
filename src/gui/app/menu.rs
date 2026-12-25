@@ -135,6 +135,14 @@ impl App {
                     self.teardown();
                     ui.close();
                 }
+                if ui
+                    .button("Datorer…")
+                    .on_hover_text("Dela labbet på flera datorer över ssh")
+                    .clicked()
+                {
+                    self.machines.open = true;
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Felsök nätet…").clicked() {
                     self.tr.win.open = true;

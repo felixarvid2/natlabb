@@ -95,6 +95,7 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::Export { .. }
         | Request::SnapshotSave { .. }
         | Request::SnapshotList
+        | Request::ListMachines
         | Request::SnapshotDiff { .. } => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,
