@@ -115,6 +115,9 @@ fn evpn_distribuerad_gateway() {
     }
     lab.apply(&t);
 
+    // h4 (leaf3) har inte sagt något än. leaf2 har samma VNI och frågar själv
+    // efter den, men svaret går till den gemensamma MAC:en och stannar i leaf3.
+    wait_for("ping h2 till den tysta h4", || pings("egh2", "192.168.20.4"));
     // Två VNI:er över tre leafs, routat i leafarna: h1 (leaf1) till h4 (leaf3)
     // och h3 (leaf2) till h2 (leaf2).
     wait_for("ping h1 till h4", || pings("egh1", "192.168.20.4"));

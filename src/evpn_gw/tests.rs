@@ -51,10 +51,12 @@ fn mallen_ar_ren_och_planen_tillats() {
         at("netns exec leaf2 ip link set br10010 address 02:00:00:00:00:fe"),
         at("netns exec leaf2 ip link set br10010 master tenant"),
         at("netns exec leaf2 ip addr add 192.168.10.254/24 dev br10010"),
+        at("netns exec leaf2 sysctl -e -w net.ipv4.conf.br10010.arp_accept=1"),
         at("netns exec leaf2 bridge link set dev vx10010 neigh_suppress on"),
         at("natlabb-frr-start /run/natlabb/frr/leaf2"),
     ];
     assert!(order.is_sorted(), "{order:?}");
+    assert!(!cmds.iter().any(|c| c.contains("accept_untracked_na")));
     // leaf1 har bara VNI 10010, spine ingen gateway.
     assert!(!cmds.iter().any(|c| c.contains("leaf1 ip link set br10020")));
     assert!(!cmds.iter().any(|c| c.contains("spine1 ip link add name tenant")));
