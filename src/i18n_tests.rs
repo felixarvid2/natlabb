@@ -555,3 +555,33 @@ fn varje_mening_far_sin_mall() {
         "  1. [Warning] pc1 has no address. (pc1)"
     );
 }
+
+/// Menyerna och etiketterna ligger i tabeller med korta ord som `allt_ar_oversatt`
+/// inte känner igen som svenska.
+#[test]
+fn menyer_och_etiketter_har_engelska() {
+    use crate::{actions, model, scenario};
+    let mut all: Vec<&str> = Vec::new();
+    for d in actions::DEFS {
+        all.push(d.text);
+        all.extend(d.hover);
+    }
+    for m in actions::MENUS {
+        all.push(m.title);
+        all.extend(m.items.iter().filter_map(|i| match i {
+            actions::Item::Label(l) => Some(*l),
+            _ => None,
+        }));
+    }
+    all.extend(model::NodeKind::ALL.iter().map(|k| k.label()));
+    all.extend(model::Appliance::ALL.iter().map(|k| k.label()));
+    all.extend(model::ServiceKind::ALL.iter().map(|k| k.label()));
+    all.extend(model::FirewallAction::ALL.iter().map(|k| k.label()));
+    all.extend(scenario::FaultKind::ALL.iter().map(|k| k.label()));
+    let same = ["Azure…", "Svenska", "English", "Router", "Switch (Open vSwitch)", "Språk / Language"];
+    let missing: Vec<&str> = all
+        .into_iter()
+        .filter(|s| !same.contains(s) && !CATALOG.fixed.contains_key(*s))
+        .collect();
+    assert!(missing.is_empty(), "saknar engelska: {missing:?}");
+}
