@@ -91,7 +91,11 @@ impl App {
             Cmd::VlanGrupper => self.canvas.show_vlans,
             Cmd::Etiketter => self.canvas.show_labels,
             Cmd::AutoUppdatera => self.prefs.check_updates,
-            c => return theme_of(c).map(|t| t == self.theme()),
+            c => {
+                return theme_of(c)
+                    .map(|t| t == self.theme())
+                    .or_else(|| language_of(c).map(|l| l == self.language));
+            }
         })
     }
 
@@ -444,6 +448,15 @@ mod tests {
             })
             .collect();
         assert_eq!(labels.len(), Theme::ALL.len());
+    }
+
+    #[test]
+    fn valt_sprak_syns_i_menyn() {
+        let mut lab = Lab::new();
+        lab.app.run_cmd(Cmd::SprakEnglish);
+        assert_eq!(lab.app.cmd_checked(Cmd::SprakEnglish), Some(true));
+        assert_eq!(lab.app.cmd_checked(Cmd::SprakSvenska), Some(false));
+        assert_eq!(lab.app.cmd_checked(Cmd::SprakSystem), Some(false));
     }
 
     #[test]

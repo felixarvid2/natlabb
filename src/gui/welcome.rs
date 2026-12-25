@@ -148,7 +148,7 @@ fn system_check(ui: &mut Ui, missing: &[&Tool], has_kvm: bool, action: &mut Opti
             } else {
                 tr("valfritt")
             };
-            ui.label(format!("{} ({tag}) – {}", t.cmd, trl(&t.why)));
+            ui.label(format!("{} ({tag}) – {}", t.cmd, trl(t.why)));
             if !t.manual && !t.package.is_empty() && !packages.iter().any(|p| p == t.package) {
                 packages.push(t.package.to_owned());
             }

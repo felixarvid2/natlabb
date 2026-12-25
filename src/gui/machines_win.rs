@@ -122,7 +122,7 @@ impl MachinesWindow {
                         ui.label(tr("Svarar, med samma version."));
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, trl(&e));
+                        ui.colored_label(ui.visuals().error_fg_color, trl(e));
                     }
                     None => {}
                 }

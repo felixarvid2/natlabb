@@ -2675,7 +2675,7 @@ fn azure_section(
     if let Some(label) = busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(trl(&label));
+            ui.label(trl(label));
         });
         if let Some(lines) = az.progress.get(&id) {
             for l in lines.iter().rev().take(4).rev() {

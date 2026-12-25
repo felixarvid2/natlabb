@@ -373,8 +373,8 @@ impl App {
                         )));
                         act = buttons(ui, can_install(r), true);
                         if let Some(help) = Packages::detect().update_help() {
-                            ui.add(egui::Label::new(egui::RichText::new(trl(&help)).weak()).truncate())
-                                .on_hover_text(trl(&help));
+                            ui.add(egui::Label::new(egui::RichText::new(trl(help)).weak()).truncate())
+                                .on_hover_text(trl(help));
                         } else if update::installed_from_package()
                             && let Some(why) = r.install_blocker()
                         {
@@ -429,7 +429,7 @@ impl App {
                                 update::CURRENT
                             )));
                             if let Some(help) = Packages::detect().update_help() {
-                                ui.label(trl(&help));
+                                ui.label(trl(help));
                             }
                             ui.horizontal(|ui| act = buttons(ui, can_install(r), false));
                         }

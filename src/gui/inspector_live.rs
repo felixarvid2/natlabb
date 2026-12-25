@@ -827,9 +827,9 @@ pub(super) fn stp_section(
                     for p in &b.ports {
                         ui.monospace(&p.name);
                         if crate::stp::is_blocked(&p.state) {
-                            ui.colored_label(red(ui), trl(&p.label()));
+                            ui.colored_label(red(ui), trl(p.label()));
                         } else {
-                            ui.label(trl(&p.label()).into_owned());
+                            ui.label(trl(p.label()).into_owned());
                         }
                         ui.end_row();
                     }
@@ -2515,7 +2515,7 @@ fn https_fields(
     actions: &mut Vec<InspectorAction>,
 ) {
     ui.checkbox(&mut s.https, tr("HTTPS (port 443)"))
-        .on_hover_text(trl(&crate::webcert::hint()).into_owned());
+        .on_hover_text(trl(crate::webcert::hint()).into_owned());
     if !s.https {
         return;
     }

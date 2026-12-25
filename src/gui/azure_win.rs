@@ -574,7 +574,7 @@ impl AzureWindow {
                         let problem = vm.problem();
                         let add = ui.add_enabled(vm.is_linux(), egui::Button::new(tr("Lägg till")));
                         let add = match &problem {
-                            Some(p) => add.on_hover_text(trl(&p)).on_disabled_hover_text(trl(&p)),
+                            Some(p) => add.on_hover_text(trl(p)).on_disabled_hover_text(trl(p)),
                             None => add.on_hover_text(tr(
                                 "Lägger VM:en i ritningen, så att du kan dra en kabel till den",
                             )),
