@@ -707,7 +707,9 @@ fn sudo_user() -> Option<(u32, u32, String, String)> {
 
 /// Förklaring till ett vanligt fel från ssh eller sudo.
 pub fn explain(error: &str) -> String {
-    let hint = if error.contains("Permission denied") {
+    let hint = if error.contains("starta hjälpprocessen") && error.contains("No such file") {
+        "Programmet ssh finns inte på den här datorn. Installera openssh-client."
+    } else if error.contains("Permission denied") {
         "Sätt upp en ssh-nyckel som går att använda utan att skriva något (ssh-keygen och ssh-copy-id, eller ssh-agent). Nätlabb frågar aldrig efter lösenord."
     } else if error.contains("Host key verification failed") {
         "Anslut en gång för hand med ssh och godkänn datorns nyckel."

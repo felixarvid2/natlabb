@@ -349,6 +349,8 @@ fn vanliga_ssh_fel_forklaras() {
     assert!(explain("Permission denied (publickey).").contains("ssh-copy-id"));
     assert!(explain("sudo: a password is required").contains("sudoers"));
     assert!(explain("bash: natlabb: command not found").contains("samma version"));
+    let missing = "kunde inte starta hjälpprocessen: No such file or directory (os error 2)";
+    assert!(explain(missing).contains("openssh-client"));
     assert_eq!(explain("annat"), "annat");
 }
 
