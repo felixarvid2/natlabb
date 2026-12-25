@@ -662,7 +662,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
                     cx + 40.0,
                     cy + 4.0,
                     p.text,
-                    xml_escape(k.label())
+                    xml_escape(tr(k.label()))
                 );
             }
             Leg::Line(label, w, dash, color) => {
