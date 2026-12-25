@@ -218,6 +218,9 @@ pub enum Edit {
         name: String,
         stp: Option<bool>,
         rstp: Option<bool>,
+        /// QinQ (802.1ad): operatörsswitch med kundportar.
+        #[serde(default)]
+        qinq: Option<bool>,
         /// 0-61440 i steg om 4096.
         priority: Option<u16>,
         /// Sekunder, 4-30. 0 = standard (15).
@@ -849,6 +852,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             name,
             stp,
             rstp,
+            qinq,
             priority,
             forward_delay,
         } => {
@@ -865,6 +869,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let s = &mut n.switch;
             let mut parts = Vec::new();
+            if let Some(v) = *qinq {
+                s.qinq = v;
+                parts.push(if v {
+                    "QinQ på".to_string()
+                } else {
+                    "QinQ av".into()
+                });
+            }
             if let Some(v) = *rstp {
                 s.rstp = v;
                 s.stp |= v;

@@ -422,6 +422,13 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    let providers: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::qinq::applies(n))
+        .map(|n| vec![n.name.clone(), "802.1ad".into()])
+        .collect();
+    table(&mut b, &["Operatörsswitch", "QinQ"], &providers);
     let mirrors: Vec<Vec<String>> = t
         .nodes
         .iter()

@@ -31,6 +31,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::pppoe;
+use crate::qinq;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
@@ -775,6 +776,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let mut a = vec!["ip", "link", "add", "name", &n.name, "type", "bridge"];
                 let extra = stp::bridge_args(&n.switch);
                 a.extend(extra.iter().map(String::as_str));
+                if qinq::applies(n) {
+                    a.extend(["vlan_protocol", "802.1ad"]);
+                }
                 c.push(cmd(&a));
                 // RSTP:s spärr finns innan några portar kopplas in.
                 if rstpd::applies(n) {
@@ -1018,6 +1022,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     g.mode,
                     ep,
                     lacp.as_ref(),
+                    qinq::applies(n),
                 )));
                 if let Some(m) = ep.iface.mtu {
                     for (dev, _) in &members {
@@ -1161,7 +1166,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         n.name.clone(),
                         name.to_string(),
                     ];
-                    a.extend(vlan_arg(&k.cfg.vlan));
+                    match k.cfg.vlan {
+                        VlanMode::Access(v) if qinq::applies(n) => a.extend(qinq::ovs_port_args(v)),
+                        _ => a.extend(vlan_arg(&k.cfg.vlan)),
+                    }
                     c.push(cmd_v(a));
                 }
                 NodeKind::Host if k.cfg.bridged => {
@@ -2221,6 +2229,7 @@ fn ovs_add_bond(
     mode: BondMode,
     ep: &Endpoint,
     lacp: Option<&(String, u32, Vec<LinkId>)>,
+    customer: bool,
 ) -> Vec<String> {
     // Med en enda kabel finns inget bond: en vanlig port med LACP, som då
     // heter som gränssnittet.
@@ -2250,7 +2259,10 @@ fn ovs_add_bond(
             }
         }
     }
-    a.extend(vlan_arg(&ep.iface.vlan));
+    match ep.iface.vlan {
+        VlanMode::Access(v) if customer => a.extend(qinq::ovs_port_args(v)),
+        _ => a.extend(vlan_arg(&ep.iface.vlan)),
+    }
     // Samma LACP-identitet på båda switcharna, och eget portnummer per kabel.
     if let Some((mac, key, links)) = lacp {
         a.push(format!("other_config:lacp-system-id={mac}"));

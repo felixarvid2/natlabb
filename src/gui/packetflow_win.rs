@@ -706,11 +706,27 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
                 });
             });
         if let Some(v) = e.vlan {
-            egui::CollapsingHeader::new(title("802.1Q (VLAN-tagg)"))
-                .id_salt((id, "vlan"))
+            let outer = e.cvlan.is_some();
+            egui::CollapsingHeader::new(title(if outer {
+                "802.1ad (yttre tagg, QinQ)"
+            } else {
+                "802.1Q (VLAN-tagg)"
+            }))
+            .id_salt((id, "vlan"))
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new((id, "vlang")).num_columns(2).show(ui, |ui| {
+                    row(ui, "VLAN-id", &v.to_string());
+                    row(ui, "TPID", if outer { "0x88a8" } else { "0x8100" });
+                });
+            });
+        }
+        if let Some(v) = e.cvlan {
+            egui::CollapsingHeader::new(title("802.1Q (kundens tagg)"))
+                .id_salt((id, "cvlan"))
                 .default_open(true)
                 .show(ui, |ui| {
-                    egui::Grid::new((id, "vlang")).num_columns(2).show(ui, |ui| {
+                    egui::Grid::new((id, "cvlang")).num_columns(2).show(ui, |ui| {
                         row(ui, "VLAN-id", &v.to_string());
                         row(ui, "TPID", "0x8100");
                     });
@@ -817,6 +833,7 @@ fn ethertype_name(t: u16) -> &'static str {
         0x0806 => "ARP",
         0x86dd => "IPv6",
         0x8100 => "802.1Q",
+        0x88a8 => "802.1ad",
         _ => "annan",
     }
 }

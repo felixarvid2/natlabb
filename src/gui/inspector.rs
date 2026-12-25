@@ -1767,6 +1767,10 @@ fn dot1x_fields(ui: &mut egui::Ui, n: &mut Node) {
 
 /// Spanning tree på en switch.
 fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut SwitchConfig) {
+    ui.checkbox(&mut s.qinq, "Operatörsswitch (QinQ)").on_hover_text(
+        "802.1ad: accessportarna blir kundportar som lägger på en yttre tagg och släpper \
+             igenom kundens egna VLAN. Trunkarna bär den yttre taggen.",
+    );
     ui.checkbox(&mut s.stp, "Spanning tree (STP)")
         .on_hover_text("Förhindrar slingor om kablarna bildar en ring.");
     if !s.stp {

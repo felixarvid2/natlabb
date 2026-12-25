@@ -216,6 +216,12 @@ pub fn all() -> Vec<Template> {
             description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
             build: pppoe,
         },
+        Template {
+            id: "qinq",
+            title: "QinQ: två kunder i ett operatörsnät",
+            description: "Två kunder använder samma VLAN 10 genom samma operatör, åtskilda av yttre taggar.",
+            build: qinq,
+        },
     ]
 }
 
@@ -1984,6 +1990,49 @@ fn dualstack() -> Topology {
     t
 }
 
+fn qinq() -> Topology {
+    let mut t = Topology::default();
+    let p1 = node(&mut t, NodeKind::Switch, "p1", [300.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Switch, "p2", [620.0, 140.0]);
+    for p in [p1, p2] {
+        t.node_mut(p).unwrap().switch.qinq = true;
+    }
+    let trunk = t.add_link(p1, p2);
+    set(&mut t, trunk, p1, "p1-p2", None);
+    set(&mut t, trunk, p2, "p2-p1", None);
+    for p in [p1, p2] {
+        let e = end(&mut t, trunk, p);
+        e.vlan = VlanMode::Trunk(vec![100, 200]);
+        e.mtu = Some(crate::qinq::TRUNK_MTU);
+    }
+    // Kund A och kund B har varsin dator i VLAN 10 på båda sidorna, i samma
+    // IP-nät.
+    for (name, sw, port, svid, addr, x) in [
+        ("a1", p1, "p1-a", 100, "10.1.10.1/24", 120.0),
+        ("b1", p1, "p1-b", 200, "10.1.10.3/24", 300.0),
+        ("a2", p2, "p2-a", 100, "10.1.10.2/24", 620.0),
+        ("b2", p2, "p2-b", 200, "10.1.10.4/24", 800.0),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 340.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(svid);
+        set(&mut t, l, pc, "eth0", None);
+        end(&mut t, l, pc).vlans = vec![SubIface {
+            vid: 10,
+            addrs: vec![addr.into()],
+            ..SubIface::default()
+        }];
+    }
+    t.name = "QinQ: två kunder i ett operatörsnät".into();
+    t.notes = "p1 och p2 är operatörens switchar med QinQ. Kund A (yttre VLAN 100) och kund B (200) \
+               använder båda VLAN 10 och nätet 10.1.10.0/24, men möts aldrig. Kör ping 10.1.10.2 från a1 \
+               och titta på dubbeltaggen på trunken mellan p1 och p2 i paketflödet. Ping till 10.1.10.3 \
+               (kund B) får inget svar."
+        .into();
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2027,7 +2076,8 @@ mod tests {
                 "bgp",
                 "qos",
                 "tradlost",
-                "pppoe"
+                "pppoe",
+                "qinq"
             ]
         );
     }

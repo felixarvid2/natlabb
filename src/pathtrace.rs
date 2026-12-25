@@ -735,6 +735,7 @@ fn edit_stp(device: &str) -> Edit {
         name: device.into(),
         stp: Some(true),
         rstp: None,
+        qinq: None,
         priority: None,
         forward_delay: None,
     }

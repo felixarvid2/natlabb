@@ -1222,9 +1222,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Byggs ut ur den egna RSTP-tjänsten (`src/rstpd.rs`) för Linuxbryggor: IST och ett antal instanser med VLAN, region (namn och
   revision), prioritet per instans, och kärnans `mst_enabled`. Fungerar mot en brygga med vanlig RSTP. Open vSwitch stöder inte
   MSTP: valideringen säger det. Liveinfon visar roll och läge per port och instans. Mall med två VLAN på var sin väg.
-- [ ] (claimed: claude) QinQ (802.1ad).
+- [x] QinQ (802.1ad).
   En kundport lägger på en yttre tagg och släpper igenom kundens egna VLAN, i Linuxbryggor (`vlan_protocol 802.1ad`) och Open
   vSwitch (`dot1q-tunnel`). MTU-varning. Paketflödet visar båda taggarna. Mall med två kunder som använder samma VLAN-nummer.
+  Klart: kryssrutan Operatörsswitch (QinQ) gör accessportarna till kundportar (Linuxbrygga `vlan_protocol 802.1ad`, OVS
+  `dot1q-tunnel`), validering och MTU-varning, paketflödet visar båda taggarna, mallen `qinq`, `tests/real_qinq.rs` (körd i VM på
+  6.8 och 7.0). Begränsningar: inte ihop med RSTP, MLAG eller DHCP snooping; kundens BPDU:er tunnlas inte särskilt.
 - [ ] (claimed: claude) EVPN med distribuerad gateway.
   Samma gatewayadress och MAC i varje leaf, symmetrisk routing med ett L3VNI per VRF, och ARP-dämpning (`neigh_suppress`).
   En flyttad dator behåller sin gateway. Bygger på `src/evpn.rs`. Mall eller ett val i mallen `spineleaf`.

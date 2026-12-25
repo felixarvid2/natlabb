@@ -2005,6 +2005,10 @@ pub struct SwitchConfig {
     /// RSTP i stället för STP. På en Linuxbrygga sköts det av `crate::rstpd`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rstp: bool,
+    /// Operatörsswitch med QinQ (802.1ad): accessportarna är kundportar, se
+    /// `crate::qinq`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub qinq: bool,
     /// Bryggprioritet (0 till 61440 i steg om 4096; lägst blir rot).
     /// `None` = kärnans standard (32768).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -213,6 +213,18 @@ En Linuxbrygga får `vlan_filtering 1` när någon port har VLAN, och standardpo
 
 Mallen **01b** och **nordvik** visar VLAN i Open vSwitch. På samma sätt fungerar VLAN mellan två Linux-switchar: `tests/real_l2_l3.rs` bygger två VLAN över en trunk och kontrollerar att datorer i samma VLAN når varandra och att olika VLAN är isolerade.
 
+## QinQ (802.1ad)
+
+En operatör kan bära flera kunders nät genom samma switchar, också när kunderna använder samma VLAN-nummer. Kryssa i **Operatörsswitch (QinQ)** på switchen. Då blir varje accessport en **kundport**: allt som kommer in, också kundens egna taggade ramar, får en yttre tagg (S-VLAN) med portens VLAN, och taggen tas bort när ramen går ut på kundens port på andra sidan. Trunkarna mellan operatörens switchar har den yttre taggen (typ 0x88a8) och ska lista de yttre VLAN:en.
+
+- **Linuxbrygga:** `vlan_protocol 802.1ad`. **Open vSwitch:** kundporten får `vlan_mode=dot1q-tunnel` med `qinq-ethtype=802.1ad`. De två går att blanda.
+- **MTU:** den yttre taggen tar 4 byte. Sätt MTU 1504 eller mer på trunkarna mellan operatörsswitcharna; Nätlabb varnar annars. I Open vSwitch kastas kundens fulla ramar utan det, också i labbet.
+- **Paketflödet** visar båda taggarna på trunken, och en kund når aldrig en annan.
+- **Går inte ihop med:** RSTP, MLAG och DHCP snooping på samma operatörsswitch, och en trunk från en operatörsswitch till en switch utan QinQ.
+- Kundens BPDU:er och andra lokala protokoll tunnlas inte särskilt.
+
+CLI och MCP: `{"op":"set_switch","name":"p1","qinq":true}`. Mallen **qinq** har två kunder med VLAN 10. Riktigt test i `tests/real_qinq.rs`.
+
 ## Port security på switchar
 
 Både **Switch (brygga)** och **Switch (Open vSwitch)** har port security på portarna. Markera kabeln till switchen och slå på **Port security på porten** i högerpanelen:
@@ -1422,6 +1434,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
 | isis | Tre routrar med IS-IS i två areor, se [IS-IS](#is-is). Kräver paketet frr |
 | multicast | Tre routrar med OSPF och PIM-SM, en switch med IGMP snooping, en sändare och tre datorer, se [Multicast](#multicast). Kräver paketet frr |
+| qinq | Två operatörsswitchar och två kunder med samma VLAN-nummer, se [QinQ](#qinq-8021ad) |
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
@@ -1824,6 +1837,7 @@ Källkoden ligger i `src/`:
 | `validate.rs` | Kontrollerna före bygget |
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
+| `qinq.rs` | QinQ (802.1ad): kundportar och kontrollerna |
 | `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
 | `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
 | `templates.rs` | Mallarna |
