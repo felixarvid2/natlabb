@@ -267,7 +267,7 @@ impl FaulttestWindow {
     fn setup(&mut self, ui: &mut egui::Ui, t: &Topology) {
         let all = faulttest::choices(t);
         self.faults.retain(|f| all.contains(f));
-        ui.label(RichText::new(tr("Fel")).strong());
+        ui.label(RichText::new(tr("Fel att prova")).strong());
         let mut remove = None;
         for (i, f) in self.faults.iter().enumerate() {
             ui.horizontal(|ui| {

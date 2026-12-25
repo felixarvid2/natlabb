@@ -62,6 +62,7 @@
 "Enheter: {}. {} rader utan betydelse i Nätlabb listas inte.": "Devices: {}. {} lines with no meaning in Nätlabb are not listed.",
 "Ett feltest pågår redan på datorn.": "A fault test is already running on the computer.",
 "Exportera bild (SVG/PNG)…": "Export image (SVG/PNG)…",
+"Fel att prova": "Fault to inject",
 "Fel: {} i {} s\n": "Fault: {} for {} s\n",
 "Felet \"{s}\" ska vara t.ex. \"kabel sw1:eth1\" eller \"switch sw1\".": "The fault \"{s}\" should be e.g. \"kabel sw1:eth1\" or \"switch sw1\".",
 "Feltest": "Fault test",
