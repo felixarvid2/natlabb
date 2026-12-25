@@ -420,6 +420,7 @@ fn run_job<W: Write + Send + 'static>(
     argv: Vec<String>,
     timeout: Option<Duration>,
 ) {
+    let argv = crate::machines::incoming(argv);
     let fail = |message: String| send(out, &Response::Error { id, message });
     // Färdiga jobb behöver inte sparas.
     jobs.retain(|_, j| j.alive.load(Ordering::SeqCst));

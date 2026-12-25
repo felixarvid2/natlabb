@@ -194,6 +194,7 @@ fn edit_schema() -> Value {
                 "pos": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[x, y] on the canvas"}
             }), &["kind"]),
             op("remove_device", "Remove a device and its cables.", json!({"name": name}), &["name"]),
+            op("assign_machine", "Move a device to another computer of the lab (see natlabb_list_machines). machine = the computer's name; omit it for this computer. Only the user can add computers and their ssh targets. A cable between two computers becomes a VXLAN tunnel when built.", json!({"name": name, "machine": {"type": "string"}}), &["name"]),
             op("rename_device", "Rename a device.", json!({"name": name, "new_name": {"type": "string"}}), &["name", "new_name"]),
             op("connect", "Draw a cable between two devices. Interface names are chosen automatically if omitted (eth0, eth1 ... on computers; v-<peer> on switches).", json!({
                 "a": name, "b": {"type": "string"},
@@ -458,9 +459,10 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
 
 /// Verktygen som bara läser (`readOnlyHint`). goose frågar inte om dem i
 /// läget smart_approve.
-const READ_ONLY: [&str; 17] = [
+const READ_ONLY: [&str; 18] = [
     "natlabb_export",
     "natlabb_snapshot_list",
+    "natlabb_list_machines",
     "natlabb_snapshot_diff",
     "natlabb_get_network",
     "natlabb_list_device_kinds",
@@ -711,6 +713,12 @@ fn tool_list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "natlabb_list_machines",
+            "List the computers a large lab is split over, and which devices are on each. Read only; only the user can add computers.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "natlabb_snapshot_diff",
             "Compare two snapshots, or one snapshot with the network as it is now (omit b). Returns the semantic differences per device in Swedish. Secrets are never shown, only that they changed.",
             json!({
@@ -954,6 +962,7 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
         },
         "natlabb_snapshot_save" => Request::SnapshotSave { name: s("name")? },
         "natlabb_snapshot_list" => Request::SnapshotList,
+        "natlabb_list_machines" => Request::ListMachines,
         "natlabb_snapshot_diff" => Request::SnapshotDiff {
             a: s("a")?,
             b: args
@@ -1248,6 +1257,7 @@ mod tests {
                 "natlabb_export",
                 "natlabb_snapshot_save",
                 "natlabb_snapshot_list",
+                "natlabb_list_machines",
                 "natlabb_snapshot_diff",
                 "natlabb_import_cisco",
                 "natlabb_snapshot_restore"
@@ -1270,7 +1280,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 18);
+        assert_eq!(ops.len(), 19);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -1430,6 +1440,7 @@ mod tests {
             json!({"op": "set_device", "name": "az1", "azure_vm": {"resource_group": "rg", "vm_name": "v"}, "azure_addrs": ["10.0.0.5/24"], "azure_routes": ["10.1.0.0/24 via 10.0.0.1"], "azure_port": 51820}),
             json!({"op": "remove_device", "name": "pc1"}),
             json!({"op": "rename_device", "name": "a", "new_name": "b"}),
+            json!({"op": "assign_machine", "name": "a", "machine": "pc2"}),
             json!({"op": "connect", "a": "a", "b": "b", "a_iface": "x"}),
             json!({"op": "disconnect", "a": "a", "b": "b"}),
             json!({"op": "set_interface", "device": "a", "iface": "eth0", "addrs": ["1.2.3.4/24"], "vlan": {"Access": 10}}),

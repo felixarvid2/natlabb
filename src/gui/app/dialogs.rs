@@ -576,9 +576,9 @@ impl App {
                             .default_open(false)
                             .show(ui, |ui| {
                                 let mut text = p
-                                    .commands
+                                    .command_lines(p.commands.iter())
                                     .iter()
-                                    .map(|c| plan::cmd_line(&c.argv))
+                                    .map(|l| l.strip_prefix("$ ").unwrap_or(l))
                                     .collect::<Vec<_>>()
                                     .join("\n");
                                 if ui.button("Kopiera").clicked() {

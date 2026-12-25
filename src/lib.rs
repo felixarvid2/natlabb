@@ -51,6 +51,7 @@ pub mod journal;
 pub mod layout;
 pub mod ldap;
 pub mod lldp;
+pub mod machines;
 pub mod mail;
 pub mod mcast;
 pub mod mcp;

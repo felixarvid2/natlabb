@@ -1618,7 +1618,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 32 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 33 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1854,6 +1854,24 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - **Root.** Containerkommandona körs som root genom hjälpprocessen, så att labbet och listan i gränssnittet ser samma containrar (Podman har en egen samling per användare).
 - **Terminal.** `natlabb container list` visar containrarna och vilka som Nätlabb skapat, och MCP-verktyget `natlabb_list_containers` gör samma sak för en AI.
 - Docker eller Podman måste vara installerade (`docker.io` eller `podman`); annars varnar kontrollen.
+
+## Ett labb över flera datorer
+
+Ett stort nät kan delas på flera datorer. Öppna **Nät, Datorer…**, fyll i den här datorns adress och lägg till de andra med namn, adress och ssh-mål (`användare@dator` eller ett `Host` ur `~/.ssh/config`). Välj sedan **Dator** för en enhet i panelen till höger. Enheter på en annan dator får ett märke på ritytan. En kabel mellan två datorer byggs som en VXLAN-tunnel (UDP-port 14789, eget VNI per kabel från 16000000), och bygge, uppdatering, rivning, status, konsol, ping och hastighetstest går till enhetens dator. Nätlabb startar `natlabb helper` där genom din egen `ssh`, med samma protokoll som lokalt.
+
+**Förbered den andra datorn.**
+
+1. Installera samma version av Nätlabb (kontrolleras vid anslutningen) och `openssh-server`, helst på samma distribution: vilka program och kärnfunktioner som finns läses av på datorn du kör Nätlabb på.
+2. Lägg din publika nyckel där: `ssh-copy-id användare@dator`. Nätlabb frågar aldrig efter lösenord och sparar inga.
+3. Anslut en gång för hand (`ssh användare@dator`), så att värdnyckeln godkänns. Värdnyckelkontrollen stängs aldrig av.
+4. Ge användaren rätt att starta hjälpprocessen utan lösenord. Kör `sudo visudo -f /etc/sudoers.d/natlabb` och skriv `användare ALL=(root) NOPASSWD: /usr/bin/natlabb helper`. Raden ger i praktiken root över nätverket på datorn, så ge den bara till en användare du litar på.
+5. Öppna UDP-port 14789 mellan datorerna. VXLAN är inte krypterat: använd bara ett nät du litar på.
+
+Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.json`. `natlabb machines list` visar datorerna och deras enheter, och `natlabb apply` och `natlabb teardown` fungerar som vanligt. En AI kan se datorerna och flytta enheter mellan dem, men inte lägga till datorer eller ändra ssh-mål.
+
+**Om en dator inte går att nå** byggs ingenting. Rivning tar bort det som går att nå och säger vad som ligger kvar. Riv igen när datorn svarar.
+
+**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller IPsec-certifikat måste ligga på samma dator. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
 
 ## Säkra byggen: granska, återställning och märken
 

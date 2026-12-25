@@ -104,6 +104,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     {
         push(&mut out, severity, Some(node), None, message);
     }
+    crate::machines::validate(t, &mut out);
     // Resten ser varje bond som en enda kabel.
     let logical = bond::logical(t);
     let t: &Topology = &logical;

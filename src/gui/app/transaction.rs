@@ -153,6 +153,7 @@ impl App {
     /// Räknar ut förhandsgranskningen på en tråd (med avläsning och ägare när hjälpen är ansluten).
     pub(super) fn start_preview(&mut self, purpose: TxPurpose) {
         let Some(exec) = self.live_exec() else { return };
+        self.route_machines();
         self.pending_since = None;
         let desired = self.topo.clone();
         let current = self.applied.clone();
@@ -567,7 +568,8 @@ impl App {
 
     fn on_teardown_done(&mut self, topo: Topology, res: TeardownResult, force: bool) {
         self.running = None;
-        self.applied = None;
+        // Ligger något kvar på en dator som inte går att nå är nätet fortfarande byggt där.
+        self.applied = (!res.unreachable.is_empty()).then(|| topo.clone());
         self.save_state();
         self.status.clear();
         self.stp.clear();
@@ -576,9 +578,17 @@ impl App {
         for l in res.report().lines() {
             self.bottom.push_log(l.to_string(), LogStatus::Info);
         }
-        let ok = res.failures.is_empty();
+        let ok = res.failures.is_empty() && res.unreachable.is_empty();
         self.feat.plan_finished = Some((ok, None));
-        if !ok {
+        if !res.unreachable.is_empty() && res.failures.is_empty() {
+            self.message(
+                "Allt kunde inte rivas",
+                format!(
+                    "{}\n\nDet som går att nå är rivet. Riv igen när datorn svarar.",
+                    res.report()
+                ),
+            );
+        } else if !ok {
             self.message("Nedrivningen misslyckades", res.report());
         } else if !force && !res.skipped.is_empty() {
             self.tx.skipped = Some(SkippedDlg {

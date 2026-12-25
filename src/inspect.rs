@@ -529,6 +529,9 @@ pub type Runner<'a> = dyn Fn(&[String]) -> Result<String> + 'a;
 /// värdens egen om någon nod ligger där) och varje switch. Fel i enskilda
 /// kommandon ger tomma fält, inte ett fel för helheten.
 pub fn collect(t: &Topology, run: &Runner) -> LiveState {
+    if t.here.is_none() && crate::machines::used(t) {
+        return crate::machines::collect_live(t, run);
+    }
     let mut live = LiveState::default();
     let existing: Option<Vec<String>> = run(&["ip".to_string(), "netns".to_string(), "list".to_string()])
         .ok()
@@ -540,7 +543,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         });
 
     let mut spaces: Vec<Option<&str>> = Vec::new();
-    for n in &t.nodes {
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id)) {
         match n.netns() {
             Some(ns) if !spaces.contains(&Some(ns)) => spaces.push(Some(ns)),
             None if n.kind == NodeKind::Host && !spaces.contains(&None) => spaces.push(None),
@@ -557,7 +560,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         live.ns.insert(ns.unwrap_or("").to_string(), collect_ns(ns, run));
     }
     // WireGuard-tunnelns nycklar, så att felsökningen kan se om de matchar.
-    for n in t.nodes.iter().filter(|n| {
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id)).filter(|n| {
         n.ns.services
             .iter()
             .any(|s| crate::vpn::is_wireguard(s) && s.vpn_mode.is_site_to_site())
@@ -597,7 +600,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         }
     }
     // IPsec-gatewayernas SA:er, så att felsökningen kan se om tunneln är uppe.
-    for n in &t.nodes {
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id)) {
         let Some(ns) = n.netns() else { continue };
         let Some(i) = crate::ipsec::service_index(n) else {
             continue;
@@ -624,7 +627,11 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
         }
         live.ipsec.insert(n.name.clone(), v);
     }
-    for n in t.nodes.iter().filter(|n| crate::nat64::of(n).is_some()) {
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| crate::nat64::of(n).is_some() && t.is_here(n.id))
+    {
         let Some(ns) = n.netns() else { continue };
         if live.missing_ns.iter().any(|m| m == ns) {
             continue;
@@ -634,7 +641,11 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             .unwrap_or_default();
         live.nat64.insert(n.name.clone(), state);
     }
-    for n in t.nodes.iter().filter(|n| !n.ns.routing.is_empty()) {
+    for n in t
+        .nodes
+        .iter()
+        .filter(|n| !n.ns.routing.is_empty() && t.is_here(n.id))
+    {
         let Some(ns) = n.netns() else { continue };
         if live.missing_ns.iter().any(|m| m == ns) {
             continue;
@@ -710,7 +721,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
             live.rip.insert(n.name.clone(), sources);
         }
     }
-    for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch() && t.is_here(n.id)) {
         if let Ok(out) = run(&fdb_argv(n))
             && let Ok(f) = parse_fdb(n, &out)
         {
@@ -722,7 +733,7 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
     // ingen nod annars ligger där.
     let mut secured = false;
     let mut dmesg: Option<String> = None;
-    for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch() && t.is_here(n.id)) {
         let ports = portsecurity::secured_ports(t, n);
         if ports.is_empty() {
             continue;

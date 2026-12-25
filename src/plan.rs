@@ -152,6 +152,9 @@ impl Effect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cmd {
     pub argv: Vec<String>,
+    /// Datorn kommandot körs på i ett labb på flera datorer (0 = den här),
+    /// se `crate::machines`. `None` = labbet har bara en dator.
+    pub machine: Option<u32>,
     /// Fel ignoreras (används vid nedrivning och för `sysctl` som kanske saknas).
     pub ignore_error: bool,
     /// Kommandot som ångrar det här (körs bakvänt vid återställning).
@@ -165,6 +168,7 @@ pub struct Cmd {
 impl Cmd {
     pub fn new(argv: Vec<String>) -> Cmd {
         Cmd {
+            machine: None,
             argv,
             ignore_error: false,
             undo: None,
@@ -221,6 +225,8 @@ pub struct PlanOptions {
     /// Labbets nyckel (`journal::lab_key`), som namnger mappen för sparade data
     /// när en tjänst saknar `data_id` (se `crate::svcdata`).
     pub data_lab: String,
+    /// VPN-nycklar skapade i förväg, så att datorernas delplaner delar dem.
+    pub keys: Option<std::sync::Arc<crate::machines::SharedKeys>>,
 }
 
 impl PlanOptions {
@@ -234,6 +240,7 @@ impl PlanOptions {
             no_netem: !netem::kernel_has_netem(),
             mark: Some(crate::annotate::MARK.to_string()),
             data_lab: String::new(),
+            keys: None,
         }
     }
 
@@ -674,6 +681,9 @@ fn wifi_preflight(steps: &mut Vec<Step>) {
 }
 
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
+    if t.here.is_none() && crate::machines::used(t) {
+        return crate::machines::build_plan(t, opts);
+    }
     let mut p = build_sel(t, opts, &Sel::all());
     wifi_preflight(&mut p.steps);
     crate::annotate::annotate(&mut p, &[t], opts.mark.as_deref());
@@ -682,6 +692,7 @@ pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
 
 /// `build_plan`, men bara för de noder och länkar `sel` pekar ut.
 fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
+    let sel = &sel.here(phys);
     let mut steps = Vec::new();
     // Kablarna och deras köer byggs från `phys`. Allt annat ser varje bond som
     // en enda kabel med bondets gränssnitt.
@@ -932,6 +943,23 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     for l in phys.links.iter().filter(|l| sel.link(l.id)) {
         match classify(phys, &l.a, &l.b) {
+            LinkKind::Veth(a, b) if crate::machines::cross(phys, l).is_some() => {
+                // Kabeln går till en annan dator: bara den lokala änden, som
+                // en VXLAN-enhet.
+                let (e, peer) = if phys.is_here(a.node) { (a, b) } else { (b, a) };
+                let Some(p) = phys.placement(e, peer) else {
+                    continue;
+                };
+                c.push(cmd_v(crate::machines::tunnel_argv(
+                    phys, l, e.node, peer.node, &p,
+                )));
+                ifaces.push(KIface {
+                    ns: p.ns,
+                    name: p.ifname,
+                    cfg: &e.iface,
+                    node: e.node,
+                });
+            }
             LinkKind::Veth(a, b) => {
                 let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
@@ -1306,7 +1334,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(n) = t.node(ep.node) else { continue };
             // RSTP på en Linuxbrygga får portarnas värden som argument.
-            if !n.kind.is_switch()
+            if !t.is_here(n.id)
+                || !n.kind.is_switch()
                 || !n.switch.stp
                 || rstpd::applies(n)
                 || !(sel.link(l.id) || sel.node(n.id))
@@ -1372,7 +1401,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // IGMP snooping: bryggan, och sedan portarnas fast leave och fasta grupper.
     let mut c = Vec::new();
-    for n in phys.nodes.iter().filter(|n| n.kind.is_switch()) {
+    for n in phys
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch() && phys.is_here(n.id))
+    {
         if sel.node(n.id) {
             c.extend(mcast::bridge_argv(n).into_iter().map(|a| in_ns_v(n.netns(), a)));
         }
@@ -1804,7 +1837,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             && (sel.node(n.id) || sel.svc.contains(&n.id))
             && n.ns.services.iter().any(vpn::is_wireguard)
     }) {
-        vpn::gateways(t)
+        match &opts.keys {
+            Some(k) => k.wireguard.clone(),
+            None => vpn::gateways(t),
+        }
     } else {
         Vec::new()
     };
@@ -1816,7 +1852,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             && (sel.node(n.id) || sel.svc.contains(&n.id))
             && n.ns.services.iter().any(vpn::is_openvpn)
     }) {
-        vpn::new_static_key()
+        match &opts.keys {
+            Some(k) => k.openvpn.clone(),
+            None => vpn::new_static_key(),
+        }
     } else {
         None
     };
@@ -1827,7 +1866,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             && (sel.node(n.id) || sel.svc.contains(&n.id))
             && n.ns.services.iter().any(ipsec::is_ipsec)
     }) {
-        ipsec::pair_keys(t)
+        match &opts.keys {
+            Some(k) => k.ipsec.clone(),
+            None => ipsec::pair_keys(t),
+        }
     } else {
         Vec::new()
     };
@@ -2342,7 +2384,9 @@ fn qos_ends(t: &Topology) -> Vec<QosEnd> {
             let Some(qos) = ep.iface.qos.as_ref().filter(|q| !q.is_empty()) else {
                 continue;
             };
-            if !t.node(ep.node).is_some_and(crate::qos::applies) || bond::part_of(t, l.id, ep.node).is_some()
+            if !t.is_here(ep.node)
+                || !t.node(ep.node).is_some_and(crate::qos::applies)
+                || bond::part_of(t, l.id, ep.node).is_some()
             {
                 continue;
             }
@@ -2440,9 +2484,10 @@ fn qos_changes(
 /// Ett befintligt gränssnitt (datorns eget kort) får aldrig någon.
 pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::model::Placement> {
     match classify(t, &l.a, &l.b) {
-        LinkKind::Veth(a, b) => [t.placement(a, b), t.placement(b, a)]
+        LinkKind::Veth(a, b) => [(a, b), (b, a)]
             .into_iter()
-            .flatten()
+            .filter(|(e, _)| t.is_here(e.node))
+            .filter_map(|(e, peer)| t.placement(e, peer))
             .collect(),
         LinkKind::Single { owner, single } => {
             let built = t.node(single.node).is_some_and(|n| {
@@ -2496,6 +2541,7 @@ fn netem_changes(old: &Topology, new: &Topology, rebuilt: &HashSet<LinkId>) -> V
 }
 
 /// Vad en delplan gäller: `None` = allt.
+#[derive(Clone)]
 struct Sel {
     nodes: Option<HashSet<NodeId>>,
     links: Option<HashSet<LinkId>>,
@@ -2554,6 +2600,52 @@ impl Sel {
             wifi: true,
         }
     }
+    /// Urvalet inskränkt till noderna på datorn delplanen gäller och kablarna
+    /// som rör dem (se `crate::machines`).
+    fn here(&self, t: &Topology) -> Sel {
+        let nodes = |set: &HashSet<NodeId>| -> HashSet<NodeId> {
+            set.iter().copied().filter(|id| t.is_here(*id)).collect()
+        };
+        let chosen = |set: &Option<HashSet<NodeId>>| {
+            Some(
+                t.nodes
+                    .iter()
+                    .map(|n| n.id)
+                    .filter(|id| set.as_ref().is_none_or(|s| s.contains(id)) && t.is_here(*id))
+                    .collect::<HashSet<_>>(),
+            )
+        };
+        let any_here =
+            |f: &dyn Fn(&Node) -> bool| t.here.is_none() || t.nodes.iter().any(|n| t.is_here(n.id) && f(n));
+        if t.here.is_none() {
+            return self.clone();
+        }
+        Sel {
+            nodes: chosen(&self.nodes),
+            links: Some(
+                t.links
+                    .iter()
+                    .filter(|l| self.link(l.id) && (t.is_here(l.a.node) || t.is_here(l.b.node)))
+                    .map(|l| l.id)
+                    .collect(),
+            ),
+            route: nodes(&self.route),
+            vx: nodes(&self.vx),
+            dhcp: nodes(&self.dhcp),
+            svc: nodes(&self.svc),
+            ps: nodes(&self.ps),
+            frr: nodes(&self.frr),
+            lldp: nodes(&self.lldp),
+            rstp: nodes(&self.rstp),
+            vrrp: nodes(&self.vrrp),
+            pppoe: nodes(&self.pppoe),
+            snoop: chosen(&self.snoop),
+            span: chosen(&self.span),
+            dot1x: self.dot1x && any_here(&|n| dot1x::involved(t, n)),
+            mlag: self.mlag && any_here(&|n| mlag::watchers(t).iter().any(|w| w.id == n.id)),
+            wifi: self.wifi && any_here(&|n| wifi::ap(n).is_some() || t.links_of(n.id).any(|l| l.is_radio())),
+        }
+    }
     fn snoops(&self, id: NodeId) -> bool {
         self.snoop.as_ref().is_none_or(|s| s.contains(&id))
     }
@@ -2573,6 +2665,9 @@ impl Sel {
 /// Objekt identifieras med id och byggs om i sin helhet när något utom
 /// positionen ändrats. En länk som rör en ändrad nod räknas också som ändrad.
 pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
+    if new.here.is_none() && (crate::machines::used(old) || crate::machines::used(new)) {
+        return crate::machines::diff_plan(old, new, opts);
+    }
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
@@ -2700,13 +2795,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         })
     };
     let touches = |l: &crate::model::Link| dn.contains(&l.a.node) || dn.contains(&l.b.node);
+    // En kabel mellan datorer byggs om när adresserna ändras.
+    let moved = |l: &crate::model::Link| {
+        new.link(l.id)
+            .is_some_and(|n| crate::machines::tunnel(old, l) != crate::machines::tunnel(new, n))
+    };
     for l in &old.links {
-        if !same_cable(new.link(l.id), l) || touches(l) {
+        if !same_cable(new.link(l.id), l) || touches(l) || moved(l) {
             dl.insert(l.id);
         }
     }
     for l in &new.links {
-        if !same_cable(old.link(l.id), l) || touches(l) {
+        if !same_cable(old.link(l.id), l) || touches(l) || old.link(l.id).is_some_and(moved) {
             dl.insert(l.id);
         }
     }
@@ -3059,7 +3159,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let stale_neighbours: Vec<Cmd> = new
         .nodes
         .iter()
-        .filter(|n| rebuilt && n.creates_netns() && !dn.contains(&n.id))
+        .filter(|n| rebuilt && n.creates_netns() && !dn.contains(&n.id) && new.is_here(n.id))
         .map(|n| ign(in_ns(Some(&n.name), &["ip", "neigh", "flush", "all"])))
         .collect();
     let changes = if opts.no_netem {
@@ -3114,12 +3214,16 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
 
 /// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.
 pub fn teardown_plan(t: &Topology) -> Plan {
+    if t.here.is_none() && crate::machines::used(t) {
+        return crate::machines::teardown_plan(t);
+    }
     let mut p = teardown_sel(t, &Sel::all());
     crate::annotate::annotate(&mut p, &[t], None);
     p
 }
 
 fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
+    let sel = &sel.here(phys);
     let mut steps = Vec::new();
     let logical = bond::logical(phys);
     let t: &Topology = &logical;
@@ -3204,7 +3308,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     let mut files: Vec<String> = Vec::new();
     let (mut any, mut all) = (false, true);
-    for n in t.nodes.iter().filter(|n| has_dhcp(t, n)) {
+    for n in t.nodes.iter().filter(|n| has_dhcp(t, n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.dhcp.contains(&n.id)) {
             all = false;
@@ -3261,7 +3365,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     let mut any = false;
     let mut all = true;
-    for n in t.nodes.iter().filter(|n| has_services(n)) {
+    for n in t.nodes.iter().filter(|n| has_services(n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.svc.contains(&n.id)) {
             all = false;
@@ -3305,7 +3409,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     let mut any = false;
     let mut all = true;
-    for n in t.nodes.iter().filter(|n| vrrp::enabled(n)) {
+    for n in t.nodes.iter().filter(|n| vrrp::enabled(n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.vrrp.contains(&n.id)) {
             all = false;
@@ -3345,7 +3449,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut any = false;
     let mut all = true;
     for side in ["client", "server"] {
-        for n in t.nodes.iter().filter(|n| pppoe::enabled(n)) {
+        for n in t.nodes.iter().filter(|n| pppoe::enabled(n) && t.is_here(n.id)) {
             any = true;
             if !(dirty(n.id) || sel.pppoe.contains(&n.id)) {
                 all = false;
@@ -3401,7 +3505,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     let mut any = false;
     let mut all = true;
-    for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
+    for n in t.nodes.iter().filter(|n| frr::enabled(n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.frr.contains(&n.id)) {
             all = false;
@@ -3482,7 +3586,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let secured: Vec<&Node> = t
         .nodes
         .iter()
-        .filter(|n| n.kind.is_switch() && !portsecurity::secured_ports(t, n).is_empty())
+        .filter(|n| n.kind.is_switch() && t.is_here(n.id) && !portsecurity::secured_ports(t, n).is_empty())
         .collect();
     if !secured.is_empty() && secured.iter().all(|n| dirty(n.id)) {
         c.push(ign(cmd(&["rm", "-rf", portsecurity::RUN_DIR])));
@@ -3597,7 +3701,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let gone = |e: &Endpoint| dirty(e.node) && t.node(e.node).is_some_and(|n| n.creates_netns());
     // En port i en orörd Open vSwitch måste lösgöras innan kabeln tas bort.
     let ovs_port = |c: &mut Vec<Cmd>, e: &Endpoint, ifname: &str| {
-        if !dirty(e.node) && is_kind(t, e, NodeKind::OvsSwitch) {
+        if !dirty(e.node) && t.is_here(e.node) && is_kind(t, e, NodeKind::OvsSwitch) {
             let sw = &t.node(e.node).unwrap().name;
             c.push(ign(cmd(&["ovs-vsctl", "--if-exists", "del-port", sw, ifname])));
         }
@@ -3605,6 +3709,14 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     for l in phys.links.iter().filter(|l| sel.link(l.id)) {
         match classify(phys, &l.a, &l.b) {
+            LinkKind::Veth(a, b) if crate::machines::cross(phys, l).is_some() => {
+                let (e, peer) = if t.is_here(a.node) { (a, b) } else { (b, a) };
+                let Some(p) = phys.placement(e, peer) else {
+                    continue;
+                };
+                ovs_port(&mut c, e, &p.ifname);
+                c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
+            }
             LinkKind::Veth(a, b) => {
                 let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
@@ -3899,6 +4011,9 @@ pub enum ScriptKind {
 /// Ett fristående skript i samma stil som Nordviks `bygg.sh`/`riv.sh`
 /// (rubrik, `set -euo pipefail`, kontroll av root, kommentar per steg).
 pub fn script(t: &Topology, opts: &PlanOptions, kind: ScriptKind) -> String {
+    if crate::machines::used(t) {
+        return "#!/usr/bin/env bash\n# Labbet ligger på flera datorer och går inte att skriva som ett skript.\n# Bygg det med: sudo natlabb apply FIL\necho \"Bygg labbet med natlabb apply; det ligger på flera datorer.\" >&2\nexit 1\n".into();
+    }
     let root = "[[ $EUID -eq 0 ]] || { echo \"Kör med sudo: sudo $0\"; exit 1; }\n";
     let down = teardown_plan(t);
     let mut s = String::from("#!/usr/bin/env bash\n");

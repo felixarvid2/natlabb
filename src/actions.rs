@@ -38,6 +38,7 @@ pub enum Cmd {
     GeAdresser,
     Azure,
     Containrar,
+    Datorer,
     AutoAdress,
     Kontrollera,
     Oversikt,
@@ -237,6 +238,7 @@ pub const DEFS: &[Def] = &[
     d(Cmd::Azure, "azure", "Azure…").hover("Logga in i Azure och koppla in dina VM:ar i nätet"),
     d(Cmd::Containrar, "containrar", "Containrar…")
         .hover("Docker- och Podman-containrar: lägg till en befintlig eller skapa en ny"),
+    d(Cmd::Datorer, "datorer", "Datorer…").hover("Dela labbet på flera datorer över ssh"),
     d(
         Cmd::AutoAdress,
         "auto_adress",
@@ -347,6 +349,7 @@ pub const MENUS: &[Menu] = &[
             C(Cmd::GeAdresser),
             C(Cmd::Azure),
             C(Cmd::Containrar),
+            C(Cmd::Datorer),
             C(Cmd::AutoAdress),
             Line,
             C(Cmd::Kontrollera),

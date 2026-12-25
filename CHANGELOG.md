@@ -2,6 +2,7 @@
 
 ## Kommande
 
+- **Ett labb över flera datorer:** varje enhet kan ligga på en egen dator. Kablarna mellan datorerna blir VXLAN-tunnlar, och Nätlabb bygger, visar och river på varje dator över din egen ssh. Inga lösenord sparas, och alla datorer måste ha samma version. Fönstret finns under Nät → Datorer.
 - **MSTP:** flera Spanning Tree-instanser på Linuxbryggor, så att olika VLAN tar olika vägar. Fungerar mot switchar med vanlig RSTP. `show spanning-tree mst` och ny mall: `mstp`. Kräver Linux 5.18.
 - **LLDP:** enheterna hittar sina grannar med `lldpd`, och Nätlabb jämför dem med ritningens kablar: saknad, oväntad eller fel port. `show lldp neighbors`.
 - **QinQ (802.1ad):** en operatörsswitch bär kundernas VLAN i ett yttre VLAN, i Linuxbryggor och Open vSwitch. Paketflödet visar båda taggarna. Ny mall: `qinq`.

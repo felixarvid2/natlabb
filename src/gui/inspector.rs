@@ -818,6 +818,7 @@ fn node_view(
         node.appliance.label()
     };
     title(ui, label);
+    super::machines_win::node_choice(ui, topo, id);
     if let Some(n) = topo.node_mut(id) {
         egui::Grid::new(("node_grid", id))
             .num_columns(2)

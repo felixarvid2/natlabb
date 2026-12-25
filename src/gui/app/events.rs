@@ -251,6 +251,7 @@ impl App {
                 .filter_map(|n| n.netns())
                 .map(|n| Some(n.to_string())),
         );
+        let others = Self::remote_machines(applied);
         let mut round = PollRound {
             pending: HashMap::new(),
             buf: HashMap::new(),
@@ -262,6 +263,12 @@ impl App {
             let job = exec.spawn(status::query_argv(ns.as_deref()));
             round.pending.insert(job, ns.clone());
             self.routes.insert(job, Route::Poll(ns));
+        }
+        // De andra datorernas egna gränssnitt (switchportar och vethändar).
+        for m in &others {
+            let job = exec.spawn(crate::machines::on(*m, &status::query_argv(None)));
+            round.pending.insert(job, None);
+            self.routes.insert(job, Route::Poll(None));
         }
         // Spanning tree läses bara av när någon switch kör det.
         let mut kernel = false;
@@ -275,13 +282,21 @@ impl App {
                 let argv = crate::stp::ovs_show_argv(n.switch.rstp, &n.name);
                 queries.push((Some(n.name.clone()), argv));
             } else if n.switch.rstp {
-                queries.push((Some(n.name.clone()), crate::rstpd::show_argv(n.id)));
+                let argv = crate::rstpd::show_argv(n.id);
+                let argv = match n.machine {
+                    Some(m) => crate::machines::on(m, &argv),
+                    None => argv,
+                };
+                queries.push((Some(n.name.clone()), argv));
             } else {
                 kernel = true;
             }
         }
         if kernel {
             let argv = ["ip", "-d", "-j", "link", "show"].map(String::from).to_vec();
+            for m in &others {
+                queries.push((None, crate::machines::on(*m, &argv)));
+            }
             queries.push((None, argv));
         }
         for (bridge, argv) in queries {

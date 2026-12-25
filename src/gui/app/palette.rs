@@ -104,6 +104,7 @@ impl App {
             Cmd::GeAdresser => self.auto_address_now(),
             Cmd::Azure => self.az.win.open = true,
             Cmd::Containrar => self.ct_open_window(),
+            Cmd::Datorer => self.machines.open = true,
             Cmd::AutoAdress => self.prefs.auto_address = !self.prefs.auto_address,
             Cmd::Kontrollera => {
                 self.problems = validate::validate(&self.topo);

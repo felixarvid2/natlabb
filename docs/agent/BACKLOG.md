@@ -1270,7 +1270,7 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   HTTPS i nginx, Apache och HAProxy med certifikat ur samma CA som IPsec (`src/ipsec_cert.rs`), med valen giltigt, utgånget,
   fel namn och okänd CA. Labbets datorer litar på CA:n i sin egen namnrymd, aldrig värddatorn. DNSSEC: signerad zon och en
   resolver som validerar i Bind9, med ett val för trasig signatur. Nycklarna är hemligheter.
-- [ ] (claimed: claude) Ett labb över flera datorer.
+- [x] Ett labb över flera datorer.
   Ritningen har en lista med datorer (namn, adress, ssh-mål) och varje nod kan höra till en av dem. En kabel mellan två datorer
   blir en VXLAN-tunnel med eget VNI. Nätlabb startar `natlabb helper` på den andra datorn genom användarens egen `ssh` och `sudo`,
   samma protokoll som lokalt. Aldrig sparade lösenord, och samma version krävs. Går en dator ner visas det, och resten går att
@@ -1290,6 +1290,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Klart: tabellen i `src/actions.rs` ger menyerna, kortkommandona, paletten och listan under Hjälp. Ctrl+K söker i menyerna,
   mallarna och enheterna, senast valda först. Gränser: verktygen i vänsterpanelen och högerklicksmenyerna finns inte i
   paletten. Inget riktigt test behövs (bara gränssnittet); enhetstester kör hela programmet i torrkörning.
+  Klart: fönstret Datorer, val per enhet, märken på ritytan, `natlabb machines`, en kabel mellan datorer som VXLAN, bygge,
+  uppdatering, rivning, status och konsol på enhetens dator. AI kan lista datorer och flytta enheter, inte lägga till dem.
+  Gränser: se README (bland annat ingen trådlös kabel, bond eller MLAG mellan datorer, VM och Azure bara på den här datorn,
+  fångst till fil bara här, ingen skriptexport, program och kärnfunktioner läses av på den här datorn). Riktigt test
+  `tests/real_flerdator.rs` med två namnrymder som datorer, både med utbytt ssh och med riktig sshd. Inte provat mellan två
+  fysiska datorer.
+
 - [ ] (claimed: claude) Engelska som andra språk.
   Byggs sist. Val under Inställningar, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
   En text utan översättning visas på svenska, och ett test hittar dem.

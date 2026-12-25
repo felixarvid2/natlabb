@@ -127,6 +127,15 @@ pub struct Topology {
     pub links: Vec<Link>,
     #[serde(default = "one")]
     pub next_id: u32,
+    /// Andra datorer som labbet byggs på, se `crate::machines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<crate::machines::Machine>,
+    /// Den här datorns adress mot de andra datorerna.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_address: String,
+    /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
+    #[serde(skip)]
+    pub here: Option<u32>,
 }
 
 fn one() -> u32 {
@@ -141,6 +150,9 @@ impl Default for Topology {
             nodes: Vec::new(),
             links: Vec::new(),
             next_id: 1,
+            machines: Vec::new(),
+            local_address: String::new(),
+            here: None,
         }
     }
 }
@@ -1378,6 +1390,9 @@ pub struct Node {
     /// För `Container`.
     #[serde(default, skip_serializing_if = "ContainerConfig::is_empty")]
     pub container: ContainerConfig,
+    /// Datorn noden ligger på (`Topology::machines`). `None` = den här.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<u32>,
 }
 
 /// Vilket containerprogram som kör containern.
@@ -2526,6 +2541,12 @@ impl Topology {
     }
 
     /// Länkar som går till en nod.
+    /// Byggs noden av den delplan ritningen står för? Alltid utan `here`.
+    pub fn is_here(&self, id: NodeId) -> bool {
+        self.here
+            .is_none_or(|m| crate::machines::machine_of(self, id) == m)
+    }
+
     pub fn links_of(&self, id: NodeId) -> impl Iterator<Item = &Link> {
         self.links
             .iter()
@@ -2568,6 +2589,7 @@ impl Topology {
             } else {
                 ContainerConfig::default()
             },
+            machine: None,
         });
         id
     }

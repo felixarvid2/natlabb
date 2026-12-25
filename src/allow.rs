@@ -5317,6 +5317,7 @@ mod tests {
                 for wg in [false, true] {
                     for mark in [None, Some("natlabb:lab".to_string())] {
                         let opts = PlanOptions {
+                            keys: None,
                             tap_owner_uid: Some(1000),
                             ovs_userspace: ovs,
                             wg_userspace: wg,

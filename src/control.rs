@@ -128,6 +128,13 @@ pub enum Edit {
         name: String,
         new_name: String,
     },
+    /// Flytta en enhet till en av datorerna i listan (`None` eller tom text:
+    /// den här datorn). Datorer och deras ssh-mål läggs bara till av användaren.
+    AssignMachine {
+        name: String,
+        #[serde(default)]
+        machine: Option<String>,
+    },
     /// Dra en kabel. Gränssnittsnamnen väljs automatiskt om de saknas.
     Connect {
         a: String,
@@ -655,6 +662,8 @@ pub enum Request {
     SnapshotSave { name: String },
     /// Ögonblicksbilderna bredvid labbfilen (`data` = lista med `name`, `time` och `live`).
     SnapshotList,
+    /// Datorerna i labbet och vilka enheter som ligger på dem (`data`).
+    ListMachines,
     /// Skillnaden mellan bilden `a` och bilden `b`, eller läget nu utan `b`.
     SnapshotDiff {
         a: String,
@@ -683,6 +692,31 @@ pub struct CiscoConfig {
 pub enum ExportFormat {
     Containerlab,
     Ansible,
+}
+
+/// Svaret på [`Request::ListMachines`]. ssh-målen lämnas inte ut.
+pub fn machines_reply(t: &Topology) -> Response {
+    let on = |m: Option<u32>| -> Vec<&str> {
+        t.nodes
+            .iter()
+            .filter(|n| n.machine == m)
+            .map(|n| n.name.as_str())
+            .collect()
+    };
+    let others: Vec<serde_json::Value> = t
+        .machines
+        .iter()
+        .map(|m| serde_json::json!({"name": m.name, "address": m.address, "devices": on(Some(m.id))}))
+        .collect();
+    Response {
+        ok: true,
+        message: if others.is_empty() {
+            "Labbet ligger på den här datorn. Användaren lägger till datorer under Nät, Datorer.".into()
+        } else {
+            format!("{} andra datorer.", others.len())
+        },
+        data: serde_json::json!({"this_computer": on(None), "machines": others}),
+    }
 }
 
 /// Svaret på [`Request::Export`]: filerna som text och det som inte följde med.
@@ -749,6 +783,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let id = find_node(t, name)?;
             t.remove_node(id);
             Ok(format!("Tog bort \"{name}\" och dess kablar."))
+        }
+        Edit::AssignMachine { name, machine } => {
+            let id = find_node(t, name)?;
+            let target = match machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                None => None,
+                Some(m) => Some(t.machines.iter().find(|x| x.name == m).map(|x| x.id).ok_or_else(|| {
+                    let names: Vec<&str> = t.machines.iter().map(|x| x.name.as_str()).collect();
+                    anyhow!(
+                        "Det finns ingen dator som heter \"{m}\". Finns: {}. Användaren lägger till datorer under Nät, Datorer.",
+                        if names.is_empty() { "(inga)".to_string() } else { names.join(", ") }
+                    )
+                })?),
+            };
+            t.node_mut(id).unwrap().machine = target;
+            Ok(match target {
+                None => format!("\"{name}\" ligger på den här datorn."),
+                Some(m) => format!("\"{name}\" ligger på {}.", crate::machines::name_of(t, m)),
+            })
         }
         Edit::RenameDevice { name, new_name } => {
             let id = find_node(t, name)?;
