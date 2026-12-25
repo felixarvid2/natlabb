@@ -76,11 +76,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Paketen (drygt 100 MB) sparas mellan körningarna: en långsam spegel tog en gång 21 minuter.
+      # En ny samling i veckan, så att gamla versioner försvinner.
+      - run: echo "VECKA=$(date +%G-%V)" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: ~/apt-cache
-          key: apt-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
-          restore-keys: apt-${{ hashFiles('.github/workflows/ci.yml') }}-
+          key: apt-${{ hashFiles('.github/workflows/ci.yml') }}-${{ env.VECKA }}
+          restore-keys: apt-
       - name: Använd sparade paket
         run: |
           mkdir -p ~/apt-cache
