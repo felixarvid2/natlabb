@@ -104,6 +104,26 @@ enum Command {
         #[command(subcommand)]
         cmd: ImportCmd,
     },
+    /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
+    Uppdrag {
+        #[command(subcommand)]
+        cmd: UppdragCmd,
+    },
+    /// Slumpa ett felsökningsuppdrag och skriv det som en uppdragsfil.
+    Ovning {
+        /// latt, medel eller svar.
+        #[arg(long = "svarighet", default_value = "latt")]
+        level: String,
+        /// Fröet: samma frö och svårighet ger samma uppdrag. Utan: slumpas.
+        #[arg(long = "fro")]
+        seed: Option<u64>,
+        /// Bygg på den här mallen (se natlabb template) i stället för en som fröet väljer.
+        #[arg(long = "mall")]
+        template: Option<String>,
+        /// Skriv uppdraget hit (skriver inte över).
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: PathBuf,
+    },
     /// Spara en av mallarna som fil (utan namn: lista mallarna).
     Template {
         id: Option<String>,
@@ -136,6 +156,15 @@ enum Command {
         /// Jämför också med det byggda nätet (kräver root).
         #[arg(long)]
         live: bool,
+    },
+    /// Visa en IPsec-gateways certifikat i det byggda nätet, och spara labbets CA-certifikat (kräver root).
+    IpsecCa {
+        file: PathBuf,
+        /// IPsec-gatewayn.
+        device: String,
+        /// Skriv CA-certifikatet (offentligt) till filen.
+        #[arg(long = "ut", value_name = "FIL")]
+        out: Option<PathBuf>,
     },
     /// Visa byte och tappade paket per QoS-klass i det byggda nätet (kräver root).
     Qos { file: PathBuf },
@@ -277,6 +306,25 @@ enum Command {
         #[arg(long, requires = "handledare")]
         lektion: Option<String>,
     },
+    /// Kommandorad (IOS-lik) mot en router eller switch i FIL.
+    ///
+    /// På en terminal fungerar Tab, ? och pil upp; annars läses kommandona
+    /// från stdin. show läser det byggda nätet (kräver sudo), configure
+    /// ändrar ritningen, och filen sparas vid write memory.
+    #[command(verbatim_doc_comment)]
+    Kommandorad {
+        file: PathBuf,
+        device: String,
+        /// Bara läsning: configure och write nekas.
+        #[arg(long = "lasning")]
+        read_only: bool,
+        /// Bygg ändringen i det byggda nätet vid write memory (kräver root).
+        #[arg(long = "bygg", conflicts_with = "read_only")]
+        build: bool,
+        /// Med --bygg: godkänn riskfyllda och borttagande ändringar utan att fråga.
+        #[arg(long, requires = "build")]
+        yes: bool,
+    },
     /// Intern: hjälpprocessen som kör kommandon som root.
     #[command(hide = true)]
     Helper,
@@ -291,6 +339,33 @@ enum Command {
     Snoopd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Intern: sänder eller tar emot en multicastström (se `natlabb multicast`).
+    #[command(hide = true)]
+    Mcast {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Sänd en multicastström i det byggda nätet och räkna vad mottagarna får (kräver root).
+    Multicast {
+        file: PathBuf,
+        /// Enheten som sänder.
+        #[arg(long = "fran", value_name = "ENHET")]
+        from: String,
+        /// Enheterna som tar emot, med komma emellan.
+        #[arg(long = "till", value_name = "ENHET", value_delimiter = ',', required = true)]
+        to: Vec<String>,
+        /// Gruppen (239/8, 232/8 eller 224.0.1.x).
+        #[arg(long = "grupp", default_value = natlabb::stream::DEFAULT_GROUP)]
+        group: String,
+        /// Paket per sekund (1-1000).
+        #[arg(long = "takt", default_value_t = 50)]
+        pps: u32,
+        /// Sekunder (1-60).
+        #[arg(long = "tid", default_value_t = 10)]
+        seconds: u32,
+        #[arg(long)]
+        json: bool,
     },
     /// Intern: skapar eller tar bort ett simulerat radiokort.
     #[command(hide = true, name = "wifi-radio")]
@@ -315,6 +390,31 @@ enum AzureCmd {
     Connect { file: PathBuf, device: String },
     /// Ta bort tunneln för enheten DEVICE i FIL, i Azure och i filen.
     Disconnect { file: PathBuf, device: String },
+}
+
+#[derive(Subcommand)]
+enum UppdragCmd {
+    /// Visa vad uppdraget går ut på och vad ett bygge av det kör. Ledtrådar visas inte.
+    Visa { file: PathBuf },
+    /// Skriv uppgiftens startnät som labbfil (skriver inte över).
+    Start {
+        file: PathBuf,
+        out: PathBuf,
+        /// Vilken uppgift, från 1.
+        #[arg(long = "uppgift", default_value_t = 1)]
+        task: usize,
+    },
+    /// Rätta labbfilen LAB mot uppgiftens mål.
+    Check {
+        file: PathBuf,
+        lab: PathBuf,
+        /// Vilken uppgift, från 1.
+        #[arg(long = "uppgift", default_value_t = 1)]
+        task: usize,
+        /// Pröva också i det byggda nätet (kräver root).
+        #[arg(long)]
+        live: bool,
+    },
 }
 
 /// Kommandon för ögonblicksbilder. Bilderna ligger i `<FIL>.ogonblick/`.
@@ -423,7 +523,7 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd};
+    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd, UppdragCmd};
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -1008,6 +1108,32 @@ mod natlabb_cli {
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
             Command::Trace { file, from, to, live } => trace(&file, &from, &to, live),
             Command::Troubleshoot { file, live } => troubleshoot(&file, live),
+            Command::IpsecCa { file, device, out } => {
+                if !is_root() {
+                    bail!("Kör med sudo: sudo natlabb ipsec-ca FIL ENHET");
+                }
+                let t = Topology::load(&file)?;
+                let Some(n) = t.nodes.iter().find(|n| n.name == device) else {
+                    bail!("Det finns ingen enhet som heter {device}.");
+                };
+                let Some(i) = natlabb::ipsec::service_index(n) else {
+                    bail!("{device} är ingen IPsec-gateway.");
+                };
+                let text = local_run(&natlabb::ipsec::list_sas_argv(&n.name, &n.ns.services[i], i))?;
+                let Some(c) = natlabb::ipsec_cert::cert_info(&text) else {
+                    bail!("{device} har inget certifikat. Välj inloggning med certifikat och bygg nätet.");
+                };
+                println!("Ämne: {}\nUtfärdare: {}", c.subject, c.issuer);
+                println!("Giltigt till: {}\nSHA-256: {}", c.not_after, c.fingerprint);
+                if let Some(why) = natlabb::ipsec_cert::failure_reason(&text) {
+                    println!("Senaste fel: {why}");
+                }
+                if let Some(path) = out {
+                    std::fs::write(&path, c.ca_pem)?;
+                    println!("CA-certifikatet sparat i {}.", path.display());
+                }
+                Ok(())
+            }
             Command::Qos { file } => {
                 if !is_root() {
                     bail!("Kör med sudo: sudo natlabb qos FIL");
@@ -1126,6 +1252,13 @@ mod natlabb_cli {
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
+            Command::Uppdrag { cmd } => uppdrag_cmd(cmd),
+            Command::Ovning {
+                level,
+                seed,
+                template,
+                out,
+            } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
             Command::Import { cmd } => import_cmd(cmd),
             Command::Faulttest {
@@ -1200,6 +1333,22 @@ mod natlabb_cli {
                 }
                 Ok(())
             }
+            Command::Kommandorad {
+                file,
+                device,
+                read_only,
+                build,
+                yes,
+            } => {
+                let mut apply_from =
+                    |old: &Topology| apply(&file, false, false, false, Some(old.clone()), yes);
+                natlabb::ios_shell::run(
+                    &file,
+                    &device,
+                    natlabb::ios_shell::Options { read_only },
+                    build.then_some(&mut apply_from),
+                )
+            }
             Command::Mcp => natlabb::mcp::run(),
             Command::Ai {
                 args,
@@ -1221,6 +1370,41 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Multicast {
+                file,
+                from,
+                to,
+                group,
+                pps,
+                seconds,
+                json,
+            } => {
+                use natlabb::stream;
+                // SAFETY: geteuid rör inget minne.
+                if unsafe { libc::geteuid() } != 0 {
+                    bail!("Kör med sudo: sudo natlabb multicast FIL --fran A --till B");
+                }
+                let t = Topology::load(&file)?;
+                let options = stream::Options { group, pps, seconds };
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let r = stream::test(
+                    &natlabb::speedtest::run_local,
+                    &t,
+                    &from,
+                    &to,
+                    &options,
+                    &never,
+                    &|p| eprintln!("{p}"),
+                )
+                .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&r)?);
+                } else {
+                    println!("{}", r.lines().join("\n"));
+                }
+                Ok(())
+            }
             Command::WifiRadio { args } => natlabb::wifi::main(&args),
         }
     }
@@ -1497,6 +1681,114 @@ mod natlabb_cli {
         if !r.ok {
             bail!("bygget misslyckades");
         }
+        Ok(())
+    }
+
+    fn write_new(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .with_context(|| format!("kunde inte skriva {}", path.display()))
+    }
+
+    fn uppdrag_task(e: &natlabb::uppdrag::Exercise, n: usize) -> anyhow::Result<&natlabb::uppdrag::Task> {
+        n.checked_sub(1)
+            .and_then(|i| e.tasks.get(i))
+            .with_context(|| format!("uppgift {n} finns inte; filen har {}", e.tasks.len()))
+    }
+
+    fn uppdrag_cmd(cmd: UppdragCmd) -> anyhow::Result<()> {
+        use natlabb::uppdrag::{self, Exercise};
+        match cmd {
+            UppdragCmd::Visa { file } => {
+                let e = Exercise::load(&file)?;
+                let kind = if e.exam { "Prov" } else { "Uppdrag" };
+                println!("{kind}: {}", e.title);
+                if !e.description.is_empty() {
+                    println!("{}", e.description);
+                }
+                if let Some(m) = e.minutes {
+                    println!("Tidsgräns: {m} minuter");
+                }
+                println!("Poäng: {}", e.max_points());
+                for (i, t) in e.tasks.iter().enumerate() {
+                    println!("\nUppgift {}: {} ({} p)", i + 1, t.title, t.points);
+                    if !t.instructions.is_empty() {
+                        println!("{}", t.instructions);
+                    }
+                    println!("Mål:");
+                    for g in &t.goals {
+                        println!("  - {}", g.text());
+                    }
+                }
+                println!("\nDet här körs om nätet byggs:");
+                for c in uppdrag::contents(&e) {
+                    println!("  {c}");
+                }
+                Ok(())
+            }
+            UppdragCmd::Start { file, out, task } => {
+                let e = Exercise::load(&file)?;
+                let t = uppdrag_task(&e, task)?.start_topology();
+                write_new(&out, &t.to_json()?)?;
+                println!("Skrev {}", out.display());
+                Ok(())
+            }
+            UppdragCmd::Check {
+                file,
+                lab,
+                task,
+                live,
+            } => {
+                let e = Exercise::load(&file)?;
+                let t = uppdrag_task(&e, task)?;
+                let topo = Topology::load(&lab)?;
+                let mut results = std::collections::BTreeMap::new();
+                if live {
+                    if !is_root() {
+                        bail!("Kör med sudo för att pröva i det byggda nätet.");
+                    }
+                    for (i, p) in uppdrag::probes(&topo, t) {
+                        let out = local_run(&p.argv).ok();
+                        results.insert(i, p.passed(out.as_deref()));
+                    }
+                }
+                let graded = uppdrag::grade(t, &topo, &results);
+                for g in &graded {
+                    println!("{} {}", if g.ok { "godkänd  " } else { "underkänd" }, g.text);
+                    if !g.why.is_empty() {
+                        println!("          {}", g.why);
+                    }
+                }
+                if !uppdrag::passed(&graded) {
+                    bail!("uppgiften är inte löst");
+                }
+                println!("Uppgiften är löst ({} p).", t.points);
+                Ok(())
+            }
+        }
+    }
+
+    fn ovning(
+        level: &str,
+        seed: Option<u64>,
+        template: Option<&str>,
+        out: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        use natlabb::slump::{self, Level};
+        let level = Level::parse(level).context("svårigheten ska vara latt, medel eller svar")?;
+        let seed = seed.unwrap_or_else(slump::random_seed);
+        let g = match template {
+            Some(id) => slump::generate_on(level, seed, id, None)?,
+            None => slump::generate(level, seed)?,
+        };
+        write_new(out, &g.exercise.to_json()?)?;
+        println!("{}", g.exercise.title);
+        println!("Skrev {}. Börja med:", out.display());
+        println!("  natlabb uppdrag start {} labb.json", out.display());
         Ok(())
     }
 

@@ -39,12 +39,13 @@ fn dscp(ui: &mut egui::Ui, v: &mut Option<u8>) {
 }
 
 fn match_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, m: &mut QosMatch) {
-    egui::Grid::new(key)
+    let salt = egui::IdSalt::new(key);
+    egui::Grid::new(salt)
         .num_columns(2)
         .spacing([4.0, 4.0])
         .show(ui, |ui| {
             ui.label("Protokoll");
-            egui::ComboBox::from_id_salt("proto")
+            egui::ComboBox::from_id_salt(("qos_proto", salt))
                 .selected_text(m.proto.label())
                 .show_ui(ui, |ui| {
                     for p in [QosProto::Any, QosProto::Tcp, QosProto::Udp, QosProto::Icmp] {
@@ -136,43 +137,48 @@ pub(super) fn qos_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt
     } else {
         format!("QoS ({count} klasser)")
     };
+    // Id:t måste skilja gränssnitten åt även inuti rutan.
+    let id = egui::IdSalt::new(("qos", key));
     egui::CollapsingHeader::new(title)
-        .id_salt(("qos", key))
-        .show(ui, |ui| {
-            let mut q = iface.qos.clone().unwrap_or_default();
-            ui.weak("Gäller det som skickas ut här.");
-            ui.horizontal(|ui| {
-                ui.label("Hastighet");
-                kbit(ui, &mut q.rate_kbit, "kabelns");
-            });
-            let mut remove = None;
-            for (i, c) in q.classes.iter_mut().enumerate() {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Klass {}", i + 1)).strong());
-                    if ui.small_button("Ta bort").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                ui.push_id(i, |ui| class_fields(ui, i, c));
-            }
-            if let Some(i) = remove {
-                q.classes.remove(i);
-            }
-            if q.classes.len() < qos::CLASSES_MAX && ui.button("Lägg till klass").clicked() {
-                q.classes.push(QosClass {
-                    name: format!("klass {}", q.classes.len() + 1),
-                    ..QosClass::default()
-                });
-            }
-            for p in q.problems() {
-                ui.weak(format!("Fel: {p}."));
-            }
-            let new: Option<Qos> = (!q.is_empty()).then_some(q);
-            if new != iface.qos {
-                iface.qos = new;
+        .id_salt(id)
+        .show(ui, |ui| ui.push_id(id, |ui| class_list(ui, iface)));
+}
+
+/// Hastigheten och klasserna.
+fn class_list(ui: &mut egui::Ui, iface: &mut Iface) {
+    let mut q = iface.qos.clone().unwrap_or_default();
+    ui.weak("Gäller det som skickas ut här.");
+    ui.horizontal(|ui| {
+        ui.label("Hastighet");
+        kbit(ui, &mut q.rate_kbit, "kabelns");
+    });
+    let mut remove = None;
+    for (i, c) in q.classes.iter_mut().enumerate() {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Klass {}", i + 1)).strong());
+            if ui.small_button("Ta bort").clicked() {
+                remove = Some(i);
             }
         });
+        ui.push_id(i, |ui| class_fields(ui, i, c));
+    }
+    if let Some(i) = remove {
+        q.classes.remove(i);
+    }
+    if q.classes.len() < qos::CLASSES_MAX && ui.button("Lägg till klass").clicked() {
+        q.classes.push(QosClass {
+            name: format!("klass {}", q.classes.len() + 1),
+            ..QosClass::default()
+        });
+    }
+    for p in q.problems() {
+        ui.weak(format!("Fel: {p}."));
+    }
+    let new: Option<Qos> = (!q.is_empty()).then_some(q);
+    if new != iface.qos {
+        iface.qos = new;
+    }
 }
 
 /// Byte och tappade paket per klass just nu.
@@ -218,4 +224,29 @@ pub(super) fn qos_status(
                 ui.end_row();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// egui skriver ut en varning i ritningen när två fält delar id. Då öppnas
+    /// till exempel alla rullistor samtidigt.
+    #[test]
+    fn alla_falt_har_eget_id() {
+        let class = QosClass {
+            matches: vec![QosMatch::default(); 3],
+            ..QosClass::default()
+        };
+        let mut iface = Iface {
+            qos: Some(Qos {
+                classes: vec![class.clone(), class],
+                ..Qos::default()
+            }),
+            ..Iface::default()
+        };
+        let texts = super::super::tests::drawn(&mut |ui| class_list(ui, &mut iface));
+        assert!(texts.contains("Villkor 3"));
+        assert!(!texts.contains("use of widget ID"));
+    }
 }

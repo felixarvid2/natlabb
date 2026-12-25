@@ -471,6 +471,7 @@ impl App {
         for (i, w) in self.ct.logs.iter_mut().enumerate() {
             let mut open = w.open;
             egui::Window::new(w.title.clone())
+                .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([640.0, 380.0])
                 .show(ctx, |ui| {

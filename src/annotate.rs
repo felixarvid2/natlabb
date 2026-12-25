@@ -599,6 +599,29 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &base(pid), None));
             i.effect = Effect::Delete;
         }
+        ["sh", "-c", script, _, dir, ..] if *script == crate::bondwatch::watch_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("bondvakt {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Create;
+            i.undo = Some(s(&[
+                "sh",
+                "-c",
+                crate::bondwatch::stop_script(),
+                crate::bondwatch::STOP_NAME,
+                dir,
+            ]));
+        }
+        ["sh", "-c", script, _, dir] if *script == crate::bondwatch::stop_script() => {
+            i.res = Some(Resource::new(
+                ResKind::Process,
+                &format!("bondvakt {}", base(dir)),
+                None,
+            ));
+            i.effect = Effect::Delete;
+        }
         ["sh", "-c", script, _, dir, ..] if *script == crate::mlag::watch_script() => {
             i.res = Some(Resource::new(
                 ResKind::Process,
@@ -776,6 +799,13 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
+        ["sh", "-c", script, ..] if *script == crate::ipsec_cert::pki_script() => {
+            // Certifikaten hamnar i gatewayernas kataloger, som tas bort av
+            // deras egna ångra-kommandon.
+            let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+        }
         ["sh", "-c", script, ..] if *script == crate::ipsec::setup_script() => {
             // Skriptet skriver IPsec-gatewayns konfiguration.
             let dir = a.get(4).copied().unwrap_or(crate::services::RUN_DIR);
@@ -886,7 +916,7 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &name, None));
             i.effect = Effect::Delete;
         }
-        ["pkill", "-F", f] => {
+        ["pkill", "-F", f] | ["pkill", "-9", "-F", f] => {
             i.res = Some(Resource::new(ResKind::Process, &base(f), None));
             i.effect = Effect::Delete;
         }

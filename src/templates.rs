@@ -3,7 +3,7 @@
 use crate::bond::{self, BondMode};
 use crate::model::{
     Appliance, Auto6, Backend, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind, Dot1x, EapLogin,
-    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, LinkId, Mirror,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, ForwardPort, Iface, IpsecAuth, LinkId, Mirror,
     MirrorDirection, MirrorSource, NodeId, NodeKind, PortSecurity, PortSecurityAction, RaServer, Route,
     Service, ServiceEngine, ServiceKind, SubIface, Topology, VlanMode, Vxlan, Zone,
 };
@@ -97,6 +97,12 @@ pub fn all() -> Vec<Template> {
             build: vpn,
         },
         Template {
+            id: "ipsec-certifikat",
+            title: "IPsec med certifikat",
+            description: "Två kontor med en IPsec-tunnel där gatewayerna loggar in med certifikat från labbets egen CA.",
+            build: ipsec_certifikat,
+        },
+        Template {
             id: "overvakning",
             title: "Övervakning med SNMP",
             description: "En övervakning som larmar när en router eller dator slutar svara eller en länk går ner.",
@@ -163,6 +169,24 @@ pub fn all() -> Vec<Template> {
             build: two_isps,
         },
         Template {
+            id: "isis",
+            title: "IS-IS med två areor",
+            description: "Tre routrar med IS-IS: nivå 1 och 2, och en router som bara får en standardrutt. Kräver paketet frr.",
+            build: isis,
+        },
+        Template {
+            id: "multicast",
+            title: "Multicast med PIM",
+            description: "Tre routrar med OSPF och PIM-SM, en switch med IGMP snooping, en sändare och tre datorer. Kräver paketet frr.",
+            build: multicast_pim,
+        },
+        Template {
+            id: "spineleaf",
+            title: "Spine och leaf med EVPN",
+            description: "Två spine- och tre leaf-routrar med BGP EVPN och VXLAN, och två L2-nät över olika leafs. Kräver paketet frr.",
+            build: spine_leaf,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -185,6 +209,12 @@ pub fn all() -> Vec<Template> {
             title: "Trådlöst nät",
             description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
             build: tradlost,
+        },
+        Template {
+            id: "pppoe",
+            title: "PPPoE mot en leverantör",
+            description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
+            build: pppoe,
         },
     ]
 }
@@ -222,6 +252,47 @@ fn tradlost() -> Topology {
                ap1 och pinga server (10.80.0.10) från pc1. Byt skydd till WPA3, eller ge pc2 fel \
                lösenord på länken, och bygg igen. Radiokorten är simulerade (mac80211_hwsim); datorns \
                egna wifi rörs inte."
+        .into();
+    t
+}
+
+/// Kundrouter och leverantör med PPPoE, en dator på LAN:et och en server
+/// bakom leverantören.
+fn pppoe() -> Topology {
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [100.0, 200.0]);
+    let kund = node(&mut t, NodeKind::Router, "kund", [300.0, 200.0]);
+    let isp = node(&mut t, NodeKind::Router, "isp", [520.0, 200.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [720.0, 200.0]);
+    let lan = t.add_link(pc, kund);
+    set(&mut t, lan, pc, "eth0", Some("192.168.1.10/24"));
+    set(&mut t, lan, kund, "eth1", Some("192.168.1.1/24"));
+    let wan = t.add_link(kund, isp);
+    set(&mut t, wan, kund, "eth0", None);
+    set(&mut t, wan, isp, "eth0", None);
+    let net = t.add_link(isp, srv);
+    set(&mut t, net, isp, "eth1", Some("203.0.113.1/24"));
+    set(&mut t, net, srv, "eth0", Some("203.0.113.10/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "192.168.1.1".into();
+    t.node_mut(srv).unwrap().ns.gateway = "203.0.113.1".into();
+    let k = &mut t.node_mut(kund).unwrap().ns;
+    k.forwarding = true;
+    k.pppoe = Some(crate::pppoe::PppoeClient::default());
+    let p = &mut t.node_mut(isp).unwrap().ns;
+    p.forwarding = true;
+    p.pppoe_server = Some(crate::pppoe::PppoeServer {
+        accounts: ["anna", "bertil"]
+            .map(|name| crate::pppoe::PppoeAccount {
+                name: name.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        ..Default::default()
+    });
+    t.name = "PPPoE mot en leverantör".into();
+    t.notes = "kund ringer upp hos isp som anna (lösenord natlabb) och får adress och standardrutt på \
+               ppp0. pc1 går ut med NAT. Starta nätet och pinga server (203.0.113.10) från pc1, eller \
+               spåra vägen dit. Ändra lösenordet på kund och se vad PPPoE-status och spårningen säger."
         .into();
     t
 }
@@ -561,6 +632,219 @@ fn ospf() -> Topology {
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// IS-IS med två areor: r1 och r2 på båda nivåerna, och r3 bara på nivå 1
+/// i r1:s area, som får en standardrutt dit.
+fn isis() -> Topology {
+    let mut t = Topology::default();
+    let r1 = node(&mut t, NodeKind::Router, "r1", [240.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [520.0, 220.0]);
+    let r3 = node(&mut t, NodeKind::Router, "r3", [240.0, 80.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [100.0, 380.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [660.0, 380.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth0", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth0", "10.2.0.1/24"),
+        (r1, "eth1", "10.0.12.1/30", r2, "eth1", "10.0.12.2/30"),
+        (r1, "eth2", "10.0.13.1/30", r3, "eth1", "10.0.13.2/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    for (id, area, level) in [(r1, "49.0001", ""), (r2, "49.0002", ""), (r3, "49.0001", "1")] {
+        let mut i = crate::isis::defaults(&t, t.node(id).unwrap());
+        i.area = area.into();
+        i.level = level.into();
+        i.hello = 1;
+        // Nätet med datorn annonseras, men där söks inga grannar.
+        for x in i.ifaces.iter_mut().filter(|x| x.iface == "eth0") {
+            x.passive = true;
+        }
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.isis = Some(i);
+    }
+    t.name = "IS-IS med två areor".into();
+    t.notes = "r1 (area 49.0001) och r2 (area 49.0002) är grannar på nivå 2, och r3 kör bara nivå 1 i \
+               r1:s area: den lär sig inga nät utifrån utan får en standardrutt till r1. Starta nätet, vänta \
+               tills grannarna syns och kör ping 10.2.0.10 från pc1. Jämför routingtabellerna i r1 och r3. \
+               Kräver paketet frr."
+        .into();
+    t
+}
+
+/// En sändare och två mottagare på olika nät, tre routrar med OSPF och PIM-SM,
+/// och en Linuxswitch med IGMP snooping hos mottagarna.
+fn multicast_pim() -> Topology {
+    let mut t = Topology::default();
+    let r: Vec<NodeId> = (1..=3u8)
+        .map(|i| {
+            let x = -40.0 + 240.0 * f32::from(i);
+            node(&mut t, NodeKind::Router, &format!("r{i}"), [x, 180.0])
+        })
+        .collect();
+    let sender = node(&mut t, NodeKind::Pc, "sandare", [60.0, 180.0]);
+    let sw = node(&mut t, NodeKind::Switch, "sw1", [680.0, 300.0]);
+    let pc: Vec<NodeId> = ["pc1", "pc2", "pc3"]
+        .iter()
+        .zip([520.0, 660.0, 790.0])
+        .map(|(name, x)| node(&mut t, NodeKind::Pc, name, [x, 420.0]))
+        .collect();
+    let l = t.add_link(sender, r[0]);
+    set(&mut t, l, sender, "eth0", Some("10.1.0.10/24"));
+    set(&mut t, l, r[0], "eth0", Some("10.1.0.1/24"));
+    let l = t.add_link(r[0], r[1]);
+    set(&mut t, l, r[0], "eth1", Some("10.0.12.1/30"));
+    set(&mut t, l, r[1], "eth0", Some("10.0.12.2/30"));
+    let l = t.add_link(r[1], r[2]);
+    set(&mut t, l, r[1], "eth1", Some("10.0.23.1/30"));
+    set(&mut t, l, r[2], "eth0", Some("10.0.23.2/30"));
+    let l = t.add_link(r[2], sw);
+    set(&mut t, l, r[2], "eth1", Some("10.3.0.1/24"));
+    set(&mut t, l, sw, "p1", None);
+    for (i, &h) in pc.iter().enumerate() {
+        let l = t.add_link(h, sw);
+        set(&mut t, l, h, "eth0", Some(&format!("10.3.0.{}/24", 11 + i)));
+        set(&mut t, l, sw, &format!("p{}", i + 2), None);
+    }
+    for &h in &pc {
+        t.node_mut(h).unwrap().ns.gateway = "10.3.0.1".into();
+    }
+    t.node_mut(sender).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(sw).unwrap().switch.multicast = Some(crate::mcast::McastSwitch::default());
+    let ifaces: [&[&str]; 3] = [&["eth0", "eth1"], &["eth0", "eth1"], &["eth0", "eth1"]];
+    for (i, (&id, names)) in r.iter().zip(ifaces).enumerate() {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(crate::frr::Ospf {
+            router_id: format!("10.255.0.{}", i + 1),
+            hello: 1,
+            ifaces: names
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: i.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        // r2 i mitten är RP.
+        n.ns.routing.pim = Some(crate::pim::Pim {
+            rp: "10.0.12.2".into(),
+            ..Default::default()
+        });
+    }
+    t.name = "Multicast med PIM".into();
+    t.notes = "OSPF och PIM-SM mellan r1, r2 (RP) och r3, och IGMP snooping på sw1. Starta nätet, vänta en \
+               halv minut och välj Nät, Prova multicast: sänd från sandare till pc1 och pc2. pc3 är inte med \
+               och får ingenting. Se IGMP-grupper och multicastrutter i r3:s inspektor. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Två spine-routrar och tre leaf-routrar med BGP EVPN och VXLAN, och två
+/// L2-nät som sträcker sig över olika leafs.
+fn spine_leaf() -> Topology {
+    let mut t = Topology::default();
+    let spines: Vec<NodeId> = (1..=2u8)
+        .map(|s| {
+            let x = -80.0 + 320.0 * f32::from(s);
+            node(&mut t, NodeKind::Router, &format!("spine{s}"), [x, 60.0])
+        })
+        .collect();
+    let leafs: Vec<NodeId> = (1..=3u8)
+        .map(|l| {
+            let x = -160.0 + 280.0 * f32::from(l);
+            node(&mut t, NodeKind::Router, &format!("leaf{l}"), [x, 260.0])
+        })
+        .collect();
+    let mut under: std::collections::HashMap<NodeId, Vec<String>> = Default::default();
+    for (s, &spine) in spines.iter().enumerate() {
+        for (l, &leaf) in leafs.iter().enumerate() {
+            let link = t.add_link(spine, leaf);
+            let net = format!("10.0.{}{}", s + 1, l + 1);
+            let (spine_if, leaf_if) = (format!("eth{l}"), format!("eth{s}"));
+            set(&mut t, link, spine, &spine_if, Some(&format!("{net}.1/30")));
+            set(&mut t, link, leaf, &leaf_if, Some(&format!("{net}.2/30")));
+            // VXLAN lägger till 50 byte, så underlaget får större MTU.
+            for n in [spine, leaf] {
+                end(&mut t, link, n).mtu = Some(1600);
+            }
+            under.entry(spine).or_default().push(spine_if);
+            under.entry(leaf).or_default().push(leaf_if);
+        }
+    }
+    // Datorerna: (namn, leaf, leafens port, adress, x).
+    let hosts = [
+        ("h1", 0, "eth2", "192.168.10.1/24", 80.0),
+        ("h2", 1, "eth2", "192.168.10.2/24", 320.0),
+        ("h3", 1, "eth3", "192.168.20.3/24", 480.0),
+        ("h4", 2, "eth2", "192.168.20.4/24", 720.0),
+    ];
+    for (name, leaf, port, addr, x) in hosts {
+        let h = node(&mut t, NodeKind::Pc, name, [x, 420.0]);
+        let link = t.add_link(h, leafs[leaf]);
+        set(&mut t, link, h, "eth0", Some(addr));
+        set(&mut t, link, leafs[leaf], port, None);
+    }
+    let spine_lo = ["10.255.0.1", "10.255.0.2"];
+    let leaf_lo = ["10.255.0.11", "10.255.0.12", "10.255.0.13"];
+    let vni = |vni: u32, port: &str| crate::evpn::Vni {
+        vni,
+        ifaces: vec![port.to_string()],
+    };
+    let vnis = [
+        vec![vni(10010, "eth2")],
+        vec![vni(10010, "eth2"), vni(10020, "eth3")],
+        vec![vni(10020, "eth2")],
+    ];
+    let routers = spines
+        .iter()
+        .zip(spine_lo)
+        .map(|(&id, lo)| (id, lo, &leaf_lo[..], true, Vec::new()))
+        .chain(
+            leafs
+                .iter()
+                .zip(leaf_lo)
+                .zip(vnis)
+                .map(|((&id, lo), v)| (id, lo, &spine_lo[..], false, v)),
+        );
+    for (id, lo, peers, reflector, vnis) in routers {
+        let ospf = crate::frr::Ospf {
+            router_id: lo.into(),
+            hello: 1,
+            ifaces: under[&id]
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: i.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.ospf = Some(ospf);
+        n.ns.routing.evpn = Some(crate::evpn::Evpn {
+            loopback: lo.into(),
+            peers: peers.iter().map(|p| p.to_string()).collect(),
+            reflector,
+            vnis,
+            ..Default::default()
+        });
+    }
+    t.name = "Spine och leaf med EVPN".into();
+    t.notes = "leaf1 till leaf3 har två L2-nät över VXLAN (VNI 10010 och 10020). OSPF bär underlaget och \
+               BGP EVPN med spine-routrarna som route reflectors lär ut MAC-adresserna. Starta nätet, vänta \
+               en halv minut och kör ping 192.168.10.2 från h1. Se VNI, VTEP och MAC-adresser i leaf1:s \
+               inspektor, och stäng av en spine: trafiken går genom den andra. Kräver paketet frr."
         .into();
     t
 }
@@ -1019,6 +1303,27 @@ fn vpn() -> Topology {
                tunneln. Byt motor, tunneladress och nät i inspektorn för gatewayerna, eller \
                med natlabb_edit set_device service_engine, service_vpn_address och \
                service_vpn_networks."
+        .into();
+    t
+}
+
+/// Som mallen `vpn`, men med IPsec och certifikat.
+fn ipsec_certifikat() -> Topology {
+    let mut t = vpn();
+    for n in &mut t.nodes {
+        for s in &mut n.ns.services {
+            s.engine = ServiceEngine::Strongswan;
+            s.vpn_address.clear();
+            s.ipsec_auth = IpsecAuth::Certificate;
+        }
+    }
+    t.name = "IPsec med certifikat".into();
+    t.notes = "gw1 och gw2 bygger en IPsec-tunnel (IKEv2) mellan 10.60.1.0/24 och 10.60.2.0/24. \
+               De loggar in med certifikat: vid bygget skapar Nätlabb en egen CA för labbet och en \
+               nyckel och ett certifikat per gateway (identiteten gw1.natlabb respektive \
+               gw2.natlabb). Starta nätet och pinga 10.60.2.10 från pc1. Välj sedan utgånget, \
+               annan CA, spärrat eller fel identitet i inspektorn för en gateway, bygg om och kör \
+               Felsök nätet: ingen tunnel kommer upp, och orsaken står i fyndet."
         .into();
     t
 }
@@ -1703,6 +2008,7 @@ mod tests {
                 "epost",
                 "brandvagg",
                 "vpn",
+                "ipsec-certifikat",
                 "overvakning",
                 "portsecurity",
                 "span",
@@ -1714,10 +2020,14 @@ mod tests {
                 "dualstack",
                 "ospf",
                 "tvaisp",
+                "isis",
+                "multicast",
+                "spineleaf",
                 "vrrp",
                 "bgp",
                 "qos",
-                "tradlost"
+                "tradlost",
+                "pppoe"
             ]
         );
     }

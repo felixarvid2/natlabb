@@ -392,6 +392,14 @@ fn forklaringen_namnger_mekanismen() {
         .unwrap();
     let m = mechanisms(&t, &[Fault::Cable(l.id)]);
     assert!(m == ["STP"] || m == ["RSTP"], "{m:?}");
+    // Porten som tog över nämns också när inget paket hann försvinna.
+    let mut run = run_of(&[("pc1", "pc2", 0.0, true)]);
+    run.takeover = vec!["porten s3-s2 på sw3".into()];
+    let s = verdict(&t, &[Fault::Cable(l.id)], &run);
+    assert!(
+        s[0].contains("märkte inte felet") && s[0].contains("porten s3-s2 på sw3"),
+        "{s:?}"
+    );
 
     let t = template("ospf");
     let f = [parse_fault(&t, "tjanst r1:ospfd").unwrap()];

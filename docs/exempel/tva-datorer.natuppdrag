@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "title": "Två datorer och en switch",
+  "description": "Ett litet exempel på ett eget uppdrag.",
+  "tasks": [
+    {
+      "title": "Få kontakt",
+      "instructions": "pc1 ska nå pc2. Båda ska ligga i nätet 10.0.0.0/24.",
+      "start": {
+        "name": "Två datorer",
+        "nodes": [
+          {
+            "id": 1,
+            "name": "pc1",
+            "kind": "Pc",
+            "pos": [
+              120,
+              200
+            ]
+          },
+          {
+            "id": 2,
+            "name": "sw1",
+            "kind": "Switch",
+            "pos": [
+              320,
+              200
+            ]
+          },
+          {
+            "id": 3,
+            "name": "pc2",
+            "kind": "Pc",
+            "pos": [
+              520,
+              200
+            ]
+          }
+        ],
+        "links": [
+          {
+            "id": 4,
+            "a": {
+              "node": 1,
+              "iface": {
+                "name": "eth0",
+                "addrs": [
+                  "10.0.0.1/24"
+                ]
+              }
+            },
+            "b": {
+              "node": 2,
+              "iface": {
+                "name": "v-pc1"
+              }
+            }
+          },
+          {
+            "id": 5,
+            "a": {
+              "node": 3,
+              "iface": {
+                "name": "eth0",
+                "addrs": [
+                  "10.0.1.2/24"
+                ]
+              }
+            },
+            "b": {
+              "node": 2,
+              "iface": {
+                "name": "v-pc2"
+              }
+            }
+          }
+        ],
+        "next_id": 6
+      },
+      "goals": [
+        {
+          "typ": "nar",
+          "fran": "pc1",
+          "till": "pc2"
+        },
+        {
+          "typ": "adress",
+          "enhet": "pc2",
+          "granssnitt": "eth0",
+          "nat": "10.0.0.0/24"
+        },
+        {
+          "typ": "enhet",
+          "slag": "Switch",
+          "antal": 1
+        }
+      ],
+      "hints": [
+        "Titta på adresserna.",
+        "Jämför nätet för pc1 och pc2."
+      ],
+      "points": 10
+    }
+  ]
+}

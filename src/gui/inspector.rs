@@ -12,6 +12,12 @@ use crate::balance;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
+#[path = "inspector_evpn.rs"]
+mod evpn_ui;
+#[path = "inspector_isis.rs"]
+mod isis_ui;
+#[path = "inspector_mcast.rs"]
+mod mcast_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -98,6 +104,10 @@ pub struct AzureUi<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     OpenOverview,
+    /// Markera länken på ritytan.
+    SelectLink(LinkId),
+    /// Kommandoraden (IOS-lik) på en router eller switch.
+    Kommandorad(NodeId),
     StartVm(NodeId),
     RemoveLink(LinkId),
     RemoveNode(NodeId),
@@ -776,6 +786,9 @@ fn node_view(
         ospf: Some(crate::frr::defaults(topo, node)),
         bgp: Some(crate::frr::bgp_defaults()),
         rip: Some(crate::frr::rip_defaults(topo, node)),
+        isis: Some(crate::isis::defaults(topo, node)),
+        evpn: Some(crate::evpn::Evpn::default()),
+        pim: Some(crate::pim::Pim::default()),
         vrfs: Vec::new(),
     };
     // Webbservrarna i labbet som en lastbalanserare kan skicka trafik till.
@@ -1119,6 +1132,7 @@ fn node_view(
                 actions,
             );
             super::inspector_switch::snooping_fields(ui, n, &switch_ports, &snoop_suggestion, info, actions);
+            mcast_ui::switch_fields(ui, n, &switch_ports, info, actions);
             ui.add_space(6.0);
             ui.label(RichText::new("VXLAN-tunnlar").strong());
             vxlan_list(
@@ -1190,11 +1204,24 @@ fn node_view(
         ui.weak("Inga kablar är dragna till enheten.");
     }
     for lid in link_ids {
+        // En accesspunkts trådlösa datorer är inga portar med inställningar.
+        if wifi::is_shared_end(topo, lid, id) {
+            wifi::client_row(ui, topo, id, lid, info, actions);
+            continue;
+        }
         let title = end_title(topo, lid, id, true);
         end_editor(ui, topo, lid, id, info, &title, true, actions);
     }
 
     ui.add_space(10.0);
+    if topo.node(id).is_some_and(|n| crate::ios::has_cli(n.kind))
+        && ui
+            .button("Kommandorad")
+            .on_hover_text("Kommandorad (IOS-lik)")
+            .clicked()
+    {
+        actions.push(InspectorAction::Kommandorad(id));
+    }
     if ui.button("Ta bort enheten").clicked() {
         remove = true;
     }
@@ -1256,11 +1283,7 @@ fn link_view(
     }
     for node in [a, b] {
         // Accesspunktens ände av en trådlös länk har inget att ställa in.
-        let shared = topo
-            .link(id)
-            .and_then(|l| l.ends_for(node))
-            .is_some_and(|(_, peer)| peer.iface.wifi.is_some());
-        if !shared {
+        if !wifi::is_shared_end(topo, id, node) {
             let title = end_title(topo, id, node, false);
             end_editor(ui, topo, id, node, info, &title, false, actions);
         }
@@ -2548,4 +2571,88 @@ fn azure_section(
         });
     }
     let _ = (blue, azure::DEFAULT_PORT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Allt som ritas, som text. Ytan är hög så att inget hamnar utanför.
+    pub(super) fn drawn(add: &mut dyn FnMut(&mut egui::Ui)) -> String {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(320.0, 20_000.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut texts = String::new();
+        // Första varvet mäter, det andra ritar med rätt mått.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input(), |ui| add(ui));
+            out.textures_delta.clear();
+            texts = format!("{:?}", out.shapes);
+        }
+        texts
+    }
+
+    /// egui skriver en varning i ritningen när två fält delar id. Då öppnas till
+    /// exempel alla rullistor samtidigt.
+    #[test]
+    fn falten_i_alla_mallar_har_eget_id() {
+        let (stp, reads) = (Default::default(), Default::default());
+        let (downloads, running, starting) = (Default::default(), Default::default(), Default::default());
+        let (busy, progress, tunnel) = (Default::default(), Default::default(), Default::default());
+        for tpl in crate::templates::all() {
+            let mut topo = (tpl.build)();
+            // Multicastfälten som upprepas: flera fasta grupper och PIM per gränssnitt.
+            for n in &mut topo.nodes {
+                if let Some(m) = &mut n.switch.multicast {
+                    m.groups = vec![Default::default(), Default::default()];
+                }
+                if let Some(p) = &mut n.ns.routing.pim {
+                    p.ifaces = ["eth0", "eth1"]
+                        .map(|i| crate::pim::PimIface {
+                            iface: i.into(),
+                            igmp: true,
+                        })
+                        .to_vec();
+                }
+            }
+            let nodes: Vec<_> = topo.nodes.iter().map(|n| Selection::Node(n.id)).collect();
+            let links: Vec<_> = topo.links.iter().map(|l| Selection::Link(l.id)).collect();
+            for selection in nodes.into_iter().chain(links) {
+                let info = InspectorInfo {
+                    applied: false,
+                    status: &Default::default(),
+                    stp: &stp,
+                    problems: &[],
+                    vm: VmUi {
+                        downloads: &downloads,
+                        running: &running,
+                        starting: &starting,
+                        missing_qemu: false,
+                    },
+                    az: AzureUi {
+                        installed: true,
+                        logged_in: Some(true),
+                        account: None,
+                        vms: &[],
+                        vms_loading: false,
+                        busy: &busy,
+                        progress: &progress,
+                        tunnel: &tunnel,
+                        missing_wg: false,
+                        manual: true,
+                    },
+                    reads: &reads,
+                    data_lab: "lab",
+                };
+                let texts = drawn(&mut |ui| {
+                    show(ui, &mut topo, selection, &info);
+                });
+                assert!(texts.contains("Galley"), "{}: {selection:?} ritades inte", tpl.id);
+                assert!(!texts.contains("use of widget ID"), "{}: {selection:?}", tpl.id);
+            }
+        }
+    }
 }

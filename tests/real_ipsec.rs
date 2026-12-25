@@ -292,6 +292,81 @@ fn each_namespace_gets_its_own_charon_and_ike_sa() {
     assert!(!std::path::Path::new(&dir("ipsecgw1")).exists());
 }
 
+/// Stoppar och startar gatewayns charon, som knappen i inspektorn gör.
+fn restart(t: &Topology, gw: &str) {
+    let n = t.nodes.iter().find(|n| n.name == gw).unwrap();
+    let (stop, start) = services::restart_argv(n, 0);
+    for argv in [stop, services::in_ns(n, start)] {
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = run(&argv);
+        assert!(out.ok, "{gw}: {}\n{}", out.text(), logs(gw));
+    }
+}
+
+/// `swanctl` i gatewayns mountnamnrymd.
+fn swanctl(gw: &str, args: &[&str]) -> Out {
+    let pid = charon_pid(gw).expect("ingen charon").to_string();
+    let mut argv = vec!["nsenter", "-t", &pid, "-m", "-n", "swanctl"];
+    argv.extend(args);
+    run(&argv)
+}
+
+/// Pingar från `from` tills det går (trafiken tar upp tunneln igen).
+fn ping_until_up(t: &Topology, from: &str, to: &str) {
+    for _ in 0..30 {
+        if ping_ok(from, to).ok {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    panic!("tunneln kom aldrig upp igen ({from} till {to})\n{}", diag(t));
+}
+
+#[test]
+fn ipsec_tunnel_recovers_from_refusal_and_peer_restart() {
+    let name = "ipsec_tunnel_recovers_from_refusal_and_peer_restart";
+    if !real(name) || !have_tools(name) {
+        return;
+    }
+    if !kernel_has_esp() {
+        eprintln!("SKIPPAR {name}: kärnan saknar ESP (esp4)");
+        return;
+    }
+    let (t, _, _) = ipsec_lab();
+    let mut lab = Lab::new();
+    build(&mut lab, &t);
+    wait_ike_sa(&t, "ipsecgw1");
+
+    // gw2 kör men har ingen anslutning inläst, som under en långsam start:
+    // gw1 nekas när den kopplar upp sig.
+    let out = swanctl("ipsecgw2", &["--load-conns", "--file", "/dev/null"]);
+    assert!(out.ok, "{}", out.text());
+    restart(&t, "ipsecgw1");
+    let refused = || {
+        std::fs::read_to_string(format!("{}/run/charon.log", dir("ipsecgw1")))
+            .is_ok_and(|l| l.contains("NO_PROPOSAL_CHOSEN"))
+    };
+    for _ in 0..60 {
+        if refused() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(refused(), "gw1 nekades inte\n{}", logs("ipsecgw1"));
+    assert!(!list_sas(&t, "ipsecgw1").stdout.contains("ESTABLISHED"));
+    let out = swanctl("ipsecgw2", &["--load-all"]);
+    assert!(out.ok, "{}", out.text());
+    // Bara trafik från den sida som kopplar upp sig: tunneln kommer upp.
+    ping_until_up(&t, "ipsecpc1", "10.87.2.10");
+
+    // Den svarande gatewayn startas om och säger upp SA:n. Trafik från andra
+    // sidan tar upp den igen.
+    restart(&t, "ipsecgw2");
+    ping_until_up(&t, "ipsecpc1", "10.87.2.10");
+    let sas = wait_ike_sa(&t, "ipsecgw1");
+    assert!(sas.stdout.contains("ESTABLISHED"), "{}", diag(&t));
+}
+
 #[test]
 fn ipsec_tunnel_carries_esp_between_two_gateways() {
     if !real("ipsec_tunnel_carries_esp_between_two_gateways") {

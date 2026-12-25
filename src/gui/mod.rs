@@ -11,6 +11,7 @@ mod faulttest_win;
 mod graphs;
 mod inspector;
 mod inspector_switch;
+mod kommandorad_win;
 mod overview_win;
 pub mod packetflow_win;
 mod snapshot_win;

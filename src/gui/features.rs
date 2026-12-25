@@ -897,7 +897,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Så kör du en VM").open(&mut open).default_width(480.0).show(ctx, |ui| {
+        egui::Window::new("Så kör du en VM").default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(480.0).show(ctx, |ui| {
             for (i, t) in [
                 "Lägg ut en Virtuell maskin från listan till vänster och dra en kabel från den till en switch.",
                 "Markera VM:en och välj en avbild i panelen till höger. Alpine rekommenderas: den får sin adress automatiskt. CirrOS är minst, men där sätter du adressen själv.",
@@ -926,7 +926,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Koppla en AI (MCP)").open(&mut open).default_width(520.0).show(ctx, |ui| {
+        egui::Window::new("Koppla en AI (MCP)").default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(520.0).show(ctx, |ui| {
             ui.checkbox(&mut self.prefs.ai_enabled, "Låt AI-assistenter styra Nätlabb")
                 .on_hover_text("När detta är av svarar Nätlabb nej på alla förfrågningar från AI-assistenter");
             ui.add_enabled(
@@ -1126,6 +1126,9 @@ impl App {
             Request::GetNetwork => Some("ritningen".to_string()),
             Request::Check => Some("kontroll av ritningen".to_string()),
             Request::Speedtest { from, to, .. } => Some(format!("hastighetstest {from} till {to}")),
+            Request::Multicast { from, to, .. } => {
+                Some(format!("multicast från {from} till {}", to.join(", ")))
+            }
             Request::Diagnose { device, command } => Some(format!("{command} i {device}")),
             Request::AzureStatus => Some("Azure-status".to_string()),
             Request::AzureListVms { .. } => Some("Azure-VM:ar".to_string()),
@@ -1266,6 +1269,7 @@ impl App {
                 self.feat.diag.push((rx, p));
             }
             Request::Speedtest { from, to, options } => self.speedtest_request(from, to, options, p),
+            Request::Multicast { from, to, options } => self.multicast_request(from, to, options, p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, "Nätet är inte byggt än."));

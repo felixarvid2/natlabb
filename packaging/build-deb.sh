@@ -68,7 +68,7 @@ Maintainer: Felix Arvid <felixarvid@gmail.com>
 Installed-Size: $SIZE
 Depends: $DEPENDS
 Recommends: openvswitch-switch, tcpdump, nftables, pkexec | policykit-1, xdg-utils, iputils-ping, qemu-system-x86, qemu-utils, cloud-image-utils, traceroute, wireguard-tools, dnsmasq-base, isc-dhcp-client, ethtool
-Suggests: wireshark, podman | docker.io, nginx | apache2, bind9, haproxy, postgresql, squid, tinyproxy, suricata, snort, conntrack, wireguard-go, openvpn, strongswan-swanctl, strongswan-charon, chrony, rsyslog, snmpd, snmp, postfix, dovecot-imapd, slapd, ldap-utils, frr, samba, smbclient, nfs-ganesha, nfs-ganesha-vfs, freeradius, openssl, hostapd, wpasupplicant, keepalived, ppp, pppoe, iw, iperf3 (>= 3.12)
+Suggests: wireshark, podman | docker.io, nginx | apache2, bind9, haproxy, postgresql, squid, tinyproxy, suricata, snort, conntrack, wireguard-go, openvpn, strongswan-swanctl, strongswan-charon, chrony, rsyslog, snmpd, snmp, postfix, dovecot-imapd, slapd, ldap-utils, frr, samba, smbclient, nfs-ganesha, nfs-ganesha-vfs, freeradius, openssl, hostapd, wpasupplicant, keepalived, ppp, pppoe, iw, iperf3 (>= 3.12), netcat-openbsd, bind9-dnsutils
 Homepage: https://github.com/felixarvid2/natlabb
 Vcs-Git: https://github.com/felixarvid2/natlabb.git
 Vcs-Browser: https://github.com/felixarvid2/natlabb

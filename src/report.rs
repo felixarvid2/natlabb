@@ -677,6 +677,96 @@ fn vrfs(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// En rad per router med PIM och per switch med multicastinställningar.
+fn multicast(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let text = if let Some(p) = &n.ns.routing.pim {
+                let ifaces: Vec<String> = p.ifaces.iter().filter_map(|i| name(&i.iface)).collect();
+                let ifaces = if ifaces.is_empty() {
+                    "alla gränssnitt".into()
+                } else {
+                    ifaces.join(", ")
+                };
+                let rp = addr(&p.rp).unwrap_or_else(|| "saknas".into());
+                format!("PIM-SM, RP {rp}, {ifaces}")
+            } else {
+                let m = n.switch.multicast.as_ref()?;
+                let on = |v: bool| if v { "på" } else { "av" };
+                format!(
+                    "snooping {}, querier {}, fast leave {}, {} fasta grupper",
+                    on(m.snooping),
+                    on(m.querier),
+                    on(m.fast_leave),
+                    m.groups.len()
+                )
+            };
+            Some(vec![n.name.clone(), text])
+        })
+        .collect()
+}
+
+/// En rad per router med EVPN.
+fn evpn(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let e = n.ns.routing.evpn.as_ref()?;
+            let vnis: Vec<String> = e
+                .vnis
+                .iter()
+                .map(|v| {
+                    let ports: Vec<String> = v.ifaces.iter().filter_map(|i| name(i)).collect();
+                    format!("{} ({})", v.vni, ports.join(", "))
+                })
+                .collect();
+            let peers: Vec<String> = e.peers.iter().filter_map(|p| addr(p)).collect();
+            Some(vec![
+                n.name.clone(),
+                addr(&e.loopback).unwrap_or_default(),
+                if e.reflector { "reflector" } else { "klient" }.into(),
+                peers.join(", "),
+                vnis.join("; "),
+            ])
+        })
+        .collect()
+}
+
+/// En rad per router med IS-IS.
+fn isis(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let i = n.ns.routing.isis.as_ref()?;
+            let level = match crate::isis::levels(&i.level) {
+                Some((true, false)) => "1",
+                Some((false, true)) => "2",
+                _ => "1 och 2",
+            };
+            let ifaces: Vec<String> = i
+                .ifaces
+                .iter()
+                .filter_map(|x| {
+                    let name = name(&x.iface)?;
+                    Some(if x.passive {
+                        format!("{name} (passivt)")
+                    } else {
+                        name
+                    })
+                })
+                .collect();
+            Some(vec![
+                n.name.clone(),
+                crate::isis::area_of(&i.area).unwrap_or_default(),
+                crate::isis::system_id(n, i).unwrap_or_default(),
+                level.into(),
+                ifaces.join(", "),
+            ])
+        })
+        .collect()
+}
+
 /// En rad per internetlänk, den föredragna först.
 fn uplinks(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -687,7 +777,11 @@ fn uplinks(t: &Topology) -> Vec<Vec<String>> {
                 n.name.clone(),
                 name(&u.iface).unwrap_or_default(),
                 addr(&u.gateway).unwrap_or_default(),
-                addr(&u.check).unwrap_or_default(),
+                [addr(&u.check), addr(&u.check6)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if w.balance {
                     format!("delar lasten, vikt {}", u.weight.max(1))
                 } else {
@@ -867,6 +961,17 @@ fn routing(o: &mut String, t: &Topology) {
     );
     table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
     table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
+    table(&mut b, &["Enhet", "Multicast"], &multicast(t));
+    table(
+        &mut b,
+        &["Enhet", "Loopback", "Roll", "EVPN-grannar", "VNI (portar)"],
+        &evpn(t),
+    );
+    table(
+        &mut b,
+        &["Enhet", "IS-IS-area", "System-id", "Nivå", "Gränssnitt"],
+        &isis(t),
+    );
     table(
         &mut b,
         &["Enhet", "Internetlänk", "Gateway", "Provmål", "Ordning"],
@@ -1086,6 +1191,10 @@ fn service_details(s: &Service) -> Vec<String> {
             push("tunneladress", addr(&s.vpn_address).unwrap_or_default());
             push("nät", addrs(&s.vpn_networks));
             push("gateway", name(&s.vpn_gateway).unwrap_or_default());
+            if crate::ipsec::is_ipsec(s) && !s.ipsec_auth.is_psk() {
+                push("inloggning", s.ipsec_auth.label().to_string());
+                push("certifikat", s.ipsec_cert.label().to_string());
+            }
         }
         ServiceKind::Ids => {
             push("läge", s.ids_mode.label().to_string());

@@ -16,7 +16,9 @@
 //!   laddas aldrig ur och aldrig om.
 //! - `iw` körs bara av fasta skript mot kort som heter `nl-<nod>` och vars
 //!   drivrutin är `mac80211_hwsim`.
-//! - Korten försvinner med namnrymden.
+//! - Korten försvinner med accesspunktens namnrymd. Nedrivningen tar ändå bort
+//!   dem ett och ett först: tas en trådlös dators namnrymd bort medan kortet
+//!   finns flyttar kärnan det till datorns egen namnrymd.
 //!
 //! Alla kort som skapas i en accesspunkts namnrymd hör till samma radiogrupp i
 //! kärnan, även efter att de flyttats. Därför hör bara accesspunkten och dess

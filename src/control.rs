@@ -16,8 +16,8 @@ use crate::assistant::{endpoint, mask};
 use crate::bond::{self, BondMode};
 use crate::model::{
     Account, Auto6, Backend, BalanceAlgorithm, DnsRecord, Dot1x, EapLogin, Engine, IdsMode, IdsRule,
-    LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer, Service, ServiceEngine,
-    ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
+    IpsecAuth, IpsecCert, LdapGroup, LinkId, MAX_IFNAME, NodeId, NodeKind, PortSecurityAction, RaServer,
+    Service, ServiceEngine, ServiceKind, Share, Topology, VlanMode, VpnMode, Zone, mac_normalized,
 };
 use crate::model::{Mirror, Snooping};
 use crate::netem;
@@ -74,6 +74,30 @@ pub fn parse_kind(s: &str) -> Option<NodeKind> {
         .iter()
         .copied()
         .find(|k| format!("{k:?}").to_lowercase() == norm)
+}
+
+/// Värdet för `pim` i `set_device`: `false` stänger av, annars inställningarna.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum PimSet {
+    Off(bool),
+    Config(crate::pim::Pim),
+}
+
+/// Värdet för `multicast` i `set_device` på en switch.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum McastSet {
+    Off(bool),
+    Config(crate::mcast::McastSwitch),
+}
+
+/// Värdet för `isis` i `set_device`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum IsisSet {
+    On(bool),
+    Config(Box<crate::isis::Isis>),
 }
 
 /// En ändring av ritningen. Enheter anges med namn, så att en AI kan använda dem.
@@ -215,6 +239,16 @@ pub enum Edit {
         wan: Option<crate::wan::Wan>,
         /// Regler för policybaserad routing. Ersätter listan.
         policy: Option<Vec<crate::wan::PolicyRule>>,
+        /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
+        /// gränssnitt deltar alla).
+        isis: Option<IsisSet>,
+        /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
+        /// tom `loopback` stänger av.
+        evpn: Option<crate::evpn::Evpn>,
+        /// PIM-SM på en router (IPv4). `false` stänger av.
+        pim: Option<PimSet>,
+        /// IGMP snooping på en switch. `false` tar bort inställningen.
+        multicast: Option<McastSet>,
         gateway: Option<String>,
         /// IPv6-standardgateway (tom = ingen). Bara för en nod med egen namnrymd.
         gateway6: Option<String>,
@@ -369,6 +403,11 @@ pub enum Edit {
         /// Bara för en IPsec-gateway: krypteringsförslaget för IKE och ESP, t.ex.
         /// `aes256-sha256-modp2048`. Tom = standardförslaget.
         ipsec_proposal: Option<String>,
+        /// Bara för en IPsec-gateway: inloggningen, `psk` eller `certificate`.
+        ipsec_auth: Option<IpsecAuth>,
+        /// Bara för en IPsec-gateway med certifikat: `normal`, `expired`,
+        /// `wrong-ca`, `revoked` eller `wrong-identity`.
+        ipsec_cert: Option<IpsecCert>,
         /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
@@ -429,6 +468,36 @@ pub enum Edit {
         /// Ersätter listan. Gör nodens första tjänst till en övervakare om
         /// ingen motor angavs.
         service_targets: Option<Vec<String>>,
+    },
+    /// Statiska rutter i den vanliga tabellen i en nod med egen namnrymd.
+    /// Ersätter dem; rutterna i VRF:er lämnas.
+    SetStaticRoutes {
+        device: String,
+        routes: Vec<crate::model::Route>,
+    },
+    /// VLAN-undergränssnittet `iface.vid` (router på en pinne). Skapas om det
+    /// saknas; fält som är `None` lämnas.
+    SetSubInterface {
+        device: String,
+        iface: String,
+        vid: u16,
+        addrs: Option<Vec<String>>,
+        vrf: Option<String>,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// Otaggat VLAN på en trunkport i en switch (0 = inget).
+    SetNativeVlan {
+        device: String,
+        iface: String,
+        vlan: u16,
+    },
+    /// DHCP-servrarna och DHCP-reläet i en nod. Det som är `None` lämnas; ett
+    /// relä utan gränssnitt tas bort.
+    SetDhcp {
+        device: String,
+        servers: Option<Vec<crate::model::DhcpServer>>,
+        relay: Option<crate::model::DhcpRelay>,
     },
     /// Ge alla gränssnitt utan adress en adress (`addressing::auto_address`).
     AutoAddress,
@@ -494,6 +563,13 @@ pub enum Request {
         to: String,
         #[serde(default)]
         options: crate::speedtest::Options,
+    },
+    /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
+    Multicast {
+        from: String,
+        to: Vec<String>,
+        #[serde(default)]
+        options: crate::stream::Options,
     },
     /// Kontrollera ritningen (validate).
     Check,
@@ -814,6 +890,138 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.join(", ")
                 }
             ))
+        }
+        Edit::SetStaticRoutes { device, routes } => {
+            let id = find_ns_node(t, device)?;
+            for r in routes {
+                if !r.vrf.is_empty() {
+                    bail!("Rutter i en VRF sätts med set_device vrf_routes.");
+                }
+                check_cidr(&r.dest)?;
+                let v6 = r.dest.contains(':');
+                if !r.via.is_empty() {
+                    let via: std::net::IpAddr = r
+                        .via
+                        .parse()
+                        .map_err(|_| anyhow!("\"{}\" är ingen adress för nästa hopp.", r.via))?;
+                    if via.is_ipv6() != v6 {
+                        bail!("Målet och nästa hopp i {} har olika adressfamilj.", r.dest);
+                    }
+                } else if r.dev.is_empty() {
+                    bail!("Rutten till {} saknar både nästa hopp och gränssnitt.", r.dest);
+                }
+                if !r.dev.is_empty() && !crate::frr::iface_name_ok(&r.dev) {
+                    bail!("Gränssnittsnamnet \"{}\" är ogiltigt.", r.dev);
+                }
+            }
+            let n = t.node_mut(id).unwrap();
+            n.ns.routes.retain(|r| !r.vrf.is_empty());
+            n.ns.routes.extend(routes.iter().cloned());
+            Ok(format!("{} statiska rutter på {device}.", routes.len()))
+        }
+        Edit::SetSubInterface {
+            device,
+            iface,
+            vid,
+            addrs,
+            vrf,
+            remove,
+        } => {
+            let id = find_ns_node(t, device)?;
+            if !(1..=4094).contains(vid) {
+                bail!("VLAN-id {vid} är ogiltigt (1-4094).");
+            }
+            for a in addrs.iter().flatten() {
+                check_cidr(a)?;
+            }
+            if let Some(v) = vrf
+                && !v.is_empty()
+                && !t.node(id).is_some_and(|n| crate::vrf::defined(n, v))
+            {
+                bail!("{device} har ingen VRF som heter \"{v}\".");
+            }
+            let (lid, is_a) = iface_end(t, id, iface)?;
+            let l = t.link_mut(lid).unwrap();
+            let ep = if is_a { &mut l.a } else { &mut l.b };
+            let name = format!("{iface}.{vid}");
+            if *remove {
+                ep.iface.vlans.retain(|v| v.vid != *vid);
+                return Ok(format!("Tog bort {name} på {device}."));
+            }
+            let i = ep
+                .iface
+                .vlans
+                .iter()
+                .position(|v| v.vid == *vid)
+                .unwrap_or_else(|| {
+                    ep.iface.vlans.push(crate::model::SubIface {
+                        vid: *vid,
+                        ..Default::default()
+                    });
+                    ep.iface.vlans.len() - 1
+                });
+            let sub = &mut ep.iface.vlans[i];
+            if let Some(a) = addrs {
+                sub.addrs = a.clone();
+            }
+            if let Some(v) = vrf {
+                sub.vrf = v.clone();
+            }
+            Ok(format!("Ändrade {name} på {device}."))
+        }
+        Edit::SetNativeVlan { device, iface, vlan } => {
+            let id = find_node(t, device)?;
+            if *vlan > 4094 {
+                bail!("VLAN-id {vlan} är ogiltigt (1-4094, 0 = inget).");
+            }
+            let (lid, is_a) = iface_end(t, id, iface)?;
+            let l = t.link(lid).unwrap();
+            let owner = if is_a { l.a.node } else { l.b.node };
+            if !t.node(owner).is_some_and(|n| n.kind.is_switch()) {
+                bail!("Otaggat VLAN sätts på en port i en switch.");
+            }
+            let l = t.link_mut(lid).unwrap();
+            let ep = if is_a { &mut l.a } else { &mut l.b };
+            ep.iface.native_vlan = (*vlan > 0).then_some(*vlan);
+            Ok(format!("Otaggat VLAN på {device} {iface}: {vlan}."))
+        }
+        Edit::SetDhcp {
+            device,
+            servers,
+            relay,
+        } => {
+            let id = find_ns_node(t, device)?;
+            let v4 = |a: &str| {
+                a.parse::<std::net::Ipv4Addr>()
+                    .map_err(|_| anyhow!("\"{a}\" är ingen IPv4-adress."))
+            };
+            for s in servers.iter().flatten() {
+                if !crate::frr::iface_name_ok(&s.iface) {
+                    bail!("Gränssnittsnamnet \"{}\" är ogiltigt.", s.iface);
+                }
+                if v4(&s.pool_start)? > v4(&s.pool_end)? {
+                    bail!("Poolens första adress ligger efter den sista.");
+                }
+                for a in s.dns.iter().chain(Some(&s.gateway).filter(|g| !g.is_empty())) {
+                    v4(a)?;
+                }
+            }
+            if let Some(r) = relay
+                && !r.ifaces.is_empty()
+            {
+                v4(&r.server)?;
+                if let Some(i) = r.ifaces.iter().find(|i| !crate::frr::iface_name_ok(i)) {
+                    bail!("Gränssnittsnamnet \"{i}\" är ogiltigt.");
+                }
+            }
+            let n = t.node_mut(id).unwrap();
+            if let Some(s) = servers {
+                n.ns.dhcp_servers = s.clone();
+            }
+            if let Some(r) = relay {
+                n.ns.dhcp_relay = (!r.ifaces.is_empty()).then(|| r.clone());
+            }
+            Ok(format!("Ändrade DHCP på {device}."))
         }
         Edit::SetBond { a, b, mode } => {
             let (ia, ib) = (find_node(t, a)?, find_node(t, b)?);
@@ -1217,6 +1425,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrf_routes,
             wan,
             policy,
+            isis,
+            evpn,
+            pim,
+            multicast,
             gateway,
             gateway6,
             ipv6,
@@ -1280,6 +1492,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_vpn_gateway,
             ipsec_psk,
             ipsec_proposal,
+            ipsec_auth,
+            ipsec_cert,
             ospf,
             ospf_router_id,
             ospf_ifaces,
@@ -1307,7 +1521,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_targets,
         } => {
             let id = find_node(t, name)?;
-            let ipsec_fields = ipsec_psk.is_some() || ipsec_proposal.is_some();
+            let ipsec_fields = ipsec_psk.is_some()
+                || ipsec_proposal.is_some()
+                || ipsec_auth.is_some()
+                || ipsec_cert.is_some();
             let kind = t.node(id).unwrap().kind;
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
@@ -1861,6 +2078,82 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     "wan och policy gäller en dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
                 );
+            }
+            if isis.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!(
+                    "isis gäller en dator, router eller värd med egen namnrymd, inte {}.",
+                    kind.label()
+                );
+            }
+            if let Some(e) = evpn
+                && !e.loopback.is_empty()
+            {
+                if !t.node(id).unwrap().creates_netns() {
+                    bail!("evpn gäller en router med egen namnrymd, inte {}.", kind.label());
+                }
+                if crate::evpn::loopback(e).is_none() {
+                    bail!("evpn.loopback ska vara en IPv4-adress.");
+                }
+                if e.peers
+                    .iter()
+                    .any(|p| p.trim().parse::<std::net::Ipv4Addr>().is_err())
+                {
+                    bail!("evpn.peers ska vara IPv4-adresser.");
+                }
+                if e.vnis.iter().any(|v| {
+                    !(1..=crate::evpn::MAX_VNI).contains(&v.vni)
+                        || v.ifaces.iter().any(|i| !crate::frr::iface_name_ok(i.trim()))
+                }) {
+                    bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
+                }
+            }
+            if pim.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!("pim gäller en router med egen namnrymd, inte {}.", kind.label());
+            }
+            if let Some(PimSet::Config(p)) = pim
+                && (crate::pim::rp(p).is_none()
+                    || crate::pim::range(p).is_none()
+                    || p.ifaces
+                        .iter()
+                        .any(|i| !crate::frr::iface_name_ok(i.iface.trim())))
+            {
+                bail!("pim kräver rp (en IPv4-adress), ett giltigt range och giltiga gränssnittsnamn.");
+            }
+            if multicast.is_some() && !kind.is_switch() {
+                bail!("multicast gäller en switch, inte {}.", kind.label());
+            }
+            if let Some(McastSet::Config(m)) = multicast
+                && m.groups.iter().any(|g| {
+                    crate::mcast::group_ok(&g.group).is_none() || !crate::frr::iface_name_ok(&g.port)
+                })
+            {
+                bail!("multicast.groups behöver en multicastgrupp och en port.");
+            }
+            if let Some(IsisSet::Config(c)) = isis {
+                if crate::isis::area_of(&c.area).is_none() {
+                    bail!("IS-IS-arean ska se ut som 49.0001.");
+                }
+                if crate::isis::levels(&c.level).is_none()
+                    || c.ifaces.iter().any(|x| crate::isis::levels(&x.level).is_none())
+                {
+                    bail!("IS-IS-nivån ska vara 1, 2 eller tom.");
+                }
+                if !crate::isis::password_ok(&c.password) {
+                    bail!("IS-IS-lösenordet får bara ha synliga ASCII-tecken utan blanksteg.");
+                }
+                if c.ifaces
+                    .iter()
+                    .any(|x| !crate::frr::iface_name_ok(x.iface.trim()))
+                {
+                    bail!("Ogiltigt gränssnittsnamn i isis.");
+                }
+            }
+            let isis_defaults = crate::isis::defaults(t, t.node(id).unwrap());
+            if let Some(IsisSet::Config(c)) = isis
+                && !c.system_id.trim().is_empty()
+                && crate::isis::system_id(t.node(id).unwrap(), c).is_none()
+            {
+                bail!("IS-IS system-id ska se ut som 0000.0000.0001.");
             }
             if let Some(w) = wan {
                 for u in &w.uplinks {
@@ -2639,6 +2932,60 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.ns.routes.extend(list.iter().cloned());
                 parts.push("VRF-rutter".into());
             }
+            if let Some(e) = evpn {
+                if e.loopback.is_empty() {
+                    n.ns.routing.evpn = None;
+                    parts.push("EVPN av".into());
+                } else {
+                    n.ns.forwarding = true;
+                    n.ns.routing.evpn = Some(e.clone());
+                    parts.push(format!("EVPN med {} VNI", e.vnis.len()));
+                }
+            }
+            match pim {
+                Some(PimSet::Off(on)) => {
+                    n.ns.routing.pim = on.then(crate::pim::Pim::default);
+                    parts.push(if *on { "PIM på" } else { "PIM av" }.into());
+                }
+                Some(PimSet::Config(p)) => {
+                    n.ns.forwarding = true;
+                    n.ns.routing.pim = Some(p.clone());
+                    parts.push(format!("PIM med RP {}", p.rp));
+                }
+                None => {}
+            }
+            match multicast {
+                Some(McastSet::Off(on)) => {
+                    n.switch.multicast = on.then(Default::default);
+                    parts.push("multicast ändrad".into());
+                }
+                Some(McastSet::Config(m)) => {
+                    n.switch.multicast = Some(m.clone());
+                    parts.push("multicast ändrad".into());
+                }
+                None => {}
+            }
+            match isis {
+                Some(IsisSet::On(false)) => {
+                    n.ns.routing.isis = None;
+                    parts.push("IS-IS av".into());
+                }
+                Some(IsisSet::On(true)) => {
+                    n.ns.forwarding = true;
+                    n.ns.routing.isis.get_or_insert(isis_defaults);
+                    parts.push("IS-IS på".into());
+                }
+                Some(IsisSet::Config(c)) => {
+                    let mut c = (**c).clone();
+                    if c.ifaces.is_empty() {
+                        c.ifaces = isis_defaults.ifaces;
+                    }
+                    n.ns.forwarding = true;
+                    n.ns.routing.isis = Some(c);
+                    parts.push("IS-IS inställt".into());
+                }
+                None => {}
+            }
             if let Some(w) = wan {
                 if w.uplinks.is_empty() {
                     n.ns.wan = None;
@@ -2735,6 +3082,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(p) = ipsec_proposal {
                     s.ipsec_proposal = p.trim().to_string();
                     parts.push("krypteringsförslag".into());
+                }
+                if let Some(a) = ipsec_auth {
+                    s.ipsec_auth = *a;
+                    parts.push(format!("IPsec-inloggning ({})", a.label()));
+                }
+                if let Some(c) = ipsec_cert {
+                    s.ipsec_cert = *c;
+                    parts.push(format!("certifikat ({})", c.label()));
                 }
                 if dns_fields && (s.kind != ServiceKind::Dns || s.engine.kind() != ServiceKind::Dns) {
                     // DNS-fälten gör tjänsten till en DNS-server (Bind9) när
@@ -3338,6 +3693,30 @@ fn check_cidr(s: &str) -> anyhow::Result<()> {
         return Err(bad());
     }
     Ok(())
+}
+
+/// En nod som har en egen namnrymd (och därmed rutter och tjänster).
+fn find_ns_node(t: &Topology, name: &str) -> anyhow::Result<NodeId> {
+    let id = find_node(t, name)?;
+    if !matches!(
+        t.node(id).map(|n| n.kind),
+        Some(NodeKind::Pc | NodeKind::Router | NodeKind::Host)
+    ) {
+        anyhow::bail!("{name} är ingen dator, router eller värd.");
+    }
+    Ok(id)
+}
+
+/// Som [`find_end`], men tar också ett bonds namn (`bond3`).
+pub(crate) fn iface_end(t: &Topology, node: NodeId, iface: &str) -> anyhow::Result<(LinkId, bool)> {
+    let whole = bond::all_parts(t)
+        .into_iter()
+        .map(|x| x.1)
+        .find(|p| p.node == node && bond::iface_name(t, node, p.primary()) == iface.trim());
+    match whole {
+        Some(p) => Ok((p.primary(), t.link(p.primary()).is_some_and(|l| l.a.node == node))),
+        None => find_end(t, node, iface),
+    }
 }
 
 /// Hittar kabeländen att ändra för `iface` på enheten. För VM och befintliga
@@ -6052,6 +6431,39 @@ mod tests {
         )
         .unwrap();
         assert!(t.nodes.iter().all(|n| n.ns.routing.is_empty()));
+    }
+
+    #[test]
+    fn set_device_ipsec_certifikat() {
+        let mut t = Topology::default();
+        apply(
+            &mut t,
+            json!({"op": "add_device", "kind": "Router", "name": "gw1"}),
+        )
+        .unwrap();
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_auth": "certificate",
+                   "ipsec_cert": "wrong-ca"}),
+        )
+        .unwrap();
+        let s = &node(&t, "gw1").ns.services[0];
+        assert!(crate::ipsec::is_ipsec(s));
+        assert_eq!(s.ipsec_auth, IpsecAuth::Certificate);
+        assert_eq!(s.ipsec_cert, IpsecCert::WrongCa);
+        // Valen sparas, och standardvärdena syns inte i labbfilen.
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"ipsec_auth\":\"certificate\""), "{json}");
+        apply(
+            &mut t,
+            json!({"op": "set_device", "name": "gw1", "ipsec_auth": "psk", "ipsec_cert": "normal"}),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(
+            !json.contains("ipsec_auth") && !json.contains("ipsec_cert"),
+            "{json}"
+        );
     }
 
     #[test]

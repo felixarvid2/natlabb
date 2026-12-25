@@ -209,6 +209,7 @@ impl App {
             };
             let text = plan::script(src, &self.plan_opts(), kind);
             egui::Window::new("Skript")
+                .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([640.0, 480.0])
                 .show(ctx, |ui| {
@@ -242,7 +243,7 @@ impl App {
                 Help::Keys => "Kortkommandon",
                 Help::Vm => "VM för vana: TAP och egen QEMU",
             };
-            egui::Window::new(title).open(&mut open).default_width(520.0).show(ctx, |ui| match h {
+            egui::Window::new(title).open(&mut open).default_width(520.0).default_pos(egui::pos2(240.0, 100.0)).show(ctx, |ui| match h {
                 Help::About => {
                     ui.label(RichText::new("Nätlabb").strong().size(18.0));
                     ui.label(format!("Version {}", crate::update::CURRENT));
@@ -335,6 +336,7 @@ impl App {
                 }
             }
             egui::Window::new("Ping")
+                .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)

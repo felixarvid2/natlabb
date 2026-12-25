@@ -708,6 +708,7 @@ fn add_services(
     if !daemons.is_empty() {
         p.packages.insert("frr".into());
         let secret = crate::vrf::bgp_instances(n).any(|b| b.neighbors.iter().any(|x| !x.password.is_empty()));
+        let isis_secret = n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty());
         for (daemon, conf) in daemons {
             if daemon != "zebra" {
                 let restart = p.handler("frr");
@@ -730,7 +731,7 @@ fn add_services(
                 c,
                 "0640",
                 "frr",
-                secret && daemon == "bgpd",
+                (secret && daemon == "bgpd") || (isis_secret && daemon == "isisd"),
             );
             p.service.push(task);
         }
@@ -774,6 +775,27 @@ pub fn export(t: &Topology) -> Bundle {
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
     let mut secrets: Vec<(String, String)> = Vec::new();
+    // Playbooken sätter inte upp EVPN (bryggorna och VXLAN): det tas bort och
+    // sägs.
+    for n in &mut work.nodes {
+        if n.ns.routing.evpn.take().is_some() {
+            skipped.push(format!(
+                "{}: EVPN (bryggor, VXLAN och BGP EVPN följde inte med)",
+                n.name
+            ));
+        }
+    }
+    for n in &mut work.nodes {
+        if n.switch.multicast.take().is_some() {
+            skipped.push(format!(
+                "{}: IGMP snooping (inställningarna följde inte med)",
+                n.name
+            ));
+        }
+        if n.ns.routing.pim.take().is_some() {
+            skipped.push(format!("{}: PIM (pimd följde inte med)", n.name));
+        }
+    }
     // Playbooken sätter inte upp VRF: det tas bort och sägs.
     let ids: Vec<_> = work.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
     for (id, name) in ids {
@@ -794,6 +816,11 @@ pub fn export(t: &Topology) -> Bundle {
             if crate::monitor::is_agent(svc) {
                 mark(&mut svc.community, "snmp_community", i);
             }
+        }
+        if let Some(i) = &mut n.ns.routing.isis
+            && !i.password.is_empty()
+        {
+            mark(&mut i.password, "isis_losenord", 0);
         }
         for (i, x) in
             n.ns.routing

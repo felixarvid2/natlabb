@@ -41,10 +41,10 @@ fn planen_har_tabeller_regler_marken_och_vakt() {
     has("ip rule add priority 2000 from 192.168.10.0/24 ipproto tcp dport 8080 table 2000");
     has("ip route add default proto static via 203.0.113.1 dev eth1");
     has("oifname { \"eth1\", \"eth2\" } masquerade");
-    has("ct mark @live meta mark set ct mark");
-    has("nft delete element inet natlabb_wan live");
+    has("meta nfproto ipv4 ct mark @live4 meta mark set ct mark");
+    has("nft delete element inet natlabb_wan live$v");
     has("natlabb-wan-watch /run/natlabb/wan/r1 1 3 3 failover");
-    has("eth2,203.0.113.5,,3001,198.51.100.10,1,2000,");
+    has("eth2,203.0.113.5,,3001,198.51.100.10,,1,2000,");
     // Varje kommando går igenom hjälpprocessens kontroll.
     for c in plan.cmds().chain(teardown_plan(&t).cmds()) {
         if let Err(e) = crate::allow::check(&c.argv) {
@@ -118,10 +118,10 @@ fn vaktens_argument_kontrolleras() {
     assert!(crate::allow::check(&show).is_ok());
     let last = good.len() - 1;
     for (i, bad) in [
-        (last, "eth2,203.0.113.5,,254,198.51.100.10,1,,"),
-        (last, "eth2;reboot,203.0.113.5,,3001,198.51.100.10,1,,"),
-        (last, "eth2,203.0.113.5,,3001,$(reboot),1,,"),
-        (last, "eth2,203.0.113.5,,3001,198.51.100.10,1,254,"),
+        (last, "eth2,203.0.113.5,,254,198.51.100.10,,1,,"),
+        (last, "eth2;reboot,203.0.113.5,,3001,198.51.100.10,,1,,"),
+        (last, "eth2,203.0.113.5,,3001,198.51.100.10,$(reboot),1,,"),
+        (last, "eth2,203.0.113.5,,3001,198.51.100.10,,1,254,"),
         (last - 2, "annat"),
         (last - 6, "/tmp/x"),
     ] {
@@ -156,9 +156,10 @@ fn ip_rule_bara_i_egna_former() {
 
 #[test]
 fn tillstandet_tolkas() {
-    let s = parse_status("eth1 down\neth2 up\n--- logg ---\n12:00:00 eth1 svarar inte\n");
+    let s = parse_status("eth1 down -\neth2 up down\n--- logg ---\n12:00:00 eth1 svarar inte\n");
     assert_eq!(s.uplinks.len(), 2);
     assert!(!s.uplinks[0].up && s.uplinks[1].up);
+    assert_eq!((s.uplinks[0].up6, s.uplinks[1].up6), (None, Some(false)));
     assert_eq!(s.log.len(), 1);
 }
 
@@ -215,4 +216,32 @@ fn styrningen_satter_lankar_och_regler() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn ipv6_provas_for_sig_och_lastdelningen_ser_portarna() {
+    let mut t = template();
+    let n = router_mut(&mut t);
+    n.ns.disable_ipv6 = false;
+    let w = n.ns.wan.as_mut().unwrap();
+    w.balance = true;
+    w.uplinks[0].gateway6 = "fd00:1::1".into();
+    w.uplinks[0].check6 = "fd00:100::10".into();
+    w.uplinks[1].gateway6 = "fd00:2::1".into();
+    let plan = build_plan(&t, &PlanOptions::default());
+    for c in plan.cmds() {
+        assert!(crate::allow::check(&c.argv).is_ok(), "nekas: {:?}", c.argv);
+    }
+    let cmds = lines(&plan);
+    for s in [
+        "net.ipv4.fib_multipath_hash_policy=1 net.ipv6.fib_multipath_hash_policy=1",
+        ",3000,198.51.100.10,fd00:100::10,1,",
+        ",3001,198.51.100.10,fd00:2::1,1,",
+        "ip -6 route add default proto static nexthop via fd00:1::1 dev eth1 weight 1",
+    ] {
+        assert!(cmds.iter().any(|c| c.contains(s)), "saknar {s}: {cmds:#?}");
+    }
+    router_mut(&mut t).ns.wan.as_mut().unwrap().uplinks[0].gateway6 = "fe80::1".into();
+    router_mut(&mut t).ns.wan.as_mut().unwrap().uplinks[0].check6 = String::new();
+    assert!(problems(&t).iter().any(|p| p.0 && p.2.contains("länklokal")));
 }

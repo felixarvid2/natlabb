@@ -1,0 +1,412 @@
+//! Den enda kommandotabellen: hjälpen (`?`), Tab och körningen läser här, och
+//! README:s tabell kontrolleras mot den.
+//!
+//! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
+//! `[...]` kan utelämnas.
+
+use super::{Env, Mode, Reply, config, show};
+use crate::model::NodeKind;
+
+/// Lägena som bitar.
+pub mod mode {
+    pub const USER: u16 = 1;
+    pub const PRIV: u16 = 2;
+    pub const CONFIG: u16 = 4;
+    pub const IF: u16 = 8;
+    pub const VLAN: u16 = 16;
+    pub const OSPF: u16 = 32;
+    pub const BGP: u16 = 64;
+    pub const RIP: u16 = 128;
+    pub const DHCP: u16 = 256;
+    pub const VRF: u16 = 512;
+    pub const LINE: u16 = 1024;
+    pub const EXEC: u16 = USER | PRIV;
+    pub const SUB: u16 = IF | VLAN | OSPF | BGP | RIP | DHCP | VRF | LINE;
+}
+use mode::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dev {
+    Any,
+    Router,
+    Switch,
+}
+
+impl Dev {
+    pub fn allows(self, kind: NodeKind) -> bool {
+        match self {
+            Dev::Any => true,
+            Dev::Router => !kind.is_switch(),
+            Dev::Switch => kind.is_switch(),
+        }
+    }
+
+    /// Ordet i tabellen i README.
+    pub fn label(self) -> &'static str {
+        match self {
+            Dev::Any => "båda",
+            Dev::Router => "router",
+            Dev::Switch => "switch",
+        }
+    }
+}
+
+pub(crate) type Run = fn(&mut Env<'_, '_>, &[String]) -> Result<Reply, String>;
+
+pub struct Cmd {
+    pub modes: u16,
+    pub dev: Dev,
+    pub syntax: &'static str,
+    pub help: &'static str,
+    /// Ändrar ritningen eller filen (nekas vid bara läsning).
+    pub writes: bool,
+    pub(crate) run: Run,
+}
+
+const fn cmd(modes: u16, dev: Dev, syntax: &'static str, help: &'static str, run: Run) -> Cmd {
+    Cmd {
+        modes,
+        dev,
+        syntax,
+        help,
+        writes: false,
+        run,
+    }
+}
+
+/// Ett kommando som ändrar ritningen eller filen.
+const fn set(modes: u16, dev: Dev, syntax: &'static str, help: &'static str, run: Run) -> Cmd {
+    Cmd {
+        modes,
+        dev,
+        syntax,
+        help,
+        writes: true,
+        run,
+    }
+}
+
+use Dev::{Any, Router, Switch};
+
+/// Alla kommandon. Ordningen avgör vid lika träff, och är tabellen i README.
+#[rustfmt::skip]
+pub static COMMANDS: &[Cmd] = &[
+    // Lägen.
+    cmd(EXEC, Any, "enable", "Privilegierat läge (#)", config::enable),
+    cmd(PRIV, Any, "disable", "Tillbaka till användarläget (>)", config::disable),
+    set(PRIV, Any, "configure terminal", "Ändra ritningen", config::configure),
+    cmd(EXEC, Any, "exit", "Stäng kommandoraden", config::close),
+    cmd(EXEC, Any, "logout", "Stäng kommandoraden", config::close),
+    cmd(CONFIG | SUB, Any, "exit", "Ett läge upp", config::exit),
+    cmd(CONFIG | SUB, Any, "end", "Tillbaka till #", config::end),
+    cmd(CONFIG | SUB, Any, "do <line>", "Kör ett kommando från # härifrån", config::nothing),
+    set(PRIV, Any, "write [memory]", "Spara labbfilen", config::write),
+    set(PRIV, Any, "copy running-config startup-config", "Spara labbfilen", config::write),
+    cmd(EXEC, Any, "terminal length <num>", "Ingen verkan: allt visas på en gång", config::nothing),
+
+    // Prova nätet.
+    cmd(EXEC, Any, "ping <host> [repeat <num>]", "Skicka ICMP från enheten", show::ping),
+    cmd(EXEC, Any, "traceroute <host>", "Visa vägen till en adress", show::traceroute),
+
+    // show.
+    cmd(EXEC, Any, "show version", "Enheten och programmets version", show::version),
+    cmd(EXEC, Any, "show history", "Raderna du har skrivit", show::history),
+    cmd(PRIV, Any, "show running-config", "Ritningens inställningar för enheten", show::running),
+    cmd(EXEC, Any, "show ip interface brief", "Gränssnitt, adresser och läge", show::ip_brief),
+    cmd(EXEC, Any, "show ipv6 interface brief", "Gränssnitt och IPv6-adresser", show::ipv6_brief),
+    cmd(EXEC, Any, "show interfaces", "Alla gränssnitt med räknare", show::interfaces),
+    cmd(EXEC, Any, "show interfaces <if>", "Ett gränssnitt med räknare", show::interfaces),
+    cmd(EXEC, Switch, "show interfaces trunk", "Trunkportarna och deras VLAN", show::trunks),
+    cmd(EXEC, Router, "show ip route [vrf <name>]", "Routingtabellen", show::ip_route),
+    cmd(EXEC, Router, "show ipv6 route", "Routingtabellen för IPv6", show::ipv6_route),
+    cmd(EXEC, Router, "show arp", "ARP-tabellen", show::arp),
+    cmd(EXEC, Router, "show ip arp", "ARP-tabellen", show::arp),
+    cmd(EXEC, Switch, "show mac address-table", "Inlärda MAC-adresser", show::mac_table),
+    cmd(EXEC, Switch, "show vlan [brief]", "VLAN och deras portar", show::vlans),
+    cmd(EXEC, Switch, "show spanning-tree", "Rotbrygga och portarnas läge", show::spanning_tree),
+    cmd(EXEC, Router, "show ip ospf neighbor", "OSPF-grannarna", show::ospf_neighbors),
+    cmd(EXEC, Router, "show ip bgp summary", "BGP-sessionerna", show::bgp_summary),
+    cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
+    cmd(EXEC, Any, "show etherchannel summary", "Bond och deras kablar", show::etherchannel),
+    cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
+    cmd(EXEC, Router, "show access-lists", "Brandväggens regler", show::access_lists),
+    cmd(EXEC, Router, "show ip access-lists", "Brandväggens regler", show::access_lists),
+    cmd(EXEC, Router, "show standby [brief]", "VRRP-grupperna (virtuell gateway)", show::vrrp),
+    cmd(EXEC, Router, "show vrrp [brief]", "VRRP-grupperna", show::vrrp),
+    cmd(EXEC, Router, "show ip dhcp binding", "Utdelade DHCP-adresser", show::dhcp_bindings),
+    cmd(EXEC, Router, "show ip dhcp pool", "DHCP-poolerna", show::dhcp_pools),
+    cmd(EXEC, Switch, "show ip dhcp snooping", "DHCP snooping och betrodda portar", show::snooping),
+    cmd(EXEC, Switch, "show monitor session", "Portspeglingen", show::monitor),
+    cmd(EXEC, Router, "show vrf", "VRF:erna och deras gränssnitt", show::vrfs),
+
+    // Globalt.
+    set(CONFIG, Any, "hostname <name>", "Byt namn på enheten", config::hostname),
+    cmd(CONFIG, Any, "interface <if>", "Ställ in ett gränssnitt", config::interface),
+    cmd(CONFIG, Switch, "vlan <num>", "VLAN (finns när en port använder det)", config::vlan),
+    set(CONFIG, Router, "ip route <ip> <ip> <ip>", "Statisk rutt via nästa hopp", config::ip_route),
+    set(CONFIG, Router, "ip route <ip> <ip> <if>", "Statisk rutt ut genom ett gränssnitt", config::ip_route),
+    set(CONFIG, Router, "no ip route <ip> <ip>", "Ta bort rutter till nätet", config::no_ip_route),
+    set(CONFIG, Router, "no ip route <ip> <ip> <ip>", "Ta bort en statisk rutt", config::no_ip_route),
+    set(CONFIG, Router, "no ip route <ip> <ip> <if>", "Ta bort en statisk rutt", config::no_ip_route),
+    set(CONFIG, Router, "ipv6 route <prefix6> <ip6>", "Statisk IPv6-rutt", config::ipv6_route),
+    set(CONFIG, Router, "no ipv6 route <prefix6> <ip6>", "Ta bort en IPv6-rutt", config::no_ipv6_route),
+    set(CONFIG, Router, "ip routing", "Vidarebefordra IPv4 mellan näten", config::ip_routing),
+    set(CONFIG, Router, "no ip routing", "Vidarebefordra inte", config::no_ip_routing),
+    set(CONFIG, Router, "ipv6 unicast-routing", "Slå på IPv6 och vidarebefordran", config::ipv6_routing),
+    set(CONFIG, Router, "ip default-gateway <ip>", "Standardgateway", config::default_gateway),
+    set(CONFIG, Router, "no ip default-gateway", "Ta bort standardgatewayen", config::no_default_gateway),
+    cmd(CONFIG, Router, "router ospf <num>", "OSPF", config::router_ospf),
+    set(CONFIG, Router, "no router ospf <num>", "Stäng av OSPF", config::no_router_ospf),
+    cmd(CONFIG, Router, "router bgp <num>", "BGP", config::router_bgp),
+    set(CONFIG, Router, "no router bgp <num>", "Stäng av BGP", config::no_router_bgp),
+    cmd(CONFIG, Router, "router rip", "RIP version 2", config::router_rip),
+    set(CONFIG, Router, "no router rip", "Stäng av RIP", config::no_router_rip),
+    set(CONFIG, Router, "vrf definition <name>", "Skapa en VRF", config::vrf_definition),
+    set(CONFIG, Router, "ip vrf <name>", "Skapa en VRF", config::vrf_definition),
+    set(CONFIG, Router, "no vrf definition <name>", "Ta bort en VRF", config::no_vrf_definition),
+    set(CONFIG, Router, "no ip vrf <name>", "Ta bort en VRF", config::no_vrf_definition),
+    set(CONFIG, Router, "ip nat inside source list <name> interface <if> overload", "NAT ut genom gränssnittet", config::nat_overload),
+    set(CONFIG, Router, "no ip nat inside source list <name> interface <if> overload", "Stäng av NAT", config::no_nat_overload),
+    set(CONFIG, Router, "ip nat inside source static {tcp|udp} <ip> <num> interface <if> <num>", "Portvidarebefordran in", config::nat_static),
+    set(CONFIG, Router, "no ip nat inside source static {tcp|udp} <ip> <num> interface <if> <num>", "Ta bort en portvidarebefordran", config::no_nat_static),
+    cmd(CONFIG, Router, "ip dhcp pool <name>", "DHCP-pool", config::dhcp_pool),
+    set(CONFIG, Router, "no ip dhcp pool <name>", "Ta bort DHCP-poolen", config::no_dhcp_pool),
+    set(CONFIG, Router, "ip dhcp excluded-address <ip> [<ip>]", "Adresser poolen inte delar ut", config::dhcp_excluded),
+    set(CONFIG, Switch, "ip dhcp snooping", "Kasta DHCP-svar från obetrodda portar", config::snooping),
+    set(CONFIG, Switch, "no ip dhcp snooping", "Stäng av DHCP snooping", config::no_snooping),
+    set(CONFIG, Router, "ip name-server <ip> [<ip>]", "Enhetens namnservrar", config::name_server),
+    set(CONFIG, Router, "no ip name-server", "Inga namnservrar", config::no_name_server),
+    set(CONFIG, Router, "ntp server <ip>", "Synka mot en tidsserver", config::ntp_server),
+    set(CONFIG, Router, "no ntp server <ip>", "Sluta synka mot servern", config::no_ntp_server),
+    set(CONFIG, Router, "logging host <ip>", "Skicka loggar till servern", config::logging_host),
+    set(CONFIG, Router, "no logging host", "Skicka inga loggar", config::no_logging_host),
+    set(CONFIG, Switch, "spanning-tree mode {pvst|rapid-pvst}", "STP eller RSTP", config::stp_mode),
+    set(CONFIG, Switch, "spanning-tree vlan <vlans>", "Slå på spanning tree", config::stp_on),
+    set(CONFIG, Switch, "no spanning-tree vlan <vlans>", "Stäng av spanning tree", config::stp_off),
+    set(CONFIG, Switch, "spanning-tree vlan <vlans> priority <num>", "Bryggprioritet", config::stp_priority),
+    set(CONFIG, Switch, "spanning-tree vlan <vlans> forward-time <num>", "Forward delay i sekunder", config::stp_forward),
+    set(CONFIG, Switch, "monitor session <num> source interface <if> [{rx|tx|both}]", "Spegla en port", config::monitor_source),
+    set(CONFIG, Switch, "monitor session <num> destination interface <if>", "Porten som får kopiorna", config::monitor_destination),
+    set(CONFIG, Switch, "no monitor session <num>", "Ta bort speglingen", config::no_monitor),
+    cmd(CONFIG, Any, "line {console|vty} <num> [<num>]", "Linje (inget går att ställa in där)", config::line),
+
+    // Gränssnitt.
+    set(IF, Router, "ip address <ip> <ip> [secondary]", "Adress och nätmask", config::ip_address),
+    set(IF, Router, "no ip address", "Ta bort IPv4-adresserna", config::no_ip_address),
+    set(IF, Router, "ipv6 address <prefix6>", "IPv6-adress med prefix", config::ipv6_address),
+    set(IF, Router, "no ipv6 address", "Ta bort IPv6-adresserna", config::no_ipv6_address),
+    set(IF, Any, "shutdown", "Stäng av porten", config::shutdown),
+    set(IF, Any, "no shutdown", "Slå på porten", config::no_shutdown),
+    set(IF, Any, "mtu <num>", "MTU i byte", config::mtu),
+    set(IF, Router, "vrf forwarding <name>", "Lägg gränssnittet i en VRF", config::vrf_forwarding),
+    set(IF, Router, "ip vrf forwarding <name>", "Lägg gränssnittet i en VRF", config::vrf_forwarding),
+    set(IF, Router, "no vrf forwarding", "Tillbaka till den vanliga tabellen", config::no_vrf_forwarding),
+    set(IF, Router, "no ip vrf forwarding", "Tillbaka till den vanliga tabellen", config::no_vrf_forwarding),
+    set(IF, Router, "encapsulation dot1q <num>", "Undergränssnittets VLAN", config::encapsulation),
+    set(IF, Router, "ip helper-address <ip>", "Skicka DHCP vidare till servern", config::helper_address),
+    set(IF, Router, "no ip helper-address <ip>", "Sluta skicka DHCP vidare", config::no_helper_address),
+    set(IF, Router, "ip ospf cost <num>", "Kostnad i OSPF", config::ospf_cost),
+    set(IF, Router, "ip ospf <num> area <host>", "Gränssnittet i en OSPF-area", config::ospf_area),
+    cmd(IF, Router, "ip nat {inside|outside}", "Behövs inte: se ip nat inside source", config::nat_side),
+    set(IF, Switch, "switchport mode {access|trunk}", "Access- eller trunkport", config::switchport_mode),
+    set(IF, Switch, "no switchport mode", "Portens vanliga VLAN-läge", config::no_switchport_mode),
+    set(IF, Switch, "switchport access vlan <num>", "Portens VLAN", config::access_vlan),
+    set(IF, Switch, "no switchport access vlan", "Tillbaka till VLAN 1", config::no_access_vlan),
+    set(IF, Switch, "switchport trunk allowed vlan <vlans>", "VLAN som får gå i trunken", config::trunk_allowed),
+    set(IF, Switch, "switchport trunk allowed vlan {add|remove} <vlans>", "Lägg till eller ta bort VLAN i trunken", config::trunk_change),
+    set(IF, Switch, "switchport trunk native vlan <num>", "Otaggat VLAN i trunken", config::native_vlan),
+    set(IF, Switch, "no switchport trunk native vlan", "Inget otaggat VLAN", config::no_native_vlan),
+    set(IF, Switch, "switchport port-security", "Bara kända MAC-adresser", config::port_security),
+    set(IF, Switch, "switchport port-security maximum <num>", "Högst så många adresser", config::port_security_max),
+    set(IF, Switch, "switchport port-security mac-address sticky", "Lärda adresser ligger kvar", config::port_security_sticky),
+    set(IF, Switch, "switchport port-security mac-address <mac>", "En tillåten adress", config::port_security_mac),
+    set(IF, Switch, "switchport port-security violation {protect|restrict|shutdown}", "Vad en främmande adress leder till", config::port_security_violation),
+    set(IF, Switch, "no switchport port-security", "Stäng av port security", config::no_port_security),
+    set(IF, Switch, "spanning-tree cost <num>", "Portens kostnad", config::stp_cost),
+    set(IF, Switch, "spanning-tree port-priority <num>", "Portens prioritet", config::stp_port_priority),
+    set(IF, Any, "channel-group <num> mode {active|passive}", "LACP-bond med kablarna mot samma enhet", config::channel_group),
+    set(IF, Any, "no channel-group", "Vanliga kablar igen", config::no_channel_group),
+    set(IF, Switch, "dot1x port-control auto", "Kräv 802.1X-inloggning", config::dot1x),
+    set(IF, Switch, "no dot1x port-control", "Inget krav på inloggning", config::no_dot1x),
+    set(IF, Switch, "ip dhcp snooping trust", "Betrodd port", config::trust),
+    set(IF, Switch, "no ip dhcp snooping trust", "Obetrodd port", config::no_trust),
+    set(IF, Switch, "ip dhcp snooping limit rate <num>", "Paket per sekund (gäller hela switchen)", config::rate_limit),
+
+    // OSPF.
+    set(OSPF, Router, "network <ip> <ip> area <host>", "Gränssnitten i nätet deltar", config::ospf_network),
+    set(OSPF, Router, "no network <ip> <ip> area <host>", "Gränssnitten i nätet deltar inte", config::no_ospf_network),
+    set(OSPF, Router, "router-id <ip>", "Router-id", config::ospf_router_id),
+    set(OSPF, Router, "passive-interface <if>", "Annonsera men sök inga grannar", config::ospf_passive),
+    set(OSPF, Router, "no passive-interface <if>", "Sök grannar igen", config::ospf_active),
+    set(OSPF, Router, "default-information originate", "Annonsera standardrutten", config::ospf_default),
+    set(OSPF, Router, "no default-information originate", "Annonsera inte standardrutten", config::no_ospf_default),
+
+    // BGP.
+    set(BGP, Router, "neighbor <host> remote-as <num>", "Grannens AS", config::bgp_neighbor),
+    set(BGP, Router, "neighbor <host> next-hop-self", "Sätt egen adress som nästa hopp", config::bgp_next_hop_self),
+    set(BGP, Router, "neighbor <host> password <name>", "Sessionens lösenord", config::bgp_password),
+    set(BGP, Router, "no neighbor <host>", "Ta bort grannen", config::no_bgp_neighbor),
+    set(BGP, Router, "network <ip> mask <ip>", "Annonsera nätet", config::bgp_network),
+    set(BGP, Router, "no network <ip> mask <ip>", "Sluta annonsera nätet", config::no_bgp_network),
+    set(BGP, Router, "network <prefix6>", "Annonsera IPv6-nätet", config::bgp_network),
+    set(BGP, Router, "bgp router-id <ip>", "Router-id", config::bgp_router_id),
+    set(BGP, Router, "redistribute {connected|ospf}", "Annonsera anslutna nät eller OSPF:s", config::redistribute),
+    set(BGP, Router, "no redistribute {connected|ospf}", "Sluta annonsera dem", config::no_redistribute),
+
+    // RIP.
+    set(RIP, Router, "network <ip>", "Gränssnitten i nätet deltar", config::rip_network),
+    set(RIP, Router, "no network <ip>", "Gränssnitten i nätet deltar inte", config::no_rip_network),
+    set(RIP, Router, "passive-interface <if>", "Annonsera men skicka inget här", config::rip_passive),
+    set(RIP, Router, "no passive-interface <if>", "Skicka uppdateringar här igen", config::rip_active),
+    set(RIP, Router, "timers basic <num>", "Sekunder mellan uppdateringarna", config::rip_timers),
+    cmd(RIP, Router, "version 2", "Alltid version 2 här", config::nothing),
+    cmd(RIP, Router, "no auto-summary", "Näten slås aldrig ihop här", config::nothing),
+
+    // DHCP-pool.
+    set(DHCP, Router, "network <ip> <ip>", "Poolens nät och mask", config::pool_network),
+    set(DHCP, Router, "default-router <ip>", "Klienternas gateway", config::pool_router),
+    set(DHCP, Router, "dns-server <ip> [<ip>]", "Klienternas DNS-servrar", config::pool_dns),
+    set(DHCP, Router, "lease <num> [<num>] [<num>]", "Lånetid: dagar, timmar, minuter", config::pool_lease),
+];
+
+/// Förklaringen till ett värde i hjälpen.
+pub(crate) fn param_help(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "<if>" => "Gränssnitt, t.ex. Gi0/0 eller eth0",
+        "<ip>" => "IPv4-adress eller mask",
+        "<ip6>" => "IPv6-adress",
+        "<prefix6>" => "IPv6-nät med prefix",
+        "<num>" => "Tal",
+        "<name>" => "Namn",
+        "<vlans>" => "VLAN, t.ex. 10,20-25",
+        "<mac>" => "MAC-adress",
+        "<host>" => "Adress eller enhetens namn",
+        "<line>" => "Resten av raden",
+        _ => return None,
+    })
+}
+
+/// Förklaringen till ett ord som inleder flera kommandon.
+pub(crate) fn word_help(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "show" => "Visa läget i det byggda nätet",
+        "ip" => "IPv4",
+        "ipv6" => "IPv6",
+        "no" => "Ta bort eller slå av",
+        "interface" => "Gränssnitt",
+        "interfaces" => "Gränssnitt",
+        "switchport" => "Portens roll i switchen",
+        "router" => "Dynamisk routing",
+        "spanning-tree" => "Spanning tree",
+        "monitor" => "Portspegling",
+        "vrf" => "Skilda routingtabeller",
+        "neighbor" => "BGP-granne",
+        "network" => "Nät som är med",
+        _ => return None,
+    })
+}
+
+/// Kända kommandon som inte finns i Nätlabb, och varför.
+const UNSUPPORTED: &[(&str, &str)] = &[
+    ("description", "Gränssnitt har ingen beskrivning."),
+    ("name", "Nätlabb har ingen VLAN-databas, så VLAN har inga namn."),
+    (
+        "access-list",
+        "Nätlabbs brandvägg håller reda på förbindelser och går inte att översätta troget; ändra reglerna i inspektorn.",
+    ),
+    ("ip access-list", "Ändra brandväggens regler i inspektorn."),
+    ("ip access-group", "Ändra brandväggens regler i inspektorn."),
+    ("ip address dhcp", "Välj DHCP på gränssnittet i inspektorn."),
+    ("enable secret", "Kommandoraden har inga lösenord."),
+    ("enable password", "Kommandoraden har inga lösenord."),
+    ("service", ""),
+    ("banner", ""),
+    ("username", ""),
+    ("aaa", ""),
+    ("crypto", "VPN och IPsec ställs in i inspektorn."),
+    ("snmp-server", "SNMP ställs in som tjänst i inspektorn."),
+    ("reload", "Riv och bygg nätet i programmet."),
+    ("erase", ""),
+    ("debug", ""),
+    ("undebug", ""),
+    ("duplex", ""),
+    ("speed", "Bandbredd ställs in på kabeln."),
+    ("bandwidth", "Bandbredd ställs in på kabeln."),
+    ("standby", "VRRP ställs in i inspektorn."),
+    ("vrrp", "VRRP ställs in i inspektorn."),
+    ("router eigrp", ""),
+    ("router isis", ""),
+    ("address-family", ""),
+    ("route-map", ""),
+    ("rd", ""),
+    ("ip domain-name", ""),
+    ("ip domain-lookup", ""),
+    ("no ip domain-lookup", ""),
+    ("clock", ""),
+    ("show cdp", ""),
+    ("show lldp", ""),
+    ("show flash", ""),
+    (
+        "show startup-config",
+        "Labbfilen är det som sparas, med write memory.",
+    ),
+    ("show clock", ""),
+    ("show users", ""),
+    ("show port-security", "Se porten i inspektorn."),
+    ("copy", "Bara copy running-config startup-config."),
+];
+
+/// Är raden ett känt kommando som saknas? Orden får vara förkortade.
+pub(crate) fn unsupported(mode: &Mode, words: Vec<String>) -> Option<&'static str> {
+    if *mode == Mode::Line {
+        return Some("Linjer har inga inställningar här; exit går tillbaka.");
+    }
+    UNSUPPORTED.iter().find_map(|(pattern, why)| {
+        let p: Vec<&str> = pattern.split(' ').collect();
+        (words.len() >= p.len()
+            && p.iter()
+                .zip(&words)
+                .all(|(full, w)| full.starts_with(w.as_str()) && (w.len() >= 2 || full.len() == w.len())))
+        .then_some(*why)
+    })
+}
+
+/// Lägenas namn i README:s tabell.
+fn mode_names(bits: u16) -> String {
+    if bits == CONFIG | SUB {
+        return "alla config-lägen".into();
+    }
+    [
+        (USER, ">"),
+        (PRIV, "#"),
+        (CONFIG, "config"),
+        (IF, "config-if"),
+        (VLAN, "config-vlan"),
+        (OSPF, "router ospf"),
+        (BGP, "router bgp"),
+        (RIP, "router rip"),
+        (DHCP, "dhcp-config"),
+        (VRF, "config-vrf"),
+        (LINE, "config-line"),
+    ]
+    .iter()
+    .filter(|(b, _)| bits & b != 0)
+    .map(|(_, n)| *n)
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// README:s tabell över kommandona.
+pub fn readme_table() -> String {
+    let mut out = String::from("| Kommando | Läge | Enhet | Vad det gör |\n| --- | --- | --- | --- |\n");
+    for c in COMMANDS {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} |\n",
+            c.syntax.replace('|', "\\|"),
+            mode_names(c.modes),
+            c.dev.label(),
+            c.help
+        ));
+    }
+    out
+}

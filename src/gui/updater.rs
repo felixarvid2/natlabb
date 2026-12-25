@@ -450,6 +450,7 @@ impl App {
                 .map(|r| format!("{}\n\n{}", r.tag, r.notes))
                 .unwrap_or_default();
             egui::Window::new("Nyheter")
+                .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([520.0, 360.0])
                 .show(ctx, |ui| {

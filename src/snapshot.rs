@@ -78,6 +78,17 @@ pub struct NodeState {
     /// Tjänstens namn och om den kör.
     #[serde(default)]
     pub services: BTreeMap<String, bool>,
+    /// EVPN: `"VNI 110: aa:bb:.. via 10.255.0.12"` (eller gränssnittet) och
+    /// `"VNI 110: VTEP 10.255.0.12"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub evpn: BTreeSet<String>,
+    /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
+    /// IGMP-grupper på routrar.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub multicast: BTreeSet<String>,
+    /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub isis: BTreeSet<String>,
     /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uplinks: BTreeMap<String, bool>,
@@ -406,10 +417,63 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
         if !s.missing
+            && crate::evpn::of(n).is_some()
+            && let Ok(out) = run(&crate::evpn::show_argv(&n.name))
+        {
+            for x in crate::evpn::parse_show(&out) {
+                for v in x.vteps {
+                    s.evpn.insert(format!("VNI {}: VTEP {v}", x.vni));
+                }
+                for m in x.macs {
+                    let at = if m.vtep.is_empty() {
+                        format!("på {}", m.iface)
+                    } else {
+                        format!("via {}", m.vtep)
+                    };
+                    s.evpn.insert(format!("VNI {}: {} {at}", x.vni, m.mac));
+                }
+            }
+        }
+        if !s.missing
+            && crate::frr::runs(t, n, "pimd")
+            && let Ok(out) = run(&crate::pim::show_argv(&n.name))
+        {
+            let p = crate::pim::parse_show(&out);
+            s.multicast
+                .extend(p.neighbors.iter().map(|x| format!("PIM-granne {x}")));
+            s.multicast.extend(p.rp.iter().map(|x| format!("RP {x}")));
+            s.multicast
+                .extend(p.groups.iter().map(|x| format!("IGMP-grupp {x}")));
+        }
+        if !s.missing && n.switch.multicast.is_some() && n.kind.is_switch() {
+            let read = |a: &[String]| run(a).ok();
+            if let Some(x) = crate::mcast::read(n, &read) {
+                s.multicast.extend(
+                    x.groups
+                        .iter()
+                        .map(|g| format!("grupp {} på {}", g.group, g.port)),
+                );
+            }
+        }
+        if !s.missing
+            && crate::frr::runs(t, n, "isisd")
+            && let Ok(out) = run(&crate::isis::neighbors_argv(&n.name))
+        {
+            for x in crate::isis::parse_neighbors(&out) {
+                s.isis.insert(format!(
+                    "{} på {}, nivå {}: {}",
+                    x.system, x.iface, x.level, x.state
+                ));
+            }
+        }
+        if !s.missing
             && !crate::wan::watch_argv(n).is_empty()
             && let Ok(out) = run(&crate::wan::show_argv(&n.name))
         {
             for u in crate::wan::parse_status(&out).uplinks {
+                if let Some(up6) = u.up6 {
+                    s.uplinks.insert(format!("{} (IPv6)", u.iface), up6);
+                }
                 s.uplinks.insert(u.iface, u.up);
             }
         }
@@ -1010,6 +1074,24 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         for l in rules_lines("Open vSwitch-flöden", x.flows.iter(), y.flows.iter(), &oa, &ob) {
             d.add(name, l);
         }
+        for gone in x.evpn.difference(&y.evpn) {
+            d.add(name, format!("EVPN borta: {gone}"));
+        }
+        for new in y.evpn.difference(&x.evpn) {
+            d.add(name, format!("EVPN ny: {new}"));
+        }
+        for gone in x.multicast.difference(&y.multicast) {
+            d.add(name, format!("Multicast borta: {gone}"));
+        }
+        for new in y.multicast.difference(&x.multicast) {
+            d.add(name, format!("Multicast ny: {new}"));
+        }
+        for gone in x.isis.difference(&y.isis) {
+            d.add(name, format!("IS-IS-granne borta: {gone}"));
+        }
+        for new in y.isis.difference(&x.isis) {
+            d.add(name, format!("IS-IS-granne ny: {new}"));
+        }
         for (iface, up) in &x.uplinks {
             match y.uplinks.get(iface) {
                 Some(new) if new != up => d.add(
@@ -1074,6 +1156,8 @@ fn secret_name(key: &str) -> &'static str {
     match key {
         "password" | "db_password" => "lösenordet ändrat",
         "ipsec_psk" => "den delade nyckeln ändrad",
+        "ipsec_auth" => "IPsec-inloggningen ändrad",
+        "ipsec_cert" => "IPsec-certifikatet ändrat",
         "community" => "SNMP-communityn ändrad",
         "secret" | "radius_secret" => "RADIUS-hemligheten ändrad",
         "sql" => "SQL-texten ändrad",

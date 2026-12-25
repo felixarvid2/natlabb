@@ -47,6 +47,11 @@ fn links(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
                     ui.label("Provmål");
                     text(ui, &mut u.check, "198.51.100.1");
                     ui.end_row();
+                    if !u.gateway6.is_empty() {
+                        ui.label("Provmål IPv6");
+                        text(ui, &mut u.check6, "(gatewayen)");
+                        ui.end_row();
+                    }
                     if w.balance {
                         ui.label("Vikt");
                         ui.add(super::routing::auto(&mut u.weight, 100, "1"));
@@ -221,6 +226,11 @@ pub(super) fn live_section(
                         ui.colored_label(yellow(ui), "Nere");
                     }
                     ui.label(&u.iface);
+                    match u.up6 {
+                        Some(true) => ui.label("IPv6 uppe"),
+                        Some(false) => ui.colored_label(yellow(ui), "IPv6 nere"),
+                        None => ui.label(""),
+                    };
                 });
             }
             for line in status.log.iter().rev().take(4).rev() {

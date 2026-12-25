@@ -35,6 +35,8 @@ pub enum AcademyAction {
     LoadLesson(Topology, String),
     StartScenario(Scenario),
     CheckNow,
+    /// Ett annat levande mål (`academy::live_check`); svaret ges till `set_check_result`.
+    RunLiveCheck(academy::Goal),
     RunLivePing {
         from: String,
         to: String,
@@ -46,24 +48,46 @@ pub enum AcademyAction {
     ExamTask(Topology),
     /// Lägg tillbaka ritningen som fanns före provet (efter den vanliga frågan).
     RestoreDrawing(Topology),
+    /// Pröva uppgiftens mål i det byggda nätet och svara med `set_probe_results`.
+    Probe(crate::uppdrag::Task),
 }
 
 /// Id för ett uppdrag som användaren skapat själv (inte en lektion).
 pub const FREE: &str = "~free";
 
+mod editor;
 mod exam_ui;
+mod own_ui;
+use editor::Editor;
 use exam_ui::ExamUi;
+use own_ui::OwnUi;
+
+/// Sidan för egna uppdrag, prov och slumpade fel (inte en lektion).
+pub const OWN: &str = "~egna";
 
 impl AcademyWindow {
     /// Pågår ett prov? Då ska felsökningshjälp, filer och mallar vara stängda.
     pub fn exam_active(&self) -> bool {
-        self.exam.active()
+        self.exam.active() || self.own.exam_active()
     }
 
     /// Sant en gång när ett nytt provuppdrag har kommit in i ritningen (appen tömmer då
     /// ångra-listan, så att den inte går att backa till ett annat nät).
     pub fn take_exam_loaded(&mut self) -> bool {
-        self.exam.take_loaded()
+        self.exam.take_loaded() | self.own.take_exam_loaded()
+    }
+
+    /// Svaret på `AcademyAction::Probe`: `None` = nätet är inte byggt. `stale` = det byggda
+    /// nätet är inte det i ritningen.
+    pub fn set_probe_results(&mut self, results: Option<BTreeMap<usize, bool>>, stale: bool) {
+        self.own.probed(results, stale);
+    }
+
+    /// Öppnar fönstret på egna uppdrag och slumpade fel.
+    pub fn open_own(&mut self) {
+        self.selected = Some(OWN.to_string());
+        self.open = true;
+        self.exam.leave();
     }
 }
 
@@ -79,6 +103,7 @@ pub struct AcademyWindow {
     statuses: BTreeMap<String, GoalStatus>,
     pings: BTreeMap<String, bool>,
     pending_pings: Vec<(String, String)>,
+    pending_checks: Vec<academy::Goal>,
     answers: BTreeMap<String, String>,
     quiz_feedback: BTreeMap<String, bool>,
     hints_open: BTreeSet<String>,
@@ -94,6 +119,8 @@ pub struct AcademyWindow {
     last_topo: Option<Topology>,
     dirty_at: Option<f64>,
     exam: ExamUi,
+    own: OwnUi,
+    editor: Editor,
 }
 
 impl Default for AcademyWindow {
@@ -126,6 +153,7 @@ impl AcademyWindow {
             statuses: BTreeMap::new(),
             pings: BTreeMap::new(),
             pending_pings: Vec::new(),
+            pending_checks: Vec::new(),
             answers: BTreeMap::new(),
             quiz_feedback: BTreeMap::new(),
             hints_open: BTreeSet::new(),
@@ -140,6 +168,8 @@ impl AcademyWindow {
             last_topo: None,
             dirty_at: None,
             exam: ExamUi::default(),
+            own: OwnUi::default(),
+            editor: Editor::default(),
         }
     }
 
@@ -154,6 +184,9 @@ impl AcademyWindow {
 
     /// Det handledaren rättar: pågående uppdrag, annars den laddade lektionen.
     pub fn exercise(&self) -> Exercise {
+        if let Some(task) = self.own.task() {
+            return Exercise::Custom(Box::new(task.clone()));
+        }
         if let Some((_, s)) = &self.scen {
             return Exercise::Scenario(Box::new(s.clone()));
         }
@@ -179,16 +212,25 @@ impl AcademyWindow {
         self.dirty_at = Some(0.0);
     }
 
+    /// Svar från `RunLiveCheck`.
+    pub fn set_check_result(&mut self, key: String, ok: bool) {
+        self.pings.insert(key, ok);
+        self.dirty_at = Some(0.0);
+    }
+
     /// Avläsningen av det byggda nätet (efter `CheckNow`) är klar: kontrollera om med den och
     /// köa de pingar som uppgifterna i vald lektion behöver.
     pub fn live_ready(&mut self, progress: &Progress) {
         if let Some(l) = self.selected.as_deref().and_then(|id| self.lesson(id)) {
             let mut need = Vec::new();
+            let mut checks = Vec::new();
             for t in l.tasks.iter().filter(|t| !progress.is_done(&t.id)) {
                 academy::pings_needed(&t.goal, &mut need);
+                academy::live_needed(&t.goal, &mut checks);
             }
             need.dedup();
             self.pending_pings = need;
+            self.pending_checks = checks;
         }
         self.dirty_at = Some(0.0);
     }
@@ -198,6 +240,7 @@ impl AcademyWindow {
         self.loaded = None;
         self.scen = None;
         self.exam.cancel();
+        self.own.cancel();
     }
 
     /// Öppnar fönstret på en viss lektion.
@@ -254,6 +297,13 @@ impl AcademyWindow {
     ) -> Option<AcademyAction> {
         // Provet rättas och tiden går även när fönstret är stängt.
         self.exam.tick(ctx, topo, progress, unix_now());
+        self.own.tick(ctx, topo, progress, unix_now());
+        // Redigeraren visar ledtrådar och mål: den finns inte under ett prov.
+        if !self.exam_active()
+            && let Some(a) = self.editor.ui(ctx, topo)
+        {
+            return Some(a);
+        }
         if !self.open {
             return None;
         }
@@ -277,6 +327,7 @@ impl AcademyWindow {
         let mut open = self.open;
         let max_h = (ctx.content_rect().height() - 140.0).max(200.0);
         egui::Window::new("Nätlabb Academy")
+            .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .collapsible(false)
             .default_size([860.0, 560.0])
@@ -294,7 +345,18 @@ impl AcademyWindow {
                     if matches!(action, Some(AcademyAction::StartExam(_))) {
                         self.loaded = None;
                         self.scen = None;
+                        self.own.leave();
                     }
+                    return;
+                }
+                if self.own.exam_active() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("acad_own_exam")
+                        .auto_shrink([false, false])
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            action = self.own.ui(ui, topo, progress, &mut self.editor, unix_now());
+                        });
                     return;
                 }
                 ui.horizontal_top(|ui| {
@@ -306,6 +368,9 @@ impl AcademyWindow {
                             .show(ui, |ui| {
                                 if ui.button("Gör ett prov…").clicked() {
                                     self.exam.open_setup();
+                                }
+                                if ui.button("Egna uppdrag och slumpade fel").clicked() {
+                                    self.selected = Some(OWN.to_string());
                                 }
                                 ui.add_space(6.0);
                                 self.left(ui, &courses, progress);
@@ -336,6 +401,12 @@ impl AcademyWindow {
             && let Some((from, to)) = self.pending_pings.pop()
         {
             action = Some(AcademyAction::RunLivePing { from, to });
+            ctx.request_repaint();
+        }
+        if action.is_none()
+            && let Some(goal) = self.pending_checks.pop()
+        {
+            action = Some(AcademyAction::RunLiveCheck(goal));
             ctx.request_repaint();
         }
         action
@@ -427,6 +498,7 @@ impl AcademyWindow {
     }
 
     fn begin_scenario(&mut self, lesson_id: &str, s: &Scenario) {
+        self.own.leave();
         self.scen = Some((lesson_id.to_string(), s.clone()));
         self.scen_hints = 0;
         self.scen_gave_up = false;
@@ -452,6 +524,15 @@ impl AcademyWindow {
             ui.label("Välj en lektion till vänster. Varje lektion börjar med en kort förklaring och några uppgifter. Programmet kontrollerar själv när en uppgift är löst.");
             return None;
         };
+        if sel == OWN {
+            let a = self.own.ui(ui, topo, progress, &mut self.editor, unix_now());
+            // Uppdraget tar över ritningen: lektionen ligger inte kvar.
+            if matches!(a, Some(AcademyAction::StartExam(_))) {
+                self.loaded = None;
+                self.scen = None;
+            }
+            return a;
+        }
         if sel == FREE {
             ui.heading("Slumpat felsökningsuppdrag");
             if self.scen.as_ref().is_some_and(|(id, _)| id == FREE) {
@@ -494,6 +575,7 @@ impl AcademyWindow {
                 .all(|t| matches!(t.goal, Goal::SubnetQuiz { .. }))
                 && ui.button(load_text).clicked()
             {
+                self.own.leave();
                 self.loaded = Some(lesson.id.clone());
                 self.scen = None;
                 self.dirty_at = Some(0.0);
@@ -509,6 +591,7 @@ impl AcademyWindow {
                         .on_hover_text("Kontrollerar stegen mot ritningen, utan att ersätta den.")
                         .clicked()
                 {
+                    self.own.leave();
                     self.loaded = Some(lesson.id.clone());
                     self.scen = None;
                     self.dirty_at = Some(0.0);
@@ -520,6 +603,7 @@ impl AcademyWindow {
                         .clicked()
                     && let Ok(t) = Topology::from_json(&progress.network)
                 {
+                    self.own.leave();
                     self.loaded = Some(lesson.id.clone());
                     self.scen = None;
                     self.dirty_at = Some(0.0);
@@ -530,11 +614,14 @@ impl AcademyWindow {
                 self.recheck(topo, progress, live);
                 if live.is_some() {
                     let mut need = Vec::new();
+                    let mut checks = Vec::new();
                     for t in lesson.tasks.iter().filter(|t| !progress.is_done(&t.id)) {
                         academy::pings_needed(&t.goal, &mut need);
+                        academy::live_needed(&t.goal, &mut checks);
                     }
                     need.dedup();
                     self.pending_pings = need;
+                    self.pending_checks = checks;
                 }
                 if action.is_none() {
                     action = Some(AcademyAction::CheckNow);

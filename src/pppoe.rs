@@ -129,6 +129,11 @@ fn password(s: &str) -> &str {
     if s.is_empty() { DEFAULT_PASSWORD } else { s }
 }
 
+/// Loggar kundens lösenord in på kontots? Tomt räknas som standardlösenordet.
+pub(crate) fn same_password(account: &str, client: &str) -> bool {
+    password(account) == password(client)
+}
+
 /// Går lösenordet att skriva i `chap-secrets`? Citattecken och bakstreck tolkas
 /// av `pppd`, och ett `@` först betyder att lösenordet ligger i en fil.
 pub fn password_ok(s: &str) -> bool {
@@ -139,7 +144,7 @@ pub fn password_ok(s: &str) -> bool {
 }
 
 /// Ett konto som går att skriva i filen.
-fn account_ok(a: &PppoeAccount) -> bool {
+pub(crate) fn account_ok(a: &PppoeAccount) -> bool {
     crate::mail::account_ok(a.name.trim())
         && password_ok(&a.password)
         && (a.address.trim().is_empty() || a.address.trim().parse::<Ipv4Addr>().is_ok())

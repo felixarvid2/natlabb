@@ -83,7 +83,7 @@ impl App {
 impl App {
     fn dhcp_help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.tr.dhcp_help;
-        egui::Window::new("Så fungerar DHCP i Nätlabb")
+        egui::Window::new("Så fungerar DHCP i Nätlabb").default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {

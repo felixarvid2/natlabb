@@ -44,6 +44,9 @@ use crate::portsecurity;
 use crate::routing;
 use crate::vpn;
 
+mod ppp;
+pub use ppp::session_addresses;
+
 /// Hur säkert ett fynd är.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Certainty {
@@ -486,6 +489,12 @@ fn ipsec_links(t: &Topology, ifs: &[If3]) -> Vec<VpnLink> {
             let Some(pi) = ipsec::service_index(pn) else {
                 continue;
             };
+            let own = ipsec::service_index(n).map(|i| &n.ns.services[i]);
+            if own.is_some_and(|s| {
+                crate::ipsec_cert::auth_problem((&n.name, s), (&pn.name, &pn.ns.services[pi])).is_some()
+            }) {
+                continue;
+            }
             if out.iter().any(|v| v.node == n.id && v.peer == pn.id) {
                 continue;
             }
@@ -560,6 +569,10 @@ fn set_device(
         vrf_routes: None,
         wan: None,
         policy: None,
+        isis: None,
+        evpn: None,
+        pim: None,
+        multicast: None,
         name: name.into(),
         gateway,
         gateway6: None,
@@ -624,6 +637,8 @@ fn set_device(
         service_vpn_gateway: None,
         ipsec_psk: None,
         ipsec_proposal: None,
+        ipsec_auth: None,
+        ipsec_cert: None,
         ospf: None,
         ospf_router_id: None,
         ospf_ifaces: None,
@@ -805,7 +820,16 @@ fn edit_ps_allowed(device: &str, iface: &str, cfg: &PortSecurity, mac: &str) -> 
 
 /// Några rader ur en nft-regeluppsättning som säger något om vad som stoppas.
 fn nft_lines(nft: &str) -> Vec<String> {
+    // Nätlabbs egen PPPoE-tabell (NAT och MSS) stoppar ingenting.
+    let header = format!("table ip {} {{", crate::pppoe::TABLE);
+    let mut own = false;
     nft.lines()
+        .filter(|l| {
+            own |= l.trim_end() == header;
+            let skip = own;
+            own &= l.trim_end() != "}";
+            !skip
+        })
         .map(str::trim)
         .filter(|l| l.contains("drop") || l.contains("reject") || l.contains("policy"))
         .take(4)
@@ -865,6 +889,12 @@ struct Ctx<'a> {
     vpns: Vec<VpnLink>,
     /// Rutter som OSPF, RIP och BGP ger i ritningen, per nod.
     learned: HashMap<NodeId, Vec<routing::Learned>>,
+    /// PPPoE-sessionernas gränssnitt (index i `ifs`) och motpartens adress.
+    ppp_peer: HashMap<usize, Ipv4Addr>,
+    /// Kunder vars session inte kom upp, och varför.
+    ppp_fail: HashMap<NodeId, Finding>,
+    /// Leverantörer som nekat en inloggning.
+    ppp_refused: HashMap<NodeId, Finding>,
 }
 
 impl<'a> Ctx<'a> {
@@ -890,8 +920,12 @@ impl<'a> Ctx<'a> {
             auto6_gw: HashMap::new(),
             vpns,
             learned: HashMap::new(),
+            ppp_peer: HashMap::new(),
+            ppp_fail: HashMap::new(),
+            ppp_refused: HashMap::new(),
         };
         let live_vips = c.apply_live();
+        c.assume_pppoe();
         c.assume_dhcp();
         c.assume_auto6();
         c.elect_vrrp(&live_vips);
@@ -1485,13 +1519,26 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let egress = match via {
-                    Some(v) => on_link(v, dev),
+                    Some(v) => on_link(v, dev).or_else(|| {
+                        mine.iter().copied().find(|i| {
+                            self.ppp_peer.get(i).is_some_and(|p| IpAddr::V4(*p) == v)
+                                && Some(self.ifs[*i].name.as_str()) == dev
+                        })
+                    }),
                     None => mine
                         .iter()
                         .copied()
                         .find(|i| Some(self.ifs[*i].name.as_str()) == dev),
                 };
                 let Some(egress) = egress else { continue };
+                // Kärnans rutt ut genom en PPP-session har ingen gateway: nästa
+                // hopp är motparten.
+                if let Some(peer) = self.ppp_peer.get(&egress)
+                    && via.is_none()
+                    && len < 32
+                {
+                    via = Some((*peer).into());
+                }
                 let connected = r.kind == RouteKind::Connected || via.is_none();
                 let label = match (r.dst.as_str(), via) {
                     ("default", Some(v)) => format!("standardrutt via {v} (kärnan)"),
@@ -1680,6 +1727,47 @@ impl<'a> Ctx<'a> {
                         );
                     }
                 }
+            }
+        }
+        // PPPoE: motparten nås genom sessionen, och kunden får sin standardrutt
+        // där om den inte redan har en.
+        for &i in &mine {
+            let Some(&peer) = self.ppp_peer.get(&i) else {
+                continue;
+            };
+            let name = &self.ifs[i].name;
+            let mut session = |net: IpAddr, len: u8, via: Option<IpAddr>, label: String| {
+                rts.push(Rt {
+                    net,
+                    len,
+                    via,
+                    egress: i,
+                    label,
+                    connected: via.is_none(),
+                    tunnel: None,
+                    learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
+                });
+            };
+            session(
+                peer.into(),
+                32,
+                None,
+                format!("PPPoE-session till {peer} ({name})"),
+            );
+            let dials = crate::pppoe::client(node).is_some_and(|c| c.iface.trim() == self.ifs[i].parent);
+            if dials && !rts.iter().any(|r| r.len == 0 && r.net.is_ipv4()) {
+                rts.push(Rt {
+                    net: unspecified(false),
+                    len: 0,
+                    via: Some(peer.into()),
+                    egress: i,
+                    label: format!("standardrutt via {peer} (PPPoE, {name})"),
+                    connected: false,
+                    tunnel: None,
+                    learned: None,
+                    vrf: self.ifs[i].vrf.clone(),
+                });
             }
         }
         // Tunnlarna lägger till en rutt för varje nät som den andra sidan
@@ -1943,7 +2031,8 @@ impl<'a> Ctx<'a> {
     /// är länklokal.
     fn masquerade(&self, n: NodeId, e: usize, v6: bool) -> Option<IpAddr> {
         let node = self.t.node(n)?;
-        if !crate::wan::nat_ifaces(node).contains(&self.ifs[e].name.as_str()) || (v6 && !node.ns.nat66) {
+        let listed = crate::wan::nat_ifaces(node).contains(&self.ifs[e].name.as_str());
+        if !(listed || (!v6 && self.ppp_masquerade(n, e))) || (v6 && !node.ns.nat66) {
             return None;
         }
         self.ifs[e].addrs.iter().map(|a| a.0).find(|a| match a {
@@ -3103,7 +3192,7 @@ impl<'a> Ctx<'a> {
         let node = self.t.node(cur)?;
         let nm = &node.name;
         let live = self.live?.ipsec.get(nm)?;
-        let (why, evidence, fix) = if !live.running {
+        let (mut why, evidence, fix) = if !live.running {
             (
                 format!("charon i {nm} svarar inte"),
                 format!("{nm}: `swanctl --list-sas` fick inget svar från vici-socketen"),
@@ -3128,6 +3217,9 @@ impl<'a> Ctx<'a> {
         } else {
             return None;
         };
+        if let Some(r) = &live.reason {
+            why.push_str(&format!(" (charons logg: {r})"));
+        }
         Some(
             verified(
                 Problem::VpnDown,
@@ -3135,6 +3227,33 @@ impl<'a> Ctx<'a> {
                 format!("Tunneln mellan {nm} och {peer} är inte uppe: {why}."),
             )
             .with(vec![evidence], &fix, vec![]),
+        )
+    }
+
+    /// Fyndet när certifikaten eller inloggningssättet gör att tunneln aldrig
+    /// kommer upp.
+    fn ipsec_auth_finding(
+        &self,
+        a: (NodeId, &crate::model::Service),
+        b: (NodeId, &crate::model::Service),
+    ) -> Option<Finding> {
+        let (an, bn) = (&self.t.node(a.0)?.name, &self.t.node(b.0)?.name);
+        let why = crate::ipsec_cert::auth_problem((an, a.1), (bn, b.1))?;
+        Some(
+            verified(
+                Problem::VpnKey,
+                Some(a.0),
+                format!("Tunneln mellan {an} och {bn} blir aldrig uppe: {why}."),
+            )
+            .with(
+                vec![
+                    format!("{an}: {}, {}", a.1.ipsec_auth.label(), a.1.ipsec_cert.label()),
+                    format!("{bn}: {}, {}", b.1.ipsec_auth.label(), b.1.ipsec_cert.label()),
+                ],
+                "Välj samma inloggning på båda gatewayerna och ett giltigt certifikat, och bygg \
+                 nätet igen.",
+                vec![],
+            ),
         )
     }
 
@@ -3186,6 +3305,9 @@ impl<'a> Ctx<'a> {
                         vec![],
                     ),
                 );
+            }
+            if let Some(f) = self.ipsec_auth_finding((cur, s), (pn.id, ps)) {
+                return Some(f);
             }
             // Den andra sidan måste ha nätet bland näten bakom sig, annars
             // matchar inte trafikväljarna och paketet skyddas inte.
@@ -3294,9 +3416,11 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 if n.id < pn.id {
+                    out.extend(self.ipsec_auth_finding((n.id, s), (pn.id, ps)));
                     let (a, b) = (s.ipsec_psk.trim(), ps.ipsec_psk.trim());
+                    let psk = s.ipsec_auth.is_psk() && ps.ipsec_auth.is_psk();
                     let mut ev = Vec::new();
-                    if ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
+                    if psk && ipsec::psk_ok(a) && ipsec::psk_ok(b) && a != b {
                         ev.push("de förhandsdelade nycklarna är olika".to_string());
                     }
                     if ipsec::proposal(s) != ipsec::proposal(ps) {
@@ -3326,7 +3450,9 @@ impl<'a> Ctx<'a> {
                         );
                     }
                 }
-                if let Some(f) = self.ipsec_down(n.id, &pn.name) {
+                if crate::ipsec_cert::auth_problem((&n.name, s), (&pn.name, ps)).is_none()
+                    && let Some(f) = self.ipsec_down(n.id, &pn.name)
+                {
                     out.push(f);
                 }
                 // Varje nät bakom n med datorer som inte är bland näten bakom
@@ -3410,6 +3536,10 @@ impl<'a> Ctx<'a> {
         bad: &[(String, IpAddr)],
         ret: bool,
     ) {
+        if let Some(f) = self.ppp_no_route(cur, dst) {
+            w.findings.push(f);
+            return;
+        }
         let nm = self.name(cur);
         let mine = self.node_ifs(cur);
         let has_addr = mine.iter().any(|i| !self.ifs[*i].addrs.is_empty());
@@ -3854,6 +3984,12 @@ fn trace_with(
     if t.node(from).is_none() {
         bail!("Startnoden finns inte.");
     }
+    if to.trim().parse::<IpAddr>().is_ok_and(|a| a.is_multicast()) {
+        bail!(
+            "Multicast spåras inte: vägen beror på vilka som har anmält sig. Prova med `natlabb multicast` \
+             eller Nät, Prova multicast, och se grupper och mroutes i inspektorn."
+        );
+    }
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let dst: IpAddr = to_ip.parse()?;
     let ctx = Ctx::new(t, live);
@@ -4023,6 +4159,9 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
         ));
     }
 
+    // PPPoE-sessioner som inte kommer upp.
+    out.extend(ctx.ppp_findings());
+
     // Gränssnitt utan adress och nere.
     for i in 0..ctx.ifs.len() {
         let f = &ctx.ifs[i];
@@ -4166,7 +4305,13 @@ pub fn troubleshoot(t: &Topology, live: Option<&LiveState>) -> Vec<Finding> {
     }
 
     // Nätmask och nät per segment.
-    for (seg, v6) in ctx.segs.iter().flat_map(|s| [(s, false), (s, true)]) {
+    // En PPPoE-session har två /32-adresser och räknas inte.
+    for (seg, v6) in ctx
+        .segs
+        .iter()
+        .filter(|s| !ppp::is_session(s))
+        .flat_map(|s| [(s, false), (s, true)])
+    {
         let first = |i: usize| ctx.ifs[i].addrs.iter().find(|a| a.0.is_ipv6() == v6).copied();
         let ends: Vec<usize> = seg
             .ends
@@ -6080,6 +6225,22 @@ mod tests {
     }
 
     #[test]
+    fn ipsec_utganget_certifikat_rapporteras() {
+        let (mut t, _, gw1, gw2, ..) = vpn_net(ServiceEngine::Strongswan);
+        for id in [gw1, gw2] {
+            t.node_mut(id).unwrap().ns.services[0].ipsec_auth = crate::model::IpsecAuth::Certificate;
+        }
+        t.node_mut(gw2).unwrap().ns.services[0].ipsec_cert = crate::model::IpsecCert::Expired;
+        let found = troubleshoot(&t, None);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.message.contains("blir aldrig uppe") && f.message.contains("gått ut")),
+            "{found:#?}"
+        );
+    }
+
+    #[test]
     fn ipsec_live_sa_visar_om_tunneln_ar_uppe() {
         use crate::inspect::IpsecLive;
         let (t, _, gw1, _, _) = vpn_net(ServiceEngine::Strongswan);
@@ -6101,6 +6262,7 @@ mod tests {
             running: true,
             ike: 0,
             child: 0,
+            reason: None,
         });
         assert!(
             f.iter().any(|f| f.message.contains("ingen IKE-SA är uppe")),
@@ -6111,12 +6273,14 @@ mod tests {
             running: true,
             ike: 1,
             child: 0,
+            reason: None,
         });
         assert!(f.iter().any(|f| f.message.contains("ingen CHILD-SA")), "{f:#?}");
         let f = down(IpsecLive {
             running: true,
             ike: 1,
             child: 1,
+            reason: None,
         });
         assert!(f.is_empty(), "{f:#?}");
     }

@@ -104,6 +104,9 @@
 //!   skriver konfigurationen är fast och får bara en sådan katalog och
 //!   base64-kodat innehåll till `strongswan.conf` och `swanctl/swanctl.conf`.
 //!   Ett tredje fast skript listar SA:erna och får bara en tjänstekatalog.
+//!   Skriptet för certifikaten får för varje gateway en tjänstekatalog, en
+//!   identitet (`<namn>.natlabb`) och ett av fyra tillstånd; `openssl` får
+//!   inte köras direkt.
 //!   Skripten kör `mount --bind` och `nsenter` i charons egen mountnamnrymd,
 //!   så `swanctl`, `nsenter` och `mount` får aldrig köras direkt.
 //! - **IDS/IPS.** Suricata och Snort startas bara av ett fast skript som får
@@ -454,6 +457,14 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("wifi-radio tar add eller del och ett radiokort som heter nl-NOD".into())
             };
         }
+        if argv.get(1).is_some_and(|c| c == crate::stream::COMMAND) {
+            need_ns(ctx, "multicasttestet")?;
+            return if crate::stream::args_ok(&argv[2..]) {
+                Ok(())
+            } else {
+                Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -474,7 +485,7 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "ovs-vsctl" => ovs_vsctl(ctx, args),
         "ovs-ofctl" => ovs_ofctl(ctx, args),
         "ovs-appctl" => match args {
-            [c, br] if c == "fdb/show" => need_name("Bryggan", br),
+            [c, br] if c == "fdb/show" || c == "mdb/show" => need_name("Bryggan", br),
             [c, port] if c == "bond/show" => need_name("Porten", port),
             [c, br] if c == "stp/show" || c == "rstp/show" => need_name("Bryggan", br),
             _ => Err("ovs-appctl får bara visa fdb, bond, stp eller rstp".into()),
@@ -516,6 +527,8 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             // `-0` frågar bara om processen finns (liveinfon visar om tjänsten kör).
             [z, f, p] if z == "-0" && f == "-F" && pid_path_ok(p) => Ok(()),
             [f, p] if f == "-F" && pid_path_ok(p) => Ok(()),
+            // dnsmasq avslutas genast vid rivning (se `dhcp::kill_argv`).
+            [k, f, p] if k == "-9" && f == "-F" && run_path_ok(p) && p.ends_with(".pid") => Ok(()),
             // Feltestet stoppar en routingdemon i en nods namnrymd.
             [f, p] if f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
             [z, f, p] if z == "-0" && f == "-F" && ctx.in_ns && crate::frr::pid_file_ok(p) => Ok(()),
@@ -1085,6 +1098,19 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
     } else if obj == "vlan" {
         return bridge_vlan(ctx, &args[i..]);
     }
+    // `bridge mdb add dev BR port PORT grp GRUPP permanent`: en fast grupp.
+    if obj == "mdb" && args.get(i - 1).map(String::as_str) != Some("show") && i < args.len() {
+        let a: Vec<&str> = args[i..].iter().map(String::as_str).collect();
+        if let ["add", "dev", br, "port", port, "grp", group, "permanent"] = a.as_slice() {
+            need_name("Bryggan", br)?;
+            need_name("Porten", port)?;
+            crate::mcast::group_ok(group).ok_or("bridge mdb: ogiltig multicastgrupp")?;
+            return protect(ctx, br, "bridge mdb add");
+        }
+        if matches!(a.first(), Some(&("add" | "del" | "replace" | "flush"))) {
+            return Err("bridge mdb får bara lägga in en fast grupp".into());
+        }
+    }
     let rest = &args[i..];
     for (k, t) in rest.iter().enumerate() {
         need_tok(t)?;
@@ -1099,6 +1125,16 @@ fn bridge(ctx: Ctx, args: &[String]) -> R {
 fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
+        // En VXLAN-port med EVPN ska inte lära sig adresser själv.
+        ["dev", dev, "learning", "off"] => {
+            need_name("Gränssnittet", dev)?;
+            need_ns(ctx, "bridge link set learning")?;
+            protect(ctx, dev, "bridge link set")
+        }
+        ["dev", dev, "fastleave", "on"] => {
+            need_name("Gränssnittet", dev)?;
+            protect(ctx, dev, "bridge link set")
+        }
         ["dev", dev, "cost" | "priority", n] => {
             need_name("Gränssnittet", dev)?;
             need_num("Värdet", n)?;
@@ -1320,6 +1356,10 @@ fn ovs_ofctl(ctx: Ctx, args: &[String]) -> R {
                 }
             }
         }
+        "show" => match rest {
+            [br] => need_name("Bryggan", br),
+            _ => Err("ovs-ofctl show tar en brygga".into()),
+        },
         // Läsa flöden ändrar inget (liveinfon använder det).
         "--names" => match rest {
             [d, br] if d == "dump-flows" => need_name("Bryggan", br),
@@ -1700,8 +1740,15 @@ fn nft(ctx: Ctx, args: &[String]) -> R {
         if let Some((_, ports)) = crate::dot1x::parse_script(script) {
             return ports.iter().try_for_each(|p| protect(ctx, p, "802.1X-spärren"));
         }
+        if let Some(devs) = crate::mlag::parse_ovs_script(script) {
+            return devs.iter().try_for_each(|d| protect(ctx, d, "MLAG-filtret"));
+        }
         // MLAG-filtret: exakt det regelverk planen skriver.
         if crate::mlag::parse_script(script).is_some()
+            || script
+                .strip_prefix("delete table netdev ")
+                .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
+                .is_some_and(is_num)
             || script
                 .strip_prefix("delete table bridge ")
                 .and_then(|t| t.strip_prefix(crate::mlag::TABLE_PREFIX))
@@ -2181,6 +2228,7 @@ fn rm(args: &[String]) -> R {
                     || crate::wan::dir_ok(d)
                     || d == crate::pppoe::RUN_DIR
                     || crate::pppoe::node_dir_ok(d)
+                    || crate::pppoe::dir_ok(d)
                     || d == crate::wifi::RUN_DIR
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
@@ -2593,6 +2641,7 @@ enum Script {
     IpsecSetup,
     IpsecStart,
     IpsecSas,
+    IpsecPki,
     NtpSetup,
     NtpStart,
     NtpShow,
@@ -2645,6 +2694,8 @@ enum Script {
     PsStop,
     MlagWatch,
     MlagStop,
+    BondWatch,
+    BondStop,
     Data,
     FaultGuard,
     FaultStatus,
@@ -2780,6 +2831,12 @@ fn scripts() -> &'static [(String, Script)] {
             Script::IpsecSas,
         );
         add(
+            ["sh", "-c", crate::ipsec_cert::pki_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::IpsecPki,
+        );
+        add(
             ["sh", "-c", crate::ntp::setup_script()]
                 .map(String::from)
                 .to_vec(),
@@ -2910,6 +2967,9 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::start_script(), Script::FrrStart),
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
+            (crate::isis::neighbors_script(), Script::FrrShow),
+            (crate::evpn::show_script(), Script::FrrShow),
+            (crate::pim::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -2954,6 +3014,8 @@ fn scripts() -> &'static [(String, Script)] {
         for (script, kind) in [
             (crate::mlag::watch_script(), Script::MlagWatch),
             (crate::mlag::stop_script(), Script::MlagStop),
+            (crate::bondwatch::watch_script(), Script::BondWatch),
+            (crate::bondwatch::stop_script(), Script::BondStop),
         ] {
             add(["sh", "-c", script].map(String::from).to_vec(), kind);
         }
@@ -3818,6 +3880,28 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("IPsec-skriptet för SA:er tar en tjänstekatalog".into()),
         },
+        Script::IpsecPki => match rest {
+            [n, gws @ ..] if n == crate::ipsec_cert::PKI_NAME && !gws.is_empty() && gws.len() % 3 == 0 => {
+                for g in gws.chunks(3) {
+                    if !crate::services::dir_ok(&g[0]) {
+                        return Err(format!(
+                            "IPsec-gatewayns katalog {} ligger inte under {}",
+                            short(&g[0]),
+                            crate::services::RUN_DIR
+                        ));
+                    }
+                    if !crate::ipsec_cert::identity_ok(&g[1]) || !crate::ipsec_cert::state_ok(&g[2]) {
+                        return Err(
+                            "IPsec-certifikatskriptet fick en ogiltig identitet eller tillstånd".into(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                Err("IPsec-certifikatskriptet tar katalog, identitet och tillstånd för varje gateway".into())
+            }
+        },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
             _ => Err("chrony-skriptet tar en tjänstekatalog och konfigurationen".into()),
@@ -4159,15 +4243,25 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             };
             if n != crate::mlag::WATCH_NAME
                 || !crate::mlag::dir_ok(dir)
-                || !table.strip_prefix(crate::mlag::TABLE_PREFIX).is_some_and(is_num)
+                || !table
+                    .strip_prefix("netdev/")
+                    .unwrap_or(table)
+                    .strip_prefix(crate::mlag::TABLE_PREFIX)
+                    .is_some_and(is_num)
                 || pairs.is_empty()
             {
                 return Err("MLAG-vakten har fel namn, katalog eller tabell".into());
             }
             for p in pairs {
-                let names: Vec<&str> = p.split(',').collect();
-                if names.len() != 4 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
-                    return Err(format!("MLAG-vaktens portpar {} är ogiltigt", short(p)));
+                let ok = if p.starts_with("standby:") {
+                    crate::mlag::standby_ok(p)
+                } else if p.starts_with("fdb,") {
+                    crate::mlag::fdb_ok(p)
+                } else {
+                    crate::mlag::pair_ok(p)
+                };
+                if !ok {
+                    return Err(format!("MLAG-vaktens argument {} är ogiltigt", short(p)));
                 }
             }
             Ok(())
@@ -4175,6 +4269,37 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
         Script::MlagStop => match rest {
             [n, dir] if n == crate::mlag::STOP_NAME && crate::mlag::dir_ok(dir) => Ok(()),
             _ => Err("MLAG-vaktens stoppskript tar dess katalog".into()),
+        },
+        Script::BondWatch => {
+            let [n, dir, one, two, cables @ ..] = rest else {
+                return Err("bondvakten tar katalog, två ändar och kablar".into());
+            };
+            let end = |e: &String| match e.split(',').collect::<Vec<_>>()[..] {
+                ["ovs", port] => crate::dot1x::iface_ok(port),
+                ["link", ns, bond] => {
+                    (ns == "-" || need_name("Namnrymden", ns).is_ok()) && crate::dot1x::iface_ok(bond)
+                }
+                _ => false,
+            };
+            if n != crate::bondwatch::WATCH_NAME
+                || !crate::bondwatch::dir_ok(dir)
+                || !end(one)
+                || !end(two)
+                || cables.is_empty()
+            {
+                return Err("bondvakten har fel namn, katalog eller ändar".into());
+            }
+            for c in cables {
+                let names: Vec<&str> = c.split(',').collect();
+                if names.len() != 2 || !names.iter().all(|n| crate::dot1x::iface_ok(n)) {
+                    return Err(format!("bondvaktens kabel {} är ogiltig", short(c)));
+                }
+            }
+            Ok(())
+        }
+        Script::BondStop => match rest {
+            [n, dir] if n == crate::bondwatch::STOP_NAME && crate::bondwatch::dir_ok(dir) => Ok(()),
+            _ => Err("bondvaktens stoppskript tar dess katalog".into()),
         },
         Script::CtPull => match rest {
             [n, e, img] if n == crate::container::PULL_NAME => {
@@ -4850,12 +4975,15 @@ mod tests {
         };
         let (dir, table) = ("/run/natlabb/mlag/s3", "natlabb_mlag_3");
         assert!(check_with(&watch(dir, table, "p,m,b,br"), &fake()).is_ok());
+        assert!(check_with(&watch(dir, table, "standby:p:m+n:br:ports=a+b"), &fake()).is_ok());
         for bad in [
             watch("/tmp/x", table, "p,m,b,br"),
             watch(dir, "inet filter", "p,m,b,br"),
             watch(dir, table, "p,m,b"),
             watch(dir, table, "p,m,b,br;reboot"),
             watch(dir, table, "p,m,b,../x"),
+            watch(dir, table, "standby:p:m:br:bond=b;reboot"),
+            watch(dir, table, "standby:p:../m:br:ports=a"),
             [
                 "sh",
                 "-c",
@@ -4874,6 +5002,47 @@ mod tests {
         assert!(nft(&format!("{script}flush ruleset\n")).is_err());
         assert!(nft("delete table bridge natlabb_mlag_3").is_ok());
         assert!(nft("delete table bridge natlabb_mlag_x").is_err());
+    }
+
+    #[test]
+    fn bondvakten_tar_bara_planens_argument() {
+        let watch = |dir: &str, end: &str, cable: &str| {
+            [
+                "sh",
+                "-c",
+                crate::bondwatch::watch_script(),
+                crate::bondwatch::WATCH_NAME,
+                dir,
+                "ovs,nlbond3a",
+                end,
+                cable,
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let dir = "/run/natlabb/bond/b3";
+        assert!(check_with(&watch(dir, "link,pc1,bond3", "v1,eth0"), &fake()).is_ok());
+        assert!(check_with(&watch(dir, "link,-,nlbond3b", "v1,v2"), &fake()).is_ok());
+        for bad in [
+            watch("/etc", "link,pc1,bond3", "v1,eth0"),
+            watch(dir, "link,pc1;reboot,bond3", "v1,eth0"),
+            watch(dir, "link,pc1,bond3 x", "v1,eth0"),
+            watch(dir, "sh,x", "v1,eth0"),
+            watch(dir, "ovs,x", "v1,../x"),
+            watch(dir, "ovs,x", "v1"),
+        ] {
+            assert!(check_with(&bad, &fake()).is_err(), "{bad:?}");
+        }
+        let stop = |dir: &str| {
+            check_with(
+                &crate::bondwatch::stop_argv(3)
+                    .iter()
+                    .map(|a| a.replace("/run/natlabb/bond/b3", dir))
+                    .collect::<Vec<_>>(),
+                &fake(),
+            )
+        };
+        assert!(stop(dir).is_ok() && stop("/run/natlabb").is_err());
     }
 
     #[test]
@@ -5047,7 +5216,7 @@ mod tests {
                 &["natlabb-frr-show", dir, "show run"],
             ),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "ripng"])),
-            s(sh(start, &["natlabb-frr-start", dir, "zebra", "isisd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "ldpd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),
@@ -5154,6 +5323,7 @@ mod tests {
         }
         cmds.push(dhcp::setup_argv());
         cmds.push(dhcp::stop_argv("/run/natlabb/dhcp/r1.pid"));
+        cmds.push(dhcp::kill_argv("/run/natlabb/dhcp/r1.pid"));
         let p = crate::capture::Point {
             ns: Some("pc1".into()),
             iface: "eth0".into(),
@@ -5394,6 +5564,8 @@ mod tests {
         deny("/usr/bin/../../tmp/ip link");
         deny("chmod 777 /etc/passwd");
         deny("pkill -9 sshd");
+        deny("pkill -9 -F /run/sshd.pid");
+        deny("pkill -9 -F /run/natlabb/svc/pc1/s0/service.pid");
         deny("pkill -F /etc/passwd");
         deny("python3 -c 1");
         deny("dd if=/dev/zero of=/dev/sda");
@@ -7342,6 +7514,39 @@ mod tests {
             );
             all_ok("ipsec", &cmds);
         }
+    }
+
+    #[test]
+    fn ipsec_certificate_script_is_locked_down() {
+        let mut t = vpn_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.engine = crate::model::ServiceEngine::Strongswan;
+                s.ipsec_auth = crate::model::IpsecAuth::Certificate;
+            }
+        }
+        let pki = crate::ipsec_cert::pki_argv(&t, &|_| true);
+        assert_eq!(pki.len(), 4 + 2 * 3);
+        check_with(&pki, &fake()).unwrap();
+        for (i, v) in [
+            (3, "annat"),
+            (4, "/etc"),
+            (4, "/run/natlabb/svc/../../etc"),
+            (5, "a/CN=x.natlabb"),
+            (5, "gw1.example.com"),
+            (6, "normal; id"),
+        ] {
+            let mut bad = pki.clone();
+            bad[i] = v.into();
+            assert!(check(&bad).is_err(), "{i} {v}");
+        }
+        assert!(check(&pki[..6]).is_err(), "ofullständig gateway");
+        assert!(check(&pki[..4]).is_err(), "ingen gateway");
+        let mut bad = pki.clone();
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        deny("openssl genpkey -algorithm EC -out /etc/nyckel");
+        deny("openssl x509 -in /etc/ssl/private/x.key -noout -text");
     }
 
     #[test]

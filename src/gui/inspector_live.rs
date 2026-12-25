@@ -15,8 +15,9 @@ use crate::gui::tables::{MacTable, NeighTable, RouteTable};
 use crate::inspect;
 use crate::model::{
     Account, Appliance, Backend, BalanceAlgorithm, DhcpRelay, DhcpServer, DnsRecord, DnsRecordKind,
-    FirewallAction, FirewallProto, FirewallRule, FirewallZone, LdapGroup, Node, PortSecurity,
-    PortSecurityAction, Service, ServiceEngine, ServiceKind, Share, VpnMode, Zone, mac_normalized,
+    FirewallAction, FirewallProto, FirewallRule, FirewallZone, IpsecAuth, IpsecCert, LdapGroup, Node,
+    PortSecurity, PortSecurityAction, Service, ServiceEngine, ServiceKind, Share, VpnMode, Zone,
+    mac_normalized,
 };
 use crate::nat;
 use crate::portsecurity;
@@ -95,8 +96,15 @@ pub(super) fn bond_status(
         return;
     }
     ui.label(RichText::new("Bondet just nu").italics());
+    let mut ports = g.second.is_some() && g.mode == crate::bond::BondMode::ActiveBackup;
     for part in crate::bond::parts(topo, &g) {
         let node = part.node;
+        // En switch mot två med en enda kabel i Open vSwitch har inget bond,
+        // bara en port med LACP.
+        if g.second.is_some() && part.links.len() == 1 && crate::bond::is_ovs(topo, node) {
+            ports = true;
+            continue;
+        }
         let Some(n) = topo.node(node) else { continue };
         let name = crate::bond::iface_name(topo, node, part.primary());
         let ovs = crate::bond::is_ovs(topo, node);
@@ -129,12 +137,12 @@ pub(super) fn bond_status(
         };
         ui.weak(format!("{} {name}: {text}", n.name));
     }
-    if g.second.is_some() && g.mode == crate::bond::BondMode::ActiveBackup {
+    if ports {
         dual_ports(ui, topo, &g, info, actions);
     }
 }
 
-/// Aktiv/reserv mot två switchar: switcharnas vanliga portar och deras länk.
+/// Mot två switchar: switcharnas portar mot enheten och deras länk.
 fn dual_ports(
     ui: &mut egui::Ui,
     topo: &Topology,
@@ -2173,7 +2181,7 @@ fn ipsec_live(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("SA:er").strong());
         if !info.applied {
             ui.weak("Bygg nätet för att se SA:erna.");
@@ -2198,6 +2206,35 @@ fn ipsec_live(
             }
         }
     });
+    if s.ipsec_auth == IpsecAuth::Certificate
+        && let Some(o) = info
+            .reads
+            .get(&format!("svc-sas:{id:?}:{i}"))
+            .filter(|o| o.error.is_none())
+    {
+        if let Some(c) = crate::ipsec_cert::cert_info(&o.text) {
+            for (label, value) in [
+                ("Ämne", &c.subject),
+                ("Utfärdare", &c.issuer),
+                ("Giltigt till", &c.not_after),
+                ("SHA-256", &c.fingerprint),
+            ] {
+                ui.weak(label);
+                ui.add(egui::Label::new(mono(value.clone())).wrap());
+            }
+            if ui.button("Kopiera CA-certifikatet").clicked() {
+                ui.ctx().copy_text(c.ca_pem.clone());
+            }
+        }
+        if !o.text.contains("ESTABLISHED")
+            && let Some(why) = crate::ipsec_cert::failure_reason(&o.text)
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Inloggningen misslyckades: {why}."),
+            );
+        }
+    }
     egui::CollapsingHeader::new("swanctl --list-sas")
         .id_salt(("ipsec_sas", id, i))
         .show(ui, |ui| {
@@ -2228,6 +2265,7 @@ fn ipsec_live(
 fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
     ui.label(RichText::new("IPsec (IKEv2)").strong());
+    let cert = s.ipsec_auth == IpsecAuth::Certificate;
     ui.weak(
         "Tunneln byggs mot den IPsec-gateway som kabeln leder till. Gatewayernas adresser på \
          kabeln är ändpunkterna, och sidan med lägst id kopplar upp sig.",
@@ -2236,18 +2274,33 @@ fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Förhandsdelad nyckel");
-            ui.add(
-                egui::TextEdit::singleline(&mut s.ipsec_psk)
-                    .desired_width(150.0)
-                    .password(true)
-                    .hint_text("skapas vid bygget"),
-            )
-            .on_hover_text(
-                "8-64 tecken (bokstäver, siffror, punkt, understreck, bindestreck). Tomt = en \
-                 slumpmässig nyckel för varje bygge. Gäller nyckeln på gatewayn med lägst id.",
-            );
+            ui.label("Inloggning");
+            egui::ComboBox::from_id_salt(("ipsec_auth", id, i))
+                .selected_text(s.ipsec_auth.label())
+                .show_ui(ui, |ui| {
+                    for a in IpsecAuth::ALL {
+                        ui.selectable_value(&mut s.ipsec_auth, a, a.label());
+                    }
+                });
             ui.end_row();
+            if cert {
+                ui.label("Certifikat");
+                egui::ComboBox::from_id_salt(("ipsec_cert", id, i))
+                    .selected_text(s.ipsec_cert.label())
+                    .show_ui(ui, |ui| {
+                        for c in IpsecCert::ALL {
+                            ui.selectable_value(&mut s.ipsec_cert, c, c.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Ge gatewayn ett felaktigt certifikat för att se att den andra sidan nekar \
+                         det och att ingen tunnel kommer upp.",
+                    );
+                ui.end_row();
+            } else {
+                psk_row(ui, s);
+            }
             ui.label("Krypteringsförslag");
             ui.add(
                 egui::TextEdit::singleline(&mut s.ipsec_proposal)
@@ -2257,6 +2310,28 @@ fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
             .on_hover_text("Gäller både IKE och ESP, t.ex. aes256-sha256-modp2048. Tomt = standardförslaget");
             ui.end_row();
         });
+    if cert {
+        ui.weak(
+            "Labbet får en egen CA och gatewayn en nyckel och ett certifikat för identiteten \
+             enhet.natlabb när nätet byggs. Privata nycklar lämnar aldrig datorn.",
+        );
+    }
+}
+
+/// Raden för den förhandsdelade nyckeln.
+fn psk_row(ui: &mut egui::Ui, s: &mut Service) {
+    ui.label("Förhandsdelad nyckel");
+    ui.add(
+        egui::TextEdit::singleline(&mut s.ipsec_psk)
+            .desired_width(150.0)
+            .password(true)
+            .hint_text("skapas vid bygget"),
+    )
+    .on_hover_text(
+        "8-64 tecken (bokstäver, siffror, punkt, understreck, bindestreck). Tomt = en \
+         slumpmässig nyckel för varje bygge. Gäller nyckeln på gatewayn med lägst id.",
+    );
+    ui.end_row();
 }
 
 /// Backends, algoritm och hälsokontroll för en lastbalanserare. Webbservrarna
