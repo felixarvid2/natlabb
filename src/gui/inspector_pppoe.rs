@@ -176,7 +176,7 @@ pub(super) fn live_section(
                     }
                 };
                 if side == "client" {
-                    let text = status.state.label();
+                    let text = tr(status.state.label());
                     match status.state {
                         State::Connected => ui.label(RichText::new(text).strong()),
                         State::Connecting => ui.weak(text),

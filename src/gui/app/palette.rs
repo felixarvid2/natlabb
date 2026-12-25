@@ -44,6 +44,15 @@ fn language_of(cmd: Cmd) -> Option<Language> {
     }
 }
 
+/// En rad i paletten: visas på programmets språk men går att söka på båda.
+fn entry(key: String, sv: String) -> Entry {
+    Entry {
+        key,
+        text: trl(&sv).into_owned(),
+        also: sv,
+    }
+}
+
 impl App {
     fn choose_language(&mut self, l: Language) {
         self.language = l;
@@ -187,11 +196,8 @@ impl App {
         let mut entries = Vec::new();
         let mut rows = Vec::new();
         for d in actions::DEFS.iter().filter(|d| d.cmd != Cmd::Palett) {
-            entries.push(Entry {
-                key: d.id.to_string(),
-                text: actions::title(d.cmd),
-            });
-            let mut hint = actions::menu_of(d.cmd).unwrap_or_default().to_string();
+            entries.push(entry(d.id.to_string(), actions::title(d.cmd)));
+            let mut hint = tr(actions::menu_of(d.cmd).unwrap_or_default()).to_string();
             if !d.shortcuts.is_empty() {
                 hint = format!("{hint}  {}", d.shortcut_text());
             }
@@ -201,23 +207,22 @@ impl App {
             });
         }
         for (i, t) in templates::all().iter().enumerate() {
-            entries.push(Entry {
-                key: format!("mall:{}", t.id),
-                text: trf(format!("Mall: {}", t.title)),
-            });
+            entries.push(entry(format!("mall:{}", t.id), format!("Mall: {}", t.title)));
             rows.push(Row {
                 target: Target::Template(i),
                 hint: String::new(),
             });
         }
         for n in &self.topo.nodes {
+            // Enhetens namn översätts inte.
             entries.push(Entry {
                 key: format!("nod:{}", n.name),
                 text: trf(format!("Gå till: {}", n.name)),
+                also: format!("Gå till: {}", n.name),
             });
             rows.push(Row {
                 target: Target::Node(n.id),
-                hint: n.kind.label().to_string(),
+                hint: tr(n.kind.label()).to_string(),
             });
         }
         (entries, rows)

@@ -428,6 +428,9 @@ pub fn menu_of(cmd: Cmd) -> Option<&'static str> {
 pub fn title(cmd: Cmd) -> String {
     let d = def(cmd);
     match d.kind {
+        Kind::Choice if matches!(cmd, Cmd::SprakSystem | Cmd::SprakSvenska | Cmd::SprakEnglish) => {
+            format!("Språk: {}", d.text)
+        }
         Kind::Choice => format!("Tema: {}", d.text),
         _ => d.text.to_string(),
     }
@@ -511,6 +514,8 @@ pub struct Entry {
     /// Stabil nyckel för de senast använda.
     pub key: String,
     pub text: String,
+    /// Samma text på svenska när programmet är på engelska, så att sökningen hittar båda.
+    pub also: String,
 }
 
 /// Index i `entries` i visningsordning. Utan sökord kommer de senast använda först
@@ -526,7 +531,7 @@ pub fn search(query: &str, entries: &[Entry], recent: &[String]) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(i, e)| {
-            let s = score(query, &e.text)?;
+            let s = score(query, &e.text).max(score(query, &e.also))?;
             Some((-s, rank(e), e.text.chars().count(), i))
         })
         .collect();
@@ -600,6 +605,7 @@ mod tests {
             .map(|t| Entry {
                 key: t.to_string(),
                 text: t.to_string(),
+                also: String::new(),
             })
             .collect()
     }

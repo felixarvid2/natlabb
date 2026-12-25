@@ -129,9 +129,9 @@ impl SnapshotWindow {
                     ui.label(RichText::new(&a).strong());
                     ui.label(tr("jämfört med"));
                     egui::ComboBox::from_id_salt("snap_b")
-                        .selected_text(self.b.clone().unwrap_or_else(|| "nu".into()))
+                        .selected_text(self.b.clone().unwrap_or_else(|| tr("nu").into()))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.b, None, "nu");
+                            ui.selectable_value(&mut self.b, None, tr("nu"));
                             for r in &self.rows {
                                 ui.selectable_value(&mut self.b, Some(r.name.clone()), &r.name);
                             }

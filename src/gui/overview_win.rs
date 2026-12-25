@@ -593,7 +593,7 @@ impl OverviewPanel {
                             ui.label(RichText::new(trf(format!("VLAN {v}"))).color(th.warn()));
                         }
                         if !s.gateways.is_empty() {
-                            ui.label(RichText::new(format!("gateway {}", s.gateways.join(", "))).weak());
+                            ui.label(RichText::new(trf(format!("gateway {}", s.gateways.join(", ")))).weak());
                         }
                     });
                     ui.indent("ov_sn", |ui| name_list(ui, summary, &s.nodes, th, &mut set));

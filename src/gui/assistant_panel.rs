@@ -162,7 +162,7 @@ pub fn context_line(
         "[Ritningen: {} enheter, {} kablar; {}; {}; {}",
         topo.nodes.len(),
         topo.links.len(),
-        if built { "byggt" } else { tr("inte byggt") },
+        if built { tr("byggt") } else { tr("inte byggt") },
         if direct {
             tr("Bygg direkt")
         } else {
@@ -171,7 +171,7 @@ pub fn context_line(
         mode.label(),
     ));
     if !selected.is_empty() {
-        s.push_str(&format!("; markerat: {}", selected.join(", ")));
+        s.push_str(&trf(format!("; markerat: {}", selected.join(", "))));
     }
     s.push(']');
     s
@@ -796,7 +796,7 @@ fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelActi
         ui.add(
             egui::TextEdit::singleline(&mut state.form.key)
                 .password(true)
-                .hint_text("klistra in nyckeln")
+                .hint_text(tr("klistra in nyckeln"))
                 .desired_width(200.0),
         );
         if ui
@@ -820,7 +820,7 @@ fn model_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAc
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(
             egui::TextEdit::singleline(&mut state.settings.model)
-                .hint_text("modellens namn")
+                .hint_text(tr("modellens namn"))
                 .desired_width(200.0),
         );
         if r.lost_focus() {

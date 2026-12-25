@@ -249,7 +249,7 @@ impl App {
                         ui.add(
                             egui::TextEdit::singleline(&mut d.filter)
                                 .desired_width(300.0)
-                                .hint_text("tomt = allt, t.ex. icmp"),
+                                .hint_text(tr("tomt = allt, t.ex. icmp")),
                         );
                     });
                     if let Some(e) = &err {

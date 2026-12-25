@@ -2,7 +2,7 @@
 //! inmatningsrad. Tolkningen görs av [`crate::ios`]; appen
 //! (`kommandorad_feat.rs`) gör det som når utanför fönstret.
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use std::collections::VecDeque;
 
 use eframe::egui::{self, Key, Modifiers, RichText, TextStyle};
@@ -90,7 +90,7 @@ impl Tab {
             let failed = |tab: &mut Tab, text: &str| {
                 tab.print(text);
                 if let Some(n) = number {
-                    tab.print(&format!("(rad {n})"));
+                    tab.print(&trf(format!("(rad {n})")));
                 }
             };
             match reply {
