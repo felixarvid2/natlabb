@@ -2,6 +2,15 @@
 
 ## Kommande
 
+- **HTTPS i labbet:** webbservrar och lastbalanserare får certifikat från labbets egen CA, som datorerna i labbet litar på. Certifikatet kan vara giltigt, utgånget, ha fel namn eller komma från en okänd CA.
+- **DNSSEC:** Bind9 signerar zoner och kontrollerar signaturer. En trasig signatur går att slå på för att se vad som händer.
+- **Nätverksstart (PXE):** DHCP-servern delar ut startfilen, och en virtuell maskin kan starta från nätet. En liten testavbild följer med, eller så väljer du kärna och initrd på datorn.
+- **Ett labb över flera datorer:** varje enhet kan ligga på en egen dator. Kablarna mellan datorerna blir VXLAN-tunnlar, och Nätlabb bygger, visar och river på varje dator över din egen ssh. Inga lösenord sparas, och alla datorer måste ha samma version. Fönstret finns under Nät → Datorer.
+- **MSTP:** flera Spanning Tree-instanser på Linuxbryggor, så att olika VLAN tar olika vägar. Fungerar mot switchar med vanlig RSTP. `show spanning-tree mst` och ny mall: `mstp`. Kräver Linux 5.18.
+- **LLDP:** enheterna hittar sina grannar med `lldpd`, och Nätlabb jämför dem med ritningens kablar: saknad, oväntad eller fel port. `show lldp neighbors`.
+- **QinQ (802.1ad):** en operatörsswitch bär kundernas VLAN i ett yttre VLAN, i Linuxbryggor och Open vSwitch. Paketflödet visar båda taggarna. Ny mall: `qinq`.
+- **EVPN med distribuerad gateway:** samma gatewayadress och MAC i varje leaf, och routing mellan L2-näten utan central router. ARP till kända datorer besvaras av den egna leafen. Ny mall: `spineleaf-gateway`.
+- **NAT64 och DNS64:** datorer med bara IPv6 når servrar med bara IPv4 på namn, med `tayga` i routern och Bind9. Ny mall: `nat64`.
 - **MPLS med L3VPN:** P- och PE-routrar med LDP och VPNv4 håller isär kunder som har samma adresser. Paketflödet visar etiketterna hopp för hopp. Ny mall: `l3vpn`.
 - **BFD** för OSPF, IS-IS och BGP: ett avbrott upptäcks på under en sekund även när gränssnittet är uppe. Feltestet visar skillnaden med och utan.
 - **Import från Cisco:** `show running-config` från IOS och IOS-XE blir en ritning, med en rapport över vad som inte följde med. Lösenord tas aldrig med. Arkiv-menyn, `natlabb import-cisco` eller genom en AI.

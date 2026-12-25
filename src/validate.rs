@@ -104,6 +104,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     {
         push(&mut out, severity, Some(node), None, message);
     }
+    crate::machines::validate(t, &mut out);
     // Resten ser varje bond som en enda kabel.
     let logical = bond::logical(t);
     let t: &Topology = &logical;
@@ -129,6 +130,8 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_interface_names(t, &mut out);
     check_trunk_vlans(t, &mut out);
     check_stp(t, &mut out);
+    crate::qinq::check(t, &mut out);
+    crate::mstp::check(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_ra(t, &mut out);
@@ -156,6 +159,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
             .filter(|p| p.0)
             .map(|(_, node, message)| Problem {
                 severity: Severity::Error,
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
+        crate::nat64::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
                 message,
                 node: Some(node),
                 link: None,
@@ -232,7 +245,7 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         .iter()
         .flat_map(|n| &n.ns.services)
         .any(|s| s.engine == crate::model::ServiceEngine::Strongswan);
-    let needs: [(bool, &str, &[&'static str]); 5] = [
+    let needs: [(bool, &str, &[&'static str]); 7] = [
         (ipsec, "IPsec-tunneln", &["esp4"]),
         (
             mirrors,
@@ -242,6 +255,16 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         (qos, "QoS", &["sch_htb", "sch_fq_codel", "cls_flower"]),
         (crate::vrf::used(t), "VRF", &["vrf"]),
         (crate::mpls::used(t), "MPLS", &crate::mpls::MODULES),
+        (
+            t.nodes.iter().any(|n| !crate::evpn_gw::active(t, n).is_empty()),
+            "EVPN-gatewayen",
+            &["vrf", "vxlan"],
+        ),
+        (
+            t.nodes.iter().any(|n| crate::nat64::of(n).is_some()),
+            "NAT64",
+            &["tun"],
+        ),
     ];
     for (_, what, modules) in needs.into_iter().filter(|n| n.0) {
         let missing: Vec<String> = modules
@@ -2088,6 +2111,33 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // HTTPS: motor, port och ett avsiktligt felaktigt certifikat.
+            for message in crate::webcert::problems(s) {
+                warning(out, Some(n.id), None, message);
+            }
+            if crate::webcert::enabled(s) && crate::deps::find_in_path("openssl").is_none() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    "Programmet openssl saknas, så HTTPS får inget certifikat. Installera paketet openssl."
+                        .into(),
+                );
+            }
+            // DNSSEC: motor, zoner och vem som validerar.
+            for message in crate::dnssec::problems(t, n, s) {
+                warning(out, Some(n.id), None, message);
+            }
+            if (crate::dnssec::signs(s) || crate::dnssec::validates(s))
+                && crate::deps::find_in_path("dnssec-signzone").is_none()
+            {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    "Programmet dnssec-signzone saknas. Installera paketet bind9-utils.".into(),
+                );
+            }
             // Databasens namn, användare, lösenord, nät och SQL.
             if s.kind == crate::model::ServiceKind::Database {
                 for message in crate::postgres::problems(s) {
@@ -2569,6 +2619,21 @@ fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
             let idx = ifs.iter().position(|i| i.node == n.id && i.name == srv.iface);
             servers.push((n.id, srv, idx));
             let who = format!("DHCP-servern i {}", n.name);
+            if let Some(p) = &srv.pxe {
+                for message in crate::pxe::errors(p) {
+                    error(out, Some(n.id), None, message);
+                }
+                for path in [&p.kernel, &p.initrd] {
+                    if !path.is_empty() && !std::path::Path::new(path).is_file() {
+                        warning(
+                            out,
+                            Some(n.id),
+                            None,
+                            format!("Filen {path} för nätverksstart finns inte."),
+                        );
+                    }
+                }
+            }
             let Some(ii) = idx else {
                 error(
                     out,
@@ -2806,7 +2871,7 @@ fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
 fn check_vm_image(out: &mut Vec<Problem>, n: &Node) {
     let image = n.vm.image.trim();
     if image.is_empty() {
-        if n.vm.disk.trim().is_empty() {
+        if n.vm.disk.trim().is_empty() && !n.vm.netboot {
             warning(
                 out,
                 Some(n.id),
@@ -4241,6 +4306,7 @@ mod tests {
             gateway: "192.168.10.1".into(),
             dns: vec!["192.168.10.1".into()],
             lease_secs: 0,
+            pxe: None,
         }];
         (t, r, p, lr, lp)
     }

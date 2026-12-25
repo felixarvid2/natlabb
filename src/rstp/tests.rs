@@ -474,6 +474,7 @@ fn bpdu_fram_och_tillbaka() {
         max_age: 20,
         hello: 2,
         forward_delay: 15,
+        hops: 0,
     };
     for kind in [Kind::Config, Kind::Rst] {
         let b = Bpdu {
@@ -506,6 +507,7 @@ fn skrap_ger_inget() {
             max_age: 20,
             hello: 2,
             forward_delay: 15,
+            hops: 0,
         },
     }
     .frame(mac(0));

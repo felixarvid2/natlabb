@@ -8,6 +8,7 @@ use super::canvas::Selection;
 use crate::addressing;
 use crate::azure::{self, Account, AzVm};
 use crate::balance;
+use crate::mstp::{Instance, Mstp};
 
 #[path = "inspector_live.rs"]
 mod live;
@@ -20,6 +21,8 @@ mod isis_ui;
 mod mcast_ui;
 #[path = "inspector_mpls.rs"]
 mod mpls_ui;
+#[path = "inspector_nat64.rs"]
+mod nat64_ui;
 #[path = "inspector_pppoe.rs"]
 mod pppoe;
 #[path = "inspector_qos.rs"]
@@ -815,6 +818,7 @@ fn node_view(
         node.appliance.label()
     };
     title(ui, label);
+    super::machines_win::node_choice(ui, topo, id);
     if let Some(n) = topo.node_mut(id) {
         egui::Grid::new(("node_grid", id))
             .num_columns(2)
@@ -829,6 +833,10 @@ fn node_view(
                     ui.end_row();
                 }
             });
+        if crate::lldp::supported(kind) {
+            ui.checkbox(&mut n.lldp, "LLDP (grannupptäckt)")
+                .on_hover_text("lldpd på enheten: grannarna jämförs med ritningens kablar.");
+        }
         if n.name.trim().is_empty() {
             ui.colored_label(red(ui), "Enheten måste ha ett namn.");
         } else if kind != NodeKind::Pc
@@ -1009,6 +1017,7 @@ fn node_view(
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
             wifi::settings(ui, n, id);
+            nat64_ui::settings(ui, n, id);
 
             if kind == NodeKind::Host {
                 heading(ui, "VXLAN-tunnlar");
@@ -1195,10 +1204,12 @@ fn node_view(
     vrrp::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
+    nat64_ui::live_section(ui, topo, id, info, actions);
     wifi::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
-    live::stp_section(ui, topo, id, info);
+    live::stp_section(ui, topo, id, info, actions);
+    live::lldp_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);
 
     // Gränssnitt.
@@ -1771,6 +1782,10 @@ fn dot1x_fields(ui: &mut egui::Ui, n: &mut Node) {
 
 /// Spanning tree på en switch.
 fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut SwitchConfig) {
+    ui.checkbox(&mut s.qinq, "Operatörsswitch (QinQ)").on_hover_text(
+        "802.1ad: accessportarna blir kundportar som lägger på en yttre tagg och släpper \
+             igenom kundens egna VLAN. Trunkarna bär den yttre taggen.",
+    );
     ui.checkbox(&mut s.stp, "Spanning tree (STP)")
         .on_hover_text("Förhindrar slingor om kablarna bildar en ring.");
     if !s.stp {
@@ -1783,6 +1798,11 @@ fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut Swit
             "Byter väg på några sekunder i stället för en halv minut. \
              På en Linuxbrygga sköter en tjänst i Nätlabb portarna."
         });
+    if s.rstp && kind == NodeKind::Switch {
+        mstp_fields(ui, id, s);
+    } else {
+        s.mstp = None;
+    }
     egui::Grid::new(("stp_fields", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
@@ -1811,6 +1831,90 @@ fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut Swit
             }
             ui.end_row();
         });
+}
+
+/// MSTP: regionen och instanserna.
+fn mstp_fields(ui: &mut egui::Ui, id: NodeId, s: &mut SwitchConfig) {
+    let mut on = s.mstp.is_some();
+    if ui
+        .checkbox(&mut on, "Flera instanser (MSTP)")
+        .on_hover_text(
+            "Olika VLAN får olika träd. Alla switchar i regionen ska ha samma namn, revision och VLAN.",
+        )
+        .changed()
+    {
+        s.mstp = on.then(|| Mstp {
+            region: "natlabb".into(),
+            revision: 1,
+            instances: Vec::new(),
+        });
+    }
+    let Some(m) = &mut s.mstp else { return };
+    egui::Grid::new(("mstp_region", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Region");
+            ui.add(egui::TextEdit::singleline(&mut m.region).desired_width(130.0));
+            ui.end_row();
+            ui.label("Revision");
+            ui.add(egui::DragValue::new(&mut m.revision));
+            ui.end_row();
+        });
+    let mut remove = None;
+    for (k, i) in m.instances.iter_mut().enumerate() {
+        egui::Grid::new(("msti", id, k))
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Instans");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut i.id).range(1..=4094));
+                    if ui.small_button("Ta bort").clicked() {
+                        remove = Some(k);
+                    }
+                });
+                ui.end_row();
+                ui.label("VLAN");
+                // Texten ligger kvar medan man skriver, så att kommatecknet
+                // inte försvinner.
+                let key = ui.make_persistent_id(("msti_vlans", id, k));
+                let mut text = ui
+                    .data(|d| d.get_temp::<String>(key))
+                    .unwrap_or_else(|| i.vlans.iter().map(u16::to_string).collect::<Vec<_>>().join(", "));
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(130.0));
+                if r.changed() {
+                    i.vlans = text.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                }
+                if r.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(key, text));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                }
+                ui.end_row();
+                ui.label("Prioritet");
+                let label = |p: Option<u16>| p.map_or("standard (32768)".into(), |p| p.to_string());
+                egui::ComboBox::from_id_salt(("msti_priority", id, k))
+                    .selected_text(label(i.priority))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut i.priority, None, label(None));
+                        for p in (0..=crate::stp::PRIORITY_MAX).step_by(crate::stp::PRIORITY_STEP.into()) {
+                            ui.selectable_value(&mut i.priority, Some(p), label(Some(p)));
+                        }
+                    });
+                ui.end_row();
+            });
+    }
+    if let Some(k) = remove {
+        m.instances.remove(k);
+    }
+    if m.instances.len() < crate::mstp::MAX_INSTANCES && ui.button("Lägg till instans").clicked() {
+        let next = m.instances.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        m.instances.push(Instance {
+            id: next,
+            ..Instance::default()
+        });
+    }
 }
 
 /// Portens kostnad och prioritet i spanning tree.
@@ -2051,6 +2155,11 @@ fn vm_section(
     heading(ui, "Virtuell maskin");
     let running = info.vm.running.contains(&id);
     let starting = info.vm.starting.contains(&id);
+
+    ui.checkbox(&mut n.vm.netboot, "Starta från nätet").on_hover_text(
+        "VM:en startar över PXE från en DHCP-server med nätverksstart i samma nät. \
+             Ingen avbild eller disk behövs.",
+    );
 
     // 1. Avbild.
     ui.label(RichText::new("1. Välj avbild").strong());

@@ -34,7 +34,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 
 use crate::model::{Node, NodeId, NodeKind, Topology};
-use crate::rstp::{Bpdu, Bridge, BridgeConfig, Output, PortConfig, State, mac_of};
+use crate::mstp::{self, Engine, Instance, MstBridge, Mstp, Output};
+use crate::rstp::{Bridge, BridgeConfig, PortConfig, State, mac_of};
 
 /// Underkommandot i `natlabb`.
 pub const COMMAND: &str = "rstpd";
@@ -96,6 +97,8 @@ pub struct Config {
     pub forward_delay: u8,
     /// Bara portar med egen kostnad eller prioritet, i namnordning.
     pub ports: Vec<PortArg>,
+    /// MSTP: regionen och instanserna. Utan den körs RSTP.
+    pub mst: Option<Mstp>,
 }
 
 /// Inställningarna för switchen `n` i ritningen.
@@ -122,7 +125,58 @@ pub fn config(t: &Topology, n: &Node) -> Config {
         priority: n.switch.priority.unwrap_or(32768),
         forward_delay: n.switch.forward_delay.unwrap_or(15),
         ports,
+        mst: n.switch.mstp.as_ref().map(canonical),
     }
+}
+
+/// Instanserna i nummerordning, som kommandot skriver dem.
+fn canonical(m: &Mstp) -> Mstp {
+    let mut m = m.clone();
+    m.instances.sort_by_key(|i| i.id);
+    for i in &mut m.instances {
+        i.vlans.sort_unstable();
+        i.vlans.dedup();
+        i.priority.get_or_insert(32768);
+    }
+    m
+}
+
+fn msti_arg(i: &Instance) -> String {
+    let vlans: Vec<String> = i.vlans.iter().map(u16::to_string).collect();
+    format!(
+        "msti={},{},{}",
+        i.id,
+        i.priority.unwrap_or(32768),
+        vlans.join("+")
+    )
+}
+
+/// Läser `mst=` och `msti=` först i `args` och ger resten (portarna).
+fn parse_mst(args: &[String]) -> Option<(Option<Mstp>, &[String])> {
+    let Some(head) = args.first().and_then(|a| a.strip_prefix("mst=")) else {
+        return Some((None, args));
+    };
+    let (region, revision) = head.split_once(',')?;
+    let mut m = Mstp {
+        region: region.to_string(),
+        revision: revision.parse().ok()?,
+        instances: Vec::new(),
+    };
+    let mut rest = &args[1..];
+    while let Some(i) = rest.first().and_then(|a| a.strip_prefix("msti=")) {
+        let mut w = i.split(',');
+        m.instances.push(Instance {
+            id: w.next()?.parse().ok()?,
+            priority: Some(w.next()?.parse().ok()?),
+            vlans: w
+                .next()?
+                .split('+')
+                .map(|v| v.parse().ok())
+                .collect::<Option<_>>()?,
+        });
+        rest = &rest[1..];
+    }
+    m.errors().is_empty().then_some((Some(m), rest))
 }
 
 impl Config {
@@ -133,6 +187,10 @@ impl Config {
             self.priority.to_string(),
             self.forward_delay.to_string(),
         ];
+        if let Some(m) = &self.mst {
+            a.push(format!("mst={},{}", m.region, m.revision));
+            a.extend(m.instances.iter().map(msti_arg));
+        }
         a.extend(
             self.ports
                 .iter()
@@ -144,9 +202,10 @@ impl Config {
     /// Tolkar argumenten efter `start` eller `run`. Bara exakt den form som
     /// planen skriver godtas.
     fn parse(args: &[String]) -> Option<Config> {
-        let [id, bridge, priority, delay, ports @ ..] = args else {
+        let [id, bridge, priority, delay, rest @ ..] = args else {
             return None;
         };
+        let (mst, ports) = parse_mst(rest)?;
         let c = Config {
             id: id.parse().ok()?,
             bridge: bridge.clone(),
@@ -163,6 +222,7 @@ impl Config {
                     })
                 })
                 .collect::<Option<_>>()?,
+            mst: mst.as_ref().map(canonical),
         };
         let ok = c.args() == args
             && name_ok(&c.bridge)
@@ -196,6 +256,11 @@ pub fn stop_argv(id: NodeId) -> Vec<String> {
     command("stop", vec![id.to_string()])
 }
 
+/// argv som slår på MST på en brygga, innan den har portar.
+pub fn mst_argv(bridge: &str) -> Vec<String> {
+    command("mst", vec![bridge.to_string()])
+}
+
 /// argv som skriver ut läget.
 pub fn show_argv(id: NodeId) -> Vec<String> {
     command("show", vec![id.to_string()])
@@ -205,6 +270,7 @@ pub fn show_argv(id: NodeId) -> Vec<String> {
 pub fn args_ok(args: &[String]) -> bool {
     match args.split_first() {
         Some((a, rest)) if a == "start" => Config::parse(rest).is_some(),
+        Some((a, [bridge])) if a == "mst" => name_ok(bridge),
         Some((a, [id])) if a == "stop" || a == "show" => {
             id.parse::<u32>().is_ok_and(|n| n.to_string() == *id)
         }
@@ -267,6 +333,13 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
         bail!("rstpd tar start, run, stop eller show");
     };
     match (action.as_str(), rest) {
+        ("mst", [bridge]) if name_ok(bridge) => {
+            let index = sys(bridge, "ifindex")
+                .and_then(|s| s.parse().ok())
+                .with_context(|| format!("bryggan {bridge} finns inte"))?;
+            mstp::enable(index)
+                .with_context(|| format!("MST gick inte att slå på för {bridge} (kräver Linux 5.18)"))
+        }
         ("start", _) => start(&Config::parse(rest).context("ogiltiga argument")?),
         ("run", _) => run(&Config::parse(rest).context("ogiltiga argument")?),
         ("stop", [id]) => {
@@ -483,13 +556,15 @@ struct Port {
 
 struct Daemon {
     cfg: Config,
-    bridge: Bridge,
+    bridge: Engine,
     /// Index i samma ordning som i maskinen.
     ports: Vec<Port>,
     /// Innehållet i mängden (port, kantport) och när det skrevs.
     set: Vec<(String, bool)>,
     set_at: Instant,
     state: String,
+    /// MSTP: (portens index, instans, tillstånd) som kärnan har fått.
+    mst_states: Vec<(u32, u16, State)>,
 }
 
 impl Daemon {
@@ -596,9 +671,7 @@ impl Daemon {
                 let Some(n) = self.ports[i].socket.as_ref().and_then(|s| receive(s, &mut buf)) else {
                     break;
                 };
-                if let Some(b) = Bpdu::parse(&buf[..n]) {
-                    self.bridge.receive(i, &b);
-                }
+                self.bridge.receive_frame(i, &buf[..n]);
             }
         }
     }
@@ -606,11 +679,13 @@ impl Daemon {
     /// Ställer om portarna och sedan skickas BPDU:erna.
     fn apply(&mut self) {
         let want: Vec<(String, bool)> = (0..self.ports.len())
-            .filter(|i| self.bridge.state(*i) == State::Forwarding)
-            .map(|i| (self.ports[i].name.clone(), self.bridge.is_edge(i)))
+            .filter(|i| self.bridge.forwarding(*i))
+            .map(|i| (self.ports[i].name.clone(), self.bridge.cist().is_edge(i)))
             .collect();
         let renew = self.set_at.elapsed() >= Duration::from_secs(1);
         let changed = want != self.set;
+        // MSTP: kärnans tillstånd per instans innan spärren öppnas.
+        self.apply_mst(renew);
         if changed || renew {
             let table = table_name(self.cfg.id);
             let mut s = format!("flush set bridge {table} forwarding\n");
@@ -639,12 +714,15 @@ impl Daemon {
         }
         // Bara när något ändrats eller en gång i sekunden, så att ett tillstånd
         // kärnan inte vill ha inte ger ett nytt program varje varv.
-        let kernel = if changed || renew { self.ports.len() } else { 0 };
+        let kernel = match &self.bridge {
+            Engine::Rstp(_) if changed || renew => self.ports.len(),
+            _ => 0,
+        };
         for (i, p) in self.ports.iter().enumerate().take(kernel) {
             // Kärnans nummer: 1 lyssnar, 2 lär sig, 3 vidarebefordrar. Utan
             // kärnans STP gör den genast om 4 (spärrar) till 3, så en spärrad
             // port får stå som lyssnande, vilket inte heller släpper något.
-            let n = match self.bridge.state(i) {
+            let n = match self.bridge.cist().state(i) {
                 State::Discarding => "1",
                 State::Learning => "2",
                 State::Forwarding => "3",
@@ -667,10 +745,10 @@ impl Daemon {
                     let _ =
                         std::fs::write(format!("/sys/class/net/{}/brport/flush", self.ports[i].name), "1");
                 }
-                Output::Send(i, bpdu) => {
+                Output::Send(i, frame) => {
                     let p = &self.ports[i];
                     if let Some(s) = &p.socket {
-                        let f = bpdu.frame(p.mac);
+                        let f = frame.bytes(p.mac);
                         // SAFETY: bufferten lever under anropet. En full kö
                         // eller död länk tappar ramen, som på ett riktigt nät.
                         unsafe { libc::send(s.as_raw_fd(), f.as_ptr().cast(), f.len(), 0) };
@@ -680,30 +758,94 @@ impl Daemon {
         }
     }
 
+    /// Mappar VLAN:en till instanserna och sätter portarnas tillstånd när de
+    /// har ändrats (och en gång i sekunden).
+    fn apply_mst(&mut self, renew: bool) {
+        let Engine::Mst(b) = &self.bridge else { return };
+        let mut states = Vec::new();
+        for (i, p) in self.ports.iter().enumerate() {
+            if p.index != 0 {
+                states.extend(
+                    std::iter::once(0)
+                        .chain(b.instances())
+                        .map(|m| (p.index, m, b.state(i, m))),
+                );
+            }
+        }
+        if states == self.mst_states && !renew {
+            return;
+        }
+        if let (Some(m), Some(bridge)) = (
+            &self.cfg.mst,
+            sys(&self.cfg.bridge, "ifindex").and_then(|s| s.parse().ok()),
+        ) {
+            for i in &m.instances {
+                for v in &i.vlans {
+                    // Fel när ingen port har VLAN:et, vilket inte gör något.
+                    let _ = mstp::map_vlan(bridge, *v, i.id);
+                }
+            }
+        }
+        for (port, msti, state) in &states {
+            // En port utan länk går inte att ställa; den spärras ändå.
+            let _ = mstp::set_state(*port, *msti, *state);
+        }
+        self.mst_states = states;
+    }
+
     fn state_json(&self) -> String {
         let ports: Vec<_> = (0..self.ports.len())
             .filter(|i| self.ports[*i].index != 0)
             .map(|i| {
-                let state = match self.bridge.role(i) {
+                let cist = self.bridge.cist();
+                let state = match cist.role(i) {
                     crate::rstp::Role::Disabled => "disabled",
-                    _ => self.bridge.state(i).name(),
+                    _ => cist.state(i).name(),
                 };
                 serde_json::json!({
                     "name": self.ports[i].name,
-                    "role": self.bridge.role(i).name(),
+                    "role": cist.role(i).name(),
                     "state": state,
-                    "edge": self.bridge.is_edge(i),
-                    "stp": self.bridge.is_stp(i),
+                    "edge": cist.is_edge(i),
+                    "stp": cist.is_stp(i),
                 })
             })
             .collect();
-        serde_json::json!({
+        let cist = self.bridge.cist();
+        let mut v = serde_json::json!({
             "rstpd": self.cfg.bridge,
-            "root": mac_text(mac_of(self.bridge.root_id())),
-            "is_root": self.bridge.is_root(),
+            "root": mac_text(mac_of(cist.root_id())),
+            "is_root": cist.is_root(),
             "ports": ports,
-        })
-        .to_string()
+        });
+        if let Engine::Mst(b) = &self.bridge {
+            let instances: Vec<_> = b
+                .instances()
+                .into_iter()
+                .filter_map(|m| {
+                    let (root, is_root) = b.msti_root(m)?;
+                    let ports: Vec<_> = (0..self.ports.len())
+                        .filter(|i| self.ports[*i].index != 0)
+                        .map(|i| {
+                            serde_json::json!({
+                                "name": self.ports[i].name,
+                                "role": b.role_name(i, m),
+                                "state": b.state(i, m).name(),
+                                "boundary": b.is_boundary(i),
+                            })
+                        })
+                        .collect();
+                    Some(serde_json::json!({
+                        "id": m,
+                        "root": mac_text(mac_of(root)),
+                        "is_root": is_root,
+                        "ports": ports,
+                    }))
+                })
+                .collect();
+            v["mst"] = instances.into();
+        }
+        v.to_string()
     }
 
     fn write_state(&mut self) {
@@ -741,20 +883,25 @@ fn run(c: &Config) -> anyhow::Result<()> {
         bail!("nftables-tabellen gick inte att skapa");
     }
     let max_age = (2 * (u16::from(c.forward_delay) - 1)).min(20);
+    let cfg = BridgeConfig {
+        mac,
+        priority: c.priority,
+        hello: 2,
+        max_age,
+        forward_delay: u16::from(c.forward_delay),
+        force_stp: false,
+    };
     let mut d = Daemon {
-        bridge: Bridge::new(BridgeConfig {
-            mac,
-            priority: c.priority,
-            hello: 2,
-            max_age,
-            forward_delay: u16::from(c.forward_delay),
-            force_stp: false,
-        }),
+        bridge: match &c.mst {
+            Some(m) => Engine::Mst(Box::new(MstBridge::new(cfg, m))),
+            None => Engine::Rstp(Box::new(Bridge::new(cfg))),
+        },
         cfg: c.clone(),
         ports: Vec::new(),
         set: Vec::new(),
         set_at: Instant::now(),
         state: String::new(),
+        mst_states: Vec::new(),
     };
     let mut second = Instant::now();
     loop {
@@ -795,6 +942,39 @@ pub fn parse_state(json: &str) -> Option<crate::stp::Bridge> {
     })
 }
 
+/// En instans läge ur [`show_argv`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MstiState {
+    pub id: u16,
+    pub root: String,
+    pub is_root: bool,
+    /// (port, roll, tillstånd) med kärnans portnamn.
+    pub ports: Vec<(String, String, String)>,
+}
+
+/// Instanserna i MSTP, tom för RSTP och annat.
+pub fn parse_instances(json: &str) -> Vec<MstiState> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    v["mst"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Some(MstiState {
+                id: i["id"].as_u64()?.try_into().ok()?,
+                root: text(&i["root"]),
+                is_root: i["is_root"].as_bool().unwrap_or(false),
+                ports: i["ports"]
+                    .as_array()?
+                    .iter()
+                    .map(|p| (text(&p["name"]), text(&p["role"]), text(&p["state"])))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 /// Portarnas roller ur [`show_argv`] (för tester).
 pub fn parse_roles(json: &str) -> BTreeMap<String, String> {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -821,6 +1001,7 @@ mod tests {
                 cost: 10,
                 priority: 64,
             }],
+            mst: None,
         }
     }
 
@@ -843,6 +1024,38 @@ mod tests {
             "stop ../3",
             "stop 3 4",
             "show",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mstp_argumenten() {
+        let mut c = cfg();
+        c.mst = Some(Mstp {
+            region: "lab".into(),
+            revision: 1,
+            instances: vec![Instance {
+                id: 1,
+                vlans: vec![10, 20],
+                priority: Some(4096),
+            }],
+        });
+        let argv = start_argv(&c);
+        assert_eq!(
+            argv[1..].join(" "),
+            "rstpd start 3 sw1 4096 4 mst=lab,1 msti=1,4096,10+20 v-a,10,64"
+        );
+        assert!(args_ok(&argv[2..]) && args_ok(&mst_argv("sw1")[2..]));
+        let ok = |s: &str| args_ok(&s.split(' ').map(String::from).collect::<Vec<_>>());
+        for bad in [
+            "start 3 sw1 4096 4 mst=a;b,1",
+            "start 3 sw1 4096 4 mst=lab,1 msti=1,4097,10",
+            "start 3 sw1 4096 4 mst=lab,1 msti=1,4096,20+10",
+            "start 3 sw1 4096 4 mst=lab,1 msti=1,4096,10 msti=2,4096,10",
+            "start 3 sw1 4096 4 msti=1,4096,10",
+            "mst -x",
+            "mst a b",
         ] {
             assert!(!ok(bad), "{bad}");
         }

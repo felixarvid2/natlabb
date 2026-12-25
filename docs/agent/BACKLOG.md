@@ -1224,31 +1224,59 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   i liveinfon, inspektör, MCP och mallen `l3vpn`. Det riktiga testet (`tests/real_mpls.rs`) gick på kärna 6.8 och 7.0.
   Begränsningar: inte tillsammans med vanlig BGP eller EVPN i samma router, ingen BGP mellan PE och kund, bara IPv4,
   vägberäkningen räknar inte kundrutter som PE lär med OSPF, och Ansible-exporten hoppar över MPLS.
-- [ ] (claimed: claude) LLDP.
+- [x] LLDP.
   Programmet `lldpd`, ett per nod i nodens namnrymd med egen socket och egna filer. Kryssruta per nod. Liveinfon visar grannar,
   och Nätlabb jämför dem med ritningens kablar: saknad, oväntad och fel port. `show lldp neighbors` i kommandoraden.
-- [ ] (claimed: claude) MSTP.
+  Klart: kryssrutan LLDP, `natlabb lldp` med en `lldpd` per nod, grannar och avvikelser (saknad, oväntad, fel port) i panelen
+  och `show lldp neighbors`, ögonblicksbilden, `tests/real_lldp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: inte på VM:ar;
+  ingen markering på ritytan; en egen lldpd på datorn hörs på switcharnas portar men räknas inte som avvikelse.
+- [x] MSTP.
   Byggs ut ur den egna RSTP-tjänsten (`src/rstpd.rs`) för Linuxbryggor: IST och ett antal instanser med VLAN, region (namn och
   revision), prioritet per instans, och kärnans `mst_enabled`. Fungerar mot en brygga med vanlig RSTP. Open vSwitch stöder inte
   MSTP: valideringen säger det. Liveinfon visar roll och läge per port och instans. Mall med två VLAN på var sin väg.
-- [ ] (claimed: claude) QinQ (802.1ad).
+  Klart: `src/mstp.rs` (CIST och instanser, MST BPDU, summan, netlink för `mst_enabled`, VLAN-mappning och tillstånd),
+  körs av `natlabb rstpd`; validering, inspektor, liveinfo, `show spanning-tree mst`, MCP, mallen `mstp`,
+  `tests/real_mstp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: ingen portkostnad eller portprioritet per instans
+  (samma som i CIST), inga `spanning-tree mst`-inställningar i kommandoraden, testat mot sin egen RSTP, inte mot
+  andra tillverkares switchar.
+- [x] QinQ (802.1ad).
   En kundport lägger på en yttre tagg och släpper igenom kundens egna VLAN, i Linuxbryggor (`vlan_protocol 802.1ad`) och Open
   vSwitch (`dot1q-tunnel`). MTU-varning. Paketflödet visar båda taggarna. Mall med två kunder som använder samma VLAN-nummer.
-- [ ] (claimed: claude) EVPN med distribuerad gateway.
+  Klart: kryssrutan Operatörsswitch (QinQ) gör accessportarna till kundportar (Linuxbrygga `vlan_protocol 802.1ad`, OVS
+  `dot1q-tunnel`), validering och MTU-varning, paketflödet visar båda taggarna, mallen `qinq`, `tests/real_qinq.rs` (körd i VM på
+  6.8 och 7.0). Begränsningar: inte ihop med RSTP, MLAG eller DHCP snooping; kundens BPDU:er tunnlas inte särskilt.
+- [x] EVPN med distribuerad gateway.
   Samma gatewayadress och MAC i varje leaf, symmetrisk routing med ett L3VNI per VRF, och ARP-dämpning (`neigh_suppress`).
   En flyttad dator behåller sin gateway. Bygger på `src/evpn.rs`. Mall eller ett val i mallen `spineleaf`.
-- [ ] (claimed: claude) NAT64 och DNS64.
+  Klart: gateway per VNI i `routing.evpn` och `src/evpn_gw.rs` (samma adress och MAC i varje leaf, VRF och L3VNI,
+  symmetrisk IRB, `neigh_suppress`), vägspårning, paketflöde, validering, inspektor, rapport, MCP och mallen
+  `spineleaf-gateway`. Begränsningar: vägspårningen visar bara ingångsleafens routinghopp (TTL ett för högt när
+  utgångsleafen också routar), inga egna VRF:er i samma router, ett förvalt L3VNI bara för `tenant`, inspektorn
+  visar inte VRF:ens routingtabell. Riktigt test `tests/real_evpn_gw.rs` (och `real_evpn.rs`) kördes i VM.
+- [x] NAT64 och DNS64.
   NAT64 i en router med `tayga` (inga egna kärnmoduler) och DNS64 i Bind9 (`dns64`). Prefix `64:ff9b::/96` eller ett eget.
   En dator med bara IPv6 når en server med bara IPv4 på namn. Paketflödet visar översättningen. Mall `nat64`.
-- [ ] (claimed: claude) Nätverksstart (PXE) för virtuella maskiner.
+  Klart: `ns.nat64` och `src/nat64.rs` (`tayga` i routerns namnrymd, maskering av poolen bakom routern), `dns64` på
+  Bind9, vägspårning och paketflöde med översättningen, inspektor med status, rapport, ögonblicksbild, MCP
+  (`nat64`, `service_dns64`) och mallen `nat64`. Förvalt prefix är `fd64:ff9b::/96`: `tayga` nekar `64:ff9b::/96` för
+  privata adresser (RFC 6052), och ritningen varnar. Begränsningar: bara /96, en översättare per router,
+  brandväggszonerna gäller inte gränssnittet `nat64`, adresstabellen i liveinfon skrivs av `tayga` då och då.
+  Riktigt test `tests/real_nat64.rs` kördes i VM (kärna 6.8 och 7.0).
+- [x] Nätverksstart (PXE) för virtuella maskiner.
   DHCP-servern får startfil och TFTP-rot (`dnsmasq`), med iPXE och ett val av avbild. En VM kan sättas att starta från nätet, med
   kärna och initrd från värddatorn eller en liten inbyggd testavbild. Inget laddas ner utan att användaren väljer det. Riktigt
   test: en VM hämtar en liten kärna över nätet och skriver en känd rad på serieporten.
-- [ ] (claimed: claude) Certifikat för webbservrar från labbets CA, och DNSSEC.
+  Klart: `src/pxe.rs`, `pxe` på DHCP-pooler och "Starta från nätet" på en VM (`tests/real_pxe.rs`: testavbilden och datorns
+  egen kärna över TFTP, kört i VM utan KVM). Gränser: kräver iPXE (QEMU:s virtio-ROM), BIOS-start, en initrd.
+- [x] Certifikat för webbservrar från labbets CA, och DNSSEC.
   HTTPS i nginx, Apache och HAProxy med certifikat ur samma CA som IPsec (`src/ipsec_cert.rs`), med valen giltigt, utgånget,
   fel namn och okänd CA. Labbets datorer litar på CA:n i sin egen namnrymd, aldrig värddatorn. DNSSEC: signerad zon och en
   resolver som validerar i Bind9, med ett val för trasig signatur. Nycklarna är hemligheter.
-- [ ] (claimed: claude) Ett labb över flera datorer.
+  Klart: HTTPS i Nginx, Apache och HAProxy (`src/webcert.rs`) och DNSSEC i Bind9 (`src/dnssec.rs`), med `tests/real_webcert.rs`
+  och `tests/real_dnssec.rs` körda i VM. Gränser: ingen DS-kedja mellan förälder och barn (ett ankare per signerad zon),
+  zonerna signeras vid bygget med `dnssec-signzone` (inte `dnssec-policy`), och noder med andra tjänster än webb,
+  lastbalanserare och DNS får inte CA:n i sin `/etc/ssl`.
+- [x] Ett labb över flera datorer.
   Ritningen har en lista med datorer (namn, adress, ssh-mål) och varje nod kan höra till en av dem. En kabel mellan två datorer
   blir en VXLAN-tunnel med eget VNI. Nätlabb startar `natlabb helper` på den andra datorn genom användarens egen `ssh` och `sudo`,
   samma protokoll som lokalt. Aldrig sparade lösenord, och samma version krävs. Går en dator ner visas det, och resten går att
@@ -1257,7 +1285,6 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   En eller flera `show running-config` (IOS och IOS-XE) blir en ritning: gränssnitt, VLAN, trunkar, SVI, statiska rutter, OSPF,
   BGP, HSRP som VRRP, NAT och port security. Kablarna tas ur gemensamma nät, `description` och `show cdp`/`lldp neighbors` om de
   finns. En rapport visar vad som inte togs med, rad för rad. Lösenord och hashar tas aldrig med. Återanvänder `src/ios/`.
-
   Klart: Arkiv → Importera Cisco-konfiguration…, `natlabb import-cisco FILER -o lab.json` och AI-verktyget
   `natlabb_import_cisco`. L3-switchar blir en switch och routern `namn-l3`. Kommandoraden har fått `description` och
   `ip ospf hello-interval`, och kabeländar ett fält för beskrivning. Gränser: inga ACL:er, route-maps, VRF:er ur filen,
@@ -1269,6 +1296,13 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Klart: tabellen i `src/actions.rs` ger menyerna, kortkommandona, paletten och listan under Hjälp. Ctrl+K söker i menyerna,
   mallarna och enheterna, senast valda först. Gränser: verktygen i vänsterpanelen och högerklicksmenyerna finns inte i
   paletten. Inget riktigt test behövs (bara gränssnittet); enhetstester kör hela programmet i torrkörning.
+  Klart: fönstret Datorer, val per enhet, märken på ritytan, `natlabb machines`, en kabel mellan datorer som VXLAN, bygge,
+  uppdatering, rivning, status och konsol på enhetens dator. AI kan lista datorer och flytta enheter, inte lägga till dem.
+  Gränser: se README (bland annat ingen trådlös kabel, bond eller MLAG mellan datorer, VM och Azure bara på den här datorn,
+  fångst till fil bara här, ingen skriptexport, program och kärnfunktioner läses av på den här datorn). Riktigt test
+  `tests/real_flerdator.rs` med två namnrymder som datorer, både med utbytt ssh och med riktig sshd. Inte provat mellan två
+  fysiska datorer.
+
 - [ ] (claimed: claude) Engelska som andra språk.
   Byggs sist. Val under Inställningar, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
   En text utan översättning visas på svenska, och ett test hittar dem.

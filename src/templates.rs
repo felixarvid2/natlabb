@@ -193,6 +193,18 @@ pub fn all() -> Vec<Template> {
             build: l3vpn,
         },
         Template {
+            id: "spineleaf-gateway",
+            title: "EVPN med distribuerad gateway",
+            description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
+            build: spine_leaf_gateway,
+        },
+        Template {
+            id: "nat64",
+            title: "NAT64 och DNS64",
+            description: "En dator med bara IPv6 når en server med bara IPv4 på namn, genom DNS64 och NAT64. Kräver tayga och bind9.",
+            build: nat64,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -221,6 +233,18 @@ pub fn all() -> Vec<Template> {
             title: "PPPoE mot en leverantör",
             description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
             build: pppoe,
+        },
+        Template {
+            id: "qinq",
+            title: "QinQ: två kunder i ett operatörsnät",
+            description: "Två kunder använder samma VLAN 10 genom samma operatör, åtskilda av yttre taggar.",
+            build: qinq,
+        },
+        Template {
+            id: "mstp",
+            title: "MSTP: två VLAN på var sin väg",
+            description: "Tre switchar i en ring där VLAN 10 och VLAN 20 går olika vägar.",
+            build: mstp,
         },
     ]
 }
@@ -251,6 +275,7 @@ fn tradlost() -> Topology {
         gateway: "10.80.0.1".into(),
         dns: Vec::new(),
         lease_secs: 3600,
+        pxe: None,
     }];
     t.name = "Trådlöst nät".into();
     t.notes = "ap1 sänder nätet natlabb (WPA2, lösenord natlabb123) på kanal 6. pc1 och pc2 är \
@@ -929,6 +954,98 @@ fn spine_leaf() -> Topology {
                BGP EVPN med spine-routrarna som route reflectors lär ut MAC-adresserna. Starta nätet, vänta \
                en halv minut och kör ping 192.168.10.2 från h1. Se VNI, VTEP och MAC-adresser i leaf1:s \
                inspektor, och stäng av en spine: trafiken går genom den andra. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// [`spine_leaf`] där varje leaf också är datorernas gateway.
+fn spine_leaf_gateway() -> Topology {
+    let mut t = spine_leaf();
+    let gateway = |vni: u32, addr: &str| crate::evpn_gw::Gateway {
+        vni,
+        addresses: vec![addr.into()],
+        ..Default::default()
+    };
+    for n in &mut t.nodes {
+        if n.name.starts_with('h') {
+            let net = if matches!(n.name.as_str(), "h1" | "h2") {
+                10
+            } else {
+                20
+            };
+            n.ns.gateway = format!("192.168.{net}.254");
+        } else if let Some(e) = &mut n.ns.routing.evpn
+            && !e.vnis.is_empty()
+        {
+            e.gateways = e
+                .vnis
+                .iter()
+                .map(|v| {
+                    let net = if v.vni == 10010 { 10 } else { 20 };
+                    gateway(v.vni, &format!("192.168.{net}.254/24"))
+                })
+                .collect();
+        }
+    }
+    t.name = "EVPN med distribuerad gateway".into();
+    t.notes =
+        "Två L2-nät (VNI 10010 och 10020) över leaf1 till leaf3. Varje leaf är gateway med samma adress \
+               och MAC, och routar mellan näten själv i VRF:en tenant med L3VNI 50000. Starta nätet, vänta \
+               en halv minut och pinga h4 (192.168.20.4) från h1. Flytta en dator till en annan leaf: den \
+               behåller sin gateway. Spine-routrarna är inte gateway för någon. Kräver paketet frr."
+            .into();
+    t
+}
+
+/// En dator och en DNS-server med bara IPv6, en router med NAT64 och en
+/// server med bara IPv4.
+fn nat64() -> Topology {
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [80.0, 140.0]);
+    let dns = node(&mut t, NodeKind::Pc, "dns", [80.0, 360.0]);
+    let sw = node(&mut t, NodeKind::Switch, "br0", [260.0, 250.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [440.0, 250.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [640.0, 250.0]);
+    for (n, addr) in [(pc, "fd00:10::10/64"), (dns, "fd00:10::53/64")] {
+        let l = t.add_link(n, sw);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let lan = t.add_link(r, sw);
+    set(&mut t, lan, r, "eth0", Some("fd00:10::1/64"));
+    let net = t.add_link(r, srv);
+    set(&mut t, net, r, "eth1", Some("10.0.2.1/24"));
+    set(&mut t, net, srv, "eth0", Some("10.0.2.10/24"));
+    for n in [pc, dns] {
+        let ns = &mut t.node_mut(n).unwrap().ns;
+        ns.gateway6 = "fd00:10::1".into();
+        ns.disable_ipv6 = false;
+    }
+    t.node_mut(pc).unwrap().ns.nameservers = vec!["fd00:10::53".into()];
+    t.node_mut(dns).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Dns,
+        engine: ServiceEngine::Bind9,
+        dns64: crate::nat64::DEFAULT_PREFIX.into(),
+        zones: vec![Zone {
+            name: "lab.test".into(),
+            records: vec![DnsRecord {
+                kind: DnsRecordKind::A,
+                name: "server".into(),
+                value: "10.0.2.10".into(),
+                priority: 0,
+            }],
+            ..Zone::default()
+        }],
+        ..Service::default()
+    }];
+    let rn = &mut t.node_mut(r).unwrap().ns;
+    rn.forwarding = true;
+    rn.disable_ipv6 = false;
+    rn.nat64 = Some(Default::default());
+    t.name = "NAT64 och DNS64".into();
+    t.notes = "pc1 har bara IPv6 och server bara IPv4. Starta nätet och kör ping server.lab.test från \
+               pc1: DNS-servern (DNS64) svarar med en adress i fd64:ff9b::/96, och r1 (NAT64 med tayga) \
+               översätter paketen till IPv4. Spåra vägen från pc1 till server, och se r1:s NAT64-status. \
+               Kräver paketen tayga och bind9."
         .into();
     t
 }
@@ -1972,6 +2089,7 @@ fn lab_dhcp() -> Topology {
         gateway: "192.168.10.1".into(),
         dns: vec!["9.9.9.9".into()],
         lease_secs: 3600,
+        pxe: None,
     }];
     // VLAN 20: routern vidarebefordrar (ip helper-address) till dhcp1.
     rn.ns.dhcp_relay = Some(DhcpRelay {
@@ -1987,6 +2105,7 @@ fn lab_dhcp() -> Topology {
         gateway: "192.168.20.1".into(),
         dns: vec!["9.9.9.9".into()],
         lease_secs: 3600,
+        pxe: None,
     }];
 
     t.name = "Labb: DHCP och relä".into();
@@ -2068,6 +2187,111 @@ fn dualstack() -> Topology {
     t
 }
 
+fn qinq() -> Topology {
+    let mut t = Topology::default();
+    let p1 = node(&mut t, NodeKind::Switch, "p1", [300.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Switch, "p2", [620.0, 140.0]);
+    for p in [p1, p2] {
+        t.node_mut(p).unwrap().switch.qinq = true;
+    }
+    let trunk = t.add_link(p1, p2);
+    set(&mut t, trunk, p1, "p1-p2", None);
+    set(&mut t, trunk, p2, "p2-p1", None);
+    for p in [p1, p2] {
+        let e = end(&mut t, trunk, p);
+        e.vlan = VlanMode::Trunk(vec![100, 200]);
+        e.mtu = Some(crate::qinq::TRUNK_MTU);
+    }
+    // Kund A och kund B har varsin dator i VLAN 10 på båda sidorna, i samma
+    // IP-nät.
+    for (name, sw, port, svid, addr, x) in [
+        ("a1", p1, "p1-a", 100, "10.1.10.1/24", 120.0),
+        ("b1", p1, "p1-b", 200, "10.1.10.3/24", 300.0),
+        ("a2", p2, "p2-a", 100, "10.1.10.2/24", 620.0),
+        ("b2", p2, "p2-b", 200, "10.1.10.4/24", 800.0),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 340.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(svid);
+        set(&mut t, l, pc, "eth0", None);
+        end(&mut t, l, pc).vlans = vec![SubIface {
+            vid: 10,
+            addrs: vec![addr.into()],
+            ..SubIface::default()
+        }];
+    }
+    t.name = "QinQ: två kunder i ett operatörsnät".into();
+    t.notes = "p1 och p2 är operatörens switchar med QinQ. Kund A (yttre VLAN 100) och kund B (200) \
+               använder båda VLAN 10 och nätet 10.1.10.0/24, men möts aldrig. Kör ping 10.1.10.2 från a1 \
+               och titta på dubbeltaggen på trunken mellan p1 och p2 i paketflödet. Ping till 10.1.10.3 \
+               (kund B) får inget svar."
+        .into();
+    t
+}
+
+/// MSTP: en ring med tre switchar, en instans per VLAN.
+fn mstp() -> Topology {
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [460.0, 60.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [260.0, 220.0]);
+    let sw3 = node(&mut t, NodeKind::Switch, "sw3", [660.0, 220.0]);
+    for (sw, cist, one, two) in [
+        // Näst lägsta prioriteten avgör vem som spärrar, så att det inte
+        // beror på MAC-adresserna.
+        (sw1, Some(4096), Some(8192), Some(4096)),
+        (sw2, None, Some(4096), Some(8192)),
+        (sw3, None, None, None),
+    ] {
+        let s = &mut t.node_mut(sw).unwrap().switch;
+        (s.stp, s.rstp) = (true, true);
+        s.priority = cist;
+        s.mstp = Some(crate::mstp::Mstp {
+            region: "natlabb".into(),
+            revision: 1,
+            instances: [(1, 10, one), (2, 20, two)]
+                .into_iter()
+                .map(|(id, vlan, priority)| crate::mstp::Instance {
+                    id,
+                    vlans: vec![vlan],
+                    priority,
+                })
+                .collect(),
+        });
+    }
+    for (a, b, an, bn) in [
+        (sw1, sw2, "s1-s2", "s2-s1"),
+        (sw1, sw3, "s1-s3", "s3-s1"),
+        (sw2, sw3, "s2-s3", "s3-s2"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, an, None);
+        set(&mut t, l, b, bn, None);
+        for n in [a, b] {
+            end(&mut t, l, n).vlan = VlanMode::Trunk(vec![10, 20]);
+        }
+    }
+    for (name, sw, port, vlan, addr, pos) in [
+        ("a10", sw2, "s2-a", 10, "10.1.10.1/24", [100.0, 360.0]),
+        ("a20", sw2, "s2-b", 20, "10.1.20.1/24", [300.0, 420.0]),
+        ("b10", sw3, "s3-a", 10, "10.1.10.2/24", [620.0, 420.0]),
+        ("b20", sw3, "s3-b", 20, "10.1.20.2/24", [800.0, 360.0]),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    t.name = "MSTP: två VLAN på var sin väg".into();
+    t.notes = "Tre switchar i en ring, region natlabb. Instans 1 (VLAN 10) har sw2 som rot och går direkt \
+               mellan sw2 och sw3. Instans 2 (VLAN 20) har sw1 som rot och går runt genom sw1. Se roll och \
+               läge per instans i panelen (eller `show spanning-tree mst`), och titta i paketflödet på ping \
+               mellan a10 och b10 respektive a20 och b20. Dra ur en kabel och se båda hitta en ny väg."
+        .into();
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2108,11 +2332,15 @@ mod tests {
                 "multicast",
                 "spineleaf",
                 "l3vpn",
+                "spineleaf-gateway",
+                "nat64",
                 "vrrp",
                 "bgp",
                 "qos",
                 "tradlost",
-                "pppoe"
+                "pppoe",
+                "qinq",
+                "mstp"
             ]
         );
     }

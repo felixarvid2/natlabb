@@ -13,13 +13,16 @@ use crate::container;
 use crate::dhclient;
 use crate::dhcp;
 use crate::dns;
+use crate::dnssec;
 use crate::dot1x;
 use crate::evpn;
+use crate::evpn_gw;
 use crate::fileserver;
 use crate::frr;
 use crate::ids;
 use crate::ipsec;
 use crate::ldap;
+use crate::lldp;
 use crate::mail;
 use crate::mcast;
 use crate::mlag;
@@ -27,10 +30,13 @@ use crate::model::{
     Auto6, Endpoint, Iface, LinkId, Node, NodeId, NodeKind, PortSecurityAction, ServiceEngine, Topology,
     VlanMode, Vxlan, is_v6,
 };
+use crate::nat64;
 use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::pppoe;
+use crate::pxe;
+use crate::qinq;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
@@ -42,6 +48,7 @@ use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
 use crate::wan;
+use crate::webcert;
 use crate::wifi;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -148,6 +155,9 @@ impl Effect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cmd {
     pub argv: Vec<String>,
+    /// Datorn kommandot körs på i ett labb på flera datorer (0 = den här),
+    /// se `crate::machines`. `None` = labbet har bara en dator.
+    pub machine: Option<u32>,
     /// Fel ignoreras (används vid nedrivning och för `sysctl` som kanske saknas).
     pub ignore_error: bool,
     /// Kommandot som ångrar det här (körs bakvänt vid återställning).
@@ -161,6 +171,7 @@ pub struct Cmd {
 impl Cmd {
     pub fn new(argv: Vec<String>) -> Cmd {
         Cmd {
+            machine: None,
             argv,
             ignore_error: false,
             undo: None,
@@ -217,6 +228,8 @@ pub struct PlanOptions {
     /// Labbets nyckel (`journal::lab_key`), som namnger mappen för sparade data
     /// när en tjänst saknar `data_id` (se `crate::svcdata`).
     pub data_lab: String,
+    /// VPN-nycklar skapade i förväg, så att datorernas delplaner delar dem.
+    pub keys: Option<std::sync::Arc<crate::machines::SharedKeys>>,
 }
 
 impl PlanOptions {
@@ -230,6 +243,7 @@ impl PlanOptions {
             no_netem: !netem::kernel_has_netem(),
             mark: Some(crate::annotate::MARK.to_string()),
             data_lab: String::new(),
+            keys: None,
         }
     }
 
@@ -670,6 +684,9 @@ fn wifi_preflight(steps: &mut Vec<Step>) {
 }
 
 pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
+    if t.here.is_none() && crate::machines::used(t) {
+        return crate::machines::build_plan(t, opts);
+    }
     let mut p = build_sel(t, opts, &Sel::all());
     wifi_preflight(&mut p.steps);
     crate::annotate::annotate(&mut p, &[t], opts.mark.as_deref());
@@ -678,6 +695,7 @@ pub fn build_plan(t: &Topology, opts: &PlanOptions) -> Plan {
 
 /// `build_plan`, men bara för de noder och länkar `sel` pekar ut.
 fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
+    let sel = &sel.here(phys);
     let mut steps = Vec::new();
     // Kablarna och deras köer byggs från `phys`. Allt annat ser varje bond som
     // en enda kabel med bondets gränssnitt.
@@ -775,10 +793,27 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let mut a = vec!["ip", "link", "add", "name", &n.name, "type", "bridge"];
                 let extra = stp::bridge_args(&n.switch);
                 a.extend(extra.iter().map(String::as_str));
+                if qinq::applies(n) {
+                    a.extend(["vlan_protocol", "802.1ad"]);
+                }
                 c.push(cmd(&a));
                 // RSTP:s spärr finns innan några portar kopplas in.
                 if rstpd::applies(n) {
                     c.push(cmd(&["nft", &rstpd::script(n.id, &n.name)]));
+                }
+                // MST går bara att slå på innan någon port har VLAN.
+                if rstpd::applies(n) && n.switch.mstp.is_some() {
+                    c.push(cmd(&[
+                        "ip",
+                        "link",
+                        "set",
+                        &n.name,
+                        "type",
+                        "bridge",
+                        "vlan_filtering",
+                        "1",
+                    ]));
+                    c.push(cmd_v(rstpd::mst_argv(&n.name)));
                 }
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
@@ -911,6 +946,23 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     for l in phys.links.iter().filter(|l| sel.link(l.id)) {
         match classify(phys, &l.a, &l.b) {
+            LinkKind::Veth(a, b) if crate::machines::cross(phys, l).is_some() => {
+                // Kabeln går till en annan dator: bara den lokala änden, som
+                // en VXLAN-enhet.
+                let (e, peer) = if phys.is_here(a.node) { (a, b) } else { (b, a) };
+                let Some(p) = phys.placement(e, peer) else {
+                    continue;
+                };
+                c.push(cmd_v(crate::machines::tunnel_argv(
+                    phys, l, e.node, peer.node, &p,
+                )));
+                ifaces.push(KIface {
+                    ns: p.ns,
+                    name: p.ifname,
+                    cfg: &e.iface,
+                    node: e.node,
+                });
+            }
             LinkKind::Veth(a, b) => {
                 let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
@@ -1018,6 +1070,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     g.mode,
                     ep,
                     lacp.as_ref(),
+                    qinq::applies(n),
                 )));
                 if let Some(m) = ep.iface.mtu {
                     for (dev, _) in &members {
@@ -1161,7 +1214,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         n.name.clone(),
                         name.to_string(),
                     ];
-                    a.extend(vlan_arg(&k.cfg.vlan));
+                    match k.cfg.vlan {
+                        VlanMode::Access(v) if qinq::applies(n) => a.extend(qinq::ovs_port_args(v)),
+                        _ => a.extend(vlan_arg(&k.cfg.vlan)),
+                    }
                     c.push(cmd_v(a));
                 }
                 NodeKind::Host if k.cfg.bridged => {
@@ -1281,7 +1337,8 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(n) = t.node(ep.node) else { continue };
             // RSTP på en Linuxbrygga får portarnas värden som argument.
-            if !n.kind.is_switch()
+            if !t.is_here(n.id)
+                || !n.kind.is_switch()
                 || !n.switch.stp
                 || rstpd::applies(n)
                 || !(sel.link(l.id) || sel.node(n.id))
@@ -1347,7 +1404,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 
     // IGMP snooping: bryggan, och sedan portarnas fast leave och fasta grupper.
     let mut c = Vec::new();
-    for n in phys.nodes.iter().filter(|n| n.kind.is_switch()) {
+    for n in phys
+        .nodes
+        .iter()
+        .filter(|n| n.kind.is_switch() && phys.is_here(n.id))
+    {
         if sel.node(n.id) {
             c.extend(mcast::bridge_argv(n).into_iter().map(|a| in_ns_v(n.netns(), a)));
         }
@@ -1438,7 +1499,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // EVPN: loopback, en brygga och en VXLAN-enhet per VNI, före FRR.
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
-        for a in evpn::plan_argv(t, n) {
+        for a in evpn::plan_argv(t, n).into_iter().chain(evpn_gw::plan_argv(t, n)) {
             c.push(in_ns_v(n.netns(), a));
         }
     }
@@ -1452,6 +1513,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .map(|n| cmd_v(rstpd::start_argv(&rstpd::config(t, n))))
         .collect();
     steps.extend(step("Rapid spanning tree", c));
+
+    // LLDP när gränssnitten finns och är uppe.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| sel.node(n.id) || sel.lldp.contains(&n.id))
+        .filter_map(|n| lldp::config(phys, n))
+        .map(|c| cmd_v(lldp::start_argv(&c)))
+        .collect();
+    steps.extend(step("LLDP", c));
 
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
@@ -1614,6 +1685,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             crate::nat::script(n),
             crate::firewall::script(n),
             pppoe::nft_script(n),
+            nat64::nft_script(n),
         ];
         // Samma brandvägg för IPv6, i egna tabeller, när noden använder IPv6.
         if t.ipv6_on(n.id) {
@@ -1627,6 +1699,15 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
+
+    // NAT64: efter adresserna, så att poolens och prefixets rutter går att lägga.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
+        if let Some(a) = nat64::start_argv(n) {
+            c.push(in_ns_v(n.netns(), a));
+        }
+    }
+    steps.extend(step("NAT64", c));
 
     // Trådlöst: accesspunkterna först, sedan datorerna.
     let mut c = Vec::new();
@@ -1716,6 +1797,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             Some((a, p)) if dhcp::ip_in_subnet(&s.pool_start, &a) => Some(dhcp::netmask(p)),
             _ => Some("255.255.255.0".to_string()),
         };
+        // Nätverksstartens filer läggs i TFTP-roten innan dnsmasq startar.
+        for (i, s) in n.ns.dhcp_servers.iter().enumerate() {
+            if let Some(a) = pxe::setup_argv(n, i, s) {
+                c.push(cmd_v(a));
+            }
+        }
         if let Some(a) = dhcp::server_argv_with(n, &mask_of, lab_dns.as_deref()) {
             c.push(in_ns_v(ns, a));
         }
@@ -1759,7 +1846,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             && (sel.node(n.id) || sel.svc.contains(&n.id))
             && n.ns.services.iter().any(vpn::is_wireguard)
     }) {
-        vpn::gateways(t)
+        match &opts.keys {
+            Some(k) => k.wireguard.clone(),
+            None => vpn::gateways(t),
+        }
     } else {
         Vec::new()
     };
@@ -1771,7 +1861,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             && (sel.node(n.id) || sel.svc.contains(&n.id))
             && n.ns.services.iter().any(vpn::is_openvpn)
     }) {
-        vpn::new_static_key()
+        match &opts.keys {
+            Some(k) => k.openvpn.clone(),
+            None => vpn::new_static_key(),
+        }
     } else {
         None
     };
@@ -1782,25 +1875,39 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             && (sel.node(n.id) || sel.svc.contains(&n.id))
             && n.ns.services.iter().any(ipsec::is_ipsec)
     }) {
-        ipsec::pair_keys(t)
+        match &opts.keys {
+            Some(k) => k.ipsec.clone(),
+            None => ipsec::pair_keys(t),
+        }
     } else {
         Vec::new()
     };
     let mut c = Vec::new();
     // IPsec med certifikat: labbets CA och alla gatewayers certifikat skapas i
     // ett svep, innan gatewayerna startas.
-    let pki = crate::ipsec_cert::pki_argv(t, &|id| {
-        ipsec::charon_path().is_some()
-            && t.node(id).is_some_and(has_services)
-            && (sel.node(id) || sel.svc.contains(&id))
+    // Med HTTPS i ritningen skapas också webbservrarnas certifikat, och
+    // datorerna får lita på CA:n (se `webcert`).
+    let cert_wanted = |id: NodeId| sel.node(id) || sel.svc.contains(&id);
+    let pki = webcert::pki_argv(t, &cert_wanted, &|id| {
+        ipsec::charon_path().is_some() && t.node(id).is_some_and(has_services) && cert_wanted(id)
     });
     if !pki.is_empty() {
         c.push(cmd_v(pki));
+    }
+    let trust = webcert::trust_argv(t, &cert_wanted);
+    if !trust.is_empty() {
+        c.push(cmd_v(trust));
     }
     // IPsec-gatewayerna startas sist, den med högst id först: den med lägst id
     // kopplar upp sig när den startar, och svarar den andra sidan innan den har
     // läst in sin anslutning nekas förhandlingen.
     let mut ipsec_starts: Vec<(NodeId, Cmd, Cmd)> = Vec::new();
+    // DNSSEC: alla signerade zoner och resolvrarnas ankare skapas i ett svep,
+    // efter att filerna skrivits och före att servrarna startar.
+    let dnssec_argv = dnssec::argv(t, &|id| {
+        t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
+    });
+    let mut dnssec_starts: Vec<Cmd> = Vec::new();
     for n in t
         .nodes
         .iter()
@@ -1879,7 +1986,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             let start = services::start_argv(n, i);
             if !start.is_empty() {
-                c.push(in_ns_v(n.netns(), start));
+                let s = &n.ns.services[i];
+                if dnssec::signs(s) || dnssec::validates(s) {
+                    dnssec_starts.push(in_ns_v(n.netns(), start));
+                } else {
+                    c.push(in_ns_v(n.netns(), start));
+                }
             }
             // IPS-läget: kö-regeln läggs när motorn är igång, så att inga
             // paket skickas till en kö som ingen lyssnar på.
@@ -1888,6 +2000,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
     }
+    if !dnssec_argv.is_empty() {
+        c.push(cmd_v(dnssec_argv));
+    }
+    c.append(&mut dnssec_starts);
     ipsec_starts.sort_by_key(|x| std::cmp::Reverse(x.0));
     c.extend(
         ipsec_starts
@@ -2229,6 +2345,7 @@ fn ovs_add_bond(
     mode: BondMode,
     ep: &Endpoint,
     lacp: Option<&(String, u32, Vec<LinkId>)>,
+    customer: bool,
 ) -> Vec<String> {
     // Med en enda kabel finns inget bond: en vanlig port med LACP, som då
     // heter som gränssnittet.
@@ -2258,7 +2375,10 @@ fn ovs_add_bond(
             }
         }
     }
-    a.extend(vlan_arg(&ep.iface.vlan));
+    match ep.iface.vlan {
+        VlanMode::Access(v) if customer => a.extend(qinq::ovs_port_args(v)),
+        _ => a.extend(vlan_arg(&ep.iface.vlan)),
+    }
     // Samma LACP-identitet på båda switcharna, och eget portnummer per kabel.
     if let Some((mac, key, links)) = lacp {
         a.push(format!("other_config:lacp-system-id={mac}"));
@@ -2293,7 +2413,9 @@ fn qos_ends(t: &Topology) -> Vec<QosEnd> {
             let Some(qos) = ep.iface.qos.as_ref().filter(|q| !q.is_empty()) else {
                 continue;
             };
-            if !t.node(ep.node).is_some_and(crate::qos::applies) || bond::part_of(t, l.id, ep.node).is_some()
+            if !t.is_here(ep.node)
+                || !t.node(ep.node).is_some_and(crate::qos::applies)
+                || bond::part_of(t, l.id, ep.node).is_some()
             {
                 continue;
             }
@@ -2391,9 +2513,10 @@ fn qos_changes(
 /// Ett befintligt gränssnitt (datorns eget kort) får aldrig någon.
 pub(crate) fn netem_ends(t: &Topology, l: &crate::model::Link) -> Vec<crate::model::Placement> {
     match classify(t, &l.a, &l.b) {
-        LinkKind::Veth(a, b) => [t.placement(a, b), t.placement(b, a)]
+        LinkKind::Veth(a, b) => [(a, b), (b, a)]
             .into_iter()
-            .flatten()
+            .filter(|(e, _)| t.is_here(e.node))
+            .filter_map(|(e, peer)| t.placement(e, peer))
             .collect(),
         LinkKind::Single { owner, single } => {
             let built = t.node(single.node).is_some_and(|n| {
@@ -2447,6 +2570,7 @@ fn netem_changes(old: &Topology, new: &Topology, rebuilt: &HashSet<LinkId>) -> V
 }
 
 /// Vad en delplan gäller: `None` = allt.
+#[derive(Clone)]
 struct Sel {
     nodes: Option<HashSet<NodeId>>,
     links: Option<HashSet<LinkId>>,
@@ -2464,6 +2588,8 @@ struct Sel {
     frr: HashSet<NodeId>,
     /// Orörda switchar vars RSTP-tjänst ska startas om.
     rstp: HashSet<NodeId>,
+    /// Orörda noder vars lldpd ska startas om.
+    lldp: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2493,6 +2619,7 @@ impl Sel {
             ps: HashSet::new(),
             frr: HashSet::new(),
             rstp: HashSet::new(),
+            lldp: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2500,6 +2627,52 @@ impl Sel {
             vrrp: HashSet::new(),
             pppoe: HashSet::new(),
             wifi: true,
+        }
+    }
+    /// Urvalet inskränkt till noderna på datorn delplanen gäller och kablarna
+    /// som rör dem (se `crate::machines`).
+    fn here(&self, t: &Topology) -> Sel {
+        let nodes = |set: &HashSet<NodeId>| -> HashSet<NodeId> {
+            set.iter().copied().filter(|id| t.is_here(*id)).collect()
+        };
+        let chosen = |set: &Option<HashSet<NodeId>>| {
+            Some(
+                t.nodes
+                    .iter()
+                    .map(|n| n.id)
+                    .filter(|id| set.as_ref().is_none_or(|s| s.contains(id)) && t.is_here(*id))
+                    .collect::<HashSet<_>>(),
+            )
+        };
+        let any_here =
+            |f: &dyn Fn(&Node) -> bool| t.here.is_none() || t.nodes.iter().any(|n| t.is_here(n.id) && f(n));
+        if t.here.is_none() {
+            return self.clone();
+        }
+        Sel {
+            nodes: chosen(&self.nodes),
+            links: Some(
+                t.links
+                    .iter()
+                    .filter(|l| self.link(l.id) && (t.is_here(l.a.node) || t.is_here(l.b.node)))
+                    .map(|l| l.id)
+                    .collect(),
+            ),
+            route: nodes(&self.route),
+            vx: nodes(&self.vx),
+            dhcp: nodes(&self.dhcp),
+            svc: nodes(&self.svc),
+            ps: nodes(&self.ps),
+            frr: nodes(&self.frr),
+            lldp: nodes(&self.lldp),
+            rstp: nodes(&self.rstp),
+            vrrp: nodes(&self.vrrp),
+            pppoe: nodes(&self.pppoe),
+            snoop: chosen(&self.snoop),
+            span: chosen(&self.span),
+            dot1x: self.dot1x && any_here(&|n| dot1x::involved(t, n)),
+            mlag: self.mlag && any_here(&|n| mlag::watchers(t).iter().any(|w| w.id == n.id)),
+            wifi: self.wifi && any_here(&|n| wifi::ap(n).is_some() || t.links_of(n.id).any(|l| l.is_radio())),
         }
     }
     fn snoops(&self, id: NodeId) -> bool {
@@ -2521,6 +2694,9 @@ impl Sel {
 /// Objekt identifieras med id och byggs om i sin helhet när något utom
 /// positionen ändrats. En länk som rör en ändrad nod räknas också som ändrad.
 pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
+    if new.here.is_none() && (crate::machines::used(old) || crate::machines::used(new)) {
+        return crate::machines::diff_plan(old, new, opts);
+    }
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
@@ -2534,6 +2710,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             Some(n) => {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
+                o2.lldp = n.lldp;
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -2647,13 +2824,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         })
     };
     let touches = |l: &crate::model::Link| dn.contains(&l.a.node) || dn.contains(&l.b.node);
+    // En kabel mellan datorer byggs om när adresserna ändras.
+    let moved = |l: &crate::model::Link| {
+        new.link(l.id)
+            .is_some_and(|n| crate::machines::tunnel(old, l) != crate::machines::tunnel(new, n))
+    };
     for l in &old.links {
-        if !same_cable(new.link(l.id), l) || touches(l) {
+        if !same_cable(new.link(l.id), l) || touches(l) || moved(l) {
             dl.insert(l.id);
         }
     }
     for l in &new.links {
-        if !same_cable(old.link(l.id), l) || touches(l) {
+        if !same_cable(old.link(l.id), l) || touches(l) || old.link(l.id).is_some_and(moved) {
             dl.insert(l.id);
         }
     }
@@ -2734,6 +2916,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
+    // lldpd på en orörd nod startas om när dess portar ändras.
+    let lldp: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .chain(old.nodes.iter())
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, new.node(n.id)?)))
+        .filter(|(o, n)| lldp::config(old, o) != lldp::config(new, n))
+        .map(|(_, n)| n.id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -2802,6 +2995,41 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     if ipsec_touched {
         for n in &new.nodes {
             if n.ns.services.iter().any(ipsec::is_ipsec) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
+    // HTTPS: CA:ns nyckel sparas inte, så alla certifikat utfärdas om när ett
+    // av dem ska bytas, och datorerna får det nya CA-certifikatet.
+    let has_https = |n: &Node| n.ns.services.iter().any(webcert::enabled);
+    if (webcert::used(old) || webcert::used(new))
+        && (webcert::signature(old) != webcert::signature(new)
+            || touched(&dn, &has_https)
+            || touched(&svc_changed, &has_https)
+            || ipsec_touched)
+    {
+        for n in old.nodes.iter().chain(&new.nodes) {
+            if n.ns
+                .services
+                .iter()
+                .any(|s| webcert::enabled(s) || ipsec::is_ipsec(s))
+                || webcert::trusts(n)
+            {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
+    // DNSSEC: nycklarna sparas inte, så alla signerande och validerande
+    // servrar byggs om när en av dem ändras.
+    let has_dnssec = |n: &Node| dnssec::involved(n);
+    if dnssec::signature(old) != dnssec::signature(new)
+        || touched(&dn, &has_dnssec)
+        || touched(&svc_changed, &has_dnssec)
+    {
+        for n in old.nodes.iter().chain(&new.nodes) {
+            if dnssec::involved(n) {
                 svc_changed.insert(n.id);
             }
         }
@@ -2916,6 +3144,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
+            lldp: lldp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -2976,6 +3205,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
+            lldp: lldp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -2993,7 +3223,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let stale_neighbours: Vec<Cmd> = new
         .nodes
         .iter()
-        .filter(|n| rebuilt && n.creates_netns() && !dn.contains(&n.id))
+        .filter(|n| rebuilt && n.creates_netns() && !dn.contains(&n.id) && new.is_here(n.id))
         .map(|n| ign(in_ns(Some(&n.name), &["ip", "neigh", "flush", "all"])))
         .collect();
     let changes = if opts.no_netem {
@@ -3016,6 +3246,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed,
             rstp,
+            lldp,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3047,12 +3278,16 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
 
 /// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.
 pub fn teardown_plan(t: &Topology) -> Plan {
+    if t.here.is_none() && crate::machines::used(t) {
+        return crate::machines::teardown_plan(t);
+    }
     let mut p = teardown_sel(t, &Sel::all());
     crate::annotate::annotate(&mut p, &[t], None);
     p
 }
 
 fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
+    let sel = &sel.here(phys);
     let mut steps = Vec::new();
     let logical = bond::logical(phys);
     let t: &Topology = &logical;
@@ -3113,6 +3348,15 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         steps.extend(step("802.1X", dot1x_down(phys)));
     }
 
+    // lldpd stoppas medan namnrymderna finns.
+    let c = phys
+        .nodes
+        .iter()
+        .filter(|n| lldp::applies(n) && (dirty(n.id) || sel.lldp.contains(&n.id)))
+        .map(|n| ign(cmd_v(lldp::stop_argv(n.id))))
+        .collect();
+    steps.extend(step("LLDP", c));
+
     // RSTP-tjänsten stoppas före bryggan. Spärren tas bort först efter den,
     // så att portarna inte hinner bli en loop (se nedan).
     let c = t
@@ -3127,8 +3371,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
     let mut c = Vec::new();
     let mut files: Vec<String> = Vec::new();
+    let mut tftp: Vec<String> = Vec::new();
     let (mut any, mut all) = (false, true);
-    for n in t.nodes.iter().filter(|n| has_dhcp(t, n)) {
+    for n in t.nodes.iter().filter(|n| has_dhcp(t, n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.dhcp.contains(&n.id)) {
             all = false;
@@ -3142,6 +3387,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         if !n.ns.dhcp_servers.is_empty() {
             let (pid, leases, log) = dhcp::server_paths(&n.name);
             stop(dhcp::kill_argv, pid, &[leases, log]);
+        }
+        if n.ns.dhcp_servers.iter().any(|s| s.pxe.is_some()) {
+            tftp.push(pxe::node_dir(&n.name));
         }
         if n.ns.dhcp_relay.is_some() {
             let (pid, log) = dhcp::relay_paths(&n.name);
@@ -3170,6 +3418,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             }
         }
     }
+    for d in &tftp {
+        c.push(ign(cmd(&["rm", "-rf", d])));
+    }
     if any && all {
         c.push(ign(cmd(&["rm", "-rf", dhcp::RUN_DIR])));
         c.push(ign(cmd(&["rmdir", dhcp::RUN_PARENT])));
@@ -3183,9 +3434,27 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
     let mut c = Vec::new();
+    // Datorerna slutar lita på labbets CA.
+    if webcert::used(t) {
+        for n in t.nodes.iter().filter(|n| webcert::trusts(n)) {
+            let Some(ns) = n.netns() else { continue };
+            if dirty(n.id) || sel.svc.contains(&n.id) {
+                c.push(ign(cmd(&["rm", "-rf", &webcert::node_ssl_dir(ns)])));
+                c.push(ign(cmd(&["rmdir", &dns::resolv_dir(ns)])));
+            }
+        }
+        if t.nodes
+            .iter()
+            .filter(|n| n.ns.services.iter().any(webcert::enabled))
+            .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
+        {
+            c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
     let mut any = false;
     let mut all = true;
-    for n in t.nodes.iter().filter(|n| has_services(n)) {
+    for n in t.nodes.iter().filter(|n| has_services(n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.svc.contains(&n.id)) {
             all = false;
@@ -3229,7 +3498,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     let mut any = false;
     let mut all = true;
-    for n in t.nodes.iter().filter(|n| vrrp::enabled(n)) {
+    for n in t.nodes.iter().filter(|n| vrrp::enabled(n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.vrrp.contains(&n.id)) {
             all = false;
@@ -3269,7 +3538,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut any = false;
     let mut all = true;
     for side in ["client", "server"] {
-        for n in t.nodes.iter().filter(|n| pppoe::enabled(n)) {
+        for n in t.nodes.iter().filter(|n| pppoe::enabled(n) && t.is_here(n.id)) {
             any = true;
             if !(dirty(n.id) || sel.pppoe.contains(&n.id)) {
                 all = false;
@@ -3302,11 +3571,30 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     }
     steps.extend(step("PPPoE", c));
 
+    // NAT64-översättaren stoppas före namnrymden.
+    let mut c = Vec::new();
+    let mut all = true;
+    let mut any = false;
+    for n in t.nodes.iter().filter(|n| nat64::of(n).is_some()) {
+        any = true;
+        if !dirty(n.id) {
+            all = false;
+            continue;
+        }
+        c.push(ign(cmd_v(nat64::stop_argv(&n.name))));
+        c.push(ign(cmd(&["rm", "-rf", &nat64::node_dir(&n.name)])));
+    }
+    if any && all {
+        c.push(ign(cmd(&["rm", "-rf", nat64::RUN_DIR])));
+        c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+    }
+    steps.extend(step("NAT64", c));
+
     // Routingdemonerna stoppas före namnrymderna, av samma skäl som tjänsterna.
     let mut c = Vec::new();
     let mut any = false;
     let mut all = true;
-    for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
+    for n in t.nodes.iter().filter(|n| frr::enabled(n) && t.is_here(n.id)) {
         any = true;
         if !(dirty(n.id) || sel.frr.contains(&n.id)) {
             all = false;
@@ -3387,7 +3675,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let secured: Vec<&Node> = t
         .nodes
         .iter()
-        .filter(|n| n.kind.is_switch() && !portsecurity::secured_ports(t, n).is_empty())
+        .filter(|n| n.kind.is_switch() && t.is_here(n.id) && !portsecurity::secured_ports(t, n).is_empty())
         .collect();
     if !secured.is_empty() && secured.iter().all(|n| dirty(n.id)) {
         c.push(ign(cmd(&["rm", "-rf", portsecurity::RUN_DIR])));
@@ -3502,7 +3790,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let gone = |e: &Endpoint| dirty(e.node) && t.node(e.node).is_some_and(|n| n.creates_netns());
     // En port i en orörd Open vSwitch måste lösgöras innan kabeln tas bort.
     let ovs_port = |c: &mut Vec<Cmd>, e: &Endpoint, ifname: &str| {
-        if !dirty(e.node) && is_kind(t, e, NodeKind::OvsSwitch) {
+        if !dirty(e.node) && t.is_here(e.node) && is_kind(t, e, NodeKind::OvsSwitch) {
             let sw = &t.node(e.node).unwrap().name;
             c.push(ign(cmd(&["ovs-vsctl", "--if-exists", "del-port", sw, ifname])));
         }
@@ -3510,6 +3798,14 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     for l in phys.links.iter().filter(|l| sel.link(l.id)) {
         match classify(phys, &l.a, &l.b) {
+            LinkKind::Veth(a, b) if crate::machines::cross(phys, l).is_some() => {
+                let (e, peer) = if t.is_here(a.node) { (a, b) } else { (b, a) };
+                let Some(p) = phys.placement(e, peer) else {
+                    continue;
+                };
+                ovs_port(&mut c, e, &p.ifname);
+                c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
+            }
             LinkKind::Veth(a, b) => {
                 let (Some(pa), Some(pb)) = (phys.placement(a, b), phys.placement(b, a)) else {
                     continue;
@@ -3804,6 +4100,9 @@ pub enum ScriptKind {
 /// Ett fristående skript i samma stil som Nordviks `bygg.sh`/`riv.sh`
 /// (rubrik, `set -euo pipefail`, kontroll av root, kommentar per steg).
 pub fn script(t: &Topology, opts: &PlanOptions, kind: ScriptKind) -> String {
+    if crate::machines::used(t) {
+        return "#!/usr/bin/env bash\n# Labbet ligger på flera datorer och går inte att skriva som ett skript.\n# Bygg det med: sudo natlabb apply FIL\necho \"Bygg labbet med natlabb apply; det ligger på flera datorer.\" >&2\nexit 1\n".into();
+    }
     let root = "[[ $EUID -eq 0 ]] || { echo \"Kör med sudo: sudo $0\"; exit 1; }\n";
     let down = teardown_plan(t);
     let mut s = String::from("#!/usr/bin/env bash\n");
@@ -3936,6 +4235,30 @@ mod tests {
         );
         assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
         assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn lldp_startas_om_utan_att_noden_byggs_om() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Pc, "pc1");
+        let b = named(&mut t, NodeKind::Switch, "br1");
+        t.add_link(a, b);
+        let mut on = t.clone();
+        on.node_mut(a).unwrap().lldp = true;
+        let opts = PlanOptions::default();
+        let config = crate::lldp::config(&on, on.node(a).unwrap()).unwrap();
+        let start = crate::lldp::start_argv(&config);
+        for (old, new, want) in [(&t, &on, &start), (&on, &t, &crate::lldp::stop_argv(a))] {
+            let p = diff_plan(old, new, &opts);
+            assert!(p.cmds().any(|c| c.argv == *want), "{:?}", lines(&p));
+            assert!(
+                !lines(&p)
+                    .iter()
+                    .any(|x| x.contains("netns add") || x.contains("netns del")),
+                "{:?}",
+                lines(&p)
+            );
+        }
     }
 
     #[test]
@@ -5736,6 +6059,7 @@ mod tests {
             gateway: "192.168.10.1".into(),
             dns: vec!["9.9.9.9".into()],
             lease_secs: 0,
+            pxe: None,
         }];
         (t, r, pc)
     }
@@ -7018,5 +7342,38 @@ mod tests {
             let rebuilt = p.cmds().any(|c| c.argv.contains(&"del-br".to_string()));
             assert_eq!(rebuilt, userspace);
         }
+    }
+
+    #[test]
+    fn https_skapar_ca_och_tillit_och_bygger_om_vid_andring() {
+        let mut t = Topology::default();
+        let web = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(web).unwrap().name = "web1".into();
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        let l = t.add_link(web, pc);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.node_mut(web).unwrap().ns.services = vec![crate::model::Service::default()];
+        let opts = PlanOptions::default();
+        let text = |p: &Plan| p.cmds().map(|c| c.argv.join(" ")).collect::<Vec<_>>().join("\n");
+        let plain = text(&build_plan(&t, &opts));
+        assert!(!plain.contains("natlabb-lab-pki") && !plain.contains("/etc/netns/pc1/ssl"));
+        let mut tls = t.clone();
+        tls.node_mut(web).unwrap().ns.services[0].https = true;
+        let built = text(&build_plan(&tls, &opts));
+        let pos = |s: &str| built.find(s).unwrap_or_else(|| panic!("{s} saknas"));
+        assert!(pos(crate::webcert::PKI_NAME) < pos("natlabb-trust"));
+        assert!(pos("natlabb-trust") < pos("nginx -c"));
+        let down = text(&teardown_plan(&tls));
+        assert!(down.contains("rm -rf /etc/netns/pc1/ssl") && down.contains("rm -rf /run/natlabb/ca"));
+        // Ett annat certifikat: allt utfärdas om. Ingen ändring: inget.
+        assert!(!text(&diff_plan(&tls, &tls, &opts)).contains(crate::webcert::PKI_NAME));
+        let mut bad = tls.clone();
+        bad.node_mut(web).unwrap().ns.services[0].web_cert = crate::model::WebCert::Expired;
+        let d = text(&diff_plan(&tls, &bad, &opts));
+        assert!(d.contains(crate::webcert::PKI_NAME) && d.contains("natlabb-trust"));
+        // HTTPS av: tilliten tas bort.
+        let d = text(&diff_plan(&tls, &t, &opts));
+        assert!(d.contains("rm -rf /etc/netns/pc1/ssl") && !d.contains(crate::webcert::PKI_NAME));
     }
 }

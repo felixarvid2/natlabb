@@ -51,6 +51,8 @@ pub struct CanvasState {
     pub show_vlans: bool,
     /// Göm tipsraden (för PNG-export).
     pub hide_hints: bool,
+    /// Andra datorer som inte går att nå just nu (se `crate::machines`).
+    pub unreachable: std::collections::HashSet<u32>,
 }
 
 impl Default for CanvasState {
@@ -66,6 +68,7 @@ impl Default for CanvasState {
             show_groups: false,
             show_vlans: false,
             hide_hints: false,
+            unreachable: Default::default(),
         }
     }
 }
@@ -1118,6 +1121,7 @@ pub fn show(
             blocks.push(caption);
             captions.insert(n.id, caption);
         }
+        super::machines_win::paint_tag(&painter, r, z, topo, n, &state.unreachable);
         if n.kind == NodeKind::Container {
             if n.container.existing {
                 // En befintlig container: streckad ram, så den skiljs från en som Nätlabb skapar.
@@ -1489,6 +1493,8 @@ pub fn show(
         );
         painter.galley(title + vec2(-g.size().x / 2.0, 20.0), g, color);
     }
+
+    super::machines_win::paint_legend(&painter, rect, topo, &state.unreachable);
 
     // Verktygstips om problem.
     if let Some(h) = hover

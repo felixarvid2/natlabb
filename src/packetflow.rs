@@ -24,7 +24,9 @@ use anyhow::{Result, bail};
 
 use crate::addressing;
 use crate::inspect::LiveState;
-use crate::model::{FirewallAction, LinkId, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan};
+use crate::model::{
+    Endpoint, FirewallAction, Iface, LinkId, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan,
+};
 use crate::pathtrace::{self, Finding, Hop, Outcome, Problem, Trace, TunnelAction};
 
 pub const BROADCAST_MAC: &str = "ff:ff:ff:ff:ff:ff";
@@ -118,8 +120,10 @@ pub enum Location {
 pub struct EthHdr {
     pub src_mac: String,
     pub dst_mac: String,
-    /// 802.1Q-tagg på kabeln.
+    /// 802.1Q-tagg på kabeln (med QinQ den yttre, 802.1ad).
     pub vlan: Option<u16>,
+    /// Kundens egen tagg innanför den yttre (QinQ).
+    pub cvlan: Option<u16>,
     /// Typen i klartext efter eventuell tagg (0x0800 IPv4, 0x0806 ARP).
     pub ethertype: u16,
 }
@@ -212,6 +216,7 @@ fn vpn_headers(t: &pathtrace::Tunnel, macs: (String, String), inner: Headers) ->
             src_mac: macs.0,
             dst_mac: macs.1,
             vlan: None,
+            cvlan: None,
             ethertype: ETH_IPV4,
         }),
         ip: Some(IpHdr {
@@ -495,6 +500,8 @@ struct Frame {
     dst_mac: String,
     /// Taggen på kabeln just nu.
     tag: Option<u16>,
+    /// Kundens tagg medan ramen går genom operatörsnätet.
+    ctag: Option<u16>,
     payload: Payload,
     encap: Option<Encap>,
     vpn: Option<VpnTunnel>,
@@ -507,6 +514,7 @@ impl Frame {
                 src_mac: self.src_mac.clone(),
                 dst_mac: self.dst_mac.clone(),
                 vlan: tag,
+                cvlan: self.ctag,
                 ethertype: match &self.payload {
                     Payload::Arp(a) if a.target_ip.is_ipv6() => ETH_IPV6,
                     Payload::Arp(_) => ETH_ARP,
@@ -548,6 +556,7 @@ impl Frame {
                     src_mac: src,
                     dst_mac: dst,
                     vlan: None,
+                    cvlan: None,
                     ethertype: ETH_IPV4,
                 }),
                 ip: Some(IpHdr {
@@ -569,6 +578,7 @@ impl Frame {
                     src_mac: src,
                     dst_mac: dst,
                     vlan: None,
+                    cvlan: None,
                     ethertype: ETH_IPV4,
                 }),
                 ip: Some(IpHdr {
@@ -603,6 +613,8 @@ enum PortMode {
     /// VLAN-hantering, ramen går som den är.
     Bridge,
     Access(u16),
+    /// Kundport på en operatörsswitch (QinQ): allt får det yttre VLAN:et.
+    Tunnel(u16),
     Trunk(Vec<u16>),
     /// Trunk i en Linuxbrygga med ett otaggat (native) VLAN.
     TrunkNative {
@@ -629,6 +641,7 @@ fn ingress_dom(mode: &PortMode, wire: Option<u16>) -> std::result::Result<Option
             )),
             None => Ok(Some(*v)),
         },
+        PortMode::Tunnel(v) => Ok(Some(*v)),
         PortMode::Trunk(ids) => match wire {
             Some(t) if !ids.contains(&t) => Err(format!(
                 "VLAN {t} är inte tillåtet på trunken (tillåtna: {})",
@@ -650,7 +663,7 @@ fn ingress_dom(mode: &PortMode, wire: Option<u16>) -> std::result::Result<Option
 
 fn egress_tag(mode: &PortMode, dom: Option<u16>) -> std::result::Result<Option<u16>, String> {
     match mode {
-        PortMode::Access(v) => {
+        PortMode::Access(v) | PortMode::Tunnel(v) => {
             if dom == Some(*v) {
                 Ok(None)
             } else {
@@ -726,8 +739,9 @@ fn chain(t: &Topology, start: NodeId, links: &[LinkId]) -> (Vec<Seg>, NodeId) {
         let Some(l) = t.link(id) else { continue };
         if l.a.node != cur && l.b.node != cur {
             let has_vx = |n: NodeId| {
-                t.node(n)
-                    .is_some_and(|x| !x.switch.vxlans.is_empty() || !x.ns.vxlans.is_empty())
+                t.node(n).is_some_and(|x| {
+                    !x.switch.vxlans.is_empty() || !x.ns.vxlans.is_empty() || crate::evpn::of(x).is_some()
+                })
             };
             let exit = if has_vx(l.a.node) || !has_vx(l.b.node) {
                 l.a.node
@@ -819,6 +833,14 @@ impl<'a> Sim<'a> {
     }
 
     fn make_end(&mut self, node: NodeId, link: LinkId, hint: &str) -> End {
+        // EVPN:s anycast-gateway finns inte på kabeln och har samma MAC överallt.
+        if let Some((addrs, mac)) = crate::evpn_gw::end_of(self.t, node, hint) {
+            return End {
+                vid: None,
+                addrs,
+                mac,
+            };
+        }
         let parent = kernel_ifname(self.t, link, node);
         let vid = hint
             .rsplit_once('.')
@@ -854,7 +876,19 @@ impl<'a> Sim<'a> {
 
     fn port_of(&self, node: NodeId, link: LinkId) -> Port {
         let name = kernel_ifname(self.t, link, node);
+        let qinq = self.t.node(node).is_some_and(crate::qinq::applies);
         let mode = match (self.t.node(node).map(|n| n.kind), endpoint(self.t, link, node)) {
+            (
+                _,
+                Some(Endpoint {
+                    iface:
+                        Iface {
+                            vlan: VlanMode::Access(v),
+                            ..
+                        },
+                    ..
+                }),
+            ) if qinq => PortMode::Tunnel(*v),
             (Some(NodeKind::Switch), None) => PortMode::Bridge,
             (Some(NodeKind::Switch), Some(ep)) => match &ep.iface.vlan {
                 VlanMode::Access(v) => PortMode::Access(*v),
@@ -963,6 +997,13 @@ impl<'a> Sim<'a> {
                 " Porten {} är access i VLAN {v}, så ramen hör till VLAN {v}.",
                 inp.name
             ),
+            PortMode::Tunnel(v) => format!(
+                " Porten {} är en kundport (QinQ): ramen{} hör till det yttre VLAN {v}.",
+                inp.name,
+                f.tag
+                    .map(|c| format!(" med kundens egen tagg VLAN {c}"))
+                    .unwrap_or_default()
+            ),
             PortMode::TrunkNative { native, .. } if f.tag.is_none() => format!(
                 " Porten {} har VLAN {native} otaggat, så ramen hör till VLAN {native}.",
                 inp.name
@@ -1056,33 +1097,64 @@ impl<'a> Sim<'a> {
             s.mac_table_after = Some((node, self.table(node)));
             self.push(s);
         }
+        // En kundports tagg sparas undan: operatören behandlar den som last.
+        if matches!(inp.mode, PortMode::Tunnel(_)) {
+            f.ctag = f.tag.take();
+        }
+        let to_customer = matches!(out.mode, PortMode::Tunnel(_));
         if f.tag.is_none() && tag_out.is_some() {
             f.tag = tag_out;
             let v = tag_out.unwrap_or(0);
+            let text = match (f.ctag, matches!(inp.mode, PortMode::Tunnel(_))) {
+                (Some(c), true) => format!(
+                    "{name} lägger på den yttre 802.1ad-taggen VLAN {v} utanpå kundens tagg VLAN {c} när ramen går ut på trunken {}.",
+                    out.name
+                ),
+                (None, true) => format!(
+                    "{name} lägger på den yttre 802.1ad-taggen VLAN {v} när ramen går ut på trunken {}.",
+                    out.name
+                ),
+                _ => format!(
+                    "{name} lägger på 802.1Q-taggen VLAN {v} när ramen går ut på trunken {} (taggen ligger mellan MAC-adresserna och typfältet).",
+                    out.name
+                ),
+            };
             self.push(Step::new(
                 StepKind::VlanTag,
                 at,
                 Layer::L2,
                 f.wire_headers(None),
-                format!(
-                    "{name} lägger på 802.1Q-taggen VLAN {v} när ramen går ut på trunken {} (taggen ligger mellan MAC-adresserna och typfältet).",
-                    out.name
-                ),
+                text,
             ));
         } else if f.tag.is_some() && tag_out.is_none() {
             f.tag = None;
+            let text = if to_customer {
+                f.tag = f.ctag.take();
+                format!(
+                    "{name} tar bort den yttre 802.1ad-taggen när ramen går ut på kundporten {}{}.",
+                    out.name,
+                    f.tag
+                        .map(|c| format!("; kundens tagg VLAN {c} följer med"))
+                        .unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "{name} tar bort 802.1Q-taggen när ramen går ut på {} (porten skickar otaggat).",
+                    out.name
+                )
+            };
             self.push(Step::new(
                 StepKind::VlanUntag,
                 at,
                 Layer::L2,
                 f.wire_headers(None),
-                format!(
-                    "{name} tar bort 802.1Q-taggen när ramen går ut på {} (porten skickar otaggat).",
-                    out.name
-                ),
+                text,
             ));
         } else {
             f.tag = tag_out;
+            if to_customer {
+                f.tag = f.ctag.take();
+            }
         }
         Ok(())
     }
@@ -1373,7 +1445,25 @@ impl<'a> Sim<'a> {
                 if let Some(d) = nat.dst {
                     pkt.dst = d;
                 }
-                if pkt.src != old_src && !pkt.req && nat.port != 0 {
+                if pkt.dst.is_ipv6() != old_dst.is_ipv6() {
+                    let back = if pkt.req { "" } else { " tillbaka" };
+                    let (from, to) = if old_dst.is_ipv6() {
+                        ("IPv6", "IPv4")
+                    } else {
+                        ("IPv4", "IPv6")
+                    };
+                    self.push(Step::new(
+                        StepKind::Nat,
+                        Location::Node(cur),
+                        Layer::L3,
+                        self.icmp_headers(pkt, None),
+                        format!(
+                            "{cname} översätter{back} (NAT64): {from}-paketet {old_src} -> {old_dst} blir \
+                             {to}-paketet {} -> {}.",
+                            pkt.src, pkt.dst
+                        ),
+                    ));
+                } else if pkt.src != old_src && !pkt.req && nat.port != 0 {
                     self.push(Step::new(
                         StepKind::Nat,
                         Location::Node(cur),
@@ -1475,6 +1565,7 @@ impl<'a> Sim<'a> {
                             src_mac: end.mac.clone(),
                             dst_mac: resolve_mac(nh),
                             tag: end.vid,
+                            ctag: None,
                             payload: Payload::Arp(arp),
                             encap: None,
                             vpn: None,
@@ -1607,6 +1698,7 @@ impl<'a> Sim<'a> {
                     src_mac: me.mac.clone(),
                     dst_mac: resolve_mac(nh),
                     tag: me.vid,
+                    ctag: None,
                     payload: Payload::Arp(ArpHdr {
                         op: 1,
                         sender_ip: my_ip,
@@ -1629,6 +1721,7 @@ impl<'a> Sim<'a> {
                     src_mac: nx.mac.clone(),
                     dst_mac: me.mac.clone(),
                     tag: nx.vid,
+                    ctag: None,
                     payload: Payload::Arp(ArpHdr {
                         op: 2,
                         sender_ip: nh,
@@ -1673,6 +1766,7 @@ impl<'a> Sim<'a> {
                 src_mac: me.mac.clone(),
                 dst_mac: nx.mac.clone(),
                 tag: me.vid,
+                ctag: None,
                 payload: Payload::Icmp { ip, icmp },
                 encap: None,
                 vpn: None,
@@ -2072,6 +2166,10 @@ pub fn parse_tcpdump_line(line: &str) -> Option<CapturedFrame> {
         let end = r.find(|c: char| !c.is_ascii_digit())?;
         r[..end].parse::<u16>().ok()
     });
+    // Med QinQ visar tcpdump den yttre taggen först och kundens efter den.
+    let cvlan = after(rest, "vlan ")
+        .and_then(|r| after(r, "vlan "))
+        .and_then(|r| r[..r.find(|c: char| !c.is_ascii_digit())?].parse::<u16>().ok());
     // Efter längdfältet kommer innehållet.
     let body = rest.split_once("length ").map(|(_, r)| r)?;
     let body = body.split_once(": ").map(|(_, r)| r).unwrap_or(body);
@@ -2079,6 +2177,7 @@ pub fn parse_tcpdump_line(line: &str) -> Option<CapturedFrame> {
         src_mac,
         dst_mac,
         vlan,
+        cvlan,
         ethertype: ETH_IPV4,
     };
     let mut h = Headers {

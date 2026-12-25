@@ -67,9 +67,30 @@ pub struct Preview {
     pub risks: Vec<Risk>,
     /// Ska användaren bekräfta uttryckligen innan det körs?
     pub needs_confirmation: bool,
+    /// Datorerna i ett labb som ligger på flera, för att märka kommandona.
+    pub machine_names: Vec<(u32, String)>,
 }
 
 impl Preview {
+    /// Kommandona i `cmds` som rader, med en kommentar där datorn byter.
+    pub fn command_lines<'a>(&self, cmds: impl Iterator<Item = &'a Cmd>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = None;
+        for c in cmds {
+            if !self.machine_names.is_empty() && c.machine != at {
+                at = c.machine;
+                let name = self
+                    .machine_names
+                    .iter()
+                    .find(|(m, _)| Some(*m) == at)
+                    .map_or("den här datorn", |(_, n)| n.as_str());
+                out.push(format!("# på {name}"));
+            }
+            out.push(format!("$ {}", plan::cmd_line(&c.argv)));
+        }
+        out
+    }
+
     /// Högsta risknivån, `None` utan risker.
     pub fn max_risk(&self) -> Option<RiskLevel> {
         self.risks.iter().map(|r| r.level).max()
@@ -127,8 +148,8 @@ impl Preview {
             s.push_str("Kommandon:\n");
             for (si, st) in self.plan.steps.iter().enumerate() {
                 s.push_str(&format!("  # {}. {}\n", si + 1, st.title));
-                for c in &st.cmds {
-                    s.push_str(&format!("  $ {}\n", plan::cmd_line(&c.argv)));
+                for line in self.command_lines(st.cmds.iter()) {
+                    s.push_str(&format!("  {line}\n"));
                 }
             }
             s.push('\n');
@@ -177,6 +198,7 @@ pub fn preview_with(
                 .or_else(|| crate::frr::start_line(&c.argv))
                 .or_else(|| crate::vrrp::start_line(&c.argv))
                 .or_else(|| crate::pppoe::start_line(&c.argv))
+                .or_else(|| crate::nat64::start_line(&c.argv))
                 .or_else(|| crate::wifi::start_line(&c.argv))
         })
         .collect();
@@ -268,6 +290,12 @@ pub fn preview_with(
         || !deletes.is_empty()
         || changes.iter().any(|c| c.detail == "byggs om");
     Preview {
+        machine_names: desired
+            .machines
+            .iter()
+            .chain(current.iter().flat_map(|c| &c.machines))
+            .map(|m| (m.id, m.name.clone()))
+            .collect(),
         plan,
         creates,
         changes,

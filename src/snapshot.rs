@@ -82,10 +82,19 @@ pub struct NodeState {
     /// `"VNI 110: VTEP 10.255.0.12"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub evpn: BTreeSet<String>,
+    /// NAT64: om översättaren kör och vilka IPv6-datorer som har en adress.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub nat64: BTreeSet<String>,
     /// Multicast: snoopade grupper på switchar, och PIM-grannar, RP och
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub multicast: BTreeSet<String>,
+    /// MSTP: `"instans port roll läge"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub mst: BTreeSet<String>,
+    /// LLDP-grannarna: `"port: namn port"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lldp: BTreeSet<String>,
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
@@ -423,6 +432,17 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
         }
         found |= !s.missing && (n.netns().is_some() || n.kind.is_switch() || !s.ifaces.is_empty());
         if !s.missing
+            && crate::nat64::of(n).is_some()
+            && let Ok(out) = run(&crate::nat64::show_argv(&n.name))
+        {
+            let live = crate::nat64::parse_show(&out);
+            let state = if live.running { "kör" } else { "stoppad" };
+            s.nat64.insert(format!("NAT64 {state}"));
+            for (v6, v4) in live.mappings {
+                s.nat64.insert(format!("{v6} är {v4}"));
+            }
+        }
+        if !s.missing
             && crate::evpn::of(n).is_some()
             && let Ok(out) = run(&crate::evpn::show_argv(&n.name))
         {
@@ -450,6 +470,27 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             s.multicast.extend(p.rp.iter().map(|x| format!("RP {x}")));
             s.multicast
                 .extend(p.groups.iter().map(|x| format!("IGMP-grupp {x}")));
+        }
+        if !s.missing
+            && n.switch.mstp.is_some()
+            && crate::rstpd::applies(n)
+            && let Ok(out) = run(&crate::rstpd::show_argv(n.id))
+        {
+            for i in crate::rstpd::parse_instances(&out) {
+                s.mst.extend(
+                    i.ports
+                        .iter()
+                        .map(|(port, role, state)| format!("{} {port} {role} {state}", i.id)),
+                );
+            }
+        }
+        if !s.missing
+            && crate::lldp::applies(n)
+            && let Ok(out) = run(&crate::lldp::show_argv(n.id))
+            && let Some(seen) = crate::lldp::parse_neighbors(&out)
+        {
+            s.lldp
+                .extend(seen.iter().map(|x| format!("{}: {} {}", x.local, x.name, x.port)));
         }
         if !s.missing && n.switch.multicast.is_some() && n.kind.is_switch() {
             let read = |a: &[String]| run(a).ok();
@@ -1117,6 +1158,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         for l in rules_lines("Open vSwitch-flöden", x.flows.iter(), y.flows.iter(), &oa, &ob) {
             d.add(name, l);
         }
+        for gone in x.nat64.difference(&y.nat64) {
+            d.add(name, format!("NAT64 borta: {gone}"));
+        }
+        for new in y.nat64.difference(&x.nat64) {
+            d.add(name, format!("NAT64 ny: {new}"));
+        }
         for gone in x.evpn.difference(&y.evpn) {
             d.add(name, format!("EVPN borta: {gone}"));
         }
@@ -1128,6 +1175,18 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.multicast.difference(&x.multicast) {
             d.add(name, format!("Multicast ny: {new}"));
+        }
+        for gone in x.mst.difference(&y.mst) {
+            d.add(name, format!("MSTP förut: instans {gone}"));
+        }
+        for new in y.mst.difference(&x.mst) {
+            d.add(name, format!("MSTP nu: instans {new}"));
+        }
+        for gone in x.lldp.difference(&y.lldp) {
+            d.add(name, format!("LLDP-granne borta: {gone}"));
+        }
+        for new in y.lldp.difference(&x.lldp) {
+            d.add(name, format!("LLDP-granne ny: {new}"));
         }
         for gone in x.isis.difference(&y.isis) {
             d.add(name, format!("IS-IS-granne borta: {gone}"));

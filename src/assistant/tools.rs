@@ -157,6 +157,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_import_cisco" => "Importerar Cisco-konfiguration".into(),
         "natlabb_snapshot_save" => format!("Sparar ögonblicksbilden {}", s("name")),
         "natlabb_snapshot_list" => "Listar ögonblicksbilderna".into(),
+        "natlabb_list_machines" => "Listar datorerna".into(),
         "natlabb_snapshot_diff" => format!("Jämför med ögonblicksbilden {}", s("a")),
         "natlabb_snapshot_restore" => format!("Återställer ögonblicksbilden {}", s("name")),
         other => format!("Kör {other}"),

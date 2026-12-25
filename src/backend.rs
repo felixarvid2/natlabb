@@ -96,6 +96,8 @@ pub enum ApplyMode {
 pub struct CmdRecord {
     pub pos: Pos,
     pub argv: Vec<String>,
+    /// Datorn kommandot kördes på, se `Cmd::machine`.
+    pub machine: Option<u32>,
     pub res: Option<Resource>,
     /// Fler resurser kommandot skapade (andra änden av ett veth-par).
     pub also: Vec<Resource>,
@@ -549,6 +551,8 @@ pub struct TeardownResult {
     pub skipped: Vec<Skipped>,
     pub failures: Vec<Failure>,
     pub journal_path: Option<PathBuf>,
+    /// Datorer som inte gick att nå: deras delar ligger kvar.
+    pub unreachable: Vec<String>,
 }
 
 impl TeardownResult {
@@ -701,7 +705,11 @@ impl Engine {
 
     /// (lyckades, text att visa).
     fn exec(&self, c: &Cmd) -> (bool, String) {
-        match (self.runner)(c) {
+        Self::judge((self.runner)(c))
+    }
+
+    fn judge(result: Result<Output>) -> (bool, String) {
+        match result {
             Ok(o) => {
                 let mut text = o.stderr.trim().to_string();
                 if text.is_empty() {
@@ -761,13 +769,36 @@ impl Engine {
             .as_ref()
             .and_then(|j| j.path().map(|p| p.to_path_buf()));
         let mut index = 0;
+        // Svarar inte någon av de andra datorerna ändras ingenting.
+        if let Err(((si, ci), e)) = crate::machines::preflight(&self.runner, plan) {
+            let c = &plan.steps[si].cmds[ci];
+            r.failed_at = Some((si, ci, e.clone()));
+            r.failures.push(Failure {
+                pos: Pos { step: si, cmd: ci },
+                step_title: plan.steps[si].title.clone(),
+                argv: c.argv.clone(),
+                res: c.res.clone(),
+                stderr: e,
+            });
+            if let Some(j) = &mut self.journal {
+                j.end_run(false);
+            }
+            return r;
+        }
         'outer: for (si, step) in plan.steps.iter().enumerate() {
+            // Datorerna arbetar samtidigt med det som inte beror på varandra.
+            let stop = mode != ApplyMode::ContinueOnError;
+            let mut early = (Pos { step: si, cmd: 0 } >= from)
+                .then(|| crate::machines::parallel(&self.runner, step, stop))
+                .flatten();
+            let mut failed = false;
             for (ci, c) in step.cmds.iter().enumerate() {
                 let pos = Pos { step: si, cmd: ci };
                 index += 1;
                 let rec = |output: String| CmdRecord {
                     pos,
                     argv: c.argv.clone(),
+                    machine: c.machine,
                     res: c.res.clone(),
                     also: c.also.clone(),
                     effect: c.effect,
@@ -785,7 +816,14 @@ impl Engine {
                     total,
                     line: plan::cmd_line(&c.argv),
                 });
-                let (ok, text) = self.exec(c);
+                let (ok, text) = match &mut early {
+                    Some(done) => match done[ci].take() {
+                        Some(result) => Self::judge(result),
+                        // Ett tidigare kommando på samma dator misslyckades.
+                        None => continue,
+                    },
+                    None => self.exec(c),
+                };
                 r.ran_delete |= c.effect == Effect::Delete;
                 if ok {
                     self.log(run, Phase::Apply, pos, c, &c.argv, Status::Ok);
@@ -830,9 +868,16 @@ impl Engine {
                         stderr: text,
                     });
                     if mode != ApplyMode::ContinueOnError {
-                        break 'outer;
+                        // Det som redan körts samtidigt räknas med, så att det ångras.
+                        if early.is_none() {
+                            break 'outer;
+                        }
+                        failed = true;
                     }
                 }
+            }
+            if failed {
+                break;
             }
         }
         r.ok = r.failures.is_empty();
@@ -857,6 +902,7 @@ impl Engine {
         for d in todo {
             let argv = d.undo.clone().unwrap();
             let uc = Cmd {
+                machine: d.machine,
                 res: d.res.clone(),
                 also: d.also.clone(),
                 effect: d.effect,
@@ -920,15 +966,24 @@ impl Engine {
 
     fn owners(&self, t: &Topology) -> Owners {
         let owned = self.journal.as_ref().map(|j| j.owned()).unwrap_or_default();
+        if crate::machines::used(t) {
+            return crate::machines::owners(&self.runner, t, owned);
+        }
         collect_owners(&*self.runner, &netns_of(t), owned)
     }
 
     fn teardown(&mut self, t: &Topology, force: bool) -> TeardownResult {
         let full = plan::teardown_plan(t);
-        let owners = self.owners(t);
-        let (plan, skipped) = filter_teardown(&full, &owners, force);
+        let (plan, skipped, unreachable) = if crate::machines::used(t) {
+            let owned = self.journal.as_ref().map(|j| j.owned()).unwrap_or_default();
+            crate::machines::filter(&self.runner, &full, t, &owned, force)
+        } else {
+            let (plan, skipped) = filter_teardown(&full, &self.owners(t), force);
+            (plan, skipped, Vec::new())
+        };
         let mut res = TeardownResult {
             skipped,
+            unreachable,
             journal_path: self
                 .journal
                 .as_ref()
@@ -1000,7 +1055,7 @@ impl Engine {
                 }
             }
         }
-        res.ok = res.failures.is_empty();
+        res.ok = res.failures.is_empty() && res.unreachable.is_empty();
         if let Some(j) = &mut self.journal {
             j.end_run(res.ok);
         }
@@ -1628,6 +1683,7 @@ mod tests {
             gateway: String::new(),
             dns: vec![],
             lease_secs: 0,
+            pxe: None,
         }];
         let l = t.links[1].id;
         t.link_mut(l).unwrap().b.iface.dhcp = true;

@@ -151,6 +151,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme) {
         v.selection.stroke = Stroke::new(1.5, accent);
         v.hyperlink_color = accent;
         v.warn_fg_color = pick(rgb(255, 198, 104), rgb(145, 80, 5));
+        v.error_fg_color = pick(rgb(235, 110, 110), rgb(180, 35, 35));
         v.widgets.noninteractive.fg_stroke.color = text;
         v.widgets.noninteractive.bg_stroke = v.window_stroke;
         let button = pick(rgb(40, 53, 72), rgb(240, 244, 249));

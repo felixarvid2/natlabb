@@ -67,6 +67,11 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Datorerna i ett labb på flera datorer.
+    Machines {
+        #[command(subcommand)]
+        cmd: MachinesCmd,
+    },
     /// Visa journalen över de senaste körningarna för topologin (byggen, uppdateringar, nedrivningar).
     Journal {
         file: PathBuf,
@@ -344,6 +349,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: startar och stoppar `lldpd` och läser grannarna.
+    #[command(hide = true)]
+    Lldp {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: tjänsten för DHCP snooping och ARP-inspektion.
     #[command(hide = true)]
     Snoopd {
@@ -502,6 +513,14 @@ enum DataCmd {
 
 /// Kommandon för containrar (Docker och Podman).
 #[derive(Subcommand)]
+enum MachinesCmd {
+    /// Visa datorerna och vad som ligger på dem.
+    List { file: PathBuf },
+    /// Anslut till varje dator med ssh och sudo och kontrollera att versionen är densamma.
+    Check { file: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum ContainerCmd {
     /// Lista containrarna som Docker och Podman har (kräver root, som bygget).
     /// Kolumnen NATLABB visar märket på containrar som Nätlabb skapat.
@@ -533,7 +552,9 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 mod natlabb_cli {
-    use super::{AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, SnapshotCmd, UppdragCmd};
+    use super::{
+        AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, MachinesCmd, SnapshotCmd, UppdragCmd,
+    };
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
     use natlabb::model::Topology;
@@ -640,6 +661,89 @@ mod natlabb_cli {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
+    /// En körare för labbet: den här datorns kommandon körs här, de andra
+    /// datorernas genom `ssh`.
+    fn runner_for(topos: &[&Topology]) -> natlabb::backend::Runner {
+        natlabb::machines::runner(topos, local_runner())
+    }
+
+    /// Vissa kommandon kör bara på den här datorn; i ett delat labb finns de i
+    /// programmets fönster.
+    fn only_here(t: &Topology, what: &str) -> anyhow::Result<()> {
+        if natlabb::machines::used(t) {
+            bail!("{what} på kommandoraden går inte när labbet ligger på flera datorer.");
+        }
+        Ok(())
+    }
+
+    /// Som [`local_run`], men frågorna går till nodens dator.
+    fn run_in(t: &Topology) -> impl Fn(&[String]) -> anyhow::Result<String> + use<> {
+        let run = runner_for(&[t]);
+        move |argv: &[String]| {
+            let o = run(&natlabb::plan::Cmd::read(argv.to_vec()))?;
+            if !o.ok() {
+                bail!("{}", o.stderr.trim());
+            }
+            Ok(o.stdout)
+        }
+    }
+
+    fn machines_cmd(cmd: MachinesCmd) -> anyhow::Result<()> {
+        use natlabb::machines::{self, LOCAL};
+        match cmd {
+            MachinesCmd::List { file } => {
+                let t = Topology::load(&file)?;
+                for m in std::iter::once(LOCAL).chain(t.machines.iter().map(|m| m.id)) {
+                    let nodes: Vec<&str> = t
+                        .nodes
+                        .iter()
+                        .filter(|n| n.machine.unwrap_or(LOCAL) == m)
+                        .map(|n| n.name.as_str())
+                        .collect();
+                    let at = t.machines.iter().find(|x| x.id == m);
+                    println!(
+                        "{}: adress {}, ssh {}, noder: {}",
+                        machines::name_of(&t, m),
+                        at.map_or(t.local_address.as_str(), |x| x.address.as_str()),
+                        at.map_or("-", |x| x.ssh.as_str()),
+                        if nodes.is_empty() {
+                            "inga".to_string()
+                        } else {
+                            nodes.join(", ")
+                        }
+                    );
+                }
+                Ok(())
+            }
+            MachinesCmd::Check { file } => {
+                let t = Topology::load(&file)?;
+                if t.machines.is_empty() {
+                    println!("Labbet har inga andra datorer.");
+                    return Ok(());
+                }
+                let fleet = machines::Fleet::new(&[&t]);
+                let mut failed = 0;
+                for m in &t.machines {
+                    match fleet.connect(m.id) {
+                        Ok(_) => println!(
+                            "{}: svarar, samma version ({}).",
+                            m.name,
+                            env!("CARGO_PKG_VERSION")
+                        ),
+                        Err(e) => {
+                            failed += 1;
+                            println!("{e}");
+                        }
+                    }
+                }
+                if failed > 0 {
+                    bail!("{failed} dator(er) går inte att använda");
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn is_root() -> bool {
         unsafe { libc::geteuid() == 0 }
     }
@@ -648,7 +752,7 @@ mod natlabb_cli {
         if !is_root() {
             bail!("Kör med sudo för att läsa det byggda nätet: sudo natlabb ... --live");
         }
-        let live = natlabb::inspect::collect(t, &local_run);
+        let live = natlabb::inspect::collect(t, &run_in(t));
         if !live.missing_ns.is_empty() {
             eprintln!(
                 "Obs: nätet är inte (helt) byggt; namnrymder som saknas: {}",
@@ -819,7 +923,7 @@ mod natlabb_cli {
             );
         }
         if is_root() {
-            let live = natlabb::inspect::collect(&t, &local_run);
+            let live = natlabb::inspect::collect(&t, &run_in(&t));
             let key = node.netns().unwrap_or("");
             if let Some(ns) = live.ns.get(key)
                 && !ns.routes.is_empty()
@@ -848,7 +952,7 @@ mod natlabb_cli {
                 file.display()
             );
         }
-        let out = local_run(&natlabb::inspect::fdb_argv(node))
+        let out = run_in(&t)(&natlabb::inspect::fdb_argv(node))
             .context("kunde inte läsa MAC-tabellen (är nätet byggt?)")?;
         let fdb = natlabb::inspect::parse_fdb(node, &out)?;
         if fdb.is_empty() {
@@ -1206,6 +1310,7 @@ mod natlabb_cli {
                     bail!("Kör med sudo: sudo natlabb speedtest FIL --fran A --till B");
                 }
                 let t = Topology::load(&file)?;
+                only_here(&t, "Hastighetstestet")?;
                 let never = std::sync::atomic::AtomicBool::new(false);
                 let r = speedtest::test(&speedtest::run_local, &t, &from, &to, &options, &never, &|p| {
                     eprintln!("{p}...")
@@ -1220,6 +1325,9 @@ mod natlabb_cli {
             }
             Command::Script { file, teardown, sudo } => {
                 let t = Topology::load(&file)?;
+                if natlabb::machines::used(&t) {
+                    bail!("labbet ligger på flera datorer och går inte att skriva som ett skript");
+                }
                 let p = if teardown {
                     plan::teardown_plan(&t)
                 } else {
@@ -1259,6 +1367,7 @@ mod natlabb_cli {
                 apply(&file, dry_run, keep_on_error, resume, old, yes)
             }
             Command::Teardown { file, force, dry_run } => teardown(&file, force, dry_run),
+            Command::Machines { cmd } => machines_cmd(cmd),
             Command::Journal { file, last, details } => journal_cmd(&file, last, details),
             Command::Report { file, out } => report(&file, out),
             Command::Snapshot { cmd } => snapshot_cmd(cmd),
@@ -1351,6 +1460,7 @@ mod natlabb_cli {
                 build,
                 yes,
             } => {
+                only_here(&Topology::load(&file)?, "Kommandoraden i en enhet")?;
                 let mut apply_from =
                     |old: &Topology| apply(&file, false, false, false, Some(old.clone()), yes);
                 natlabb::ios_shell::run(
@@ -1381,6 +1491,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
             Command::Multicast {
                 file,
@@ -1397,6 +1508,7 @@ mod natlabb_cli {
                     bail!("Kör med sudo: sudo natlabb multicast FIL --fran A --till B");
                 }
                 let t = Topology::load(&file)?;
+                only_here(&t, "Multicastprovet")?;
                 let options = stream::Options { group, pps, seconds };
                 let never = std::sync::atomic::AtomicBool::new(false);
                 let r = stream::test(
@@ -1438,6 +1550,7 @@ mod natlabb_cli {
     ) -> anyhow::Result<()> {
         use natlabb::faulttest;
         let t = load_checked(file)?;
+        only_here(&t, "Feltestet")?;
         if fel.is_empty() {
             println!("Fel som går att prova (--fel):");
             for f in faulttest::choices(&t) {
@@ -1573,7 +1686,9 @@ mod natlabb_cli {
             if !is_root() {
                 bail!("Kör med sudo för att läsa av datorn: sudo natlabb plan FIL --live");
             }
-            let b = LinuxBackend::new(local_runner(), Some(journal_of(file)));
+            let mut topos = vec![&t];
+            topos.extend(old.as_ref());
+            let b = LinuxBackend::new(runner_for(&topos), Some(journal_of(file)));
             (Some(b.inspect(&t)), Some(b.owners(&t)))
         } else {
             (None, None)
@@ -1624,7 +1739,9 @@ mod natlabb_cli {
             bail!("Kör med sudo: sudo natlabb apply FIL");
         }
         let opts = options_for(file);
-        let owners = (!dry_run).then(|| LinuxBackend::new(local_runner(), Some(journal_of(file))).owners(&t));
+        let topos: Vec<&Topology> = std::iter::once(&t).chain(old.as_ref()).collect();
+        let owners =
+            (!dry_run).then(|| LinuxBackend::new(runner_for(&topos), Some(journal_of(file))).owners(&t));
         let p = preview::preview(old.as_ref(), &t, &opts, None, owners.as_ref());
         let mode = if keep {
             ApplyMode::StopAndKeep
@@ -1650,7 +1767,7 @@ mod natlabb_cli {
             println!("Torrkörning: {} kommandon, inget kördes.", r.done.len());
             return Ok(());
         }
-        let mut backend = LinuxBackend::new(local_runner(), Some(journal_of(file)));
+        let mut backend = LinuxBackend::new(runner_for(&topos), Some(journal_of(file)));
         let mut from_pos = Pos::default();
         if resume {
             let run = backend
@@ -1809,7 +1926,7 @@ mod natlabb_cli {
             eprintln!("Obs: utan sudo tas bara ritningen med, inte nätets läge.");
             return None;
         }
-        let live = natlabb::snapshot::collect_live(t, &local_run);
+        let live = natlabb::snapshot::collect_live(t, &run_in(t));
         if live.is_none() {
             eprintln!("Obs: nätet är inte byggt; bara ritningen tas med.");
         }
@@ -1978,10 +2095,16 @@ mod natlabb_cli {
             bail!("Kör med sudo: sudo natlabb teardown FIL");
         }
         let _ = dry_run;
-        let mut backend = LinuxBackend::new(local_runner(), Some(journal_of(file)));
+        let mut backend = LinuxBackend::new(runner_for(&[&t]), Some(journal_of(file)));
         if dry_run {
-            let owners = backend.owners(&t);
-            let (p, skipped) = backend_filter(&t, &owners, force);
+            let (p, skipped) = if natlabb::machines::used(&t) {
+                let owned = journal_of(file).owned();
+                let full = plan::teardown_plan(&t);
+                let (p, skipped, _) = natlabb::machines::filter(&runner_for(&[&t]), &full, &t, &owned, force);
+                (p, skipped)
+            } else {
+                backend_filter(&t, &backend.owners(&t), force)
+            };
             for c in p.cmds() {
                 println!("$ {}", plan::cmd_line(&c.argv));
             }

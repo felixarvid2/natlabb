@@ -84,6 +84,14 @@ pub enum PimSet {
     Config(crate::pim::Pim),
 }
 
+/// Värdet för `nat64` i `set_device`: `false` stänger av, annars inställningarna.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Nat64Set {
+    Off(bool),
+    Config(crate::nat64::Nat64),
+}
+
 /// Värdet för `multicast` i `set_device` på en switch.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -119,6 +127,13 @@ pub enum Edit {
     RenameDevice {
         name: String,
         new_name: String,
+    },
+    /// Flytta en enhet till en av datorerna i listan (`None` eller tom text:
+    /// den här datorn). Datorer och deras ssh-mål läggs bara till av användaren.
+    AssignMachine {
+        name: String,
+        #[serde(default)]
+        machine: Option<String>,
     },
     /// Dra en kabel. Gränssnittsnamnen väljs automatiskt om de saknas.
     Connect {
@@ -221,6 +236,13 @@ pub enum Edit {
         name: String,
         stp: Option<bool>,
         rstp: Option<bool>,
+        /// MSTP med region och instanser (slår på RSTP). Utan region och
+        /// instanser stängs det av.
+        #[serde(default)]
+        mstp: Option<crate::mstp::Mstp>,
+        /// QinQ (802.1ad): operatörsswitch med kundportar.
+        #[serde(default)]
+        qinq: Option<bool>,
         /// 0-61440 i steg om 4096.
         priority: Option<u16>,
         /// Sekunder, 4-30. 0 = standard (15).
@@ -255,6 +277,9 @@ pub enum Edit {
         /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
         /// tom `loopback` stänger av.
         evpn: Option<crate::evpn::Evpn>,
+        /// LLDP (grannupptäckt) på enheten.
+        #[serde(default)]
+        lldp: Option<bool>,
         /// PIM-SM på en router (IPv4). `false` stänger av.
         pim: Option<PimSet>,
         /// IGMP snooping på en switch. `false` tar bort inställningen.
@@ -277,6 +302,10 @@ pub enum Edit {
         /// Bara för en nod med egen namnrymd: maskering av IPv6 (NAT66) ut
         /// genom `nat_iface`.
         nat66: Option<bool>,
+        /// NAT64 på en router (IPv6-datorer når IPv4). `false` stänger av.
+        nat64: Option<Nat64Set>,
+        /// DNS64-prefixet för en Bind9-server (tom = av).
+        service_dns64: Option<String>,
         /// Bara för en nod med egen namnrymd: portvidarebefordran, som
         /// `"WAN-port:protokoll:intern adress:intern port"` (t.ex.
         /// `"8080:tcp:10.0.0.10:80"` eller `"8080:tcp:[fd00::10]:80"`).
@@ -294,6 +323,8 @@ pub enum Edit {
         vm_image: Option<String>,
         vm_addrs: Option<Vec<String>>,
         vm_gateway: Option<String>,
+        /// Bara för VM: starta från nätverket (PXE).
+        vm_netboot: Option<bool>,
         /// Bara för Azure-VM: vilken VM i Azure enheten är. Byter man VM glöms
         /// den gamla anslutningen (publik nyckel och adress).
         azure_vm: Option<AzureVm>,
@@ -418,6 +449,18 @@ pub enum Edit {
         /// Bara för en IPsec-gateway med certifikat: `normal`, `expired`,
         /// `wrong-ca`, `revoked` eller `wrong-identity`.
         ipsec_cert: Option<IpsecCert>,
+        /// Bara för en webbserver eller lastbalanserare: HTTPS på port 443
+        /// med ett certifikat från labbets CA.
+        service_https: Option<bool>,
+        /// Vilket certifikat HTTPS får: `normal`, `expired`, `wrong-name`
+        /// eller `unknown-ca`.
+        service_web_cert: Option<crate::model::WebCert>,
+        /// Bara för en DNS-server med Bind9: signera zonerna med DNSSEC.
+        service_dnssec_sign: Option<bool>,
+        /// Signera med utgångna signaturer, så att valideringen misslyckas.
+        service_dnssec_broken: Option<bool>,
+        /// Bara för en DNS-server med Bind9: validera labbets signerade zoner.
+        service_dnssec_validate: Option<bool>,
         /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
@@ -633,6 +676,8 @@ pub enum Request {
     SnapshotSave { name: String },
     /// Ögonblicksbilderna bredvid labbfilen (`data` = lista med `name`, `time` och `live`).
     SnapshotList,
+    /// Datorerna i labbet och vilka enheter som ligger på dem (`data`).
+    ListMachines,
     /// Skillnaden mellan bilden `a` och bilden `b`, eller läget nu utan `b`.
     SnapshotDiff {
         a: String,
@@ -661,6 +706,31 @@ pub struct CiscoConfig {
 pub enum ExportFormat {
     Containerlab,
     Ansible,
+}
+
+/// Svaret på [`Request::ListMachines`]. ssh-målen lämnas inte ut.
+pub fn machines_reply(t: &Topology) -> Response {
+    let on = |m: Option<u32>| -> Vec<&str> {
+        t.nodes
+            .iter()
+            .filter(|n| n.machine == m)
+            .map(|n| n.name.as_str())
+            .collect()
+    };
+    let others: Vec<serde_json::Value> = t
+        .machines
+        .iter()
+        .map(|m| serde_json::json!({"name": m.name, "address": m.address, "devices": on(Some(m.id))}))
+        .collect();
+    Response {
+        ok: true,
+        message: if others.is_empty() {
+            "Labbet ligger på den här datorn. Användaren lägger till datorer under Nät, Datorer.".into()
+        } else {
+            format!("{} andra datorer.", others.len())
+        },
+        data: serde_json::json!({"this_computer": on(None), "machines": others}),
+    }
 }
 
 /// Svaret på [`Request::Export`]: filerna som text och det som inte följde med.
@@ -727,6 +797,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let id = find_node(t, name)?;
             t.remove_node(id);
             Ok(format!("Tog bort \"{name}\" och dess kablar."))
+        }
+        Edit::AssignMachine { name, machine } => {
+            let id = find_node(t, name)?;
+            let target = match machine.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                None => None,
+                Some(m) => Some(t.machines.iter().find(|x| x.name == m).map(|x| x.id).ok_or_else(|| {
+                    let names: Vec<&str> = t.machines.iter().map(|x| x.name.as_str()).collect();
+                    anyhow!(
+                        "Det finns ingen dator som heter \"{m}\". Finns: {}. Användaren lägger till datorer under Nät, Datorer.",
+                        if names.is_empty() { "(inga)".to_string() } else { names.join(", ") }
+                    )
+                })?),
+            };
+            t.node_mut(id).unwrap().machine = target;
+            Ok(match target {
+                None => format!("\"{name}\" ligger på den här datorn."),
+                Some(m) => format!("\"{name}\" ligger på {}.", crate::machines::name_of(t, m)),
+            })
         }
         Edit::RenameDevice { name, new_name } => {
             let id = find_node(t, name)?;
@@ -870,6 +958,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             name,
             stp,
             rstp,
+            mstp,
+            qinq,
             priority,
             forward_delay,
         } => {
@@ -886,6 +976,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let s = &mut n.switch;
             let mut parts = Vec::new();
+            if let Some(v) = *qinq {
+                s.qinq = v;
+                parts.push(if v {
+                    "QinQ på".to_string()
+                } else {
+                    "QinQ av".into()
+                });
+            }
             if let Some(v) = *rstp {
                 s.rstp = v;
                 s.stp |= v;
@@ -894,6 +992,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(v) = *stp {
                 s.stp = v;
                 parts.push(if v { "STP på".to_string() } else { "STP av".into() });
+            }
+            if *rstp == Some(false) || *stp == Some(false) {
+                s.mstp = None;
+            }
+            if let Some(m) = mstp {
+                if m.region.is_empty() && m.instances.is_empty() {
+                    s.mstp = None;
+                    parts.push("MSTP av".to_string());
+                } else {
+                    if let Some(e) = m.errors().first() {
+                        bail!("MSTP: {e}.");
+                    }
+                    (s.stp, s.rstp) = (true, true);
+                    s.mstp = Some(m.clone());
+                    parts.push(format!("MSTP, {} instanser", m.instances.len()));
+                }
             }
             if let Some(p) = *priority {
                 s.priority = Some(p);
@@ -1025,6 +1139,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 for a in s.dns.iter().chain(Some(&s.gateway).filter(|g| !g.is_empty())) {
                     v4(a)?;
+                }
+                if let Some(e) = s
+                    .pxe
+                    .as_ref()
+                    .map(crate::pxe::errors)
+                    .and_then(|e| e.into_iter().next())
+                {
+                    bail!(e);
                 }
             }
             if let Some(r) = relay
@@ -1455,6 +1577,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             evpn,
             bfd,
             mpls,
+            lldp,
             pim,
             multicast,
             gateway,
@@ -1466,12 +1589,15 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             nat_iface,
             firewall,
             nat66,
+            nat64,
+            service_dns64,
             forward_ports,
             firewall_zones,
             firewall_rules,
             vm_image,
             vm_addrs,
             vm_gateway,
+            vm_netboot,
             azure_vm,
             azure_addrs,
             azure_routes,
@@ -1522,6 +1648,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ipsec_proposal,
             ipsec_auth,
             ipsec_cert,
+            service_https,
+            service_web_cert,
+            service_dnssec_sign,
+            service_dnssec_broken,
+            service_dnssec_validate,
             ospf,
             ospf_router_id,
             ospf_ifaces,
@@ -1557,7 +1688,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let dns_fields = service_zones.is_some()
                 || service_records.is_some()
                 || service_forwarders.is_some()
-                || service_listen.is_some();
+                || service_listen.is_some()
+                || service_dns64.is_some();
             let vpn_fields = service_vpn_mode.is_some()
                 || service_vpn_address.is_some()
                 || service_vpn_networks.is_some()
@@ -1669,6 +1801,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || nat_iface.is_some()
                 || firewall.is_some()
                 || nat66.is_some()
+                || nat64.is_some()
                 || forward_ports.is_some()
                 || firewall_zones.is_some()
                 || firewall_rules.is_some())
@@ -1684,6 +1817,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if (service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
+                || service_https.is_some()
+                || service_web_cert.is_some()
+                || service_dnssec_sign.is_some()
+                || service_dnssec_broken.is_some()
+                || service_dnssec_validate.is_some()
                 || dns_fields
                 || balancer_fields
                 || db_fields
@@ -1698,7 +1836,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
-                    "service_engine, service_port, service_page, DNS-fälten, \
+                    "service_engine, service_port, service_page, service_https, service_web_cert, DNS-fälten, \
                      lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten, katalogfälten, filserverns och RADIUS-serverns fält gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
@@ -2172,6 +2310,39 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }) {
                     bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
                 }
+                if e.gateways.iter().any(|g| {
+                    g.addresses.is_empty()
+                        || g.addresses
+                            .iter()
+                            .any(|a| crate::evpn_gw::parse_address(a).is_none())
+                        || (!g.vrf.trim().is_empty() && crate::vrf::check_name(g.vrf.trim()).is_err())
+                }) {
+                    bail!("Varje gateway i evpn ska ha värdadresser med prefix och ett giltigt VRF-namn.");
+                }
+                if e.l3vnis
+                    .iter()
+                    .any(|l| !(1..=crate::evpn::MAX_VNI).contains(&l.vni))
+                {
+                    bail!("Varje l3vni i evpn ska vara 1 till 16777215.");
+                }
+                if crate::evpn_gw::mac(e).is_none() {
+                    bail!("evpn.anycast_mac ska vara en unicastadress, t.ex. 02:00:00:00:00:fe.");
+                }
+            }
+            if nat64.is_some() && !t.node(id).unwrap().creates_netns() {
+                bail!("nat64 gäller en router med egen namnrymd, inte {}.", kind.label());
+            }
+            if let Some(Nat64Set::Config(c)) = nat64
+                && (crate::nat64::parse_prefix(&c.prefix).is_none()
+                    || crate::nat64::parse_pool(&c.pool).is_none())
+            {
+                bail!("nat64.prefix ska vara ett IPv6-nät /96 och nat64.pool ett IPv4-nät /16 till /28.");
+            }
+            if let Some(a) = service_dns64.as_deref()
+                && !a.trim().is_empty()
+                && crate::nat64::parse_prefix(a).is_none()
+            {
+                bail!("DNS64-prefixet \"{}\" ska vara ett IPv6-nät /96.", a.trim());
             }
             if pim.is_some() && !t.node(id).unwrap().creates_netns() {
                 bail!("pim gäller en router med egen namnrymd, inte {}.", kind.label());
@@ -2304,8 +2475,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && e.kind() != ServiceKind::Dns
             {
                 bail!(
-                    "service_zones, service_records, service_forwarders och service_listen gäller en \
-                     DNS-tjänst, men service_engine är {}.",
+                    "service_zones, service_records, service_forwarders, service_listen och \
+                     service_dns64 gäller en DNS-tjänst, men service_engine är {}.",
                     e.label()
                 );
             }
@@ -2490,9 +2661,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     );
                 }
             }
-            if (vm_image.is_some() || vm_addrs.is_some() || vm_gateway.is_some()) && kind != NodeKind::Vm {
+            if (vm_image.is_some() || vm_addrs.is_some() || vm_gateway.is_some() || vm_netboot.is_some())
+                && kind != NodeKind::Vm
+            {
                 bail!(
-                    "vm_image, vm_addrs och vm_gateway gäller bara en VM, inte {}.",
+                    "vm_image, vm_addrs, vm_gateway och vm_netboot gäller bara en VM, inte {}.",
                     kind.label()
                 );
             }
@@ -2664,6 +2837,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     parts.push("802.1X på switchen".into());
                 }
             }
+            if let Some(on) = lldp {
+                if *on && !crate::lldp::supported(n.kind) {
+                    bail!("LLDP går inte på {}.", n.kind.label());
+                }
+                n.lldp = *on;
+                parts.push(if *on { "LLDP på".into() } else { "LLDP av".into() });
+            }
             if let Some(list) = mirrors {
                 n.switch.mirrors = list.clone();
                 parts.push(format!("{} portspeglingar", list.len()));
@@ -2754,6 +2934,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     format!("{} portvidarebefordran", n.ns.forwards.len())
                 });
+            }
+            if let Some(b) = vm_netboot {
+                n.vm.netboot = *b;
+                parts.push(format!("nätverksstart {}", if *b { "på" } else { "av" }));
             }
             if let Some(i) = vm_image {
                 n.vm.image = i.clone();
@@ -3034,6 +3218,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }
                 None => {}
             }
+            match nat64 {
+                Some(Nat64Set::Off(on)) => {
+                    n.ns.nat64 = on.then(Default::default);
+                    if *on {
+                        n.ns.forwarding = true;
+                        n.ns.disable_ipv6 = false;
+                    }
+                    parts.push(if *on { "NAT64 på" } else { "NAT64 av" }.into());
+                }
+                Some(Nat64Set::Config(c)) => {
+                    n.ns.forwarding = true;
+                    n.ns.disable_ipv6 = false;
+                    n.ns.nat64 = Some(c.clone());
+                    parts.push("NAT64 på".into());
+                }
+                None => {}
+            }
             match multicast {
                 Some(McastSet::Off(on)) => {
                     n.switch.multicast = on.then(Default::default);
@@ -3115,6 +3316,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
+                || service_https.is_some()
+                || service_web_cert.is_some()
+                || service_dnssec_sign.is_some()
+                || service_dnssec_broken.is_some()
+                || service_dnssec_validate.is_some()
                 || dns_fields
                 || balancer_fields
                 || db_fields
@@ -3267,6 +3473,28 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         format!("tjänsteport {p}")
                     });
                 }
+                if let Some(h) = service_https {
+                    s.https = *h;
+                    parts.push(format!("HTTPS {}", if *h { "på" } else { "av" }));
+                }
+                if let Some(c) = service_web_cert {
+                    s.web_cert = *c;
+                    parts.push(format!("webbcertifikat ({})", c.label()));
+                }
+                for (value, field, what) in [
+                    (service_dnssec_sign, &mut s.dnssec_sign, "DNSSEC-signering"),
+                    (service_dnssec_broken, &mut s.dnssec_broken, "trasig signatur"),
+                    (
+                        service_dnssec_validate,
+                        &mut s.dnssec_validate,
+                        "DNSSEC-validering",
+                    ),
+                ] {
+                    if let Some(v) = value {
+                        *field = *v;
+                        parts.push(format!("{what} {}", if *v { "på" } else { "av" }));
+                    }
+                }
                 if let Some(x) = service_page {
                     s.page = x.clone();
                     parts.push("egen HTML till tjänsten".into());
@@ -3292,6 +3520,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(a) = service_listen {
                     s.listen = a.trim().to_string();
                     parts.push("tjänstens lyssnande adress".into());
+                }
+                if let Some(a) = service_dns64 {
+                    s.dns64 = a.trim().to_string();
+                    parts.push("DNS64".into());
                 }
                 if balancer_fields {
                     if s.kind != ServiceKind::Balancer {

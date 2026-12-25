@@ -4,6 +4,7 @@
 
 use super::*;
 use super::{interop, palette, snapshots};
+use crate::gui::machines_win;
 use std::collections::BTreeMap;
 
 pub(super) const MAX_UNDO: usize = 100;
@@ -203,6 +204,8 @@ pub struct App {
     pub(super) interop: interop::InteropState,
     /// Ögonblicksbilderna (se `snapshots.rs`).
     pub(super) snap: snapshots::SnapState,
+    /// Fönstret "Datorer".
+    pub(super) machines: machines_win::MachinesWindow,
     /// Feltest med ett klick (se `faulttest.rs`).
     pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
 }
@@ -319,6 +322,7 @@ impl App {
             ov: overview::OvState::default(),
             asst: assistant::AssistantState::default(),
             snap: snapshots::SnapState::default(),
+            machines: Default::default(),
             interop: interop::InteropState::default(),
             palette: Default::default(),
             ft: Default::default(),

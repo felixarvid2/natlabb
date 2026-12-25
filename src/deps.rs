@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 59] = [
+static TOOLS: [Tool; 62] = [
     tool(
         "ip",
         "iproute2",
@@ -214,7 +214,14 @@ static TOOLS: [Tool; 59] = [
         false,
     ),
     tool("pppoe-server", "pppoe", "PPPoE-leverantören i labbet", false),
+    tool("tayga", "tayga", "NAT64 på labbets routrar", false),
     tool("iw", "iw", "det trådlösa nätet (accesspunkter)", false),
+    tool(
+        "lldpd",
+        "lldpd",
+        "grannupptäckt med LLDP på labbets enheter",
+        false,
+    ),
     tool(
         "keepalived",
         "keepalived",
@@ -340,6 +347,12 @@ static TOOLS: [Tool; 59] = [
         "podman",
         "podman",
         "kör containrar (Podman) som enheter i labbet",
+        false,
+    ),
+    tool(
+        "ssh",
+        "openssh-client",
+        "når de andra datorerna i ett labb som ligger på flera (de behöver openssh-server)",
         false,
     ),
     // Listas bara som saknad när kärnan saknar WireGuard; se `missing`.

@@ -62,15 +62,15 @@ jobs:
       - name: Kommandoraden utan gränssnitt
         run: cargo build --locked --no-default-features
 
-  # Testerna delas på fyra maskiner, ett i taget, eftersom de tar närmare en timme på en.
+  # Testerna delas på sex maskiner, ett i taget, eftersom de tar närmare en timme på en.
   integration:
-    name: integration (${{ matrix.del }} av 4)
+    name: integration (${{ matrix.del }} av 6)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        del: [1, 2, 3, 4]
+        del: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -90,8 +90,8 @@ jobs:
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl netcat-openbsd nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
-            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius openssl hostapd wpasupplicant iperf3 chrony rsyslog snmpd snmp \
-            frr keepalived ppp pppoe iw
+            postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius openssl hostapd wpasupplicant iperf3 chrony rsyslog snmpd snmp qemu-system-x86 ipxe-qemu \
+            frr keepalived ppp pppoe iw tayga lldpd openssh-client openssh-server
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard nfs nfsv4 || true
@@ -118,7 +118,7 @@ jobs:
             | jq -r 'select(.executable != null and .profile.test == true) | .executable' | sort \
             | while read -r exe; do "$exe" --list --format terse | sed -n "s|: test$||;T;s|^|$exe |p"; done \
             > "$RUNNER_TEMP/alla.txt"
-          awk -v del=${{ matrix.del }} 'NR % 4 == del % 4' "$RUNNER_TEMP/alla.txt" > "$RUNNER_TEMP/real-tests.txt"
+          awk -v del=${{ matrix.del }} 'NR % 6 == del % 6' "$RUNNER_TEMP/alla.txt" > "$RUNNER_TEMP/real-tests.txt"
           cat "$RUNNER_TEMP/real-tests.txt"
           test -s "$RUNNER_TEMP/real-tests.txt"
       - name: Riktiga nättester (root)

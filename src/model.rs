@@ -127,6 +127,15 @@ pub struct Topology {
     pub links: Vec<Link>,
     #[serde(default = "one")]
     pub next_id: u32,
+    /// Andra datorer som labbet byggs på, se `crate::machines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<crate::machines::Machine>,
+    /// Den här datorns adress mot de andra datorerna.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_address: String,
+    /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
+    #[serde(skip)]
+    pub here: Option<u32>,
 }
 
 fn one() -> u32 {
@@ -141,6 +150,9 @@ impl Default for Topology {
             nodes: Vec::new(),
             links: Vec::new(),
             next_id: 1,
+            machines: Vec::new(),
+            local_address: String::new(),
+            here: None,
         }
     }
 }
@@ -1019,6 +1031,40 @@ impl IpsecCert {
     }
 }
 
+/// Vilket certifikat en HTTPS-tjänst får. De felaktiga visar vad en klient
+/// nekar. Se `crate::webcert`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WebCert {
+    #[default]
+    Normal,
+    Expired,
+    WrongName,
+    UnknownCa,
+}
+
+impl WebCert {
+    pub const ALL: [WebCert; 4] = [
+        WebCert::Normal,
+        WebCert::Expired,
+        WebCert::WrongName,
+        WebCert::UnknownCa,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WebCert::Normal => "giltigt",
+            WebCert::Expired => "utgånget",
+            WebCert::WrongName => "fel namn",
+            WebCert::UnknownCa => "okänd CA",
+        }
+    }
+
+    pub fn is_normal(&self) -> bool {
+        *self == WebCert::Normal
+    }
+}
+
 /// Läget för en IDS/IPS-tjänst.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1166,6 +1212,10 @@ pub struct Service {
     /// Adressen DNS-servern lyssnar på. Tom = alla nodens adresser.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub listen: String,
+    /// DNS64-prefixet för en Bind9-server, t.ex. `fd64:ff9b::/96`. Tom =
+    /// av. Se `crate::nat64`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dns64: String,
     /// Servrarna en lastbalanserare skickar trafiken till.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<Backend>,
@@ -1261,6 +1311,22 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
+    /// med ett certifikat från labbets CA? Se `crate::webcert`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
+    /// Vilket certifikat HTTPS får.
+    #[serde(default, skip_serializing_if = "WebCert::is_normal")]
+    pub web_cert: WebCert,
+    /// DNS-server med Bind9: signera zonerna med DNSSEC. Se `crate::dnssec`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_sign: bool,
+    /// Signera med utgångna signaturer, så att valideringen misslyckas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_broken: bool,
+    /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_validate: bool,
 }
 
 impl Default for Service {
@@ -1302,6 +1368,12 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            dns64: String::new(),
+            https: false,
+            web_cert: WebCert::Normal,
+            dnssec_sign: false,
+            dnssec_broken: false,
+            dnssec_validate: false,
         }
     }
 }
@@ -1355,6 +1427,9 @@ pub struct Node {
     /// gränssnitten. Gamla labbfiler saknar fältet och läses som `None`.
     #[serde(default, skip_serializing_if = "Appliance::is_none")]
     pub appliance: Appliance,
+    /// Noden kör LLDP (`lldpd`), se `crate::lldp`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lldp: bool,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -1370,6 +1445,9 @@ pub struct Node {
     /// För `Container`.
     #[serde(default, skip_serializing_if = "ContainerConfig::is_empty")]
     pub container: ContainerConfig,
+    /// Datorn noden ligger på (`Topology::machines`). `None` = den här.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<u32>,
 }
 
 /// Vilket containerprogram som kör containern.
@@ -1539,6 +1617,9 @@ pub struct NsConfig {
     /// Maskering även av IPv6 (NAT66) ut genom `nat_iface`. Se `crate::nat`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nat66: bool,
+    /// NAT64 (IPv6 till IPv4) med `tayga`, se `crate::nat64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nat64: Option<crate::nat64::Nat64>,
     /// Bara för `Host`: värden är datorn själv (värdens egen namnrymd), som
     /// Göteborg i Nordvik. Ingen namnrymd skapas, och gränssnitten hamnar
     /// direkt på datorn. Routning och vidarebefordran rörs inte.
@@ -1609,6 +1690,24 @@ pub struct DhcpServer {
     /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
     #[serde(default)]
     pub lease_secs: u32,
+    /// Nätverksstart (PXE): startfil över TFTP till klienterna i poolen. Se
+    /// `crate::pxe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pxe: Option<PxeBoot>,
+}
+
+/// Vad en virtuell maskin startar över nätet. Se `crate::pxe`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct PxeBoot {
+    /// Linuxkärnan på datorn. Tom = den inbyggda testavbilden.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kernel: String,
+    /// Initrd på datorn. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub initrd: String,
+    /// Kärnans argument. Tomt = `console=ttyS0`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cmdline: String,
 }
 
 /// Router advertisements (och vid behov DHCPv6) på ett gränssnitt. Prefixet
@@ -1700,6 +1799,7 @@ impl Default for NsConfig {
             forwards: Vec::new(),
             firewall: false,
             nat66: false,
+            nat64: None,
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
@@ -2005,6 +2105,12 @@ pub struct SwitchConfig {
     /// RSTP i stället för STP. På en Linuxbrygga sköts det av `crate::rstpd`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rstp: bool,
+    /// MSTP: instanser över olika VLAN (kräver `stp` och `rstp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mstp: Option<crate::mstp::Mstp>,
+    /// `crate::qinq`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub qinq: bool,
     /// Bryggprioritet (0 till 61440 i steg om 4096; lägst blir rot).
     /// `None` = kärnans standard (32768).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2160,6 +2266,9 @@ pub struct VmConfig {
     /// Visa VM:ens skärm i ett eget fönster. Falskt = textkonsol i programmet.
     #[serde(default)]
     pub graphical: bool,
+    /// Starta från nätverket (PXE) i stället för från disken. Se `crate::pxe`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netboot: bool,
 }
 
 impl VmConfig {
@@ -2198,6 +2307,7 @@ impl Default for VmConfig {
             password: String::new(),
             cpus: 0,
             graphical: false,
+            netboot: false,
         }
     }
 }
@@ -2485,6 +2595,7 @@ impl Topology {
     pub fn uses_ipv6(&self, id: NodeId) -> bool {
         let Some(n) = self.node(id) else { return false };
         !n.ns.ra.is_empty()
+            || crate::evpn_gw::uses_ipv6(n)
             || n.ns.vrrp.iter().any(|v| is_v6(&v.address))
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)
@@ -2507,6 +2618,12 @@ impl Topology {
     }
 
     /// Länkar som går till en nod.
+    /// Byggs noden av den delplan ritningen står för? Alltid utan `here`.
+    pub fn is_here(&self, id: NodeId) -> bool {
+        self.here
+            .is_none_or(|m| crate::machines::machine_of(self, id) == m)
+    }
+
     pub fn links_of(&self, id: NodeId) -> impl Iterator<Item = &Link> {
         self.links
             .iter()
@@ -2536,6 +2653,7 @@ impl Topology {
             kind,
             pos,
             appliance: Appliance::None,
+            lldp: false,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),
@@ -2548,6 +2666,7 @@ impl Topology {
             } else {
                 ContainerConfig::default()
             },
+            machine: None,
         });
         id
     }

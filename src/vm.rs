@@ -348,6 +348,8 @@ struct ArgvIn<'a> {
     dir: &'a Path,
     min_memory_mb: u32,
     seed: bool,
+    /// Har VM:en en egen disk? En VM som startar från nätet klarar sig utan.
+    disk: bool,
 }
 
 fn build_argv(a: &ArgvIn) -> Vec<String> {
@@ -361,13 +363,15 @@ fn build_argv(a: &ArgvIn) -> Vec<String> {
     argv.extend(["-m".to_string(), v.memory_mb.max(a.min_memory_mb).to_string()]);
     argv.extend(["-smp".to_string(), v.cpus.max(1).to_string()]);
     argv.extend(["-accel", "kvm", "-accel", "tcg"].map(String::from));
-    argv.extend([
-        "-drive".to_string(),
-        format!(
-            "file={},if=virtio,format=qcow2",
-            a.dir.join("disk.qcow2").display()
-        ),
-    ]);
+    if a.disk {
+        argv.extend([
+            "-drive".to_string(),
+            format!(
+                "file={},if=virtio,format=qcow2",
+                a.dir.join("disk.qcow2").display()
+            ),
+        ]);
+    }
     if a.seed {
         argv.extend([
             "-drive".to_string(),
@@ -378,9 +382,11 @@ fn build_argv(a: &ArgvIn) -> Vec<String> {
         "-netdev".to_string(),
         format!("tap,id=n0,ifname={},script=no,downscript=no", a.tap),
     ]);
+    // Med `bootindex=0` provar BIOS nätverkskortet (och dess iPXE) först.
+    let boot = if v.netboot { ",bootindex=0" } else { "" };
     argv.extend([
         "-device".to_string(),
-        format!("virtio-net-pci,netdev=n0,mac={}", v.mac_for(a.id)),
+        format!("virtio-net-pci,netdev=n0,mac={}{boot}", v.mac_for(a.id)),
     ]);
     if v.graphical {
         argv.extend(["-display", "gtk"].map(String::from));
@@ -412,7 +418,11 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     let ns = t.node_ns(vm);
 
     let img = find_image(&node.vm.image);
-    let base: PathBuf = if !node.vm.disk.trim().is_empty() {
+    // En VM som startar från nätet behöver varken avbild eller disk.
+    let diskless = node.vm.netboot && node.vm.image.trim().is_empty() && node.vm.disk.trim().is_empty();
+    let base: PathBuf = if diskless {
+        PathBuf::new()
+    } else if !node.vm.disk.trim().is_empty() {
         let p = PathBuf::from(node.vm.disk.trim());
         if !p.is_file() {
             bail!("Diskfilen {} finns inte", p.display());
@@ -435,7 +445,7 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     let dir = vm_dir(&node.name);
     std::fs::create_dir_all(&dir).with_context(|| format!("Kunde inte skapa {}", dir.display()))?;
     let disk = dir.join("disk.qcow2");
-    if !disk.exists() {
+    if !diskless && !disk.exists() {
         let qemu_img = deps::find_in_path("qemu-img").context(
             "Programmet qemu-img saknas. Installera paketet qemu-utils (knappen under Inställningar).",
         )?;
@@ -455,7 +465,7 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
     }
 
     let mac = node.vm.mac_for(vm);
-    let seed = img.is_none_or(|i| i.cloud_init);
+    let seed = !diskless && img.is_none_or(|i| i.cloud_init);
     if seed {
         write_seed_files(&dir, node, &mac)?;
         make_seed_iso(&dir)?;
@@ -468,6 +478,7 @@ pub fn prepare(t: &Topology, vm: NodeId) -> anyhow::Result<Prepared> {
         dir: &dir,
         min_memory_mb: img.map_or(0, |i| i.min_memory_mb),
         seed,
+        disk: !diskless,
     });
     let login_hint = match img {
         Some(i) if !i.cloud_init => i.login_hint.to_string(),
@@ -614,6 +625,7 @@ mod tests {
                 dir: &dir,
                 min_memory_mb: 2048,
                 seed,
+                disk: true,
             })
         };
         let a = mk(Some("dt-pc"), true);
@@ -638,9 +650,27 @@ mod tests {
             dir: &dir,
             min_memory_mb: 0,
             seed: true,
+            disk: true,
         });
         let l = c.join(" ");
         assert!(l.contains("-display gtk") && !l.contains("-nographic") && l.contains("-smp 2"));
+    }
+
+    #[test]
+    fn natstart_utan_disk() {
+        let (mut t, vm) = vm_topo();
+        let n = t.node_mut(vm).unwrap();
+        n.vm.image.clear();
+        n.vm.netboot = true;
+        n.name = format!("natlabb-pxe-{}", std::process::id());
+        let p = prepare(&t, vm).unwrap();
+        let line = p.argv.join(" ");
+        assert!(
+            line.contains(",bootindex=0") && !line.contains("-drive"),
+            "{line}"
+        );
+        assert!(p.console);
+        reset_disk(&t.node(vm).unwrap().name).unwrap();
     }
 
     #[test]

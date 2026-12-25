@@ -748,11 +748,13 @@ mod tests {
 
     fn router(name: &str, nets: &[&str]) -> Node {
         let mut n = Node {
+            machine: None,
             id: 0,
             name: name.into(),
             kind: NodeKind::Router,
             pos: [0.0, 0.0],
             appliance: Appliance::Vpn,
+            lldp: false,
             ns: crate::model::NsConfig::default(),
             switch: crate::model::SwitchConfig::default(),
             vm: crate::model::VmConfig::default(),

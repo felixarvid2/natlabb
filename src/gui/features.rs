@@ -381,7 +381,7 @@ impl App {
         if self.feat.vm_prep.contains_key(&id) || self.feat.vm_queue.contains(&id) {
             return;
         }
-        if node.vm.image.is_empty() && node.vm.disk.trim().is_empty() {
+        if node.vm.image.is_empty() && node.vm.disk.trim().is_empty() && !node.vm.netboot {
             return self.vm_finish(
                 id,
                 false,
@@ -1125,6 +1125,7 @@ impl App {
         let read = match &p.request {
             Request::GetNetwork => Some("ritningen".to_string()),
             Request::Check => Some("kontroll av ritningen".to_string()),
+            Request::ListMachines => Some("datorerna".to_string()),
             Request::Speedtest { from, to, .. } => Some(format!("hastighetstest {from} till {to}")),
             Request::Multicast { from, to, .. } => {
                 Some(format!("multicast från {from} till {}", to.join(", ")))
@@ -1168,6 +1169,7 @@ impl App {
             | Request::Neighbors { .. }
             | Request::Trace { .. }
             | Request::Troubleshoot { .. } => self.ai_read(p),
+            Request::ListMachines => p.reply(crate::control::machines_reply(&self.topo)),
             Request::Check => {
                 self.problems = validate::validate(&self.topo);
                 let list: Vec<String> = self.problems.iter().map(|p| p.message.clone()).collect();
@@ -1458,7 +1460,7 @@ impl App {
                                 "{nm} kör. Skriv i konsolen längst ner, eller tryck på Stoppa i panelen till höger."
                             );
                         }
-                        if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() {
+                        if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() && !v.vm.netboot {
                             return "Välj avbild i panelen till höger och tryck på Starta VM.".into();
                         }
                         return "Tryck på Starta VM i panelen till höger.".into();

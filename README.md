@@ -213,6 +213,38 @@ En Linuxbrygga får `vlan_filtering 1` när någon port har VLAN, och standardpo
 
 Mallen **01b** och **nordvik** visar VLAN i Open vSwitch. På samma sätt fungerar VLAN mellan två Linux-switchar: `tests/real_l2_l3.rs` bygger två VLAN över en trunk och kontrollerar att datorer i samma VLAN når varandra och att olika VLAN är isolerade.
 
+## QinQ (802.1ad)
+
+En operatör kan bära flera kunders nät genom samma switchar, också när kunderna använder samma VLAN-nummer. Kryssa i **Operatörsswitch (QinQ)** på switchen. Då blir varje accessport en **kundport**: allt som kommer in, också kundens egna taggade ramar, får en yttre tagg (S-VLAN) med portens VLAN, och taggen tas bort när ramen går ut på kundens port på andra sidan. Trunkarna mellan operatörens switchar har den yttre taggen (typ 0x88a8) och ska lista de yttre VLAN:en.
+
+- **Linuxbrygga:** `vlan_protocol 802.1ad`. **Open vSwitch:** kundporten får `vlan_mode=dot1q-tunnel` med `qinq-ethtype=802.1ad`. De två går att blanda.
+- **MTU:** den yttre taggen tar 4 byte. Sätt MTU 1504 eller mer på trunkarna mellan operatörsswitcharna; Nätlabb varnar annars. I Open vSwitch kastas kundens fulla ramar utan det, också i labbet.
+- **Paketflödet** visar båda taggarna på trunken, och en kund når aldrig en annan.
+- **Går inte ihop med:** RSTP, MLAG och DHCP snooping på samma operatörsswitch, och en trunk från en operatörsswitch till en switch utan QinQ.
+- Kundens BPDU:er och andra lokala protokoll tunnlas inte särskilt.
+
+CLI och MCP: `{"op":"set_switch","name":"p1","qinq":true}`. Mallen **qinq** har två kunder med VLAN 10. Riktigt test i `tests/real_qinq.rs`.
+
+## LLDP
+
+Kryssa i **LLDP (grannupptäckt)** på en dator, router, värd, container eller switch. Nätlabb kör då `lldpd`, ett per nod i nodens namnrymd (switchar i datorns egen, bara på sina egna portar), med egen socket och egna filer i `/run/natlabb/lldp/`. Datorns egen `lldpd` påverkas inte.
+
+I ett byggt nät visar panelen **LLDP-grannar**, och kommandot `show lldp neighbors` i kommandoraden. Grannarna jämförs med ritningens kablar mellan noder som båda kör LLDP:
+
+- **Saknad:** kabeln finns i ritningen men grannen hörs inte.
+- **Oväntad:** en granne hörs på en port där ritningen inte har någon sådan kabel.
+- **Fel port:** rätt granne, men på en annan av dess portar.
+
+En brygga skickar inte LLDP vidare, så en switch måste ha LLDP påslaget för att synas. Sändningen är var femte sekund. Kräver paketet `lldpd`. Riktigt test i `tests/real_lldp.rs`.
+
+## MSTP
+
+Med RSTP delar alla VLAN på ett träd. **MSTP** (802.1s) ger grupper av VLAN var sitt träd, så att parallella länkar används. Slå på RSTP på en Linuxswitch och kryssa i **Flera instanser (MSTP)**. Ange region, revision och instanser (nummer, VLAN och prioritet). Switchar hör till samma region bara när namnet, revisionen och tabellen VLAN till instans är lika. Mot andra regioner och vanliga RSTP- eller STP-switchar gäller ett gemensamt träd (CIST).
+
+Instanserna körs av samma tjänst som RSTP (`natlabb rstpd`). Bryggan får `mst_enabled`, VLAN:en mappas och porttillstånden sätts per instans i kärnan (Linux 5.18 eller nyare). Panelen och `show spanning-tree mst` visar rot, roll och läge per port och instans. Mallen **mstp** visar två VLAN på var sin väg.
+
+Open vSwitch stöder inte MSTP, och det går inte ihop med MLAG eller QinQ. Riktigt test i `tests/real_mstp.rs`.
+
 ## Port security på switchar
 
 Både **Switch (brygga)** och **Switch (Open vSwitch)** har port security på portarna. Markera kabeln till switchen och slå på **Port security på porten** i högerpanelen:
@@ -297,6 +329,16 @@ Valideringen före bygget varnar bland annat för pooler utanför nätet, pooler
 
 Mallen **dhcp** ("Labb: DHCP och relä") visar router on a stick med VLAN 10 och 20. Routern r1 är DHCP-server för VLAN 10. För VLAN 20 vidarebefordrar r1 till en egen DHCP-server, dhcp1.
 
+### Nätverksstart (PXE) för virtuella maskiner
+
+Kryssa i **Nätverksstart (PXE)** på en DHCP-pool och **Starta från nätet** på en virtuell maskin i samma nät (eller bakom ett DHCP-relä). Bygg nätet och starta VM:en. QEMU:s nätverkskort har iPXE inbyggt (paketet `ipxe-qemu`), som får adress och filnamn av DHCP-servern och hämtar resten över TFTP från samma `dnsmasq`. VM:en behöver varken avbild eller disk.
+
+- **Kärna tom:** den inbyggda testavbilden, ett litet program på några tiotal byte som skriver `NATLABB NATSTART OK` i konsolen (serieporten). Inget laddas ner.
+- **Kärna och initrd:** filer på datorn, till exempel `/boot/vmlinuz-...`. De kopieras till poolens TFTP-mapp under `/run/natlabb/dhcp/tftp/`, och bara den mappen nås över TFTP. Filerna måste ligga under `/boot`, `/home`, `/srv`, `/opt`, `/tmp`, `/var/tmp` eller `/usr/local`, inte vara dolda, och se ut som en Linuxkärna respektive en initrd.
+- **Argument:** kärnans kommandorad. Tom betyder `console=ttyS0`.
+
+Ändrar du filen på datorn kopieras den igen först när DHCP-servern byggs om. Nätstarten förutsätter iPXE; ett vanligt nätverkskorts PXE-ROM kan inte köra startskriptet. AI-fälten heter `pxe` i `set_dhcp` och `vm_netboot`.
+
 ## Webbserver (tjänster)
 
 Palettposten **Webbserver** skapar en dator med en webbserver. Koppla den till en switch, ge den en adress och bygg nätet. Då startar Nätlabb värdens egen webbserver inuti datorns namnrymd och skriver startsidan. Öppna den från en annan dator med `curl http://ADRESS/` eller i en webbläsare.
@@ -315,6 +357,14 @@ Varje tjänst får en egen katalog under `/run/natlabb/svc/<nod>/s<nummer>/` med
 En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (Nginx, Apache, Bind9 eller Dnsmasq), `service_port` (0 = tjänstens standardport), `service_page` (egen HTML) och för en DNS-tjänst `service_zones`, `service_records`, `service_forwarders` och `service_listen`. Motorn sätter tjänsteslaget, så att Bind9 och Dnsmasq ger en DNS-tjänst. Fälten gäller nodens första tjänst och skapar den om den saknas. Mallen **Webbserver** visar två datorer på en switch: web1 med Nginx och pc1 som hämtar sidan.
 
 Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
+
+### HTTPS med certifikat från labbets CA
+
+Kryssa i **HTTPS (port 443)** på en webbserver (Nginx eller Apache) eller en lastbalanserare (HAProxy eller Nginx). Tjänsten svarar då både på sin vanliga port och på 443. Nätlabb skapar en certifikatutfärdare (CA) för labbet vid varje bygge, samma som IPsec-gatewayerna använder, och utfärdar ett certifikat per tjänst. Namnen i certifikatet är serverns adresser, `<enhet>.natlabb` och de namn i labbets DNS-zoner (A, AAAA och CNAME) som pekar på adresserna.
+
+Labbets datorer litar på CA:n: Nätlabb lägger en egen `/etc/ssl` för noden i `/etc/netns/<nod>/`, som `ip netns exec` monterar i nodens mountnamnrymd. Det gäller allt som körs i noden, även konsolen, så `curl https://www.labb.test/` fungerar direkt. Datorns egen `/etc/ssl` och webbläsarnas certifikatlager rörs aldrig. Noder med andra tjänster än webb, lastbalanserare och DNS får inte ankaret, eftersom de kan behöva datorns egna filer under `/etc/ssl`.
+
+Med **Certifikat** väljer du ett avsiktligt fel och ser klienten neka: *utgånget*, *fel namn* (certifikatet gäller ett namn ingen använder) eller *okänd CA*. `curl -k` går då fortfarande igenom. De privata nycklarna ligger bara i tjänstens katalog (`tls/`, 0700 och 0600), och CA:ns nyckel sparas inte alls. Därför utfärdas alla certifikat om, och HTTPS- och IPsec-tjänsterna startas om, när något av dem ändras. Kräver `openssl`. AI-fälten heter `service_https` och `service_web_cert`.
 
 ## DNS-server
 
@@ -364,6 +414,17 @@ Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar `/usr/sbin/na
 Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. Valideringen före bygget varnar för zoner, poster, vidarebefordran och en lyssnande adress som inte är välformade.
 
 Bind9 kräver paketet `bind9` och dnsmasq följer med `dnsmasq-base`. Riktigt test i `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig` för båda motorerna och kontrollerar att nedrivningen städar.
+
+### DNSSEC
+
+På en DNS-server med Bind9 finns **Signera zonerna** och **Validera DNSSEC**. Gör det på två olika servrar: en auktoritativ server med zonen och en resolver, och sätt resolvern som namnserver på datorerna.
+
+- Zonerna signeras vid varje bygge (ECDSA P-256, signaturer i tio år). Den privata nyckeln tas bort direkt efter signeringen och sparas aldrig. Därför byggs alla signerande och validerande servrar om när en av dem ändras.
+- Resolvern får automatiskt ett tillitsankare för varje signerad zon i labbet och skickar frågor om zonen till servern som har den. `dig +dnssec www.labb.test` visar flaggan `ad` (validerat).
+- **Trasig signatur** signerar zonen med signaturer som redan gått ut. Resolvern svarar då `SERVFAIL`, men `dig +cd` (utan validering) svarar fortfarande.
+- Det finns ingen kedja från förälder till barn (inga DS-poster): varje signerad zon har sitt eget ankare. En server validerar inte zoner den själv svarar för.
+
+Kräver `dnssec-keygen` och `dnssec-signzone` (paketet `bind9-utils`, som följer med `bind9`). AI-fälten heter `service_dnssec_sign`, `service_dnssec_validate` och `service_dnssec_broken`.
 
 ### Namnserver på noderna
 
@@ -1098,7 +1159,11 @@ Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det anv�
 
 Kryssa i **EVPN** under Dynamisk routing på de routrar som ska vara leaf och spine (Nätlabbs switchar har ingen egen FRR, så en leaf är en router). Varje router får en **loopback**-adress (VTEP och BGP-adress), sina **grannar** (spine-routrarnas loopbackar på en leaf, leafernas på en spine) och, på en spine, **route reflector**. En leaf får **VNI:er** med portar: gränssnitt (även VLAN-undergränssnitt, t.ex. `eth2.10`) utan egen adress. Programmet skapar en brygga och en VXLAN-enhet utan inlärning per VNI, och FRR lär ut MAC-adresserna (typ 2) och VTEP:arna (typ 3) med iBGP, utan fasta grannlistor för VXLAN.
 
-Underlaget ska nå loopbackarna: OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska rutter. Höj underlagets MTU till minst 1550, annars fragmenteras stora ramar. Inte stött: distribuerad gateway (IRB, L3VNI, typ 5), så trafik mellan VNI:er kräver en router som sitter i båda; ARP-undertryckning (utan gateway på bryggan lär sig leafen inga IP-adresser att svara med); eBGP som överlägg; vanlig BGP i samma router som EVPN; EVPN i VRF; Ansible- och containerlab-export. Inspektorn och ögonblicksbilderna visar VNI:er, VTEP:ar och MAC-adresser. Mallen **Spine och leaf med EVPN** visar det, och `tests/real_evpn.rs` provar det på riktigt.
+Underlaget ska nå loopbackarna: OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska rutter. Höj underlagets MTU till minst 1550, annars fragmenteras stora ramar. Inte stött: eBGP som överlägg; vanlig BGP i samma router som EVPN; egna VRF:er i samma router som en gateway; Ansible- och containerlab-export. Inspektorn och ögonblicksbilderna visar VNI:er, VTEP:ar och MAC-adresser. Mallen **Spine och leaf med EVPN** visar det, och `tests/real_evpn.rs` provar det på riktigt.
+
+### Distribuerad gateway
+
+Fyll i **Gateway** under ett VNI (t.ex. `192.168.10.254/24`, IPv6 går också) på varje leaf som har VNI:t. Alla leafs får samma adress och MAC (**Gateway-MAC**, förvalt `02:00:00:00:00:fe`), så en dator behåller sin gateway när den flyttar. Programmet lägger adressen på VNI:ts brygga, sätter bryggan i en VRF (**VRF**, förvalt `tenant`), skapar en brygga och en VXLAN-enhet för VRF:ens **L3VNI** (förvalt 50000) och slår på ARP-dämpning (`neigh_suppress`) på VXLAN-portarna: leafen svarar själv på ARP för datorer den känner till. FRR annonserar datorernas adresser (typ 2) och näten (typ 5), så att trafik mellan två VNI:er routas i leafarna (symmetrisk IRB) utan central router. Datorer i det gatewayade nätet ska ha gatewayadressen som gateway och får inte använda den själva. Vägspårningen och paketflödet visar bara ingångsleafens routinghopp, så TTL blir ett högre än i verkligheten när utgångsleafen också routar. Utan gateway byggs inget av detta. Mallen **EVPN med distribuerad gateway** visar det, och `tests/real_evpn_gw.rs` provar det på riktigt.
 
 ## IS-IS
 
@@ -1144,6 +1209,20 @@ Ta inte med någon standardgateway på kunden. Lösenord tomma i ritningen blir 
 Vägspårningen och paketflödet följer sessionen och säger varför den inte kommer upp (fel lösenord, okänt konto, ingen leverantör). Mallen **PPPoE mot en leverantör** (`natlabb template pppoe`) visar det.
 
 Gränser: bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
+
+## NAT64 och DNS64
+
+Datorer med bara IPv6 kan nå servrar med bara IPv4. Det kräver paketet `tayga` (översättningen sker i vanlig användarrymd genom ett TUN-gränssnitt, utan egna kärnmoduler) och `bind9` för DNS64.
+
+- **NAT64** (kryssrutan i routerns inspektor) ger routern gränssnittet `nat64` med `tayga`. Routern behöver IPv6 påslaget, en IPv6-adress mot datorerna, en IPv4-adress mot servrarna och vidarebefordran. Paketen ur IPv4-poolen maskeras bakom routerns vanliga adress, så servrarna behöver ingen rutt tillbaka. **Prefix** är tomt = `fd64:ff9b::/96`, **IPv4-pool** tom = `192.168.255.0/24` (får inte krocka med adresser i labbet).
+- **DNS64** (i en Bind9-servers inställningar) svarar med en IPv6-adress i prefixet för namn som bara har en IPv4-adress. Prefixet måste vara samma som NAT64-routerns.
+- Datorerna har bara IPv6: adress, standardgateway mot routern och namnservern (DNS-servern).
+
+Det välkända prefixet `64:ff9b::/96` går att skriva in, men RFC 6052 förbjuder det för privata IPv4-adresser och `tayga` följer det (även dokumentationsnäten räknas dit), så ritningen varnar.
+
+**NAT64-status** visar om `tayga` kör, paketräknarna och vilka IPv6-datorer som har fått en IPv4-adress (tabellen skrivs då och då). Vägspårningen och paketflödet visar översättningen åt båda hållen. Med `natlabb mcp` sätts det med `set_device` och `nat64` respektive `service_dns64`. Mallen **NAT64 och DNS64** (`natlabb template nat64`) visar det: `ping server.lab.test` från `pc1`.
+
+Gränser: en `tayga` per router, bara /96-prefix, brandväggens zoner gäller inte gränssnittet `nat64`, och IPv4 till IPv6 (servrar med bara IPv6) stöds inte. Riktigt test i `tests/real_nat64.rs`.
 
 ## Routingstabell, ARP och MAC-tabell
 
@@ -1454,7 +1533,9 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | ospf | Tre routrar i en triangel med OSPF och en dator bakom två av dem, se [Dynamisk routing](#dynamisk-routing-ospf-bgp-och-rip-med-frr) |
 | isis | Tre routrar med IS-IS i två areor, se [IS-IS](#is-is). Kräver paketet frr |
 | multicast | Tre routrar med OSPF och PIM-SM, en switch med IGMP snooping, en sändare och tre datorer, se [Multicast](#multicast). Kräver paketet frr |
+| qinq | Två operatörsswitchar och två kunder med samma VLAN-nummer, se [QinQ](#qinq-8021ad) |
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
+| spineleaf-gateway | Samma med en distribuerad gateway i varje leaf, se [Distribuerad gateway](#distribuerad-gateway). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
@@ -1566,7 +1647,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 32 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 33 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1620,6 +1701,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip arp` | >, # | router | ARP-tabellen |
 | `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
 | `show vlan [brief]` | >, # | switch | VLAN och deras portar |
+| `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
+| `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
 | `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
 | `show ip bgp summary` | >, # | router | BGP-sessionerna |
@@ -1645,6 +1728,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no ip route <ip> <ip> <if>` | config | router | Ta bort en statisk rutt |
 | `ipv6 route <prefix6> <ip6>` | config | router | Statisk IPv6-rutt |
 | `no ipv6 route <prefix6> <ip6>` | config | router | Ta bort en IPv6-rutt |
+| `lldp run` | config | båda | Slå på LLDP (grannupptäckt) |
+| `no lldp run` | config | båda | Stäng av LLDP |
 | `ip routing` | config | router | Vidarebefordra IPv4 mellan näten |
 | `no ip routing` | config | router | Vidarebefordra inte |
 | `ipv6 unicast-routing` | config | router | Slå på IPv6 och vidarebefordran |
@@ -1799,6 +1884,24 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - **Terminal.** `natlabb container list` visar containrarna och vilka som Nätlabb skapat, och MCP-verktyget `natlabb_list_containers` gör samma sak för en AI.
 - Docker eller Podman måste vara installerade (`docker.io` eller `podman`); annars varnar kontrollen.
 
+## Ett labb över flera datorer
+
+Ett stort nät kan delas på flera datorer. Öppna **Nät, Datorer…**, fyll i den här datorns adress och lägg till de andra med namn, adress och ssh-mål (`användare@dator` eller ett `Host` ur `~/.ssh/config`). Välj sedan **Dator** för en enhet i panelen till höger. Enheter på en annan dator får ett märke på ritytan. En kabel mellan två datorer byggs som en VXLAN-tunnel (UDP-port 14789, eget VNI per kabel från 16000000), och bygge, uppdatering, rivning, status, konsol, ping och hastighetstest går till enhetens dator. Nätlabb startar `natlabb helper` där genom din egen `ssh`, med samma protokoll som lokalt.
+
+**Förbered den andra datorn.**
+
+1. Installera samma version av Nätlabb (kontrolleras vid anslutningen) och `openssh-server`, helst på samma distribution: vilka program och kärnfunktioner som finns läses av på datorn du kör Nätlabb på.
+2. Lägg din publika nyckel där: `ssh-copy-id användare@dator`. Nätlabb frågar aldrig efter lösenord och sparar inga.
+3. Anslut en gång för hand (`ssh användare@dator`), så att värdnyckeln godkänns. Värdnyckelkontrollen stängs aldrig av.
+4. Ge användaren rätt att starta hjälpprocessen utan lösenord. Kör `sudo visudo -f /etc/sudoers.d/natlabb` och skriv `användare ALL=(root) NOPASSWD: /usr/bin/natlabb helper`. Raden ger i praktiken root över nätverket på datorn, så ge den bara till en användare du litar på.
+5. Öppna UDP-port 14789 mellan datorerna. VXLAN är inte krypterat: använd bara ett nät du litar på.
+
+Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.json`. `natlabb machines list` visar datorerna och deras enheter, och `natlabb apply` och `natlabb teardown` fungerar som vanligt. En AI kan se datorerna och flytta enheter mellan dem, men inte lägga till datorer eller ändra ssh-mål.
+
+**Om en dator inte går att nå** byggs ingenting. Rivning tar bort det som går att nå och säger vad som ligger kvar. Riv igen när datorn svarar.
+
+**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller IPsec-certifikat måste ligga på samma dator. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
+
 ## Säkra byggen: granska, återställning och märken
 
 - **Granska ändringarna.** Under **Bygg** visas vad som skapas, ändras och tas bort, med risker märkta **Info**, **Varning** eller **Fara**. Risker kan vara noder i datorns egen namnrymd, fysiska nätverkskort, rutter och sysctl på datorn, en OVS-port på en befintlig brygga, namn som redan finns och inte är Nätlabbs, och många borttagningar. Kommandona kan kopieras, och **Visa bara risker** döljer resten. En vanlig ny byggning kan hoppa över granskningen med **Visa inte igen för vanliga byggen**. Varningar och faror granskas alltid. I läget Bygg direkt tillämpas ändringar direkt, om de inte har en varning eller fara.
@@ -1862,6 +1965,9 @@ Källkoden ligger i `src/`:
 | `validate.rs` | Kontrollerna före bygget |
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
+| `qinq.rs` | QinQ (802.1ad): kundportar och kontrollerna |
+| `mstp.rs` | MSTP: CIST och instanser, BPDU, regionens summa och netlink |
+| `lldp.rs` | LLDP: `lldpd` per nod och jämförelsen med ritningen |
 | `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
 | `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
 | `templates.rs` | Mallarna |

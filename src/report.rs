@@ -414,7 +414,11 @@ fn addresses(o: &mut String, t: &Topology) {
         .map(|n| {
             vec![
                 n.name.clone(),
-                if n.switch.rstp { "RSTP" } else { "STP" }.into(),
+                match (&n.switch.mstp, n.switch.rstp) {
+                    (Some(m), _) => format!("MSTP, region {}", m.region),
+                    (None, true) => "RSTP".into(),
+                    (None, false) => "STP".into(),
+                },
                 n.switch
                     .priority
                     .map_or_else(|| "standard".into(), |p| p.to_string()),
@@ -422,6 +426,20 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    let lldp: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::lldp::applies(n))
+        .map(|n| vec![n.name.clone(), crate::lldp::interfaces(t, n).join(", ")])
+        .collect();
+    table(&mut b, &["LLDP på", "Portar"], &lldp);
+    let providers: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::qinq::applies(n))
+        .map(|n| vec![n.name.clone(), "802.1ad".into()])
+        .collect();
+    table(&mut b, &["Operatörsswitch", "QinQ"], &providers);
     let mirrors: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -588,6 +606,21 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// NAT64: prefixet och poolen per router.
+fn nat64(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| {
+            let (prefix, (pool, len)) = crate::nat64::config_of(n)?;
+            Some(vec![
+                n.name.clone(),
+                crate::nat64::prefix_text(prefix),
+                format!("{pool}/{len}"),
+            ])
+        })
+        .collect()
+}
+
 /// Accesspunkter och deras trådlösa datorer, utan lösenord.
 fn wifi(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -718,7 +751,20 @@ fn evpn(t: &Topology) -> Vec<Vec<String>> {
                 .iter()
                 .map(|v| {
                     let ports: Vec<String> = v.ifaces.iter().filter_map(|i| name(i)).collect();
-                    format!("{} ({})", v.vni, ports.join(", "))
+                    let gw: Vec<String> = e
+                        .gateways
+                        .iter()
+                        .filter(|g| g.vni == v.vni)
+                        .flat_map(|g| &g.addresses)
+                        .filter_map(|a| crate::evpn_gw::parse_address(a))
+                        .map(|(a, len)| format!("{a}/{len}"))
+                        .collect();
+                    let gw = if gw.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", gateway {}", gw.join(", "))
+                    };
+                    format!("{} ({}{gw})", v.vni, ports.join(", "))
                 })
                 .collect();
             let peers: Vec<String> = e.peers.iter().filter_map(|p| addr(p)).collect();
@@ -999,6 +1045,7 @@ fn routing(o: &mut String, t: &Topology) {
         &["Enhet", "PPPoE", "Gränssnitt", "Användare", "Adresser"],
         &pppoe(t),
     );
+    table(&mut b, &["Enhet", "NAT64-prefix", "IPv4-pool"], &nat64(t));
     table(
         &mut b,
         &["Accesspunkt", "SSID", "Skydd", "Kanal", "VLAN", "Datorer"],
@@ -1076,6 +1123,13 @@ fn dhcp(o: &mut String, t: &Topology) {
                 ),
                 addr(&d.gateway).unwrap_or_default(),
                 addrs(&d.dns),
+                d.pxe.as_ref().map_or(String::new(), |p| {
+                    if p.kernel.is_empty() {
+                        "testavbild".into()
+                    } else {
+                        "kärna från datorn".into()
+                    }
+                }),
             ]);
         }
         if let Some(r) = &n.ns.dhcp_relay {
@@ -1083,6 +1137,7 @@ fn dhcp(o: &mut String, t: &Topology) {
                 n.name.clone(),
                 names(&r.ifaces),
                 format!("relä till {}", addr(&r.server).unwrap_or_default()),
+                String::new(),
                 String::new(),
                 String::new(),
             ]);
@@ -1111,7 +1166,11 @@ fn dhcp(o: &mut String, t: &Topology) {
         return;
     }
     let mut b = String::new();
-    table(&mut b, &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS"], &rows);
+    table(
+        &mut b,
+        &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS", "Nätstart"],
+        &rows,
+    );
     table(&mut b, &["Enhet", "Gränssnitt", "IPv6-annonser", "DNS"], &adverts);
     section(o, "DHCP", b);
 }
@@ -1218,9 +1277,30 @@ fn service_details(s: &Service) -> Vec<String> {
             d.push(format!("{label}: {value}"));
         }
     };
+    if crate::webcert::enabled(s) {
+        push("HTTPS", format!("certifikat {}", s.web_cert.label()));
+    }
+    if crate::dnssec::signs(s) {
+        let broken = if s.dnssec_broken {
+            " med trasig signatur"
+        } else {
+            ""
+        };
+        push("DNSSEC", format!("signerar zonerna{broken}"));
+    }
+    if crate::dnssec::validates(s) {
+        push("DNSSEC", "validerar".into());
+    }
     match s.kind {
         ServiceKind::Dns => {
             push("lyssnar på", addr(&s.listen).unwrap_or_default());
+            push(
+                "DNS64",
+                crate::nat64::parse_prefix(&s.dns64)
+                    .filter(|_| !s.dns64.is_empty())
+                    .map(crate::nat64::prefix_text)
+                    .unwrap_or_default(),
+            );
             push("vidarebefordrar till", addrs(&s.forwarders));
             for z in &s.zones {
                 let records: Vec<String> = z

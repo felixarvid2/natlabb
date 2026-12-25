@@ -569,6 +569,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Delete;
             }
         }
+        [_, crate::lldp::COMMAND, action @ ("start" | "stop"), id, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("lldpd {id}"), None));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                if let Ok(id) = id.parse() {
+                    i.undo = Some(crate::lldp::stop_argv(id));
+                }
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         [_, crate::snoop::COMMAND, action @ ("start" | "stop"), id, ..] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("snoopd {id}"), None));
             if *action == "start" {
@@ -798,6 +809,33 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.res = Some(Resource::new(ResKind::Process, &base(&pid), None));
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
+        }
+        ["sh", "-c", script, _, dir, ..] if *script == crate::pxe::script() => {
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(vec!["rm".into(), "-rf".into(), (*dir).to_string()]);
+        }
+        ["sh", "-c", script, ..] if *script == crate::dnssec::script() => {
+            // Filerna ligger i tjänsternas kataloger, som tas bort av deras
+            // egna ångra-kommandon.
+            let dir = a.get(5).copied().unwrap_or(crate::services::BIND_DIR);
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+        }
+        ["sh", "-c", script, ..] if *script == crate::webcert::pki_script() => {
+            // Certifikaten hamnar i tjänsternas kataloger, som tas bort av
+            // deras egna ångra-kommandon. CA-mappen tas bort här.
+            i.res = Some(Resource::new(ResKind::File, crate::webcert::CA_FILE, None));
+            i.effect = Effect::Create;
+            i.undo = Some(["rm", "-rf", crate::webcert::CA_DIR].map(String::from).to_vec());
+        }
+        ["sh", "-c", script, _, first, ..] if *script == crate::webcert::trust_script() => {
+            // Ångra tar bort den första nodens egna `/etc/ssl`; resten tas
+            // bort av nedrivningen.
+            let path = crate::webcert::node_ssl_dir(first);
+            i.res = Some(Resource::new(ResKind::File, &path, None));
+            i.effect = Effect::Create;
+            i.undo = Some(vec!["rm".into(), "-rf".into(), path]);
         }
         ["sh", "-c", script, ..] if *script == crate::ipsec_cert::pki_script() => {
             // Certifikaten hamnar i gatewayernas kataloger, som tas bort av

@@ -206,6 +206,7 @@ impl Ctx<'_> {
                 self.seg_of.insert(k, self.segs.len());
             }
             self.segs.push(L2Segment {
+                vni: None,
                 ends: key.to_vec(),
                 subnet: None,
                 subnet6: None,
