@@ -104,6 +104,16 @@ enum Command {
         #[command(subcommand)]
         cmd: ImportCmd,
     },
+    /// Gör en ritning av Ciscos `show running-config` (IOS och IOS-XE).
+    /// Lösenord och nycklar tas aldrig med. Inget byggs.
+    ImportCisco {
+        /// Filer eller mappar, även med `show cdp neighbors detail`.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
     /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
     Uppdrag {
         #[command(subcommand)]
@@ -1261,6 +1271,7 @@ mod natlabb_cli {
             } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
             Command::Import { cmd } => import_cmd(cmd),
+            Command::ImportCisco { files, out } => import_cisco(&files, out),
             Command::Faulttest {
                 file,
                 fel,
@@ -1926,7 +1937,22 @@ mod natlabb_cli {
     fn import_cmd(cmd: ImportCmd) -> anyhow::Result<()> {
         let ImportCmd::Clab { file, out } = cmd;
         let i = natlabb::clab::load(&file)?;
-        let json = i.topo.to_json()?;
+        write_drawing(&i.topo, out)?;
+        left_out(&i.skipped);
+        Ok(())
+    }
+
+    fn import_cisco(files: &[std::path::PathBuf], out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+        let i = natlabb::cisco_import::load(files)?;
+        write_drawing(&i.topo, out)?;
+        for line in i.report.lines() {
+            eprintln!("{line}");
+        }
+        Ok(())
+    }
+
+    fn write_drawing(topo: &Topology, out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+        let json = topo.to_json()?;
         match out {
             Some(out) => {
                 use std::io::Write;
@@ -1936,13 +1962,12 @@ mod natlabb_cli {
                 println!(
                     "Sparade {} ({} enheter, {} kablar).",
                     out.display(),
-                    i.topo.nodes.len(),
-                    i.topo.links.len()
+                    topo.nodes.len(),
+                    topo.links.len()
                 );
             }
             None => println!("{json}"),
         }
-        left_out(&i.skipped);
         Ok(())
     }
 

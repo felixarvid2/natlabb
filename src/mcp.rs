@@ -26,6 +26,7 @@ Workflow / Arbetsgång:
 3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).
 4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.
 5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.
+Cisco: when the user gives you show running-config texts, natlabb_import_cisco makes the drawing (the user approves; passwords are dropped); tell the user what the report says was not imported or was assumed.
 Troubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to change):
 1. natlabb_troubleshoot (whole network or one device) and/or natlabb_trace_path from a device to another device or IP. Then read the evidence: natlabb_routes, natlabb_neighbors, natlabb_mac_table, natlabb_diagnose.
 2. Separate what is VERIFIED (seen in the drawing or in the built network) from HYPOTHESES (plausible but unproven; say what would confirm them). Findings carry a `certainty` field; keep it.
@@ -262,6 +263,7 @@ fn edit_schema() -> Value {
                 "auto6": {"type": "string", "enum": ["off", "slaac", "dhcp6"], "description": "Get an IPv6 address from the router: SLAAC or DHCPv6 (IPv6 must be on: set_device ipv6)"},
                 "mtu": {"type": "integer"},
                 "up": {"type": "boolean"},
+                "description": {"type": "string", "description": "Free text about the port (like Cisco description); empty removes it"},
                 "vlan": vlan,
                 "bridged": {"type": "boolean", "description": "On a Host: attach the interface to the host's bridge"},
                 "port_security": {"type": "boolean", "description": "On a switch port: port security (only allowed and learned MAC addresses, at most the maximum). false turns it off; the other port_security fields turn it on"},
@@ -461,7 +463,8 @@ const READ_ONLY: [&str; 17] = [
 ];
 
 /// Verktyg som kan ta bort eller stoppa något.
-const DESTRUCTIVE: [&str; 8] = [
+const DESTRUCTIVE: [&str; 9] = [
+    "natlabb_import_cisco",
     "natlabb_snapshot_restore",
     "natlabb_faulttest",
     "natlabb_edit",
@@ -701,6 +704,12 @@ fn tool_list() -> Vec<Value> {
             &["a"],
         ),
         tool(
+            "natlabb_import_cisco",
+            "Make a drawing from Cisco IOS or IOS-XE `show running-config` texts (optionally with `show cdp neighbors detail` / `show lldp neighbors detail` output) and replace the current drawing with it (one undo step; the user must approve; nothing is built). Passwords, hashes, communities and keys are dropped. The reply lists what was not imported and what was assumed. Only pass text the user gave you.",
+            json!({"configs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "description": "File or device name"}, "config": {"type": "string"}}, "required": ["config"]}}}),
+            &["configs"],
+        ),
+        tool(
             "natlabb_snapshot_restore",
             "Replace the drawing with the drawing in a snapshot (one undo step; the user must approve). If the network is built, call natlabb_build afterwards to build the difference. Compare first with natlabb_snapshot_diff.",
             json!({"name": {"type": "string"}}),
@@ -938,6 +947,10 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 .filter(|v| !v.is_empty()),
         },
         "natlabb_snapshot_restore" => Request::SnapshotRestore { name: s("name")? },
+        "natlabb_import_cisco" => Request::ImportCisco {
+            configs: serde_json::from_value(args.get("configs").cloned().unwrap_or_default())
+                .map_err(|e| format!("configs: {e}"))?,
+        },
         "natlabb_azure_status" => Request::AzureStatus,
         "natlabb_azure_list_vms" => Request::AzureListVms {
             subscription: args
@@ -1220,6 +1233,7 @@ mod tests {
                 "natlabb_snapshot_save",
                 "natlabb_snapshot_list",
                 "natlabb_snapshot_diff",
+                "natlabb_import_cisco",
                 "natlabb_snapshot_restore"
             ]
         );

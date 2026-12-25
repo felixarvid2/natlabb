@@ -18,6 +18,7 @@ pub mod bgppol;
 pub mod bond;
 pub mod bondwatch;
 pub mod capture;
+pub mod cisco_import;
 pub mod clab;
 pub mod company;
 pub mod container;

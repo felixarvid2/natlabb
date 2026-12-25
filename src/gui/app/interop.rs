@@ -1,13 +1,14 @@
 //! Arkiv: importera containerlab och exportera till containerlab och Ansible.
 
 use super::*;
-use crate::{ansible, clab};
+use crate::{ansible, cisco_import, clab};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Import,
     Clab,
     Ansible,
+    Cisco,
 }
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ impl App {
         let dir = persistence::lab_dir();
         let path = match kind {
             Kind::Import => format!("{}/", dir.display()),
+            Kind::Cisco => String::new(),
             Kind::Clab => dir.join(format!("{base}.clab.yml")).display().to_string(),
             Kind::Ansible => dir.join(format!("{base}-ansible")).display().to_string(),
         };
@@ -59,6 +61,13 @@ impl App {
             return;
         };
         let (title, help, button) = match kind {
+            Kind::Cisco => (
+                "Importera Cisco-konfiguration",
+                "En sökväg per rad till filer med show running-config (IOS eller IOS-XE), och gärna \
+                 show cdp neighbors detail eller show lldp neighbors detail. En mapp tar med sina \
+                 .txt-, .cfg-, .conf- och .log-filer. Lösenord och nycklar tas aldrig med.",
+                "Importera",
+            ),
             Kind::Import => (
                 "Importera containerlab",
                 "En .clab.yml-fil. Inget i filen körs: adresser och rutter läses ur ip-kommandona, \
@@ -84,7 +93,12 @@ impl App {
                 ui.set_min_width(460.0);
                 ui.label(help);
                 ui.label("Sökväg");
-                ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
+                let field = if kind == Kind::Cisco {
+                    egui::TextEdit::multiline(&mut path).desired_rows(4)
+                } else {
+                    egui::TextEdit::singleline(&mut path)
+                };
+                ui.add(field.desired_width(f32::INFINITY));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     go = ui.button(button).clicked();
@@ -100,6 +114,15 @@ impl App {
         }
         let p = persistence::expand_home(&path);
         let result = match kind {
+            Kind::Cisco => {
+                let paths: Vec<PathBuf> = path
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(persistence::expand_home)
+                    .collect();
+                cisco_import::load(&paths).map(|i| self.queue_cisco(i))
+            }
             Kind::Import => clab::load(&p).map(|i| {
                 self.interop.pending = Some(i);
                 self.request(After::Import);
@@ -142,6 +165,15 @@ impl App {
         }
     }
 
+    /// Lägger en Cisco-import i kö: frågar om att spara och visar rapporten.
+    pub(super) fn queue_cisco(&mut self, i: cisco_import::Import) {
+        self.interop.pending = Some(clab::Import {
+            topo: i.topo,
+            skipped: i.report.lines(),
+        });
+        self.request(After::Import);
+    }
+
     /// Byter till den importerade ritningen.
     pub(super) fn take_import(&mut self) {
         let Some(i) = self.interop.pending.take() else {
@@ -154,10 +186,15 @@ impl App {
         }
         self.replace_confirm(i.topo, None);
         self.dirty = true;
+        // Hela rapporten i loggen: rutan visar bara början.
+        for line in &i.skipped {
+            self.bottom.push_log(format!("Import: {line}"), LogStatus::Info);
+        }
         self.message(
             "Importerat",
             format!(
-                "Granska ritningen och bygg sedan med Bygg. Direktbygget är avslaget.{}",
+                "Granska ritningen och bygg sedan med Bygg. Direktbygget är avslaget. Hela rapporten \
+                 står i loggen längst ner.{}",
                 list(&i.skipped)
             ),
         );

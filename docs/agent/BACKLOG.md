@@ -1244,10 +1244,16 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   blir en VXLAN-tunnel med eget VNI. Nätlabb startar `natlabb helper` på den andra datorn genom användarens egen `ssh` och `sudo`,
   samma protokoll som lokalt. Aldrig sparade lösenord, och samma version krävs. Går en dator ner visas det, och resten går att
   riva. Ritytan visar vilken dator en nod ligger på. Valideringen säger vad som inte går att dela.
-- [ ] (claimed: claude) Import av konfiguration från Cisco.
+- [x] Import av konfiguration från Cisco.
   En eller flera `show running-config` (IOS och IOS-XE) blir en ritning: gränssnitt, VLAN, trunkar, SVI, statiska rutter, OSPF,
   BGP, HSRP som VRRP, NAT och port security. Kablarna tas ur gemensamma nät, `description` och `show cdp`/`lldp neighbors` om de
   finns. En rapport visar vad som inte togs med, rad för rad. Lösenord och hashar tas aldrig med. Återanvänder `src/ios/`.
+
+  Klart: Arkiv → Importera Cisco-konfiguration…, `natlabb import-cisco FILER -o lab.json` och AI-verktyget
+  `natlabb_import_cisco`. L3-switchar blir en switch och routern `namn-l3`. Kommandoraden har fått `description` och
+  `ip ospf hello-interval`, och kabeländar ett fält för beskrivning. Gränser: inga ACL:er, route-maps, VRF:er ur filen,
+  VLAN-namn eller HSRP-autentisering; bara IPv4 i BGP. Riktigt test (`tests/real_cisco_import.rs`, HSRP-exemplet byggt och
+  ping mellan VLAN) har körts på kärnorna 6.8 och 7.0.
 - [x] Kortkommandon och en kommandopalett.
   Ctrl+K öppnar en sökruta med allt i menyerna, noder att hoppa till och mallar, med otydlig sökning och senast använda. En lista
   över alla kortkommandon under Hjälp. En gemensam tabell för meny, palett och hjälp, så att de aldrig säger olika.

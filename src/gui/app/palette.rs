@@ -77,6 +77,7 @@ impl App {
             Cmd::ExporteraBild => self.open_export_image(),
             Cmd::ExporteraRapport => self.open_report_export(),
             Cmd::ImporteraClab => self.open_interop(interop::Kind::Import),
+            Cmd::ImporteraCisco => self.open_interop(interop::Kind::Cisco),
             Cmd::ExporteraClab => self.open_interop(interop::Kind::Clab),
             Cmd::ExporteraAnsible => self.open_interop(interop::Kind::Ansible),
             Cmd::Ogonblicksbilder => self.open_snapshots(),
