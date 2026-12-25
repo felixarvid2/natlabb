@@ -27,6 +27,9 @@ pub const DEFAULT_ASN: u32 = 65000;
 pub const PLATFORM_LABELS: &str = "100000";
 pub const MODULES: [&str; 2] = ["mpls_router", "mpls_iptunnel"];
 const MAX_PASSWORD: usize = 64;
+/// Släpper igenom kundens statiska rutter men inte VRF:ens `unreachable default`,
+/// som FRR 10 annars sprider till de andra PE-routrarna.
+const KERNEL_MAP: &str = "NL-VPN-STATISKA";
 
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -361,7 +364,7 @@ pub fn bgpd_conf(n: &Node) -> Option<String> {
         ));
     }
     out.push_str(" exit-address-family\nexit\n");
-    for (v, rd) in vrfs {
+    for (v, rd) in &vrfs {
         let targets = |list: &[String]| {
             let ok: Vec<&str> = list.iter().map(|x| x.trim()).filter(|x| rd_ok(x)).collect();
             if ok.is_empty() {
@@ -372,7 +375,7 @@ pub fn bgpd_conf(n: &Node) -> Option<String> {
         };
         out.push_str(&format!(
             "router bgp {asn} vrf {}\n bgp router-id {lo}\n address-family ipv4 unicast\n  \
-             redistribute connected\n  redistribute kernel\n",
+             redistribute connected\n  redistribute kernel route-map {KERNEL_MAP}\n",
             v.vrf
         ));
         if n.ns
@@ -388,6 +391,12 @@ pub fn bgpd_conf(n: &Node) -> Option<String> {
              export vpn\n  import vpn\n exit-address-family\nexit\n",
             targets(&v.import),
             targets(&v.export)
+        ));
+    }
+    if !vrfs.is_empty() {
+        out.push_str(&format!(
+            "route-map {KERNEL_MAP} deny 10\n match ip next-hop type blackhole\nexit\n\
+             route-map {KERNEL_MAP} permit 20\nexit\n"
         ));
     }
     Some(out)

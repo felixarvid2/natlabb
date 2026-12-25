@@ -584,7 +584,9 @@ fn frr_learned(node: &str) -> BTreeSet<(String, String)> {
                 continue;
             }
             for hop in e["nexthops"].as_array().into_iter().flatten() {
+                // FRR 10 visar även vägar över en länk som är nere, utan "active".
                 if hop["recursive"] != true
+                    && hop["active"] == true
                     && let Some(ip) = hop["ip"].as_str()
                 {
                     found.insert((dst.to_string(), ip.to_string()));

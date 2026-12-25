@@ -887,8 +887,24 @@ shift 2
 for dir in /run/frr /var/tmp/frr; do
     if [ -d "$dir" ]; then mount --bind "$d/state" "$dir"; fi
 done
+# Från FRR 10 går en del inställningar genom mgmtd, som läser demonernas filer
+# ur /etc/frr (här nodens katalog).
+manager() {
+    if pkill -0 -F "$d/mgmtd.pid" mgmtd 2>/dev/null; then return; fi
+    mount --bind "$d" /etc/frr
+    "$bin/mgmtd" -d -i "$d/mgmtd.pid" --vty_socket "$d" -P 0 --log "file:$d/mgmtd.log" </dev/null >>"$d/error.log" 2>&1
+}
 for x in "$@"; do
-    "$bin/$x" -d -f "$d/$x.conf" -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
+    conf="-f $d/$x.conf"
+    if ! "$bin/$x" --help 2>&1 | grep -q -e --config_file; then
+        # ripd och ripngd tar ingen egen fil längre.
+        conf=
+        manager
+    elif [ "$x" = zebra ] && [ -x "$bin/mgmtd" ] && grep -q "^ vni " "$d/zebra.conf"; then
+        # zebra hoppar över L3VNI:t i sin egen fil.
+        manager
+    fi
+    "$bin/$x" -d $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
 done
 ' frr "$d" "$bin" "$@"
 "#

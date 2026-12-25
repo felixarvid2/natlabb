@@ -16,6 +16,7 @@
 - **BFD** för OSPF, IS-IS och BGP: ett avbrott upptäcks på under en sekund även när gränssnittet är uppe. Feltestet visar skillnaden med och utan.
 - **Import från Cisco:** `show running-config` från IOS och IOS-XE blir en ritning, med en rapport över vad som inte följde med. Lösenord tas aldrig med. Arkiv-menyn, `natlabb import-cisco` eller genom en AI.
 - **Kommandopalett (Ctrl+K):** sök bland allt i menyerna, mallarna och enheterna. Listan över kortkommandon under Hjälp är nu fullständig.
+- Rättat: RIP, RIPng och EVPN med distribuerad gateway fungerar nu även med FRR 10.
 - Rättat: i ett trådlöst nät med lösenord fick datorerna ingen adress på Linux 7.3.
 
 ## 0.10.0

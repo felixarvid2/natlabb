@@ -30,7 +30,8 @@ use crate::model::{Node, NodeId, NodeKind, Topology};
 pub const FIRST_TABLE: u32 = 1000;
 pub const LAST_TABLE: u32 = 1999;
 /// Metriken för VRF:ens `unreachable default`. FRR läser den höga byten som
-/// avstånd 255, så att rutten aldrig väljs eller sprids.
+/// avstånd 255, så att en inlärd rutt alltid går före. FRR 10 väljer den ändå när
+/// det inte finns någon annan, så `mpls` filtrerar bort den ur det som sprids.
 pub const UNREACHABLE_METRIC: &str = "4278198272";
 
 /// En VRF i en nod.

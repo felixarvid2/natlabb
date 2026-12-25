@@ -84,6 +84,9 @@ fn losenord_och_egna_rt_och_ospf_mot_kunden() {
         "{bgp}"
     );
     assert!(bgp.contains("  redistribute ospf\n"));
+    // VRF:ens `unreachable default` får inte spridas till kundens andra kontor.
+    assert!(bgp.contains("  redistribute kernel route-map NL-VPN-STATISKA\n"));
+    assert!(bgp.contains("route-map NL-VPN-STATISKA deny 10\n match ip next-hop type blackhole\n"));
     assert!(conf_of(&t, "pe1", "ospfd").contains(" redistribute bgp\n"));
     let argv = frr::setup_argv(&t, node(&t, "pe1"));
     assert_eq!(argv[3], frr::SECRET_SETUP_NAME);
