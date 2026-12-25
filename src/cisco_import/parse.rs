@@ -112,21 +112,20 @@ pub fn secret_kind(line: &str) -> Option<&'static str> {
     if first == "snmp-server" && has(&["community", "user", "host"]) {
         return Some("SNMP-community eller SNMP-användare");
     }
-    if first == "username" || has(&["password", "secret", "passphrase", "username"]) {
+    let ends = |list: &[&str]| w.iter().any(|x| list.iter().any(|e| x.ends_with(e)));
+    if has(&["username"]) || ends(&["password", "passwd", "passphrase", "secret", "credentials"]) {
         return Some("lösenord eller hash");
     }
-    let gate = matches!(first, "standby" | "vrrp") && has(&["authentication"]);
+    // Ordet efter `authentication` är nyckeln själv, om det inte är ett känt val:
+    // `ip nhrp authentication X`, `glbp 1 authentication text X`.
+    let gate = first != "aaa"
+        && w.iter()
+            .position(|x| *x == "authentication")
+            .and_then(|i| w.get(i + 1))
+            .is_some_and(|next| !["message-digest", "mode", "key-chain", "null"].contains(next));
     if gate
-        || has(&[
-            "key",
-            "key-string",
-            "authentication-key",
-            "message-digest-key",
-            "pre-shared-key",
-            "wpa-psk",
-            "community",
-            "md5",
-        ])
+        || ends(&["psk", "-key"])
+        || has(&["key", "key-string", "community", "md5"])
         || (lower.contains("://") && lower.contains('@'))
     {
         return Some("nyckel");
@@ -505,12 +504,19 @@ mod tests {
             "key-string hemlig",
             "tacacs-server key hemlig",
             "archive path ftp://u:p@host/x",
+            "area-password hemlig",
+            "ip nhrp authentication hemlig",
+            "glbp 1 authentication text hemlig",
+            "security wpa akm psk set-key ascii 0 hemlig",
         ] {
             assert!(secret_kind(s).is_some(), "{s}");
         }
         for s in [
             "switchport port-security",
             "service password-encryption",
+            "aaa authentication login default local",
+            "area 0 authentication message-digest",
+            "ip ospf authentication",
             "ip address 10.0.0.1 255.255.255.0",
         ] {
             assert!(secret_kind(s).is_none(), "{s}");

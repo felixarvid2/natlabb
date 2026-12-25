@@ -23,7 +23,9 @@ fn list(skipped: &[String]) -> String {
     if skipped.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n\nFöljde inte med:\n");
+    // Rapporten från en Cisco-import har egna rubriker.
+    let own = skipped[0].starts_with("Enheter: ");
+    let mut s = String::from(if own { "\n\n" } else { "\n\nFöljde inte med:\n" });
     for l in skipped.iter().take(25) {
         s.push_str(l);
         s.push('\n');

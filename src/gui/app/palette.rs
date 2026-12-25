@@ -235,7 +235,10 @@ impl App {
             selected = selected.saturating_sub(1);
         }
         let mut chosen = None;
-        let modal = egui::Modal::new(egui::Id::unique("palett")).show(ctx, |ui| {
+        // Fäst upptill, så att rutan inte hoppar när listan blir kortare.
+        let id = egui::Id::unique("palett");
+        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 110.0));
+        let modal = egui::Modal::new(id).area(area).show(ctx, |ui| {
             ui.set_width(460.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut query)
