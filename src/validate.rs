@@ -242,7 +242,7 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         .iter()
         .flat_map(|n| &n.ns.services)
         .any(|s| s.engine == crate::model::ServiceEngine::Strongswan);
-    let needs: [(bool, &str, &[&'static str]); 5] = [
+    let needs: [(bool, &str, &[&'static str]); 7] = [
         (ipsec, "IPsec-tunneln", &["esp4"]),
         (
             mirrors,
@@ -252,6 +252,16 @@ fn check_kernel(t: &Topology, out: &mut Vec<Problem>) {
         (qos, "QoS", &["sch_htb", "sch_fq_codel", "cls_flower"]),
         (crate::vrf::used(t), "VRF", &["vrf"]),
         (crate::mpls::used(t), "MPLS", &crate::mpls::MODULES),
+        (
+            t.nodes.iter().any(|n| !crate::evpn_gw::active(t, n).is_empty()),
+            "EVPN-gatewayen",
+            &["vrf", "vxlan"],
+        ),
+        (
+            t.nodes.iter().any(|n| crate::nat64::of(n).is_some()),
+            "NAT64",
+            &["tun"],
+        ),
     ];
     for (_, what, modules) in needs.into_iter().filter(|n| n.0) {
         let missing: Vec<String> = modules
