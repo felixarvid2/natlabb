@@ -693,6 +693,36 @@ pub(super) fn spanning_tree(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+pub(super) fn mst(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    let Some(m) = l.n.switch.mstp.clone() else {
+        return text("% MSTP är inte påslaget på switchen.");
+    };
+    show(vec![crate::rstpd::show_argv(l.n.id)], move |out| {
+        let mut rows = vec![format!("Region {}, revision {}", m.region, m.revision)];
+        for i in crate::rstpd::parse_instances(get(out, 0)?) {
+            let vlans = m
+                .instances
+                .iter()
+                .find(|x| x.id == i.id)
+                .map_or_else(String::new, |x| {
+                    x.vlans.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+                });
+            rows.push(format!("\n##### MST{}  vlans mapped: {vlans}", i.id));
+            rows.push(if i.is_root {
+                "Root: this switch".into()
+            } else {
+                format!("Root address {}", i.root)
+            });
+            rows.push(format!("{:<24} {:<12} {}", "Interface", "Role", "State"));
+            for (port, role, state) in &i.ports {
+                rows.push(format!("{:<24} {role:<12} {state}", l.display(port)));
+            }
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
 pub(super) fn etherchannel(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     let groups = ifname::bonds(&l.t, l.n.id);

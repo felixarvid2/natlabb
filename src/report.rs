@@ -414,7 +414,11 @@ fn addresses(o: &mut String, t: &Topology) {
         .map(|n| {
             vec![
                 n.name.clone(),
-                if n.switch.rstp { "RSTP" } else { "STP" }.into(),
+                match (&n.switch.mstp, n.switch.rstp) {
+                    (Some(m), _) => format!("MSTP, region {}", m.region),
+                    (None, true) => "RSTP".into(),
+                    (None, false) => "STP".into(),
+                },
                 n.switch
                     .priority
                     .map_or_else(|| "standard".into(), |p| p.to_string()),

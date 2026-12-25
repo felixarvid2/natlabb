@@ -785,6 +785,20 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 if rstpd::applies(n) {
                     c.push(cmd(&["nft", &rstpd::script(n.id, &n.name)]));
                 }
+                // MST går bara att slå på innan någon port har VLAN.
+                if rstpd::applies(n) && n.switch.mstp.is_some() {
+                    c.push(cmd(&[
+                        "ip",
+                        "link",
+                        "set",
+                        &n.name,
+                        "type",
+                        "bridge",
+                        "vlan_filtering",
+                        "1",
+                    ]));
+                    c.push(cmd_v(rstpd::mst_argv(&n.name)));
+                }
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
             NodeKind::OvsSwitch => {

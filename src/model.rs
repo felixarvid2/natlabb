@@ -2008,6 +2008,9 @@ pub struct SwitchConfig {
     /// RSTP i stället för STP. På en Linuxbrygga sköts det av `crate::rstpd`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rstp: bool,
+    /// MSTP: instanser över olika VLAN (kräver `stp` och `rstp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mstp: Option<crate::mstp::Mstp>,
     /// `crate::qinq`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub qinq: bool,

@@ -44,6 +44,10 @@ pub fn mac_of(id: u64) -> [u8; 6] {
 pub struct Vector {
     pub root: u64,
     pub cost: u32,
+    /// MSTP: regionens rotbrygga. För vanlig RSTP avsändaren själv.
+    pub regional: u64,
+    /// MSTP: kostnaden inom regionen till den.
+    pub int_cost: u32,
     pub bridge: u64,
     pub port: u16,
     pub rx_port: u16,
@@ -56,6 +60,17 @@ pub struct Times {
     pub max_age: u16,
     pub hello: u16,
     pub forward_delay: u16,
+    /// MSTP: hopp som uppgiften får gå till inom regionen (annars 0).
+    pub hops: u8,
+}
+
+/// Det en BPDU från en brygga i samma MSTP-region säger utöver RSTP. Då är
+/// [`Bpdu::cost`] den yttre kostnaden och [`Bpdu::bridge`] avsändaren.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Internal {
+    pub regional: u64,
+    pub int_cost: u32,
+    pub hops: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +183,7 @@ impl Bpdu {
             max_age: u16_at(29) / 256,
             hello: u16_at(31) / 256,
             forward_delay: u16_at(33) / 256,
+            hops: 0,
         };
         if kind == Kind::Config && times.message_age >= times.max_age {
             return None;
@@ -296,6 +312,9 @@ struct Port {
     designated: Vector,
     designated_times: Times,
     msg: Option<Bpdu>,
+    msg_internal: Option<Internal>,
+    /// Kom uppgiften i `priority` från en brygga i samma region?
+    internal: bool,
     rcvd_info_while: u16,
     rr_while: u16,
     rb_while: u16,
@@ -340,6 +359,8 @@ pub struct Bridge {
     root_port: Option<usize>,
     ports: Vec<Port>,
     out: Vec<Output>,
+    /// MSTP: största antalet hopp från regionens rot, 0 för vanlig RSTP.
+    max_hops: u8,
 }
 
 impl Bridge {
@@ -351,6 +372,7 @@ impl Bridge {
             root_port: None,
             ports: Vec::new(),
             out: Vec::new(),
+            max_hops: 0,
         };
         b.root = b.own();
         b.root_times = b.own_times();
@@ -365,6 +387,8 @@ impl Bridge {
         Vector {
             root: self.id(),
             cost: 0,
+            regional: self.id(),
+            int_cost: 0,
             bridge: self.id(),
             port: 0,
             rx_port: 0,
@@ -377,7 +401,33 @@ impl Bridge {
             max_age: self.cfg.max_age,
             hello: self.cfg.hello,
             forward_delay: self.cfg.forward_delay,
+            hops: self.max_hops,
         }
+    }
+
+    /// Gör bryggan till en CIST-brygga i en MSTP-region. Före portarna.
+    pub fn set_max_hops(&mut self, hops: u8) {
+        self.max_hops = hops;
+        self.root_times = self.own_times();
+    }
+
+    /// Det porten skickar just nu som designerad: vektorn och tiderna.
+    pub fn designated(&self, i: usize) -> (Vector, Times) {
+        (self.ports[i].designated, self.ports[i].designated_times)
+    }
+
+    /// Rotens vektor, sedd från den här bryggan.
+    pub fn root_vector(&self) -> Vector {
+        self.root
+    }
+
+    pub fn root_port(&self) -> Option<usize> {
+        self.root_port
+    }
+
+    /// BPDU:n som porten skulle skicka nu (utan att den skickas).
+    pub fn current_bpdu(&self, i: usize) -> Bpdu {
+        build_bpdu(&self.ports[i])
     }
 
     /// Lägger till en port (länken nere) och ger dess index.
@@ -398,6 +448,8 @@ impl Bridge {
             designated: Vector::default(),
             designated_times: times,
             msg: None,
+            msg_internal: None,
+            internal: false,
             rcvd_info_while: 0,
             rr_while: times.forward_delay,
             rb_while: 0,
@@ -458,6 +510,8 @@ impl Bridge {
         p.enabled = up;
         p.heard = false;
         p.msg = None;
+        p.msg_internal = None;
+        p.internal = false;
         p.tx_count = 0;
         p.edge_delay_while = MIGRATE_TIME;
         p.mdelay_while = MIGRATE_TIME;
@@ -468,6 +522,11 @@ impl Bridge {
 
     /// En BPDU har kommit på port `i`.
     pub fn receive(&mut self, i: usize, bpdu: &Bpdu) {
+        self.receive_from(i, bpdu, None);
+    }
+
+    /// Som [`Bridge::receive`], med MSTP-fälten när avsändaren är i regionen.
+    pub fn receive_from(&mut self, i: usize, bpdu: &Bpdu, internal: Option<Internal>) {
         let p = &mut self.ports[i];
         if !p.enabled {
             return;
@@ -481,6 +540,7 @@ impl Bridge {
             p.rcvd_stp = true;
         }
         p.msg = Some(*bpdu);
+        p.msg_internal = internal;
         self.run();
     }
 
@@ -662,9 +722,14 @@ impl Bridge {
         if m.kind == Kind::Tcn {
             return;
         }
+        let inner = p.msg_internal.take();
+        let mut times_in = m.times;
+        times_in.hops = inner.map_or(0, |x| x.hops);
         let msg = Vector {
             root: m.root,
             cost: m.cost,
+            regional: inner.map_or(m.bridge, |x| x.regional),
+            int_cost: inner.map_or(0, |x| x.int_cost),
             bridge: m.bridge,
             port: m.port,
             rx_port: p.cfg.id(),
@@ -672,9 +737,9 @@ impl Bridge {
         let designated = m.kind == Kind::Config || m.flags & FLAG_ROLE == ROLE_DESIGNATED;
         let proposal = m.kind == Kind::Rst && m.flags & FLAG_PROPOSAL != 0;
         // Jämförelsen utan den mottagande porten.
-        let key = |v: &Vector| (v.root, v.cost, v.bridge, v.port);
+        let key = |v: &Vector| (v.root, v.cost, v.regional, v.int_cost, v.bridge, v.port);
         if designated {
-            let same = key(&msg) == key(&p.priority) && m.times == p.times;
+            let same = key(&msg) == key(&p.priority) && times_in == p.times && p.internal == inner.is_some();
             let same_sender = mac_of(msg.bridge) == mac_of(p.priority.bridge)
                 && msg.port & 0x0fff == p.priority.port & 0x0fff;
             // Överlägsen information: bättre, eller ändrad från samma avsändare.
@@ -684,8 +749,9 @@ impl Bridge {
                 p.proposed |= proposal;
                 p.agree = p.agree && p.info == Info::Received && msg <= p.priority;
                 p.priority = msg;
-                p.times = m.times;
+                p.times = times_in;
                 p.times.hello = p.times.hello.clamp(1, 10);
+                p.internal = inner.is_some();
                 received_while(p);
                 p.info = Info::Received;
                 p.reselect = true;
@@ -722,16 +788,35 @@ impl Bridge {
             if p.info != Info::Received || mac_of(p.priority.bridge) == self.cfg.mac {
                 continue;
             }
-            let v = Vector {
-                cost: p.priority.cost.saturating_add(p.cfg.cost),
-                ..p.priority
+            // Inom regionen växer bara den inre kostnaden. En uppgift utifrån
+            // gör den här bryggan till regionens ingång.
+            let v = if p.internal {
+                Vector {
+                    int_cost: p.priority.int_cost.saturating_add(p.cfg.cost),
+                    ..p.priority
+                }
+            } else {
+                Vector {
+                    cost: p.priority.cost.saturating_add(p.cfg.cost),
+                    regional: own.regional,
+                    int_cost: 0,
+                    ..p.priority
+                }
             };
             if v < best {
                 best = v;
                 root_port = Some(i);
-                times = Times {
-                    message_age: p.times.message_age.saturating_add(1),
-                    ..p.times
+                times = if p.internal {
+                    Times {
+                        hops: p.times.hops.saturating_sub(1),
+                        ..p.times
+                    }
+                } else {
+                    Times {
+                        message_age: p.times.message_age.saturating_add(1),
+                        hops: self.max_hops,
+                        ..p.times
+                    }
                 };
             }
         }
@@ -743,6 +828,8 @@ impl Bridge {
             p.designated = Vector {
                 root: best.root,
                 cost: best.cost,
+                regional: best.regional,
+                int_cost: best.int_cost,
                 bridge: id,
                 port: p.cfg.id(),
                 rx_port: p.cfg.id(),
@@ -768,7 +855,7 @@ impl Bridge {
                     Role::Root
                 }
                 Info::Received => {
-                    let key = |v: &Vector| (v.root, v.cost, v.bridge, v.port);
+                    let key = |v: &Vector| (v.root, v.cost, v.regional, v.int_cost, v.bridge, v.port);
                     if key(&p.designated) < key(&p.priority) {
                         p.updt_info = true;
                         Role::Designated
@@ -1037,49 +1124,54 @@ impl Bridge {
         if !p.new_info || p.tx_count >= TX_HOLD {
             return;
         }
-        let tc = if p.tc_while != 0 { FLAG_TC } else { 0 };
-        let mut b = Bpdu {
-            kind: Kind::Config,
-            flags: tc,
-            root: p.designated.root,
-            cost: p.designated.cost,
-            bridge: p.designated.bridge,
-            port: p.designated.port,
-            times: p.designated_times,
-        };
-        if p.send_rstp {
-            b.kind = Kind::Rst;
-            b.flags |= match p.role {
-                Role::Root => ROLE_ROOT,
-                Role::Designated => ROLE_DESIGNATED,
-                _ => ROLE_ALTERNATE,
-            };
-            for (on, flag) in [
-                (p.proposing, FLAG_PROPOSAL),
-                (p.learning, FLAG_LEARNING),
-                (p.forwarding, FLAG_FORWARDING),
-                (p.agree, FLAG_AGREEMENT),
-            ] {
-                if on {
-                    b.flags |= flag;
-                }
-            }
-        } else if p.role == Role::Root {
-            b.kind = Kind::Tcn;
-            b.flags = 0;
-        } else if p.role == Role::Designated {
-            if p.tc_ack {
-                b.flags |= FLAG_TC_ACK;
-            }
-        } else {
+        if !p.send_rstp && !matches!(p.role, Role::Root | Role::Designated) {
             p.new_info = false;
             return;
         }
+        let b = build_bpdu(p);
         p.new_info = false;
         p.tc_ack = false;
         p.tx_count += 1;
         self.out.push(Output::Send(i, b));
     }
+}
+
+/// BPDU:n för portens nuvarande läge.
+fn build_bpdu(p: &Port) -> Bpdu {
+    let tc = if p.tc_while != 0 { FLAG_TC } else { 0 };
+    let mut b = Bpdu {
+        kind: Kind::Config,
+        flags: tc,
+        root: p.designated.root,
+        cost: p.designated.cost,
+        bridge: p.designated.bridge,
+        port: p.designated.port,
+        times: p.designated_times,
+    };
+    if p.send_rstp {
+        b.kind = Kind::Rst;
+        b.flags |= match p.role {
+            Role::Root => ROLE_ROOT,
+            Role::Designated => ROLE_DESIGNATED,
+            _ => ROLE_ALTERNATE,
+        };
+        for (on, flag) in [
+            (p.proposing, FLAG_PROPOSAL),
+            (p.learning, FLAG_LEARNING),
+            (p.forwarding, FLAG_FORWARDING),
+            (p.agree, FLAG_AGREEMENT),
+        ] {
+            if on {
+                b.flags |= flag;
+            }
+        }
+    } else if p.role == Role::Root {
+        b.kind = Kind::Tcn;
+        b.flags = 0;
+    } else if p.tc_ack {
+        b.flags |= FLAG_TC_ACK;
+    }
+    b
 }
 
 fn age(p: &mut Port) {
@@ -1089,11 +1181,12 @@ fn age(p: &mut Port) {
 }
 
 fn received_while(p: &mut Port) {
-    p.rcvd_info_while = if p.times.message_age < p.times.max_age {
-        3 * p.times.hello
+    let fresh = if p.internal {
+        p.times.hops > 0
     } else {
-        0
+        p.times.message_age < p.times.max_age
     };
+    p.rcvd_info_while = if fresh { 3 * p.times.hello } else { 0 };
     // En redan för gammal uppgift ska bort direkt.
     if p.rcvd_info_while == 0 {
         p.rcvd_info_while = 1;

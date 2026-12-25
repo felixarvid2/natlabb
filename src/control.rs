@@ -218,6 +218,10 @@ pub enum Edit {
         name: String,
         stp: Option<bool>,
         rstp: Option<bool>,
+        /// MSTP med region och instanser (slår på RSTP). Utan region och
+        /// instanser stängs det av.
+        #[serde(default)]
+        mstp: Option<crate::mstp::Mstp>,
         /// QinQ (802.1ad): operatörsswitch med kundportar.
         #[serde(default)]
         qinq: Option<bool>,
@@ -855,6 +859,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             name,
             stp,
             rstp,
+            mstp,
             qinq,
             priority,
             forward_delay,
@@ -888,6 +893,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(v) = *stp {
                 s.stp = v;
                 parts.push(if v { "STP på".to_string() } else { "STP av".into() });
+            }
+            if *rstp == Some(false) || *stp == Some(false) {
+                s.mstp = None;
+            }
+            if let Some(m) = mstp {
+                if m.region.is_empty() && m.instances.is_empty() {
+                    s.mstp = None;
+                    parts.push("MSTP av".to_string());
+                } else {
+                    if let Some(e) = m.errors().first() {
+                        bail!("MSTP: {e}.");
+                    }
+                    (s.stp, s.rstp) = (true, true);
+                    s.mstp = Some(m.clone());
+                    parts.push(format!("MSTP, {} instanser", m.instances.len()));
+                }
             }
             if let Some(p) = *priority {
                 s.priority = Some(p);

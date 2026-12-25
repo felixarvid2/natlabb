@@ -86,6 +86,9 @@ pub struct NodeState {
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub multicast: BTreeSet<String>,
+    /// MSTP: `"instans port roll läge"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub mst: BTreeSet<String>,
     /// LLDP-grannarna: `"port: namn port"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lldp: BTreeSet<String>,
@@ -447,6 +450,19 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             s.multicast.extend(p.rp.iter().map(|x| format!("RP {x}")));
             s.multicast
                 .extend(p.groups.iter().map(|x| format!("IGMP-grupp {x}")));
+        }
+        if !s.missing
+            && n.switch.mstp.is_some()
+            && crate::rstpd::applies(n)
+            && let Ok(out) = run(&crate::rstpd::show_argv(n.id))
+        {
+            for i in crate::rstpd::parse_instances(&out) {
+                s.mst.extend(
+                    i.ports
+                        .iter()
+                        .map(|(port, role, state)| format!("{} {port} {role} {state}", i.id)),
+                );
+            }
         }
         if !s.missing
             && crate::lldp::applies(n)
@@ -1096,6 +1112,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.multicast.difference(&x.multicast) {
             d.add(name, format!("Multicast ny: {new}"));
+        }
+        for gone in x.mst.difference(&y.mst) {
+            d.add(name, format!("MSTP förut: instans {gone}"));
+        }
+        for new in y.mst.difference(&x.mst) {
+            d.add(name, format!("MSTP nu: instans {new}"));
         }
         for gone in x.lldp.difference(&y.lldp) {
             d.add(name, format!("LLDP-granne borta: {gone}"));

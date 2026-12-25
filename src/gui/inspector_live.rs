@@ -780,7 +780,13 @@ pub(super) fn firewall_live_section(
 }
 
 /// Rotbrygga och porttillstånd för en switch med spanning tree.
-pub(super) fn stp_section(ui: &mut egui::Ui, topo: &Topology, id: NodeId, info: &InspectorInfo<'_>) {
+pub(super) fn stp_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
     let Some(n) = topo.node(id) else { return };
     if !info.applied || !n.kind.is_switch() || !n.switch.stp {
         return;
@@ -812,7 +818,47 @@ pub(super) fn stp_section(ui: &mut egui::Ui, topo: &Topology, id: NodeId, info: 
                         ui.end_row();
                     }
                 });
+            if n.switch.mstp.is_some() {
+                mst_instances(ui, id, info, actions);
+            }
         });
+}
+
+/// MSTP: roll och läge per port och instans (CIST står ovanför).
+fn mst_instances(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let key = format!("mst:{id:?}");
+    want(actions, key.clone(), crate::rstpd::show_argv(id), 2_000);
+    let Some(o) = info.reads.get(&key) else {
+        ui.weak("Instanserna är inte avlästa än.");
+        return;
+    };
+    for i in crate::rstpd::parse_instances(&o.text) {
+        ui.label(if i.is_root {
+            format!("Instans {}: den här switchen är rot.", i.id)
+        } else {
+            format!("Instans {}: rot {}", i.id, i.root)
+        });
+        egui::Grid::new(("mst_ports", id, i.id))
+            .num_columns(3)
+            .striped(true)
+            .show(ui, |ui| {
+                for (port, role, state) in &i.ports {
+                    ui.monospace(port);
+                    ui.label(role);
+                    if state == "forwarding" {
+                        ui.label(state);
+                    } else {
+                        ui.colored_label(red(ui), state);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
 }
 
 /// Grannarna enligt LLDP, och hur de stämmer med ritningen.

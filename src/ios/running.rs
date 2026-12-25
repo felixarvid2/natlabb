@@ -419,6 +419,18 @@ fn switch(t: &Topology, n: &Node, out: &mut Vec<String>) {
         if let Some(d) = s.forward_delay {
             out.push(format!("spanning-tree vlan 1 forward-time {d}"));
         }
+        if let Some(m) = &s.mstp {
+            out.push(format!("! MSTP: region {}, revision {}", m.region, m.revision));
+            for i in &m.instances {
+                let vlans: Vec<String> = i.vlans.iter().map(u16::to_string).collect();
+                let priority = i.priority.unwrap_or(32768);
+                out.push(format!(
+                    "! instans {}: vlan {}, prioritet {priority}",
+                    i.id,
+                    vlans.join(",")
+                ));
+            }
+        }
     }
     if let Some(sn) = &s.snooping {
         out.push("ip dhcp snooping".into());

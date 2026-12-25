@@ -130,6 +130,7 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     check_trunk_vlans(t, &mut out);
     check_stp(t, &mut out);
     crate::qinq::check(t, &mut out);
+    crate::mstp::check(t, &mut out);
     check_nodes(t, &mut out);
     check_dhcp(t, &mut out);
     check_ra(t, &mut out);

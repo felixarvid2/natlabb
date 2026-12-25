@@ -1221,10 +1221,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   Klart: kryssrutan LLDP, `natlabb lldp` med en `lldpd` per nod, grannar och avvikelser (saknad, oväntad, fel port) i panelen
   och `show lldp neighbors`, ögonblicksbilden, `tests/real_lldp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: inte på VM:ar;
   ingen markering på ritytan; en egen lldpd på datorn hörs på switcharnas portar men räknas inte som avvikelse.
-- [ ] (claimed: claude) MSTP.
+- [x] MSTP.
   Byggs ut ur den egna RSTP-tjänsten (`src/rstpd.rs`) för Linuxbryggor: IST och ett antal instanser med VLAN, region (namn och
   revision), prioritet per instans, och kärnans `mst_enabled`. Fungerar mot en brygga med vanlig RSTP. Open vSwitch stöder inte
   MSTP: valideringen säger det. Liveinfon visar roll och läge per port och instans. Mall med två VLAN på var sin väg.
+  Klart: `src/mstp.rs` (CIST och instanser, MST BPDU, summan, netlink för `mst_enabled`, VLAN-mappning och tillstånd),
+  körs av `natlabb rstpd`; validering, inspektor, liveinfo, `show spanning-tree mst`, MCP, mallen `mstp`,
+  `tests/real_mstp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: ingen portkostnad eller portprioritet per instans
+  (samma som i CIST), inga `spanning-tree mst`-inställningar i kommandoraden, testat mot sin egen RSTP, inte mot
+  andra tillverkares switchar.
 - [x] QinQ (802.1ad).
   En kundport lägger på en yttre tagg och släpper igenom kundens egna VLAN, i Linuxbryggor (`vlan_protocol 802.1ad`) och Open
   vSwitch (`dot1q-tunnel`). MTU-varning. Paketflödet visar båda taggarna. Mall med två kunder som använder samma VLAN-nummer.

@@ -53,6 +53,7 @@ pub mod mcp;
 pub mod mlag;
 pub mod model;
 pub mod monitor;
+pub mod mstp;
 pub mod nat;
 pub mod netem;
 pub mod ntp;

@@ -237,6 +237,14 @@ I ett byggt nät visar panelen **LLDP-grannar**, och kommandot `show lldp neighb
 
 En brygga skickar inte LLDP vidare, så en switch måste ha LLDP påslaget för att synas. Sändningen är var femte sekund. Kräver paketet `lldpd`. Riktigt test i `tests/real_lldp.rs`.
 
+## MSTP
+
+Med RSTP delar alla VLAN på ett träd. **MSTP** (802.1s) ger grupper av VLAN var sitt träd, så att parallella länkar används. Slå på RSTP på en Linuxswitch och kryssa i **Flera instanser (MSTP)**. Ange region, revision och instanser (nummer, VLAN och prioritet). Switchar hör till samma region bara när namnet, revisionen och tabellen VLAN till instans är lika. Mot andra regioner och vanliga RSTP- eller STP-switchar gäller ett gemensamt träd (CIST).
+
+Instanserna körs av samma tjänst som RSTP (`natlabb rstpd`). Bryggan får `mst_enabled`, VLAN:en mappas och porttillstånden sätts per instans i kärnan (Linux 5.18 eller nyare). Panelen och `show spanning-tree mst` visar rot, roll och läge per port och instans. Mallen **mstp** visar två VLAN på var sin väg.
+
+Open vSwitch stöder inte MSTP, och det går inte ihop med MLAG eller QinQ. Riktigt test i `tests/real_mstp.rs`.
+
 ## Port security på switchar
 
 Både **Switch (brygga)** och **Switch (Open vSwitch)** har port security på portarna. Markera kabeln till switchen och slå på **Port security på porten** i högerpanelen:
@@ -1613,6 +1621,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
 | `show vlan [brief]` | >, # | switch | VLAN och deras portar |
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
+| `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
 | `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
 | `show ip bgp summary` | >, # | router | BGP-sessionerna |
@@ -1853,6 +1862,7 @@ Källkoden ligger i `src/`:
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
 | `qinq.rs` | QinQ (802.1ad): kundportar och kontrollerna |
+| `mstp.rs` | MSTP: CIST och instanser, BPDU, regionens summa och netlink |
 | `lldp.rs` | LLDP: `lldpd` per nod och jämförelsen med ritningen |
 | `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
 | `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
