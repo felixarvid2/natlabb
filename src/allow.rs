@@ -497,6 +497,11 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "wg" => wg(args),
         "wg-quick" => wg_quick(ctx, args),
         "sysctl" => sysctl(ctx, args),
+        // Bara MPLS-modulerna, som inte laddas av sig själva.
+        "modprobe" => match args {
+            [m] if crate::mpls::MODULES.contains(&m.as_str()) => Ok(()),
+            _ => Err("modprobe får bara ladda MPLS-modulerna".into()),
+        },
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
         // `dmesg` läser kärnloggen (brandväggens loggade paket). Inga argument,
@@ -1666,6 +1671,17 @@ fn sysctl(ctx: Ctx, args: &[String]) -> R {
                 Some((ifc, "accept_ra" | "autoconf")) if ctx.in_ns && name_ok(ifc) => continue,
                 _ => return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k))),
             }
+        }
+        // MPLS: bara antalet etiketter och indata på ett kort, i en namnrymd.
+        if k.starts_with("net/mpls/") || k.starts_with("net.mpls.") {
+            let input = k
+                .strip_prefix("net/mpls/conf/")
+                .and_then(|r| r.strip_suffix("/input"))
+                .is_some_and(|i| name_ok(i) && i != "." && i != "..");
+            if ctx.in_ns && (input || k == "net.mpls.platform_labels") {
+                continue;
+            }
+            return Err(format!("sysctl-nyckeln {} är inte tillåten", short(k)));
         }
         if !k
             .chars()
@@ -2968,6 +2984,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::frr::stop_script(), Script::FrrStop),
             (crate::frr::neighbors_script(), Script::FrrShow),
             (crate::isis::neighbors_script(), Script::FrrShow),
+            (crate::bfd::show_script(), Script::FrrShow),
+            (crate::mpls::show_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
@@ -5180,6 +5198,10 @@ mod tests {
                 sh(crate::frr::neighbors6_vrf_script(), &["natlabb-frr-show", dir]),
                 sh(crate::frr::bgp_summary_vrf_script(), &["natlabb-frr-show", dir]),
                 crate::frr::ripng_status_argv("r1"),
+                crate::bfd::show_argv("r1"),
+                crate::mpls::show_argv("r1"),
+                sh(setup, &["natlabb-frr", dir, "ldpd", "aGVq"]),
+                sh(setup, &["natlabb-frr", dir, "bfdd", "aGVq"]),
                 sh(setup, &["natlabb-frr", dir, "ospf6d", "aGVq", "ripngd", "aGVq"]),
                 s(sh(start, &["natlabb-frr-start", dir, "zebra", "bgpd", "ripd"])),
                 s(sh(
@@ -5198,6 +5220,12 @@ mod tests {
             sh(setup, &["natlabb-frr", dir]),
             sh(stop, &["natlabb-frr-stop", "/run/frr"]),
             sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
+            sh(crate::bfd::show_script(), &["natlabb-frr-show", "/etc"]),
+            sh(crate::mpls::show_script(), &["natlabb-frr-show", "/etc"]),
+            sh(
+                crate::bfd::show_script(),
+                &["natlabb-frr-show", dir, "/etc/shadow"],
+            ),
             sh(
                 crate::frr::neighbors_script(),
                 &["natlabb-frr-show", dir, "show run"],
@@ -5216,7 +5244,7 @@ mod tests {
                 &["natlabb-frr-show", dir, "show run"],
             ),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "ripng"])),
-            s(sh(start, &["natlabb-frr-start", dir, "zebra", "ldpd"])),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "eigrpd"])),
             sh(start, &["natlabb-frr-start", dir, "zebra"]),
             s(sh(start, &["natlabb-frr-start", dir, "ospfd"])),
             s(sh(start, &["natlabb-frr-start", dir, "zebra", "bash"])),

@@ -106,6 +106,7 @@ jobs:
           sudo modprobe vrf || true
           # PPPoE (kärnans modul ligger på vissa kärnor i linux-modules-extra).
           sudo modprobe pppoe || true
+          sudo modprobe -a mpls_router mpls_iptunnel || true
           sudo modprobe mac80211_hwsim radios=0 || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show

@@ -1207,14 +1207,23 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 
 "Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
 
-- [ ] (claimed: claude) BFD för OSPF och BGP.
+- [x] BFD för OSPF och BGP.
   FRR:s `bfdd`. Kryssruta per OSPF-gränssnitt och per BGP-granne, och IS-IS om det är enkelt. Tider i en profil per router
   (standard 300 ms och 3 missade). Liveinfon visar sessionen, tiden den varit uppe och senaste orsak. Feltestet visar skillnaden
   mot utan BFD. Riktigt test: länken bryts så att gränssnittet är kvar uppe (en switch emellan), och rutten byts på under två
   sekunder på en vanlig maskin.
-- [ ] (claimed: claude) MPLS med L3VPN.
+  Klart: kryssruta per OSPF-, IS-IS-gränssnitt och BGP-granne, en tidsprofil per router, liveinfo med orsak,
+  ögonblicksbilder, feltestets jämförelse och MCP. Det riktiga testet (`tests/real_bfd.rs`) gick på kärna 6.8 och 7.0:
+  rutten byttes efter 1,1 till 2,0 s för OSPF och BGP i en emulerad VM utan KVM. Testet kräver under 10 s, så gränsen
+  två sekunder är mätt men inte hårt testad. Begränsningar: inga ekopaket eller multihop, en profil per router, och
+  IS-IS med BFD har bara enhetstest.
+- [x] MPLS med L3VPN.
   P- och PE-routrar med LDP (`ldpd`) över OSPF eller IS-IS, kundens VRF i PE med RD och RT, och VPNv4 mellan PE med iBGP.
   Samma adresser hos två kunder. Paketflödet visar etiketterna, liveinfon LFIB och VPN-rutter. Mall `l3vpn`.
+  Klart: LDP över OSPF eller IS-IS, VRF med RD och RT, VPNv4 i iBGP, etiketter i paketflödet, LFIB och VPN-rutter
+  i liveinfon, inspektör, MCP och mallen `l3vpn`. Det riktiga testet (`tests/real_mpls.rs`) gick på kärna 6.8 och 7.0.
+  Begränsningar: inte tillsammans med vanlig BGP eller EVPN i samma router, ingen BGP mellan PE och kund, bara IPv4,
+  vägberäkningen räknar inte kundrutter som PE lär med OSPF, och Ansible-exporten hoppar över MPLS.
 - [ ] (claimed: claude) LLDP.
   Programmet `lldpd`, ett per nod i nodens namnrymd med egen socket och egna filer. Kryssruta per nod. Liveinfon visar grannar,
   och Nätlabb jämför dem med ritningens kablar: saknad, oväntad och fel port. `show lldp neighbors` i kommandoraden.

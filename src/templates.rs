@@ -187,6 +187,12 @@ pub fn all() -> Vec<Template> {
             build: spine_leaf,
         },
         Template {
+            id: "l3vpn",
+            title: "MPLS L3VPN för två kunder",
+            description: "Operatörsnät med två PE-routrar och en P-router, LDP och VPNv4. Två kunder använder samma adresser. Kräver paketet frr.",
+            build: l3vpn,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -676,6 +682,84 @@ fn isis() -> Topology {
                r1:s area: den lär sig inga nät utifrån utan får en standardrutt till r1. Starta nätet, vänta \
                tills grannarna syns och kör ping 10.2.0.10 från pc1. Jämför routingtabellerna i r1 och r3. \
                Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Operatörsnätet pe1 - p - pe2 med OSPF, LDP och VPNv4, och två kunder
+/// (roda och bla) med en dator på var sida och samma adresser.
+fn l3vpn() -> Topology {
+    let mut t = Topology::default();
+    let pe1 = node(&mut t, NodeKind::Router, "pe1", [220.0, 220.0]);
+    let p = node(&mut t, NodeKind::Router, "p", [400.0, 220.0]);
+    let pe2 = node(&mut t, NodeKind::Router, "pe2", [580.0, 220.0]);
+    for (a, ia, addr_a, b, ib, addr_b) in [
+        (pe1, "eth0", "10.0.1.1/30", p, "eth0", "10.0.1.2/30"),
+        (p, "eth1", "10.0.2.1/30", pe2, "eth0", "10.0.2.2/30"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+        // Plats för två etiketter utan att kundens paket på 1500 byte delas.
+        end(&mut t, l, a).mtu = Some(1508);
+        end(&mut t, l, b).mtu = Some(1508);
+    }
+    let customers = [
+        ("roda1", pe1, "eth1", "roda", 1, [60.0, 120.0]),
+        ("bla1", pe1, "eth2", "bla", 1, [60.0, 340.0]),
+        ("roda2", pe2, "eth1", "roda", 2, [740.0, 120.0]),
+        ("bla2", pe2, "eth2", "bla", 2, [740.0, 340.0]),
+    ];
+    for (name, pe, port, vrf, site, pos) in customers {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(pc, pe);
+        set(&mut t, l, pc, "eth0", Some(&format!("10.1.{site}.10/24")));
+        set(&mut t, l, pe, port, Some(&format!("10.1.{site}.1/24")));
+        end(&mut t, l, pe).vrf = vrf.into();
+        t.node_mut(pc).unwrap().ns.gateway = format!("10.1.{site}.1");
+    }
+    for (id, loopback, ifaces, peer) in [
+        (pe1, "10.255.0.1", &["eth0"][..], Some("10.255.0.3")),
+        (p, "10.255.0.2", &["eth0", "eth1"], None),
+        (pe2, "10.255.0.3", &["eth0"], Some("10.255.0.1")),
+    ] {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        if peer.is_some() {
+            crate::vrf::set_names(n, &["roda".into(), "bla".into()]);
+        }
+        n.ns.routing.ospf = Some(crate::frr::Ospf {
+            ifaces: ifaces
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: (*i).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            hello: 1,
+            ..Default::default()
+        });
+        let vpn = |vrf: &str, nr: u8| crate::mpls::L3Vrf {
+            vrf: vrf.into(),
+            rd: format!("65000:{nr}"),
+            ..Default::default()
+        };
+        n.ns.routing.mpls = Some(crate::mpls::Mpls {
+            loopback: loopback.into(),
+            ifaces: ifaces.iter().map(|i| (*i).into()).collect(),
+            peers: peer.iter().map(|p| p.to_string()).collect(),
+            vrfs: match peer {
+                Some(_) => vec![vpn("roda", 1), vpn("bla", 2)],
+                None => Vec::new(),
+            },
+            ..Default::default()
+        });
+    }
+    t.name = "MPLS L3VPN för två kunder".into();
+    t.notes = "pe1, p och pe2 är operatörens nät med OSPF och LDP. Kunderna roda och bla har var sin VRF i \
+               PE-routrarna och samma adresser (10.1.1.0/24 och 10.1.2.0/24). Starta nätet, vänta tills LDP- \
+               och VPN-rutterna syns och kör ping 10.1.2.10 från roda1: paketet når roda2, inte bla2. \
+               Paketflödet visar etiketterna. Kräver paketet frr."
         .into();
     t
 }
@@ -2023,6 +2107,7 @@ mod tests {
                 "isis",
                 "multicast",
                 "spineleaf",
+                "l3vpn",
                 "vrrp",
                 "bgp",
                 "qos",

@@ -1091,7 +1091,9 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
     // Dynamisk routing: felet ligger i vägen mellan routrar (direkt eller genom en switch).
     if ends.iter().any(|n| t.node(*n).is_some_and(is_router)) {
         for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
-            out.extend(daemons(t, n).iter().map(|d| protocol(d).to_string()));
+            // BFD tar inte över själv, det säger bara till routingprotokollet.
+            let routing = daemons(t, n).into_iter().filter(|d| d != "bfdd");
+            out.extend(routing.map(|d| protocol(&d).to_string()));
         }
     }
     out.into_iter().collect()
@@ -1102,6 +1104,8 @@ fn protocol(daemon: &str) -> &'static str {
         "ospfd" | "ospf6d" => "OSPF",
         "bgpd" => "BGP",
         "isisd" => "IS-IS",
+        "bfdd" => "BFD",
+        "ldpd" => "LDP",
         _ => "RIP",
     }
 }
@@ -1231,6 +1235,7 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
         }
         out.push(s);
     }
+    out.extend(bfd_verdict(t, faults));
     for f in faults {
         if let Fault::Vrrp(n, true) = f {
             out.push(format!(
@@ -1241,6 +1246,67 @@ pub fn verdict(t: &Topology, faults: &[Fault], run: &Run) -> Vec<String> {
         }
     }
     out
+}
+
+/// Vad BFD gör för felet, jämfört med hur länge protokollen annars väntar på
+/// en tyst granne. Bara när felet rör en router med dynamisk routing.
+fn bfd_verdict(t: &Topology, faults: &[Fault]) -> Option<String> {
+    let routers = || t.nodes.iter().filter(|n| frr::enabled(n));
+    let touched = faults.iter().any(|f| match f {
+        Fault::Cable(l) => t.link(*l).is_some_and(|l| {
+            [l.a.node, l.b.node]
+                .iter()
+                .any(|id| t.node(*id).is_some_and(|n| frr::enabled(n) || n.kind.is_switch()))
+        }),
+        Fault::Switch(_) => true,
+        Fault::Router(n) => t.node(*n).is_some_and(frr::enabled),
+        _ => false,
+    });
+    if !touched {
+        return None;
+    }
+    // Längsta tysta tiden utan BFD, per protokoll.
+    let mut wait: BTreeMap<&str, u32> = BTreeMap::new();
+    for n in routers() {
+        for (_, o, b) in crate::vrf::instances(n) {
+            if let Some(o) = o {
+                let dead = if o.hello == 0 { 40 } else { u32::from(o.hello) * 4 };
+                let w = wait.entry("OSPF").or_default();
+                *w = (*w).max(dead);
+            }
+            if b.is_some() {
+                wait.insert("BGP", 180);
+            }
+        }
+        if let Some(i) = crate::isis::of(n) {
+            let hold = if i.hello == 0 { 30 } else { u32::from(i.hello) * 4 };
+            let w = wait.entry("IS-IS").or_default();
+            *w = (*w).max(hold);
+        }
+    }
+    if wait.is_empty() {
+        return None;
+    }
+    let without = wait
+        .iter()
+        .map(|(p, s)| format!("{p} upp till {s} s"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detect = routers()
+        .filter(|n| crate::bfd::used(n))
+        .map(|n| crate::bfd::profile(n).detect_secs())
+        .reduce(f64::max);
+    Some(match detect {
+        Some(d) => format!(
+            "BFD är på: en granne som inte längre går att nå märks efter ungefär {}, även när \
+             gränssnittet är kvar uppe. Utan BFD hade det tagit {without}.",
+            secs(d)
+        ),
+        None => format!(
+            "BFD är av: bryts vägen utan att gränssnittet går ner väntar routrarna på tidsgränsen \
+             ({without}). Med BFD tar det ungefär 0,9 s."
+        ),
+    })
 }
 
 // ---------------------------------------------------------------- körningen

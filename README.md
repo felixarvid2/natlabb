@@ -1044,6 +1044,20 @@ Riktigt test (`tests/real_frr.rs`, som också jämför modellen med FRR): tre ro
 
 Begränsningar för IPv6: länklokala BGP-grannar och eget IPv6-router-id går inte, och rutter räknas för adresser som står i ritningen (inte för adresser från SLAAC eller DHCPv6 på routern).
 
+### BFD
+
+Utan hjälp märker OSPF inte förrän efter dead-tiden (40 s) och BGP inte förrän efter hold-tiden (180 s) att en granne har slutat svara, om gränssnittet ändå är uppe, till exempel när vägen går genom en switch. BFD (FRR:s `bfdd`) skickar små paket tätt och säger till protokollet på under en sekund. Kryssa i **BFD** på ett OSPF- eller IS-IS-gränssnitt eller en BGP-granne (båda ändar måste ha det). **BFD-tider** ställs per router: standard är 300 ms mellan paketen och 3 missade, alltså ungefär 0,9 s. Live-läget visar sessionerna, hur länge de varit uppe och varför de senast gick ner, ögonblicksbilder jämför dem, och feltestet säger hur lång tid protokollen hade tagit utan BFD. Med `natlabb mcp`: `bfd: true` i `ospf_ifaces`, `bgp_neighbors` eller `isis`, och `bfd` (`interval`, `multiplier`) för tiderna.
+
+Riktigt test (`tests/real_bfd.rs`): porten mot den ena routern spärras i switchen. Utan BFD ligger rutten kvar, med BFD går trafiken genom en tredje router, för OSPF och för BGP. Begränsningar: inga ekopaket eller multihop-BFD, och bara en profil per router.
+
+### MPLS med L3VPN
+
+Så här håller en operatör sina kunder isär. **P**-routrarna inne i nätet och **PE**-routrarna i kanten delar ut etiketter till varandra med LDP (FRR:s `ldpd`) ovanpå OSPF eller IS-IS. Varje PE har kundens VRF med en RD och route targets, och PE-routrarna byter kundernas rutter med VPNv4 i iBGP. Ett paket får två etiketter: den yttre tar det till den andra PE:n och den inre säger vilken kund det hör till, så två kunder kan ha samma adresser.
+
+Kryssa i **MPLS** i routerns routingdel och ange en loopback-adress och kärnnätets gränssnitt. I en PE anger du också de andra PE-routrarnas loopbackar och en rad per kund (VRF, RD och vid behov import och export). Sätt MTU 1508 på kärnnätets länkar, annars får kundens paket på 1500 byte inte plats. Paketflödet visar var etiketterna sätts på, byts och tas bort, och en observerad ping visar numren. Live-läget visar LDP-grannarna, etikettabellen (LFIB) och VPN-rutterna. Med `natlabb mcp`: fältet `mpls`. Mallen **MPLS L3VPN för två kunder** har två kunder med samma adresser.
+
+Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), bara IPv4, ingen TE eller segment routing, ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+
 ## Redundant gateway (VRRP med keepalived)
 
 Två eller fler routrar kan dela en virtuell IP-adress. Datorerna har den som gateway, routern med högst prioritet svarar på den (MASTER), och går den ner tar nästa (BACKUP) över inom några sekunder. Det kräver paketet `keepalived`.
@@ -1444,6 +1458,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
+| l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
 
 ## Egna skript och nät som redan finns
 

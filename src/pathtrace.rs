@@ -571,6 +571,8 @@ fn set_device(
         policy: None,
         isis: None,
         evpn: None,
+        bfd: None,
+        mpls: None,
         pim: None,
         multicast: None,
         name: name.into(),
@@ -2218,6 +2220,8 @@ impl<'a> Ctx<'a> {
             src_now: None,
             vrf: vrf.unwrap_or_else(|| self.start_vrf(start, dst)),
         };
+        // En MPLS-väg mot en annan PE, när paketet går genom operatörens nät.
+        let mut lsp: Option<crate::mpls::Lsp> = None;
         let mut cur = start;
         let mut prev: Option<NodeId> = None;
         let mut in_name = String::new();
@@ -2299,6 +2303,12 @@ impl<'a> Ctx<'a> {
             // skickar vidare paketet inåt.
             let mut nat: Option<Nat> = None;
             let mut nat_note = String::new();
+            // Framme vid den andra PE:n: etiketten säger vilken VRF.
+            let popped = lsp.as_ref().filter(|l| l.egress == cur).map(|l| l.vrf.clone());
+            if let Some(vrf) = popped {
+                w.vrf = vrf;
+                lsp = None;
+            }
             if (cur == start && self.owns(cur, dst)) || self.owns_in(cur, dst, &w.vrf) {
                 // Ett svar (`ret`) går till den som frågade och vidarebefordras
                 // inte, även om det kommer in på WAN.
@@ -2457,9 +2467,21 @@ impl<'a> Ctx<'a> {
                 None
             };
             let (rts, bad) = self.routes(cur);
+            let local = rts
+                .iter()
+                .any(|r| r.vrf == w.vrf && r.len > 0 && contains(r.net, r.len, dst));
+            let entered = lsp.is_none() && !local;
+            if entered {
+                lsp = crate::mpls::vpn_route(self.t, cur, &w.vrf, dst);
+            }
+            // Med etiketter slås vägen till den andra PE:n upp, inte målet.
+            let (table, target) = match &lsp {
+                Some(l) => ("", l.target),
+                None => (w.vrf.as_str(), dst),
+            };
             let best = rts
                 .iter()
-                .filter(|r| r.vrf == w.vrf && contains(r.net, r.len, dst))
+                .filter(|r| r.vrf == table && contains(r.net, r.len, target))
                 .max_by_key(|r| (r.len, r.connected));
             // En regel går före standardrutten, men inte före andra rutter.
             let ruled = self
@@ -2596,7 +2618,7 @@ impl<'a> Ctx<'a> {
                 w.stopped = Some(cur);
                 return w;
             }
-            let nh = rt.via.unwrap_or(dst);
+            let nh = rt.via.unwrap_or_else(|| lsp.as_ref().map_or(dst, |l| l.target));
             let Some(&seg) = self.seg_of.get(&self.ifs[e].key()) else {
                 self.no_segment(&mut w, e);
                 w.hops.push(Hop {
@@ -2715,10 +2737,14 @@ impl<'a> Ctx<'a> {
                     if !nat_note.is_empty() {
                         notes.push(nat_note.clone());
                     }
+                    let label = match &lsp {
+                        Some(l) => l.note(self.t, entered, &rt.label),
+                        None => rt.label.clone(),
+                    };
                     if notes.is_empty() {
-                        rt.label.clone()
+                        label
                     } else {
-                        format!("{} ({})", rt.label, notes.join(", "))
+                        format!("{label} ({})", notes.join(", "))
                     }
                 },
                 nat: nat.clone(),

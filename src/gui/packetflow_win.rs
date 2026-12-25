@@ -97,6 +97,7 @@ pub fn kind_label(k: &StepKind) -> &'static str {
         StepKind::VxlanDecap => "VXLAN ut",
         StepKind::VpnEncap => "VPN in",
         StepKind::VpnDecap => "VPN ut",
+        StepKind::Mpls => "MPLS",
         StepKind::IcmpEchoRequest => "Echo Request",
         StepKind::IcmpEchoReply => "Echo Reply",
         StepKind::Drop { .. } => "STOPP",
@@ -765,6 +766,18 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
                     } else {
                         row(ui, "UDP källport", &v.udp_src.to_string());
                         row(ui, "UDP målport", &v.udp_dst.to_string());
+                    }
+                });
+            });
+    }
+    if !h.mpls.is_empty() {
+        egui::CollapsingHeader::new(title("MPLS"))
+            .id_salt((id, "mpls"))
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new((id, "mplsg")).num_columns(2).show(ui, |ui| {
+                    for (i, l) in h.mpls.iter().enumerate() {
+                        row(ui, &format!("Etikett {}", i + 1), l);
                     }
                 });
             });
