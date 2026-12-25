@@ -2,6 +2,9 @@
 
 ## Kommande
 
+- **HTTPS i labbet:** webbservrar och lastbalanserare får certifikat från labbets egen CA, som datorerna i labbet litar på. Certifikatet kan vara giltigt, utgånget, ha fel namn eller komma från en okänd CA.
+- **DNSSEC:** Bind9 signerar zoner och kontrollerar signaturer. En trasig signatur går att slå på för att se vad som händer.
+- **Nätverksstart (PXE):** DHCP-servern delar ut startfilen, och en virtuell maskin kan starta från nätet. En liten testavbild följer med, eller så väljer du kärna och initrd på datorn.
 - **Ett labb över flera datorer:** varje enhet kan ligga på en egen dator. Kablarna mellan datorerna blir VXLAN-tunnlar, och Nätlabb bygger, visar och river på varje dator över din egen ssh. Inga lösenord sparas, och alla datorer måste ha samma version. Fönstret finns under Nät → Datorer.
 - **MSTP:** flera Spanning Tree-instanser på Linuxbryggor, så att olika VLAN tar olika vägar. Fungerar mot switchar med vanlig RSTP. `show spanning-tree mst` och ny mall: `mstp`. Kräver Linux 5.18.
 - **LLDP:** enheterna hittar sina grannar med `lldpd`, och Nätlabb jämför dem med ritningens kablar: saknad, oväntad eller fel port. `show lldp neighbors`.
