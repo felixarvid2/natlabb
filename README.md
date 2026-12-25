@@ -1789,7 +1789,9 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 
 Nätet finns kvar när programmet stängs. Stängning river inte nätet. Använd **Töm** eller **Riv** för att ta bort det.
 
-Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel.
+Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel. Alla kortkommandon står under **Hjälp, Kortkommandon**.
+
+**Kommandopaletten** (Ctrl+K, eller Hjälp, Kommandopalett) är en sökruta med allt i menyerna, alla mallar och ritningens enheter (**Gå till** markerar enheten och flyttar dit ritytan). Sökningen bryr sig inte om stora bokstäver eller å, ä och ö, och tecknen behöver bara komma i rätt ordning. Utan sökord står de senast valda överst. Piltangenterna väljer, Enter kör och Esc stänger. Ett kommando från paletten ger samma frågor och spärrar som från menyn, och det som är avslaget där går inte att köra. Medan man skriver i ett textfält gäller bara Ctrl+S och Ctrl+J.
 
 ## Utveckling
 

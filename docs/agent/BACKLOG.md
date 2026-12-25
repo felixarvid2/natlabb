@@ -1248,9 +1248,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   En eller flera `show running-config` (IOS och IOS-XE) blir en ritning: gränssnitt, VLAN, trunkar, SVI, statiska rutter, OSPF,
   BGP, HSRP som VRRP, NAT och port security. Kablarna tas ur gemensamma nät, `description` och `show cdp`/`lldp neighbors` om de
   finns. En rapport visar vad som inte togs med, rad för rad. Lösenord och hashar tas aldrig med. Återanvänder `src/ios/`.
-- [ ] (claimed: claude) Kortkommandon och en kommandopalett.
+- [x] Kortkommandon och en kommandopalett.
   Ctrl+K öppnar en sökruta med allt i menyerna, noder att hoppa till och mallar, med otydlig sökning och senast använda. En lista
   över alla kortkommandon under Hjälp. En gemensam tabell för meny, palett och hjälp, så att de aldrig säger olika.
+  Klart: tabellen i `src/actions.rs` ger menyerna, kortkommandona, paletten och listan under Hjälp. Ctrl+K söker i menyerna,
+  mallarna och enheterna, senast valda först. Gränser: verktygen i vänsterpanelen och högerklicksmenyerna finns inte i
+  paletten. Inget riktigt test behövs (bara gränssnittet); enhetstester kör hela programmet i torrkörning.
 - [ ] (claimed: claude) Engelska som andra språk.
   Byggs sist. Val under Inställningar, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
   En text utan översättning visas på svenska, och ett test hittar dem.

@@ -5,6 +5,7 @@
 
 pub mod academy;
 pub mod academy_sakerhet;
+pub mod actions;
 pub mod addressing;
 pub mod allow;
 pub mod annotate;
