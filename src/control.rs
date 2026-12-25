@@ -180,6 +180,9 @@ pub enum Edit {
         bridged: Option<bool>,
         /// IPv6 av sig självt: `off`, `slaac` eller `dhcp6`.
         auto6: Option<Auto6>,
+        /// Fri text om porten; tom tar bort den. Påverkar inte bygget.
+        #[serde(default)]
+        description: Option<String>,
         /// Bara för en port i en switch: port security på (sant) eller av
         /// (falskt). De andra port security-fälten slår också på den.
         port_security: Option<bool>,
@@ -638,10 +641,21 @@ pub enum Request {
         #[serde(default)]
         b: Option<String>,
     },
+    /// Gör en ritning av Cisco-inställningar. Användaren godkänner innan den
+    /// ersätter ritningen.
+    ImportCisco { configs: Vec<CiscoConfig> },
     /// Sätt ritningen som den var i bilden. Användaren godkänner först.
     SnapshotRestore { name: String },
     /// Ritningen som en containerlab-fil eller Ansible-filer (`message`), utan hemligheter.
     Export { format: ExportFormat },
+}
+
+/// En fil till [`Request::ImportCisco`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CiscoConfig {
+    #[serde(default)]
+    pub name: String,
+    pub config: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1117,6 +1131,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vlan,
             bridged,
             auto6,
+            description,
             port_security,
             port_security_max_macs,
             port_security_allowed,
@@ -1345,6 +1360,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let l = t.link_mut(lid).unwrap();
             let ep = if is_a { &mut l.a } else { &mut l.b };
+            if let Some(d) = description {
+                ep.iface.description = d.chars().filter(|c| !c.is_control()).take(80).collect();
+                parts.push("beskrivning".to_string());
+            }
             if let Some(v) = vrf {
                 ep.iface.vrf = v.trim().to_string();
                 parts.push(if ep.iface.vrf.is_empty() {

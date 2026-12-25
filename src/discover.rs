@@ -528,6 +528,7 @@ fn mk_iface(i: &RawIf, bridged: bool, vlan: VlanMode, addrs: bool) -> Iface {
         stp_priority: None,
         qos: None,
         vrf: String::new(),
+        description: String::new(),
     }
 }
 

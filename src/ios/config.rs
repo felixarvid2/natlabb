@@ -706,6 +706,22 @@ pub(super) fn mtu(e: &mut Env, w: &[String]) -> R {
     set_interface(e, "mtu", json!(num::<u32>(last(w))?))
 }
 
+pub(super) fn description(e: &mut Env, w: &[String]) -> R {
+    let from = w
+        .iter()
+        .position(|x| x.eq_ignore_ascii_case("description"))
+        .map_or(1, |i| i + 1);
+    set_interface(
+        e,
+        "description",
+        json!(w.get(from..).unwrap_or_default().join(" ")),
+    )
+}
+
+pub(super) fn no_description(e: &mut Env, _: &[String]) -> R {
+    set_interface(e, "description", json!(""))
+}
+
 fn put_vrf(e: &Env, vrf: &str) -> R {
     match sub_of(e)? {
         Some((parent, sub)) => one(set_sub(e, &parent, sub.vid, "vrf", json!(vrf))),
@@ -791,6 +807,10 @@ pub(super) fn ospf_cost(e: &mut Env, w: &[String]) -> R {
     put_ospf(e, list)
 }
 
+pub(super) fn ospf_hello(e: &mut Env, w: &[String]) -> R {
+    set_device(e, "ospf_hello", json!(num::<u16>(last(w))?))
+}
+
 pub(super) fn ospf_area(e: &mut Env, w: &[String]) -> R {
     let iface = current(e)?;
     let mut list = ospf_ifaces(e);
@@ -861,7 +881,7 @@ pub(super) fn no_access_vlan(e: &mut Env, _: &[String]) -> R {
 }
 
 /// `10,20-25` som en sorterad lista.
-pub(super) fn vlan_list(s: &str) -> Result<Vec<u16>, String> {
+pub(crate) fn vlan_list(s: &str) -> Result<Vec<u16>, String> {
     let bad = || format!("% {s} är ingen VLAN-lista (t.ex. 10,20-25).");
     let mut out = Vec::new();
     for part in s.split(',') {

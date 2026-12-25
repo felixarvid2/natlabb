@@ -1956,6 +1956,15 @@ fn iface_fields(
             }
             ui.end_row();
 
+            ui.label("Text");
+            ui.add(
+                egui::TextEdit::singleline(&mut iface.description)
+                    .char_limit(80)
+                    .desired_width(145.0)
+                    .hint_text("beskrivning"),
+            );
+            ui.end_row();
+
             ui.label("");
             ui.checkbox(&mut iface.up, "Uppe");
             ui.end_row();

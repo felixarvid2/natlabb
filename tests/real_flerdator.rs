@@ -15,7 +15,6 @@ use natlabb::exec::{Backend, Event, Executor};
 use natlabb::machines::Machine;
 use natlabb::model::{NodeKind, Topology, VlanMode};
 
-const INSTALLED: &str = "/usr/local/bin/natlabb";
 const BIN: &str = env!("CARGO_BIN_EXE_natlabb");
 const HERE: &str = "10.231.0.1";
 const THERE: &str = "10.231.0.2";
@@ -33,8 +32,6 @@ struct Far {
     dir: PathBuf,
     holder: Child,
     sshd: Option<Child>,
-    /// Länken `natlabb` som lagts i PATH för den andra datorn.
-    installed: bool,
     veth: &'static str,
 }
 
@@ -64,7 +61,6 @@ impl Far {
             dir,
             holder,
             sshd: None,
-            installed: false,
             veth,
         };
         wait("den andra datorn", || ready.exists());
@@ -116,9 +112,6 @@ impl Far {
 
 impl Drop for Far {
     fn drop(&mut self) {
-        if self.installed {
-            let _ = std::fs::remove_file(INSTALLED);
-        }
         if let Some(mut c) = self.sshd.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -401,21 +394,20 @@ fn it_tva_datorer_genom_riktig_sshd() {
         ]);
         assert!(o.ok, "{}", o.text());
     }
-    // `natlabb` på den andra datorn är programmet som testas, i PATH så länge testet går.
-    if Path::new(INSTALLED).exists() {
-        eprintln!("SKIPPAR it_tva_datorer_genom_riktig_sshd: {INSTALLED} finns redan");
-        return;
+    // `natlabb` på den andra datorn är programmet som testas. Monteringarna syns
+    // bara i den datorns mount-namnrymd, så inget på den här datorn rörs.
+    assert!(far.on(&["mount", "-t", "tmpfs", "tmpfs", "/usr/local/bin"]).ok);
+    assert!(far.on(&["ln", "-s", BIN, "/usr/local/bin/natlabb"]).ok);
+    if Path::new("/usr/bin/natlabb").exists() {
+        assert!(far.on(&["mount", "--bind", BIN, "/usr/bin/natlabb"]).ok);
     }
-    std::os::unix::fs::symlink(BIN, INSTALLED).unwrap();
-    far.installed = true;
     let config = d.join("sshd_config");
     std::fs::write(
         &config,
         format!(
             "ListenAddress {THERE}\nPort 2222\nHostKey {d}/host\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/id.pub\nPermitRootLogin yes\nStrictModes no\nUsePAM yes\n\
-             PasswordAuthentication no\n\
-             SetEnv PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
+             PasswordAuthentication no\n",
             d = d.display()
         ),
     )

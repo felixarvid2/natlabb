@@ -1360,6 +1360,24 @@ natlabb export ansible lab.json -o ansible/      # inventory.yml, playbook.yml, 
 
 AI-verktyget `natlabb_export` ger samma filer som text, utan lösenord.
 
+## Importera Cisco-konfiguration
+
+**Arkiv → Importera Cisco-konfiguration…** gör en ritning av en eller flera `show running-config` (IOS och IOS-XE). Skriv en sökväg per rad; flera enheter får stå i samma fil, och en mapp tar med sina `.txt`-, `.cfg`-, `.conf`- och `.log`-filer. Lägg gärna till `show cdp neighbors detail` eller `show lldp neighbors detail`, så blir kablarna säkrare.
+
+```sh
+natlabb import-cisco R1.cfg SW1.cfg -o lab.json   # skriver inte över; rapporten på stderr
+```
+
+AI-verktyget `natlabb_import_cisco` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
+
+**Det här tas med:** gränssnitt och beskrivningar, VLAN, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+
+**Så blir enheterna:** en switch som routar (L3-switch) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Cisconamnet står i portens beskrivning.
+
+**Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
+
+**Gränser:** bara IPv4-delen av BGP, inga ACL:er, route-maps eller zonbrandväggar, inga VRF:er utöver det kommandoraden själv förstår och inga VLAN-namn. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+
 ## Felsökningsuppdrag
 
 Välj **Nät → Felsökningsuppdrag…**. Välj ett labb och en typ av fel, eller låt programmet slumpa. Ritningen ersätts då med en trasig kopia av labbet. Hitta felet och rätta det. Det finns tre nivåer av ledtråd. Nätlabb kontrollerar svaret automatiskt och säger **Rätt! …** när nätet fungerar.
@@ -1533,7 +1551,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 32 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 33 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1658,6 +1676,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `shutdown` | config-if | båda | Stäng av porten |
 | `no shutdown` | config-if | båda | Slå på porten |
 | `mtu <num>` | config-if | båda | MTU i byte |
+| `description <line>` | config-if | båda | Text om porten |
+| `no description` | config-if | båda | Ta bort texten |
 | `vrf forwarding <name>` | config-if | router | Lägg gränssnittet i en VRF |
 | `ip vrf forwarding <name>` | config-if | router | Lägg gränssnittet i en VRF |
 | `no vrf forwarding` | config-if | router | Tillbaka till den vanliga tabellen |
@@ -1666,6 +1686,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip helper-address <ip>` | config-if | router | Skicka DHCP vidare till servern |
 | `no ip helper-address <ip>` | config-if | router | Sluta skicka DHCP vidare |
 | `ip ospf cost <num>` | config-if | router | Kostnad i OSPF |
+| `ip ospf hello-interval <num>` | config-if | router | Hello-tid (gäller hela routern) |
 | `ip ospf <num> area <host>` | config-if | router | Gränssnittet i en OSPF-area |
 | `ip nat {inside\|outside}` | config-if | router | Behövs inte: se ip nat inside source |
 | `switchport mode {access\|trunk}` | config-if | switch | Access- eller trunkport |
@@ -1779,7 +1800,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 
 **Om en dator inte går att nå** byggs ingenting. Rivning tar bort det som går att nå och säger vad som ligger kvar. Riv igen när datorn svarar.
 
-**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller IPsec-certifikat måste ligga på samma dator. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), och skript, containerlab och Ansible kan inte exporteras för ett delat labb. Två labb med samma datorer samtidigt kan få samma VNI.
+**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller IPsec-certifikat måste ligga på samma dator. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
 
 ## Säkra byggen: granska, återställning och märken
 
@@ -1807,7 +1828,9 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 
 Nätet finns kvar när programmet stängs. Stängning river inte nätet. Använd **Töm** eller **Riv** för att ta bort det.
 
-Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel.
+Genvägar: Ctrl+N, Ctrl+O och Ctrl+S för ny, öppna och spara. Ctrl+Z och Ctrl+Y för ångra och gör om. F5 bygger. Delete tar bort det som är markerat. Esc avbryter en kabel. Alla kortkommandon står under **Hjälp, Kortkommandon**.
+
+**Kommandopaletten** (Ctrl+K, eller Hjälp, Kommandopalett) är en sökruta med allt i menyerna, alla mallar och ritningens enheter (**Gå till** markerar enheten och flyttar dit ritytan). Sökningen bryr sig inte om stora bokstäver eller å, ä och ö, och tecknen behöver bara komma i rätt ordning. Utan sökord står de senast valda överst. Piltangenterna väljer, Enter kör och Esc stänger. Ett kommando från paletten ger samma frågor och spärrar som från menyn, och det som är avslaget där går inte att köra. Medan man skriver i ett textfält gäller bara Ctrl+S och Ctrl+J.
 
 ## Utveckling
 

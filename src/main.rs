@@ -109,6 +109,16 @@ enum Command {
         #[command(subcommand)]
         cmd: ImportCmd,
     },
+    /// Gör en ritning av Ciscos `show running-config` (IOS och IOS-XE).
+    /// Lösenord och nycklar tas aldrig med. Inget byggs.
+    ImportCisco {
+        /// Filer eller mappar, även med `show cdp neighbors detail`.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Skriv ritningen hit (skriver inte över). Utan: till stdout.
+        #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
+        out: Option<PathBuf>,
+    },
     /// Egna uppdrag och prov (.natuppdrag): visa, börja och rätta.
     Uppdrag {
         #[command(subcommand)]
@@ -649,6 +659,15 @@ mod natlabb_cli {
     /// datorernas genom `ssh`.
     fn runner_for(topos: &[&Topology]) -> natlabb::backend::Runner {
         natlabb::machines::runner(topos, local_runner())
+    }
+
+    /// Vissa kommandon kör bara på den här datorn; i ett delat labb finns de i
+    /// programmets fönster.
+    fn only_here(t: &Topology, what: &str) -> anyhow::Result<()> {
+        if natlabb::machines::used(t) {
+            bail!("{what} på kommandoraden går inte när labbet ligger på flera datorer.");
+        }
+        Ok(())
     }
 
     /// Som [`local_run`], men frågorna går till nodens dator.
@@ -1285,6 +1304,7 @@ mod natlabb_cli {
                     bail!("Kör med sudo: sudo natlabb speedtest FIL --fran A --till B");
                 }
                 let t = Topology::load(&file)?;
+                only_here(&t, "Hastighetstestet")?;
                 let never = std::sync::atomic::AtomicBool::new(false);
                 let r = speedtest::test(&speedtest::run_local, &t, &from, &to, &options, &never, &|p| {
                     eprintln!("{p}...")
@@ -1354,6 +1374,7 @@ mod natlabb_cli {
             } => ovning(&level, seed, template.as_deref(), &out),
             Command::Export { cmd } => export_cmd(cmd),
             Command::Import { cmd } => import_cmd(cmd),
+            Command::ImportCisco { files, out } => import_cisco(&files, out),
             Command::Faulttest {
                 file,
                 fel,
@@ -1433,6 +1454,7 @@ mod natlabb_cli {
                 build,
                 yes,
             } => {
+                only_here(&Topology::load(&file)?, "Kommandoraden i en enhet")?;
                 let mut apply_from =
                     |old: &Topology| apply(&file, false, false, false, Some(old.clone()), yes);
                 natlabb::ios_shell::run(
@@ -1479,6 +1501,7 @@ mod natlabb_cli {
                     bail!("Kör med sudo: sudo natlabb multicast FIL --fran A --till B");
                 }
                 let t = Topology::load(&file)?;
+                only_here(&t, "Multicastprovet")?;
                 let options = stream::Options { group, pps, seconds };
                 let never = std::sync::atomic::AtomicBool::new(false);
                 let r = stream::test(
@@ -1520,6 +1543,7 @@ mod natlabb_cli {
     ) -> anyhow::Result<()> {
         use natlabb::faulttest;
         let t = load_checked(file)?;
+        only_here(&t, "Feltestet")?;
         if fel.is_empty() {
             println!("Fel som går att prova (--fel):");
             for f in faulttest::choices(&t) {
@@ -2023,7 +2047,22 @@ mod natlabb_cli {
     fn import_cmd(cmd: ImportCmd) -> anyhow::Result<()> {
         let ImportCmd::Clab { file, out } = cmd;
         let i = natlabb::clab::load(&file)?;
-        let json = i.topo.to_json()?;
+        write_drawing(&i.topo, out)?;
+        left_out(&i.skipped);
+        Ok(())
+    }
+
+    fn import_cisco(files: &[std::path::PathBuf], out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+        let i = natlabb::cisco_import::load(files)?;
+        write_drawing(&i.topo, out)?;
+        for line in i.report.lines() {
+            eprintln!("{line}");
+        }
+        Ok(())
+    }
+
+    fn write_drawing(topo: &Topology, out: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+        let json = topo.to_json()?;
         match out {
             Some(out) => {
                 use std::io::Write;
@@ -2033,13 +2072,12 @@ mod natlabb_cli {
                 println!(
                     "Sparade {} ({} enheter, {} kablar).",
                     out.display(),
-                    i.topo.nodes.len(),
-                    i.topo.links.len()
+                    topo.nodes.len(),
+                    topo.links.len()
                 );
             }
             None => println!("{json}"),
         }
-        left_out(&i.skipped);
         Ok(())
     }
 

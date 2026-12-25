@@ -3,7 +3,7 @@
 //! utöver små åtkomstfunktioner; övrig kod bor i syskonmodulerna.
 
 use super::*;
-use super::{interop, snapshots};
+use super::{interop, palette, snapshots};
 use crate::gui::machines_win;
 use std::collections::BTreeMap;
 
@@ -198,6 +198,8 @@ pub struct App {
     pub(super) ov: overview::OvState,
     /// Den inbyggda AI-assistenten (se `assistant.rs`).
     pub(super) asst: assistant::AssistantState,
+    /// Kommandopaletten (se `palette.rs`).
+    pub(super) palette: palette::PaletteState,
     /// Import och export (se `interop.rs`).
     pub(super) interop: interop::InteropState,
     /// Ögonblicksbilderna (se `snapshots.rs`).
@@ -322,6 +324,7 @@ impl App {
             snap: snapshots::SnapState::default(),
             machines: Default::default(),
             interop: interop::InteropState::default(),
+            palette: Default::default(),
             ft: Default::default(),
         };
         if gone {

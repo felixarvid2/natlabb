@@ -49,6 +49,9 @@ pub(super) struct Prefs {
     /// Handledarläget i assistenten.
     #[serde(default)]
     pub(super) assistant_tutor: bool,
+    /// Senast valda i kommandopaletten.
+    #[serde(default)]
+    pub(super) recent: Vec<String>,
 }
 
 pub(super) fn panel_width() -> f32 {
@@ -81,6 +84,7 @@ impl Default for Prefs {
             ai_panel_width: panel_width(),
             assistant_mode: EditMode::default(),
             assistant_tutor: false,
+            recent: Vec::new(),
         }
     }
 }
