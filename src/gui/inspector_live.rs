@@ -1278,8 +1278,14 @@ pub(super) fn services_section(
                     });
                     ui.end_row();
                 });
+            if crate::webcert::supported(s) {
+                https_fields(ui, s, &node, id, i, info, actions);
+            }
             match s.kind {
-                ServiceKind::Dns => dns_fields(ui, s, id, i),
+                ServiceKind::Dns => {
+                    dnssec_fields(ui, s);
+                    dns_fields(ui, s, id, i)
+                }
                 ServiceKind::Balancer => {
                     balancer_fields(ui, s, id, i, netns.as_deref(), candidates, info, actions)
                 }
@@ -2354,6 +2360,106 @@ fn ipsec_live(
         });
 }
 
+/// Nätverksstart för en DHCP-pool: testavbilden eller egna filer.
+fn pxe_fields(ui: &mut egui::Ui, s: &mut DhcpServer) {
+    let mut on = s.pxe.is_some();
+    if ui
+        .checkbox(&mut on, "Nätverksstart (PXE)")
+        .on_hover_text(
+            "Servern delar också ut en startfil över TFTP. En VM med \"Starta från nätet\" hämtar den.",
+        )
+        .changed()
+    {
+        s.pxe = on.then(Default::default);
+    }
+    let Some(p) = &mut s.pxe else {
+        return;
+    };
+    for (label, value, hint) in [
+        ("Kärna", &mut p.kernel, "tom = testavbilden"),
+        ("Initrd", &mut p.initrd, "/boot/initrd.img"),
+        ("Argument", &mut p.cmdline, crate::pxe::DEFAULT_CMDLINE),
+    ] {
+        ui.label(label);
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(145.0)
+                .hint_text(hint),
+        );
+    }
+    for e in crate::pxe::errors(p) {
+        ui.colored_label(red(ui), e);
+    }
+}
+
+/// DNSSEC för Bind9: signera zonerna eller validera dem.
+fn dnssec_fields(ui: &mut egui::Ui, s: &mut Service) {
+    if s.engine != ServiceEngine::Bind9 {
+        return;
+    }
+    ui.checkbox(&mut s.dnssec_sign, "Signera zonerna")
+        .on_hover_text("DNSSEC: zonerna signeras vid varje bygge med en ny nyckel som inte sparas.");
+    if s.dnssec_sign {
+        ui.checkbox(&mut s.dnssec_broken, "Trasig signatur")
+            .on_hover_text(
+                "Signaturerna har redan gått ut: en validerande resolver svarar SERVFAIL, \
+                 dig +cd svarar ändå.",
+            );
+    }
+    ui.checkbox(&mut s.dnssec_validate, "Validera DNSSEC")
+        .on_hover_text(
+            "Gör servern till en validerande resolver för labbets signerade zoner. Sätt den som \
+             namnserver på datorerna.",
+        );
+}
+
+/// HTTPS: på eller av, vilket certifikat och, när nätet är byggt, vad det
+/// innehåller. Den privata nyckeln läses aldrig.
+fn https_fields(
+    ui: &mut egui::Ui,
+    s: &mut Service,
+    node: &str,
+    id: NodeId,
+    i: usize,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    ui.checkbox(&mut s.https, "HTTPS (port 443)")
+        .on_hover_text(crate::webcert::hint());
+    if !s.https {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Certifikat");
+        egui::ComboBox::from_id_salt(("web_cert", id, i))
+            .selected_text(s.web_cert.label())
+            .width(90.0)
+            .show_ui(ui, |ui| {
+                for c in crate::model::WebCert::ALL {
+                    ui.selectable_value(&mut s.web_cert, c, c.label());
+                }
+            });
+    });
+    if info.applied {
+        let path = format!("{}/tls/info.txt", services::paths_of(node, s, i).dir);
+        let key = format!("svc-cert:{id:?}:{i}");
+        want(actions, key.clone(), vec!["cat".into(), path], 5_000);
+        match info.reads.get(&key) {
+            Some(o) if o.error.is_none() => {
+                for line in o.text.lines() {
+                    ui.weak(line.trim());
+                }
+            }
+            Some(_) => {
+                ui.weak("Inget certifikat än. Bygg om nätet.");
+            }
+            None => {
+                ui.weak("Läser av...");
+            }
+        }
+    }
+}
+
 /// IPsec-sektionen: förhandsdelad nyckel och krypteringsförslag. Tomma fält
 /// betyder en nyckel som skapas vid varje bygge och standardförslaget.
 fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
@@ -2822,6 +2928,7 @@ pub(super) fn dhcp_section(
                     });
                     ui.end_row();
                 });
+            pxe_fields(ui, s);
             if !s.pool_start.is_empty() || !s.pool_end.is_empty() {
                 match dhcp::pool_size(s) {
                     Ok(n) => {

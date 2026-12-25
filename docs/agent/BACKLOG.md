@@ -1262,14 +1262,20 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   privata adresser (RFC 6052), och ritningen varnar. Begränsningar: bara /96, en översättare per router,
   brandväggszonerna gäller inte gränssnittet `nat64`, adresstabellen i liveinfon skrivs av `tayga` då och då.
   Riktigt test `tests/real_nat64.rs` kördes i VM (kärna 6.8 och 7.0).
-- [ ] (claimed: claude) Nätverksstart (PXE) för virtuella maskiner.
+- [x] Nätverksstart (PXE) för virtuella maskiner.
   DHCP-servern får startfil och TFTP-rot (`dnsmasq`), med iPXE och ett val av avbild. En VM kan sättas att starta från nätet, med
   kärna och initrd från värddatorn eller en liten inbyggd testavbild. Inget laddas ner utan att användaren väljer det. Riktigt
   test: en VM hämtar en liten kärna över nätet och skriver en känd rad på serieporten.
-- [ ] (claimed: claude) Certifikat för webbservrar från labbets CA, och DNSSEC.
+  Klart: `src/pxe.rs`, `pxe` på DHCP-pooler och "Starta från nätet" på en VM (`tests/real_pxe.rs`: testavbilden och datorns
+  egen kärna över TFTP, kört i VM utan KVM). Gränser: kräver iPXE (QEMU:s virtio-ROM), BIOS-start, en initrd.
+- [x] Certifikat för webbservrar från labbets CA, och DNSSEC.
   HTTPS i nginx, Apache och HAProxy med certifikat ur samma CA som IPsec (`src/ipsec_cert.rs`), med valen giltigt, utgånget,
   fel namn och okänd CA. Labbets datorer litar på CA:n i sin egen namnrymd, aldrig värddatorn. DNSSEC: signerad zon och en
   resolver som validerar i Bind9, med ett val för trasig signatur. Nycklarna är hemligheter.
+  Klart: HTTPS i Nginx, Apache och HAProxy (`src/webcert.rs`) och DNSSEC i Bind9 (`src/dnssec.rs`), med `tests/real_webcert.rs`
+  och `tests/real_dnssec.rs` körda i VM. Gränser: ingen DS-kedja mellan förälder och barn (ett ankare per signerad zon),
+  zonerna signeras vid bygget med `dnssec-signzone` (inte `dnssec-policy`), och noder med andra tjänster än webb,
+  lastbalanserare och DNS får inte CA:n i sin `/etc/ssl`.
 - [x] Ett labb över flera datorer.
   Ritningen har en lista med datorer (namn, adress, ssh-mål) och varje nod kan höra till en av dem. En kabel mellan två datorer
   blir en VXLAN-tunnel med eget VNI. Nätlabb startar `natlabb helper` på den andra datorn genom användarens egen `ssh` och `sudo`,

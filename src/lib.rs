@@ -29,6 +29,7 @@ pub mod dhclient;
 pub mod dhcp;
 pub mod discover;
 pub mod dns;
+pub mod dnssec;
 pub mod dot1x;
 pub mod evpn;
 pub mod evpn_gw;
@@ -75,6 +76,7 @@ pub mod postgres;
 pub mod pppoe;
 pub mod preview;
 pub mod proxy;
+pub mod pxe;
 pub mod qinq;
 pub mod qos;
 pub mod radius;
@@ -104,6 +106,7 @@ pub mod vpn;
 pub mod vrf;
 pub mod vrrp;
 pub mod wan;
+pub mod webcert;
 pub mod wifi;
 
 #[cfg(feature = "gui")]

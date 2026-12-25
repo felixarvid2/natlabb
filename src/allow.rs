@@ -2005,6 +2005,9 @@ const DNSMASQ_FLAGS: &[&str] = &[
     "dhcp-relay",
     "keep-in-foreground",
     "no-daemon",
+    "enable-tftp",
+    "tftp-root",
+    "dhcp-boot",
 ];
 
 fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
@@ -2044,6 +2047,28 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
                 return Err(format!("dnsmasq --{k} måste peka under /run/natlabb/dhcp"));
             }
             "port" => need_num("Porten", v)?,
+            // TFTP bara ur Nätlabbs egen mapp för poolen, på ett gränssnitt.
+            "enable-tftp" => need_name("Gränssnittet", v)?,
+            "tftp-root" => {
+                let ok = v
+                    .split_once(',')
+                    .is_some_and(|(d, i)| crate::pxe::pool_dir_ok(d) && need_name("Gränssnittet", i).is_ok());
+                if !ok {
+                    return Err(
+                        "dnsmasq --tftp-root får bara peka på en TFTP-mapp under /run/natlabb/dhcp/tftp"
+                            .into(),
+                    );
+                }
+            }
+            "dhcp-boot" => {
+                let ok = v
+                    .strip_prefix("tag:n")
+                    .and_then(|r| r.strip_suffix(",boot.ipxe"))
+                    .is_some_and(is_num);
+                if !ok {
+                    return Err("dnsmasq --dhcp-boot får bara ange boot.ipxe för en pool".into());
+                }
+            }
             _ => {}
         }
         if v.chars().any(|c| {
@@ -2200,6 +2225,42 @@ fn haproxy(ctx: Ctx, args: &[String]) -> R {
     Ok(())
 }
 
+/// Labbets certifikatskript: antalet IPsec-gatewayer, deras tre argument och
+/// sedan tre för varje HTTPS-tjänst.
+fn lab_pki(rest: &[String]) -> R {
+    let bad = || "certifikatskriptet fick ogiltiga argument".to_string();
+    let [n, count, args @ ..] = rest else {
+        return Err(bad());
+    };
+    let gws: usize = count.parse().ok().filter(|c| *c <= 1000).ok_or_else(bad)?;
+    if n != crate::webcert::PKI_NAME || args.len() <= gws * 3 || (args.len() - gws * 3) % 3 != 0 {
+        return Err(bad());
+    }
+    let (gw, web) = args.split_at(gws * 3);
+    for g in gw.chunks(3) {
+        if !crate::services::dir_ok(&g[0])
+            || !crate::ipsec_cert::identity_ok(&g[1])
+            || !crate::ipsec_cert::state_ok(&g[2])
+        {
+            return Err(bad());
+        }
+    }
+    for w in web.chunks(3) {
+        if !crate::services::dir_ok(&w[0])
+            || !crate::webcert::state_ok(&w[1])
+            || !crate::webcert::sans_ok(&w[2])
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+/// Nodens egen `/etc/ssl` under `/etc/netns` (se `crate::webcert`).
+fn netns_ssl_ok(d: &str) -> bool {
+    d.strip_suffix("/ssl").is_some_and(resolv_dir_ok)
+}
+
 /// Ett namnrymdsnamn i `/etc/netns`, utan `.` och `..`.
 fn resolv_name_ok(n: &str) -> bool {
     name_ok(n) && n != "." && n != ".."
@@ -2258,6 +2319,9 @@ fn rm(args: &[String]) -> R {
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
+                    || d == crate::webcert::CA_DIR
+                    || crate::pxe::node_dir_ok(d)
+                    || netns_ssl_ok(d)
                     || crate::portsecurity::path_ok(d)
                     || crate::dot1x::dir_ok(d, 's')
                     || crate::dot1x::dir_ok(d, 'c')) =>
@@ -2667,6 +2731,10 @@ enum Script {
     IpsecStart,
     IpsecSas,
     IpsecPki,
+    LabPki,
+    Dnssec,
+    Pxe,
+    LabTrust,
     NtpSetup,
     NtpStart,
     NtpShow,
@@ -2863,6 +2931,26 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::IpsecPki,
+        );
+        add(
+            ["sh", "-c", crate::webcert::pki_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LabPki,
+        );
+        add(
+            ["sh", "-c", crate::dnssec::script()].map(String::from).to_vec(),
+            Script::Dnssec,
+        );
+        add(
+            ["sh", "-c", crate::pxe::script()].map(String::from).to_vec(),
+            Script::Pxe,
+        );
+        add(
+            ["sh", "-c", crate::webcert::trust_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LabTrust,
         );
         add(
             ["sh", "-c", crate::ntp::setup_script()]
@@ -3934,6 +4022,37 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             _ => {
                 Err("IPsec-certifikatskriptet tar katalog, identitet och tillstånd för varje gateway".into())
             }
+        },
+        Script::LabPki => lab_pki(rest),
+        Script::Pxe => match rest {
+            [n, dir, boot, image, kernel, initrd]
+                if n == crate::pxe::SCRIPT_NAME && crate::pxe::pool_dir_ok(dir) =>
+            {
+                base64_ok(boot)?;
+                if !image.is_empty() {
+                    base64_ok(image)?;
+                }
+                for p in [kernel, initrd] {
+                    if !p.is_empty() && !crate::pxe::path_ok(p) {
+                        return Err(format!("\"{}\" får inte läggas i TFTP-roten", short(p)));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err("nätstartsskriptet tar en TFTP-mapp, startskriptet och filerna".into()),
+        },
+        Script::Dnssec => match rest {
+            [n, args @ ..] if n == crate::dnssec::SCRIPT_NAME && crate::dnssec::args_ok(args) => Ok(()),
+            _ => Err("DNSSEC-skriptet fick ogiltiga argument".into()),
+        },
+        Script::LabTrust => match rest {
+            [n, nodes @ ..] if n == crate::webcert::TRUST_NAME && !nodes.is_empty() => {
+                if let Some(bad) = nodes.iter().find(|n| !resolv_name_ok(n)) {
+                    return Err(format!("Namnrymden \"{}\" är inte tillåten", short(bad)));
+                }
+                Ok(())
+            }
+            _ => Err("tillitsskriptet tar en eller flera noder".into()),
         },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
@@ -7681,5 +7800,105 @@ mod tests {
         let mut bad = start;
         bad[2].push_str("\n rm -rf /");
         assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn https_commands_are_allowed_and_locked_down() {
+        let mut t = service_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.https = true;
+            }
+        }
+        assert!(crate::webcert::used(&t));
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [plan::build_plan(&t, &opts), plan::teardown_plan(&t)] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+        }
+        all_ok("https", &cmds);
+        let find = |name: &str| {
+            cmds.iter()
+                .find(|c| c.get(3).map(String::as_str) == Some(name))
+                .unwrap_or_else(|| panic!("{name} saknas i planen"))
+                .clone()
+        };
+        let pki = find(crate::webcert::PKI_NAME);
+        for (i, value) in [(4, "1"), (4, "x"), (5, "/etc"), (6, "annat"), (7, "DNS:a b")] {
+            let mut bad = pki.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = pki.clone();
+        bad.truncate(bad.len() - 1);
+        assert!(check(&bad).is_err());
+        let trust = find(crate::webcert::TRUST_NAME);
+        for value in ["..", ".", "a/b", "a b"] {
+            let mut bad = trust.clone();
+            bad[4] = value.into();
+            assert!(check(&bad).is_err(), "{value}");
+        }
+        let mut bad = trust;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        all_ok(
+            "tillit bort",
+            &[v("rm -rf /etc/netns/pc1/ssl"), v("rm -rf /run/natlabb/ca")],
+        );
+        deny("rm -rf /etc/netns/pc1");
+        deny("rm -rf /etc/ssl");
+        deny("rm -rf /etc/netns/../ssl");
+        deny("rm -rf /etc/netns/pc1/ssl/certs");
+    }
+
+    #[test]
+    fn network_boot_commands_are_allowed_and_locked_down() {
+        let mut t = Topology::default();
+        let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let vm = t.add_node(NodeKind::Vm, [0.0, 0.0]);
+        t.node_mut(r).unwrap().name = "r1".into();
+        let l = t.add_link(r, vm);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        let iface = t.link_mut(l).unwrap().a.iface.name.clone();
+        t.node_mut(r).unwrap().ns.dhcp_servers = vec![crate::model::DhcpServer {
+            iface,
+            pool_start: "10.0.0.10".into(),
+            pool_end: "10.0.0.20".into(),
+            pxe: Some(crate::model::PxeBoot {
+                kernel: "/boot/vmlinuz-6.8".into(),
+                initrd: "/boot/initrd.img-6.8".into(),
+                cmdline: String::new(),
+            }),
+            ..Default::default()
+        }];
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [plan::build_plan(&t, &opts), plan::teardown_plan(&t)] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+        }
+        all_ok("nätstart", &cmds);
+        let setup = cmds
+            .iter()
+            .find(|c| c.get(3).map(String::as_str) == Some(crate::pxe::SCRIPT_NAME))
+            .expect("nätstartsskriptet saknas")
+            .clone();
+        for (i, value) in [
+            (4, "/etc"),
+            (4, "/run/natlabb/dhcp/tftp/../n0"),
+            (5, "inte base64"),
+            (7, "/etc/shadow"),
+            (8, "/home/x/.ssh/id_rsa"),
+        ] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = setup;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        deny("ip netns exec r1 dnsmasq --tftp-root=/,eth0");
+        deny("ip netns exec r1 dnsmasq --tftp-root=/run/natlabb/dhcp/tftp/r1/n0");
+        deny("ip netns exec r1 dnsmasq --dhcp-boot=tag:n0,/etc/passwd");
+        deny("rm -rf /run/natlabb/dhcp/tftp/..");
     }
 }

@@ -1031,6 +1031,40 @@ impl IpsecCert {
     }
 }
 
+/// Vilket certifikat en HTTPS-tjänst får. De felaktiga visar vad en klient
+/// nekar. Se `crate::webcert`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WebCert {
+    #[default]
+    Normal,
+    Expired,
+    WrongName,
+    UnknownCa,
+}
+
+impl WebCert {
+    pub const ALL: [WebCert; 4] = [
+        WebCert::Normal,
+        WebCert::Expired,
+        WebCert::WrongName,
+        WebCert::UnknownCa,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WebCert::Normal => "giltigt",
+            WebCert::Expired => "utgånget",
+            WebCert::WrongName => "fel namn",
+            WebCert::UnknownCa => "okänd CA",
+        }
+    }
+
+    pub fn is_normal(&self) -> bool {
+        *self == WebCert::Normal
+    }
+}
+
 /// Läget för en IDS/IPS-tjänst.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1277,6 +1311,22 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
+    /// med ett certifikat från labbets CA? Se `crate::webcert`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
+    /// Vilket certifikat HTTPS får.
+    #[serde(default, skip_serializing_if = "WebCert::is_normal")]
+    pub web_cert: WebCert,
+    /// DNS-server med Bind9: signera zonerna med DNSSEC. Se `crate::dnssec`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_sign: bool,
+    /// Signera med utgångna signaturer, så att valideringen misslyckas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_broken: bool,
+    /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_validate: bool,
 }
 
 impl Default for Service {
@@ -1319,6 +1369,11 @@ impl Default for Service {
             shares: Vec::new(),
             radius_secret: String::new(),
             dns64: String::new(),
+            https: false,
+            web_cert: WebCert::Normal,
+            dnssec_sign: false,
+            dnssec_broken: false,
+            dnssec_validate: false,
         }
     }
 }
@@ -1635,6 +1690,24 @@ pub struct DhcpServer {
     /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
     #[serde(default)]
     pub lease_secs: u32,
+    /// Nätverksstart (PXE): startfil över TFTP till klienterna i poolen. Se
+    /// `crate::pxe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pxe: Option<PxeBoot>,
+}
+
+/// Vad en virtuell maskin startar över nätet. Se `crate::pxe`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct PxeBoot {
+    /// Linuxkärnan på datorn. Tom = den inbyggda testavbilden.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kernel: String,
+    /// Initrd på datorn. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub initrd: String,
+    /// Kärnans argument. Tomt = `console=ttyS0`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cmdline: String,
 }
 
 /// Router advertisements (och vid behov DHCPv6) på ett gränssnitt. Prefixet
@@ -2193,6 +2266,9 @@ pub struct VmConfig {
     /// Visa VM:ens skärm i ett eget fönster. Falskt = textkonsol i programmet.
     #[serde(default)]
     pub graphical: bool,
+    /// Starta från nätverket (PXE) i stället för från disken. Se `crate::pxe`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netboot: bool,
 }
 
 impl VmConfig {
@@ -2231,6 +2307,7 @@ impl Default for VmConfig {
             password: String::new(),
             cpus: 0,
             graphical: false,
+            netboot: false,
         }
     }
 }

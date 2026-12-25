@@ -381,7 +381,7 @@ impl App {
         if self.feat.vm_prep.contains_key(&id) || self.feat.vm_queue.contains(&id) {
             return;
         }
-        if node.vm.image.is_empty() && node.vm.disk.trim().is_empty() {
+        if node.vm.image.is_empty() && node.vm.disk.trim().is_empty() && !node.vm.netboot {
             return self.vm_finish(
                 id,
                 false,
@@ -1460,7 +1460,7 @@ impl App {
                                 "{nm} kör. Skriv i konsolen längst ner, eller tryck på Stoppa i panelen till höger."
                             );
                         }
-                        if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() {
+                        if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() && !v.vm.netboot {
                             return "Välj avbild i panelen till höger och tryck på Starta VM.".into();
                         }
                         return "Tryck på Starta VM i panelen till höger.".into();

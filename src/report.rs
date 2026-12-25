@@ -1123,6 +1123,13 @@ fn dhcp(o: &mut String, t: &Topology) {
                 ),
                 addr(&d.gateway).unwrap_or_default(),
                 addrs(&d.dns),
+                d.pxe.as_ref().map_or(String::new(), |p| {
+                    if p.kernel.is_empty() {
+                        "testavbild".into()
+                    } else {
+                        "kärna från datorn".into()
+                    }
+                }),
             ]);
         }
         if let Some(r) = &n.ns.dhcp_relay {
@@ -1130,6 +1137,7 @@ fn dhcp(o: &mut String, t: &Topology) {
                 n.name.clone(),
                 names(&r.ifaces),
                 format!("relä till {}", addr(&r.server).unwrap_or_default()),
+                String::new(),
                 String::new(),
                 String::new(),
             ]);
@@ -1158,7 +1166,11 @@ fn dhcp(o: &mut String, t: &Topology) {
         return;
     }
     let mut b = String::new();
-    table(&mut b, &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS"], &rows);
+    table(
+        &mut b,
+        &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS", "Nätstart"],
+        &rows,
+    );
     table(&mut b, &["Enhet", "Gränssnitt", "IPv6-annonser", "DNS"], &adverts);
     section(o, "DHCP", b);
 }
@@ -1265,6 +1277,20 @@ fn service_details(s: &Service) -> Vec<String> {
             d.push(format!("{label}: {value}"));
         }
     };
+    if crate::webcert::enabled(s) {
+        push("HTTPS", format!("certifikat {}", s.web_cert.label()));
+    }
+    if crate::dnssec::signs(s) {
+        let broken = if s.dnssec_broken {
+            " med trasig signatur"
+        } else {
+            ""
+        };
+        push("DNSSEC", format!("signerar zonerna{broken}"));
+    }
+    if crate::dnssec::validates(s) {
+        push("DNSSEC", "validerar".into());
+    }
     match s.kind {
         ServiceKind::Dns => {
             push("lyssnar på", addr(&s.listen).unwrap_or_default());

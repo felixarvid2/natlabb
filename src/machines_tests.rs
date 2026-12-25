@@ -380,3 +380,140 @@ fn forhandsgranskningen_sager_vilken_dator() {
         "{text}"
     );
 }
+
+/// Namnrymden ett kommando arbetar i eller med.
+fn space(argv: &[String]) -> Option<&str> {
+    let at = |i: usize| argv.get(i).map(String::as_str);
+    if at(0) != Some("ip") {
+        return None;
+    }
+    match (at(1), at(2)) {
+        (Some("netns"), Some("exec" | "add" | "del")) => at(3),
+        (Some("-n" | "-netns"), _) => at(2),
+        _ => None,
+    }
+}
+
+/// Varje mall, delad på två datorer: inget kommando får röra en namnrymd som
+/// ligger på den andra datorn, varken vid bygge eller rivning.
+#[test]
+fn mallarna_delade_haller_sig_till_sin_dator() {
+    let mut tried = 0;
+    for tpl in crate::templates::all() {
+        for odd in [0, 1] {
+            let mut t = (tpl.build)();
+            t.local_address = "192.0.2.1".into();
+            t.machines = vec![Machine {
+                id: 1,
+                name: "b".into(),
+                address: "192.0.2.2".into(),
+                ssh: "u@b".into(),
+            }];
+            let ids: Vec<NodeId> = t.nodes.iter().map(|n| n.id).collect();
+            for id in ids.iter().filter(|id| *id % 2 == odd) {
+                t.node_mut(*id).unwrap().machine = Some(1);
+            }
+            let mut out = Vec::new();
+            validate(&t, &mut out);
+            if !used(&t) || out.iter().any(|p| p.severity == Severity::Error) {
+                continue;
+            }
+            tried += 1;
+            let home: HashMap<&str, u32> = t
+                .nodes
+                .iter()
+                .filter(|n| n.creates_netns())
+                .map(|n| (n.name.as_str(), n.machine.unwrap_or(LOCAL)))
+                .collect();
+            for (what, plan) in [
+                ("bygge", plan::build_plan(&t, &opts())),
+                ("rivning", plan::teardown_plan(&t)),
+            ] {
+                for c in plan.cmds() {
+                    let m = c.machine.expect("märkt");
+                    if let Some(at) = space(&c.argv).and_then(|s| home.get(s)) {
+                        assert_eq!(*at, m, "{} {what}: {:?}", tpl.id, c.argv);
+                    }
+                    // Switcharna ligger i datorns egen namnrymd, och tjänsterna går på numret.
+                    let id = service_node(&c.argv);
+                    for n in t
+                        .nodes
+                        .iter()
+                        .filter(|n| Some(n.id) == id || n.kind.is_switch() && c.argv.contains(&n.name))
+                    {
+                        assert_eq!(n.machine.unwrap_or(LOCAL), m, "{} {what}: {:?}", tpl.id, c.argv);
+                    }
+                }
+            }
+        }
+    }
+    assert!(tried > 40, "{tried}");
+}
+
+/// CA:n finns bara där webbservern ligger, och nycklarna skapas per dator.
+#[test]
+fn certifikat_och_dnssec_haller_ihop() {
+    let mut t = Topology {
+        local_address: "192.0.2.1".into(),
+        machines: vec![Machine {
+            id: 1,
+            name: "b".into(),
+            address: "192.0.2.2".into(),
+            ssh: "u@b".into(),
+        }],
+        ..Default::default()
+    };
+    let web = named(&mut t, NodeKind::Pc, "web1");
+    let web2 = named(&mut t, NodeKind::Pc, "web2");
+    let pc = named(&mut t, NodeKind::Pc, "pc1");
+    for id in [web, web2] {
+        t.node_mut(id).unwrap().ns.services.push(crate::model::Service {
+            https: true,
+            ..Default::default()
+        });
+    }
+    put(&mut t, pc, 1);
+    let check = |t: &Topology| {
+        let mut out = Vec::new();
+        validate(t, &mut out);
+        out
+    };
+    let p = check(&t);
+    assert!(!p.iter().any(|p| p.severity == Severity::Error), "{p:?}");
+    assert!(p.iter().any(|p| p.message.starts_with("pc1: litar inte")));
+    let plan = plan::build_plan(&t, &opts());
+    let far: Vec<_> = plan.cmds().filter(|c| c.machine == Some(1)).collect();
+    assert!(!far.iter().any(|c| c.argv.contains(&"natlabb-trust".to_string())));
+    assert!(
+        plan.cmds()
+            .any(|c| c.machine == Some(LOCAL) && c.argv.contains(&"natlabb-trust".to_string()))
+    );
+    put(&mut t, web2, 1);
+    assert!(errors(&t).contains("HTTPS och IPsec med certifikat"));
+    // DNSSEC på samma sätt.
+    let (mut t, _) = lab();
+    let dns = |t: &mut Topology, name: &str, sign: bool| {
+        let id = named(t, NodeKind::Pc, name);
+        t.node_mut(id).unwrap().ns.services.push(crate::model::Service {
+            kind: crate::model::ServiceKind::Dns,
+            engine: crate::model::ServiceEngine::Bind9,
+            zones: if sign {
+                vec![crate::model::Zone {
+                    name: "lab.test".into(),
+                    ..Default::default()
+                }]
+            } else {
+                Vec::new()
+            },
+            dnssec_sign: sign,
+            dnssec_validate: !sign,
+            ..Default::default()
+        });
+        id
+    };
+    dns(&mut t, "ns1", true);
+    let r = dns(&mut t, "res1", false);
+    assert!(!errors(&t).contains("DNSSEC"));
+    put(&mut t, r, 1);
+    assert!(errors(&t).contains("DNSSEC"));
+}

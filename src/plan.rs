@@ -13,6 +13,7 @@ use crate::container;
 use crate::dhclient;
 use crate::dhcp;
 use crate::dns;
+use crate::dnssec;
 use crate::dot1x;
 use crate::evpn;
 use crate::evpn_gw;
@@ -34,6 +35,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::pppoe;
+use crate::pxe;
 use crate::qinq;
 use crate::radius;
 use crate::rstpd;
@@ -46,6 +48,7 @@ use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
 use crate::wan;
+use crate::webcert;
 use crate::wifi;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -1794,6 +1797,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             Some((a, p)) if dhcp::ip_in_subnet(&s.pool_start, &a) => Some(dhcp::netmask(p)),
             _ => Some("255.255.255.0".to_string()),
         };
+        // Nätverksstartens filer läggs i TFTP-roten innan dnsmasq startar.
+        for (i, s) in n.ns.dhcp_servers.iter().enumerate() {
+            if let Some(a) = pxe::setup_argv(n, i, s) {
+                c.push(cmd_v(a));
+            }
+        }
         if let Some(a) = dhcp::server_argv_with(n, &mask_of, lab_dns.as_deref()) {
             c.push(in_ns_v(ns, a));
         }
@@ -1876,18 +1885,29 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     // IPsec med certifikat: labbets CA och alla gatewayers certifikat skapas i
     // ett svep, innan gatewayerna startas.
-    let pki = crate::ipsec_cert::pki_argv(t, &|id| {
-        ipsec::charon_path().is_some()
-            && t.node(id).is_some_and(has_services)
-            && (sel.node(id) || sel.svc.contains(&id))
+    // Med HTTPS i ritningen skapas också webbservrarnas certifikat, och
+    // datorerna får lita på CA:n (se `webcert`).
+    let cert_wanted = |id: NodeId| sel.node(id) || sel.svc.contains(&id);
+    let pki = webcert::pki_argv(t, &cert_wanted, &|id| {
+        ipsec::charon_path().is_some() && t.node(id).is_some_and(has_services) && cert_wanted(id)
     });
     if !pki.is_empty() {
         c.push(cmd_v(pki));
+    }
+    let trust = webcert::trust_argv(t, &cert_wanted);
+    if !trust.is_empty() {
+        c.push(cmd_v(trust));
     }
     // IPsec-gatewayerna startas sist, den med högst id först: den med lägst id
     // kopplar upp sig när den startar, och svarar den andra sidan innan den har
     // läst in sin anslutning nekas förhandlingen.
     let mut ipsec_starts: Vec<(NodeId, Cmd, Cmd)> = Vec::new();
+    // DNSSEC: alla signerade zoner och resolvrarnas ankare skapas i ett svep,
+    // efter att filerna skrivits och före att servrarna startar.
+    let dnssec_argv = dnssec::argv(t, &|id| {
+        t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
+    });
+    let mut dnssec_starts: Vec<Cmd> = Vec::new();
     for n in t
         .nodes
         .iter()
@@ -1966,7 +1986,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             let start = services::start_argv(n, i);
             if !start.is_empty() {
-                c.push(in_ns_v(n.netns(), start));
+                let s = &n.ns.services[i];
+                if dnssec::signs(s) || dnssec::validates(s) {
+                    dnssec_starts.push(in_ns_v(n.netns(), start));
+                } else {
+                    c.push(in_ns_v(n.netns(), start));
+                }
             }
             // IPS-läget: kö-regeln läggs när motorn är igång, så att inga
             // paket skickas till en kö som ingen lyssnar på.
@@ -1975,6 +2000,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
     }
+    if !dnssec_argv.is_empty() {
+        c.push(cmd_v(dnssec_argv));
+    }
+    c.append(&mut dnssec_starts);
     ipsec_starts.sort_by_key(|x| std::cmp::Reverse(x.0));
     c.extend(
         ipsec_starts
@@ -2971,6 +3000,41 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // HTTPS: CA:ns nyckel sparas inte, så alla certifikat utfärdas om när ett
+    // av dem ska bytas, och datorerna får det nya CA-certifikatet.
+    let has_https = |n: &Node| n.ns.services.iter().any(webcert::enabled);
+    if (webcert::used(old) || webcert::used(new))
+        && (webcert::signature(old) != webcert::signature(new)
+            || touched(&dn, &has_https)
+            || touched(&svc_changed, &has_https)
+            || ipsec_touched)
+    {
+        for n in old.nodes.iter().chain(&new.nodes) {
+            if n.ns
+                .services
+                .iter()
+                .any(|s| webcert::enabled(s) || ipsec::is_ipsec(s))
+                || webcert::trusts(n)
+            {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
+    // DNSSEC: nycklarna sparas inte, så alla signerande och validerande
+    // servrar byggs om när en av dem ändras.
+    let has_dnssec = |n: &Node| dnssec::involved(n);
+    if dnssec::signature(old) != dnssec::signature(new)
+        || touched(&dn, &has_dnssec)
+        || touched(&svc_changed, &has_dnssec)
+    {
+        for n in old.nodes.iter().chain(&new.nodes) {
+            if dnssec::involved(n) {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
     // E-postservrarna känner till varandras domäner och adresser.
     if mail::lab(old) != mail::lab(new) {
         for n in &new.nodes {
@@ -3307,6 +3371,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
     let mut c = Vec::new();
     let mut files: Vec<String> = Vec::new();
+    let mut tftp: Vec<String> = Vec::new();
     let (mut any, mut all) = (false, true);
     for n in t.nodes.iter().filter(|n| has_dhcp(t, n) && t.is_here(n.id)) {
         any = true;
@@ -3322,6 +3387,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         if !n.ns.dhcp_servers.is_empty() {
             let (pid, leases, log) = dhcp::server_paths(&n.name);
             stop(dhcp::kill_argv, pid, &[leases, log]);
+        }
+        if n.ns.dhcp_servers.iter().any(|s| s.pxe.is_some()) {
+            tftp.push(pxe::node_dir(&n.name));
         }
         if n.ns.dhcp_relay.is_some() {
             let (pid, log) = dhcp::relay_paths(&n.name);
@@ -3350,6 +3418,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
             }
         }
     }
+    for d in &tftp {
+        c.push(ign(cmd(&["rm", "-rf", d])));
+    }
     if any && all {
         c.push(ign(cmd(&["rm", "-rf", dhcp::RUN_DIR])));
         c.push(ign(cmd(&["rmdir", dhcp::RUN_PARENT])));
@@ -3363,6 +3434,24 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
     let mut c = Vec::new();
+    // Datorerna slutar lita på labbets CA.
+    if webcert::used(t) {
+        for n in t.nodes.iter().filter(|n| webcert::trusts(n)) {
+            let Some(ns) = n.netns() else { continue };
+            if dirty(n.id) || sel.svc.contains(&n.id) {
+                c.push(ign(cmd(&["rm", "-rf", &webcert::node_ssl_dir(ns)])));
+                c.push(ign(cmd(&["rmdir", &dns::resolv_dir(ns)])));
+            }
+        }
+        if t.nodes
+            .iter()
+            .filter(|n| n.ns.services.iter().any(webcert::enabled))
+            .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
+        {
+            c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
     let mut any = false;
     let mut all = true;
     for n in t.nodes.iter().filter(|n| has_services(n) && t.is_here(n.id)) {
@@ -5970,6 +6059,7 @@ mod tests {
             gateway: "192.168.10.1".into(),
             dns: vec!["9.9.9.9".into()],
             lease_secs: 0,
+            pxe: None,
         }];
         (t, r, pc)
     }
@@ -7252,5 +7342,38 @@ mod tests {
             let rebuilt = p.cmds().any(|c| c.argv.contains(&"del-br".to_string()));
             assert_eq!(rebuilt, userspace);
         }
+    }
+
+    #[test]
+    fn https_skapar_ca_och_tillit_och_bygger_om_vid_andring() {
+        let mut t = Topology::default();
+        let web = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(web).unwrap().name = "web1".into();
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        let l = t.add_link(web, pc);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.node_mut(web).unwrap().ns.services = vec![crate::model::Service::default()];
+        let opts = PlanOptions::default();
+        let text = |p: &Plan| p.cmds().map(|c| c.argv.join(" ")).collect::<Vec<_>>().join("\n");
+        let plain = text(&build_plan(&t, &opts));
+        assert!(!plain.contains("natlabb-lab-pki") && !plain.contains("/etc/netns/pc1/ssl"));
+        let mut tls = t.clone();
+        tls.node_mut(web).unwrap().ns.services[0].https = true;
+        let built = text(&build_plan(&tls, &opts));
+        let pos = |s: &str| built.find(s).unwrap_or_else(|| panic!("{s} saknas"));
+        assert!(pos(crate::webcert::PKI_NAME) < pos("natlabb-trust"));
+        assert!(pos("natlabb-trust") < pos("nginx -c"));
+        let down = text(&teardown_plan(&tls));
+        assert!(down.contains("rm -rf /etc/netns/pc1/ssl") && down.contains("rm -rf /run/natlabb/ca"));
+        // Ett annat certifikat: allt utfärdas om. Ingen ändring: inget.
+        assert!(!text(&diff_plan(&tls, &tls, &opts)).contains(crate::webcert::PKI_NAME));
+        let mut bad = tls.clone();
+        bad.node_mut(web).unwrap().ns.services[0].web_cert = crate::model::WebCert::Expired;
+        let d = text(&diff_plan(&tls, &bad, &opts));
+        assert!(d.contains(crate::webcert::PKI_NAME) && d.contains("natlabb-trust"));
+        // HTTPS av: tilliten tas bort.
+        let d = text(&diff_plan(&tls, &t, &opts));
+        assert!(d.contains("rm -rf /etc/netns/pc1/ssl") && !d.contains(crate::webcert::PKI_NAME));
     }
 }

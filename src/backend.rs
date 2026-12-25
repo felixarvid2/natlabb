@@ -1683,6 +1683,7 @@ mod tests {
             gateway: String::new(),
             dns: vec![],
             lease_secs: 0,
+            pxe: None,
         }];
         let l = t.links[1].id;
         t.link_mut(l).unwrap().b.iface.dhcp = true;

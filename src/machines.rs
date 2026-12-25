@@ -559,17 +559,62 @@ pub fn validate(t: &Topology, out: &mut Vec<Problem>) {
         .nodes
         .iter()
         .filter(|n| {
-            n.ns.services
-                .iter()
-                .any(|s| crate::ipsec::is_ipsec(s) && s.ipsec_auth == crate::model::IpsecAuth::Certificate)
+            n.ns.services.iter().any(|s| {
+                crate::webcert::enabled(s)
+                    || crate::ipsec::is_ipsec(s) && s.ipsec_auth == crate::model::IpsecAuth::Certificate
+            })
         })
+        .map(|n| n.id)
+        .collect();
+    let https: HashSet<u32> = t
+        .nodes
+        .iter()
+        .filter(|n| n.creates_netns() && n.ns.services.iter().any(crate::webcert::enabled))
+        .map(|n| n.machine.unwrap_or(LOCAL))
+        .collect();
+    let distrust = |n: &&Node| crate::webcert::trusts(n) && !https.contains(&n.machine.unwrap_or(LOCAL));
+    if !https.is_empty()
+        && let Some(n) = t.nodes.iter().find(distrust)
+    {
+        problem(
+            out,
+            Warning,
+            Some(n.id),
+            None,
+            format!(
+                "{}: litar inte på labbets CA, eftersom webbservern med HTTPS ligger på en annan dator.",
+                n.name
+            ),
+        );
+    }
+    for n in t.nodes.iter().filter(|n| n.kind.is_switch()) {
+        for (tap, _) in crate::span::taps(t, n) {
+            if machine_of(t, tap) != machine_of(t, n.id) {
+                problem(
+                    out,
+                    Error,
+                    Some(n.id),
+                    None,
+                    format!(
+                        "{}: enheten som tar emot portspeglingen måste ligga på samma dator som switchen.",
+                        n.name
+                    ),
+                );
+            }
+        }
+    }
+    let dnssec = t
+        .nodes
+        .iter()
+        .filter(|n| crate::dnssec::involved(n))
         .map(|n| n.id)
         .collect();
     for (what, ids) in [
         ("802.1X", dot1x),
         ("MLAG", mlag),
         ("Trådlöst nät", wifi),
-        ("IPsec med certifikat", certs),
+        ("HTTPS och IPsec med certifikat", certs),
+        ("DNSSEC", dnssec),
     ] {
         if spread(ids) {
             problem(

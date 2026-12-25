@@ -275,6 +275,7 @@ fn tradlost() -> Topology {
         gateway: "10.80.0.1".into(),
         dns: Vec::new(),
         lease_secs: 3600,
+        pxe: None,
     }];
     t.name = "Trådlöst nät".into();
     t.notes = "ap1 sänder nätet natlabb (WPA2, lösenord natlabb123) på kanal 6. pc1 och pc2 är \
@@ -2088,6 +2089,7 @@ fn lab_dhcp() -> Topology {
         gateway: "192.168.10.1".into(),
         dns: vec!["9.9.9.9".into()],
         lease_secs: 3600,
+        pxe: None,
     }];
     // VLAN 20: routern vidarebefordrar (ip helper-address) till dhcp1.
     rn.ns.dhcp_relay = Some(DhcpRelay {
@@ -2103,6 +2105,7 @@ fn lab_dhcp() -> Topology {
         gateway: "192.168.20.1".into(),
         dns: vec!["9.9.9.9".into()],
         lease_secs: 3600,
+        pxe: None,
     }];
 
     t.name = "Labb: DHCP och relä".into();

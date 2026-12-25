@@ -329,6 +329,16 @@ Valideringen före bygget varnar bland annat för pooler utanför nätet, pooler
 
 Mallen **dhcp** ("Labb: DHCP och relä") visar router on a stick med VLAN 10 och 20. Routern r1 är DHCP-server för VLAN 10. För VLAN 20 vidarebefordrar r1 till en egen DHCP-server, dhcp1.
 
+### Nätverksstart (PXE) för virtuella maskiner
+
+Kryssa i **Nätverksstart (PXE)** på en DHCP-pool och **Starta från nätet** på en virtuell maskin i samma nät (eller bakom ett DHCP-relä). Bygg nätet och starta VM:en. QEMU:s nätverkskort har iPXE inbyggt (paketet `ipxe-qemu`), som får adress och filnamn av DHCP-servern och hämtar resten över TFTP från samma `dnsmasq`. VM:en behöver varken avbild eller disk.
+
+- **Kärna tom:** den inbyggda testavbilden, ett litet program på några tiotal byte som skriver `NATLABB NATSTART OK` i konsolen (serieporten). Inget laddas ner.
+- **Kärna och initrd:** filer på datorn, till exempel `/boot/vmlinuz-...`. De kopieras till poolens TFTP-mapp under `/run/natlabb/dhcp/tftp/`, och bara den mappen nås över TFTP. Filerna måste ligga under `/boot`, `/home`, `/srv`, `/opt`, `/tmp`, `/var/tmp` eller `/usr/local`, inte vara dolda, och se ut som en Linuxkärna respektive en initrd.
+- **Argument:** kärnans kommandorad. Tom betyder `console=ttyS0`.
+
+Ändrar du filen på datorn kopieras den igen först när DHCP-servern byggs om. Nätstarten förutsätter iPXE; ett vanligt nätverkskorts PXE-ROM kan inte köra startskriptet. AI-fälten heter `pxe` i `set_dhcp` och `vm_netboot`.
+
 ## Webbserver (tjänster)
 
 Palettposten **Webbserver** skapar en dator med en webbserver. Koppla den till en switch, ge den en adress och bygg nätet. Då startar Nätlabb värdens egen webbserver inuti datorns namnrymd och skriver startsidan. Öppna den från en annan dator med `curl http://ADRESS/` eller i en webbläsare.
@@ -347,6 +357,14 @@ Varje tjänst får en egen katalog under `/run/natlabb/svc/<nod>/s<nummer>/` med
 En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `service_engine` (Nginx, Apache, Bind9 eller Dnsmasq), `service_port` (0 = tjänstens standardport), `service_page` (egen HTML) och för en DNS-tjänst `service_zones`, `service_records`, `service_forwarders` och `service_listen`. Motorn sätter tjänsteslaget, så att Bind9 och Dnsmasq ger en DNS-tjänst. Fälten gäller nodens första tjänst och skapar den om den saknas. Mallen **Webbserver** visar två datorer på en switch: web1 med Nginx och pc1 som hämtar sidan.
 
 Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
+
+### HTTPS med certifikat från labbets CA
+
+Kryssa i **HTTPS (port 443)** på en webbserver (Nginx eller Apache) eller en lastbalanserare (HAProxy eller Nginx). Tjänsten svarar då både på sin vanliga port och på 443. Nätlabb skapar en certifikatutfärdare (CA) för labbet vid varje bygge, samma som IPsec-gatewayerna använder, och utfärdar ett certifikat per tjänst. Namnen i certifikatet är serverns adresser, `<enhet>.natlabb` och de namn i labbets DNS-zoner (A, AAAA och CNAME) som pekar på adresserna.
+
+Labbets datorer litar på CA:n: Nätlabb lägger en egen `/etc/ssl` för noden i `/etc/netns/<nod>/`, som `ip netns exec` monterar i nodens mountnamnrymd. Det gäller allt som körs i noden, även konsolen, så `curl https://www.labb.test/` fungerar direkt. Datorns egen `/etc/ssl` och webbläsarnas certifikatlager rörs aldrig. Noder med andra tjänster än webb, lastbalanserare och DNS får inte ankaret, eftersom de kan behöva datorns egna filer under `/etc/ssl`.
+
+Med **Certifikat** väljer du ett avsiktligt fel och ser klienten neka: *utgånget*, *fel namn* (certifikatet gäller ett namn ingen använder) eller *okänd CA*. `curl -k` går då fortfarande igenom. De privata nycklarna ligger bara i tjänstens katalog (`tls/`, 0700 och 0600), och CA:ns nyckel sparas inte alls. Därför utfärdas alla certifikat om, och HTTPS- och IPsec-tjänsterna startas om, när något av dem ändras. Kräver `openssl`. AI-fälten heter `service_https` och `service_web_cert`.
 
 ## DNS-server
 
@@ -396,6 +414,17 @@ Bind9 skriver `named.conf` och en zonfil per zon. Nätlabb startar `/usr/sbin/na
 Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En post som inte är välformad lämnas bort, så en labbfil kan inte smyga in egna rader i konfigurationen. Valideringen före bygget varnar för zoner, poster, vidarebefordran och en lyssnande adress som inte är välformade.
 
 Bind9 kräver paketet `bind9` och dnsmasq följer med `dnsmasq-base`. Riktigt test i `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig` för båda motorerna och kontrollerar att nedrivningen städar.
+
+### DNSSEC
+
+På en DNS-server med Bind9 finns **Signera zonerna** och **Validera DNSSEC**. Gör det på två olika servrar: en auktoritativ server med zonen och en resolver, och sätt resolvern som namnserver på datorerna.
+
+- Zonerna signeras vid varje bygge (ECDSA P-256, signaturer i tio år). Den privata nyckeln tas bort direkt efter signeringen och sparas aldrig. Därför byggs alla signerande och validerande servrar om när en av dem ändras.
+- Resolvern får automatiskt ett tillitsankare för varje signerad zon i labbet och skickar frågor om zonen till servern som har den. `dig +dnssec www.labb.test` visar flaggan `ad` (validerat).
+- **Trasig signatur** signerar zonen med signaturer som redan gått ut. Resolvern svarar då `SERVFAIL`, men `dig +cd` (utan validering) svarar fortfarande.
+- Det finns ingen kedja från förälder till barn (inga DS-poster): varje signerad zon har sitt eget ankare. En server validerar inte zoner den själv svarar för.
+
+Kräver `dnssec-keygen` och `dnssec-signzone` (paketet `bind9-utils`, som följer med `bind9`). AI-fälten heter `service_dnssec_sign`, `service_dnssec_validate` och `service_dnssec_broken`.
 
 ### Namnserver på noderna
 
