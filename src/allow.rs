@@ -1982,6 +1982,9 @@ const DNSMASQ_FLAGS: &[&str] = &[
     "dhcp-relay",
     "keep-in-foreground",
     "no-daemon",
+    "enable-tftp",
+    "tftp-root",
+    "dhcp-boot",
 ];
 
 fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
@@ -2021,6 +2024,28 @@ fn dnsmasq(ctx: Ctx, args: &[String]) -> R {
                 return Err(format!("dnsmasq --{k} måste peka under /run/natlabb/dhcp"));
             }
             "port" => need_num("Porten", v)?,
+            // TFTP bara ur Nätlabbs egen mapp för poolen, på ett gränssnitt.
+            "enable-tftp" => need_name("Gränssnittet", v)?,
+            "tftp-root" => {
+                let ok = v
+                    .split_once(',')
+                    .is_some_and(|(d, i)| crate::pxe::pool_dir_ok(d) && need_name("Gränssnittet", i).is_ok());
+                if !ok {
+                    return Err(
+                        "dnsmasq --tftp-root får bara peka på en TFTP-mapp under /run/natlabb/dhcp/tftp"
+                            .into(),
+                    );
+                }
+            }
+            "dhcp-boot" => {
+                let ok = v
+                    .strip_prefix("tag:n")
+                    .and_then(|r| r.strip_suffix(",boot.ipxe"))
+                    .is_some_and(is_num);
+                if !ok {
+                    return Err("dnsmasq --dhcp-boot får bara ange boot.ipxe för en pool".into());
+                }
+            }
             _ => {}
         }
         if v.chars().any(|c| {
@@ -2270,6 +2295,7 @@ fn rm(args: &[String]) -> R {
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
                     || d == crate::webcert::CA_DIR
+                    || crate::pxe::node_dir_ok(d)
                     || netns_ssl_ok(d)
                     || crate::portsecurity::path_ok(d)
                     || crate::dot1x::dir_ok(d, 's')
@@ -2682,6 +2708,7 @@ enum Script {
     IpsecPki,
     LabPki,
     Dnssec,
+    Pxe,
     LabTrust,
     NtpSetup,
     NtpStart,
@@ -2886,6 +2913,10 @@ fn scripts() -> &'static [(String, Script)] {
         add(
             ["sh", "-c", crate::dnssec::script()].map(String::from).to_vec(),
             Script::Dnssec,
+        );
+        add(
+            ["sh", "-c", crate::pxe::script()].map(String::from).to_vec(),
+            Script::Pxe,
         );
         add(
             ["sh", "-c", crate::webcert::trust_script()]
@@ -3960,6 +3991,23 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
         },
         Script::LabPki => lab_pki(rest),
+        Script::Pxe => match rest {
+            [n, dir, boot, image, kernel, initrd]
+                if n == crate::pxe::SCRIPT_NAME && crate::pxe::pool_dir_ok(dir) =>
+            {
+                base64_ok(boot)?;
+                if !image.is_empty() {
+                    base64_ok(image)?;
+                }
+                for p in [kernel, initrd] {
+                    if !p.is_empty() && !crate::pxe::path_ok(p) {
+                        return Err(format!("\"{}\" får inte läggas i TFTP-roten", short(p)));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err("nätstartsskriptet tar en TFTP-mapp, startskriptet och filerna".into()),
+        },
         Script::Dnssec => match rest {
             [n, args @ ..] if n == crate::dnssec::SCRIPT_NAME && crate::dnssec::args_ok(args) => Ok(()),
             _ => Err("DNSSEC-skriptet fick ogiltiga argument".into()),
@@ -7720,5 +7768,56 @@ mod tests {
         deny("rm -rf /etc/ssl");
         deny("rm -rf /etc/netns/../ssl");
         deny("rm -rf /etc/netns/pc1/ssl/certs");
+    }
+
+    #[test]
+    fn network_boot_commands_are_allowed_and_locked_down() {
+        let mut t = Topology::default();
+        let r = t.add_node(NodeKind::Router, [0.0, 0.0]);
+        let vm = t.add_node(NodeKind::Vm, [0.0, 0.0]);
+        t.node_mut(r).unwrap().name = "r1".into();
+        let l = t.add_link(r, vm);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        let iface = t.link_mut(l).unwrap().a.iface.name.clone();
+        t.node_mut(r).unwrap().ns.dhcp_servers = vec![crate::model::DhcpServer {
+            iface,
+            pool_start: "10.0.0.10".into(),
+            pool_end: "10.0.0.20".into(),
+            pxe: Some(crate::model::PxeBoot {
+                kernel: "/boot/vmlinuz-6.8".into(),
+                initrd: "/boot/initrd.img-6.8".into(),
+                cmdline: String::new(),
+            }),
+            ..Default::default()
+        }];
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [plan::build_plan(&t, &opts), plan::teardown_plan(&t)] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+        }
+        all_ok("nätstart", &cmds);
+        let setup = cmds
+            .iter()
+            .find(|c| c.get(3).map(String::as_str) == Some(crate::pxe::SCRIPT_NAME))
+            .expect("nätstartsskriptet saknas")
+            .clone();
+        for (i, value) in [
+            (4, "/etc"),
+            (4, "/run/natlabb/dhcp/tftp/../n0"),
+            (5, "inte base64"),
+            (7, "/etc/shadow"),
+            (8, "/home/x/.ssh/id_rsa"),
+        ] {
+            let mut bad = setup.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = setup;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        deny("ip netns exec r1 dnsmasq --tftp-root=/,eth0");
+        deny("ip netns exec r1 dnsmasq --tftp-root=/run/natlabb/dhcp/tftp/r1/n0");
+        deny("ip netns exec r1 dnsmasq --dhcp-boot=tag:n0,/etc/passwd");
+        deny("rm -rf /run/natlabb/dhcp/tftp/..");
     }
 }

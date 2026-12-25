@@ -229,7 +229,10 @@ fn edit_schema() -> Value {
                 "servers": {"type": "array", "items": {"type": "object", "properties": {
                     "iface": {"type": "string"}, "pool_start": {"type": "string"}, "pool_end": {"type": "string"},
                     "gateway": {"type": "string"}, "dns": {"type": "array", "items": {"type": "string"}},
-                    "lease_secs": {"type": "integer", "minimum": 0}
+                    "lease_secs": {"type": "integer", "minimum": 0},
+                    "pxe": {"type": "object", "description": "Network boot (PXE) for VMs with vm_netboot: the server also serves TFTP. Empty object = a tiny built-in test image that writes NATLABB NATSTART OK on the serial console. kernel/initrd are files on the user's computer (under /boot, /home, /srv, /opt, /tmp or /usr/local); only choose them when the user asked", "properties": {
+                        "kernel": {"type": "string"}, "initrd": {"type": "string"}, "cmdline": {"type": "string", "description": "Kernel arguments, default console=ttyS0"}
+                    }, "additionalProperties": false}
                 }, "required": ["iface", "pool_start", "pool_end"], "additionalProperties": false}},
                 "relay": {"type": "object", "properties": {
                     "ifaces": {"type": "array", "items": {"type": "string"}, "description": "Interfaces with clients; empty = no relay"},
@@ -312,6 +315,7 @@ fn edit_schema() -> Value {
                 "vm_image": {"type": "string", "description": "VM only: image id from natlabb_list_vm_images"},
                 "vm_addrs": {"type": "array", "items": {"type": "string"}, "description": "VM only: guest addresses with prefix"},
                 "vm_gateway": {"type": "string", "description": "VM only: guest default gateway"},
+                "vm_netboot": {"type": "boolean", "description": "VM only: boot from the network (PXE, via set_dhcp servers[].pxe); no image or disk is needed"},
                 "azure_vm": {
                     "type": "object",
                     "description": "Azure device only: which Azure VM this is (values from natlabb_azure_list_vms). Choosing another VM forgets the old connection.",

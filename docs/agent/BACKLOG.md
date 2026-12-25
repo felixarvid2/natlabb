@@ -1231,10 +1231,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) NAT64 och DNS64.
   NAT64 i en router med `tayga` (inga egna kärnmoduler) och DNS64 i Bind9 (`dns64`). Prefix `64:ff9b::/96` eller ett eget.
   En dator med bara IPv6 når en server med bara IPv4 på namn. Paketflödet visar översättningen. Mall `nat64`.
-- [ ] (claimed: claude) Nätverksstart (PXE) för virtuella maskiner.
+- [x] Nätverksstart (PXE) för virtuella maskiner.
   DHCP-servern får startfil och TFTP-rot (`dnsmasq`), med iPXE och ett val av avbild. En VM kan sättas att starta från nätet, med
   kärna och initrd från värddatorn eller en liten inbyggd testavbild. Inget laddas ner utan att användaren väljer det. Riktigt
   test: en VM hämtar en liten kärna över nätet och skriver en känd rad på serieporten.
+  Klart: `src/pxe.rs`, `pxe` på DHCP-pooler och "Starta från nätet" på en VM (`tests/real_pxe.rs`: testavbilden och datorns
+  egen kärna över TFTP, kört i VM utan KVM). Gränser: kräver iPXE (QEMU:s virtio-ROM), BIOS-start, en initrd.
 - [x] Certifikat för webbservrar från labbets CA, och DNSSEC.
   HTTPS i nginx, Apache och HAProxy med certifikat ur samma CA som IPsec (`src/ipsec_cert.rs`), med valen giltigt, utgånget,
   fel namn och okänd CA. Labbets datorer litar på CA:n i sin egen namnrymd, aldrig värddatorn. DNSSEC: signerad zon och en

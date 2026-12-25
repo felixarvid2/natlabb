@@ -32,6 +32,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::pppoe;
+use crate::pxe;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
@@ -1710,6 +1711,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             Some((a, p)) if dhcp::ip_in_subnet(&s.pool_start, &a) => Some(dhcp::netmask(p)),
             _ => Some("255.255.255.0".to_string()),
         };
+        // Nätverksstartens filer läggs i TFTP-roten innan dnsmasq startar.
+        for (i, s) in n.ns.dhcp_servers.iter().enumerate() {
+            if let Some(a) = pxe::setup_argv(n, i, s) {
+                c.push(cmd_v(a));
+            }
+        }
         if let Some(a) = dhcp::server_argv_with(n, &mask_of, lab_dns.as_deref()) {
             c.push(in_ns_v(ns, a));
         }
@@ -3171,6 +3178,7 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     let client = dhcp::installed_client().unwrap_or(dhcp::Client::Dhclient);
     let mut c = Vec::new();
     let mut files: Vec<String> = Vec::new();
+    let mut tftp: Vec<String> = Vec::new();
     let (mut any, mut all) = (false, true);
     for n in t.nodes.iter().filter(|n| has_dhcp(t, n)) {
         any = true;
@@ -3186,6 +3194,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         if !n.ns.dhcp_servers.is_empty() {
             let (pid, leases, log) = dhcp::server_paths(&n.name);
             stop(dhcp::kill_argv, pid, &[leases, log]);
+        }
+        if n.ns.dhcp_servers.iter().any(|s| s.pxe.is_some()) {
+            tftp.push(pxe::node_dir(&n.name));
         }
         if n.ns.dhcp_relay.is_some() {
             let (pid, log) = dhcp::relay_paths(&n.name);
@@ -3213,6 +3224,9 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 c.push(ign(cmd_v(dhclient::stop_argv(&n.name, &i, true))));
             }
         }
+    }
+    for d in &tftp {
+        c.push(ign(cmd(&["rm", "-rf", d])));
     }
     if any && all {
         c.push(ign(cmd(&["rm", "-rf", dhcp::RUN_DIR])));
@@ -5798,6 +5812,7 @@ mod tests {
             gateway: "192.168.10.1".into(),
             dns: vec!["9.9.9.9".into()],
             lease_secs: 0,
+            pxe: None,
         }];
         (t, r, pc)
     }

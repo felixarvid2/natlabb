@@ -1664,6 +1664,24 @@ pub struct DhcpServer {
     /// Lånetid i sekunder. 0 = `crate::dhcp::DEFAULT_LEASE` (en timme).
     #[serde(default)]
     pub lease_secs: u32,
+    /// Nätverksstart (PXE): startfil över TFTP till klienterna i poolen. Se
+    /// `crate::pxe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pxe: Option<PxeBoot>,
+}
+
+/// Vad en virtuell maskin startar över nätet. Se `crate::pxe`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct PxeBoot {
+    /// Linuxkärnan på datorn. Tom = den inbyggda testavbilden.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kernel: String,
+    /// Initrd på datorn. Tom = ingen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub initrd: String,
+    /// Kärnans argument. Tomt = `console=ttyS0`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cmdline: String,
 }
 
 /// Router advertisements (och vid behov DHCPv6) på ett gränssnitt. Prefixet
@@ -2215,6 +2233,9 @@ pub struct VmConfig {
     /// Visa VM:ens skärm i ett eget fönster. Falskt = textkonsol i programmet.
     #[serde(default)]
     pub graphical: bool,
+    /// Starta från nätverket (PXE) i stället för från disken. Se `crate::pxe`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netboot: bool,
 }
 
 impl VmConfig {
@@ -2253,6 +2274,7 @@ impl Default for VmConfig {
             password: String::new(),
             cpus: 0,
             graphical: false,
+            netboot: false,
         }
     }
 }

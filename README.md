@@ -297,6 +297,16 @@ Valideringen före bygget varnar bland annat för pooler utanför nätet, pooler
 
 Mallen **dhcp** ("Labb: DHCP och relä") visar router on a stick med VLAN 10 och 20. Routern r1 är DHCP-server för VLAN 10. För VLAN 20 vidarebefordrar r1 till en egen DHCP-server, dhcp1.
 
+### Nätverksstart (PXE) för virtuella maskiner
+
+Kryssa i **Nätverksstart (PXE)** på en DHCP-pool och **Starta från nätet** på en virtuell maskin i samma nät (eller bakom ett DHCP-relä). Bygg nätet och starta VM:en. QEMU:s nätverkskort har iPXE inbyggt (paketet `ipxe-qemu`), som får adress och filnamn av DHCP-servern och hämtar resten över TFTP från samma `dnsmasq`. VM:en behöver varken avbild eller disk.
+
+- **Kärna tom:** den inbyggda testavbilden, ett litet program på några tiotal byte som skriver `NATLABB NATSTART OK` i konsolen (serieporten). Inget laddas ner.
+- **Kärna och initrd:** filer på datorn, till exempel `/boot/vmlinuz-...`. De kopieras till poolens TFTP-mapp under `/run/natlabb/dhcp/tftp/`, och bara den mappen nås över TFTP. Filerna måste ligga under `/boot`, `/home`, `/srv`, `/opt`, `/tmp`, `/var/tmp` eller `/usr/local`, inte vara dolda, och se ut som en Linuxkärna respektive en initrd.
+- **Argument:** kärnans kommandorad. Tom betyder `console=ttyS0`.
+
+Ändrar du filen på datorn kopieras den igen först när DHCP-servern byggs om. Nätstarten förutsätter iPXE; ett vanligt nätverkskorts PXE-ROM kan inte köra startskriptet. AI-fälten heter `pxe` i `set_dhcp` och `vm_netboot`.
+
 ## Webbserver (tjänster)
 
 Palettposten **Webbserver** skapar en dator med en webbserver. Koppla den till en switch, ge den en adress och bygg nätet. Då startar Nätlabb värdens egen webbserver inuti datorns namnrymd och skriver startsidan. Öppna den från en annan dator med `curl http://ADRESS/` eller i en webbläsare.

@@ -2584,6 +2584,21 @@ fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
             let idx = ifs.iter().position(|i| i.node == n.id && i.name == srv.iface);
             servers.push((n.id, srv, idx));
             let who = format!("DHCP-servern i {}", n.name);
+            if let Some(p) = &srv.pxe {
+                for message in crate::pxe::errors(p) {
+                    error(out, Some(n.id), None, message);
+                }
+                for path in [&p.kernel, &p.initrd] {
+                    if !path.is_empty() && !std::path::Path::new(path).is_file() {
+                        warning(
+                            out,
+                            Some(n.id),
+                            None,
+                            format!("Filen {path} för nätverksstart finns inte."),
+                        );
+                    }
+                }
+            }
             let Some(ii) = idx else {
                 error(
                     out,
@@ -2821,7 +2836,7 @@ fn check_dhcp(t: &Topology, out: &mut Vec<Problem>) {
 fn check_vm_image(out: &mut Vec<Problem>, n: &Node) {
     let image = n.vm.image.trim();
     if image.is_empty() {
-        if n.vm.disk.trim().is_empty() {
+        if n.vm.disk.trim().is_empty() && !n.vm.netboot {
             warning(
                 out,
                 Some(n.id),
@@ -4256,6 +4271,7 @@ mod tests {
             gateway: "192.168.10.1".into(),
             dns: vec!["192.168.10.1".into()],
             lease_secs: 0,
+            pxe: None,
         }];
         (t, r, p, lr, lp)
     }

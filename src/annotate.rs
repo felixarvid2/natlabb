@@ -799,6 +799,11 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["pkill", "-F", pid.as_str()]));
         }
+        ["sh", "-c", script, _, dir, ..] if *script == crate::pxe::script() => {
+            i.res = Some(Resource::new(ResKind::File, dir, None));
+            i.effect = Effect::Create;
+            i.undo = Some(vec!["rm".into(), "-rf".into(), (*dir).to_string()]);
+        }
         ["sh", "-c", script, ..] if *script == crate::dnssec::script() => {
             // Filerna ligger i tjänsternas kataloger, som tas bort av deras
             // egna ångra-kommandon.

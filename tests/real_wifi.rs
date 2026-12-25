@@ -64,6 +64,7 @@ fn lab(security: Security, vlan: Option<u16>) -> Topology {
         gateway: "10.91.0.1".into(),
         dns: Vec::new(),
         lease_secs: 3600,
+        pxe: None,
     }];
     t
 }

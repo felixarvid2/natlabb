@@ -284,6 +284,8 @@ pub enum Edit {
         vm_image: Option<String>,
         vm_addrs: Option<Vec<String>>,
         vm_gateway: Option<String>,
+        /// Bara för VM: starta från nätverket (PXE).
+        vm_netboot: Option<bool>,
         /// Bara för Azure-VM: vilken VM i Azure enheten är. Byter man VM glöms
         /// den gamla anslutningen (publik nyckel och adress).
         azure_vm: Option<AzureVm>,
@@ -1017,6 +1019,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 for a in s.dns.iter().chain(Some(&s.gateway).filter(|g| !g.is_empty())) {
                     v4(a)?;
                 }
+                if let Some(e) = s
+                    .pxe
+                    .as_ref()
+                    .map(crate::pxe::errors)
+                    .and_then(|e| e.into_iter().next())
+                {
+                    bail!(e);
+                }
             }
             if let Some(r) = relay
                 && !r.ifaces.is_empty()
@@ -1456,6 +1466,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vm_image,
             vm_addrs,
             vm_gateway,
+            vm_netboot,
             azure_vm,
             azure_addrs,
             azure_routes,
@@ -2446,9 +2457,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     );
                 }
             }
-            if (vm_image.is_some() || vm_addrs.is_some() || vm_gateway.is_some()) && kind != NodeKind::Vm {
+            if (vm_image.is_some() || vm_addrs.is_some() || vm_gateway.is_some() || vm_netboot.is_some())
+                && kind != NodeKind::Vm
+            {
                 bail!(
-                    "vm_image, vm_addrs och vm_gateway gäller bara en VM, inte {}.",
+                    "vm_image, vm_addrs, vm_gateway och vm_netboot gäller bara en VM, inte {}.",
                     kind.label()
                 );
             }
@@ -2710,6 +2723,10 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 } else {
                     format!("{} portvidarebefordran", n.ns.forwards.len())
                 });
+            }
+            if let Some(b) = vm_netboot {
+                n.vm.netboot = *b;
+                parts.push(format!("nätverksstart {}", if *b { "på" } else { "av" }));
             }
             if let Some(i) = vm_image {
                 n.vm.image = i.clone();

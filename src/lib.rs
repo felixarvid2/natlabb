@@ -66,6 +66,7 @@ pub mod postgres;
 pub mod pppoe;
 pub mod preview;
 pub mod proxy;
+pub mod pxe;
 pub mod qos;
 pub mod radius;
 pub mod report;

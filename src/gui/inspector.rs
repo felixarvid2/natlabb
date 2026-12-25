@@ -2039,6 +2039,11 @@ fn vm_section(
     let running = info.vm.running.contains(&id);
     let starting = info.vm.starting.contains(&id);
 
+    ui.checkbox(&mut n.vm.netboot, "Starta från nätet").on_hover_text(
+        "VM:en startar över PXE från en DHCP-server med nätverksstart i samma nät. \
+             Ingen avbild eller disk behövs.",
+    );
+
     // 1. Avbild.
     ui.label(RichText::new("1. Välj avbild").strong());
     let custom_id = ui.make_persistent_id(("vm_custom", id));

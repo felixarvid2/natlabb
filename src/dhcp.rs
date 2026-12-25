@@ -237,6 +237,13 @@ pub fn server_argv_with(
         } else {
             format!("--dhcp-option=tag:{tag},6,{}", dns.join(","))
         });
+        // Nätverksstart: TFTP på samma gränssnitt, ur poolens egen mapp.
+        if s.pxe.is_some() {
+            let dir = crate::pxe::pool_dir(&node.name, i);
+            a.push(format!("--enable-tftp={}", s.iface));
+            a.push(format!("--tftp-root={dir},{}", s.iface));
+            a.push(format!("--dhcp-boot=tag:{tag},{}", crate::pxe::BOOT_FILE));
+        }
     }
     Some(a)
 }
@@ -657,6 +664,7 @@ mod tests {
                 gateway: "192.168.10.1".into(),
                 dns: vec!["9.9.9.9".into(), "1.1.1.1".into()],
                 lease_secs: 600,
+                pxe: None,
             },
             DhcpServer {
                 iface: "eth0.20".into(),

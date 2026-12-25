@@ -2266,6 +2266,38 @@ fn ipsec_live(
         });
 }
 
+/// Nätverksstart för en DHCP-pool: testavbilden eller egna filer.
+fn pxe_fields(ui: &mut egui::Ui, s: &mut DhcpServer) {
+    let mut on = s.pxe.is_some();
+    if ui
+        .checkbox(&mut on, "Nätverksstart (PXE)")
+        .on_hover_text(
+            "Servern delar också ut en startfil över TFTP. En VM med \"Starta från nätet\" hämtar den.",
+        )
+        .changed()
+    {
+        s.pxe = on.then(Default::default);
+    }
+    let Some(p) = &mut s.pxe else {
+        return;
+    };
+    for (label, value, hint) in [
+        ("Kärna", &mut p.kernel, "tom = testavbilden"),
+        ("Initrd", &mut p.initrd, "/boot/initrd.img"),
+        ("Argument", &mut p.cmdline, crate::pxe::DEFAULT_CMDLINE),
+    ] {
+        ui.label(label);
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(145.0)
+                .hint_text(hint),
+        );
+    }
+    for e in crate::pxe::errors(p) {
+        ui.colored_label(red(ui), e);
+    }
+}
+
 /// DNSSEC för Bind9: signera zonerna eller validera dem.
 fn dnssec_fields(ui: &mut egui::Ui, s: &mut Service) {
     if s.engine != ServiceEngine::Bind9 {
@@ -2781,6 +2813,7 @@ pub(super) fn dhcp_section(
                     });
                     ui.end_row();
                 });
+            pxe_fields(ui, s);
             if !s.pool_start.is_empty() || !s.pool_end.is_empty() {
                 match dhcp::pool_size(s) {
                     Ok(n) => {

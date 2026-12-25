@@ -589,6 +589,7 @@ fn set_device(
         vm_image: None,
         vm_addrs: None,
         vm_gateway,
+        vm_netboot: None,
         azure_vm: None,
         azure_addrs: None,
         azure_routes: None,
