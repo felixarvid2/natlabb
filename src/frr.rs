@@ -887,7 +887,7 @@ shift 2
 for dir in /run/frr /var/tmp/frr; do
     if [ -d "$dir" ]; then mount --bind "$d/state" "$dir"; fi
 done
-# Från FRR 10 går en del inställningar genom mgmtd, som läser demonernas filer
+# Från FRR 10 går vissa inställningar genom mgmtd, som läser demonernas filer
 # ur /etc/frr (här nodens katalog).
 manager() {
     if pkill -0 -F "$d/mgmtd.pid" mgmtd 2>/dev/null; then return; fi
