@@ -284,7 +284,7 @@ impl App {
         self.activity.clear();
         self.prev_counters.clear();
         for n in &d.notes {
-            self.bottom.push_log(n.clone(), LogStatus::Info);
+            self.bottom.push_log(trl(n).into_owned(), LogStatus::Info);
         }
         if d.notes.is_empty() {
             self.toast(tr("Nätet lästes in från datorn."));

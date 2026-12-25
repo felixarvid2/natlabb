@@ -429,7 +429,7 @@ impl App {
                 }
             }
             Progress::Note(s) => {
-                self.bottom.push_log(s, LogStatus::Info);
+                self.bottom.push_log(trl(&s).into_owned(), LogStatus::Info);
             }
         }
     }
@@ -512,7 +512,7 @@ impl App {
         self.feat.plan_finished = Some((false, Some((line, out))));
         self.last_change = Some(trf(format!("{label}: misslyckades")));
         for l in res.report().lines() {
-            self.bottom.push_log(l.to_string(), LogStatus::Info);
+            self.bottom.push_log(trl(l).into_owned(), LogStatus::Info);
         }
         if undoing && res.rollback_failed.is_empty() {
             self.toast(tr("Det som byggdes är återställt."));
@@ -579,7 +579,7 @@ impl App {
         self.activity.clear();
         self.prev_counters.clear();
         for l in res.report().lines() {
-            self.bottom.push_log(l.to_string(), LogStatus::Info);
+            self.bottom.push_log(trl(l).into_owned(), LogStatus::Info);
         }
         let ok = res.failures.is_empty() && res.unreachable.is_empty();
         self.feat.plan_finished = Some((ok, None));

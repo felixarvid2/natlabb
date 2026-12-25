@@ -345,9 +345,13 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
     }
     // En rad i en lista: "  1. [Varning] texten (enheten)".
     if !lines {
-        let body = s.trim_start_matches(|c: char| {
-            c.is_whitespace() || c.is_ascii_digit() || matches!(c, '.' | '•' | '-')
-        });
+        let bullet = |c: char| c.is_whitespace() || matches!(c, '.' | '•' | '-');
+        let body = s.trim_start_matches(bullet);
+        // "1. ", men inte antalet i "3 kommandon; …".
+        let digits = body.trim_start_matches(|c: char| c.is_ascii_digit());
+        let body = digits
+            .strip_prefix(". ")
+            .map_or(body, |t| t.trim_start_matches(bullet));
         let (head, body) = match body.strip_prefix('[').and_then(|b| b.split_once("] ")) {
             Some((tag, rest)) => {
                 let tag = part(tag).unwrap_or_else(|| tag.to_string());
@@ -360,7 +364,8 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
         {
             return Some(head + &en);
         }
-        if let Some((text, note)) = s.strip_suffix(')').and_then(|t| t.rsplit_once(" ("))
+        let (sentence, end) = s.strip_suffix('.').map_or((s, ""), |t| (t, "."));
+        if let Some((text, note)) = sentence.strip_suffix(')').and_then(|t| t.rsplit_once(" ("))
             && let Some(en) = part(text)
         {
             // "gränssnitt eth0 (i pc1)": för kort för en mall.
@@ -368,7 +373,7 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
                 Some(place) if !place.contains(' ') => format!("in {place}"),
                 _ => part(note).unwrap_or_else(|| note.to_string()),
             };
-            return Some(format!("{en} ({note})"));
+            return Some(format!("{en} ({note}){end}"));
         }
     }
     // Sammansatt text: rad för rad, sedan "namn: resten" och mening för mening.

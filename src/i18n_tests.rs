@@ -479,10 +479,39 @@ fn left(s: &str, names: &BTreeSet<String>) -> Option<String> {
 /// en mening är hopsatt av flera delar.
 #[test]
 fn riktig_text_blir_engelsk() {
+    use crate::backend::{ApplyResult, Failure, Skipped, TeardownResult};
     use crate::{academy, faulttest, packetflow, pathtrace, plan, report, templates, validate};
     let mut texts: Vec<(String, String)> = Vec::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut add = |from: &str, s: &str| texts.push((from.to_string(), s.to_string()));
+    for (ignored, unreachable) in [(0, vec![]), (4, vec!["r1".to_string()])] {
+        let cmd = Failure {
+            pos: Default::default(),
+            step_title: "Gränssnitt".into(),
+            argv: vec!["ip".into(), "link".into()],
+            res: None,
+            stderr: "File exists".into(),
+        };
+        let down = TeardownResult {
+            executed: 14,
+            ignored,
+            skipped: vec![Skipped {
+                res: None,
+                argv: vec![],
+                reason: "br0 finns men skapades inte av Nätlabb – lämnas kvar".into(),
+            }],
+            failures: vec![cmd.clone()],
+            unreachable,
+            ..Default::default()
+        };
+        add("rivning", &down.report());
+        let mut up = ApplyResult::default();
+        up.failures.push(cmd.clone());
+        up.rollback_failed.push(cmd);
+        up.restored = ignored > 0;
+        up.ok = ignored == 0;
+        add("bygge", &up.report());
+    }
     for t in templates::all() {
         let topo = (t.build)();
         let at = |x: &str| format!("mall {} {x}", t.id);
