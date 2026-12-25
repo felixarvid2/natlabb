@@ -2,6 +2,8 @@
 
 ## Kommande
 
+- **EVPN med distribuerad gateway:** samma gatewayadress och MAC i varje leaf, och routing mellan L2-näten utan central router. ARP till kända datorer besvaras av den egna leafen. Ny mall: `spineleaf-gateway`.
+- **NAT64 och DNS64:** datorer med bara IPv6 når servrar med bara IPv4 på namn, med `tayga` i routern och Bind9. Ny mall: `nat64`.
 - **MPLS med L3VPN:** P- och PE-routrar med LDP och VPNv4 håller isär kunder som har samma adresser. Paketflödet visar etiketterna hopp för hopp. Ny mall: `l3vpn`.
 - **BFD** för OSPF, IS-IS och BGP: ett avbrott upptäcks på under en sekund även när gränssnittet är uppe. Feltestet visar skillnaden med och utan.
 - **Import från Cisco:** `show running-config` från IOS och IOS-XE blir en ritning, med en rapport över vad som inte följde med. Lösenord tas aldrig med. Arkiv-menyn, `natlabb import-cisco` eller genom en AI.

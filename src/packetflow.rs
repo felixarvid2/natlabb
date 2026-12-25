@@ -726,8 +726,9 @@ fn chain(t: &Topology, start: NodeId, links: &[LinkId]) -> (Vec<Seg>, NodeId) {
         let Some(l) = t.link(id) else { continue };
         if l.a.node != cur && l.b.node != cur {
             let has_vx = |n: NodeId| {
-                t.node(n)
-                    .is_some_and(|x| !x.switch.vxlans.is_empty() || !x.ns.vxlans.is_empty())
+                t.node(n).is_some_and(|x| {
+                    !x.switch.vxlans.is_empty() || !x.ns.vxlans.is_empty() || crate::evpn::of(x).is_some()
+                })
             };
             let exit = if has_vx(l.a.node) || !has_vx(l.b.node) {
                 l.a.node
@@ -819,6 +820,14 @@ impl<'a> Sim<'a> {
     }
 
     fn make_end(&mut self, node: NodeId, link: LinkId, hint: &str) -> End {
+        // EVPN:s anycast-gateway finns inte på kabeln och har samma MAC överallt.
+        if let Some((addrs, mac)) = crate::evpn_gw::end_of(self.t, node, hint) {
+            return End {
+                vid: None,
+                addrs,
+                mac,
+            };
+        }
         let parent = kernel_ifname(self.t, link, node);
         let vid = hint
             .rsplit_once('.')
@@ -1373,7 +1382,25 @@ impl<'a> Sim<'a> {
                 if let Some(d) = nat.dst {
                     pkt.dst = d;
                 }
-                if pkt.src != old_src && !pkt.req && nat.port != 0 {
+                if pkt.dst.is_ipv6() != old_dst.is_ipv6() {
+                    let back = if pkt.req { "" } else { " tillbaka" };
+                    let (from, to) = if old_dst.is_ipv6() {
+                        ("IPv6", "IPv4")
+                    } else {
+                        ("IPv4", "IPv6")
+                    };
+                    self.push(Step::new(
+                        StepKind::Nat,
+                        Location::Node(cur),
+                        Layer::L3,
+                        self.icmp_headers(pkt, None),
+                        format!(
+                            "{cname} översätter{back} (NAT64): {from}-paketet {old_src} -> {old_dst} blir \
+                             {to}-paketet {} -> {}.",
+                            pkt.src, pkt.dst
+                        ),
+                    ));
+                } else if pkt.src != old_src && !pkt.req && nat.port != 0 {
                     self.push(Step::new(
                         StepKind::Nat,
                         Location::Node(cur),

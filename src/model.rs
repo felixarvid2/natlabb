@@ -1166,6 +1166,10 @@ pub struct Service {
     /// Adressen DNS-servern lyssnar på. Tom = alla nodens adresser.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub listen: String,
+    /// DNS64-prefixet för en Bind9-server, t.ex. `fd64:ff9b::/96`. Tom =
+    /// av. Se `crate::nat64`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dns64: String,
     /// Servrarna en lastbalanserare skickar trafiken till.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<Backend>,
@@ -1302,6 +1306,7 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            dns64: String::new(),
         }
     }
 }
@@ -1539,6 +1544,9 @@ pub struct NsConfig {
     /// Maskering även av IPv6 (NAT66) ut genom `nat_iface`. Se `crate::nat`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nat66: bool,
+    /// NAT64 (IPv6 till IPv4) med `tayga`, se `crate::nat64`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nat64: Option<crate::nat64::Nat64>,
     /// Bara för `Host`: värden är datorn själv (värdens egen namnrymd), som
     /// Göteborg i Nordvik. Ingen namnrymd skapas, och gränssnitten hamnar
     /// direkt på datorn. Routning och vidarebefordran rörs inte.
@@ -1700,6 +1708,7 @@ impl Default for NsConfig {
             forwards: Vec::new(),
             firewall: false,
             nat66: false,
+            nat64: None,
             in_root: false,
             dhcp_servers: Vec::new(),
             dhcp_relay: None,
@@ -2485,6 +2494,7 @@ impl Topology {
     pub fn uses_ipv6(&self, id: NodeId) -> bool {
         let Some(n) = self.node(id) else { return false };
         !n.ns.ra.is_empty()
+            || crate::evpn_gw::uses_ipv6(n)
             || n.ns.vrrp.iter().any(|v| is_v6(&v.address))
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)

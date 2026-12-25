@@ -2562,6 +2562,27 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                     .hint_text("alla nodens adresser"),
             );
             ui.end_row();
+            if s.engine == ServiceEngine::Bind9 {
+                ui.label("DNS64");
+                let mut on = !s.dns64.is_empty();
+                if ui
+                    .checkbox(&mut on, "för IPv6-datorer")
+                    .on_hover_text("Namn med bara IPv4 får en IPv6-adress i NAT64-prefixet.")
+                    .changed()
+                {
+                    s.dns64 = if on {
+                        crate::nat64::DEFAULT_PREFIX.into()
+                    } else {
+                        String::new()
+                    };
+                }
+                ui.end_row();
+                if on {
+                    ui.label("Prefix");
+                    ui.add(egui::TextEdit::singleline(&mut s.dns64).desired_width(130.0));
+                    ui.end_row();
+                }
+            }
         });
 
     // Det som inte är välformat lämnas bort när konfigurationen skrivs.

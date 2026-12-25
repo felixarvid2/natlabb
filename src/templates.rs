@@ -193,6 +193,18 @@ pub fn all() -> Vec<Template> {
             build: l3vpn,
         },
         Template {
+            id: "spineleaf-gateway",
+            title: "EVPN med distribuerad gateway",
+            description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
+            build: spine_leaf_gateway,
+        },
+        Template {
+            id: "nat64",
+            title: "NAT64 och DNS64",
+            description: "En dator med bara IPv6 når en server med bara IPv4 på namn, genom DNS64 och NAT64. Kräver tayga och bind9.",
+            build: nat64,
+        },
+        Template {
             id: "vrrp",
             title: "Redundant gateway",
             description: "Två routrar som delar en virtuell gatewayadress med VRRP, två datorer och ett nät bakom en uppströmsrouter.",
@@ -929,6 +941,98 @@ fn spine_leaf() -> Topology {
                BGP EVPN med spine-routrarna som route reflectors lär ut MAC-adresserna. Starta nätet, vänta \
                en halv minut och kör ping 192.168.10.2 från h1. Se VNI, VTEP och MAC-adresser i leaf1:s \
                inspektor, och stäng av en spine: trafiken går genom den andra. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// [`spine_leaf`] där varje leaf också är datorernas gateway.
+fn spine_leaf_gateway() -> Topology {
+    let mut t = spine_leaf();
+    let gateway = |vni: u32, addr: &str| crate::evpn_gw::Gateway {
+        vni,
+        addresses: vec![addr.into()],
+        ..Default::default()
+    };
+    for n in &mut t.nodes {
+        if n.name.starts_with('h') {
+            let net = if matches!(n.name.as_str(), "h1" | "h2") {
+                10
+            } else {
+                20
+            };
+            n.ns.gateway = format!("192.168.{net}.254");
+        } else if let Some(e) = &mut n.ns.routing.evpn
+            && !e.vnis.is_empty()
+        {
+            e.gateways = e
+                .vnis
+                .iter()
+                .map(|v| {
+                    let net = if v.vni == 10010 { 10 } else { 20 };
+                    gateway(v.vni, &format!("192.168.{net}.254/24"))
+                })
+                .collect();
+        }
+    }
+    t.name = "EVPN med distribuerad gateway".into();
+    t.notes =
+        "Två L2-nät (VNI 10010 och 10020) över leaf1 till leaf3. Varje leaf är gateway med samma adress \
+               och MAC, och routar mellan näten själv i VRF:en tenant med L3VNI 50000. Starta nätet, vänta \
+               en halv minut och pinga h4 (192.168.20.4) från h1. Flytta en dator till en annan leaf: den \
+               behåller sin gateway. Spine-routrarna är inte gateway för någon. Kräver paketet frr."
+            .into();
+    t
+}
+
+/// En dator och en DNS-server med bara IPv6, en router med NAT64 och en
+/// server med bara IPv4.
+fn nat64() -> Topology {
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [80.0, 140.0]);
+    let dns = node(&mut t, NodeKind::Pc, "dns", [80.0, 360.0]);
+    let sw = node(&mut t, NodeKind::Switch, "br0", [260.0, 250.0]);
+    let r = node(&mut t, NodeKind::Router, "r1", [440.0, 250.0]);
+    let srv = node(&mut t, NodeKind::Pc, "server", [640.0, 250.0]);
+    for (n, addr) in [(pc, "fd00:10::10/64"), (dns, "fd00:10::53/64")] {
+        let l = t.add_link(n, sw);
+        set(&mut t, l, n, "eth0", Some(addr));
+    }
+    let lan = t.add_link(r, sw);
+    set(&mut t, lan, r, "eth0", Some("fd00:10::1/64"));
+    let net = t.add_link(r, srv);
+    set(&mut t, net, r, "eth1", Some("10.0.2.1/24"));
+    set(&mut t, net, srv, "eth0", Some("10.0.2.10/24"));
+    for n in [pc, dns] {
+        let ns = &mut t.node_mut(n).unwrap().ns;
+        ns.gateway6 = "fd00:10::1".into();
+        ns.disable_ipv6 = false;
+    }
+    t.node_mut(pc).unwrap().ns.nameservers = vec!["fd00:10::53".into()];
+    t.node_mut(dns).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Dns,
+        engine: ServiceEngine::Bind9,
+        dns64: crate::nat64::DEFAULT_PREFIX.into(),
+        zones: vec![Zone {
+            name: "lab.test".into(),
+            records: vec![DnsRecord {
+                kind: DnsRecordKind::A,
+                name: "server".into(),
+                value: "10.0.2.10".into(),
+                priority: 0,
+            }],
+            ..Zone::default()
+        }],
+        ..Service::default()
+    }];
+    let rn = &mut t.node_mut(r).unwrap().ns;
+    rn.forwarding = true;
+    rn.disable_ipv6 = false;
+    rn.nat64 = Some(Default::default());
+    t.name = "NAT64 och DNS64".into();
+    t.notes = "pc1 har bara IPv6 och server bara IPv4. Starta nätet och kör ping server.lab.test från \
+               pc1: DNS-servern (DNS64) svarar med en adress i fd64:ff9b::/96, och r1 (NAT64 med tayga) \
+               översätter paketen till IPv4. Spåra vägen från pc1 till server, och se r1:s NAT64-status. \
+               Kräver paketen tayga och bind9."
         .into();
     t
 }
@@ -2108,6 +2212,8 @@ mod tests {
                 "multicast",
                 "spineleaf",
                 "l3vpn",
+                "spineleaf-gateway",
+                "nat64",
                 "vrrp",
                 "bgp",
                 "qos",
