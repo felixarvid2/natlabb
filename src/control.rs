@@ -2122,6 +2122,24 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 }) {
                     bail!("Varje VNI i evpn ska vara 1 till 16777215 med giltiga gränssnittsnamn.");
                 }
+                if e.gateways.iter().any(|g| {
+                    g.addresses.is_empty()
+                        || g.addresses
+                            .iter()
+                            .any(|a| crate::evpn_gw::parse_address(a).is_none())
+                        || (!g.vrf.trim().is_empty() && crate::vrf::check_name(g.vrf.trim()).is_err())
+                }) {
+                    bail!("Varje gateway i evpn ska ha värdadresser med prefix och ett giltigt VRF-namn.");
+                }
+                if e.l3vnis
+                    .iter()
+                    .any(|l| !(1..=crate::evpn::MAX_VNI).contains(&l.vni))
+                {
+                    bail!("Varje l3vni i evpn ska vara 1 till 16777215.");
+                }
+                if crate::evpn_gw::mac(e).is_none() {
+                    bail!("evpn.anycast_mac ska vara en unicastadress, t.ex. 02:00:00:00:00:fe.");
+                }
             }
             if nat64.is_some() && !t.node(id).unwrap().creates_netns() {
                 bail!("nat64 gäller en router med egen namnrymd, inte {}.", kind.label());

@@ -15,6 +15,7 @@ use crate::dhcp;
 use crate::dns;
 use crate::dot1x;
 use crate::evpn;
+use crate::evpn_gw;
 use crate::fileserver;
 use crate::frr;
 use crate::ids;
@@ -1439,7 +1440,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // EVPN: loopback, en brygga och en VXLAN-enhet per VNI, före FRR.
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
-        for a in evpn::plan_argv(t, n) {
+        for a in evpn::plan_argv(t, n).into_iter().chain(evpn_gw::plan_argv(t, n)) {
             c.push(in_ns_v(n.netns(), a));
         }
     }

@@ -9,10 +9,9 @@
 //! OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska
 //! rutter.
 //!
-//! Det finns ingen distribuerad gateway (IRB, typ 5): VNI:erna är rena
-//! L2-nät, och trafik mellan dem går via en router som sitter i båda. ARP
-//! undertrycks inte: utan en gateway på bryggan lär sig leafen inga
-//! IP-adresser att svara med.
+//! Utan gateway är VNI:erna rena L2-nät, och trafik mellan dem går via en
+//! router som sitter i båda. Med en distribuerad gateway (`crate::evpn_gw`)
+//! routar varje leaf själv, och ARP till kända datorer besvaras av leafen.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -52,6 +51,15 @@ pub struct Evpn {
     /// VNI:erna med sina portar (tomt på en spine).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vnis: Vec<Vni>,
+    /// Distribuerad gateway per VNI, se `crate::evpn_gw`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gateways: Vec<crate::evpn_gw::Gateway>,
+    /// L3VNI per VRF (bara `tenant` har ett förvalt).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub l3vnis: Vec<crate::evpn_gw::L3Vni>,
+    /// Gatewayernas gemensamma MAC (tom = `02:00:00:00:00:fe`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub anycast_mac: String,
 }
 
 /// Ett L2-nät över VXLAN.
@@ -205,6 +213,7 @@ pub fn bgpd_conf(t: &Topology, n: &Node) -> Option<String> {
         out.push_str("  advertise-all-vni\n");
     }
     out.push_str(" exit-address-family\nexit\n");
+    out.push_str(&crate::evpn_gw::bgpd_conf(t, n, asn, lo));
     Some(out)
 }
 
@@ -374,6 +383,7 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
             }
         }
     }
+    out.extend(crate::evpn_gw::problems(t));
     out
 }
 

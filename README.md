@@ -1084,7 +1084,11 @@ Det här fungerar bara i den vanliga tabellen, och validatorn varnar om det anv�
 
 Kryssa i **EVPN** under Dynamisk routing på de routrar som ska vara leaf och spine (Nätlabbs switchar har ingen egen FRR, så en leaf är en router). Varje router får en **loopback**-adress (VTEP och BGP-adress), sina **grannar** (spine-routrarnas loopbackar på en leaf, leafernas på en spine) och, på en spine, **route reflector**. En leaf får **VNI:er** med portar: gränssnitt (även VLAN-undergränssnitt, t.ex. `eth2.10`) utan egen adress. Programmet skapar en brygga och en VXLAN-enhet utan inlärning per VNI, och FRR lär ut MAC-adresserna (typ 2) och VTEP:arna (typ 3) med iBGP, utan fasta grannlistor för VXLAN.
 
-Underlaget ska nå loopbackarna: OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska rutter. Höj underlagets MTU till minst 1550, annars fragmenteras stora ramar. Inte stött: distribuerad gateway (IRB, L3VNI, typ 5), så trafik mellan VNI:er kräver en router som sitter i båda; ARP-undertryckning (utan gateway på bryggan lär sig leafen inga IP-adresser att svara med); eBGP som överlägg; vanlig BGP i samma router som EVPN; EVPN i VRF; Ansible- och containerlab-export. Inspektorn och ögonblicksbilderna visar VNI:er, VTEP:ar och MAC-adresser. Mallen **Spine och leaf med EVPN** visar det, och `tests/real_evpn.rs` provar det på riktigt.
+Underlaget ska nå loopbackarna: OSPF eller IS-IS (loopbacken annonseras av sig själv) eller statiska rutter. Höj underlagets MTU till minst 1550, annars fragmenteras stora ramar. Inte stött: eBGP som överlägg; vanlig BGP i samma router som EVPN; egna VRF:er i samma router som en gateway; Ansible- och containerlab-export. Inspektorn och ögonblicksbilderna visar VNI:er, VTEP:ar och MAC-adresser. Mallen **Spine och leaf med EVPN** visar det, och `tests/real_evpn.rs` provar det på riktigt.
+
+### Distribuerad gateway
+
+Fyll i **Gateway** under ett VNI (t.ex. `192.168.10.254/24`, IPv6 går också) på varje leaf som har VNI:t. Alla leafs får samma adress och MAC (**Gateway-MAC**, förvalt `02:00:00:00:00:fe`), så en dator behåller sin gateway när den flyttar. Programmet lägger adressen på VNI:ts brygga, sätter bryggan i en VRF (**VRF**, förvalt `tenant`), skapar en brygga och en VXLAN-enhet för VRF:ens **L3VNI** (förvalt 50000) och slår på ARP-dämpning (`neigh_suppress`) på VXLAN-portarna: leafen svarar själv på ARP för datorer den känner till. FRR annonserar datorernas adresser (typ 2) och näten (typ 5), så att trafik mellan två VNI:er routas i leafarna (symmetrisk IRB) utan central router. Datorer i det gatewayade nätet ska ha gatewayadressen som gateway och får inte använda den själva. Vägspårningen och paketflödet visar bara ingångsleafens routinghopp, så TTL blir ett högre än i verkligheten när utgångsleafen också routar. Utan gateway byggs inget av detta. Mallen **EVPN med distribuerad gateway** visar det, och `tests/real_evpn_gw.rs` provar det på riktigt.
 
 ## IS-IS
 
@@ -1437,6 +1441,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | isis | Tre routrar med IS-IS i två areor, se [IS-IS](#is-is). Kräver paketet frr |
 | multicast | Tre routrar med OSPF och PIM-SM, en switch med IGMP snooping, en sändare och tre datorer, se [Multicast](#multicast). Kräver paketet frr |
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
+| spineleaf-gateway | Samma med en distribuerad gateway i varje leaf, se [Distribuerad gateway](#distribuerad-gateway). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |

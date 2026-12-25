@@ -713,10 +713,11 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     if !enabled(n) {
         return Vec::new();
     }
-    let zebra = format!(
+    let mut zebra = format!(
         "! Nätlabb: zebra på {name}.\nhostname {name}\n",
         name = host_name(&n.name)
     );
+    zebra.push_str(&crate::evpn_gw::zebra_conf(t, n));
     let mut out = vec![("zebra", zebra)];
     let instances = vrf::instances(n);
     let ospf_ifaces: Vec<&str> = instances

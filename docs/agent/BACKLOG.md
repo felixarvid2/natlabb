@@ -1225,9 +1225,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) QinQ (802.1ad).
   En kundport lägger på en yttre tagg och släpper igenom kundens egna VLAN, i Linuxbryggor (`vlan_protocol 802.1ad`) och Open
   vSwitch (`dot1q-tunnel`). MTU-varning. Paketflödet visar båda taggarna. Mall med två kunder som använder samma VLAN-nummer.
-- [ ] (claimed: claude) EVPN med distribuerad gateway.
+- [x] EVPN med distribuerad gateway.
   Samma gatewayadress och MAC i varje leaf, symmetrisk routing med ett L3VNI per VRF, och ARP-dämpning (`neigh_suppress`).
   En flyttad dator behåller sin gateway. Bygger på `src/evpn.rs`. Mall eller ett val i mallen `spineleaf`.
+  Klart: gateway per VNI i `routing.evpn` och `src/evpn_gw.rs` (samma adress och MAC i varje leaf, VRF och L3VNI,
+  symmetrisk IRB, `neigh_suppress`), vägspårning, paketflöde, validering, inspektor, rapport, MCP och mallen
+  `spineleaf-gateway`. Begränsningar: vägspårningen visar bara ingångsleafens routinghopp (TTL ett för högt när
+  utgångsleafen också routar), inga egna VRF:er i samma router, ett förvalt L3VNI bara för `tenant`, inspektorn
+  visar inte VRF:ens routingtabell. Riktigt test `tests/real_evpn_gw.rs` (och `real_evpn.rs`) kördes i VM.
+
 - [x] NAT64 och DNS64.
   NAT64 i en router med `tayga` (inga egna kärnmoduler) och DNS64 i Bind9 (`dns64`). Prefix `64:ff9b::/96` eller ett eget.
   En dator med bara IPv6 når en server med bara IPv4 på namn. Paketflödet visar översättningen. Mall `nat64`.

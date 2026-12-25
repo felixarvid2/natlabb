@@ -1132,6 +1132,11 @@ fn bridge_link_set(ctx: Ctx, args: &[String]) -> R {
             need_ns(ctx, "bridge link set learning")?;
             protect(ctx, dev, "bridge link set")
         }
+        ["dev", dev, "neigh_suppress", "on"] => {
+            need_name("Gränssnittet", dev)?;
+            need_ns(ctx, "bridge link set neigh_suppress")?;
+            protect(ctx, dev, "bridge link set")
+        }
         ["dev", dev, "fastleave", "on"] => {
             need_name("Gränssnittet", dev)?;
             protect(ctx, dev, "bridge link set")

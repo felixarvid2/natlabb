@@ -733,7 +733,20 @@ fn evpn(t: &Topology) -> Vec<Vec<String>> {
                 .iter()
                 .map(|v| {
                     let ports: Vec<String> = v.ifaces.iter().filter_map(|i| name(i)).collect();
-                    format!("{} ({})", v.vni, ports.join(", "))
+                    let gw: Vec<String> = e
+                        .gateways
+                        .iter()
+                        .filter(|g| g.vni == v.vni)
+                        .flat_map(|g| &g.addresses)
+                        .filter_map(|a| crate::evpn_gw::parse_address(a))
+                        .map(|(a, len)| format!("{a}/{len}"))
+                        .collect();
+                    let gw = if gw.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", gateway {}", gw.join(", "))
+                    };
+                    format!("{} ({}{gw})", v.vni, ports.join(", "))
                 })
                 .collect();
             let peers: Vec<String> = e.peers.iter().filter_map(|p| addr(p)).collect();

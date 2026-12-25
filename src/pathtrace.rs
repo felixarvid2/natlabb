@@ -44,6 +44,7 @@ use crate::portsecurity;
 use crate::routing;
 use crate::vpn;
 
+mod anycast;
 mod ppp;
 pub use ppp::session_addresses;
 
@@ -273,11 +274,15 @@ struct If3 {
     auto6: Auto6,
     /// Adressen är antagen från DHCP-poolen.
     assumed: bool,
+    /// EVPN:s anycast-gateway för detta VNI (bryggan finns inte på någon kabel).
+    gw: Option<u32>,
 }
 
 impl If3 {
     fn key(&self) -> Key {
-        (self.link, self.node, self.vid)
+        // Gatewayn delar kabel med en port, så den får en egen nyckel.
+        let vid = self.gw.map_or(self.vid, |v| Some(0x8000 | (v & 0x7fff) as u16));
+        (self.link, self.node, vid)
     }
 }
 
@@ -313,6 +318,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                     dhcp: false,
                     auto6: Auto6::Off,
                     assumed: false,
+                    gw: None,
                 }),
                 NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => {
                     if n.kind == NodeKind::Host && ep.iface.bridged {
@@ -339,6 +345,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                             ep.iface.auto6
                         },
                         assumed: false,
+                        gw: None,
                     });
                     for sub in &ep.iface.vlans {
                         out.push(If3 {
@@ -354,6 +361,7 @@ fn model_ifs(t: &Topology) -> Vec<If3> {
                             dhcp: false,
                             auto6: Auto6::Off,
                             assumed: false,
+                            gw: None,
                         });
                     }
                 }
@@ -930,6 +938,7 @@ impl<'a> Ctx<'a> {
         c.assume_pppoe();
         c.assume_dhcp();
         c.assume_auto6();
+        c.assume_anycast();
         c.elect_vrrp(&live_vips);
         c.assume_routing();
         c
@@ -2668,14 +2677,23 @@ impl<'a> Ctx<'a> {
                 return w;
             };
             let my_key = self.ifs[e].key();
-            let owner = self.segs[seg]
+            let owners: Vec<usize> = self.segs[seg]
                 .ends
                 .iter()
                 .filter(|k| **k != my_key)
-                .find_map(|k| {
+                .filter_map(|k| {
                     self.if_of(*k)
                         .filter(|&oi| self.ifs[oi].addrs.iter().any(|a| a.0 == nh))
-                });
+                })
+                .collect();
+            // Anycast: av flera gatewayer svarar den närmaste leafen.
+            let owner = owners
+                .iter()
+                .copied()
+                .find(|&oi| {
+                    self.ifs[oi].gw.is_some() && self.reaches_leaf(cur, self.ifs[e].link, self.ifs[oi].node)
+                })
+                .or_else(|| owners.first().copied());
             let Some(oi) = owner else {
                 self.no_neighbor(&mut w, cur, e, nh, dst, dst_node, rt);
                 w.hops.push(Hop {
@@ -2724,7 +2742,11 @@ impl<'a> Ctx<'a> {
                     ),
                 );
             }
-            let links = self.l2_path(cur, self.ifs[e].link, o.node, o.link);
+            let links = if self.ifs[e].gw.is_some() || o.gw.is_some() {
+                self.anycast_path(cur, e, &o)
+            } else {
+                self.l2_path(cur, self.ifs[e].link, o.node, o.link)
+            };
             let mut blocked = None;
             for l in &links {
                 if let Some(link) = self.t.link(*l) {

@@ -720,8 +720,9 @@ fn chain(t: &Topology, start: NodeId, links: &[LinkId]) -> (Vec<Seg>, NodeId) {
         let Some(l) = t.link(id) else { continue };
         if l.a.node != cur && l.b.node != cur {
             let has_vx = |n: NodeId| {
-                t.node(n)
-                    .is_some_and(|x| !x.switch.vxlans.is_empty() || !x.ns.vxlans.is_empty())
+                t.node(n).is_some_and(|x| {
+                    !x.switch.vxlans.is_empty() || !x.ns.vxlans.is_empty() || crate::evpn::of(x).is_some()
+                })
             };
             let exit = if has_vx(l.a.node) || !has_vx(l.b.node) {
                 l.a.node
@@ -813,6 +814,14 @@ impl<'a> Sim<'a> {
     }
 
     fn make_end(&mut self, node: NodeId, link: LinkId, hint: &str) -> End {
+        // EVPN:s anycast-gateway finns inte på kabeln och har samma MAC överallt.
+        if let Some((addrs, mac)) = crate::evpn_gw::end_of(self.t, node, hint) {
+            return End {
+                vid: None,
+                addrs,
+                mac,
+            };
+        }
         let parent = kernel_ifname(self.t, link, node);
         let vid = hint
             .rsplit_once('.')

@@ -164,7 +164,10 @@ type End3 = (LinkId, NodeId, Option<u16>);
 
 /// Segmenten och, för varje, punkten de hör till. Med `subifs` ingår också
 /// VLAN-subgränssnitt (router på en pinne), var och ett i sitt VLAN.
-fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
+type Group = (Vec<End3>, Option<u32>);
+
+/// Näten: ändarna, och VNI:t för ett EVPN-nät.
+fn build(t: &Topology, subifs: bool) -> Vec<Group> {
     // Ett bond är en enda kabel: dess andra kablar får inga egna nät.
     let logical = crate::bond::logical(t);
     let t: &Topology = &logical;
@@ -326,16 +329,23 @@ fn build(t: &Topology, subifs: bool) -> Vec<(Vec<End3>, V)> {
         });
     }
 
-    let mut groups: Vec<(Vec<End3>, V)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let mut by_root: HashMap<usize, usize> = HashMap::new();
     for (e, v) in ends {
         let r = dsu.id(v);
         let r = dsu.find(r);
         let gi = *by_root.entry(r).or_insert_with(|| {
-            groups.push((Vec::new(), v));
+            groups.push((Vec::new(), None));
             groups.len() - 1
         });
         groups[gi].0.push(e);
+    }
+    for &vni in members.values() {
+        let r = dsu.id(V::Vni(vni));
+        let r = dsu.find(r);
+        if let Some(&gi) = by_root.get(&r) {
+            groups[gi].1 = Some(vni);
+        }
     }
     groups
 }
@@ -390,6 +400,7 @@ fn used_v4(t: &Topology) -> BTreeSet<Ipv4Addr> {
         n.azure.addrs.iter().for_each(&mut add);
         n.ns.vrrp.iter().for_each(|v| add(&v.address));
     }
+    crate::evpn_gw::addresses(t).iter().for_each(&mut add);
     set
 }
 
@@ -407,6 +418,8 @@ pub fn segments(t: &Topology) -> Vec<Segment> {
 /// Ett L2-segment där även VLAN-subgränssnitt (router på en pinne) ingår.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct L2Segment {
+    /// EVPN-nätets VNI, när segmentet är ett sådant.
+    pub vni: Option<u32>,
     /// (länk, nod, subgränssnittets VLAN-id; `None` = själva gränssnittet).
     pub ends: Vec<(LinkId, NodeId, Option<u16>)>,
     pub subnet: Option<String>,
@@ -417,10 +430,11 @@ pub struct L2Segment {
 pub fn l2_segments(t: &Topology) -> Vec<L2Segment> {
     build(t, true)
         .into_iter()
-        .map(|(ends, _)| {
+        .map(|(ends, vni)| {
             let subnet = subnet_of(t, ends.iter().copied());
             let subnet6 = subnet6_of(t, &ends);
             L2Segment {
+                vni,
                 ends,
                 subnet,
                 subnet6,

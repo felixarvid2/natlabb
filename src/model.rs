@@ -2490,6 +2490,7 @@ impl Topology {
     pub fn uses_ipv6(&self, id: NodeId) -> bool {
         let Some(n) = self.node(id) else { return false };
         !n.ns.ra.is_empty()
+            || crate::evpn_gw::uses_ipv6(n)
             || n.ns.vrrp.iter().any(|v| is_v6(&v.address))
             || is_v6(&n.ns.gateway6)
             || is_v6(&n.ns.gateway)

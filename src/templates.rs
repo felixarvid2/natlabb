@@ -187,6 +187,12 @@ pub fn all() -> Vec<Template> {
             build: spine_leaf,
         },
         Template {
+            id: "spineleaf-gateway",
+            title: "EVPN med distribuerad gateway",
+            description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
+            build: spine_leaf_gateway,
+        },
+        Template {
             id: "nat64",
             title: "NAT64 och DNS64",
             description: "En dator med bara IPv6 når en server med bara IPv4 på namn, genom DNS64 och NAT64. Kräver tayga och bind9.",
@@ -852,6 +858,45 @@ fn spine_leaf() -> Topology {
                en halv minut och kör ping 192.168.10.2 från h1. Se VNI, VTEP och MAC-adresser i leaf1:s \
                inspektor, och stäng av en spine: trafiken går genom den andra. Kräver paketet frr."
         .into();
+    t
+}
+
+/// [`spine_leaf`] där varje leaf också är datorernas gateway.
+fn spine_leaf_gateway() -> Topology {
+    let mut t = spine_leaf();
+    let gateway = |vni: u32, addr: &str| crate::evpn_gw::Gateway {
+        vni,
+        addresses: vec![addr.into()],
+        ..Default::default()
+    };
+    for n in &mut t.nodes {
+        if n.name.starts_with('h') {
+            let net = if matches!(n.name.as_str(), "h1" | "h2") {
+                10
+            } else {
+                20
+            };
+            n.ns.gateway = format!("192.168.{net}.254");
+        } else if let Some(e) = &mut n.ns.routing.evpn
+            && !e.vnis.is_empty()
+        {
+            e.gateways = e
+                .vnis
+                .iter()
+                .map(|v| {
+                    let net = if v.vni == 10010 { 10 } else { 20 };
+                    gateway(v.vni, &format!("192.168.{net}.254/24"))
+                })
+                .collect();
+        }
+    }
+    t.name = "EVPN med distribuerad gateway".into();
+    t.notes =
+        "Två L2-nät (VNI 10010 och 10020) över leaf1 till leaf3. Varje leaf är gateway med samma adress \
+               och MAC, och routar mellan näten själv i VRF:en tenant med L3VNI 50000. Starta nätet, vänta \
+               en halv minut och pinga h4 (192.168.20.4) från h1. Flytta en dator till en annan leaf: den \
+               behåller sin gateway. Spine-routrarna är inte gateway för någon. Kräver paketet frr."
+            .into();
     t
 }
 
@@ -2082,6 +2127,7 @@ mod tests {
                 "isis",
                 "multicast",
                 "spineleaf",
+                "spineleaf-gateway",
                 "nat64",
                 "vrrp",
                 "bgp",

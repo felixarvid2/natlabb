@@ -28,6 +28,7 @@ pub mod discover;
 pub mod dns;
 pub mod dot1x;
 pub mod evpn;
+pub mod evpn_gw;
 pub mod exam;
 pub mod exec;
 pub mod export;
