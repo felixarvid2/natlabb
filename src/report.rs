@@ -15,6 +15,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use crate::export::{self, SvgOpts, SvgTheme, xml_escape as esc};
+use crate::i18n::{english, tr, trf, trl};
 use crate::model::{Link, Node, NodeKind, Service, ServiceKind, Topology, VlanMode};
 use crate::{firewall, pathtrace, validate};
 
@@ -38,8 +39,7 @@ pub fn html(t: &Topology, created: &str) -> String {
         t.name.trim()
     };
     let mut o = String::new();
-    let _ = write!(
-        o,
+    let head = trf(format!(
         "<!DOCTYPE html>\n<html lang=\"sv\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>Labbrapport: {title}</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n\
@@ -47,7 +47,12 @@ pub fn html(t: &Topology, created: &str) -> String {
          Lösenord och nycklar tas inte med.</p>\n",
         title = esc(title),
         created = esc(created),
-    );
+    ));
+    if english() {
+        o.push_str(&head.replacen("lang=\"sv\"", "lang=\"en\"", 1));
+    } else {
+        o.push_str(&head);
+    }
     figure(&mut o, t);
     devices(&mut o, t);
     addresses(&mut o, t);
@@ -95,46 +100,53 @@ fn fault_tests(saved: &[crate::faulttest::Saved]) -> Option<String> {
     if chosen.is_empty() {
         return None;
     }
-    let mut o = String::from("<h2>Feltest</h2>\n");
+    let mut o = format!("<h2>{}</h2>\n", tr("Feltest"));
     for s in chosen {
         let run = &s.run;
         let _ = writeln!(o, "<h3>{}</h3>", esc(&s.name));
-        let _ = writeln!(
-            o,
+        let faults: Vec<_> = run.faults.iter().map(|f| trl(f)).collect();
+        let line = trf(format!(
             "<p>{} i {} s, {}.</p>",
-            esc(&run.faults.join(" och ")),
+            esc(&faults.join(tr(" och "))),
             run.seconds,
             esc(&crate::exam::local_time(s.when))
-        );
+        ));
+        let _ = writeln!(o, "{line}");
         let rows: Vec<Vec<String>> = run
             .directions
             .iter()
             .map(|d| {
                 vec![
-                    d.title(),
-                    format!("{} av {}", d.lost, d.sent),
+                    trl(&d.title()).into_owned(),
+                    trf(format!("{} av {}", d.lost, d.sent)),
                     d.duplicates.to_string(),
-                    format!("{:.1} s", d.outage).replace('.', ","),
-                    if d.returned { "ja" } else { "nej" }.to_string(),
+                    seconds(d.outage),
+                    tr(if d.returned { "ja" } else { "nej" }).to_string(),
                 ]
             })
             .collect();
         table(
             &mut o,
             &[
-                "Riktning",
-                "Förlorade paket",
-                "Dubbletter",
-                "Avbrott",
-                "Tillbaka trots felet",
+                tr("Riktning"),
+                tr("Förlorade paket"),
+                tr("Dubbletter"),
+                tr("Avbrott"),
+                tr("Tillbaka trots felet"),
             ],
             &rows,
         );
         for v in &run.verdict {
-            let _ = writeln!(o, "<p>{}</p>", esc(v));
+            let _ = writeln!(o, "<p>{}</p>", esc(&trl(v)));
         }
     }
     Some(o)
+}
+
+/// Sekunder med en decimal, med decimalkomma på svenska.
+fn seconds(s: f64) -> String {
+    let s = format!("{s:.1} s");
+    if english() { s } else { s.replace('.', ",") }
 }
 
 // ---------------------------------------------------------------- tillåtna värden
@@ -197,7 +209,7 @@ fn table(o: &mut String, head: &[&str], rows: &[Vec<String>]) {
 fn section(o: &mut String, title: &str, body: String) {
     let _ = writeln!(o, "<h2>{}</h2>", esc(title));
     if body.is_empty() {
-        o.push_str("<p class=\"muted\">Inget att visa.</p>\n");
+        o.push_str(tr("<p class=\"muted\">Inget att visa.</p>\n"));
     } else {
         o.push_str(&body);
     }
@@ -205,9 +217,9 @@ fn section(o: &mut String, title: &str, body: String) {
 
 fn kind_label(n: &Node) -> &'static str {
     if n.appliance.is_none() {
-        n.kind.label()
+        tr(n.kind.label())
     } else {
-        n.appliance.label()
+        tr(n.appliance.label())
     }
 }
 
@@ -232,7 +244,8 @@ fn figure(o: &mut String, t: &Topology) {
             .replacen(" xmlns=\"http://www.w3.org/2000/svg\"", "", 1);
     let _ = write!(
         o,
-        "<h2>Ritning</h2>\n<figure style=\"margin:0\">\n{svg}\n</figure>\n"
+        "<h2>{}</h2>\n<figure style=\"margin:0\">\n{svg}\n</figure>\n",
+        tr("Ritning")
     );
 }
 
@@ -246,8 +259,8 @@ fn devices(o: &mut String, t: &Topology) {
         })
         .collect();
     let mut b = String::new();
-    table(&mut b, &["Enhet", "Typ", "Kablar"], &rows);
-    section(o, "Enheter", b);
+    table(&mut b, &[tr("Enhet"), tr("Typ"), tr("Kablar")], &rows);
+    section(o, tr("Enheter"), b);
 }
 
 fn vlan_text(m: &VlanMode, native: Option<u16>) -> String {
@@ -256,7 +269,7 @@ fn vlan_text(m: &VlanMode, native: Option<u16>) -> String {
         VlanMode::Access(v) => format!("access {v}"),
         VlanMode::Trunk(ids) => {
             let ids: Vec<String> = ids.iter().map(u16::to_string).collect();
-            let native = native.map(|v| format!(", otaggat {v}")).unwrap_or_default();
+            let native = native.map(|v| trf(format!(", otaggat {v}"))).unwrap_or_default();
             format!("trunk {}{native}", ids.join(","))
         }
     }
@@ -286,16 +299,16 @@ fn addresses(o: &mut String, t: &Topology) {
                 let to = format!("{} ({})", node_name(t, peer.node), ifname(t, peer, ep));
                 let mut address = addrs(&ep.iface.addrs);
                 if ep.iface.dhcp {
-                    address = "hämtas med DHCP".into();
+                    address = tr("hämtas med DHCP").into();
                 }
                 if !ep.iface.auto6.is_off() {
-                    let auto = format!("IPv6 med {}", ep.iface.auto6.label());
+                    let auto = trf(format!("IPv6 med {}", ep.iface.auto6.label()));
                     if !address.is_empty() {
                         address.push_str(", ");
                     }
                     address.push_str(&auto);
                 }
-                let state = if ep.iface.up { "" } else { "avstängt" };
+                let state = if ep.iface.up { "" } else { tr("avstängt") };
                 let vlan = vlan_text(&ep.iface.vlan, ep.iface.native_vlan);
                 // En switchport utan VLAN syns redan från den andra änden.
                 if n.kind.is_switch() && vlan.is_empty() && address.is_empty() && state.is_empty() {
@@ -329,7 +342,7 @@ fn addresses(o: &mut String, t: &Topology) {
         if !guest.is_empty() {
             rows.push(vec![
                 n.name.clone(),
-                "gästen".into(),
+                tr("gästen").into(),
                 guest,
                 String::new(),
                 String::new(),
@@ -340,7 +353,14 @@ fn addresses(o: &mut String, t: &Topology) {
     let mut b = String::new();
     table(
         &mut b,
-        &["Enhet", "Gränssnitt", "Adresser", "VLAN", "Ansluten till", "Läge"],
+        &[
+            tr("Enhet"),
+            tr("Gränssnitt"),
+            tr("Adresser"),
+            tr("VLAN"),
+            tr("Ansluten till"),
+            tr("Läge"),
+        ],
         &rows,
     );
     let cables: Vec<Vec<String>> = t
@@ -349,17 +369,21 @@ fn addresses(o: &mut String, t: &Topology) {
         .filter_map(|l| {
             let n = l.netem_active()?;
             let end = |a, b: &crate::model::Endpoint| format!("{} {}", node_name(t, b.node), ifname(t, b, a));
-            Some(vec![end(&l.b, &l.a), end(&l.a, &l.b), n.label()])
+            Some(vec![
+                end(&l.b, &l.a),
+                end(&l.a, &l.b),
+                trl(&n.label()).into_owned(),
+            ])
         })
         .collect();
     table(
         &mut b,
-        &["Kabel från", "Till", "Egenskaper åt varje håll"],
+        &[tr("Kabel från"), tr("Till"), tr("Egenskaper åt varje håll")],
         &cables,
     );
-    let speed = |k: u32, zero: &str| {
+    let speed = |k: u32, zero: &'static str| {
         if k == 0 {
-            zero.to_string()
+            tr(zero).to_string()
         } else {
             format!("{k} kbit/s")
         }
@@ -369,7 +393,7 @@ fn addresses(o: &mut String, t: &Topology) {
         for (ep, peer) in [(&l.a, &l.b), (&l.b, &l.a)] {
             let Some(q) = &ep.iface.qos else { continue };
             for c in &q.classes {
-                let matches: Vec<String> = c.matches.iter().map(|m| m.label()).collect();
+                let matches: Vec<String> = c.matches.iter().map(|m| trl(&m.label()).into_owned()).collect();
                 queues.push(vec![
                     format!("{} {}", node_name(t, ep.node), ifname(t, ep, peer)),
                     c.name.clone(),
@@ -377,7 +401,7 @@ fn addresses(o: &mut String, t: &Topology) {
                     speed(c.max_kbit, "hela länken"),
                     c.priority.to_string(),
                     if matches.is_empty() {
-                        "övrig trafik".into()
+                        tr("övrig trafik").into()
                     } else {
                         matches.join("; ")
                     },
@@ -387,7 +411,14 @@ fn addresses(o: &mut String, t: &Topology) {
     }
     table(
         &mut b,
-        &["QoS på", "Klass", "Garanterat", "Högst", "Prioritet", "Trafik"],
+        &[
+            tr("QoS på"),
+            tr("Klass"),
+            tr("Garanterat"),
+            tr("Högst"),
+            tr("Prioritet"),
+            tr("Trafik"),
+        ],
         &queues,
     );
     let bonds: Vec<Vec<String>> = crate::bond::groups(t)
@@ -395,18 +426,22 @@ fn addresses(o: &mut String, t: &Topology) {
         .filter_map(|g| {
             let l = t.link(g.primary())?;
             let ends = match g.second {
-                Some(s2) => format!(
+                Some(s2) => trf(format!(
                     "{} - {} och {}",
                     node_name(t, g.a),
                     node_name(t, g.b),
                     node_name(t, s2)
-                ),
+                )),
                 None => format!("{} - {}", node_name(t, l.a.node), node_name(t, l.b.node)),
             };
-            Some(vec![ends, g.links.len().to_string(), g.mode.label().into()])
+            Some(vec![ends, g.links.len().to_string(), tr(g.mode.label()).into()])
         })
         .collect();
-    table(&mut b, &["Länkaggregering", "Antal kablar", "Läge"], &bonds);
+    table(
+        &mut b,
+        &[tr("Länkaggregering"), tr("Antal kablar"), tr("Läge")],
+        &bonds,
+    );
     let trees: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -415,31 +450,35 @@ fn addresses(o: &mut String, t: &Topology) {
             vec![
                 n.name.clone(),
                 match (&n.switch.mstp, n.switch.rstp) {
-                    (Some(m), _) => format!("MSTP, region {}", m.region),
+                    (Some(m), _) => trf(format!("MSTP, region {}", m.region)),
                     (None, true) => "RSTP".into(),
                     (None, false) => "STP".into(),
                 },
                 n.switch
                     .priority
-                    .map_or_else(|| "standard".into(), |p| p.to_string()),
+                    .map_or_else(|| tr("standard").into(), |p| p.to_string()),
             ]
         })
         .collect();
-    table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    table(
+        &mut b,
+        &[tr("Switch"), tr("Spanning tree"), tr("Bryggprioritet")],
+        &trees,
+    );
     let lldp: Vec<Vec<String>> = t
         .nodes
         .iter()
         .filter(|n| crate::lldp::applies(n))
         .map(|n| vec![n.name.clone(), crate::lldp::interfaces(t, n).join(", ")])
         .collect();
-    table(&mut b, &["LLDP på", "Portar"], &lldp);
+    table(&mut b, &[tr("LLDP på"), tr("Portar")], &lldp);
     let providers: Vec<Vec<String>> = t
         .nodes
         .iter()
         .filter(|n| crate::qinq::applies(n))
         .map(|n| vec![n.name.clone(), "802.1ad".into()])
         .collect();
-    table(&mut b, &["Operatörsswitch", "QinQ"], &providers);
+    table(&mut b, &[tr("Operatörsswitch"), tr("QinQ")], &providers);
     let mirrors: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -449,13 +488,17 @@ fn addresses(o: &mut String, t: &Topology) {
                 let sources: Vec<String> = m
                     .sources
                     .iter()
-                    .map(|s| format!("{} ({})", s.port, s.direction.label()))
+                    .map(|s| format!("{} ({})", s.port, tr(s.direction.label())))
                     .collect();
                 vec![n.name.clone(), sources.join(", "), m.target.clone()]
             })
         })
         .collect();
-    table(&mut b, &["Portspegling på", "Källportar", "Målport"], &mirrors);
+    table(
+        &mut b,
+        &[tr("Portspegling på"), tr("Källportar"), tr("Målport")],
+        &mirrors,
+    );
     let snooping: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -466,20 +509,20 @@ fn addresses(o: &mut String, t: &Topology) {
                 n.name.clone(),
                 s.trusted.join(", "),
                 s.rate_limit
-                    .map_or_else(|| "ingen".into(), |r| format!("{r} per sekund")),
+                    .map_or_else(|| tr("ingen").into(), |r| trf(format!("{r} per sekund"))),
             ])
         })
         .collect();
     table(
         &mut b,
         &[
-            "DHCP snooping och ARP-inspektion",
-            "Betrodda portar",
-            "Takbegränsning",
+            tr("DHCP snooping och ARP-inspektion"),
+            tr("Betrodda portar"),
+            tr("Takbegränsning"),
         ],
         &snooping,
     );
-    section(o, "Adressplan", b);
+    section(o, tr("Adressplan"), b);
 }
 
 fn vlans(o: &mut String, t: &Topology) {
@@ -497,7 +540,10 @@ fn vlans(o: &mut String, t: &Topology) {
                 VlanMode::None => {}
             }
             for s in &ep.iface.vlans {
-                by_vid.entry(s.vid).or_default().push(format!("{port} (taggat)"));
+                by_vid
+                    .entry(s.vid)
+                    .or_default()
+                    .push(trf(format!("{port} (taggat)")));
             }
         }
     }
@@ -506,8 +552,8 @@ fn vlans(o: &mut String, t: &Topology) {
         .map(|(v, ports)| vec![v.to_string(), ports.join(", ")])
         .collect();
     let mut b = String::new();
-    table(&mut b, &["VLAN", "Portar"], &rows);
-    section(o, "VLAN", b);
+    table(&mut b, &[tr("VLAN"), tr("Portar")], &rows);
+    section(o, tr("VLAN"), b);
 }
 
 /// En rad per gränssnitt som deltar i OSPF.
@@ -526,18 +572,18 @@ fn ospf(t: &Topology) -> Vec<Vec<String>> {
                     // Utan IPv4 härleds id:t, så det visas.
                     crate::frr::router_id_in(t, n, "", vrf)
                         .filter(|id| *id == crate::frr::derived_router_id(n))
-                        .map_or_else(|| "automatiskt".into(), |id| format!("{id} (härlett)"))
+                        .map_or_else(|| tr("automatiskt").into(), |id| trf(format!("{id} (härlett)")))
                 }),
                 name(&i.iface).unwrap_or_default(),
                 crate::frr::area_of(&i.area)
                     .map(|a| a.to_string())
                     .unwrap_or_default(),
                 if i.cost == 0 {
-                    "automatisk".into()
+                    tr("automatisk").into()
                 } else {
                     i.cost.to_string()
                 },
-                if i.passive { "passivt" } else { "aktivt" }.into(),
+                tr(if i.passive { "passivt" } else { "aktivt" }).into(),
             ]);
         }
     }
@@ -559,7 +605,7 @@ fn vrrp(t: &Topology) -> Vec<Vec<String>> {
                     // I en IPv6-grupp visas även den länklokala som läggs till.
                     addr(&v.address)
                         .map(|a| match crate::vrrp::addresses(v)[..] {
-                            [(ll, _), _] => format!("{a} och {ll}"),
+                            [(ll, _), _] => trf(format!("{a} och {ll}")),
                             _ => a,
                         })
                         .unwrap_or_default(),
@@ -577,13 +623,13 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
         if let Some(c) = &n.ns.pppoe {
             rows.push(vec![
                 n.name.clone(),
-                "kund".into(),
+                tr("kund").into(),
                 name(&c.iface).unwrap_or_default(),
                 name(&c.username).unwrap_or_default(),
                 if c.no_nat {
-                    "ingen NAT".into()
+                    tr("ingen NAT").into()
                 } else {
-                    "NAT ut genom ppp0".into()
+                    tr("NAT ut genom ppp0").into()
                 },
             ]);
         }
@@ -591,15 +637,15 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
             let users: Vec<String> = s.accounts.iter().filter_map(|a| name(&a.name)).collect();
             rows.push(vec![
                 n.name.clone(),
-                "leverantör".into(),
+                tr("leverantör").into(),
                 name(&s.iface).unwrap_or_default(),
                 users.join(", "),
-                format!(
+                trf(format!(
                     "adress {}, pool från {} ({} st)",
                     addr(&s.local).unwrap_or_default(),
                     addr(&s.pool_start).unwrap_or_default(),
                     s.pool_size
-                ),
+                )),
             ]);
         }
     }
@@ -633,7 +679,7 @@ fn wifi(t: &Topology) -> Vec<Vec<String>> {
         rows.push(vec![
             n.name.clone(),
             name(&c.ssid).unwrap_or_default(),
-            c.security.label().into(),
+            tr(c.security.label()).into(),
             c.channel.to_string(),
             c.vlan.map(|v| v.to_string()).unwrap_or_default(),
             clients.join(", "),
@@ -657,8 +703,8 @@ fn bgp(t: &Topology) -> Vec<Vec<String>> {
                 addr(&p.address).unwrap_or_default(),
                 p.remote_as.to_string(),
                 addrs(&bgp.networks),
-                if p.password.is_empty() { "nej" } else { "ja" }.into(),
-                format!("in {}, ut {}", p.rules_in.len(), p.rules_out.len()),
+                tr(if p.password.is_empty() { "nej" } else { "ja" }).into(),
+                trf(format!("in {}, ut {}", p.rules_in.len(), p.rules_out.len())),
             ]);
         }
     }
@@ -673,7 +719,7 @@ fn rip(t: &Topology) -> Vec<Vec<String>> {
             rows.push(vec![
                 n.name.clone(),
                 name(&i.iface).unwrap_or_default(),
-                if i.passive { "passivt" } else { "aktivt" }.into(),
+                tr(if i.passive { "passivt" } else { "aktivt" }).into(),
             ]);
         }
     }
@@ -718,22 +764,22 @@ fn multicast(t: &Topology) -> Vec<Vec<String>> {
             let text = if let Some(p) = &n.ns.routing.pim {
                 let ifaces: Vec<String> = p.ifaces.iter().filter_map(|i| name(&i.iface)).collect();
                 let ifaces = if ifaces.is_empty() {
-                    "alla gränssnitt".into()
+                    tr("alla gränssnitt").into()
                 } else {
                     ifaces.join(", ")
                 };
-                let rp = addr(&p.rp).unwrap_or_else(|| "saknas".into());
+                let rp = addr(&p.rp).unwrap_or_else(|| tr("saknas").into());
                 format!("PIM-SM, RP {rp}, {ifaces}")
             } else {
                 let m = n.switch.multicast.as_ref()?;
-                let on = |v: bool| if v { "på" } else { "av" };
-                format!(
+                let on = |v: bool| tr(if v { "på" } else { "av" });
+                trf(format!(
                     "snooping {}, querier {}, fast leave {}, {} fasta grupper",
                     on(m.snooping),
                     on(m.querier),
                     on(m.fast_leave),
                     m.groups.len()
-                )
+                ))
             };
             Some(vec![n.name.clone(), text])
         })
@@ -771,7 +817,7 @@ fn evpn(t: &Topology) -> Vec<Vec<String>> {
             Some(vec![
                 n.name.clone(),
                 addr(&e.loopback).unwrap_or_default(),
-                if e.reflector { "reflector" } else { "klient" }.into(),
+                tr(if e.reflector { "reflector" } else { "klient" }).into(),
                 peers.join(", "),
                 vnis.join("; "),
             ])
@@ -788,7 +834,7 @@ fn isis(t: &Topology) -> Vec<Vec<String>> {
             let level = match crate::isis::levels(&i.level) {
                 Some((true, false)) => "1",
                 Some((false, true)) => "2",
-                _ => "1 och 2",
+                _ => tr("1 och 2"),
             };
             let ifaces: Vec<String> = i
                 .ifaces
@@ -796,7 +842,7 @@ fn isis(t: &Topology) -> Vec<Vec<String>> {
                 .filter_map(|x| {
                     let name = name(&x.iface)?;
                     Some(if x.passive {
-                        format!("{name} (passivt)")
+                        trf(format!("{name} (passivt)"))
                     } else {
                         name
                     })
@@ -838,7 +884,7 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
                     .collect::<Vec<_>>()
                     .join(", "),
                 vrfs.join(", "),
-                if m.password.is_empty() { "nej" } else { "ja" }.into(),
+                tr(if m.password.is_empty() { "nej" } else { "ja" }).into(),
             ])
         })
         .collect()
@@ -887,9 +933,9 @@ fn uplinks(t: &Topology) -> Vec<Vec<String>> {
                     .collect::<Vec<_>>()
                     .join(", "),
                 if w.balance {
-                    format!("delar lasten, vikt {}", u.weight.max(1))
+                    trf(format!("delar lasten, vikt {}", u.weight.max(1)))
                 } else {
-                    format!("nummer {}", i + 1)
+                    trf(format!("nummer {}", i + 1))
                 },
             ]);
         }
@@ -902,9 +948,9 @@ fn policy(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in t.nodes.iter().filter(|n| n.is_l3()) {
         for r in &n.ns.policy {
-            let any = |v: Option<String>| v.unwrap_or_else(|| "alla".into());
+            let any = |v: Option<String>| v.unwrap_or_else(|| tr("alla").into());
             let port = match (r.proto.as_str(), r.port) {
-                ("", _) => "alla".into(),
+                ("", _) => tr("alla").into(),
                 (p, 0) => name(p).unwrap_or_default(),
                 (p, port) => format!("{}/{port}", name(p).unwrap_or_default()),
             };
@@ -942,30 +988,30 @@ fn routing(o: &mut String, t: &Topology) {
                 );
             }
             if !n.ns.nat_iface.trim().is_empty() {
-                let six = if n.ns.nat66 { " och IPv6-maskering" } else { "" };
+                let six = if n.ns.nat66 { tr(" och IPv6-maskering") } else { "" };
                 let std = if n.ns.firewall {
-                    " med standardbrandvägg"
+                    tr(" med standardbrandvägg")
                 } else {
                     ""
                 };
                 nat.push(vec![
                     n.name.clone(),
-                    format!(
+                    trf(format!(
                         "källNAT ut genom {}{six}{std}",
                         name(&n.ns.nat_iface).unwrap_or_default()
-                    ),
+                    )),
                 ]);
             }
             for f in &n.ns.forwards {
                 nat.push(vec![
                     n.name.clone(),
-                    format!(
+                    trf(format!(
                         "port {}/{} vidarebefordras till {} port {}",
                         f.external,
                         f.proto.program(),
                         addr(&f.to).unwrap_or_default(),
                         f.port()
-                    ),
+                    )),
                 ]);
             }
         }
@@ -985,7 +1031,11 @@ fn routing(o: &mut String, t: &Topology) {
         }
     }
     let mut b = String::new();
-    table(&mut b, &["Enhet", "Mål", "Nästa hopp", "Gränssnitt"], &routes);
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Mål"), tr("Nästa hopp"), tr("Gränssnitt")],
+        &routes,
+    );
     let routers: Vec<&str> = t
         .nodes
         .iter()
@@ -993,7 +1043,11 @@ fn routing(o: &mut String, t: &Topology) {
         .map(|n| n.name.as_str())
         .collect();
     if !routers.is_empty() {
-        let _ = writeln!(b, "<p>Vidarebefordrar paket: {}.</p>", esc(&routers.join(", ")));
+        let text = trf(format!(
+            "<p>Vidarebefordrar paket: {}.</p>",
+            esc(&routers.join(", "))
+        ));
+        let _ = writeln!(b, "{text}");
     }
     let resolvers: Vec<Vec<String>> = t
         .nodes
@@ -1001,14 +1055,14 @@ fn routing(o: &mut String, t: &Topology) {
         .filter(|n| !n.ns.nameservers.is_empty())
         .map(|n| vec![n.name.clone(), addrs(&n.ns.nameservers)])
         .collect();
-    table(&mut b, &["Enhet", "Namnservrar"], &resolvers);
+    table(&mut b, &[tr("Enhet"), tr("Namnservrar")], &resolvers);
     let clocks: Vec<Vec<String>> = t
         .nodes
         .iter()
         .filter(|n| !n.ns.ntp_servers.is_empty())
         .map(|n| vec![n.name.clone(), addrs(&n.ns.ntp_servers)])
         .collect();
-    table(&mut b, &["Enhet", "Tidsservrar"], &clocks);
+    table(&mut b, &[tr("Enhet"), tr("Tidsservrar")], &clocks);
     let logs: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -1022,91 +1076,154 @@ fn routing(o: &mut String, t: &Topology) {
             ]
         })
         .collect();
-    table(&mut b, &["Enhet", "Loggserver", "Protokoll"], &logs);
+    table(&mut b, &[tr("Enhet"), tr("Loggserver"), tr("Protokoll")], &logs);
     table(
         &mut b,
-        &["Enhet", "OSPF router-id", "Gränssnitt", "Area", "Kostnad", "Läge"],
+        &[
+            tr("Enhet"),
+            tr("OSPF router-id"),
+            tr("Gränssnitt"),
+            tr("Area"),
+            tr("Kostnad"),
+            tr("Läge"),
+        ],
         &ospf(t),
     );
     table(
         &mut b,
         &[
-            "Enhet",
-            "Gränssnitt",
-            "VRRP-id",
-            "Prioritet",
-            "Virtuell adress",
-            "Bevakar",
+            tr("Enhet"),
+            tr("Gränssnitt"),
+            tr("VRRP-id"),
+            tr("Prioritet"),
+            tr("Virtuell adress"),
+            tr("Bevakar"),
         ],
         &vrrp(t),
     );
     table(
         &mut b,
-        &["Enhet", "PPPoE", "Gränssnitt", "Användare", "Adresser"],
+        &[
+            tr("Enhet"),
+            tr("PPPoE"),
+            tr("Gränssnitt"),
+            tr("Användare"),
+            tr("Adresser"),
+        ],
         &pppoe(t),
     );
-    table(&mut b, &["Enhet", "NAT64-prefix", "IPv4-pool"], &nat64(t));
     table(
         &mut b,
-        &["Accesspunkt", "SSID", "Skydd", "Kanal", "VLAN", "Datorer"],
+        &[tr("Enhet"), tr("NAT64-prefix"), tr("IPv4-pool")],
+        &nat64(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Accesspunkt"),
+            tr("SSID"),
+            tr("Skydd"),
+            tr("Kanal"),
+            tr("VLAN"),
+            tr("Datorer"),
+        ],
         &wifi(t),
     );
     table(
         &mut b,
         &[
-            "Enhet",
-            "AS",
-            "BGP-granne",
-            "Grannens AS",
-            "Annonserade nät",
-            "Lösenord",
-            "Regler",
+            tr("Enhet"),
+            tr("AS"),
+            tr("BGP-granne"),
+            tr("Grannens AS"),
+            tr("Annonserade nät"),
+            tr("Lösenord"),
+            tr("Regler"),
         ],
         &bgp(t),
     );
-    table(&mut b, &["Enhet", "RIP-gränssnitt", "Läge"], &rip(t));
-    table(&mut b, &["Enhet", "VRF", "Tabell", "Gränssnitt"], &vrfs(t));
-    table(&mut b, &["Enhet", "Multicast"], &multicast(t));
+    table(&mut b, &[tr("Enhet"), tr("RIP-gränssnitt"), tr("Läge")], &rip(t));
     table(
         &mut b,
-        &["Enhet", "Loopback", "Roll", "EVPN-grannar", "VNI (portar)"],
+        &[tr("Enhet"), tr("VRF"), tr("Tabell"), tr("Gränssnitt")],
+        &vrfs(t),
+    );
+    table(&mut b, &[tr("Enhet"), tr("Multicast")], &multicast(t));
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Loopback"),
+            tr("Roll"),
+            tr("EVPN-grannar"),
+            tr("VNI (portar)"),
+        ],
         &evpn(t),
     );
     table(
         &mut b,
-        &["Enhet", "IS-IS-area", "System-id", "Nivå", "Gränssnitt"],
+        &[
+            tr("Enhet"),
+            tr("IS-IS-area"),
+            tr("System-id"),
+            tr("Nivå"),
+            tr("Gränssnitt"),
+        ],
         &isis(t),
     );
-    table(&mut b, &["Enhet", "BFD-tid (ms)", "Missade", "BFD på"], &bfd(t));
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("BFD-tid (ms)"), tr("Missade"), tr("BFD på")],
+        &bfd(t),
+    );
     table(
         &mut b,
         &[
-            "Enhet",
-            "Loopback",
-            "LDP-gränssnitt",
-            "PE-grannar",
-            "VRF (RD)",
-            "Lösenord",
+            tr("Enhet"),
+            tr("Loopback"),
+            tr("LDP-gränssnitt"),
+            tr("PE-grannar"),
+            tr("VRF (RD)"),
+            tr("Lösenord"),
         ],
         &mpls(t),
     );
     table(
         &mut b,
-        &["Enhet", "Internetlänk", "Gateway", "Provmål", "Ordning"],
+        &[
+            tr("Enhet"),
+            tr("Internetlänk"),
+            tr("Gateway"),
+            tr("Provmål"),
+            tr("Ordning"),
+        ],
         &uplinks(t),
     );
     table(
         &mut b,
-        &["Enhet", "Källa", "Mål", "Protokoll", "In på", "Ut genom"],
+        &[
+            tr("Enhet"),
+            tr("Källa"),
+            tr("Mål"),
+            tr("Protokoll"),
+            tr("In på"),
+            tr("Ut genom"),
+        ],
         &policy(t),
     );
-    table(&mut b, &["Enhet", "NAT"], &nat);
+    table(&mut b, &[tr("Enhet"), tr("NAT")], &nat);
     table(
         &mut b,
-        &["Enhet", "VXLAN", "VNI", "Lokal adress", "Fjärradress"],
+        &[
+            tr("Enhet"),
+            tr("VXLAN"),
+            tr("VNI"),
+            tr("Lokal adress"),
+            tr("Fjärradress"),
+        ],
         &tunnels,
     );
-    section(o, "Rutter, NAT och tunnlar", b);
+    section(o, tr("Rutter, NAT och tunnlar"), b);
 }
 
 fn dhcp(o: &mut String, t: &Topology) {
@@ -1116,18 +1233,18 @@ fn dhcp(o: &mut String, t: &Topology) {
             rows.push(vec![
                 n.name.clone(),
                 name(&d.iface).unwrap_or_default(),
-                format!(
+                trf(format!(
                     "{} till {}",
                     addr(&d.pool_start).unwrap_or_default(),
                     addr(&d.pool_end).unwrap_or_default()
-                ),
+                )),
                 addr(&d.gateway).unwrap_or_default(),
                 addrs(&d.dns),
                 d.pxe.as_ref().map_or(String::new(), |p| {
                     if p.kernel.is_empty() {
-                        "testavbild".into()
+                        tr("testavbild").into()
                     } else {
-                        "kärna från datorn".into()
+                        tr("kärna från datorn").into()
                     }
                 }),
             ]);
@@ -1136,7 +1253,7 @@ fn dhcp(o: &mut String, t: &Topology) {
             rows.push(vec![
                 n.name.clone(),
                 names(&r.ifaces),
-                format!("relä till {}", addr(&r.server).unwrap_or_default()),
+                trf(format!("relä till {}", addr(&r.server).unwrap_or_default())),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -1150,11 +1267,11 @@ fn dhcp(o: &mut String, t: &Topology) {
                 n.name.clone(),
                 name(&r.iface).unwrap_or_default(),
                 if r.dhcp6 {
-                    format!(
+                    trf(format!(
                         "DHCPv6 {} till {}",
                         addr(&r.pool_start).unwrap_or_default(),
                         addr(&r.pool_end).unwrap_or_default()
-                    )
+                    ))
                 } else {
                     "SLAAC".into()
                 },
@@ -1168,11 +1285,22 @@ fn dhcp(o: &mut String, t: &Topology) {
     let mut b = String::new();
     table(
         &mut b,
-        &["Enhet", "Gränssnitt", "Pool", "Gateway", "DNS", "Nätstart"],
+        &[
+            tr("Enhet"),
+            tr("Gränssnitt"),
+            tr("Pool"),
+            tr("Gateway"),
+            tr("DNS"),
+            tr("Nätstart"),
+        ],
         &rows,
     );
-    table(&mut b, &["Enhet", "Gränssnitt", "IPv6-annonser", "DNS"], &adverts);
-    section(o, "DHCP", b);
+    table(
+        &mut b,
+        &[tr("Enhet"), tr("Gränssnitt"), tr("IPv6-annonser"), tr("DNS")],
+        &adverts,
+    );
+    section(o, tr("DHCP"), b);
 }
 
 /// nft-text utan kommentarer och utan texter i citattecken, utom namnen på nätets gränssnitt.
@@ -1235,11 +1363,15 @@ fn firewalls(o: &mut String, t: &Topology) {
                     vec![
                         name(&z.name).unwrap_or_default(),
                         names(&z.ifaces),
-                        z.policy.label().to_string(),
+                        tr(z.policy.label()).to_string(),
                     ]
                 })
                 .collect();
-        table(&mut b, &["Zon", "Gränssnitt", "Standardåtgärd"], &zones);
+        table(
+            &mut b,
+            &[tr("Zon"), tr("Gränssnitt"), tr("Standardåtgärd")],
+            &zones,
+        );
         let rules: Vec<Vec<String>> =
             n.ns.firewall_rules
                 .iter()
@@ -1250,18 +1382,18 @@ fn firewalls(o: &mut String, t: &Topology) {
                     safe.in_zone = name(&r.in_zone).unwrap_or_default();
                     safe.out_zone = name(&r.out_zone).unwrap_or_default();
                     vec![
-                        firewall::describe(&safe, i + 1),
+                        trl(&firewall::describe(&safe, i + 1)).into_owned(),
                         addr(&r.source).unwrap_or_default(),
                         addr(&r.destination).unwrap_or_default(),
                     ]
                 })
                 .collect();
-        table(&mut b, &["Regel", "Källa", "Mål"], &rules);
+        table(&mut b, &[tr("Regel"), tr("Källa"), tr("Mål")], &rules);
         if !nft.is_empty() {
             let _ = writeln!(b, "<pre>{}</pre>", esc(&nft));
         }
     }
-    section(o, "Brandväggsregler", b);
+    section(o, tr("Brandväggsregler"), b);
 }
 
 /// Uppgifterna om en tjänst som får visas, per slag.
@@ -1278,30 +1410,30 @@ fn service_details(s: &Service) -> Vec<String> {
         }
     };
     if crate::webcert::enabled(s) {
-        push("HTTPS", format!("certifikat {}", s.web_cert.label()));
+        push("HTTPS", trf(format!("certifikat {}", s.web_cert.label())));
     }
     if crate::dnssec::signs(s) {
         let broken = if s.dnssec_broken {
-            " med trasig signatur"
+            tr(" med trasig signatur")
         } else {
             ""
         };
-        push("DNSSEC", format!("signerar zonerna{broken}"));
+        push("DNSSEC", trf(format!("signerar zonerna{broken}")));
     }
     if crate::dnssec::validates(s) {
-        push("DNSSEC", "validerar".into());
+        push("DNSSEC", tr("validerar").into());
     }
     match s.kind {
         ServiceKind::Dns => {
-            push("lyssnar på", addr(&s.listen).unwrap_or_default());
+            push(tr("lyssnar på"), addr(&s.listen).unwrap_or_default());
             push(
-                "DNS64",
+                tr("DNS64"),
                 crate::nat64::parse_prefix(&s.dns64)
                     .filter(|_| !s.dns64.is_empty())
                     .map(crate::nat64::prefix_text)
                     .unwrap_or_default(),
             );
-            push("vidarebefordrar till", addrs(&s.forwarders));
+            push(tr("vidarebefordrar till"), addrs(&s.forwarders));
             for z in &s.zones {
                 let records: Vec<String> = z
                     .records
@@ -1316,7 +1448,7 @@ fn service_details(s: &Service) -> Vec<String> {
                     })
                     .collect();
                 if let Some(zone) = name(&z.name) {
-                    push(&format!("zon {zone}"), records.join("; "));
+                    push(&trf(format!("zon {zone}")), records.join("; "));
                 }
             }
         }
@@ -1326,30 +1458,30 @@ fn service_details(s: &Service) -> Vec<String> {
                 .iter()
                 .filter_map(|b| Some(format!("{} port {}", addr(&b.address)?, b.port())))
                 .collect();
-            push("backends", backends.join(", "));
-            push("metod", s.algorithm.label().to_string());
+            push(tr("backends"), backends.join(", "));
+            push(tr("metod"), tr(s.algorithm.label()).to_string());
         }
         ServiceKind::Database => {
-            push("databas", name(&s.database).unwrap_or_default());
-            push("tillåtna nät", addrs(&s.allowed_networks));
+            push(tr("databas"), name(&s.database).unwrap_or_default());
+            push(tr("tillåtna nät"), addrs(&s.allowed_networks));
         }
         ServiceKind::Proxy => {
-            push("tillåtna nät", addrs(&s.allowed_networks));
-            push("blockerade domäner", names(&s.blocked_domains));
+            push(tr("tillåtna nät"), addrs(&s.allowed_networks));
+            push(tr("blockerade domäner"), names(&s.blocked_domains));
         }
         ServiceKind::Vpn => {
-            push("läge", s.vpn_mode.label().to_string());
-            push("tunneladress", addr(&s.vpn_address).unwrap_or_default());
-            push("nät", addrs(&s.vpn_networks));
-            push("gateway", name(&s.vpn_gateway).unwrap_or_default());
+            push(tr("läge"), tr(s.vpn_mode.label()).to_string());
+            push(tr("tunneladress"), addr(&s.vpn_address).unwrap_or_default());
+            push(tr("nät"), addrs(&s.vpn_networks));
+            push(tr("gateway"), name(&s.vpn_gateway).unwrap_or_default());
             if crate::ipsec::is_ipsec(s) && !s.ipsec_auth.is_psk() {
-                push("inloggning", s.ipsec_auth.label().to_string());
-                push("certifikat", s.ipsec_cert.label().to_string());
+                push(tr("inloggning"), tr(s.ipsec_auth.label()).to_string());
+                push(tr("certifikat"), tr(s.ipsec_cert.label()).to_string());
             }
         }
         ServiceKind::Ids => {
-            push("läge", s.ids_mode.label().to_string());
-            push("gränssnitt", name(&s.ids_iface).unwrap_or_default());
+            push(tr("läge"), tr(s.ids_mode.label()).to_string());
+            push(tr("gränssnitt"), name(&s.ids_iface).unwrap_or_default());
             let rules: Vec<String> = s
                 .ids_rules
                 .iter()
@@ -1363,20 +1495,20 @@ fn service_details(s: &Service) -> Vec<String> {
                     Some(format!(
                         "{} ({} {}{port})",
                         name(&r.name)?,
-                        r.action.label(),
-                        r.proto.label()
+                        tr(r.action.label()),
+                        tr(r.proto.label())
                     ))
                 })
                 .collect();
-            push("regler", rules.join(", "));
+            push(tr("regler"), rules.join(", "));
         }
-        ServiceKind::Ntp => push("tillåtna nät", addrs(&s.allowed_networks)),
+        ServiceKind::Ntp => push(tr("tillåtna nät"), addrs(&s.allowed_networks)),
         // Communitysträngen är hemlig och visas inte.
-        ServiceKind::Monitor => push("mål", addrs(&s.targets)),
+        ServiceKind::Monitor => push(tr("mål"), addrs(&s.targets)),
         // Lösenorden skrivs aldrig ut, bara namnen.
         ServiceKind::Mail => {
-            push("domän", name(&s.mail_domain).unwrap_or_default());
-            push("brevlådor", accounts(s));
+            push(tr("domän"), name(&s.mail_domain).unwrap_or_default());
+            push(tr("brevlådor"), accounts(s));
         }
         ServiceKind::Ldap => {
             let base: Vec<String> = s
@@ -1384,29 +1516,29 @@ fn service_details(s: &Service) -> Vec<String> {
                 .split(',')
                 .filter_map(|p| Some(format!("dc={}", name(p.trim().strip_prefix("dc=")?)?)))
                 .collect();
-            push("bas-DN", base.join(","));
-            push("användare", accounts(s));
+            push(tr("bas-DN"), base.join(","));
+            push(tr("användare"), accounts(s));
             let groups: Vec<String> = s
                 .groups
                 .iter()
                 .filter_map(|g| Some(format!("{} ({})", name(&g.name)?, names(&g.members))))
                 .collect();
-            push("grupper", groups.join(", "));
+            push(tr("grupper"), groups.join(", "));
         }
         ServiceKind::Fileserver => {
             let shares: Vec<String> = s
                 .shares
                 .iter()
                 .filter_map(|sh| {
-                    let ro = if sh.read_only { " (bara läsning)" } else { "" };
+                    let ro = if sh.read_only { tr(" (bara läsning)") } else { "" };
                     Some(format!("{}{ro}", name(&sh.name)?))
                 })
                 .collect();
-            push("utdelningar", shares.join(", "));
-            push("användare", accounts(s));
-            push("tillåtna nät", crate::postgres::networks(s).join(", "));
+            push(tr("utdelningar"), shares.join(", "));
+            push(tr("användare"), accounts(s));
+            push(tr("tillåtna nät"), crate::postgres::networks(s).join(", "));
         }
-        ServiceKind::Radius => push("användare", accounts(s)),
+        ServiceKind::Radius => push(tr("användare"), accounts(s)),
         // Övriga slag visas bara med motor och port.
         _ => {}
     }
@@ -1420,8 +1552,8 @@ fn services(o: &mut String, t: &Topology) {
             let port = if s.port == 0 { s.engine.port() } else { s.port };
             rows.push(vec![
                 n.name.clone(),
-                s.kind.label().to_string(),
-                s.engine.label().to_string(),
+                tr(s.kind.label()).to_string(),
+                tr(s.engine.label()).to_string(),
                 if port == 0 {
                     String::new()
                 } else {
@@ -1434,10 +1566,16 @@ fn services(o: &mut String, t: &Topology) {
     let mut b = String::new();
     table(
         &mut b,
-        &["Enhet", "Tjänst", "Program", "Port", "Inställningar"],
+        &[
+            tr("Enhet"),
+            tr("Tjänst"),
+            tr("Program"),
+            tr("Port"),
+            tr("Inställningar"),
+        ],
         &rows,
     );
-    section(o, "Tjänster", b);
+    section(o, tr("Tjänster"), b);
 }
 
 /// Modellens hemligheter (samma lista som för AI:n) och egen text som inte
@@ -1462,38 +1600,40 @@ fn diagnosis(o: &mut String, t: &Topology) {
     let clean = |s: &str| {
         secrets
             .iter()
-            .fold(s.to_string(), |s, x| s.replace(x.as_str(), "[dolt]"))
+            .fold(s.to_string(), |s, x| s.replace(x.as_str(), tr("[dolt]")))
     };
     let checks: Vec<Vec<String>> = validate::validate(t)
         .iter()
         .map(|p| {
             let level = if p.severity == validate::Severity::Error {
-                "Fel"
+                tr("Fel")
             } else {
-                "Varning"
+                tr("Varning")
             };
             let what = p.node.map(|id| node_name(t, id)).unwrap_or_default();
-            vec![level.to_string(), what, clean(&p.message)]
+            vec![level.to_string(), what, clean(&trl(&p.message))]
         })
         .collect();
     let findings: Vec<Vec<String>> = pathtrace::troubleshoot(t, None)
         .iter()
         .map(|f| {
             let what = f.node.map(|id| node_name(t, id)).unwrap_or_default();
-            vec![what, clean(&f.message), clean(&f.fix_text)]
+            vec![what, clean(&trl(&f.message)), clean(&trl(&f.fix_text))]
         })
         .collect();
     let mut b = String::new();
     if checks.is_empty() {
-        b.push_str("<p>Kontrollen av ritningen hittade inga problem.</p>\n");
+        b.push_str(tr("<p>Kontrollen av ritningen hittade inga problem.</p>\n"));
     }
-    table(&mut b, &["Nivå", "Enhet", "Kontroll"], &checks);
+    table(&mut b, &[tr("Nivå"), tr("Enhet"), tr("Kontroll")], &checks);
     if findings.is_empty() {
-        b.push_str("<p>Felsökningen hittade inga fel.</p>\n");
+        b.push_str(tr("<p>Felsökningen hittade inga fel.</p>\n"));
     }
-    table(&mut b, &["Enhet", "Fynd", "Förslag"], &findings);
-    b.push_str("<p class=\"muted\">Resultatet bygger på ritningen, inte på ett byggt nät.</p>\n");
-    section(o, "Felsökning", b);
+    table(&mut b, &[tr("Enhet"), tr("Fynd"), tr("Förslag")], &findings);
+    b.push_str(tr(
+        "<p class=\"muted\">Resultatet bygger på ritningen, inte på ett byggt nät.</p>\n",
+    ));
+    section(o, tr("Felsökning"), b);
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use crate::addressing;
+use crate::i18n::{tr, trf, trl};
 use crate::inspect::LiveState;
 use crate::model::{Endpoint, Link, LinkId, NodeId, NodeKind, Topology, VlanMode};
 use crate::validate::{Problem, Severity};
@@ -473,7 +474,7 @@ pub fn summary(t: &Topology, live: Option<&LiveState>, problems: &[Problem]) -> 
                     node: ep.node,
                     link: None,
                     on_link: false,
-                    text: "namnrymden finns inte i nätet (inte byggd?)".into(),
+                    text: tr("namnrymden finns inte i nätet (inte byggd?)").into(),
                     error: false,
                 });
             }
@@ -490,7 +491,7 @@ pub fn summary(t: &Topology, live: Option<&LiveState>, problems: &[Problem]) -> 
                 node: ep.node,
                 link: Some(l.id),
                 on_link: false,
-                text: format!("gränssnittet {} finns inte i nätet", pl.ifname),
+                text: trf(format!("gränssnittet {} finns inte i nätet", pl.ifname)),
                 error: false,
             }),
             None => {}
@@ -508,7 +509,7 @@ pub fn summary(t: &Topology, live: Option<&LiveState>, problems: &[Problem]) -> 
                     node: n.id,
                     link: None,
                     on_link: false,
-                    text: "vidarebefordran (ip_forward) är av i nätet men på i modellen".into(),
+                    text: tr("vidarebefordran (ip_forward) är av i nätet men på i modellen").into(),
                     error: false,
                 });
             }
@@ -528,9 +529,9 @@ pub fn summary(t: &Topology, live: Option<&LiveState>, problems: &[Problem]) -> 
         let text = match (p.node, p.link.and_then(|l| t.link(l))) {
             (None, Some(lk)) => {
                 let nm = |id| t.node(id).map_or("?", |n| n.name.as_str());
-                format!("länk {}–{}: {}", nm(lk.a.node), nm(lk.b.node), p.message)
+                trf(format!("länk {}–{}: {}", nm(lk.a.node), nm(lk.b.node), p.message))
             }
-            _ => p.message.clone(),
+            _ => trl(&p.message).into_owned(),
         };
         s.problems.push(NodeProblem {
             node,

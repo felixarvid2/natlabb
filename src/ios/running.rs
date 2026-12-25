@@ -503,7 +503,7 @@ pub fn running_config(t: &Topology, node: NodeId) -> String {
     let mut masked = t.clone();
     mask::topology(&mut masked);
     let Some(n) = masked.node(node) else {
-        return "% Enheten finns inte.".into();
+        return crate::i18n::tr("% Enheten finns inte.").into();
     };
     let mut out = vec![
         "! Kommandorad (IOS-lik): ritningens inställningar, hemligheter dolda.".to_string(),

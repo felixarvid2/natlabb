@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::{Env, Output, Reply, Show, ifname, running_config};
 use crate::bond::BondMode;
+use crate::i18n::{tr, trf, trl};
 use crate::inspect::{self, FdbKind};
 use crate::model::{Node, NodeKind, Topology};
 use crate::{bond, dhcp, firewall, frr, nat, snoop, stp, vrf, vrrp};
@@ -86,8 +87,9 @@ fn live(e: &Env) -> Result<Live, String> {
     })
 }
 
+/// En text utan avläsningar.
 fn text(s: impl Into<String>) -> R {
-    Ok(Reply::Text(s.into()))
+    Ok(Reply::Text(trl(&s.into()).into_owned()))
 }
 
 /// En avläsning som blir text.
@@ -96,7 +98,7 @@ fn show(
     render: impl FnOnce(&[Output]) -> Result<String, String> + Send + 'static,
 ) -> R {
     Ok(Reply::Show(Show::new(reads, move |out| {
-        render(out).unwrap_or_else(|e| e)
+        render(out).unwrap_or_else(|e| trl(&e).into_owned())
     })))
 }
 
@@ -111,7 +113,7 @@ fn get(out: &[Output], i: usize) -> Result<&str, String> {
 
 fn or_none(mut lines: Vec<String>, header: &str, empty: &str) -> String {
     if lines.is_empty() {
-        return empty.to_string();
+        return trl(empty).into_owned();
     }
     if !header.is_empty() {
         lines.insert(0, header.to_string());
@@ -123,18 +125,18 @@ fn or_none(mut lines: Vec<String>, header: &str, empty: &str) -> String {
 
 pub(super) fn version(e: &mut Env, _: &[String]) -> R {
     let n = e.node();
-    text(format!(
+    text(trf(format!(
         "Nätlabb {}, Kommandorad (IOS-lik)\nEnhet: {}, {}\nGränssnitt: {}\nNätet är {}.",
         env!("CARGO_PKG_VERSION"),
         n.name,
         n.kind.label(),
         ifname::ports(e.ctx.topo, e.s.node).len(),
-        if e.ctx.built.is_some() {
+        tr(if e.ctx.built.is_some() {
             "byggt"
         } else {
             "inte byggt"
-        }
-    ))
+        })
+    )))
 }
 
 pub(super) fn history(e: &mut Env, _: &[String]) -> R {
@@ -184,7 +186,7 @@ fn brief(e: &mut Env, v6: bool) -> R {
         )];
         for (kernel, name) in wanted(&l, &links) {
             let Some(x) = links.iter().find(|x| x.name == kernel) else {
-                rows.push(format!("{name:<24} saknas i det byggda nätet"));
+                rows.push(trf(format!("{name:<24} saknas i det byggda nätet")));
                 continue;
             };
             let mut addrs: Vec<&String> = x.addrs.iter().filter(|a| a.contains(':') == v6).collect();
@@ -293,7 +295,7 @@ fn routes(e: &mut Env, v6: bool, vrf_name: Option<String>) -> R {
             t == table && is6 == v6 && !r.dst.starts_with("fe80") && !r.dst.starts_with("ff")
         });
         let all_zero = if v6 { "::/0" } else { "0.0.0.0/0" };
-        let mut rows = vec!["Koder: C ansluten, S statisk, O OSPF, B BGP, R RIP, D DHCP".to_string()];
+        let mut rows = vec![tr("Koder: C ansluten, S statisk, O OSPF, B BGP, R RIP, D DHCP").to_string()];
         match all.iter().find(|r| r.dst == "default") {
             Some(d) => rows.push(format!(
                 "Gateway of last resort is {} to network {all_zero}",
@@ -356,8 +358,8 @@ pub(super) fn arp(e: &mut Env, _: &[String]) -> R {
 
 fn daemon_error(out: &[Output], daemon: &str) -> String {
     match out.first() {
-        Some(Err(e)) => format!("% {daemon} svarar inte: {}", e.trim()),
-        _ => format!("% {daemon} svarar inte."),
+        Some(Err(e)) => trf(format!("% {daemon} svarar inte: {}", e.trim())),
+        _ => trf(format!("% {daemon} svarar inte.")),
     }
 }
 
@@ -616,7 +618,7 @@ pub(super) fn trunks(e: &mut Env, _: &[String]) -> R {
             .map(|(name, v)| {
                 let native = v.untagged.map_or_else(|| "-".into(), |n| n.to_string());
                 let allowed = if v.all {
-                    "alla".into()
+                    tr("alla").into()
                 } else {
                     v.tagged.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
                 };
@@ -627,7 +629,9 @@ pub(super) fn trunks(e: &mut Env, _: &[String]) -> R {
             rows,
             &format!(
                 "{:<24} {:<12} {}",
-                "Port", "Native vlan", "Vlans allowed (taggade)"
+                "Port",
+                "Native vlan",
+                tr("Vlans allowed (taggade)")
             ),
             "Inga trunkportar.",
         ))
@@ -648,7 +652,7 @@ pub(super) fn lldp(e: &mut Env, _: &[String]) -> R {
         }
         rows.push(format!("\nTotal entries displayed: {}", seen.len()));
         for d in crate::lldp::compare(&l.t, l.n.id, &seen, &crate::lldp::host_name()) {
-            rows.push(d.text());
+            rows.push(trl(&d.text()).into_owned());
         }
         Ok(rows.join("\n"))
     })
@@ -765,7 +769,7 @@ pub(super) fn etherchannel(e: &mut Env, _: &[String]) -> R {
                 ports.join(" ")
             ));
         }
-        rows.push("P = bär trafik, D = gör det inte".into());
+        rows.push(tr("P = bär trafik, D = gör det inte").into());
         Ok(rows.join("\n"))
     })
 }
@@ -817,7 +821,7 @@ pub(super) fn monitor(e: &mut Env, _: &[String]) -> R {
             rows.push(format!(
                 "  Source: {} ({})",
                 ifname::display(t, id, &s.port),
-                s.direction.label()
+                tr(s.direction.label())
             ));
         }
         rows.push(format!("  Destination: {}", ifname::display(t, id, &m.target)));
@@ -859,13 +863,13 @@ pub(super) fn access_lists(e: &mut Env, _: &[String]) -> R {
             .firewall_rules
             .iter()
             .enumerate()
-            .map(|(i, r)| firewall::describe(r, i + 1))
+            .map(|(i, r)| trl(&firewall::describe(r, i + 1)).into_owned())
             .collect();
     let zones: Vec<String> =
         l.n.ns
             .firewall_zones
             .iter()
-            .map(|z| format!("Zon {}: {}", z.name, z.ifaces.join(", ")))
+            .map(|z| trf(format!("Zon {}: {}", z.name, z.ifaces.join(", "))))
             .collect();
     let Some(ns) = l.ns().map(String::from) else {
         return Err("% Enheten har ingen brandvägg.".into());
@@ -876,7 +880,7 @@ pub(super) fn access_lists(e: &mut Env, _: &[String]) -> R {
     show(vec![firewall::counters_argv(&ns)], move |out| {
         let mut rows = zones;
         rows.extend(rules);
-        rows.push("\nI kärnan:".into());
+        rows.push(tr("\nI kärnan:").into());
         rows.push(get(out, 0)?.trim_end().to_string());
         Ok(rows.join("\n"))
     })
@@ -899,7 +903,7 @@ pub(super) fn vrrp(e: &mut Env, _: &[String]) -> R {
                 l.display(&i.iface),
                 i.vrid,
                 i.priority,
-                st.label(),
+                tr(st.label()),
                 i.address
             ));
         }
@@ -940,13 +944,13 @@ pub(super) fn dhcp_pools(e: &mut Env, _: &[String]) -> R {
         .dhcp_servers
         .iter()
         .map(|s| {
-            format!(
+            trf(format!(
                 "Pool på {}: {} - {}, gateway {}",
                 ifname::display(t, id, &s.iface),
                 s.pool_start,
                 s.pool_end,
                 if s.gateway.is_empty() { "-" } else { &s.gateway }
-            )
+            ))
         })
         .collect();
     text(or_none(rows, "", "Inga DHCP-pooler."))

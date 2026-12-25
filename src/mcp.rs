@@ -6,6 +6,7 @@
 //! protokollet; all loggning går till stderr.
 
 use crate::control::{self, Edit, NotRunning, Request, Response};
+use crate::i18n::trl;
 use crate::model::NodeKind;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -792,7 +793,7 @@ fn local_text(name: &str) -> Option<String> {
                     format!(
                         "{:?} ({}) [namespace: {}]: {}",
                         k,
-                        k.label(),
+                        trl(k.label()),
                         if k.has_netns() { "yes" } else { "no" },
                         kind_help(*k)
                     )
@@ -803,7 +804,7 @@ fn local_text(name: &str) -> Option<String> {
         "natlabb_list_templates" => Some(
             crate::templates::all()
                 .iter()
-                .map(|t| format!("{}: {} - {}", t.id, t.title, t.description))
+                .map(|t| format!("{}: {} - {}", t.id, trl(&t.title), trl(&t.description)))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
@@ -817,9 +818,9 @@ fn local_text(name: &str) -> Option<String> {
                         i.title,
                         i.size_mb,
                         if i.cloud_init { "yes" } else { "no" },
-                        i.login_hint,
+                        trl(i.login_hint),
                         i.min_memory_mb,
-                        i.description
+                        trl(i.description)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1031,14 +1032,17 @@ fn call_tool(
     }
     let req = match to_request(name, args) {
         Ok(r) => r,
-        Err(e) => return (e, true),
+        Err(e) => return (trl(&e).into_owned(), true),
     };
     match backend(&req) {
         Ok(r) => {
             let mut text = if !r.ok && r.message.trim().is_empty() {
-                DISABLED_MSG.to_string()
-            } else {
+                trl(DISABLED_MSG).into_owned()
+            } else if matches!(req, Request::Export { .. } | Request::Diagnose { .. }) {
+                // Filinnehåll och kommandoutskrifter visas som de är.
                 r.message.clone()
+            } else {
+                trl(&r.message).into_owned()
             };
             if !r.data.is_null() {
                 text.push('\n');
@@ -1046,7 +1050,7 @@ fn call_tool(
             }
             (text, !r.ok)
         }
-        Err(e) => (e.to_string(), true),
+        Err(e) => (trl(&e.to_string()).into_owned(), true),
     }
 }
 

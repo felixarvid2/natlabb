@@ -8,6 +8,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, bail};
 
+use crate::i18n::{tr, trf, trl};
 use crate::ios::{self, Context, Reply, Session};
 use crate::model::{NodeKind, Topology};
 
@@ -97,13 +98,13 @@ impl Shell<'_> {
             Reply::Show(show) => (show.run(&mut run_local), false, false),
             Reply::Save => match self.save() {
                 Ok(s) => (s, false, false),
-                Err(e) => (format!("% {e:#}"), true, false),
+                Err(e) => (trl(&format!("% {e:#}")).into_owned(), true, false),
             },
             Reply::Close => {
                 if self.unsaved && !self.warned && std::io::stdin().is_terminal() {
                     self.warned = true;
                     let warning =
-                        "% Ändringarna är inte sparade. Skriv write, eller exit igen för att kasta dem.";
+                        tr("% Ändringarna är inte sparade. Skriv write, eller exit igen för att kasta dem.");
                     (warning.into(), false, false)
                 } else {
                     (String::new(), false, true)
@@ -117,16 +118,16 @@ impl Shell<'_> {
             .save(self.file)
             .with_context(|| format!("kunde inte skriva {}", self.file.display()))?;
         self.unsaved = false;
-        let mut out = format!("Sparade {}.", self.file.display());
+        let mut out = trf(format!("Sparade {}.", self.file.display()));
         if self.built.as_ref().is_some_and(|b| *b != self.topo) {
             match self.build.as_mut() {
                 Some(build) => {
                     let old = self.built.clone().unwrap_or_default();
                     build(&old)?;
                     self.built = Some(self.topo.clone());
-                    out.push_str(" Ändringen är byggd.");
+                    out.push_str(tr(" Ändringen är byggd."));
                 }
-                None => out.push_str(" Det byggda nätet är oförändrat (--bygg bygger ändringen)."),
+                None => out.push_str(tr(" Det byggda nätet är oförändrat (--bygg bygger ändringen).")),
             }
         }
         Ok(out)
@@ -158,7 +159,10 @@ pub fn run<'a>(
     let root = unsafe { libc::geteuid() } == 0;
     let built = (root && is_built(&topo, node.id)).then(|| topo.clone());
     if !root {
-        eprintln!("Obs: utan sudo går det byggda nätet inte att läsa (show running-config fungerar).");
+        eprintln!(
+            "{}",
+            tr("Obs: utan sudo går det byggda nätet inte att läsa (show running-config fungerar).")
+        );
     }
     let mut shell = Shell {
         file,
@@ -176,7 +180,7 @@ pub fn run<'a>(
         piped(&mut shell, std::io::stdin().lock())?
     };
     if shell.unsaved {
-        eprintln!("Obs: ändringarna sparades inte (write memory saknas).");
+        eprintln!("{}", tr("Obs: ändringarna sparades inte (write memory saknas)."));
     }
     if errors > 0 {
         bail!("{errors} rader gav fel");
@@ -193,7 +197,7 @@ fn piped(shell: &mut Shell, input: impl BufRead) -> anyhow::Result<usize> {
         let (text, failed, close) = shell.line(&line);
         if failed {
             errors += 1;
-            writeln!(out, "{text}\n(rad {})", i + 1)?;
+            writeln!(out, "{text}\n{}", trf(format!("(rad {})", i + 1)))?;
         } else if !text.is_empty() {
             writeln!(out, "{text}")?;
         }
@@ -296,7 +300,10 @@ fn key(input: &mut impl Read) -> std::io::Result<Key> {
 }
 
 fn interactive(shell: &mut Shell) -> anyhow::Result<()> {
-    println!("Kommandorad (IOS-lik). Skriv ? för hjälp, enable för att börja, exit för att sluta.");
+    println!(
+        "{}",
+        tr("Kommandorad (IOS-lik). Skriv ? för hjälp, enable för att börja, exit för att sluta.")
+    );
     let mut raw = Some(Raw::new()?);
     // Inte låst: ett bygge vid `write` kan behöva fråga användaren.
     let mut input = std::io::stdin();

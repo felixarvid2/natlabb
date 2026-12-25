@@ -751,7 +751,12 @@ pub fn export_reply(t: &Topology, format: ExportFormat) -> Response {
         message.push_str(&format!("### {name}\n{text}\n"));
     }
     if !skipped.is_empty() {
-        message.push_str(&format!("Följde inte med:\n{}\n", skipped.join("\n")));
+        let skipped: Vec<_> = skipped.iter().map(|s| crate::i18n::trl(s)).collect();
+        message.push_str(&format!(
+            "{}\n{}\n",
+            crate::i18n::tr("Följde inte med:"),
+            skipped.join("\n")
+        ));
     }
     Response {
         ok: true,
