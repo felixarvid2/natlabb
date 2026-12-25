@@ -1,6 +1,7 @@
 //! Kopplar [kommandoradens fönster](crate::gui) till appen: ångra-steg,
 //! avläsningar i bakgrunden och spara.
 
+use crate::i18n::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -35,7 +36,7 @@ impl App {
                     i += 1;
                     continue;
                 }
-                Err(_) => "% Avläsningen avbröts.".into(),
+                Err(_) => tr("% Avläsningen avbröts.").into(),
             };
             let node = self.term.reads.remove(i).node;
             if let Some(tab) = self.term.win.tab(node) {
@@ -83,8 +84,8 @@ impl App {
                 Some(Effect::Read(show)) => self.kommandorad_read(node, show),
                 Some(Effect::Save) => {
                     tab.print(match self.path {
-                        Some(_) => "Sparar labbfilen.",
-                        None => "Välj var labbet ska sparas.",
+                        Some(_) => tr("Sparar labbfilen."),
+                        None => tr("Välj var labbet ska sparas."),
                     });
                     self.do_save();
                 }
@@ -103,7 +104,7 @@ impl App {
         std::thread::spawn(move || {
             let text = show.run(&mut |argv| {
                 let Some(exec) = &exec else {
-                    return Err("Nätlabb är inte anslutet för root. Tryck på Anslut.".into());
+                    return Err(tr("Nätlabb är inte anslutet för root. Tryck på Anslut.").into());
                 };
                 let o = exec.run_cancellable(argv.to_vec(), Duration::from_secs(30), &stop);
                 if o.code == Some(0) {

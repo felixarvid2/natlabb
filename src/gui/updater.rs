@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::deps::Packages;
+use crate::i18n::{tr, trf};
 use crate::update::{self, Release};
 
 #[derive(Default)]
@@ -59,21 +60,21 @@ fn now_secs() -> i64 {
 
 fn buttons(ui: &mut egui::Ui, can_install: bool, with_skip: bool) -> Option<Act> {
     let mut act = None;
-    if ui.button("Nyheter").clicked() {
+    if ui.button(tr("Nyheter")).clicked() {
         act = Some(Act::Notes);
     }
     if can_install {
-        if ui.button("Uppdatera").clicked() {
+        if ui.button(tr("Uppdatera")).clicked() {
             act = Some(Act::Install);
         }
-    } else if ui.button("Öppna releasen").clicked() {
+    } else if ui.button(tr("Öppna releasen")).clicked() {
         act = Some(Act::OpenRelease);
     }
     if with_skip {
-        if ui.button("Inte nu").clicked() {
+        if ui.button(tr("Inte nu")).clicked() {
             act = Some(Act::NotNow);
         }
-        if ui.button("Hoppa över versionen").clicked() {
+        if ui.button(tr("Hoppa över versionen")).clicked() {
             act = Some(Act::Skip);
         }
     }
@@ -151,14 +152,14 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     self.upd.dl_rx = None;
-                    self.upd.phase = Phase::Failed(format!("Nedladdningen misslyckades: {e:#}"));
+                    self.upd.phase = Phase::Failed(trf(format!("Nedladdningen misslyckades: {e:#}")));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(200))
                 }
                 Err(_) => {
                     self.upd.dl_rx = None;
-                    self.upd.phase = Phase::Failed("Nedladdningen avbröts oväntat.".into());
+                    self.upd.phase = Phase::Failed(tr("Nedladdningen avbröts oväntat.").into());
                 }
             }
         }
@@ -204,7 +205,7 @@ impl App {
             .is_some_and(|v| v.path == path && update::sha256_of(&path).is_ok_and(|h| h == v.sha256));
         if !same {
             self.upd.phase = Phase::Failed(
-                "Paketet är inte kontrollerat eller har ändrats efter kontrollen, så det installeras inte. Försök igen."
+                tr("Paketet är inte kontrollerat eller har ändrats efter kontrollen, så det installeras inte. Försök igen.")
                     .into(),
             );
             return;
@@ -238,14 +239,14 @@ impl App {
                     .unwrap_or_default(),
             )
         } else {
-            let why = error.unwrap_or_else(|| format!("apt-get avslutades med kod {code:?}"));
-            Phase::Failed(format!("Uppdateringen misslyckades: {why}\n{tail}"))
+            let why = error.unwrap_or_else(|| trf(format!("apt-get avslutades med kod {code:?}")));
+            Phase::Failed(trf(format!("Uppdateringen misslyckades: {why}\n{tail}")))
         };
     }
 
     pub(super) fn install_down(&mut self) {
         if matches!(self.upd.phase, Phase::Installing) {
-            self.upd.phase = Phase::Failed("Hjälpprocessen stannade under installationen.".into());
+            self.upd.phase = Phase::Failed(tr("Hjälpprocessen stannade under installationen.").into());
         }
     }
 
@@ -266,7 +267,7 @@ impl App {
                     .map(|r| r.html_url.clone())
                     .unwrap_or_default();
                 if std::process::Command::new("xdg-open").arg(&url).spawn().is_err() {
-                    self.toast(format!("Kunde inte öppna webbläsaren. Adressen är {url}"));
+                    self.toast(trf(format!("Kunde inte öppna webbläsaren. Adressen är {url}")));
                 }
             }
             Act::NotNow => self.upd.hidden = true,
@@ -280,8 +281,8 @@ impl App {
     fn restart_now(&mut self, ctx: &egui::Context) {
         if self.dirty {
             self.message(
-                "Osparade ändringar",
-                "Spara ändringarna först och starta sedan om Nätlabb.",
+                tr("Osparade ändringar"),
+                tr("Spara ändringarna först och starta sedan om Nätlabb."),
             );
             return;
         }
@@ -299,7 +300,7 @@ impl App {
                 self.quit_ok = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(e) => self.message("Kunde inte starta om", format!("{e}")),
+            Err(e) => self.message(tr("Kunde inte starta om"), format!("{e}")),
         }
     }
 
@@ -324,7 +325,7 @@ impl App {
             ui.horizontal(|ui| match &self.upd.phase {
                 Phase::Downloading => {
                     ui.spinner();
-                    ui.label("Laddar ner…");
+                    ui.label(tr("Laddar ner…"));
                 }
                 Phase::Installing => {
                     ui.spinner();
@@ -333,7 +334,7 @@ impl App {
                         .verified
                         .as_ref()
                         .map(|v| v.installing_text())
-                        .unwrap_or_else(|| "Installerar uppdateringen…".into());
+                        .unwrap_or_else(|| tr("Installerar uppdateringen…").into());
                     ui.add(egui::Label::new(text.as_str()).truncate())
                         .on_hover_text(text);
                 }
@@ -344,31 +345,31 @@ impl App {
                         .as_ref()
                         .map(|v| format!(" {}.", v.installed_text()))
                         .unwrap_or_default();
-                    let text = format!(
+                    let text = trf(format!(
                         "Uppdaterad till {v}.{from} Starta om Nätlabb för att använda den nya versionen."
-                    );
+                    ));
                     ui.add(egui::Label::new(text.as_str()).truncate())
                         .on_hover_text(text);
-                    if ui.button("Starta om nu").clicked() {
+                    if ui.button(tr("Starta om nu")).clicked() {
                         restart = true;
                     }
-                    if ui.button("Stäng").clicked() {
+                    if ui.button(tr("Stäng")).clicked() {
                         close = true;
                     }
                 }
                 Phase::Failed(m) => {
                     ui.colored_label(egui::Color32::from_rgb(230, 110, 100), m.replace('\n', "  "));
-                    if ui.button("Stäng").clicked() {
+                    if ui.button(tr("Stäng")).clicked() {
                         close = true;
                     }
                 }
                 Phase::Idle => {
                     if let Some(r) = &offer {
-                        ui.label(format!(
+                        ui.label(trf(format!(
                             "Nätlabb {} finns (du har {}).",
                             r.version,
                             update::CURRENT
-                        ));
+                        )));
                         act = buttons(ui, can_install(r), true);
                         if let Some(help) = Packages::detect().update_help() {
                             ui.add(egui::Label::new(egui::RichText::new(help).weak()).truncate())
@@ -377,7 +378,7 @@ impl App {
                             && let Some(why) = r.install_blocker()
                         {
                             ui.weak(why)
-                                .on_hover_text("Öppna releasen och installera paketet för hand.");
+                                .on_hover_text(tr("Öppna releasen och installera paketet för hand."));
                         }
                     }
                 }
@@ -401,7 +402,7 @@ impl App {
             let mut open = true;
             let mut act = None;
             let rel = self.upd.available.clone();
-            egui::Window::new("Sök efter uppdateringar")
+            egui::Window::new(tr("Sök efter uppdateringar"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -410,22 +411,22 @@ impl App {
                     CheckWin::Checking => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Söker…");
+                            ui.label(tr("Söker…"));
                         });
                     }
                     CheckWin::UpToDate => {
-                        ui.label(format!("Du har senaste versionen ({}).", update::CURRENT));
+                        ui.label(trf(format!("Du har senaste versionen ({}).", update::CURRENT)));
                     }
                     CheckWin::Error(m) => {
-                        ui.label(format!("Kunde inte söka efter uppdateringar: {m}"));
+                        ui.label(trf(format!("Kunde inte söka efter uppdateringar: {m}")));
                     }
                     CheckWin::Newer => {
                         if let Some(r) = &rel {
-                            ui.label(format!(
+                            ui.label(trf(format!(
                                 "Nätlabb {} finns (du har {}).",
                                 r.version,
                                 update::CURRENT
-                            ));
+                            )));
                             if let Some(help) = Packages::detect().update_help() {
                                 ui.label(help);
                             }
@@ -449,7 +450,7 @@ impl App {
                 .as_ref()
                 .map(|r| format!("{}\n\n{}", r.tag, r.notes))
                 .unwrap_or_default();
-            egui::Window::new("Nyheter")
+            egui::Window::new(tr("Nyheter"))
                 .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([520.0, 360.0])

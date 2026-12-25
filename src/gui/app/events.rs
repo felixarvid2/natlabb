@@ -31,8 +31,8 @@ impl App {
                     }
                     self.running = None;
                     self.message(
-                        "Hjälpprocessen har stannat",
-                        format!("{message}\n\nTryck på Anslut för att starta den igen."),
+                        tr("Hjälpprocessen har stannat"),
+                        trf(format!("{message}\n\nTryck på Anslut för att starta den igen.")),
                     );
                 }
             }
@@ -98,10 +98,10 @@ impl App {
                         c.job = None;
                     }
                     if let Some(m) = error {
-                        c.print(format!("Fel: {m}"));
+                        c.print(trf(format!("Fel: {m}")));
                     } else if code != Some(0) {
                         match code {
-                            Some(n) => c.print(format!("[avslutades med kod {n}]")),
+                            Some(n) => c.print(trf(format!("[avslutades med kod {n}]"))),
                             None => c.print("[avbrutet]"),
                         }
                     }
@@ -114,8 +114,8 @@ impl App {
                         c.job = None;
                     }
                     match error {
-                        Some(m) => c.print(format!("Fel: {m}")),
-                        None => c.print("[fångsten avslutades]"),
+                        Some(m) => c.print(trf(format!("Fel: {m}"))),
+                        None => c.print(tr("[fångsten avslutades]")),
                     }
                 }
             }
@@ -164,7 +164,7 @@ impl App {
                 b.script_running = false;
                 match error {
                     Some(m) => {
-                        b.script_lines.push_back(format!("Fel: {m}"));
+                        b.script_lines.push_back(trf(format!("Fel: {m}")));
                         b.script_exit = Some(Some(-1));
                     }
                     None => b.script_exit = Some(code),

@@ -1,5 +1,6 @@
 //! Gemensamma detaljer i huvudfönstret och välkomstfönstret.
 
+use crate::i18n::tr;
 use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 
 use super::canvas::paint_icon;
@@ -30,7 +31,7 @@ pub fn brand(ui: &mut Ui) {
     p.text(
         r.min + vec2(34.0, 13.0),
         Align2::LEFT_CENTER,
-        "Nätlabb",
+        tr("Nätlabb"),
         FontId::proportional(17.5),
         ui.visuals().strong_text_color(),
     );

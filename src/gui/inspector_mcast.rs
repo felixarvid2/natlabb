@@ -2,6 +2,7 @@
 //! routrar, med det byggda nätets grupper och grannar.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::mcast::{self, McastSwitch, StaticGroup};
 use crate::model::Node;
 use crate::pim::{self, PimIface};
@@ -19,10 +20,10 @@ pub(super) fn switch_fields(
     let linux = n.kind == NodeKind::Switch;
     let mut own = n.switch.multicast.is_some();
     if ui
-        .checkbox(&mut own, "Multicast (IGMP snooping)")
-        .on_hover_text(
+        .checkbox(&mut own, tr("Multicast (IGMP snooping)"))
+        .on_hover_text(tr(
             "Egna inställningar för hur switchen sprider multicast. Utan dem gäller plattformens standard.",
-        )
+        ))
         .changed()
     {
         n.switch.multicast = own.then(|| McastSwitch {
@@ -31,12 +32,14 @@ pub(super) fn switch_fields(
         });
     }
     let Some(m) = &mut n.switch.multicast else { return };
-    ui.checkbox(&mut m.snooping, "Snooping på (IGMP och MLD)");
+    ui.checkbox(&mut m.snooping, tr("Snooping på (IGMP och MLD)"));
     ui.add_enabled_ui(linux && m.snooping, |ui| {
-        ui.checkbox(&mut m.querier, "Querier")
-            .on_hover_text("Switchen skickar IGMP-frågor. Behövs om ingen router med PIM gör det.");
-        ui.checkbox(&mut m.fast_leave, "Fast leave")
-            .on_hover_text("Porten tas ur gruppen direkt vid leave. Bara med en mottagare per port.");
+        ui.checkbox(&mut m.querier, tr("Querier")).on_hover_text(tr(
+            "Switchen skickar IGMP-frågor. Behövs om ingen router med PIM gör det.",
+        ));
+        ui.checkbox(&mut m.fast_leave, tr("Fast leave")).on_hover_text(tr(
+            "Porten tas ur gruppen direkt vid leave. Bara med en mottagare per port.",
+        ));
         let mut remove = None;
         for (i, g) in m.groups.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -53,7 +56,7 @@ pub(super) fn switch_fields(
                             ui.selectable_value(&mut g.port, p.clone(), p);
                         }
                     });
-                if ui.small_button("Ta bort").clicked() {
+                if ui.small_button(tr("Ta bort")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -62,8 +65,8 @@ pub(super) fn switch_fields(
             m.groups.remove(i);
         }
         if ui
-            .button("+ Fast grupp")
-            .on_hover_text("Porten får alltid gruppen.")
+            .button(tr("+ Fast grupp"))
+            .on_hover_text(tr("Porten får alltid gruppen."))
             .clicked()
         {
             m.groups.push(StaticGroup {
@@ -73,7 +76,9 @@ pub(super) fn switch_fields(
         }
     });
     if !linux {
-        ui.weak("Open vSwitch har varken egen querier, fast leave eller fasta grupper.");
+        ui.weak(tr(
+            "Open vSwitch har varken egen querier, fast leave eller fasta grupper.",
+        ));
     }
     if !info.applied {
         return;
@@ -94,21 +99,21 @@ pub(super) fn switch_fields(
         info.reads.get(&format!("mcast{k}:{id}")).map(|o| o.text.clone())
     });
     let Some(live) = live else {
-        ui.weak("Läser av...");
+        ui.weak(tr("Läser av..."));
         return;
     };
-    let on = |v: bool| if v { "på" } else { "av" };
-    ui.label(format!(
+    let on = |v: bool| if v { tr("på") } else { "av" };
+    ui.label(trf(format!(
         "Snooping {}, querier {} {}",
         on(live.snooping),
         on(live.querier),
         live.versions
-    ));
+    )));
     if !live.routers.is_empty() {
-        ui.label(format!("Mot multicastrouter: {}", live.routers.join(", ")));
+        ui.label(trf(format!("Mot multicastrouter: {}", live.routers.join(", "))));
     }
     if live.groups.is_empty() {
-        ui.weak("Inga anmälda grupper.");
+        ui.weak(tr("Inga anmälda grupper."));
     }
     egui::Grid::new(("mcast_groups", id))
         .num_columns(2)
@@ -127,20 +132,20 @@ pub(super) fn switch_fields(
 /// PIM på en router. `ifaces` är nodens gränssnitt.
 pub(super) fn pim_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     let Some(p) = &mut n.ns.routing.pim else { return };
-    ui.label(RichText::new("PIM (multicast)").strong());
+    ui.label(RichText::new(tr("PIM (multicast)")).strong());
     egui::Grid::new(("pim_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("RP-adress");
+            ui.label(tr("RP-adress"));
             ui.add(
                 egui::TextEdit::singleline(&mut p.rp)
                     .desired_width(145.0)
                     .hint_text("10.0.0.1"),
             )
-            .on_hover_text("En adress på en av routrarna. Samma i alla.");
+            .on_hover_text(tr("En adress på en av routrarna. Samma i alla."));
             ui.end_row();
-            ui.label("Grupper");
+            ui.label(tr("Grupper"));
             ui.add(
                 egui::TextEdit::singleline(&mut p.range)
                     .desired_width(145.0)
@@ -149,7 +154,7 @@ pub(super) fn pim_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: 
             ui.end_row();
         });
     let mut all = p.ifaces.is_empty();
-    if ui.checkbox(&mut all, "På alla gränssnitt").changed() {
+    if ui.checkbox(&mut all, tr("På alla gränssnitt")).changed() {
         p.ifaces = if all {
             Vec::new()
         } else {
@@ -173,7 +178,7 @@ pub(super) fn pim_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: 
                 let at = p.ifaces.iter().position(|i| &i.iface == name);
                 let mut on = at.is_some();
                 ui.label(name);
-                if ui.checkbox(&mut on, "PIM").changed() {
+                if ui.checkbox(&mut on, tr("PIM")).changed() {
                     match at {
                         Some(i) => {
                             p.ifaces.remove(i);
@@ -185,8 +190,8 @@ pub(super) fn pim_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: 
                     }
                 }
                 if let Some(i) = p.ifaces.iter_mut().find(|i| &i.iface == name) {
-                    ui.checkbox(&mut i.igmp, "IGMP")
-                        .on_hover_text("Här kan det finnas mottagare.");
+                    ui.checkbox(&mut i.igmp, tr("IGMP"))
+                        .on_hover_text(tr("Här kan det finnas mottagare."));
                 }
                 ui.end_row();
             }
@@ -197,14 +202,14 @@ pub(super) fn pim_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: 
 pub(super) fn pim_live(ui: &mut egui::Ui, _id: NodeId, text: &str) {
     let live = pim::parse_show(text);
     for (title, lines) in [
-        ("Grannar", &live.neighbors),
-        ("RP", &live.rp),
-        ("IGMP-grupper", &live.groups),
-        ("Multicastrutter", &live.mroutes),
+        (tr("Grannar"), &live.neighbors),
+        (tr("RP"), &live.rp),
+        (tr("IGMP-grupper"), &live.groups),
+        (tr("Multicastrutter"), &live.mroutes),
     ] {
         ui.label(RichText::new(title).strong());
         if lines.is_empty() {
-            ui.weak("Inga.");
+            ui.weak(tr("Inga."));
         }
         for l in lines {
             ui.label(RichText::new(l).monospace());

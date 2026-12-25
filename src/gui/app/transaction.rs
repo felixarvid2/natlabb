@@ -204,7 +204,7 @@ impl App {
             }
             self.feat.plan_finished = Some((true, None));
             if r.purpose == TxPurpose::Build {
-                self.toast("Inget att ändra: nätet är redan som ritningen.");
+                self.toast(tr("Inget att ändra: nätet är redan som ritningen."));
             }
             return;
         }
@@ -231,9 +231,11 @@ impl App {
     /// Användaren avbröt i granskningsdialogen.
     pub(super) fn tx_cancel_review(&mut self) {
         let Some(r) = self.tx.review.take() else { return };
-        self.feat.plan_finished = Some((false, Some(("Avbröts av användaren".into(), String::new()))));
+        self.feat.plan_finished = Some((false, Some((tr("Avbröts av användaren").into(), String::new()))));
         if r.ready.purpose == TxPurpose::Direct {
-            self.toast("Ändringen byggdes inte. Den byggs vid nästa ändring eller med F5.");
+            self.toast(tr(
+                "Ändringen byggdes inte. Den byggs vid nästa ändring eller med F5.",
+            ));
         }
     }
 
@@ -266,9 +268,9 @@ impl App {
         self.kill_jobs();
         self.bottom.push_log(
             if update {
-                format!("== Ändring: {label} ==")
+                trf(format!("== Ändring: {label} =="))
             } else {
-                "== Bygger nätet ==".into()
+                tr("== Bygger nätet ==").into()
             },
             LogStatus::Info,
         );
@@ -310,7 +312,7 @@ impl App {
         let mut ctx = f.ctx;
         ctx.mode = ApplyMode::StopAndKeep;
         self.bottom
-            .push_log("== Försöker igen ==".into(), LogStatus::Info);
+            .push_log(tr("== Försöker igen ==").into(), LogStatus::Info);
         self.bottom.tab = Tab::Log;
         let job = backend::spawn_resume(
             self.tx_backend(&exec),
@@ -320,7 +322,7 @@ impl App {
         );
         self.running = Some(RunningPlan {
             build: true,
-            label: "nytt försök".into(),
+            label: tr("nytt försök").into(),
             done: 0,
             total: ctx.plan.cmds().count(),
             failed: None,
@@ -340,7 +342,8 @@ impl App {
             return;
         };
         let mut res = f.result;
-        self.bottom.push_log("== Återställer ==".into(), LogStatus::Info);
+        self.bottom
+            .push_log(tr("== Återställer ==").into(), LogStatus::Info);
         self.bottom.tab = Tab::Log;
         let job = backend::spawn_job(self.tx_backend(&exec), move |b| {
             b.rollback(&mut res);
@@ -348,7 +351,7 @@ impl App {
         });
         self.running = Some(RunningPlan {
             build: false,
-            label: "återställning".into(),
+            label: tr("återställning").into(),
             done: 0,
             total: 0,
             failed: None,
@@ -411,7 +414,7 @@ impl App {
             Progress::UndoStart { pos, line } => {
                 let key = self
                     .bottom
-                    .push_log(format!("ångrar: {line}"), LogStatus::Running);
+                    .push_log(trf(format!("ångrar: {line}")), LogStatus::Running);
                 if let Some(r) = &mut self.running {
                     r.undo_keys.insert(pos, key);
                 }
@@ -496,9 +499,9 @@ impl App {
             self.last_change = Some(format!("{label}: {} kommandon, klart", res.done.len()));
             if ctx.purpose == TxPurpose::Build || ctx.current.is_none() {
                 self.toast(if self.backend == Backend::DryRun {
-                    "Torrkörningen är klar. Datorns nätverk är oförändrat."
+                    tr("Torrkörningen är klar. Datorns nätverk är oförändrat.")
                 } else {
-                    "Nätet är byggt."
+                    tr("Nätet är byggt.")
                 });
             }
             return;
@@ -512,7 +515,7 @@ impl App {
             self.bottom.push_log(l.to_string(), LogStatus::Info);
         }
         if undoing && res.rollback_failed.is_empty() {
-            self.toast("Det som byggdes är återställt.");
+            self.toast(tr("Det som byggdes är återställt."));
             return;
         }
         self.bottom.tab = Tab::Log;
@@ -539,11 +542,11 @@ impl App {
         self.kill_jobs();
         self.bottom.push_log(
             if exec.backend() == Backend::DryRun {
-                "== Tar bort det simulerade nätet ==".into()
+                tr("== Tar bort det simulerade nätet ==").into()
             } else if force {
-                "== River nätet (force) ==".into()
+                tr("== River nätet (force) ==").into()
             } else {
-                "== River nätet ==".into()
+                tr("== River nätet ==").into()
             },
             LogStatus::Info,
         );
@@ -582,14 +585,14 @@ impl App {
         self.feat.plan_finished = Some((ok, None));
         if !res.unreachable.is_empty() && res.failures.is_empty() {
             self.message(
-                "Allt kunde inte rivas",
-                format!(
+                tr("Allt kunde inte rivas"),
+                trf(format!(
                     "{}\n\nDet som går att nå är rivet. Riv igen när datorn svarar.",
                     res.report()
-                ),
+                )),
             );
         } else if !ok {
-            self.message("Nedrivningen misslyckades", res.report());
+            self.message(tr("Nedrivningen misslyckades"), res.report());
         } else if !force && !res.skipped.is_empty() {
             self.tx.skipped = Some(SkippedDlg {
                 topo,
@@ -602,11 +605,11 @@ impl App {
                 .iter()
                 .any(|n| n.ns.services.iter().any(|s| crate::svcdata::kind(s).is_some()));
             self.toast(if self.backend == Backend::DryRun {
-                "Det simulerade nätet är borttaget."
+                tr("Det simulerade nätet är borttaget.")
             } else if kept {
-                "Nätet är rivet. Filer och brev ligger kvar och kommer tillbaka när nätet byggs."
+                tr("Nätet är rivet. Filer och brev ligger kvar och kommer tillbaka när nätet byggs.")
             } else {
-                "Nätet är rivet."
+                tr("Nätet är rivet.")
             });
         }
     }
@@ -627,19 +630,21 @@ impl App {
         let mut open = true;
         let mut refresh = false;
         let dark = self.prefs.dark;
-        egui::Window::new("Bygglogg")
+        egui::Window::new(tr("Bygglogg"))
             .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_size([820.0, 480.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Labb: {}", self.lab_name()));
-                    if ui.button("Läs om").clicked() {
+                    ui.label(trf(format!("Labb: {}", self.lab_name())));
+                    if ui.button(tr("Läs om")).clicked() {
                         refresh = true;
                     }
                 });
                 if w.runs.is_empty() {
-                    ui.label("Ingen körning är loggad än. Det som byggs, uppdateras och rivs hamnar här.");
+                    ui.label(tr(
+                        "Ingen körning är loggad än. Det som byggs, uppdateras och rivs hamnar här.",
+                    ));
                     return;
                 }
                 ui.horizontal_top(|ui| {
@@ -673,19 +678,21 @@ impl App {
                             return;
                         };
                         ui.label(egui::RichText::new(r.summary()).strong());
-                        ui.label(format!("Planen hade {} kommandon.", r.header.total));
+                        ui.label(trf(format!("Planen hade {} kommandon.", r.header.total)));
                         egui::ScrollArea::both()
                             .id_salt("jr_detail")
                             .max_height(380.0)
                             .show(ui, |ui| {
                                 for e in &r.entries {
                                     let (st, col) = match &e.status {
-                                        Status::Ok => ("Ok", green(dark)),
-                                        Status::Failed(_) => ("Misslyckades", Color32::from_rgb(220, 80, 80)),
-                                        Status::Skipped(_) => ("Hoppade över", amber(dark)),
-                                        Status::Undone => ("Ångrat", amber(dark)),
+                                        Status::Ok => (tr("Ok"), green(dark)),
+                                        Status::Failed(_) => {
+                                            (tr("Misslyckades"), Color32::from_rgb(220, 80, 80))
+                                        }
+                                        Status::Skipped(_) => (tr("Hoppade över"), amber(dark)),
+                                        Status::Undone => (tr("Ångrat"), amber(dark)),
                                         Status::UndoFailed(_) => {
-                                            ("Ångra misslyckades", Color32::from_rgb(220, 80, 80))
+                                            (tr("Ångra misslyckades"), Color32::from_rgb(220, 80, 80))
                                         }
                                     };
                                     ui.horizontal_wrapped(|ui| {
@@ -727,9 +734,9 @@ impl App {
 /// Tecken och färg för en körnings utfall.
 fn run_verdict(r: &Run, dark: bool) -> (&'static str, Color32) {
     if r.failed().is_some() {
-        ("FEL", Color32::from_rgb(220, 80, 80))
+        (tr("FEL"), Color32::from_rgb(220, 80, 80))
     } else if r.ok() {
-        ("OK ", green(dark))
+        (tr("OK "), green(dark))
     } else {
         ("?", amber(dark))
     }

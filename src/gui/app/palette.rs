@@ -131,7 +131,7 @@ impl App {
                 self.problems = validate::validate(&self.topo);
                 self.bottom.tab = Tab::Problems;
                 if self.problems.is_empty() {
-                    self.toast("Inga problem hittades.");
+                    self.toast(tr("Inga problem hittades."));
                 }
             }
             Cmd::Oversikt => self.ov.panel.open = !self.ov.panel.open,
@@ -203,7 +203,7 @@ impl App {
         for (i, t) in templates::all().iter().enumerate() {
             entries.push(Entry {
                 key: format!("mall:{}", t.id),
-                text: format!("Mall: {}", t.title),
+                text: trf(format!("Mall: {}", t.title)),
             });
             rows.push(Row {
                 target: Target::Template(i),
@@ -213,7 +213,7 @@ impl App {
         for n in &self.topo.nodes {
             entries.push(Entry {
                 key: format!("nod:{}", n.name),
-                text: format!("Gå till: {}", n.name),
+                text: trf(format!("Gå till: {}", n.name)),
             });
             rows.push(Row {
                 target: Target::Node(n.id),
@@ -270,7 +270,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut query)
                     .desired_width(f32::INFINITY)
-                    .hint_text("Sök kommando, mall eller enhet…"),
+                    .hint_text(tr("Sök kommando, mall eller enhet…")),
             );
             r.request_focus();
             if r.changed() {
@@ -284,7 +284,7 @@ impl App {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     if hits.is_empty() {
-                        ui.weak("Inget matchar.");
+                        ui.weak(tr("Inget matchar."));
                     }
                     for (n, &i) in hits.iter().enumerate() {
                         let checked = match rows[i].target {
@@ -292,7 +292,7 @@ impl App {
                             _ => None,
                         };
                         let text = match checked {
-                            Some(true) => format!("{} (på)", entries[i].text),
+                            Some(true) => trf(format!("{} (på)", entries[i].text)),
                             _ => entries[i].text.clone(),
                         };
                         let button = egui::Button::selectable(n == selected, text)

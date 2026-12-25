@@ -6,7 +6,7 @@ impl App {
     pub(super) fn open_report_export(&mut self) {
         // Rapporten innehåller felsökningen, alltså facit under ett prov.
         if self.acad.win.exam_active() {
-            self.toast("Avsluta eller avbryt provet först.");
+            self.toast(tr("Avsluta eller avbryt provet först."));
             return;
         }
         let base = self
@@ -28,21 +28,21 @@ impl App {
             return;
         };
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new("Exportera rapport")
+        egui::Window::new(tr("Exportera rapport"))
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_min_width(460.0);
-                ui.label(
+                ui.label(tr(
                     "En HTML-fil med ritning, adressplan, rutter, regler, tjänster och felsökning. \
                      Öppna den i webbläsaren och skriv ut till PDF. Lösenord och nycklar tas inte med.",
-                );
-                ui.label("Sökväg");
+                ));
+                ui.label(tr("Sökväg"));
                 ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    go = ui.button("Exportera").clicked();
-                    cancel = ui.button("Avbryt").clicked();
+                    go = ui.button(tr("Exportera")).clicked();
+                    cancel = ui.button(tr("Avbryt")).clicked();
                 });
             });
         if cancel {
@@ -57,9 +57,9 @@ impl App {
             let _ = std::fs::create_dir_all(dir);
         }
         match crate::report::write(&self.topo, &out, self.path.as_deref()) {
-            Ok(()) => self.toast(format!("Sparade {}.", out.display())),
+            Ok(()) => self.toast(trf(format!("Sparade {}.", out.display()))),
             Err(e) => self.message(
-                "Kunde inte spara rapporten",
+                tr("Kunde inte spara rapporten"),
                 format!("{}\n\n{e:#}", out.display()),
             ),
         }

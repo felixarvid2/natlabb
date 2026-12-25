@@ -1,6 +1,7 @@
 //! Uppdragsredigeraren: ett eget fönster för att göra uppdrag och prov, prova att de går att
 //! lösa och spara dem som en delbar fil. Lösenord i startnätet varnas för och kan bytas ut.
 
+use crate::i18n::{tr, trf};
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, RichText};
@@ -42,14 +43,17 @@ impl Form {
         let a = self.a.trim().to_string();
         let b = self.b.trim().to_string();
         let c = self.c.trim().to_string();
-        let number = |s: &str, what: &str| s.parse::<u16>().map_err(|_| format!("{what} ska vara ett tal."));
+        let number = |s: &str, what: &str| {
+            s.parse::<u16>()
+                .map_err(|_| trf(format!("{what} ska vara ett tal.")))
+        };
         Ok(match self.kind {
             0 | 1 => Check::Nar {
                 fran: a,
                 till: b,
                 port: match self.port.trim() {
                     "" => None,
-                    p => Some(number(p, "Porten")?),
+                    p => Some(number(p, tr("Porten"))?),
                 },
                 proto: if self.udp { Proto::Udp } else { Proto::Tcp },
                 byte: None,
@@ -68,14 +72,14 @@ impl Form {
             4 => Check::Vlan {
                 enhet: a,
                 port: b,
-                vlan: number(&c, "VLAN")?,
+                vlan: number(&c, tr("VLAN"))?,
             },
             5 => Check::Trunk {
                 enhet: a,
                 port: b,
                 vlan: c
                     .split(',')
-                    .map(|v| number(v.trim(), "VLAN"))
+                    .map(|v| number(v.trim(), tr("VLAN")))
                     .collect::<Result<_, _>>()?,
             },
             6 => Check::Rutt {
@@ -112,7 +116,7 @@ pub(super) struct Editor {
 
 impl Default for Editor {
     fn default() -> Self {
-        let mut exercise = Exercise::new("Mitt uppdrag");
+        let mut exercise = Exercise::new(tr("Mitt uppdrag"));
         exercise.tasks.push(new_task(1, &Topology::default()));
         Editor {
             open: false,
@@ -130,7 +134,7 @@ impl Default for Editor {
 
 fn new_task(n: usize, start: &Topology) -> Task {
     Task {
-        title: format!("Uppgift {n}"),
+        title: trf(format!("Uppgift {n}")),
         instructions: String::new(),
         start: start.clone(),
         goals: Vec::new(),
@@ -157,7 +161,7 @@ impl Editor {
     fn save(&mut self) {
         let mut path = PathBuf::from(self.path.trim());
         if path.as_os_str().is_empty() {
-            self.message = "Ange en sökväg.".into();
+            self.message = tr("Ange en sökväg.").into();
             return;
         }
         if path.extension().is_none() {
@@ -165,15 +169,15 @@ impl Editor {
         }
         let n = self.passwords();
         if n > 0 && !self.keep_passwords {
-            self.message = format!(
+            self.message = trf(format!(
                 "Startnätet har {n} egna lösenord eller nycklar som skulle följa med filen. Byt ut \
                  dem, eller kryssa i att de får följa med."
-            );
+            ));
             return;
         }
         self.message = match self.exercise.save(&path) {
-            Ok(()) => format!("Sparat: {}", path.display()),
-            Err(e) => format!("Kunde inte spara: {e:#}"),
+            Ok(()) => trf(format!("Sparat: {}", path.display())),
+            Err(e) => trf(format!("Kunde inte spara: {e:#}")),
         };
     }
 
@@ -182,7 +186,7 @@ impl Editor {
             Ok(e) => {
                 self.exercise = e;
                 self.select(0);
-                self.message = "Öppnad.".into();
+                self.message = tr("Öppnad.").into();
             }
             Err(e) => self.message = format!("{e:#}"),
         }
@@ -195,7 +199,7 @@ impl Editor {
         let mut open = self.open;
         let mut action = None;
         let max_h = (ctx.content_rect().height() - 140.0).max(200.0);
-        egui::Window::new("Uppdragsredigeraren")
+        egui::Window::new(tr("Uppdragsredigeraren"))
             .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_size([560.0, 560.0])
@@ -214,19 +218,19 @@ impl Editor {
         let mut action = None;
         let e = &mut self.exercise;
         ui.horizontal(|ui| {
-            ui.label("Titel");
+            ui.label(tr("Titel"));
             ui.add(egui::TextEdit::singleline(&mut e.title).desired_width(380.0));
         });
-        ui.label("Beskrivning");
+        ui.label(tr("Beskrivning"));
         ui.add(
             egui::TextEdit::multiline(&mut e.description)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
-            ui.checkbox(&mut e.exam, "Prov (inga ledtrådar eller hjälp)");
+            ui.checkbox(&mut e.exam, tr("Prov (inga ledtrådar eller hjälp)"));
             let mut m = e.minutes.unwrap_or(0);
-            ui.label("Tid i minuter (0 = ingen)");
+            ui.label(tr("Tid i minuter (0 = ingen)"));
             ui.add(egui::DragValue::new(&mut m).range(0..=uppdrag::MAX_MINUTES));
             e.minutes = (m > 0).then_some(m);
         });
@@ -244,9 +248,9 @@ impl Editor {
             }
         });
         ui.horizontal(|ui| {
-            add = e.tasks.len() < uppdrag::MAX_TASKS && ui.button("Ny uppgift").clicked();
-            up = self.index > 0 && ui.button("Flytta upp").clicked();
-            remove = e.tasks.len() > 1 && ui.button("Ta bort uppgiften").clicked();
+            add = e.tasks.len() < uppdrag::MAX_TASKS && ui.button(tr("Ny uppgift")).clicked();
+            up = self.index > 0 && ui.button(tr("Flytta upp")).clicked();
+            remove = e.tasks.len() > 1 && ui.button(tr("Ta bort uppgiften")).clicked();
         });
         if add {
             e.tasks.push(new_task(e.tasks.len() + 1, topo));
@@ -265,50 +269,54 @@ impl Editor {
         }
         let task = &mut self.exercise.tasks[self.index];
         ui.horizontal(|ui| {
-            ui.label("Uppgiftens titel");
+            ui.label(tr("Uppgiftens titel"));
             ui.add(egui::TextEdit::singleline(&mut task.title).desired_width(240.0));
-            ui.label("Poäng");
+            ui.label(tr("Poäng"));
             ui.add(egui::DragValue::new(&mut task.points).range(0..=uppdrag::MAX_POINTS));
         });
-        ui.label("Instruktion");
+        ui.label(tr("Instruktion"));
         ui.add(
             egui::TextEdit::multiline(&mut task.instructions)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
-            ui.label(format!(
+            ui.label(trf(format!(
                 "Startnät: {} enheter, {} kablar",
                 task.start.nodes.len(),
                 task.start.links.len()
-            ));
-            if ui.button("Använd ritningen som startnät").clicked() {
+            )));
+            if ui.button(tr("Använd ritningen som startnät")).clicked() {
                 task.start = topo.clone();
                 self.graded.clear();
             }
-            if ui.button("Visa i ritningen").clicked() {
+            if ui.button(tr("Visa i ritningen")).clicked() {
                 action = Some(AcademyAction::LoadLesson(task.start_topology(), String::new()));
             }
         });
         if !task.start.notes.trim().is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Startnätets anteckningar följer med filen.").color(Color32::YELLOW));
-                if ui.button("Ta bort dem").clicked() {
+                ui.label(
+                    RichText::new(tr("Startnätets anteckningar följer med filen.")).color(Color32::YELLOW),
+                );
+                if ui.button(tr("Ta bort dem")).clicked() {
                     task.start.notes.clear();
                 }
             });
         }
         ui.separator();
-        ui.label(RichText::new("Mål").strong());
+        ui.label(RichText::new(tr("Mål")).strong());
         let mut drop = None;
         for (i, g) in task.goals.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.small_button("Ta bort").clicked() {
+                if ui.small_button(tr("Ta bort")).clicked() {
                     drop = Some(i);
                 }
                 match self.graded.get(i) {
-                    Some(x) if x.ok => ui.label(RichText::new(format!("Klart: {}", x.text)).color(GREEN)),
-                    Some(x) => ui.label(format!("Kvar: {}", x.text)).on_hover_text(&x.why),
+                    Some(x) if x.ok => {
+                        ui.label(RichText::new(trf(format!("Klart: {}", x.text))).color(GREEN))
+                    }
+                    Some(x) => ui.label(trf(format!("Kvar: {}", x.text))).on_hover_text(&x.why),
                     None => ui.label(g.text()),
                 };
             });
@@ -327,18 +335,18 @@ impl Editor {
             .into_iter()
             .collect();
         goal_form(ui, &mut self.form, &names);
-        if ui.button("Lägg till målet").clicked() {
+        if ui.button(tr("Lägg till målet")).clicked() {
             match self.form.check() {
                 Ok(c) if task.goals.len() < uppdrag::MAX_GOALS => {
                     task.goals.push(c);
                     self.graded.clear();
                     self.message.clear();
                 }
-                Ok(_) => self.message = format!("Högst {} mål.", uppdrag::MAX_GOALS),
+                Ok(_) => self.message = trf(format!("Högst {} mål.", uppdrag::MAX_GOALS)),
                 Err(e) => self.message = e,
             }
         }
-        ui.label("Ledtrådar, en per rad, från vag till tydlig");
+        ui.label(tr("Ledtrådar, en per rad, från vag till tydlig"));
         if ui
             .add(
                 egui::TextEdit::multiline(&mut self.hints)
@@ -358,43 +366,45 @@ impl Editor {
         ui.separator();
         ui.horizontal(|ui| {
             if ui
-                .button("Rätta ritningen mot målen")
-                .on_hover_text("Lös uppgiften i ritningen och se att den går att lösa.")
+                .button(tr("Rätta ritningen mot målen"))
+                .on_hover_text(tr("Lös uppgiften i ritningen och se att den går att lösa."))
                 .clicked()
             {
                 self.graded = uppdrag::grade(task, topo, &Default::default());
                 self.message = if uppdrag::passed(&self.graded) {
-                    "Ritningen uppfyller alla mål.".into()
+                    tr("Ritningen uppfyller alla mål.").into()
                 } else {
-                    "Ritningen uppfyller inte alla mål.".into()
+                    tr("Ritningen uppfyller inte alla mål.").into()
                 };
             }
         });
         let n = self.passwords();
         if n > 0 {
             ui.label(
-                RichText::new(format!("{n} egna lösenord eller nycklar finns i startnäten."))
-                    .color(Color32::YELLOW),
+                RichText::new(trf(format!(
+                    "{n} egna lösenord eller nycklar finns i startnäten."
+                )))
+                .color(Color32::YELLOW),
             );
             ui.horizontal(|ui| {
-                if ui.button("Byt ut dem mot natlabb").clicked() {
+                if ui.button(tr("Byt ut dem mot natlabb")).clicked() {
                     for t in &mut self.exercise.tasks {
                         mask::replace_passwords(&mut t.start);
                     }
                 }
-                ui.checkbox(&mut self.keep_passwords, "De får följa med");
+                ui.checkbox(&mut self.keep_passwords, tr("De får följa med"));
             });
         }
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.path)
                     .desired_width(300.0)
-                    .hint_text("Sökväg till filen"),
+                    .hint_text(tr("Sökväg till filen")),
             );
-            if ui.button("Spara").clicked() {
+            if ui.button(tr("Spara")).clicked() {
                 self.save();
             }
-            if ui.button("Öppna").clicked() {
+            if ui.button(tr("Öppna")).clicked() {
                 self.open_file();
             }
         });
@@ -430,12 +440,12 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
         }
     });
     let labels: &[&str] = match f.kind {
-        0 | 1 => &["Till (enhet eller adress)"],
-        2 => &["Namn", "Ska ge adressen"],
-        3 => &["Gränssnitt", "Nät (10.0.0.0/24)"],
-        4 => &["Port", "VLAN"],
-        5 => &["Port", "VLAN (10,20)"],
-        6 => &["Till nätet", "Via"],
+        0 | 1 => &[tr("Till (enhet eller adress)")],
+        2 => &[tr("Namn"), tr("Ska ge adressen")],
+        3 => &[tr("Gränssnitt"), tr("Nät (10.0.0.0/24)")],
+        4 => &[tr("Port"), tr("VLAN")],
+        5 => &[tr("Port"), tr("VLAN (10,20)")],
+        6 => &[tr("Till nätet"), tr("Via")],
         _ => &[],
     };
     for (i, label) in labels.iter().enumerate() {
@@ -447,10 +457,10 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
     }
     if f.kind <= 1 {
         ui.horizontal(|ui| {
-            ui.label("Port (tom = ping)");
+            ui.label(tr("Port (tom = ping)"));
             ui.add(egui::TextEdit::singleline(&mut f.port).desired_width(60.0));
-            ui.radio_value(&mut f.udp, false, "TCP");
-            ui.radio_value(&mut f.udp, true, "UDP");
+            ui.radio_value(&mut f.udp, false, tr("TCP"));
+            ui.radio_value(&mut f.udp, true, tr("UDP"));
         });
     }
     if f.kind == 7 {
@@ -473,7 +483,7 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
                         ui.selectable_value(&mut f.device, i, k.label());
                     }
                 });
-            ui.label("Minst");
+            ui.label(tr("Minst"));
             ui.add(egui::DragValue::new(&mut f.count).range(1..=uppdrag::MAX_NODES as u32));
         });
     }

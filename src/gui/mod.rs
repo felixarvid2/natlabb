@@ -22,19 +22,20 @@ mod troubleshoot_win;
 mod tutorial;
 mod welcome;
 
+use crate::i18n::tr;
 use std::path::PathBuf;
 
 pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Nätlabb")
+            .with_title(tr("Nätlabb"))
             .with_app_id("natlabb")
             .with_min_inner_size([800.0, 540.0])
             .with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Nätlabb",
+        tr("Nätlabb"),
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, file)))),
     )

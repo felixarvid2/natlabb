@@ -1,5 +1,6 @@
 //! Nederkanten: konsol, logg, trafikfångst och problem.
 
+use crate::i18n::{tr, trf};
 use std::collections::VecDeque;
 
 use eframe::egui::{self, Color32, Key, Modifiers, RichText, TextStyle};
@@ -244,19 +245,23 @@ pub fn show(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>) -> Vec<
     let mut actions = Vec::new();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = if ui.available_width() < 360.0 { 2.0 } else { 8.0 };
-        let r = ui.selectable_value(&mut st.tab, Tab::Console, "Konsol");
+        let r = ui.selectable_value(&mut st.tab, Tab::Console, tr("Konsol"));
         st.console_tab_rect = Some(r.rect);
-        ui.selectable_value(&mut st.tab, Tab::Log, "Logg");
-        ui.selectable_value(&mut st.tab, Tab::Capture, "Fångst");
+        ui.selectable_value(&mut st.tab, Tab::Log, tr("Logg"));
+        ui.selectable_value(&mut st.tab, Tab::Capture, tr("Fångst"));
         ui.selectable_value(
             &mut st.tab,
             Tab::Script,
-            if st.script_running { "Skript *" } else { "Skript" },
+            if st.script_running {
+                tr("Skript *")
+            } else {
+                tr("Skript")
+            },
         );
         ui.selectable_value(
             &mut st.tab,
             Tab::Problems,
-            format!("Problem ({})", cx.problems.len()),
+            trf(format!("Problem ({})", cx.problems.len())),
         );
     });
     ui.separator();
@@ -307,8 +312,10 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
                     .color(ui.visuals().hyperlink_color),
             );
             ui.add(
-                egui::Label::new(RichText::new("Dubbelklicka på en enhet för att öppna en konsol.").weak())
-                    .wrap(),
+                egui::Label::new(
+                    RichText::new(tr("Dubbelklicka på en enhet för att öppna en konsol.")).weak(),
+                )
+                .wrap(),
             );
         });
         return;
@@ -327,7 +334,7 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
             if ui.selectable_label(sel, &c.name).clicked() {
                 st.active_console = Some(c.id);
             }
-            if ui.small_button("×").on_hover_text("Stäng konsolen").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Stäng konsolen")).clicked() {
                 close = Some(c.id);
             }
             ui.add_space(6.0);
@@ -348,7 +355,7 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         for q in quick.iter().filter(|_| !attached) {
             if ui.small_button(RichText::new(q).monospace()).clicked() {
                 if c.job.is_some() {
-                    c.print("Ett kommando körs redan. Tryck på Avbryt först.");
+                    c.print(tr("Ett kommando körs redan. Tryck på Avbryt först."));
                 } else {
                     c.print(format!("{}# {q}", c.name));
                     actions.push(BottomAction::RunConsole {
@@ -361,8 +368,8 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
         }
         ui.add_enabled_ui(c.job.is_some(), |ui| {
             if ui
-                .button("Avbryt")
-                .on_hover_text("Avbryt kommandot (Ctrl+C)")
+                .button(tr("Avbryt"))
+                .on_hover_text(tr("Avbryt kommandot (Ctrl+C)"))
                 .clicked()
             {
                 if c.attached {
@@ -375,7 +382,7 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
                 }
             }
         });
-        if ui.button("Rensa").clicked() {
+        if ui.button(tr("Rensa")).clicked() {
             c.lines.clear();
         }
     });
@@ -442,7 +449,7 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
                 .id(input_id)
                 .font(TextStyle::Monospace)
                 .desired_width(f32::INFINITY)
-                .hint_text("skriv ett kommando, t.ex. ping 10.0.0.2 -c 3"),
+                .hint_text(tr("skriv ett kommando, t.ex. ping 10.0.0.2 -c 3")),
         );
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             submit = true;
@@ -474,7 +481,7 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
             if line == "clear" || line == "rensa" {
                 c.lines.clear();
             } else if c.job.is_some() {
-                c.print("Ett kommando körs redan. Tryck på Avbryt först.");
+                c.print(tr("Ett kommando körs redan. Tryck på Avbryt först."));
             } else {
                 actions.push(BottomAction::RunConsole {
                     console: c.id,
@@ -487,16 +494,16 @@ fn console_tab(ui: &mut egui::Ui, st: &mut BottomState, cx: &BottomCtx<'_>, acti
 
 fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
     ui.horizontal(|ui| {
-        if ui.button("Rensa").clicked() {
+        if ui.button(tr("Rensa")).clicked() {
             st.log.clear();
         }
-        if ui.button("Kopiera allt").clicked() {
+        if ui.button(tr("Kopiera allt")).clicked() {
             let mut s = String::new();
             for e in &st.log {
                 let mark = match e.status {
                     LogStatus::Running => "..",
-                    LogStatus::Ok => "OK",
-                    LogStatus::Failed => "FEL",
+                    LogStatus::Ok => tr("OK"),
+                    LogStatus::Failed => tr("FEL"),
                     LogStatus::Ignored => "(ignorerat)",
                     LogStatus::Info => "-",
                 };
@@ -512,7 +519,9 @@ fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
         ui.weak(format!("{} poster", st.log.len()));
     });
     if st.log.is_empty() {
-        ui.weak("Loggen är tom. Här visas kommandona när nätet byggs eller rivs.");
+        ui.weak(tr(
+            "Loggen är tom. Här visas kommandona när nätet byggs eller rivs.",
+        ));
         return;
     }
     let dark = ui.visuals().dark_mode;
@@ -534,8 +543,8 @@ fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
             for e in &st.log {
                 let (mark, color) = match e.status {
                     LogStatus::Running => ("..", ui.visuals().text_color()),
-                    LogStatus::Ok => ("OK", green),
-                    LogStatus::Failed => ("FEL", red),
+                    LogStatus::Ok => (tr("OK"), green),
+                    LogStatus::Failed => (tr("FEL"), red),
                     LogStatus::Ignored => ("(ignorerat)", ui.visuals().weak_text_color()),
                     LogStatus::Info => ("-", ui.visuals().text_color()),
                 };
@@ -588,7 +597,9 @@ fn capture_color(dark: bool, line: &str) -> Option<Color32> {
 
 fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<BottomAction>) {
     if st.captures.is_empty() {
-        ui.weak("Ingen fångst pågår. Högerklicka på en kabel och välj Fånga trafik.");
+        ui.weak(tr(
+            "Ingen fångst pågår. Högerklicka på en kabel och välj Fånga trafik.",
+        ));
         return;
     }
     if st
@@ -609,7 +620,7 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
             if ui.selectable_label(sel, label).clicked() {
                 st.active_capture = Some(c.id);
             }
-            if ui.small_button("×").on_hover_text("Stäng fångsten").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Stäng fångsten")).clicked() {
                 close = Some(c.id);
             }
             ui.add_space(6.0);
@@ -624,39 +635,39 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
         return;
     };
     if !c.label.is_empty() {
-        ui.label(RichText::new(format!("Fångar på {}", c.label)).strong());
+        ui.label(RichText::new(trf(format!("Fångar på {}", c.label))).strong());
     }
     let filter_err = capture::check_capture_filter(&c.filter).err();
     let text_kind = c.kind == CapKind::Text;
     ui.horizontal(|ui| {
-        ui.label("Filter:");
+        ui.label(tr("Filter:"));
         let resp = ui.add(
             egui::TextEdit::singleline(&mut c.filter)
                 .desired_width(260.0)
-                .hint_text("t.ex. icmp, arp eller udp port 4789"),
+                .hint_text(tr("t.ex. icmp, arp eller udp port 4789")),
         );
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && filter_err.is_none();
         if text_kind {
             ui.checkbox(&mut c.show_mac, "-e (visa MAC)");
         }
         if !text_kind {
-            if c.job.is_some() && ui.button("Stoppa").clicked() {
+            if c.job.is_some() && ui.button(tr("Stoppa")).clicked() {
                 actions.push(BottomAction::StopCapture(c.id));
             }
         } else if c.job.is_some() {
-            if ui.button("Stopp").clicked() {
+            if ui.button(tr("Stopp")).clicked() {
                 actions.push(BottomAction::StopCapture(c.id));
             }
             if ui
-                .add_enabled(filter_err.is_none(), egui::Button::new("Starta om"))
-                .on_hover_text("Startar om med filtret och inställningarna")
+                .add_enabled(filter_err.is_none(), egui::Button::new(tr("Starta om")))
+                .on_hover_text(tr("Startar om med filtret och inställningarna"))
                 .clicked()
                 || enter
             {
                 actions.push(BottomAction::StartCapture(c.id));
             }
         } else if ui
-            .add_enabled(filter_err.is_none(), egui::Button::new("Start"))
+            .add_enabled(filter_err.is_none(), egui::Button::new(tr("Start")))
             .clicked()
             || enter
         {
@@ -664,26 +675,30 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
         }
         if c.point.is_some()
             && ui
-                .button("Öppna i Wireshark")
-                .on_hover_text("Öppnar den här fångstpunkten i Wireshark")
+                .button(tr("Öppna i Wireshark"))
+                .on_hover_text(tr("Öppnar den här fångstpunkten i Wireshark"))
                 .clicked()
         {
             actions.push(BottomAction::OpenWireshark(c.id));
         }
-        if ui.button("Rensa").clicked() {
+        if ui.button(tr("Rensa")).clicked() {
             c.lines.clear();
         }
     });
     if let Some(e) = &filter_err {
         ui.colored_label(
             Color32::from_rgb(240, 100, 100),
-            format!("Filtret är ogiltigt: {e}"),
+            trf(format!("Filtret är ogiltigt: {e}")),
         );
     }
     ui.horizontal(|ui| {
-        ui.weak("Exempel:");
+        ui.weak(tr("Exempel:"));
         for ex in ["icmp", "arp", "port 67 or port 68", "vlan"] {
-            if ui.small_button(ex).on_hover_text("Fyller i filtret").clicked() {
+            if ui
+                .small_button(ex)
+                .on_hover_text(tr("Fyller i filtret"))
+                .clicked()
+            {
                 c.filter = ex.to_string();
             }
         }
@@ -709,7 +724,7 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
 
 fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomAction>) {
     if cx.problems.is_empty() {
-        ui.label("Inga problem hittades.");
+        ui.label(tr("Inga problem hittades."));
         return;
     }
     let dark = ui.visuals().dark_mode;
@@ -729,8 +744,8 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
         .show(ui, |ui| {
             for p in cx.problems {
                 let (icon, color) = match p.severity {
-                    Severity::Error => ("Fel", red),
-                    Severity::Warning => ("Varning", yellow),
+                    Severity::Error => (tr("Fel"), red),
+                    Severity::Warning => (tr("Varning"), yellow),
                 };
                 let clickable = p.node.is_some() || p.link.is_some();
                 ui.horizontal(|ui| {
@@ -738,10 +753,14 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
                     let resp = ui.selectable_label(false, &p.message);
                     let show = clickable
                         && ui
-                            .small_button("Visa")
-                            .on_hover_text("Markera i ritytan")
+                            .small_button(tr("Visa"))
+                            .on_hover_text(tr("Markera i ritytan"))
                             .clicked();
-                    if show || (clickable && resp.on_hover_text("Klicka för att markera i ritytan").clicked())
+                    if show
+                        || (clickable
+                            && resp
+                                .on_hover_text(tr("Klicka för att markera i ritytan"))
+                                .clicked())
                     {
                         if let Some(l) = p.link {
                             actions.push(BottomAction::Select(Selection::Link(l)));
@@ -756,7 +775,9 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
 
 fn script_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<BottomAction>) {
     if st.script_name.is_empty() {
-        ui.weak("Inget skript har körts. Välj Nät, Kör skript… för att köra ett eget bygg.sh som root.");
+        ui.weak(tr(
+            "Inget skript har körts. Välj Nät, Kör skript… för att köra ett eget bygg.sh som root.",
+        ));
         return;
     }
     ui.horizontal(|ui| {
@@ -764,28 +785,28 @@ fn script_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<BottomA
         match st.script_exit {
             None if st.script_running => {
                 ui.spinner();
-                ui.label("körs…");
+                ui.label(tr("körs…"));
             }
             None => {}
             Some(Some(0)) => {
                 ui.label("klart (kod 0)");
             }
             Some(Some(c)) => {
-                ui.label(format!("avslutades med kod {c}"));
+                ui.label(trf(format!("avslutades med kod {c}")));
             }
             Some(None) => {
                 ui.label("avbrutet");
             }
         }
         ui.add_enabled_ui(st.script_running, |ui| {
-            if ui.button("Avbryt").clicked() {
+            if ui.button(tr("Avbryt")).clicked() {
                 actions.push(BottomAction::CancelScript);
             }
         });
-        if ui.button("Rensa").clicked() {
+        if ui.button(tr("Rensa")).clicked() {
             st.script_lines.clear();
         }
-        if st.script_exit == Some(Some(0)) && ui.button("Läs in nätet i ritytan").clicked() {
+        if st.script_exit == Some(Some(0)) && ui.button(tr("Läs in nätet i ritytan")).clicked() {
             actions.push(BottomAction::LoadFromComputer);
         }
     });

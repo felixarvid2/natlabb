@@ -1,6 +1,7 @@
 //! Den interaktiva guiden: steg för steg från tom ritning till en lyckad
 //! ping, ungefär som labb 01A. Varje steg känner själv av när det är klart.
 
+use crate::i18n::{tr, trf};
 use eframe::egui;
 
 use crate::model::{NodeId, NodeKind, Topology};
@@ -173,63 +174,89 @@ impl Tutorial {
         };
         match self.step {
             0 => t(
-                "Lägg ut en dator",
-                "Klicka på Dator i listan till vänster och sedan på ritytan.",
-                "Varje dator i Nätlabb är en egen liten värld med egna nätkort (en namnrymd i Linux). Den ser inte de andra förrän du kopplar ihop dem.",
+                tr("Lägg ut en dator"),
+                tr("Klicka på Dator i listan till vänster och sedan på ritytan."),
+                tr(
+                    "Varje dator i Nätlabb är en egen liten värld med egna nätkort (en namnrymd i Linux). Den ser inte de andra förrän du kopplar ihop dem.",
+                ),
                 Highlight::Palette(NodeKind::Pc),
             ),
             1 => t(
-                "Lägg ut en dator till",
-                "Du behöver två datorer som kan prata med varandra. Klicka på Dator igen och sedan på ritytan.",
-                "Håll ned Skift när du klickar så kan du lägga ut flera i rad.",
+                tr("Lägg ut en dator till"),
+                tr(
+                    "Du behöver två datorer som kan prata med varandra. Klicka på Dator igen och sedan på ritytan.",
+                ),
+                tr("Håll ned Skift när du klickar så kan du lägga ut flera i rad."),
                 Highlight::Palette(NodeKind::Pc),
             ),
             2 => t(
-                "Lägg ut en switch",
-                "En switch är en förgreningsdosa: den kopplar ihop flera datorer så att de hamnar i samma nät. Välj Switch (brygga) och klicka på ritytan.",
-                "I Linux är en switch en brygga (bridge), en mjukvaruswitch som skickar vidare ramar mellan sina portar.",
+                tr("Lägg ut en switch"),
+                tr(
+                    "En switch är en förgreningsdosa: den kopplar ihop flera datorer så att de hamnar i samma nät. Välj Switch (brygga) och klicka på ritytan.",
+                ),
+                tr(
+                    "I Linux är en switch en brygga (bridge), en mjukvaruswitch som skickar vidare ramar mellan sina portar.",
+                ),
                 Highlight::Palette(NodeKind::Switch),
             ),
             3 => t(
-                "Dra kablar",
-                "Välj Kabel, klicka på en dator och sedan på switchen. Gör likadant med den andra datorn.",
-                "Varje kabel blir ett par nätkort som sitter ihop (ett veth-par), ett i vardera änden.",
+                tr("Dra kablar"),
+                tr(
+                    "Välj Kabel, klicka på en dator och sedan på switchen. Gör likadant med den andra datorn.",
+                ),
+                tr("Varje kabel blir ett par nätkort som sitter ihop (ett veth-par), ett i vardera änden."),
                 Highlight::CableTool,
             ),
             4 => t(
-                "Ge datorerna adresser",
-                "Klicka på en dator och skriv till exempel 192.168.1.10/24 under Gränssnitt. Ge den andra 192.168.1.11/24. Eller välj Nät, Ge adresser automatiskt.",
-                "En adress är datorns nummer i nätet. Siffran efter snedstrecket (/24) säger hur stort nätet är: här delar allt som börjar på 192.168.1 nät.",
+                tr("Ge datorerna adresser"),
+                tr(
+                    "Klicka på en dator och skriv till exempel 192.168.1.10/24 under Gränssnitt. Ge den andra 192.168.1.11/24. Eller välj Nät, Ge adresser automatiskt.",
+                ),
+                tr(
+                    "En adress är datorns nummer i nätet. Siffran efter snedstrecket (/24) säger hur stort nätet är: här delar allt som börjar på 192.168.1 nät.",
+                ),
                 Highlight::Inspector,
             ),
             5 => t(
-                "Bygg nätet",
-                "Står det Bygg direkt är nätet redan byggt medan du ritar. Annars trycker du på Bygg med knappen i verktygsraden. Då skapas allt på riktigt i Linux.",
-                "Det som byggs försvinner igen när du trycker på Töm eller Riv, och datorns vanliga nät rörs inte.",
+                tr("Bygg nätet"),
+                tr(
+                    "Står det Bygg direkt är nätet redan byggt medan du ritar. Annars trycker du på Bygg med knappen i verktygsraden. Då skapas allt på riktigt i Linux.",
+                ),
+                tr(
+                    "Det som byggs försvinner igen när du trycker på Töm eller Riv, och datorns vanliga nät rörs inte.",
+                ),
                 Highlight::BuildButton,
             ),
             6 => t(
-                "Öppna en konsol",
-                "Dubbelklicka på en dator i ritningen. Då öppnas en kommandorad längst ner som körs inne i just den datorn.",
-                "Konsolen startar ett skal i datorns namnrymd, så kommandon som ip addr visar bara dess nätkort.",
+                tr("Öppna en konsol"),
+                tr(
+                    "Dubbelklicka på en dator i ritningen. Då öppnas en kommandorad längst ner som körs inne i just den datorn.",
+                ),
+                tr(
+                    "Konsolen startar ett skal i datorns namnrymd, så kommandon som ip addr visar bara dess nätkort.",
+                ),
                 Highlight::Canvas,
             ),
             7 => {
-                let body = format!(
+                let body = trf(format!(
                     "Skriv i konsolen och tryck Enter: ping -c 3 {}. Får du svar med bytes from fungerar nätet.",
                     self.ping_target
-                );
+                ));
                 t(
-                    "Pinga",
+                    tr("Pinga"),
                     &body,
-                    "Ping skickar ett litet frågepaket och väntar på svar. Kommer svaret har paketen gått hela vägen via switchen och tillbaka.",
+                    tr(
+                        "Ping skickar ett litet frågepaket och väntar på svar. Kommer svaret har paketen gått hela vägen via switchen och tillbaka.",
+                    ),
                     Highlight::ConsoleTab,
                 )
             }
             _ => t(
-                "Klart!",
-                "Du har byggt och testat ett riktigt nät. Prova nästa: fånga trafik genom att högerklicka på en kabel, öppna labb 01B för att se VLAN, eller lägg ut en Virtuell maskin och välj en avbild.",
-                "Allt går att ändra när som helst. Rita om, bygg igen och se vad som händer.",
+                tr("Klart!"),
+                tr(
+                    "Du har byggt och testat ett riktigt nät. Prova nästa: fånga trafik genom att högerklicka på en kabel, öppna labb 01B för att se VLAN, eller lägg ut en Virtuell maskin och välj en avbild.",
+                ),
+                tr("Allt går att ändra när som helst. Rita om, bygg igen och se vad som händer."),
                 Highlight::None,
             ),
         }
@@ -249,15 +276,15 @@ impl Tutorial {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(340.0);
                     if last {
-                        ui.small("Guiden är klar");
+                        ui.small(tr("Guiden är klar"));
                     } else {
-                        ui.small(format!("Steg {} av {STEPS}", self.step + 1));
+                        ui.small(trf(format!("Steg {} av {STEPS}", self.step + 1)));
                         ui.add(egui::ProgressBar::new(self.step as f32 / STEPS as f32).desired_height(6.0));
                     }
                     ui.add_space(4.0);
                     ui.heading(txt.title);
                     ui.label(&txt.body);
-                    egui::CollapsingHeader::new("Varför?")
+                    egui::CollapsingHeader::new(tr("Varför?"))
                         .id_salt(self.step)
                         .default_open(false)
                         .show(ui, |ui| {
@@ -266,17 +293,17 @@ impl Tutorial {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if last {
-                            if ui.button("Stäng").clicked() {
+                            if ui.button(tr("Stäng")).clicked() {
                                 action = TutorialAction::Close;
                             }
                         } else {
-                            if self.step < 5 && ui.button("Gör det åt mig").clicked() {
+                            if self.step < 5 && ui.button(tr("Gör det åt mig")).clicked() {
                                 action = TutorialAction::DoStep;
                             }
                             // Till höger, så att den aldrig hamnar där "Gör det åt mig"
                             // nyss satt (annars stänger ett dubbelklick guiden).
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Avsluta guiden").clicked() {
+                                if ui.button(tr("Avsluta guiden")).clicked() {
                                     action = TutorialAction::Close;
                                 }
                             });
@@ -308,7 +335,7 @@ impl Tutorial {
                 };
                 let id = topo.add_node(NodeKind::Pc, pos);
                 let name = topo.node(id)?.name.clone();
-                Some(format!("Lade ut datorn {name}."))
+                Some(trf(format!("Lade ut datorn {name}.")))
             }
             2 => {
                 let ids = pcs(topo);
@@ -322,7 +349,7 @@ impl Tutorial {
                 };
                 let id = topo.add_node(NodeKind::Switch, pos);
                 let name = topo.node(id)?.name.clone();
-                Some(format!("Lade ut switchen {name}."))
+                Some(trf(format!("Lade ut switchen {name}.")))
             }
             3 => {
                 let sw = first_switch(topo)?;
@@ -339,7 +366,7 @@ impl Tutorial {
                     }
                 }
                 let sw_name = topo.node(sw)?.name.clone();
-                Some(format!("Kopplade {} till {sw_name}.", made.join(" och ")))
+                Some(trf(format!("Kopplade {} till {sw_name}.", made.join(" och "))))
             }
             4 => {
                 let (sw, a, b) = wired_pair(topo)?;
@@ -352,7 +379,9 @@ impl Tutorial {
                     ep.iface.addrs = vec![addr.to_string()];
                 }
                 let (na, nb) = (topo.node(a)?.name.clone(), topo.node(b)?.name.clone());
-                Some(format!("Gav {na} adressen {ADDR_A} och {nb} adressen {ADDR_B}."))
+                Some(trf(format!(
+                    "Gav {na} adressen {ADDR_A} och {nb} adressen {ADDR_B}."
+                )))
             }
             _ => None,
         }

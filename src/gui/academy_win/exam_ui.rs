@@ -1,6 +1,7 @@
 //! Provets del av Academy-fönstret: val, pågående prov och historik. All logik ligger i
 //! `crate::exam`; här visas bara tillståndet.
 
+use crate::i18n::{tr, trf};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText};
@@ -112,19 +113,19 @@ impl ExamUi {
         now: u64,
     ) -> Option<AcademyAction> {
         let mut action = None;
-        ui.heading("Prov");
-        ui.label(
+        ui.heading(tr("Prov"));
+        ui.label(tr(
             "Flera felsökningsuppdrag i följd på tid. Inga ledtrådar och inga lösningar, och \
              Felsök och paketvägen är avstängda så länge provet pågår. Varje löst uppdrag ger \
              10, 20 eller 30 poäng efter svårighet, och hälften till om det går inom halva sin \
              andel av tiden. Överhoppade uppdrag och de som inte hinns med ger 0.",
-        );
-        ui.label(
+        ));
+        ui.label(tr(
             "Du kan stänga fönstret under provet; tiden går vidare. Stänger du programmet \
              avbryts provet och det som är löst sparas.",
-        );
+        ));
         ui.add_space(6.0);
-        ui.label(RichText::new("Ämnen").strong());
+        ui.label(RichText::new(tr("Ämnen")).strong());
         ui.horizontal_wrapped(|ui| {
             for k in FaultKind::ALL {
                 let mut on = self.config.topics.contains(&k);
@@ -138,16 +139,19 @@ impl ExamUi {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Antal uppdrag");
+            ui.label(tr("Antal uppdrag"));
             ui.add(egui::DragValue::new(&mut self.config.tasks).range(1..=exam::MAX_TASKS));
-            ui.label("Tid (minuter)");
+            ui.label(tr("Tid (minuter)"));
             ui.add(
                 egui::DragValue::new(&mut self.config.minutes).range(exam::MIN_MINUTES..=exam::MAX_MINUTES),
             );
         });
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!self.config.topics.is_empty(), egui::Button::new("Starta provet"))
+                .add_enabled(
+                    !self.config.topics.is_empty(),
+                    egui::Button::new(tr("Starta provet")),
+                )
                 .clicked()
             {
                 let seed = std::time::SystemTime::now()
@@ -166,7 +170,7 @@ impl ExamUi {
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
-            if ui.button("Tillbaka till övningarna").clicked() {
+            if ui.button(tr("Tillbaka till övningarna")).clicked() {
                 self.state = State::Off;
             }
         });
@@ -184,9 +188,9 @@ impl ExamUi {
         let mut action = None;
         if e.finished() {
             let r = e.result(now);
-            ui.heading("Provet är slut");
+            ui.heading(tr("Provet är slut"));
             ui.label(
-                RichText::new(format!(
+                RichText::new(trf(format!(
                     "{} av {} poäng ({} %), {} av {} uppdrag lösta på {}.",
                     r.score(),
                     r.max(),
@@ -194,7 +198,7 @@ impl ExamUi {
                     r.solved(),
                     r.tasks.len(),
                     exam::clock(r.secs)
-                ))
+                )))
                 .strong(),
             );
             for (i, (t, q)) in r.tasks.iter().zip(&e.questions).enumerate() {
@@ -204,14 +208,14 @@ impl ExamUi {
                     Color32::GRAY
                 };
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(trf(format!(
                         "Uppdrag {}: {}, {}, {} av {} poäng",
                         i + 1,
                         t.kind,
                         t.outcome.label(),
                         t.points,
                         t.max
-                    ))
+                    )))
                     .color(color),
                 );
                 ui.weak(&q.scenario.solution);
@@ -220,13 +224,13 @@ impl ExamUi {
             ui.horizontal(|ui| {
                 if let Some(b) = &self.before
                     && ui
-                        .button("Återställ din ritning")
-                        .on_hover_text("Lägger tillbaka ritningen som fanns före provet.")
+                        .button(tr("Återställ din ritning"))
+                        .on_hover_text(tr("Lägger tillbaka ritningen som fanns före provet."))
                         .clicked()
                 {
                     action = Some(AcademyAction::RestoreDrawing(b.clone()));
                 }
-                leave = ui.button("Klar").clicked();
+                leave = ui.button(tr("Klar")).clicked();
             });
             if leave {
                 self.state = State::Setup;
@@ -236,25 +240,25 @@ impl ExamUi {
             return action;
         }
         if !e.started() {
-            ui.label("Väntar på att första uppdraget ska läggas i ritningen.");
-            if ui.button("Avbryt").clicked() {
+            ui.label(tr("Väntar på att första uppdraget ska läggas i ritningen."));
+            if ui.button(tr("Avbryt")).clicked() {
                 self.state = State::Setup;
             }
             return None;
         }
         let left = e.remaining(now);
-        ui.heading(format!(
+        ui.heading(trf(format!(
             "Uppdrag {} av {}",
             (e.index() + usize::from(e.is_shown() || e.index() == 0)).min(e.questions.len()),
             e.questions.len()
-        ));
+        )));
         let color = if left < 60 {
             Color32::LIGHT_RED
         } else {
             ui.visuals().text_color()
         };
         ui.label(
-            RichText::new(format!("Tid kvar: {}", exam::clock(left)))
+            RichText::new(trf(format!("Tid kvar: {}", exam::clock(left))))
                 .size(18.0)
                 .color(color),
         );
@@ -262,10 +266,10 @@ impl ExamUi {
         if e.is_shown() {
             if let Some(q) = e.current() {
                 ui.label(RichText::new(q.scenario.mission()).strong().size(15.0));
-                ui.label(format!("Svårighet: {}/3.", q.scenario.fault.difficulty()));
-                ui.label("Rätta felet i ritningen. Uppdraget rättas av sig självt.");
+                ui.label(trf(format!("Svårighet: {}/3.", q.scenario.fault.difficulty())));
+                ui.label(tr("Rätta felet i ritningen. Uppdraget rättas av sig självt."));
             }
-            if ui.button("Hoppa över (0 poäng)").clicked() {
+            if ui.button(tr("Hoppa över (0 poäng)")).clicked() {
                 e.skip(now);
                 changed = true;
                 action = e
@@ -275,15 +279,15 @@ impl ExamUi {
         } else {
             if let Some(last) = e.results().last() {
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(trf(format!(
                         "Förra uppdraget: {}, {} poäng.",
                         last.outcome.label(),
                         last.points
-                    ))
+                    )))
                     .color(GREEN),
                 );
             }
-            if ui.button("Ladda nästa uppdrag").clicked() {
+            if ui.button(tr("Ladda nästa uppdrag")).clicked() {
                 action = e
                     .current()
                     .map(|q| AcademyAction::ExamTask(q.scenario.broken.clone()));
@@ -292,17 +296,17 @@ impl ExamUi {
         ui.add_space(12.0);
         if self.confirm_abort {
             ui.horizontal(|ui| {
-                ui.label("Avbryta provet? Resten ger 0 poäng.");
-                if ui.button("Ja, avbryt").clicked() {
+                ui.label(tr("Avbryta provet? Resten ger 0 poäng."));
+                if ui.button(tr("Ja, avbryt")).clicked() {
                     e.abort(now);
                     changed = true;
                     self.confirm_abort = false;
                 }
-                if ui.button("Nej, fortsätt").clicked() {
+                if ui.button(tr("Nej, fortsätt")).clicked() {
                     self.confirm_abort = false;
                 }
             });
-        } else if ui.button("Avbryt provet").clicked() {
+        } else if ui.button(tr("Avbryt provet")).clicked() {
             self.confirm_abort = true;
         }
         if changed {
@@ -318,11 +322,11 @@ fn history(ui: &mut egui::Ui, progress: &Progress) {
     }
     ui.add_space(10.0);
     ui.separator();
-    ui.label(RichText::new("Tidigare försök (nyast först)").strong());
+    ui.label(RichText::new(tr("Tidigare försök (nyast först)")).strong());
     let best = progress.exams.iter().map(|r| r.percent()).max().unwrap_or(0);
-    ui.label(format!("Bästa resultat: {best} %"));
+    ui.label(trf(format!("Bästa resultat: {best} %")));
     egui::Grid::new("exam_history").striped(true).show(ui, |ui| {
-        for h in ["Datum", "Poäng", "Andel", "Lösta", "Tid", ""] {
+        for h in [tr("Datum"), tr("Poäng"), tr("Andel"), tr("Lösta"), tr("Tid"), ""] {
             ui.label(RichText::new(h).strong());
         }
         ui.end_row();
@@ -332,7 +336,7 @@ fn history(ui: &mut egui::Ui, progress: &Progress) {
             ui.label(format!("{} av {}", r.score(), r.max()));
             ui.label(format!("{} %", r.percent()));
             ui.label(format!("{} av {}", r.solved(), r.tasks.len()));
-            ui.label(format!("{} av {} min", exam::clock(r.secs), r.minutes));
+            ui.label(trf(format!("{} av {} min", exam::clock(r.secs), r.minutes)));
             ui.label(if r.aborted() { "avbrutet" } else { "" });
             ui.end_row();
         }

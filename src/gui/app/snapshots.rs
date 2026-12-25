@@ -55,7 +55,7 @@ impl App {
                     })
                     .collect();
                 if !bad.is_empty() {
-                    self.snap.win.status = Some(format!("Gick inte att läsa: {}", bad.join("; ")));
+                    self.snap.win.status = Some(trf(format!("Gick inte att läsa: {}", bad.join("; "))));
                 }
             }
             Err(e) => self.snap.win.status = Some(format!("{e:#}")),
@@ -96,15 +96,15 @@ impl App {
         let name = name.to_string();
         self.with_live(p, move |live| {
             let with = if live.is_some() {
-                "med nätets läge"
+                tr("med nätets läge")
             } else {
-                "bara ritningen, nätet är inte byggt eller anslutet"
+                tr("bara ritningen, nätet är inte byggt eller anslutet")
             };
             Done::Saved(
                 snapshot::new(&name, &topo, live)
                     .and_then(|s| {
                         snapshot::save(&path, &s)?;
-                        Ok(format!("Sparade \"{}\" ({with}).", s.name))
+                        Ok(trf(format!("Sparade \"{}\" ({with}).", s.name)))
                     })
                     .map_err(|e| format!("{e:#}")),
             )
@@ -115,7 +115,7 @@ impl App {
         // Under ett prov kan en äldre bild visa vilket fel som lagts in.
         if self.acad.win.exam_active() {
             return self.snapshot_done(
-                Done::Compared(Err("Avsluta eller avbryt provet först.".into())),
+                Done::Compared(Err(tr("Avsluta eller avbryt provet först.").into())),
                 p,
             );
         }
@@ -150,7 +150,7 @@ impl App {
     /// Sätter ritningen som i bilden (ångra-steget blir till av sig självt).
     fn snapshot_restore(&mut self, name: &str) -> Result<String, String> {
         if self.acad.win.exam_active() {
-            return Err("Avsluta eller avbryt provet först.".into());
+            return Err(tr("Avsluta eller avbryt provet först.").into());
         }
         let path = self.path.clone().ok_or(UNSAVED)?;
         let s = snapshot::load(&path, name).map_err(|e| format!("{e:#}"))?;
@@ -165,15 +165,18 @@ impl App {
             .is_some_and(|a| !direct::same_net(a, &self.topo));
         self.snap.win.offer_build = differs && self.mode == Mode::Manual;
         let note = if differs && self.mode == Mode::Direct {
-            "Skillnaden byggs automatiskt."
+            tr("Skillnaden byggs automatiskt.")
         } else if differs {
-            "Bygg nätet för att bygga skillnaden."
+            tr("Bygg nätet för att bygga skillnaden.")
         } else if same_drawing && self.applied.is_some() {
-            "Nätets uppbyggnad var redan densamma. Avviker det byggda nätet ändå, riv det och bygg om."
+            tr("Nätets uppbyggnad var redan densamma. Avviker det byggda nätet ändå, riv det och bygg om.")
         } else {
-            "Ångra med Ctrl+Z."
+            tr("Ångra med Ctrl+Z.")
         };
-        Ok(format!("Ritningen är återställd till \"{}\". {note}", s.name))
+        Ok(trf(format!(
+            "Ritningen är återställd till \"{}\". {note}",
+            s.name
+        )))
     }
 
     pub(super) fn snapshot_restore_reply(&mut self, name: &str) -> Response {
@@ -193,7 +196,7 @@ impl App {
                     Some(path) => match snapshot::list(path) {
                         Ok((all, _)) => answer(
                             true,
-                            format!("{} ögonblicksbilder.", all.len()),
+                            trf(format!("{} ögonblicksbilder.", all.len())),
                             all.iter()
                                 .map(|s| {
                                     serde_json::json!({"name": s.name,
@@ -229,7 +232,7 @@ impl App {
                     p.reply(r);
                 }
             }
-            _ => p.reply(answer(false, "Okänd förfrågan.", serde_json::Value::Null)),
+            _ => p.reply(answer(false, tr("Okänd förfrågan."), serde_json::Value::Null)),
         }
     }
 

@@ -1,5 +1,6 @@
 //! Ritytan: enheter, kablar, verktyg, panorering och zoom.
 
+use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 
 use eframe::egui::{
@@ -475,10 +476,10 @@ fn end_label(
         (crate::model::VlanMode::Access(v), k) if k.is_switch() => Some(v.to_string()),
         (crate::model::VlanMode::Trunk(vs), k) if k.is_switch() && !vs.is_empty() => {
             let native = ep.iface.native_vlan.map(|n| format!(" n{n}")).unwrap_or_default();
-            Some(format!(
+            Some(trf(format!(
                 "T:{}{native}",
                 vs.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
-            ))
+            )))
         }
         // I Open vSwitch betyder ingen inställning trunk för alla VLAN.
         (crate::model::VlanMode::None, NodeKind::OvsSwitch) => Some("trunk".to_string()),
@@ -523,7 +524,7 @@ fn menu_item(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     let r = if enabled {
         r
     } else {
-        r.on_disabled_hover_text("Bygg nätet först")
+        r.on_disabled_hover_text(tr("Bygg nätet först"))
     };
     if r.clicked() {
         ui.close();
@@ -696,30 +697,30 @@ pub fn show(
             let kind = topo.node(id).map(|n| n.kind);
             response.context_menu(|ui| {
                 let on = live.applied;
-                if menu_item(ui, "Konsol", on) {
+                if menu_item(ui, tr("Konsol"), on) {
                     actions.push(CanvasAction::OpenConsole(id));
                 }
-                if kind.is_some_and(crate::ios::has_cli) && menu_item(ui, "Kommandorad", true) {
+                if kind.is_some_and(crate::ios::has_cli) && menu_item(ui, tr("Kommandorad"), true) {
                     actions.push(CanvasAction::Kommandorad(id));
                 }
-                if menu_item(ui, "Öppna terminal", on) {
+                if menu_item(ui, tr("Öppna terminal"), on) {
                     actions.push(CanvasAction::OpenTerminal(id));
                 }
-                if menu_item(ui, "Pinga härifrån…", on) {
+                if menu_item(ui, tr("Pinga härifrån…"), on) {
                     actions.push(CanvasAction::Ping(id));
                 }
                 if topo.node(id).is_some_and(|n| n.netns().is_some())
-                    && menu_item(ui, "Mät hastighet härifrån…", on)
+                    && menu_item(ui, tr("Mät hastighet härifrån…"), on)
                 {
                     actions.push(CanvasAction::Speedtest(id));
                 }
-                if menu_item(ui, "Följ vägen härifrån…", true) {
+                if menu_item(ui, tr("Följ vägen härifrån…"), true) {
                     actions.push(CanvasAction::FollowPath(id));
                 }
-                if menu_item(ui, "Animera en ping härifrån…", true) {
+                if menu_item(ui, tr("Animera en ping härifrån…"), true) {
                     actions.push(CanvasAction::AnimatePing(id));
                 }
-                if menu_item(ui, "Fråga AI:n", true) {
+                if menu_item(ui, tr("Fråga AI:n"), true) {
                     actions.push(CanvasAction::AskAi(id));
                 }
                 let off = match kind {
@@ -728,23 +729,23 @@ pub fn show(
                     _ => None,
                 };
                 if let Some(f) = off
-                    && menu_item(ui, "Feltest: stäng av…", true)
+                    && menu_item(ui, tr("Feltest: stäng av…"), true)
                 {
                     actions.push(CanvasAction::Faulttest(f));
                 }
-                if kind == Some(NodeKind::Vm) && menu_item(ui, "Starta VM", on) {
+                if kind == Some(NodeKind::Vm) && menu_item(ui, tr("Starta VM"), on) {
                     actions.push(CanvasAction::StartVm(id));
                 }
                 if kind == Some(NodeKind::Container) {
-                    if menu_item(ui, "Öppna konsol i containern", on) {
+                    if menu_item(ui, tr("Öppna konsol i containern"), on) {
                         actions.push(CanvasAction::ContainerConsole(id));
                     }
-                    if menu_item(ui, "Visa loggar", on) {
+                    if menu_item(ui, tr("Visa loggar"), on) {
                         actions.push(CanvasAction::ContainerLogs(id));
                     }
                 }
                 ui.separator();
-                if menu_item(ui, "Ta bort", true) {
+                if menu_item(ui, tr("Ta bort"), true) {
                     topo.remove_node(id);
                     if state.selection == Selection::Node(id) {
                         state.selection = Selection::None;
@@ -772,23 +773,23 @@ pub fn show(
                 .unwrap_or_default();
             response.context_menu(|ui| {
                 for (at, name) in &ends {
-                    if menu_item(ui, &format!("Fånga trafik vid {name}"), live.applied) {
+                    if menu_item(ui, &trf(format!("Fånga trafik vid {name}")), live.applied) {
                         actions.push(CanvasAction::Capture { link: id, at: *at });
                     }
-                    if menu_item(ui, &format!("Öppna i Wireshark vid {name}"), live.applied) {
+                    if menu_item(ui, &trf(format!("Öppna i Wireshark vid {name}")), live.applied) {
                         actions.push(CanvasAction::Wireshark { link: id, at: *at });
                     }
-                    if menu_item(ui, &format!("Fånga till PCAP-fil vid {name}…"), live.applied) {
+                    if menu_item(ui, &trf(format!("Fånga till PCAP-fil vid {name}…")), live.applied) {
                         actions.push(CanvasAction::CapturePcap { link: id, at: *at });
                     }
                 }
                 if !ends.is_empty() {
                     ui.separator();
                 }
-                if menu_item(ui, "Feltest: dra ur kabeln…", true) {
+                if menu_item(ui, tr("Feltest: dra ur kabeln…"), true) {
                     actions.push(CanvasAction::Faulttest(crate::faulttest::Fault::Cable(id)));
                 }
-                if menu_item(ui, "Ta bort kabel", true) {
+                if menu_item(ui, tr("Ta bort kabel"), true) {
                     topo.remove_link(id);
                     if state.selection == Selection::Link(id) {
                         state.selection = Selection::None;
@@ -1017,7 +1018,7 @@ pub fn show(
                 period - applied_anim.rem_euclid(period)
             },
         ));
-        vx_labels.push((poly.at(poly.len() / 2.0).0, format!("VXLAN {vni}")));
+        vx_labels.push((poly.at(poly.len() / 2.0).0, trf(format!("VXLAN {vni}"))));
     }
 
     // Vägen från Felsök nätet: gröna kablar fram till stoppet, rött där det tar slut.
@@ -1158,7 +1159,7 @@ pub fn show(
             painter.text(
                 bg.center(),
                 Align2::CENTER_CENTER,
-                "DHCP",
+                tr("DHCP"),
                 FontId::proportional((10.0 * z).clamp(8.0, 13.0)),
                 Color32::WHITE,
             );
@@ -1212,7 +1213,7 @@ pub fn show(
             painter.text(
                 bg.center(),
                 Align2::CENTER_CENTER,
-                "kör",
+                tr("kör"),
                 FontId::proportional((10.0 * z).clamp(8.0, 13.0)),
                 Color32::WHITE,
             );
@@ -1223,7 +1224,7 @@ pub fn show(
             let (col, text) = if up {
                 (Color32::from_rgb(40, 160, 70), "ansluten")
             } else {
-                (Color32::from_rgb(190, 80, 70), "ingen kontakt")
+                (Color32::from_rgb(190, 80, 70), tr("ingen kontakt"))
             };
             let bg = if up {
                 bg
@@ -1261,7 +1262,7 @@ pub fn show(
         for &(_, vni) in vx_rest.iter().filter(|(id, _)| *id == n.id) {
             let c = pos2(r.min.x - 2.0 * z, r.min.y + 6.0 * z + k * 16.0);
             let g = painter.layout_no_wrap(
-                format!("VNI {vni}"),
+                trf(format!("VNI {vni}")),
                 FontId::proportional((9.5 * z).clamp(8.0, 13.0)),
                 Color32::WHITE,
             );
@@ -1366,7 +1367,7 @@ pub fn show(
                     painter.text(
                         c + across * 1.6,
                         egui::Align2::CENTER_CENTER,
-                        "spärrad",
+                        tr("spärrad"),
                         FontId::proportional((11.0 * z).clamp(9.0, 13.0)),
                         BLOCKED,
                     );
@@ -1480,13 +1481,13 @@ pub fn show(
         painter.text(
             title,
             Align2::CENTER_CENTER,
-            "Din första enhet",
+            tr("Din första enhet"),
             FontId::proportional(20.0),
             name_col,
         );
         let color = ui.visuals().weak_text_color();
         let g = painter.layout(
-            "Välj en enhet till vänster och klicka på ritytan för att placera den.".into(),
+            tr("Välj en enhet till vänster och klicka på ritytan för att placera den.").into(),
             FontId::proportional(14.0),
             color,
             (rect.width() - 30.0).clamp(100.0, 420.0),
@@ -1896,7 +1897,7 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
         NodeKind::OvsSwitch => {
             painter.rect(rr(0.06, 0.2, 0.94, 0.8), round, fill, st, StrokeKind::Middle);
             switch_arrows(0.34, 0.5, 0.2, 0.8);
-            painter.text(p(0.5, 0.67), Align2::CENTER_CENTER, "OVS", font(0.17), color);
+            painter.text(p(0.5, 0.67), Align2::CENTER_CENTER, tr("OVS"), font(0.17), color);
         }
         NodeKind::Host if in_root => {
             monitor(rr(0.18, 0.14, 0.82, 0.62), false);
@@ -1930,7 +1931,7 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
                 s * 0.06,
             ));
             monitor(rr(0.18, 0.17, 0.82, 0.58), true);
-            painter.text(p(0.5, 0.375), Align2::CENTER_CENTER, "VM", font(0.2), color);
+            painter.text(p(0.5, 0.375), Align2::CENTER_CENTER, tr("VM"), font(0.2), color);
         }
         NodeKind::Container => {
             // En låda av travade lådor: tre rader med små hål.
@@ -2005,7 +2006,7 @@ fn paint_icon_variant(painter: &Painter, rect: Rect, kind: NodeKind, color: Colo
             }
             painter.add(mesh);
             painter.add(egui::Shape::closed_line(pts, st));
-            painter.text(p(0.52, 0.63), Align2::CENTER_CENTER, "AZ", font(0.2), color);
+            painter.text(p(0.52, 0.63), Align2::CENTER_CENTER, tr("AZ"), font(0.2), color);
         }
     }
 }
@@ -2048,20 +2049,20 @@ pub fn zoom_to_fit(state: &mut CanvasState, topo: &Topology, view: Rect) {
 fn problem_label(p: Option<crate::pathtrace::Problem>) -> &'static str {
     use crate::pathtrace::Problem::*;
     match p {
-        Some(NoAddress) => "ingen adress",
-        Some(MissingRoute) => "ingen rutt",
+        Some(NoAddress) => tr("ingen adress"),
+        Some(MissingRoute) => tr("ingen rutt"),
         Some(WrongGateway) => "fel gateway",
-        Some(IfaceDown) => "gränssnitt nere",
-        Some(WrongMask) => "fel nätmask",
-        Some(VlanMismatch) => "VLAN stämmer inte",
-        Some(ForwardingOff) => "vidarebefordrar inte",
-        Some(Firewall) => "brandvägg",
-        Some(NotForwarded) => "ingen port vidarebefordrad",
-        Some(NoPath) => "ingen väg",
-        Some(NoReturnRoute) => "ingen returväg",
-        Some(VpnDown) => "tunneln är inte uppe",
-        Some(VpnKey) => "nycklarna matchar inte",
-        _ => "stannar här",
+        Some(IfaceDown) => tr("gränssnitt nere"),
+        Some(WrongMask) => tr("fel nätmask"),
+        Some(VlanMismatch) => tr("VLAN stämmer inte"),
+        Some(ForwardingOff) => tr("vidarebefordrar inte"),
+        Some(Firewall) => tr("brandvägg"),
+        Some(NotForwarded) => tr("ingen port vidarebefordrad"),
+        Some(NoPath) => tr("ingen väg"),
+        Some(NoReturnRoute) => tr("ingen returväg"),
+        Some(VpnDown) => tr("tunneln är inte uppe"),
+        Some(VpnKey) => tr("nycklarna matchar inte"),
+        _ => tr("stannar här"),
     }
 }
 

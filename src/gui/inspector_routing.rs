@@ -4,6 +4,7 @@
 use super::*;
 use crate::bgppol::{Action, PrefixMatch, Rule};
 use crate::frr::{self, BgpNeighbor, OspfIface, RipIface, Routing};
+use crate::i18n::{tr, trf};
 use crate::inspect;
 use crate::model::Node;
 
@@ -22,7 +23,7 @@ pub(super) fn settings(
     if !n.creates_netns() || !(router || n.ns.forwarding || !n.ns.routing.is_empty()) {
         return;
     }
-    heading(ui, "Dynamisk routing");
+    heading(ui, tr("Dynamisk routing"));
     let mut on = [
         n.ns.routing.ospf.is_some(),
         n.ns.routing.bgp.is_some(),
@@ -34,56 +35,56 @@ pub(super) fn settings(
     ];
     ui.horizontal_wrapped(|ui| {
         if ui
-            .checkbox(&mut on[0], "OSPF")
-            .on_hover_text("Routrarna lär sig varandras nät med FRR (zebra och ospfd, och ospf6d för IPv6).")
+            .checkbox(&mut on[0], tr("OSPF"))
+            .on_hover_text(tr("Routrarna lär sig varandras nät med FRR (zebra och ospfd, och ospf6d för IPv6)."))
             .changed()
         {
             n.ns.forwarding |= on[0];
             n.ns.routing.ospf = defaults.ospf.clone().filter(|_| on[0]);
         }
         if ui
-            .checkbox(&mut on[1], "BGP")
-            .on_hover_text("Utbyter nät med utvalda grannar, mellan eller inom autonoma system (bgpd). IPv4 och IPv6 har var sina grannar.")
+            .checkbox(&mut on[1], tr("BGP"))
+            .on_hover_text(tr("Utbyter nät med utvalda grannar, mellan eller inom autonoma system (bgpd). IPv4 och IPv6 har var sina grannar."))
             .changed()
         {
             n.ns.forwarding |= on[1];
             n.ns.routing.bgp = defaults.bgp.clone().filter(|_| on[1]);
         }
         if ui
-            .checkbox(&mut on[2], "RIP")
-            .on_hover_text("Det enklaste protokollet, räknar antalet routrar (RIP version 2 i ripd, RIPng för IPv6 i ripngd).")
+            .checkbox(&mut on[2], tr("RIP"))
+            .on_hover_text(tr("Det enklaste protokollet, räknar antalet routrar (RIP version 2 i ripd, RIPng för IPv6 i ripngd)."))
             .changed()
         {
             n.ns.forwarding |= on[2];
             n.ns.routing.rip = defaults.rip.clone().filter(|_| on[2]);
         }
         if ui
-            .checkbox(&mut on[3], "IS-IS")
-            .on_hover_text("Länktillståndsprotokoll med areor och två nivåer (isisd), för IPv4 och IPv6.")
+            .checkbox(&mut on[3], tr("IS-IS"))
+            .on_hover_text(tr("Länktillståndsprotokoll med areor och två nivåer (isisd), för IPv4 och IPv6."))
             .changed()
         {
             n.ns.forwarding |= on[3];
             n.ns.routing.isis = defaults.isis.clone().filter(|_| on[3]);
         }
         if ui
-            .checkbox(&mut on[4], "EVPN")
-            .on_hover_text("L2-nät över VXLAN där BGP lär ut MAC-adresserna (leaf och spine).")
+            .checkbox(&mut on[4], tr("EVPN"))
+            .on_hover_text(tr("L2-nät över VXLAN där BGP lär ut MAC-adresserna (leaf och spine)."))
             .changed()
         {
             n.ns.forwarding |= on[4];
             n.ns.routing.evpn = defaults.evpn.clone().filter(|_| on[4]);
         }
         if ui
-            .checkbox(&mut on[5], "PIM")
-            .on_hover_text("Multicast mellan routrar med PIM-SM (pimd) och IGMP mot datorerna.")
+            .checkbox(&mut on[5], tr("PIM"))
+            .on_hover_text(tr("Multicast mellan routrar med PIM-SM (pimd) och IGMP mot datorerna."))
             .changed()
         {
             n.ns.forwarding |= on[5];
             n.ns.routing.pim = defaults.pim.clone().filter(|_| on[5]);
         }
         if ui
-            .checkbox(&mut on[6], "MPLS")
-            .on_hover_text("Etiketter mellan routrar med LDP, och L3VPN: kunder skilda åt genom operatörens nät.")
+            .checkbox(&mut on[6], tr("MPLS"))
+            .on_hover_text(tr("Etiketter mellan routrar med LDP, och L3VPN: kunder skilda åt genom operatörens nät."))
             .changed()
         {
             n.ns.forwarding |= on[6];
@@ -111,7 +112,7 @@ fn vrf_settings(
 ) {
     let names: Vec<String> = n.ns.vrfs.iter().map(|v| v.name.clone()).collect();
     for name in names {
-        egui::CollapsingHeader::new(format!("Routing i VRF {name}"))
+        egui::CollapsingHeader::new(trf(format!("Routing i VRF {name}")))
             .id_salt(("vrf_routing", id, &name))
             .show(ui, |ui| {
                 let mut x = match n.ns.routing.vrfs.iter().position(|x| x.vrf == name) {
@@ -129,7 +130,7 @@ fn vrf_settings(
                     .collect();
                 let mut on = [x.ospf.is_some(), x.bgp.is_some()];
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut on[0], "OSPF").changed() {
+                    if ui.checkbox(&mut on[0], tr("OSPF")).changed() {
                         n.ns.forwarding |= on[0];
                         x.ospf = on[0].then(|| crate::frr::Ospf {
                             ifaces: ifaces
@@ -142,7 +143,7 @@ fn vrf_settings(
                             ..Default::default()
                         });
                     }
-                    if ui.checkbox(&mut on[1], "BGP").changed() {
+                    if ui.checkbox(&mut on[1], tr("BGP")).changed() {
                         n.ns.forwarding |= on[1];
                         x.bgp = defaults.bgp.clone().filter(|_| on[1]);
                     }
@@ -196,36 +197,36 @@ fn ospf_settings(
     let Some(o) = &mut n.ns.routing.ospf else {
         return;
     };
-    ui.label(RichText::new("OSPF").strong());
+    ui.label(RichText::new(tr("OSPF")).strong());
     egui::Grid::new(("ospf_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Router-id");
+            ui.label(tr("Router-id"));
             ui.add(
                 egui::TextEdit::singleline(&mut o.router_id)
                     .desired_width(190.0)
                     .hint_text(id_hint(router_id)),
             );
             ui.end_row();
-            ui.label("Hello-tid (s)");
+            ui.label(tr("Hello-tid (s)"));
             ui.add(auto(&mut o.hello, 16000, "10"))
-                .on_hover_text("0 = standard (10 s). Dead-tiden blir fyra gånger så lång.");
+                .on_hover_text(tr("0 = standard (10 s). Dead-tiden blir fyra gånger så lång."));
             ui.end_row();
         });
-    ui.checkbox(&mut o.default_originate, "Annonsera standardrutten")
-        .on_hover_text("Grannarna får en standardrutt hit om noden själv har en.");
+    ui.checkbox(&mut o.default_originate, tr("Annonsera standardrutten"))
+        .on_hover_text(tr("Grannarna får en standardrutt hit om noden själv har en."));
 
     let names = with_listed(ifaces, o.ifaces.iter().map(|i| i.iface.clone()));
     egui::Grid::new(("ospf_ifaces", id))
         .num_columns(5)
         .spacing([6.0, 4.0])
         .show(ui, |ui| {
-            ui.weak("Gränssnitt");
-            ui.weak("Area");
-            ui.weak("Kostnad");
-            ui.weak("Passivt");
-            ui.weak("BFD");
+            ui.weak(tr("Gränssnitt"));
+            ui.weak(tr("Area"));
+            ui.weak(tr("Kostnad"));
+            ui.weak(tr("Passivt"));
+            ui.weak(tr("BFD"));
             ui.end_row();
             for name in &names {
                 let at = o.ifaces.iter().position(|i| &i.iface == name);
@@ -250,9 +251,9 @@ fn ospf_settings(
                             .hint_text("0"),
                     );
                     ui.add(auto(&mut x.cost, 65535, "auto"))
-                        .on_hover_text("Skriv 0 för att låta OSPF räkna ut den");
+                        .on_hover_text(tr("Skriv 0 för att låta OSPF räkna ut den"));
                     ui.checkbox(&mut x.passive, "")
-                        .on_hover_text("Nätet annonseras, men inga grannar söks här.");
+                        .on_hover_text(tr("Nätet annonseras, men inga grannar söks här."));
                     ui.checkbox(&mut x.bfd, "").on_hover_text(BFD_HINT);
                 }
                 ui.end_row();
@@ -268,24 +269,24 @@ fn bfd_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
         return;
     }
     ui.add_space(6.0);
-    ui.label(RichText::new("BFD").strong());
+    ui.label(RichText::new(tr("BFD")).strong());
     let mut b = crate::bfd::profile(n);
     egui::Grid::new(("bfd_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Tid mellan paket (ms)");
+            ui.label(tr("Tid mellan paket (ms)"));
             ui.add(auto(&mut b.interval, u32::from(crate::bfd::MAX_INTERVAL), "300"));
             ui.end_row();
-            ui.label("Missade innan nere");
+            ui.label(tr("Missade innan nere"));
             ui.add(auto(&mut b.multiplier, 255, "3"));
             ui.end_row();
         });
     n.ns.routing.bfd = (b != crate::bfd::Bfd::default()).then_some(b);
-    ui.weak(format!(
+    ui.weak(trf(format!(
         "Ett avbrott märks efter ungefär {:.1} s.",
         b.detect_secs()
-    ));
+    )));
 }
 
 /// Ett talfält där 0 betyder standardvärdet och visas som `text`.
@@ -312,15 +313,15 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
         return;
     };
     ui.add_space(6.0);
-    ui.label(RichText::new("BGP").strong());
+    ui.label(RichText::new(tr("BGP")).strong());
     egui::Grid::new(("bgp_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Eget AS-nummer");
+            ui.label(tr("Eget AS-nummer"));
             ui.add(egui::DragValue::new(&mut b.asn).range(1..=u32::MAX - 1));
             ui.end_row();
-            ui.label("Router-id");
+            ui.label(tr("Router-id"));
             ui.add(
                 egui::TextEdit::singleline(&mut b.router_id)
                     .desired_width(150.0)
@@ -334,10 +335,10 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
             .num_columns(5)
             .spacing([4.0, 4.0])
             .show(ui, |ui| {
-                ui.weak("Grannens adress");
-                ui.weak("Dess AS");
-                ui.weak("Nästa hopp själv");
-                ui.weak("BFD");
+                ui.weak(tr("Grannens adress"));
+                ui.weak(tr("Dess AS"));
+                ui.weak(tr("Nästa hopp själv"));
+                ui.weak(tr("BFD"));
                 ui.end_row();
                 for (i, x) in b.neighbors.iter_mut().enumerate() {
                     ui.add(
@@ -345,12 +346,19 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
                             .desired_width(110.0)
                             .hint_text("10.0.0.2"),
                     )
-                    .on_hover_text("IPv4- eller IPv6-adress. En granne bär bara sin egen adressfamilj.");
+                    .on_hover_text(tr(
+                        "IPv4- eller IPv6-adress. En granne bär bara sin egen adressfamilj.",
+                    ));
                     ui.add(egui::DragValue::new(&mut x.remote_as).range(1..=u32::MAX - 1));
-                    ui.checkbox(&mut x.next_hop_self, "")
-                        .on_hover_text("Den här noden blir nästa hopp. Behövs oftast mot iBGP-grannar.");
+                    ui.checkbox(&mut x.next_hop_self, "").on_hover_text(tr(
+                        "Den här noden blir nästa hopp. Behövs oftast mot iBGP-grannar.",
+                    ));
                     ui.checkbox(&mut x.bfd, "").on_hover_text(BFD_HINT);
-                    if ui.small_button("×").on_hover_text("Ta bort grannen").clicked() {
+                    if ui
+                        .small_button("×")
+                        .on_hover_text(tr("Ta bort grannen"))
+                        .clicked()
+                    {
                         del = Some(i);
                     }
                     ui.end_row();
@@ -363,7 +371,7 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
     for (i, x) in b.neighbors.iter_mut().enumerate() {
         neighbor_policy(ui, id, i, x);
     }
-    if ui.button("+ Lägg till granne").clicked() {
+    if ui.button(tr("+ Lägg till granne")).clicked() {
         b.neighbors.push(BgpNeighbor {
             remote_as: b.asn,
             ..BgpNeighbor::default()
@@ -372,14 +380,14 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
     let mut del = None;
     for (i, net) in b.networks.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.label("Annonsera");
+            ui.label(tr("Annonsera"));
             ui.add(
                 egui::TextEdit::singleline(net)
                     .desired_width(130.0)
                     .hint_text("10.1.0.0/24"),
             )
-            .on_hover_text("Nät i IPv4 eller IPv6 (fd00:1::/64).");
-            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+            .on_hover_text(tr("Nät i IPv4 eller IPv6 (fd00:1::/64)."));
+            if ui.small_button("×").on_hover_text(tr("Ta bort nätet")).clicked() {
                 del = Some(i);
             }
         });
@@ -387,37 +395,39 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
     if let Some(i) = del {
         b.networks.remove(i);
     }
-    if ui.button("+ Lägg till nät").clicked() {
+    if ui.button(tr("+ Lägg till nät")).clicked() {
         b.networks.push(String::new());
     }
-    ui.checkbox(&mut b.redistribute_connected, "Annonsera alla anslutna nät");
-    ui.checkbox(&mut b.redistribute_ospf, "Annonsera rutterna från OSPF");
+    ui.checkbox(&mut b.redistribute_connected, tr("Annonsera alla anslutna nät"));
+    ui.checkbox(&mut b.redistribute_ospf, tr("Annonsera rutterna från OSPF"));
 }
 
 /// Lösenordet och reglerna för en granne.
 fn neighbor_policy(ui: &mut egui::Ui, id: NodeId, index: usize, x: &mut BgpNeighbor) {
     let title = match x.address.trim() {
-        "" => format!("Lösenord och regler för granne {}", index + 1),
-        a => format!("Lösenord och regler för {a}"),
+        "" => trf(format!("Lösenord och regler för granne {}", index + 1)),
+        a => trf(format!("Lösenord och regler för {a}")),
     };
     egui::CollapsingHeader::new(title)
         .id_salt(("bgp_policy", id, index))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Lösenord");
+                ui.label(tr("Lösenord"));
                 ui.add(
                     egui::TextEdit::singleline(&mut x.password)
                         .password(true)
                         .desired_width(150.0)
                         .hint_text("inget"),
                 )
-                .on_hover_text("TCP MD5. Måste vara samma hos grannen. Inga mellanslag eller citattecken.");
+                .on_hover_text(tr(
+                    "TCP MD5. Måste vara samma hos grannen. Inga mellanslag eller citattecken.",
+                ));
             });
-            ui.weak(
+            ui.weak(tr(
                 "Har en lista regler nekas allt som ingen regel tillåter. Utan regler släpps allt igenom.",
-            );
-            rule_list(ui, (id, index, false), "Tas emot (in)", &mut x.rules_in);
-            rule_list(ui, (id, index, true), "Skickas (ut)", &mut x.rules_out);
+            ));
+            rule_list(ui, (id, index, false), tr("Tas emot (in)"), &mut x.rules_in);
+            rule_list(ui, (id, index, true), tr("Skickas (ut)"), &mut x.rules_out);
             for p in crate::bgppol::problems(x) {
                 ui.colored_label(yellow(ui), p);
             }
@@ -434,23 +444,23 @@ fn rule_list(ui: &mut egui::Ui, salt: (NodeId, usize, bool), title: &str, rules:
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!("{}.", i + 1));
-                    ui.selectable_value(&mut r.action, Action::Permit, "Tillåt");
-                    ui.selectable_value(&mut r.action, Action::Deny, "Neka");
+                    ui.selectable_value(&mut r.action, Action::Permit, tr("Tillåt"));
+                    ui.selectable_value(&mut r.action, Action::Deny, tr("Neka"));
                     if ui
-                        .add_enabled(i > 0, egui::Button::new("Upp").small())
-                        .on_hover_text("Flytta upp regeln")
+                        .add_enabled(i > 0, egui::Button::new(tr("Upp")).small())
+                        .on_hover_text(tr("Flytta upp regeln"))
                         .clicked()
                     {
                         swap = Some(i - 1);
                     }
                     if ui
-                        .add_enabled(i + 1 < count, egui::Button::new("Ner").small())
-                        .on_hover_text("Flytta ner regeln")
+                        .add_enabled(i + 1 < count, egui::Button::new(tr("Ner")).small())
+                        .on_hover_text(tr("Flytta ner regeln"))
                         .clicked()
                     {
                         swap = Some(i);
                     }
-                    if ui.small_button("×").on_hover_text("Ta bort regeln").clicked() {
+                    if ui.small_button("×").on_hover_text(tr("Ta bort regeln")).clicked() {
                         del = Some(i);
                     }
                 });
@@ -465,7 +475,7 @@ fn rule_list(ui: &mut egui::Ui, salt: (NodeId, usize, bool), title: &str, rules:
         rules.remove(i);
     }
     ui.push_id((salt, "ny"), |ui| {
-        if ui.button("+ Lägg till regel").clicked() {
+        if ui.button(tr("+ Lägg till regel")).clicked() {
             rules.push(Rule::default());
         }
     });
@@ -482,11 +492,15 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
             );
             ui.label("ge");
             ui.add(egui::DragValue::new(&mut p.ge).range(0..=128))
-                .on_hover_text("Minsta prefixlängden. 0 = ingen gräns.");
+                .on_hover_text(tr("Minsta prefixlängden. 0 = ingen gräns."));
             ui.label("le");
             ui.add(egui::DragValue::new(&mut p.le).range(0..=128))
-                .on_hover_text("Största prefixlängden. 0 = ingen gräns.");
-            if ui.small_button("×").on_hover_text("Ta bort prefixet").clicked() {
+                .on_hover_text(tr("Största prefixlängden. 0 = ingen gräns."));
+            if ui
+                .small_button("×")
+                .on_hover_text(tr("Ta bort prefixet"))
+                .clicked()
+            {
                 del = Some(i);
             }
         });
@@ -495,14 +509,14 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
         r.prefixes.remove(i);
     }
     if ui
-        .small_button("+ Prefix")
-        .on_hover_text("Utan prefix gäller regeln alla nät.")
+        .small_button(tr("+ Prefix"))
+        .on_hover_text(tr("Utan prefix gäller regeln alla nät."))
         .clicked()
     {
         r.prefixes.push(PrefixMatch::default());
     }
     ui.horizontal(|ui| {
-        ui.label("Har community");
+        ui.label(tr("Har community"));
         ui.add(
             egui::TextEdit::singleline(&mut r.community)
                 .desired_width(100.0)
@@ -513,8 +527,8 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
         return;
     }
     for (label, value, start) in [
-        ("Sätt local preference", &mut r.local_pref, 100),
-        ("Sätt MED", &mut r.med, 0),
+        (tr("Sätt local preference"), &mut r.local_pref, 100),
+        (tr("Sätt MED"), &mut r.med, 0),
     ] {
         ui.horizontal(|ui| {
             let mut on = value.is_some();
@@ -527,21 +541,27 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
         });
     }
     ui.horizontal(|ui| {
-        ui.label("Förläng AS-vägen");
+        ui.label(tr("Förläng AS-vägen"));
         ui.add(egui::DragValue::new(&mut r.prepend).range(0..=crate::bgppol::MAX_PREPEND))
-            .on_hover_text("Så många gånger läggs det egna AS-numret till. 0 = inte alls.");
+            .on_hover_text(tr(
+                "Så många gånger läggs det egna AS-numret till. 0 = inte alls.",
+            ));
     });
     let mut del = None;
     for (i, c) in r.set_communities.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.label("Sätt community");
+            ui.label(tr("Sätt community"));
             ui.add(
                 egui::TextEdit::singleline(c)
                     .desired_width(100.0)
                     .hint_text("65001:100"),
             )
-            .on_hover_text("AA:NN, no-export eller no-advertise.");
-            if ui.small_button("×").on_hover_text("Ta bort communityn").clicked() {
+            .on_hover_text(tr("AA:NN, no-export eller no-advertise."));
+            if ui
+                .small_button("×")
+                .on_hover_text(tr("Ta bort communityn"))
+                .clicked()
+            {
                 del = Some(i);
             }
         });
@@ -549,11 +569,11 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
     if let Some(i) = del {
         r.set_communities.remove(i);
     }
-    if ui.small_button("+ Community").clicked() {
+    if ui.small_button(tr("+ Community")).clicked() {
         r.set_communities.push(String::new());
     }
     if !r.set_communities.is_empty() {
-        ui.checkbox(&mut r.additive, "Behåll befintliga communities");
+        ui.checkbox(&mut r.additive, tr("Behåll befintliga communities"));
     }
 }
 
@@ -562,19 +582,20 @@ fn rip_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) 
         return;
     };
     ui.add_space(6.0);
-    ui.label(RichText::new("RIP").strong());
+    ui.label(RichText::new(tr("RIP")).strong());
     ui.horizontal(|ui| {
-        ui.label("Uppdateringstid (s)");
-        ui.add(auto(&mut r.update, 3600, "30"))
-            .on_hover_text("0 = standard (30 s). En rutt förfaller efter sex gånger så lång tid.");
+        ui.label(tr("Uppdateringstid (s)"));
+        ui.add(auto(&mut r.update, 3600, "30")).on_hover_text(tr(
+            "0 = standard (30 s). En rutt förfaller efter sex gånger så lång tid.",
+        ));
     });
     let names = with_listed(ifaces, r.ifaces.iter().map(|i| i.iface.clone()));
     egui::Grid::new(("rip_ifaces", id))
         .num_columns(2)
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
-            ui.weak("Gränssnitt");
-            ui.weak("Passivt");
+            ui.weak(tr("Gränssnitt"));
+            ui.weak(tr("Passivt"));
             ui.end_row();
             for name in &names {
                 let at = r.ifaces.iter().position(|i| &i.iface == name);
@@ -594,7 +615,7 @@ fn rip_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) 
                 }
                 if let Some(i) = at {
                     ui.checkbox(&mut r.ifaces[i].passive, "")
-                        .on_hover_text("Nätet annonseras, men inga uppdateringar skickas här.");
+                        .on_hover_text(tr("Nätet annonseras, men inga uppdateringar skickas här."));
                 }
                 ui.end_row();
             }
@@ -617,56 +638,56 @@ pub(super) fn live_section(
     let protocols: [Protocol; 10] = [
         (
             frr::runs(topo, n, "ldpd"),
-            "MPLS",
-            "MPLS: LDP-grannar, LFIB och VPN-rutter",
+            tr("MPLS"),
+            tr("MPLS: LDP-grannar, LFIB och VPN-rutter"),
             "ldpd",
             crate::mpls::show_argv(&n.name),
             super::mpls_ui::live,
         ),
         (
             frr::runs(topo, n, "bfdd"),
-            "BFD",
-            "BFD-sessioner",
+            tr("BFD"),
+            tr("BFD-sessioner"),
             "bfdd",
             crate::bfd::show_argv(&n.name),
             bfd_sessions,
         ),
         (
             frr::runs(topo, n, "pimd"),
-            "PIM",
-            "PIM: grannar, RP, grupper och rutter",
+            tr("PIM"),
+            tr("PIM: grannar, RP, grupper och rutter"),
             "pimd",
             crate::pim::show_argv(&n.name),
             super::mcast_ui::pim_live,
         ),
         (
             crate::evpn::of(n).is_some(),
-            "EVPN",
-            "EVPN: VNI, VTEP och MAC-adresser",
+            tr("EVPN"),
+            tr("EVPN: VNI, VTEP och MAC-adresser"),
             "zebra",
             crate::evpn::show_argv(&n.name),
             super::evpn_ui::live,
         ),
         (
             frr::runs(topo, n, "isisd"),
-            "IS-IS",
-            "IS-IS-grannar",
+            tr("IS-IS"),
+            tr("IS-IS-grannar"),
             "isisd",
             crate::isis::neighbors_argv(&n.name),
             super::isis_ui::neighbors,
         ),
         (
             frr::runs(topo, n, "ospfd"),
-            "OSPF",
-            "OSPF-grannar",
+            tr("OSPF"),
+            tr("OSPF-grannar"),
             "ospfd",
             frr::neighbors_argv_for(n),
             ospf_neighbors,
         ),
         (
             crate::vrf::bgp_instances(n).next().is_some(),
-            "BGP",
-            "BGP-sessioner",
+            tr("BGP"),
+            tr("BGP-sessioner"),
             "bgpd",
             frr::bgp_summary_argv_for(n),
             // Visas av `bgp_peers`, se nedan.
@@ -674,24 +695,24 @@ pub(super) fn live_section(
         ),
         (
             frr::runs(topo, n, "ripd"),
-            "RIP",
-            "RIP-grannar",
+            tr("RIP"),
+            tr("RIP-grannar"),
             "ripd",
             frr::rip_status_argv(&n.name),
             rip_sources,
         ),
         (
             frr::runs(topo, n, "ospf6d"),
-            "OSPF",
-            "OSPFv3-grannar (IPv6)",
+            tr("OSPF"),
+            tr("OSPFv3-grannar (IPv6)"),
             "ospf6d",
             frr::neighbors6_argv_for(n),
             ospf6_neighbors,
         ),
         (
             frr::runs(topo, n, "ripngd"),
-            "RIPng",
-            "RIPng-grannar (IPv6)",
+            tr("RIPng"),
+            tr("RIPng-grannar (IPv6)"),
             "ripngd",
             frr::ripng_status_argv(&n.name),
             ripng_sources,
@@ -706,7 +727,7 @@ pub(super) fn live_section(
             .default_open(true)
             .show(ui, |ui| {
                 if !info.applied {
-                    ui.weak("Bygg nätet för att se grannarna och de inlärda rutterna.");
+                    ui.weak(tr("Bygg nätet för att se grannarna och de inlärda rutterna."));
                     return;
                 }
                 let key = format!("{daemon}-state:{id:?}");
@@ -730,11 +751,11 @@ pub(super) fn live_section(
                     Some(_) => {
                         ui.colored_label(
                             yellow(ui),
-                            format!("{daemon} svarar inte. Är paketet frr installerat?"),
+                            trf(format!("{daemon} svarar inte. Är paketet frr installerat?")),
                         );
                     }
                     None => {
-                        ui.weak("Läser av...");
+                        ui.weak(tr("Läser av..."));
                     }
                 }
                 let Some(Ok(mut routes)) = info
@@ -746,7 +767,7 @@ pub(super) fn live_section(
                 };
                 crate::vrf::label_routes(topo.node(id), &mut routes);
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("Rutter från {label}")).strong());
+                ui.label(RichText::new(trf(format!("Rutter från {label}"))).strong());
                 // OSPF:s kärnrutter för båda familjerna heter `ospf`.
                 let learned: Vec<_> = routes
                     .iter()
@@ -755,10 +776,10 @@ pub(super) fn live_section(
                     })
                     .collect();
                 if learned.is_empty() {
-                    ui.weak("Inga än.");
+                    ui.weak(tr("Inga än."));
                 }
                 for r in learned {
-                    ui.label(RichText::new(format!("{} via {} på {}", r.dst, r.via, r.dev)).monospace());
+                    ui.label(RichText::new(trf(format!("{} via {} på {}", r.dst, r.via, r.dev))).monospace());
                 }
             });
     }
@@ -786,7 +807,9 @@ pub(super) fn table(ui: &mut egui::Ui, id: (&str, NodeId), head: &[&str], rows: 
 fn ospf_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
     let list = frr::parse_neighbors(text);
     if list.is_empty() {
-        ui.weak("Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.");
+        ui.weak(tr(
+            "Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.",
+        ));
         return;
     }
     let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
@@ -797,7 +820,7 @@ fn ospf_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
     vrf_table(
         ui,
         ("ospf_neighbors", id),
-        &["Router-id", "Tillstånd", "Adress", "Gränssnitt"],
+        &[tr("Router-id"), tr("Tillstånd"), tr("Adress"), tr("Gränssnitt")],
         rows,
         vrfs,
     );
@@ -810,7 +833,9 @@ fn is_v6(dst: &str) -> bool {
 fn ospf6_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
     let list = frr::parse_neighbors6(text);
     if list.is_empty() {
-        ui.weak("Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.");
+        ui.weak(tr(
+            "Inga grannar än. Det kan ta upp till 40 sekunder med standardtiderna.",
+        ));
         return;
     }
     let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
@@ -821,7 +846,7 @@ fn ospf6_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
     vrf_table(
         ui,
         ("ospf6_neighbors", id),
-        &["Router-id", "Tillstånd", "Gränssnitt"],
+        &[tr("Router-id"), tr("Tillstånd"), tr("Gränssnitt")],
         rows,
         vrfs,
     );
@@ -830,11 +855,18 @@ fn ospf6_neighbors(ui: &mut egui::Ui, id: NodeId, text: &str) {
 fn ripng_sources(ui: &mut egui::Ui, id: NodeId, text: &str) {
     let list = frr::parse_ripng_status(text);
     if list.is_empty() {
-        ui.weak("Inga grannar än. Uppdateringarna kommer var 30:e sekund med standardtiden.");
+        ui.weak(tr(
+            "Inga grannar än. Uppdateringarna kommer var 30:e sekund med standardtiden.",
+        ));
         return;
     }
     let rows = list.into_iter().map(|x| vec![x.address, x.last_update]).collect();
-    table(ui, ("ripng_sources", id), &["Adress", "Senast hörd"], rows);
+    table(
+        ui,
+        ("ripng_sources", id),
+        &[tr("Adress"), tr("Senast hörd")],
+        rows,
+    );
 }
 
 /// Tabellen, med en VRF-kolumn när någon rad ligger i en VRF.
@@ -847,7 +879,7 @@ fn vrf_table(
 ) {
     let mut head = head.to_vec();
     if vrfs.iter().any(|v| !v.is_empty()) {
-        head.push("VRF");
+        head.push(tr("VRF"));
         for (row, v) in rows.iter_mut().zip(vrfs) {
             row.push(if v.is_empty() { "\u{2013}".into() } else { v });
         }
@@ -863,7 +895,7 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, n: &Node) {
         }
     }
     if list.is_empty() {
-        ui.weak("Inga sessioner. Lägg till grannar.");
+        ui.weak(tr("Inga sessioner. Lägg till grannar."));
         return;
     }
     // Under tabellen, som annars blir bredare än panelen.
@@ -871,13 +903,13 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, n: &Node) {
         .iter()
         .filter(|x| x.password || x.rules_in + x.rules_out > 0)
         .map(|x| {
-            format!(
+            trf(format!(
                 "{}: {} lösenord, regler in {} och ut {}.",
                 x.address,
                 if x.password { "med" } else { "utan" },
                 x.rules_in,
                 x.rules_out
-            )
+            ))
         })
         .collect();
     let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
@@ -896,27 +928,27 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, n: &Node) {
     vrf_table(
         ui,
         ("bgp_peers", id),
-        &["Granne", "AS", "Tillstånd", "Uppe", "Nät"],
+        &[tr("Granne"), tr("AS"), tr("Tillstånd"), tr("Uppe"), tr("Nät")],
         rows,
         vrfs,
     );
     for p in policy {
         ui.weak(p);
     }
-    ui.weak("Established betyder att sessionen är uppe.");
+    ui.weak(tr("Established betyder att sessionen är uppe."));
 }
 
 fn bfd_sessions(ui: &mut egui::Ui, id: NodeId, text: &str) {
     let list = crate::bfd::parse_show(text);
     if list.is_empty() {
-        ui.weak("Inga sessioner än. De startar när grannen har blivit känd.");
+        ui.weak(tr("Inga sessioner än. De startar när grannen har blivit känd."));
         return;
     }
     let vrfs = list.iter().map(|x| x.vrf.clone()).collect();
     let reasons: Vec<String> = list
         .iter()
         .filter(|x| !x.reason.is_empty())
-        .map(|x| format!("{}: senast nere för att {}.", x.peer, x.reason))
+        .map(|x| trf(format!("{}: senast nere för att {}.", x.peer, x.reason)))
         .collect();
     let rows = list
         .into_iter()
@@ -933,7 +965,7 @@ fn bfd_sessions(ui: &mut egui::Ui, id: NodeId, text: &str) {
     vrf_table(
         ui,
         ("bfd_sessions", id),
-        &["Granne", "Gränssnitt", "Läge", "Uppe"],
+        &[tr("Granne"), tr("Gränssnitt"), tr("Läge"), tr("Uppe")],
         rows,
         vrfs,
     );
@@ -945,9 +977,11 @@ fn bfd_sessions(ui: &mut egui::Ui, id: NodeId, text: &str) {
 fn rip_sources(ui: &mut egui::Ui, id: NodeId, text: &str) {
     let list = frr::parse_rip_status(text);
     if list.is_empty() {
-        ui.weak("Inga grannar än. Uppdateringarna kommer var 30:e sekund med standardtiden.");
+        ui.weak(tr(
+            "Inga grannar än. Uppdateringarna kommer var 30:e sekund med standardtiden.",
+        ));
         return;
     }
     let rows = list.into_iter().map(|x| vec![x.address, x.last_update]).collect();
-    table(ui, ("rip_sources", id), &["Adress", "Senast hörd"], rows);
+    table(ui, ("rip_sources", id), &[tr("Adress"), tr("Senast hörd")], rows);
 }

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::control::{self, Edit, Pending, Request, Response};
+use crate::i18n::{tr, trf};
 use crate::inspect::{self, LiveState};
 use crate::pathtrace;
 
@@ -35,7 +36,8 @@ fn resp(ok: bool, message: impl Into<String>) -> Response {
 impl App {
     /// Loggar att AI:n läste något (visas i fliken Logg).
     pub(super) fn ai_log_read(&mut self, what: &str) {
-        self.bottom.push_log(format!("AI läste: {what}"), LogStatus::Info);
+        self.bottom
+            .push_log(trf(format!("AI läste: {what}")), LogStatus::Info);
     }
 
     /// Ändringar från AI:n: visa dem och vänta på ett svar, om inte användaren
@@ -50,7 +52,7 @@ impl App {
                 Err(er) => {
                     p.reply(resp(
                         false,
-                        format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1),
+                        trf(format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1)),
                     ));
                     return;
                 }
@@ -79,7 +81,7 @@ impl App {
             match control::apply_edit(&mut t, e) {
                 Ok(d) => lines.push(d),
                 Err(er) => {
-                    self.toast(format!("Åtgärden går inte att göra: {er:#}"));
+                    self.toast(trf(format!("Åtgärden går inte att göra: {er:#}")));
                     return;
                 }
             }
@@ -101,7 +103,7 @@ impl App {
             return;
         };
         if self.acad.win.exam_active() {
-            return p.reply(resp(false, "Avsluta eller avbryt provet först."));
+            return p.reply(resp(false, tr("Avsluta eller avbryt provet först.")));
         }
         let files: Vec<(String, String)> = configs.into_iter().map(|c| (c.name, c.config)).collect();
         let import = match crate::cisco_import::import(&files) {
@@ -114,16 +116,16 @@ impl App {
             return p.reply(r);
         }
         self.feat_event_ai_waiting();
-        let mut lines = vec![format!(
+        let mut lines = vec![trf(format!(
             "{} enheter och {} kablar ersätter ritningen",
             import.topo.nodes.len(),
             import.topo.links.len()
-        )];
+        ))];
         lines.extend(import.report.lines());
         self.ai.approvals.push_back(Approval {
             pending: Some(p),
             edits: Vec::new(),
-            reason: "Importera Cisco-konfiguration.".into(),
+            reason: tr("Importera Cisco-konfiguration.").into(),
             lines,
             restore: None,
             import: Some(Box::new(import)),
@@ -143,14 +145,15 @@ impl App {
         self.want_fit = true;
         self.canvas.selection = Selection::None;
         for line in &report {
-            self.bottom.push_log(format!("Import: {line}"), LogStatus::Info);
+            self.bottom
+                .push_log(trf(format!("Import: {line}")), LogStatus::Info);
         }
         Response {
             ok: true,
-            message: format!(
+            message: trf(format!(
                 "Ritningen är importerad och kan ångras. Direktbygget är avslaget.\n{}",
                 report.join("\n")
-            ),
+            )),
             data,
         }
     }
@@ -161,7 +164,7 @@ impl App {
         self.ai.approvals.push_back(Approval {
             pending: Some(p),
             edits: Vec::new(),
-            reason: format!("Återställ ritningen till ögonblicksbilden \"{name}\"."),
+            reason: trf(format!("Återställ ritningen till ögonblicksbilden \"{name}\".")),
             lines,
             restore: Some(name),
             import: None,
@@ -169,7 +172,7 @@ impl App {
     }
 
     fn feat_event_ai_waiting(&mut self) {
-        self.toast("AI vill ändra nätet. Godkänn eller neka i rutan.");
+        self.toast(tr("AI vill ändra nätet. Godkänn eller neka i rutan."));
     }
 
     /// Gör ändringarna som ett ångra-steg och svarar.
@@ -186,7 +189,7 @@ impl App {
             if let Err(er) = control::apply_edit(&mut t, e) {
                 reply(
                     p,
-                    resp(false, format!("Ändringen gick inte längre att göra: {er:#}")),
+                    resp(false, trf(format!("Ändringen gick inte längre att göra: {er:#}"))),
                 );
                 return;
             }
@@ -196,21 +199,22 @@ impl App {
         self.last_edit = None;
         self.want_fit = true;
         if !reason.is_empty() {
-            self.bottom.push_log(format!("AI: {reason}"), LogStatus::Info);
+            self.bottom
+                .push_log(trf(format!("AI: {reason}")), LogStatus::Info);
         }
         for d in &lines {
-            self.bottom.push_log(format!("AI: {d}"), LogStatus::Info);
+            self.bottom.push_log(trf(format!("AI: {d}")), LogStatus::Info);
         }
         if let Some(d) = lines.first() {
-            self.toast(format!("AI: {d}"));
-            self.event(format!("AI: {d}"));
+            self.toast(trf(format!("AI: {d}")));
+            self.event(trf(format!("AI: {d}")));
         }
         let note = if self.mode == Mode::Direct {
-            "Ritningen byggs automatiskt."
+            tr("Ritningen byggs automatiskt.")
         } else {
-            "Tryck på Bygg för att bygga."
+            tr("Tryck på Bygg för att bygga.")
         };
-        let who = if auto { "" } else { "Användaren godkände. " };
+        let who = if auto { "" } else { tr("Användaren godkände. ") };
         reply(p, resp(true, format!("{who}{} {note}", lines.join("; "))));
     }
 
@@ -221,9 +225,9 @@ impl App {
         };
         let mut decision = None;
         let title = if a.pending.is_some() {
-            "AI vill ändra nätet"
+            tr("AI vill ändra nätet")
         } else {
-            "Godkänn åtgärden"
+            tr("Godkänn åtgärden")
         };
         egui::Window::new(title)
             .collapsible(false)
@@ -232,26 +236,28 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_max_width(520.0);
                 if !a.reason.is_empty() {
-                    ui.label(RichText::new("Därför:").strong());
+                    ui.label(RichText::new(tr("Därför:")).strong());
                     ui.label(&a.reason);
                     ui.add_space(6.0);
                 }
-                ui.label(RichText::new(format!("{} ändring(ar):", a.lines.len())).strong());
+                ui.label(RichText::new(trf(format!("{} ändring(ar):", a.lines.len()))).strong());
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for l in &a.lines {
                         ui.label(format!("• {l}"));
                     }
                 });
                 ui.add_space(4.0);
-                ui.weak("Inget ändras förrän du godkänner. Du kan ångra med Ctrl+Z efteråt.");
+                ui.weak(tr(
+                    "Inget ändras förrän du godkänner. Du kan ångra med Ctrl+Z efteråt.",
+                ));
                 if self.ai.approvals.len() > 1 {
-                    ui.weak(format!("{} fler väntar.", self.ai.approvals.len() - 1));
+                    ui.weak(trf(format!("{} fler väntar.", self.ai.approvals.len() - 1)));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Godkänn").clicked() {
+                    if ui.button(tr("Godkänn")).clicked() {
                         decision = Some(true);
                     }
-                    if ui.button("Neka").clicked() {
+                    if ui.button(tr("Neka")).clicked() {
                         decision = Some(false);
                     }
                 });
@@ -268,8 +274,8 @@ impl App {
                 self.ai_apply(a.pending, a.edits, a.lines, &a.reason, false);
             } else {
                 self.bottom
-                    .push_log("AI föreslog ändringar. Du sa nej.".into(), LogStatus::Info);
-                reply(a.pending, resp(false, "Användaren sa nej"));
+                    .push_log(tr("AI föreslog ändringar. Du sa nej.").into(), LogStatus::Info);
+                reply(a.pending, resp(false, tr("Användaren sa nej")));
             }
         }
     }
@@ -283,12 +289,13 @@ impl App {
         let req = p.request.clone();
         let log = match &req {
             Request::Routes { device } => format!("routingtabellen i {device}"),
-            Request::MacTable { device } => format!("MAC-tabellen i {device}"),
-            Request::Neighbors { device } => format!("ARP-tabellen i {device}"),
-            Request::Trace { from, to } => format!("vägen från {from} till {to}"),
-            Request::Troubleshoot { device } => {
-                format!("felsökning ({})", device.as_deref().unwrap_or("hela nätet"))
-            }
+            Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
+            Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
+            Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
+            Request::Troubleshoot { device } => trf(format!(
+                "felsökning ({})",
+                device.as_deref().unwrap_or(tr("hela nätet"))
+            )),
             _ => String::new(),
         };
         self.ai_log_read(&log);
@@ -340,11 +347,14 @@ fn ai_read_blocking(
         let (Some(a), Some(e)) = (applied, exec) else {
             return resp(
                 false,
-                "Nätet är inte byggt (eller inte anslutet). Bygg det först.",
+                tr("Nätet är inte byggt (eller inte anslutet). Bygg det först."),
             );
         };
         let Some(n) = node_by_name(a, device) else {
-            return resp(false, format!("Enheten {device} finns inte i det byggda nätet."));
+            return resp(
+                false,
+                trf(format!("Enheten {device} finns inte i det byggda nätet.")),
+            );
         };
         let ns = a.node_ns(n.id);
         let run = runner(e);
@@ -362,7 +372,7 @@ fn ai_read_blocking(
                 }),
             1 => {
                 if !n.kind.is_switch() {
-                    return resp(false, format!("{device} är ingen switch."));
+                    return resp(false, trf(format!("{device} är ingen switch.")));
                 }
                 run(&inspect::fdb_argv(n))
                     .and_then(|o| inspect::parse_fdb(n, &o))
@@ -371,7 +381,7 @@ fn ai_read_blocking(
                         if crate::snoop::applies(n) {
                             message.push_str(&match run(&crate::snoop::show_argv(n.id)) {
                                 Ok(o) => crate::snoop::bindings_text(&crate::snoop::parse_show(&o)),
-                                Err(e) => format!("\nDHCP snooping: bindningarna kan inte läsas: {e:#}"),
+                                Err(e) => trf(format!("\nDHCP snooping: bindningarna kan inte läsas: {e:#}")),
                             });
                         }
                         Response {
@@ -397,7 +407,7 @@ fn ai_read_blocking(
         Request::Neighbors { device } => table(device, 2),
         Request::Trace { from, to } => {
             let Some(f) = node_by_name(topo, from) else {
-                return resp(false, format!("Enheten {from} finns inte."));
+                return resp(false, trf(format!("Enheten {from} finns inte.")));
             };
             let live = live_state(topo, applied, exec);
             match pathtrace::trace(topo, f.id, to, live.as_ref()) {
@@ -421,7 +431,7 @@ fn ai_read_blocking(
             if let Some(d) = device {
                 match node_by_name(topo, d) {
                     Some(n) => f.retain(|x| x.node == Some(n.id)),
-                    None => return resp(false, format!("Enheten {d} finns inte.")),
+                    None => return resp(false, trf(format!("Enheten {d} finns inte."))),
                 }
             }
             let _ = built;
@@ -431,7 +441,7 @@ fn ai_read_blocking(
                 data: serde_json::Value::Array(f.iter().map(|x| control::finding_json(topo, x)).collect()),
             }
         }
-        _ => resp(false, "Okänd förfrågan."),
+        _ => resp(false, tr("Okänd förfrågan.")),
     }
 }
 

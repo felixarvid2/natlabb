@@ -346,7 +346,7 @@ impl App {
             }
         }
         self.want_fit = true;
-        self.toast("Enheterna ordnades. Ångra med Ctrl+Z.");
+        self.toast(tr("Enheterna ordnades. Ångra med Ctrl+Z."));
     }
 
     fn open_image_export(&mut self, format: Format) {
@@ -380,16 +380,16 @@ impl App {
         };
         let mut go = false;
         let mut cancel = false;
-        egui::Window::new("Exportera bild")
+        egui::Window::new(tr("Exportera bild"))
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_min_width(460.0);
                 ui.horizontal(|ui| {
-                    ui.label("Format:");
+                    ui.label(tr("Format:"));
                     for (f, label) in [
-                        (Format::Svg, "SVG (vektor)"),
-                        (Format::Png, "PNG (skärmdump av ritytan)"),
+                        (Format::Svg, tr("SVG (vektor)")),
+                        (Format::Png, tr("PNG (skärmdump av ritytan)")),
                     ] {
                         if ui.selectable_label(d.format == f, label).clicked() && d.format != f {
                             d.format = f;
@@ -398,22 +398,27 @@ impl App {
                         }
                     }
                 });
-                ui.label("Sökväg");
+                ui.label(tr("Sökväg"));
                 ui.add(egui::TextEdit::singleline(&mut d.path).desired_width(f32::INFINITY));
                 if d.format == Format::Svg {
-                    ui.checkbox(&mut d.show_ips, "IP-adresser");
-                    ui.checkbox(&mut d.show_ifaces, "Gränssnittsnamn");
-                    ui.checkbox(&mut d.groups, "Nät och VLAN som grupper");
-                    ui.weak(format!("Färgtema: {} (samma som ritytan).", self.theme().label()));
+                    ui.checkbox(&mut d.show_ips, tr("IP-adresser"));
+                    ui.checkbox(&mut d.show_ifaces, tr("Gränssnittsnamn"));
+                    ui.checkbox(&mut d.groups, tr("Nät och VLAN som grupper"));
+                    ui.weak(trf(format!(
+                        "Färgtema: {} (samma som ritytan).",
+                        self.theme().label()
+                    )));
                 } else {
-                    ui.weak("Bilden är det som syns på ritytan just nu (zooma och panorera först).");
+                    ui.weak(tr(
+                        "Bilden är det som syns på ritytan just nu (zooma och panorera först).",
+                    ));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Exportera").clicked() {
+                    if ui.button(tr("Exportera")).clicked() {
                         go = true;
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         cancel = true;
                     }
                 });
@@ -438,8 +443,11 @@ impl App {
                     },
                 );
                 match std::fs::write(&path, svg) {
-                    Ok(()) => self.toast(format!("Sparade {}.", path.display())),
-                    Err(e) => self.message("Kunde inte spara bilden", format!("{}\n\n{e}", path.display())),
+                    Ok(()) => self.toast(trf(format!("Sparade {}.", path.display()))),
+                    Err(e) => self.message(
+                        tr("Kunde inte spara bilden"),
+                        format!("{}\n\n{e}", path.display()),
+                    ),
                 }
             }
             Format::Png => self.ov.shot = Shot::Hide(2, path),
@@ -474,19 +482,23 @@ impl App {
                     let [w, h] = part.size;
                     match export::encode_png_rgba(w as u32, h as u32, part.as_raw()) {
                         Some(png) => match std::fs::write(&path, png) {
-                            Ok(()) => self.toast(format!("Sparade {}.", path.display())),
-                            Err(e) => {
-                                self.message("Kunde inte spara bilden", format!("{}\n\n{e}", path.display()))
-                            }
+                            Ok(()) => self.toast(trf(format!("Sparade {}.", path.display()))),
+                            Err(e) => self.message(
+                                tr("Kunde inte spara bilden"),
+                                format!("{}\n\n{e}", path.display()),
+                            ),
                         },
-                        None => self.message("Kunde inte spara bilden", "Skärmdumpen var tom."),
+                        None => self.message(tr("Kunde inte spara bilden"), tr("Skärmdumpen var tom.")),
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint();
                     self.ov.shot = Shot::Waiting(path, rx);
                 }
-                Err(_) => self.message("Kunde inte spara bilden", "Ingen skärmdump kom från fönstret."),
+                Err(_) => self.message(
+                    tr("Kunde inte spara bilden"),
+                    tr("Ingen skärmdump kom från fönstret."),
+                ),
             },
         }
     }

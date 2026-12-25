@@ -4,6 +4,7 @@
 //! (`app/assistant.rs`) sköter motorn, verktygen, filerna och nätet. Besluten om
 //! vad AI:n får göra (`gate`) och det som går att prova utan fönster ligger här.
 
+use crate::i18n::{tr, trf};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, FontId, RichText, TextFormat, Ui};
 use serde::{Deserialize, Serialize};
@@ -34,19 +35,19 @@ impl EditMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            EditMode::Direct => "Rita direkt",
-            EditMode::Ask => "Fråga först",
-            EditMode::Read => "Bara läsa",
+            EditMode::Direct => tr("Rita direkt"),
+            EditMode::Ask => tr("Fråga först"),
+            EditMode::Read => tr("Bara läsa"),
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
             EditMode::Direct => {
-                "Ändringar i ritningen görs direkt och kan ångras. Bygga och riva frågar alltid."
+                tr("Ändringar i ritningen görs direkt och kan ångras. Bygga och riva frågar alltid.")
             }
-            EditMode::Ask => "Du får se ändringarna och säga ja innan de görs.",
-            EditMode::Read => "Assistenten får läsa och förklara, men inte ändra något.",
+            EditMode::Ask => tr("Du får se ändringarna och säga ja innan de görs."),
+            EditMode::Read => tr("Assistenten får läsa och förklara, men inte ändra något."),
         }
     }
 }
@@ -72,7 +73,7 @@ pub enum Gate {
 /// och gäller bara bygge.
 pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate {
     if exam {
-        return Gate::Refuse("Assistenten är avstängd under provet.".into());
+        return Gate::Refuse(tr("Assistenten är avstängd under provet.").into());
     }
     let confirm = |title: String| Gate::Confirm {
         kind: QuestionKind::Action,
@@ -108,42 +109,42 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
             } else {
                 Gate::Confirm {
                     kind: QuestionKind::Build,
-                    title: "Bygga nätet?".into(),
+                    title: tr("Bygga nätet?").into(),
                 }
             }
         }
-        Request::Teardown => confirm("Riva det byggda nätet?".into()),
+        Request::Teardown => confirm(tr("Riva det byggda nätet?").into()),
         Request::ImportCisco { .. } => {
-            confirm("Ersätta ritningen med en import av Cisco-konfiguration?".into())
+            confirm(tr("Ersätta ritningen med en import av Cisco-konfiguration?").into())
         }
         Request::SnapshotRestore { name } => {
-            confirm(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?"))
+            confirm(trf(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?")))
         }
         // Testet fyller labbets kablar med trafik.
         Request::Speedtest { from, to, .. } if !no_ask => {
-            confirm(format!("Mäta hastigheten från {from} till {to}?"))
+            confirm(trf(format!("Mäta hastigheten från {from} till {to}?")))
         }
         Request::Speedtest { .. } => return Gate::Pass,
         Request::Multicast { from, to, .. } if !no_ask => {
-            confirm(format!("Sända multicast från {from} till {}?", to.join(", ")))
+            confirm(trf(format!("Sända multicast från {from} till {}?", to.join(", "))))
         }
         Request::Multicast { .. } => return Gate::Pass,
-        Request::FaultTest { fel, .. } => confirm(format!(
+        Request::FaultTest { fel, .. } => confirm(trf(format!(
             "Göra ett feltest ({}) i det byggda nätet?",
             fel.join(", ")
-        )),
-        Request::StartVm { device } => confirm(format!("Starta VM:en {device}?")),
-        Request::ResetPort { device, iface } => confirm(format!("Återställa porten {iface} i {device}?")),
-        Request::AzureConnect { device } => confirm(format!(
+        ))),
+        Request::StartVm { device } => confirm(trf(format!("Starta VM:en {device}?"))),
+        Request::ResetPort { device, iface } => confirm(trf(format!("Återställa porten {iface} i {device}?"))),
+        Request::AzureConnect { device } => confirm(trf(format!(
             "Koppla in {device} i Azure? Det ändrar i Azure och bygger nätet."
-        )),
-        Request::AzureDisconnect { device } => confirm(format!("Ta bort tunneln för {device} i Azure?")),
-        Request::AzureStartVm { device } => confirm(format!("Starta VM:en bakom {device} i Azure?")),
-        Request::AzureStopVm { device } => confirm(format!("Stänga av VM:en bakom {device} i Azure?")),
+        ))),
+        Request::AzureDisconnect { device } => confirm(trf(format!("Ta bort tunneln för {device} i Azure?"))),
+        Request::AzureStartVm { device } => confirm(trf(format!("Starta VM:en bakom {device} i Azure?"))),
+        Request::AzureStopVm { device } => confirm(trf(format!("Stänga av VM:en bakom {device} i Azure?"))),
     };
     if mode == EditMode::Read {
         return Gate::Refuse(
-            "Läget är Bara läsa: användaren tillåter inga ändringar. Förklara vad du hade gjort.".into(),
+            tr("Läget är Bara läsa: användaren tillåter inga ändringar. Förklara vad du hade gjort.").into(),
         );
     }
     gate
@@ -157,14 +158,18 @@ pub fn context_line(
     mode: EditMode,
     selected: &[String],
 ) -> String {
-    let mut s = format!(
+    let mut s = trf(format!(
         "[Ritningen: {} enheter, {} kablar; {}; {}; {}",
         topo.nodes.len(),
         topo.links.len(),
-        if built { "byggt" } else { "inte byggt" },
-        if direct { "Bygg direkt" } else { "Bygg med knappen" },
+        if built { "byggt" } else { tr("inte byggt") },
+        if direct {
+            tr("Bygg direkt")
+        } else {
+            tr("Bygg med knappen")
+        },
         mode.label(),
-    );
+    ));
     if !selected.is_empty() {
         s.push_str(&format!("; markerat: {}", selected.join(", ")));
     }
@@ -176,17 +181,17 @@ pub fn context_line(
 pub fn suggestions(topo: &Topology) -> [&'static str; 4] {
     if topo.nodes.is_empty() {
         [
-            "Rita ett litet kontor med router, switch och tre datorer",
-            "Rita två nät med en router mellan dem",
-            "Rita ett nät med två VLAN på en switch",
-            "Vad kan du hjälpa till med?",
+            tr("Rita ett litet kontor med router, switch och tre datorer"),
+            tr("Rita två nät med en router mellan dem"),
+            tr("Rita ett nät med två VLAN på en switch"),
+            tr("Vad kan du hjälpa till med?"),
         ]
     } else {
         [
-            "Förklara nätet",
-            "Leta efter fel",
-            "Bygg och kontrollera att alla når varandra",
-            "Föreslå förbättringar av nätet",
+            tr("Förklara nätet"),
+            tr("Leta efter fel"),
+            tr("Bygg och kontrollera att alla når varandra"),
+            tr("Föreslå förbättringar av nätet"),
         ]
     }
 }
@@ -234,8 +239,8 @@ fn readable(text: &str, mut known: impl FnMut(char) -> bool) -> String {
             '\u{2192}' | '\u{21d2}' | '\u{27f6}' | '\u{279c}' => "->",
             '\u{2190}' | '\u{21d0}' => "<-",
             '\u{2194}' | '\u{21d4}' | '\u{27f7}' => "<->",
-            '\u{2713}' | '\u{2714}' | '\u{2705}' => "OK",
-            '\u{2717}' | '\u{2718}' | '\u{274c}' => "Nej",
+            '\u{2713}' | '\u{2714}' | '\u{2705}' => tr("OK"),
+            '\u{2717}' | '\u{2718}' | '\u{274c}' => tr("Nej"),
             '\u{2010}'..='\u{2015}' | '\u{2212}' => "-",
             '\u{2248}' => "ca",
             '\u{2264}' => "<=",
@@ -489,21 +494,21 @@ pub struct View<'a> {
 
 /// Vad som skickas till tjänsten, i klartext.
 pub fn privacy_text(s: &Settings, provider: Option<&Provider>) -> String {
-    let hidden = "Lösenord, delade nycklar och privata nycklar döljs innan något skickas.";
+    let hidden = tr("Lösenord, delade nycklar och privata nycklar döljs innan något skickas.");
     let what = match (s.effective(), provider) {
-        (None, _) => "Ingenting skickas förrän du har valt en AI och skrivit en fråga.".into(),
-        (Some(EngineKind::System), _) => "Dina frågor, ritningen och verktygens svar går till datorns egen agent (goose). Var dess modell körs ställs in i /etc/ai/agent.toml.".into(),
-        (Some(_), Some(p)) if p.near() => format!(
+        (None, _) => tr("Ingenting skickas förrän du har valt en AI och skrivit en fråga.").into(),
+        (Some(EngineKind::System), _) => tr("Dina frågor, ritningen och verktygens svar går till datorns egen agent (goose). Var dess modell körs ställs in i /etc/ai/agent.toml.").into(),
+        (Some(_), Some(p)) if p.near() => trf(format!(
             "Dina frågor, ritningen och verktygens svar skickas till {} ({}), på den här datorn eller i det egna nätet.",
             p.name,
             p.address()
-        ),
-        (Some(_), Some(p)) => format!(
+        )),
+        (Some(_), Some(p)) => trf(format!(
             "Dina frågor, ritningen och verktygens svar skickas till {} ({}) över internet, och tjänstens villkor gäller. Det kan kosta pengar.",
             p.name,
             p.address()
-        ),
-        (Some(_), None) => "Välj en tjänst för att se vart frågorna skickas.".into(),
+        )),
+        (Some(_), None) => tr("Välj en tjänst för att se vart frågorna skickas.").into(),
     };
     format!("{what} {hidden}")
 }
@@ -514,9 +519,9 @@ pub fn show(ui: &mut Ui, state: &mut PanelState, view: View<'_>) -> Vec<PanelAct
     if view.exam {
         ui.separator();
         ui.label(if state.tutor {
-            "Handledaren är avstängd under provet: provet görs utan ledtrådar och rättning."
+            tr("Handledaren är avstängd under provet: provet görs utan ledtrådar och rättning.")
         } else {
-            "Assistenten är avstängd under provet, precis som Felsök."
+            tr("Assistenten är avstängd under provet, precis som Felsök.")
         });
         return actions;
     }
@@ -529,14 +534,16 @@ pub fn show(ui: &mut Ui, state: &mut PanelState, view: View<'_>) -> Vec<PanelAct
     }
     let mut tutor = state.tutor;
     if ui
-        .checkbox(&mut tutor, "Handledare")
-        .on_hover_text("Ledtrådar och frågor i stället för svar. Får läsa och prova men inte ändra.")
+        .checkbox(&mut tutor, tr("Handledare"))
+        .on_hover_text(tr(
+            "Ledtrådar och frågor i stället för svar. Får läsa och prova men inte ändra.",
+        ))
         .changed()
     {
         actions.push(PanelAction::Tutor(tutor));
     }
     if state.tutor {
-        ui.weak("Ledtrådar i stället för svar. Ritningen ändrar du själv.");
+        ui.weak(tr("Ledtrådar i stället för svar. Ritningen ändrar du själv."));
     }
     ui.horizontal_wrapped(|ui| {
         for m in EditMode::ALL.into_iter().filter(|_| !state.tutor) {
@@ -567,15 +574,15 @@ pub fn show(ui: &mut Ui, state: &mut PanelState, view: View<'_>) -> Vec<PanelAct
 
 fn header(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("AI-assistenten").strong().size(15.0));
+        ui.label(RichText::new(tr("AI-assistenten")).strong().size(15.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Stäng").on_hover_text("Ctrl+J").clicked() {
+            if ui.button(tr("Stäng")).on_hover_text(tr("Ctrl+J")).clicked() {
                 actions.push(PanelAction::Close);
             }
             let label = if state.show_settings {
-                "Till samtalet"
+                tr("Till samtalet")
             } else {
-                "Inställningar"
+                tr("Inställningar")
             };
             if ui.button(label).clicked() {
                 if state.show_settings {
@@ -590,7 +597,10 @@ fn header(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add_enabled(!state.conv.entries.is_empty(), egui::Button::new("Nytt samtal"))
+                .add_enabled(
+                    !state.conv.entries.is_empty(),
+                    egui::Button::new(tr("Nytt samtal")),
+                )
                 .clicked()
             {
                 actions.push(PanelAction::NewConversation);
@@ -602,9 +612,9 @@ fn header(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
 
 fn engine_name(k: EngineKind) -> &'static str {
     match k {
-        EngineKind::System => "Systemagenten",
-        EngineKind::Local => "Lokal modell",
-        EngineKind::Api => "API-tjänst eller egen adress",
+        EngineKind::System => tr("Systemagenten"),
+        EngineKind::Local => tr("Lokal modell"),
+        EngineKind::Api => tr("API-tjänst eller egen adress"),
     }
 }
 
@@ -644,13 +654,13 @@ fn engine_choice(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAct
 fn settings_view(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     let current = state.settings.effective();
     if current.is_none() {
-        ui.label(RichText::new("Kom igång").strong());
-        ui.label("Välj vilken AI som ska svara. Du kan byta när du vill.");
+        ui.label(RichText::new(tr("Kom igång")).strong());
+        ui.label(tr("Välj vilken AI som ska svara. Du kan byta när du vill."));
         ui.add_space(4.0);
     }
-    ui.label(RichText::new("Motor").strong());
+    ui.label(RichText::new(tr("Motor")).strong());
     if state.form.system_present {
-        ui.label("Systemagenten finns på den här datorn.");
+        ui.label(tr("Systemagenten finns på den här datorn."));
     }
     for k in engines(&state.form) {
         if ui.radio(current == Some(k), engine_name(k)).clicked() && current != Some(k) {
@@ -672,13 +682,13 @@ fn settings_view(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAct
     ui.horizontal_wrapped(|ui| {
         let ready = kind.is_some() && !state.form.busy;
         if ui
-            .add_enabled(ready, design::primary(ui, "Prova"))
-            .on_hover_text("Kontrollerar att anslutningen fungerar")
+            .add_enabled(ready, design::primary(ui, tr("Prova")))
+            .on_hover_text(tr("Kontrollerar att anslutningen fungerar"))
             .clicked()
         {
             actions.push(PanelAction::Test);
         }
-        if ui.button("Klar").clicked() {
+        if ui.button(tr("Klar")).clicked() {
             state.show_settings = false;
             state.focus = true;
         }
@@ -696,7 +706,7 @@ fn settings_view(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAct
         None => {}
     }
     ui.add_space(8.0);
-    ui.label(RichText::new("Det här skickas").strong());
+    ui.label(RichText::new(tr("Det här skickas")).strong());
     ui.label(privacy_text(
         &state.settings,
         state.settings.provider().ok().as_ref(),
@@ -704,15 +714,15 @@ fn settings_view(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAct
 }
 
 fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
-    ui.label(RichText::new("Tjänst").strong());
+    ui.label(RichText::new(tr("Tjänst")).strong());
     let known = providers::known();
     let name = if state.settings.provider == providers::CUSTOM {
-        "Egen adress".to_string()
+        tr("Egen adress").to_string()
     } else {
         known
             .iter()
             .find(|p| p.id == state.settings.provider)
-            .map_or_else(|| "Välj tjänst".into(), |p| p.name.clone())
+            .map_or_else(|| tr("Välj tjänst").into(), |p| p.name.clone())
     };
     let mut chosen = None;
     egui::ComboBox::from_id_salt("assistant_provider")
@@ -720,7 +730,7 @@ fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelActi
         .width(220.0)
         .show_ui(ui, |ui| {
             if ui
-                .selectable_label(state.settings.provider == providers::CUSTOM, "Egen adress")
+                .selectable_label(state.settings.provider == providers::CUSTOM, tr("Egen adress"))
                 .clicked()
             {
                 chosen = Some(providers::CUSTOM.to_string());
@@ -745,7 +755,7 @@ fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelActi
         actions.push(PanelAction::SettingsChanged);
     }
     if state.settings.provider == providers::CUSTOM {
-        ui.label("Adress (slutar oftast på /v1):");
+        ui.label(tr("Adress (slutar oftast på /v1):"));
         let r = ui.add(
             egui::TextEdit::singleline(&mut state.settings.base)
                 .hint_text("https://exempel.se/v1")
@@ -763,24 +773,24 @@ fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelActi
         return;
     };
     ui.add_space(4.0);
-    ui.label(RichText::new("Nyckel").strong());
+    ui.label(RichText::new(tr("Nyckel")).strong());
     match state.form.keys.source(&p) {
         Source::File => {
             ui.horizontal_wrapped(|ui| {
-                ui.label("En nyckel är sparad.");
-                if ui.button("Ta bort nyckeln").clicked() {
+                ui.label(tr("En nyckel är sparad."));
+                if ui.button(tr("Ta bort nyckeln")).clicked() {
                     actions.push(PanelAction::RemoveKey);
                 }
             });
             return;
         }
         Source::Env(var) => {
-            ui.label(format!("Nyckeln tas från miljövariabeln {var}."));
+            ui.label(trf(format!("Nyckeln tas från miljövariabeln {var}.")));
         }
         Source::None => {}
     }
     if p.local {
-        ui.label("Behövs oftast inte.");
+        ui.label(tr("Behövs oftast inte."));
     }
     ui.horizontal_wrapped(|ui| {
         ui.add(
@@ -792,7 +802,7 @@ fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelActi
         if ui
             .add_enabled(
                 !state.form.key.trim().is_empty(),
-                egui::Button::new("Spara nyckeln"),
+                egui::Button::new(tr("Spara nyckeln")),
             )
             .clicked()
         {
@@ -800,13 +810,13 @@ fn api_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelActi
         }
     });
     if let Some(url) = &p.key_page {
-        ui.hyperlink_to("Skapa en nyckel", url);
+        ui.hyperlink_to(tr("Skapa en nyckel"), url);
     }
 }
 
 fn model_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     ui.add_space(4.0);
-    ui.label(RichText::new("Modell").strong());
+    ui.label(RichText::new(tr("Modell")).strong());
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(
             egui::TextEdit::singleline(&mut state.settings.model)
@@ -817,7 +827,7 @@ fn model_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAc
             actions.push(PanelAction::SettingsChanged);
         }
         if ui
-            .add_enabled(!state.form.busy, egui::Button::new("Hämta modeller"))
+            .add_enabled(!state.form.busy, egui::Button::new(tr("Hämta modeller")))
             .clicked()
         {
             actions.push(PanelAction::ListModels);
@@ -828,7 +838,7 @@ fn model_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAc
     }
     ui.add(
         egui::TextEdit::singleline(&mut state.form.search)
-            .hint_text("Sök bland modellerna")
+            .hint_text(tr("Sök bland modellerna"))
             .desired_width(f32::INFINITY),
     );
     let needle = state.form.search.to_lowercase();
@@ -854,12 +864,14 @@ fn model_settings(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAc
 fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &mut Vec<PanelAction>) {
     if state.conv.entries.is_empty() && state.tutor {
         ui.add_space(8.0);
-        ui.label("Fråga om det du kör fast på, eller använd knapparna nedan. Jag svarar med ledtrådar och frågor, inte med lösningen.");
+        ui.label(tr("Fråga om det du kör fast på, eller använd knapparna nedan. Jag svarar med ledtrådar och frågor, inte med lösningen."));
         return;
     }
     if state.conv.entries.is_empty() {
         ui.add_space(8.0);
-        ui.label("Skriv vad du vill göra, så ritar, förklarar och felsöker jag. Till exempel:");
+        ui.label(tr(
+            "Skriv vad du vill göra, så ritar, förklarar och felsöker jag. Till exempel:",
+        ));
         ui.add_space(4.0);
         for s in suggestions(topo) {
             if ui
@@ -889,9 +901,9 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(RichText::new(shown).strong()).wrap());
                         let label = if *open {
-                            "Dölj det som skickades"
+                            tr("Dölj det som skickades")
                         } else {
-                            "Visa det som skickades"
+                            tr("Visa det som skickades")
                         };
                         if ui.link(RichText::new(label).small()).clicked() {
                             toggle = Some(i);
@@ -914,10 +926,10 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
                 ui.add(egui::Label::new(text.size(12.0)).wrap());
             }
             Entry::Changes { id, lines, undone } => {
-                card(ui, "Ritningen ändrades", lines, |ui| {
+                card(ui, tr("Ritningen ändrades"), lines, |ui| {
                     if *undone {
-                        ui.weak("Ångrat.");
-                    } else if ui.button("Ångra").clicked() {
+                        ui.weak(tr("Ångrat."));
+                    } else if ui.button(tr("Ångra")).clicked() {
                         actions.push(PanelAction::Undo(*id));
                     }
                 });
@@ -940,7 +952,7 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
         Status::Connecting => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.weak("Ansluter\u{2026}");
+                ui.weak(tr("Ansluter\u{2026}"));
             });
         }
         Status::Working if state.conv.open_question().is_none() => {
@@ -982,19 +994,19 @@ fn question_card(ui: &mut Ui, q: &Question, no_ask: &mut bool, actions: &mut Vec
             return;
         }
         if let QuestionKind::Permission { allow_always, .. } = &q.kind {
-            if ui.button("Tillåt en gång").clicked() {
+            if ui.button(tr("Tillåt en gång")).clicked() {
                 actions.push(PanelAction::Permission {
                     id,
                     choice: Choice::Once,
                 });
             }
-            if allow_always.is_some() && ui.button("Tillåt alltid").clicked() {
+            if allow_always.is_some() && ui.button(tr("Tillåt alltid")).clicked() {
                 actions.push(PanelAction::Permission {
                     id,
                     choice: Choice::Always,
                 });
             }
-            if ui.button("Neka").clicked() {
+            if ui.button(tr("Neka")).clicked() {
                 actions.push(PanelAction::Permission {
                     id,
                     choice: Choice::Deny,
@@ -1004,18 +1016,18 @@ fn question_card(ui: &mut Ui, q: &Question, no_ask: &mut bool, actions: &mut Vec
         }
         let build = matches!(q.kind, QuestionKind::Build | QuestionKind::Offer);
         let yes = match q.kind {
-            QuestionKind::Edits => "Gör det",
-            QuestionKind::Build | QuestionKind::Offer => "Bygg",
-            _ => "Ja",
+            QuestionKind::Edits => tr("Gör det"),
+            QuestionKind::Build | QuestionKind::Offer => tr("Bygg"),
+            _ => tr("Ja"),
         };
         if ui.add(design::primary(ui, yes)).clicked() {
             actions.push(PanelAction::Decide { id, yes: true });
         }
-        if ui.button("Nej").clicked() {
+        if ui.button(tr("Nej")).clicked() {
             actions.push(PanelAction::Decide { id, yes: false });
         }
         if build {
-            ui.checkbox(no_ask, "Fråga inte mer i det här samtalet");
+            ui.checkbox(no_ask, tr("Fråga inte mer i det här samtalet"));
         }
     });
 }
@@ -1029,7 +1041,7 @@ fn input(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     let r = ui.add(
         egui::TextEdit::multiline(&mut state.input)
             .id(id)
-            .hint_text("Skriv här. Enter skickar.")
+            .hint_text(tr("Skriv här. Enter skickar."))
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
@@ -1041,13 +1053,13 @@ fn input(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
     if state.tutor {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(!busy, egui::Button::new("Ge mig en ledtråd"))
+                .add_enabled(!busy, egui::Button::new(tr("Ge mig en ledtråd")))
                 .clicked()
             {
                 actions.push(PanelAction::Hint);
             }
             if ui
-                .add_enabled(!busy, egui::Button::new("Rätta min lösning"))
+                .add_enabled(!busy, egui::Button::new(tr("Rätta min lösning")))
                 .clicked()
             {
                 actions.push(PanelAction::Grade);
@@ -1055,11 +1067,11 @@ fn input(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
         });
     }
     ui.horizontal(|ui| {
-        let send = ui.add_enabled(ready, design::primary(ui, "Skicka")).clicked();
+        let send = ui.add_enabled(ready, design::primary(ui, tr("Skicka"))).clicked();
         if (send || enter) && ready {
             actions.push(PanelAction::Send(state.input.trim().to_string()));
         }
-        if busy && ui.button("Stopp").clicked() {
+        if busy && ui.button(tr("Stopp")).clicked() {
             actions.push(PanelAction::Stop);
         }
     });
@@ -1067,10 +1079,10 @@ fn input(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAction>) {
 
 /// Frågan om det bygget som gick fel.
 pub fn failure_question(step: &str, command: &str, error: &str) -> String {
-    format!(
+    trf(format!(
         "Bygget misslyckades. Förklara varför och hur det rättas.\nSteg: {step}\nKommando: {command}\nFel: {}",
         error.trim()
-    )
+    ))
 }
 
 #[cfg(test)]

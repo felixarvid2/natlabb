@@ -1,6 +1,7 @@
 //! Fönstret "Datorer", valet i inspektorn och märkningen på ritytan för labb
 //! som ligger på flera datorer (se `crate::machines`).
 
+use crate::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -37,7 +38,7 @@ impl MachinesWindow {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let mut open = true;
-        egui::Window::new("Datorer")
+        egui::Window::new(tr("Datorer"))
             .open(&mut open)
             .default_width(460.0)
             .default_pos(egui::pos2(260.0, 100.0))
@@ -46,17 +47,17 @@ impl MachinesWindow {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, topo: &mut Topology, in_use: &HashSet<u32>) {
-        ui.label(
+        ui.label(tr(
             "Ett stort labb kan delas på flera datorer. Varje enhet väljer sin dator i panelen till \
              höger, och en kabel mellan två datorer blir en VXLAN-tunnel (UDP-port 14789).",
-        );
-        ui.label(
+        ));
+        ui.label(tr(
             "Den andra datorn nås med din egen ssh-nyckel och sudo utan lösenord, och behöver samma \
              version av Nätlabb.",
-        );
+        ));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label("Den här datorns adress");
+            ui.label(tr("Den här datorns adress"));
             ui.add(
                 egui::TextEdit::singleline(&mut topo.local_address)
                     .hint_text("192.168.1.10")
@@ -70,10 +71,10 @@ impl MachinesWindow {
             let used = in_use.contains(&m.id);
             ui.group(|ui| {
                 egui::Grid::new(("dator", m.id)).num_columns(2).show(ui, |ui| {
-                    ui.label("Namn");
+                    ui.label(tr("Namn"));
                     ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(140.0));
                     ui.end_row();
-                    ui.label("Adress");
+                    ui.label(tr("Adress"));
                     ui.add_enabled(
                         !used,
                         egui::TextEdit::singleline(&mut m.address)
@@ -81,11 +82,11 @@ impl MachinesWindow {
                             .desired_width(140.0),
                     );
                     ui.end_row();
-                    ui.label("ssh-mål");
+                    ui.label(tr("ssh-mål"));
                     ui.add_enabled(
                         !used,
                         egui::TextEdit::singleline(&mut m.ssh)
-                            .hint_text("användare@dator")
+                            .hint_text(tr("användare@dator"))
                             .desired_width(140.0),
                     );
                     ui.end_row();
@@ -96,18 +97,20 @@ impl MachinesWindow {
                     ui.colored_label(ui.visuals().error_fg_color, e);
                 }
                 if used {
-                    ui.weak("Nätet är byggt på datorn: riv det för att ändra adress eller ssh-mål.");
+                    ui.weak(tr(
+                        "Nätet är byggt på datorn: riv det för att ändra adress eller ssh-mål.",
+                    ));
                 }
                 ui.horizontal(|ui| {
                     let busy = self.running.iter().any(|(id, _)| *id == m.id);
                     let ok = !busy && machines::valid_target(&m.ssh).is_ok();
                     if ui
-                        .add_enabled(ok, egui::Button::new("Testa anslutningen"))
+                        .add_enabled(ok, egui::Button::new(tr("Testa anslutningen")))
                         .clicked()
                     {
                         test = Some(m.clone());
                     }
-                    if ui.add_enabled(!used, egui::Button::new("Ta bort")).clicked() {
+                    if ui.add_enabled(!used, egui::Button::new(tr("Ta bort"))).clicked() {
                         remove = Some(m.id);
                     }
                     if busy {
@@ -116,7 +119,7 @@ impl MachinesWindow {
                 });
                 match self.tests.get(&m.id) {
                     Some(Ok(())) => {
-                        ui.label("Svarar, med samma version.");
+                        ui.label(tr("Svarar, med samma version."));
                     }
                     Some(Err(e)) => {
                         ui.colored_label(ui.visuals().error_fg_color, e);
@@ -136,7 +139,7 @@ impl MachinesWindow {
                 }
             }
         }
-        if ui.button("Lägg till dator").clicked() {
+        if ui.button(tr("Lägg till dator")).clicked() {
             add(topo);
         }
     }
@@ -179,16 +182,16 @@ pub fn node_choice(ui: &mut egui::Ui, topo: &mut Topology, id: NodeId) {
         return;
     };
     ui.horizontal(|ui| {
-        ui.label("Dator");
+        ui.label(tr("Dator"));
         let current = n
             .machine
             .and_then(|m| machines.iter().find(|x| x.0 == m))
-            .map_or("Den här datorn", |x| x.1.as_str());
+            .map_or(tr("Den här datorn"), |x| x.1.as_str());
         egui::ComboBox::from_id_salt(("maskin", id))
             .width(140.0)
             .selected_text(current)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut n.machine, None, "Den här datorn");
+                ui.selectable_value(&mut n.machine, None, tr("Den här datorn"));
                 for (m, name) in &machines {
                     ui.selectable_value(&mut n.machine, Some(*m), name);
                 }
@@ -250,7 +253,7 @@ pub fn paint_legend(painter: &Painter, rect: Rect, topo: &Topology, lost: &HashS
     }
     let mut y = rect.min.y + 8.0;
     for m in machines::used_ids(topo).into_iter().filter(|m| *m != LOCAL) {
-        let mut text = format!("Märkt: enheten ligger på {}", machines::name_of(topo, m));
+        let mut text = trf(format!("Märkt: enheten ligger på {}", machines::name_of(topo, m)));
         if lost.contains(&m) {
             text.push_str(" (går inte att nå)");
         }

@@ -19,8 +19,8 @@ impl App {
         if validate::has_errors(&self.problems) {
             self.bottom.tab = Tab::Problems;
             self.message(
-                "Nätet kan inte byggas",
-                "Det finns fel i topologin. Se fliken Problem längst ner, rätta dem och försök igen.",
+                tr("Nätet kan inte byggas"),
+                tr("Det finns fel i topologin. Se fliken Problem längst ner, rätta dem och försök igen."),
             );
             return;
         }
@@ -76,7 +76,9 @@ impl App {
             if self.mode == Mode::Direct
                 && !direct::same_net(self.applied.as_ref().unwrap_or(&Topology::default()), &self.topo)
             {
-                self.toast("Torrkörningen är avslutad. Anslut och tryck F5 för att bygga ritningen.");
+                self.toast(tr(
+                    "Torrkörningen är avslutad. Anslut och tryck F5 för att bygga ritningen.",
+                ));
             }
         }
         self.backend = next;
@@ -94,7 +96,7 @@ impl App {
                 match then {
                     Then::Build => self.build_now(),
                     Then::Teardown => self.teardown_now(),
-                    Then::Nothing => self.toast("Ansluten."),
+                    Then::Nothing => self.toast(tr("Ansluten.")),
                     Then::RunScript(p) => self.run_script_now(p),
                     Then::Discover => self.discover_now(),
                     Then::Install(p) => self.install_now(p),
@@ -104,10 +106,10 @@ impl App {
                 }
             }
             Err(e) => self.message(
-                "Kunde inte få root-behörighet",
-                format!(
+                tr("Kunde inte få root-behörighet"),
+                trf(format!(
                     "{e:#}\n\nStarta programmet med sudo, eller välj pkexec/sudo och se till att du får köra det."
-                ),
+                )),
             ),
         }
     }

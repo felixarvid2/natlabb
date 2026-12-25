@@ -2,6 +2,7 @@
 //! nätets tillstånd (MASTER, BACKUP eller FAULT).
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::model::Node;
 use crate::vrrp::{self, State, VrrpInstance};
 
@@ -11,52 +12,54 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
     if !n.creates_netns() || !(router || n.ns.forwarding || !n.ns.vrrp.is_empty()) {
         return;
     }
-    heading(ui, "Redundant gateway (VRRP)");
+    heading(ui, tr("Redundant gateway (VRRP)"));
     let mut remove = None;
     for (nr, v) in n.ns.vrrp.iter_mut().enumerate() {
         egui::Grid::new(("vrrp_grid", id, nr))
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Gränssnitt");
+                ui.label(tr("Gränssnitt"));
                 dev_combo(ui, ("vrrp_if", id, nr), &mut v.iface, ifaces, 90.0);
                 ui.end_row();
-                ui.label("Virtuell adress");
+                ui.label(tr("Virtuell adress"));
                 ui.add(
                     egui::TextEdit::singleline(&mut v.address)
                         .desired_width(190.0)
                         .hint_text("10.0.0.254/24"),
                 )
                 .on_hover_text(
-                    "IPv4 eller IPv6 (fd00:10::254/64). Datorerna har den som gateway. Dual stack: en adress av varje.",
+                    tr("IPv4 eller IPv6 (fd00:10::254/64). Datorerna har den som gateway. Dual stack: en adress av varje."),
                 );
                 ui.end_row();
                 if let [(ll, _), _] = vrrp::addresses(v)[..] {
-                    ui.label("Länklokal");
+                    ui.label(tr("Länklokal"));
                     ui.label(RichText::new(ll.to_string()).monospace())
-                        .on_hover_text("VRRPv3 kräver en länklokal adress. Den läggs till av sig själv.");
+                        .on_hover_text(tr("VRRPv3 kräver en länklokal adress. Den läggs till av sig själv."));
                     ui.end_row();
                 }
-                ui.label("VRRP-id");
+                ui.label(tr("VRRP-id"));
                 ui.add(egui::DragValue::new(&mut v.vrid).range(1..=255))
-                    .on_hover_text("Samma på alla routrar som delar adressen.");
+                    .on_hover_text(tr("Samma på alla routrar som delar adressen."));
                 ui.end_row();
-                ui.label("Prioritet");
+                ui.label(tr("Prioritet"));
                 ui.add(egui::DragValue::new(&mut v.priority).range(1..=254))
-                    .on_hover_text("Högst blir MASTER.");
+                    .on_hover_text(tr("Högst blir MASTER."));
                 ui.end_row();
-                ui.label("Annonsering (s)");
+                ui.label(tr("Annonsering (s)"));
                 ui.add(super::routing::auto(&mut v.advert, 255, "1"))
-                    .on_hover_text("1 sekund är standard. Samma på alla i gruppen.");
+                    .on_hover_text(tr("1 sekund är standard. Samma på alla i gruppen."));
                 ui.end_row();
-                ui.label("Bevaka");
+                ui.label(tr("Bevaka"));
                 dev_combo(ui, ("vrrp_track", id, nr), &mut v.track, ifaces, 90.0);
                 ui.end_row();
             });
         let mut preempt = !v.nopreempt;
         if ui
-            .checkbox(&mut preempt, "Ta tillbaka rollen")
-            .on_hover_text("Routern med högst prioritet blir MASTER igen när den kommer tillbaka.")
+            .checkbox(&mut preempt, tr("Ta tillbaka rollen"))
+            .on_hover_text(tr(
+                "Routern med högst prioritet blir MASTER igen när den kommer tillbaka.",
+            ))
             .changed()
         {
             v.nopreempt = !preempt;
@@ -64,7 +67,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         if let Err(e) = vrrp::check(v) {
             ui.colored_label(yellow(ui), e);
         }
-        if ui.small_button("Ta bort adressen").clicked() {
+        if ui.small_button(tr("Ta bort adressen")).clicked() {
             remove = Some(nr);
         }
         ui.add_space(4.0);
@@ -73,8 +76,8 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
         n.ns.vrrp.remove(i);
     }
     if ui
-        .button("+ Lägg till virtuell adress")
-        .on_hover_text("Två routrar delar en gateway med keepalived.")
+        .button(tr("+ Lägg till virtuell adress"))
+        .on_hover_text(tr("Två routrar delar en gateway med keepalived."))
         .clicked()
     {
         n.ns.forwarding = true;
@@ -97,12 +100,12 @@ pub(super) fn live_section(
     if !vrrp::enabled(n) {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new("VRRP-status").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("VRRP-status")).strong())
         .id_salt(("vrrp_live", id))
         .default_open(true)
         .show(ui, |ui| {
             if !info.applied {
-                ui.weak("Bygg nätet för att se vem som är MASTER.");
+                ui.weak(tr("Bygg nätet för att se vem som är MASTER."));
                 return;
             }
             let key = format!("vrrp-status:{id:?}");
@@ -114,11 +117,11 @@ pub(super) fn live_section(
             let status = match info.reads.get(&key) {
                 Some(o) if o.error.is_none() => vrrp::parse_status(&o.text, n),
                 Some(_) => {
-                    ui.colored_label(yellow(ui), "Tillståndet gick inte att läsa.");
+                    ui.colored_label(yellow(ui), tr("Tillståndet gick inte att läsa."));
                     return;
                 }
                 None => {
-                    ui.weak("Läser av...");
+                    ui.weak(tr("Läser av..."));
                     return;
                 }
             };
@@ -130,14 +133,14 @@ pub(super) fn live_section(
                         State::Backup => ui.weak(state.label()),
                         State::Fault | State::Stopped => ui.colored_label(yellow(ui), state.label()),
                     };
-                    ui.label(format!("{} på {} (VRRP-id {})", v.address, v.iface, v.vrid));
+                    ui.label(trf(format!("{} på {} (VRRP-id {})", v.address, v.iface, v.vrid)));
                 });
             }
             if status.states.contains(&State::Stopped) {
-                ui.weak("keepalived kör inte. Är paketet keepalived installerat?");
+                ui.weak(tr("keepalived kör inte. Är paketet keepalived installerat?"));
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("Logg").strong());
+            ui.label(RichText::new(tr("Logg")).strong());
             for line in status.log.iter().rev().take(5).rev() {
                 ui.label(RichText::new(line).monospace().size(11.0));
             }

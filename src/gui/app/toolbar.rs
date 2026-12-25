@@ -16,19 +16,21 @@ impl App {
             let dry = self.backend == Backend::DryRun;
             // Läge.
             let mut want = None;
-            let rd = ui.selectable_label(direct, "Bygg direkt").on_hover_text(if dry {
-                "Varje ändring simuleras direkt"
-            } else {
-                "Varje ändring i ritningen byggs på datorn direkt"
-            });
+            let rd = ui
+                .selectable_label(direct, tr("Bygg direkt"))
+                .on_hover_text(if dry {
+                    tr("Varje ändring simuleras direkt")
+                } else {
+                    tr("Varje ändring i ritningen byggs på datorn direkt")
+                });
             self.feat.rects.retain(|(h, _)| *h != Highlight::BuildButton);
             self.feat.rects.push((Highlight::BuildButton, rd.rect));
             if rd.clicked() {
                 want = Some(Mode::Direct);
             }
             if ui
-                .selectable_label(!direct, "Bygg med knappen")
-                .on_hover_text("Ändra fritt och tryck på Bygg när du är klar")
+                .selectable_label(!direct, tr("Bygg med knappen"))
+                .on_hover_text(tr("Ändra fritt och tryck på Bygg när du är klar"))
                 .clicked()
             {
                 want = Some(Mode::Manual);
@@ -38,13 +40,13 @@ impl App {
             }
             ui.separator();
             if !direct {
-                let build = design::primary(ui, "Bygg");
+                let build = design::primary(ui, tr("Bygg"));
                 if ui
                     .add_enabled(idle, build)
                     .on_hover_text(if dry {
-                        "Simulera bygget (F5)"
+                        tr("Simulera bygget (F5)")
                     } else {
-                        "Bygg nätet på riktigt (F5)"
+                        tr("Bygg nätet på riktigt (F5)")
                     })
                     .clicked()
                 {
@@ -54,20 +56,20 @@ impl App {
             if ui
                 .add_enabled(
                     idle && self.applied.is_some(),
-                    egui::Button::new(if direct { "Töm" } else { "Riv" }),
+                    egui::Button::new(if direct { tr("Töm") } else { tr("Riv") }),
                 )
                 .on_hover_text(if dry {
-                    "Ta bort det simulerade nätet"
+                    tr("Ta bort det simulerade nätet")
                 } else {
-                    "Riv det byggda nätet"
+                    tr("Riv det byggda nätet")
                 })
                 .clicked()
             {
                 self.teardown();
             }
             if ui
-                .add_enabled(self.script_job.is_none(), egui::Button::new("Kör skript…"))
-                .on_hover_text("Kör ett eget skript (t.ex. bygg.sh) som root")
+                .add_enabled(self.script_job.is_none(), egui::Button::new(tr("Kör skript…")))
+                .on_hover_text(tr("Kör ett eget skript (t.ex. bygg.sh) som root"))
                 .clicked()
             {
                 self.open_script_dialog();
@@ -79,13 +81,13 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.exec_alive()
                     && ui
-                        .add_enabled(self.connect.is_none(), design::primary(ui, "Anslut"))
+                        .add_enabled(self.connect.is_none(), design::primary(ui, tr("Anslut")))
                         .on_hover_text(if dry {
-                            "Starta en torrkörning utan att ändra datorns nätverk."
+                            tr("Starta en torrkörning utan att ändra datorns nätverk.")
                         } else if direct && self.pending_since.is_some() {
-                            "När du ansluter byggs väntande ändringar direkt."
+                            tr("När du ansluter byggs väntande ändringar direkt.")
                         } else {
-                            "Anslut till hjälpprogrammet för att kunna bygga nätet."
+                            tr("Anslut till hjälpprogrammet för att kunna bygga nätet.")
                         })
                         .clicked()
                 {
@@ -101,24 +103,24 @@ impl App {
                     && self.script_job.is_none();
                 ui.add_enabled_ui(can_switch, |ui| self.backend_picker(ui))
                     .response
-                    .on_disabled_hover_text("Vänta tills den pågående åtgärden är klar.");
+                    .on_disabled_hover_text(tr("Vänta tills den pågående åtgärden är klar."));
                 if !narrow {
-                    ui.label("Rättigheter");
+                    ui.label(tr("Rättigheter"));
                 }
                 ui.separator();
                 let exam = self.acad.win.exam_active();
                 let open = self.prefs.ai_panel;
                 if ui
-                    .add_enabled(!exam, egui::Button::selectable(open, "AI"))
-                    .on_hover_text("AI-assistenten (Ctrl+J)")
-                    .on_disabled_hover_text("Avstängd under provet")
+                    .add_enabled(!exam, egui::Button::selectable(open, tr("AI")))
+                    .on_hover_text(tr("AI-assistenten (Ctrl+J)"))
+                    .on_disabled_hover_text(tr("Avstängd under provet"))
                     .clicked()
                 {
                     self.asst_toggle();
                 }
                 if ui
-                    .button(RichText::new("Azure").color(kind_color(NodeKind::Azure, self.theme())))
-                    .on_hover_text("Logga in i Azure och koppla in dina VM:ar i nätet")
+                    .button(RichText::new(tr("Azure")).color(kind_color(NodeKind::Azure, self.theme())))
+                    .on_hover_text(tr("Logga in i Azure och koppla in dina VM:ar i nätet"))
                     .clicked()
                 {
                     self.az.win.open = true;
@@ -128,7 +130,7 @@ impl App {
                     && let Some(c) = &self.last_change
                 {
                     ui.add(egui::Label::new(RichText::new(c).weak()).truncate())
-                        .on_hover_text(format!("Senaste ändring: {c}"));
+                        .on_hover_text(trf(format!("Senaste ändring: {c}")));
                 }
             });
         });
@@ -144,17 +146,17 @@ impl App {
             (Some(r), _) => (
                 format!(
                     "{}… {}/{}",
-                    if r.build { "Bygger" } else { "River" },
+                    if r.build { tr("Bygger") } else { tr("River") },
                     r.done.min(r.total),
                     r.total
                 ),
                 amber(dark),
             ),
-            (None, _) if self.script_job.is_some() => ("Kör skript…".to_owned(), amber(dark)),
-            (None, None) => ("Inte byggt".to_owned(), ui.visuals().weak_text_color()),
-            (None, Some(_)) if changed_since_build => ("Ändrat sedan bygget".to_owned(), amber(dark)),
-            (None, Some(_)) if self.backend == Backend::DryRun => ("Simulerat".to_owned(), amber(dark)),
-            (None, Some(_)) => ("Byggt".to_owned(), green(dark)),
+            (None, _) if self.script_job.is_some() => (tr("Kör skript…").to_owned(), amber(dark)),
+            (None, None) => (tr("Inte byggt").to_owned(), ui.visuals().weak_text_color()),
+            (None, Some(_)) if changed_since_build => (tr("Ändrat sedan bygget").to_owned(), amber(dark)),
+            (None, Some(_)) if self.backend == Backend::DryRun => (tr("Simulerat").to_owned(), amber(dark)),
+            (None, Some(_)) => (tr("Byggt").to_owned(), green(dark)),
         };
         let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
         ui.painter().circle_filled(dot.center(), 4.0, color);
@@ -162,7 +164,7 @@ impl App {
         if self.script_job.is_some() {
             response.on_hover_text(&self.bottom.script_name);
         } else if self.backend != Backend::DryRun && self.applied.is_some() && self.mode == Mode::Manual {
-            response.on_hover_text("Nätet finns kvar tills du river det.");
+            response.on_hover_text(tr("Nätet finns kvar tills du river det."));
         }
         if let Some(r) = &self.running
             && ui.available_width() > 465.0
@@ -182,7 +184,7 @@ impl App {
                 }
             })
             .response
-            .on_hover_text("Rättigheter för att bygga nätet");
+            .on_hover_text(tr("Rättigheter för att bygga nätet"));
         if next != self.backend {
             self.change_backend(next);
         }
@@ -190,7 +192,7 @@ impl App {
 
     pub(super) fn tools_panel(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme();
-        ui.label(RichText::new("Verktyg").strong().size(16.0));
+        ui.label(RichText::new(tr("Verktyg")).strong().size(16.0));
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -220,10 +222,10 @@ impl App {
                     egui::TextEdit::singleline(&mut self.tool_search)
                         .desired_width(width)
                         .margin(egui::Margin::symmetric(8, 6))
-                        .hint_text("Sök enhet eller tjänst…"),
+                        .hint_text(tr("Sök enhet eller tjänst…")),
                 )
                 .changed();
-            if !self.tool_search.is_empty() && ui.button("×").on_hover_text("Rensa sökning").clicked() {
+            if !self.tool_search.is_empty() && ui.button("×").on_hover_text(tr("Rensa sökning")).clicked() {
                 self.tool_search.clear();
                 reset_scroll = true;
             }
@@ -242,8 +244,8 @@ impl App {
             let devices = NodeKind::ALL.map(Tool::Place);
             let presets = Appliance::ALL.map(Tool::PlaceAppliance);
             for (heading, tools) in [
-                ("Enheter", devices.as_slice()),
-                ("Förinställningar", presets.as_slice()),
+                (tr("Enheter"), devices.as_slice()),
+                (tr("Förinställningar"), presets.as_slice()),
             ] {
                 let mut first = true;
                 for &tool in tools {
@@ -269,7 +271,7 @@ impl App {
             }
             if !found {
                 ui.add_space(10.0);
-                ui.weak("Ingen enhet matchar sökningen.");
+                ui.weak(tr("Ingen enhet matchar sökningen."));
             }
         });
     }
@@ -278,11 +280,15 @@ impl App {
 fn tool_text(tool: Tool) -> (&'static str, &'static str, &'static str) {
     match tool {
         Tool::Select => (
-            "Markera",
+            tr("Markera"),
             "",
-            "Klicka för att markera, dra för att flytta. Högerklicka för fler val.",
+            tr("Klicka för att markera, dra för att flytta. Högerklicka för fler val."),
         ),
-        Tool::Cable => ("Kabel", "", "Klicka på två enheter för att koppla ihop dem."),
+        Tool::Cable => (
+            tr("Kabel"),
+            "",
+            tr("Klicka på två enheter för att koppla ihop dem."),
+        ),
         Tool::Place(k) => {
             let (sub, tip) = features::kind_help(k);
             (k.label(), sub, tip)

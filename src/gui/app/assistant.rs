@@ -109,7 +109,7 @@ fn host(tx: Sender<Msg>, generation: u64, ctx: egui::Context) -> Host {
 fn try_system_agent(ctx: egui::Context) -> Result<String, String> {
     let (tx, rx) = channel();
     let refuse: Host = Arc::new(|_| ToolReply {
-        response: answer(false, "Bara ett anslutningsprov."),
+        response: answer(false, tr("Bara ett anslutningsprov.")),
         secrets: Vec::new(),
     });
     let _engine = Engine::start(EngineSpec::System, Arc::new(Tools::new(refuse)), move |e| {
@@ -120,12 +120,12 @@ fn try_system_agent(ctx: egui::Context) -> Result<String, String> {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(EngineEvent::SessionStarted { .. }) => {
                 ctx.request_repaint();
-                return Ok("Anslutningen till systemagenten fungerar.".into());
+                return Ok(tr("Anslutningen till systemagenten fungerar.").into());
             }
             Ok(EngineEvent::Disconnected(reason)) => return Err(reason),
             Ok(_) => {}
-            Err(RecvTimeoutError::Timeout) => return Err("Systemagenten svarar inte.".into()),
-            Err(RecvTimeoutError::Disconnected) => return Err("Anslutningen bröts.".into()),
+            Err(RecvTimeoutError::Timeout) => return Err(tr("Systemagenten svarar inte.").into()),
+            Err(RecvTimeoutError::Disconnected) => return Err(tr("Anslutningen bröts.").into()),
         }
     }
 }
@@ -152,7 +152,7 @@ impl App {
 
     pub(super) fn asst_toggle(&mut self) {
         if !self.prefs.ai_panel && self.acad.win.exam_active() {
-            self.toast("Assistenten är avstängd under provet.");
+            self.toast(tr("Assistenten är avstängd under provet."));
             return;
         }
         self.prefs.ai_panel = !self.prefs.ai_panel;
@@ -162,7 +162,7 @@ impl App {
     /// "Fråga AI:n": fyller i textfältet. Inget skickas förrän användaren trycker.
     pub(super) fn ask_ai(&mut self, text: &str) {
         if self.acad.win.exam_active() {
-            self.toast("Assistenten är avstängd under provet.");
+            self.toast(tr("Assistenten är avstängd under provet."));
             return;
         }
         self.asst_load();
@@ -172,7 +172,7 @@ impl App {
             Ok(r) => mask::text(text, &secrets, &r),
             // Utan sekretessregler fylls ingenting i.
             Err(e) => {
-                self.toast(format!("Sekretessreglerna går inte att läsa: {e}"));
+                self.toast(trf(format!("Sekretessreglerna går inte att läsa: {e}")));
                 return;
             }
         };
@@ -274,10 +274,10 @@ impl App {
                 let level = (self.asst.panel.hint_level + 1).min(3);
                 if !self.asst.panel.conv.busy() {
                     self.asst.panel.hint_level = level;
-                    self.asst_send_as(ctx, "Ge mig en ledtråd", &tutor::hint_prompt(level));
+                    self.asst_send_as(ctx, tr("Ge mig en ledtråd"), &tutor::hint_prompt(level));
                 }
             }
-            PanelAction::Grade => self.asst_send_as(ctx, "Rätta min lösning", tutor::GRADE_PROMPT),
+            PanelAction::Grade => self.asst_send_as(ctx, tr("Rätta min lösning"), tutor::GRADE_PROMPT),
         }
     }
 
@@ -325,7 +325,7 @@ impl App {
             self.asst_drop_engine();
             if !self.asst.panel.conv.entries.is_empty() {
                 self.asst.panel.conv.entries.push(crate::assistant::Entry::Note(
-                    "Ny AI: den minns inte det som står ovanför.".into(),
+                    tr("Ny AI: den minns inte det som står ovanför.").into(),
                 ));
             }
         }
@@ -361,9 +361,9 @@ impl App {
                 form.keys = k;
                 form.key.clear();
                 form.status = Some(Ok(if save {
-                    "Nyckeln är sparad.".into()
+                    tr("Nyckeln är sparad.").into()
                 } else {
-                    "Nyckeln är borttagen.".into()
+                    tr("Nyckeln är borttagen.").into()
                 }));
                 self.asst_drop_engine();
             }
@@ -407,8 +407,12 @@ impl App {
         std::thread::spawn(move || {
             let r = match direct {
                 None => try_system_agent(ctx.clone()),
-                Some((p, key)) => api::models(&p, key.as_deref())
-                    .map(|m| format!("Anslutningen fungerar. Tjänsten har {} modeller.", m.len())),
+                Some((p, key)) => api::models(&p, key.as_deref()).map(|m| {
+                    trf(format!(
+                        "Anslutningen fungerar. Tjänsten har {} modeller.",
+                        m.len()
+                    ))
+                }),
             };
             let _ = tx.send(Msg::Tested(generation, r));
             ctx.request_repaint();
@@ -616,7 +620,7 @@ impl App {
                 let (edits, reason) = match pending.request.clone() {
                     Request::Edit { edits } => (edits, String::new()),
                     Request::ProposeEdits { edits, reason } => (edits, reason),
-                    _ => return pending.reply(answer(false, "Okänd förfrågan.")),
+                    _ => return pending.reply(answer(false, tr("Okänd förfrågan."))),
                 };
                 if gate == Gate::Apply {
                     return self.asst_apply(pending, &edits, &reason);
@@ -625,10 +629,10 @@ impl App {
                 match try_edits(&self.topo, &edits) {
                     Ok((_, mut lines)) => {
                         if !reason.is_empty() {
-                            lines.insert(0, format!("Därför: {reason}"));
+                            lines.insert(0, trf(format!("Därför: {reason}")));
                         }
                         let id = self.asst.panel.conv.push_question(
-                            "Göra de här ändringarna?".into(),
+                            tr("Göra de här ändringarna?").into(),
                             lines,
                             QuestionKind::Edits,
                         );
@@ -652,7 +656,7 @@ impl App {
     fn asst_confirm(&mut self, pending: Pending, kind: QuestionKind, title: String) {
         let build = kind == QuestionKind::Build;
         if build && self.asst_built() {
-            return pending.reply(answer(true, "Redan byggt."));
+            return pending.reply(answer(true, tr("Redan byggt.")));
         }
         if build {
             let open = self.asst.waiting.iter_mut().find_map(|(id, w)| match w {
@@ -672,21 +676,21 @@ impl App {
         }
         let mut detail = Vec::new();
         match &pending.request {
-            Request::Build => detail.push(format!(
+            Request::Build => detail.push(trf(format!(
                 "{} enheter och {} kablar. Riskfyllda ändringar granskas som vanligt innan de körs.",
                 self.topo.nodes.len(),
                 self.topo.links.len()
-            )),
-            Request::Teardown => detail.push("Allt som byggts tas bort. Ritningen finns kvar.".into()),
-            Request::FaultTest { mellan, sekunder, .. } => detail.push(format!(
+            ))),
+            Request::Teardown => detail.push(tr("Allt som byggts tas bort. Ritningen finns kvar.").into()),
+            Request::FaultTest { mellan, sekunder, .. } => detail.push(trf(format!(
                 "Felet är kvar i {} s medan {} mäts, och återställs sedan.",
                 sekunder.unwrap_or(crate::faulttest::DEFAULT_SECS),
                 mellan.join(" och ")
-            )),
+            ))),
             _ => {}
         }
         if self.backend == Backend::DryRun {
-            detail.push("Torrkörning: datorns nätverk påverkas inte.".into());
+            detail.push(tr("Torrkörning: datorns nätverk påverkas inte.").into());
         }
         let id = self.asst.panel.conv.push_question(title, detail, kind);
         let waiting = if build {
@@ -709,10 +713,11 @@ impl App {
         self.last_edit = None;
         self.want_fit = true;
         if !reason.is_empty() {
-            self.bottom.push_log(format!("AI: {reason}"), LogStatus::Info);
+            self.bottom
+                .push_log(trf(format!("AI: {reason}")), LogStatus::Info);
         }
         for l in &lines {
-            self.bottom.push_log(format!("AI: {l}"), LogStatus::Info);
+            self.bottom.push_log(trf(format!("AI: {l}")), LogStatus::Info);
         }
         let id = self.asst.panel.conv.push_changes(lines.clone());
         let changes_net = !direct::same_net(&before, &self.topo);
@@ -720,7 +725,7 @@ impl App {
         let note = if self.mode != Mode::Direct {
             NOT_BUILT
         } else if self.asst.panel.build_no_ask {
-            "Ritningen byggs automatiskt."
+            tr("Ritningen byggs automatiskt.")
         } else if changes_net {
             self.asst.hold_build = true;
             self.asst.offer_build = true;
@@ -736,15 +741,15 @@ impl App {
             return;
         }
         let id = self.asst.panel.conv.push_question(
-            "Bygga ändringarna?".into(),
-            vec!["Läget Bygg direkt är på, men assistenten bygger aldrig utan att fråga.".into()],
+            tr("Bygga ändringarna?").into(),
+            vec![tr("Läget Bygg direkt är på, men assistenten bygger aldrig utan att fråga.").into()],
             QuestionKind::Offer,
         );
         self.asst.waiting.insert(id, Waiting::Build(Vec::new()));
     }
 
     fn asst_decide(&mut self, id: u64, yes: bool) {
-        let word = if yes { "Ja" } else { "Nej" };
+        let word = if yes { tr("Ja") } else { tr("Nej") };
         if self.asst.panel.conv.close_question(id, word).is_none() {
             return;
         }
@@ -757,14 +762,14 @@ impl App {
                 if yes {
                     self.asst_apply(pending, &edits, &reason);
                 } else {
-                    pending.reply(answer(false, "Användaren sa nej."));
+                    pending.reply(answer(false, tr("Användaren sa nej.")));
                 }
             }
             Some(Waiting::Build(list)) => {
                 if !yes {
                     self.asst.panel.build_no_ask = false;
                     for p in list {
-                        p.reply(answer(false, "Användaren sa nej."));
+                        p.reply(answer(false, tr("Användaren sa nej.")));
                     }
                     return;
                 }
@@ -785,7 +790,7 @@ impl App {
                 if yes {
                     self.serve_request(pending);
                 } else {
-                    pending.reply(answer(false, "Användaren sa nej."));
+                    pending.reply(answer(false, tr("Användaren sa nej.")));
                 }
             }
             None => {}
@@ -798,7 +803,9 @@ impl App {
             return;
         };
         if self.topo != *after || self.undo.last() != Some(before) {
-            self.toast("Ritningen har ändrats sedan dess. Ångra steg för steg med Ctrl+Z.");
+            self.toast(tr(
+                "Ritningen har ändrats sedan dess. Ångra steg för steg med Ctrl+Z.",
+            ));
             return;
         }
         let built = |t: &Topology| direct::same_net(&self.applied.clone().unwrap_or_default(), t);
@@ -829,7 +836,7 @@ impl App {
             .iter()
             .find_map(|(id, w)| matches!(w, Waiting::Build(list) if list.is_empty()).then_some(*id));
         if let Some(id) = offer {
-            self.asst.panel.conv.close_question(id, "Ändringen ångrades");
+            self.asst.panel.conv.close_question(id, tr("Ändringen ångrades"));
             self.asst.waiting.remove(&id);
         }
     }
@@ -842,7 +849,7 @@ fn try_edits(topo: &Topology, edits: &[Edit]) -> Result<(Topology, Vec<String>),
     for (i, e) in edits.iter().enumerate() {
         lines.push(
             control::apply_edit(&mut t, e)
-                .map_err(|er| format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1))?,
+                .map_err(|er| trf(format!("Ändring {} misslyckades: {er:#}. Inget ändrades.", i + 1)))?,
         );
     }
     Ok((t, lines))

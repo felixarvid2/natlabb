@@ -218,7 +218,11 @@ fn first_language(used_before: bool) -> Language {
     if let Some(l) = i18n::saved() {
         return l;
     }
-    let l = if used_before { Language::Svenska } else { Language::System };
+    let l = if used_before {
+        Language::Svenska
+    } else {
+        Language::System
+    };
     if !cfg!(test) {
         let _ = i18n::save(l);
     }
@@ -349,10 +353,11 @@ impl App {
         };
         if gone {
             app.bottom.push_log(
-                "Datorn har startats om sedan nätet byggdes, så det finns inte kvar. Bygg det igen.".into(),
+                tr("Datorn har startats om sedan nätet byggdes, så det finns inte kvar. Bygg det igen.")
+                    .into(),
                 LogStatus::Info,
             );
-            app.toast("Datorn har startats om, så nätet behöver byggas igen.");
+            app.toast(tr("Datorn har startats om, så nätet behöver byggas igen."));
         }
         if auto_connect {
             app.connect = Some((Then::Nothing, 0));
@@ -383,10 +388,10 @@ impl App {
 
     pub(super) fn title(&self) -> String {
         let n = if self.topo.name.trim().is_empty() {
-            "namnlös"
+            tr("namnlös")
         } else {
             self.topo.name.trim()
         };
-        format!("Nätlabb – {n}{}", if self.dirty { " *" } else { "" })
+        trf(format!("Nätlabb – {n}{}", if self.dirty { " *" } else { "" }))
     }
 }

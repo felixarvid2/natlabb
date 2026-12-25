@@ -4,6 +4,7 @@
 //! Panelen läser inget själv. Den ber appen läsa (`InspectorAction::Read`) så länge en
 //! sektion är öppen, och visar det som kommit tillbaka (`InspectorInfo::reads`).
 
+use crate::i18n::{tr, trf};
 use std::net::Ipv4Addr;
 
 use super::*;
@@ -53,7 +54,7 @@ pub(super) fn netem_status(
         return;
     }
     ui.add_space(4.0);
-    ui.label(RichText::new("Läge just nu").italics());
+    ui.label(RichText::new(tr("Läge just nu")).italics());
     let queued = |p: &crate::model::Placement| {
         [(&l.a, &l.b), (&l.b, &l.a)]
             .iter()
@@ -73,9 +74,9 @@ pub(super) fn netem_status(
             3_000,
         );
         let text = match info.reads.get(&key) {
-            None => "läser ...".to_string(),
-            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
-            Some(o) => crate::netem::parse_show(&o.text).unwrap_or_else(|| "ingen netem-kö".into()),
+            None => tr("läser ...").to_string(),
+            Some(o) if o.error.is_some() => tr("gick inte att läsa").to_string(),
+            Some(o) => crate::netem::parse_show(&o.text).unwrap_or_else(|| tr("ingen netem-kö").into()),
         };
         ui.weak(format!("{} {}: {text}", ns.unwrap_or("datorn"), p.ifname));
     }
@@ -95,7 +96,7 @@ pub(super) fn bond_status(
     if !info.applied {
         return;
     }
-    ui.label(RichText::new("Bondet just nu").italics());
+    ui.label(RichText::new(tr("Bondet just nu")).italics());
     let mut ports = g.second.is_some() && g.mode == crate::bond::BondMode::ActiveBackup;
     for part in crate::bond::parts(topo, &g) {
         let node = part.node;
@@ -116,8 +117,8 @@ pub(super) fn bond_status(
         let key = format!("bond:{}", argv.join(" "));
         want(actions, key.clone(), argv, 2_000);
         let text = match info.reads.get(&key) {
-            None => "läser ...".to_string(),
-            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
+            None => tr("läser ...").to_string(),
+            Some(o) if o.error.is_some() => tr("gick inte att läsa").to_string(),
             Some(o) => {
                 let members = if ovs {
                     crate::bond::parse_ovs(&o.text)
@@ -125,11 +126,11 @@ pub(super) fn bond_status(
                     crate::bond::parse_links(&o.text, &name)
                 };
                 if members.is_empty() {
-                    "bondet finns inte".to_string()
+                    tr("bondet finns inte").to_string()
                 } else {
                     members
                         .iter()
-                        .map(|m| format!("{} {}", m.name, if m.active { "aktiv" } else { "inte aktiv" }))
+                        .map(|m| format!("{} {}", m.name, if m.active { "aktiv" } else { tr("inte aktiv") }))
                         .collect::<Vec<_>>()
                         .join(", ")
                 }
@@ -163,11 +164,11 @@ fn dual_ports(
             })
             .collect();
         let text = match info.reads.get(&key) {
-            None => "läser ...".to_string(),
-            Some(o) if o.error.is_some() => "gick inte att läsa".to_string(),
+            None => tr("läser ...").to_string(),
+            Some(o) if o.error.is_some() => tr("gick inte att läsa").to_string(),
             Some(o) => crate::bond::parse_ports(&o.text, &names)
                 .iter()
-                .map(|(p, up)| format!("{p} {}", if *up { "har länk" } else { "ingen länk" }))
+                .map(|(p, up)| format!("{p} {}", if *up { tr("har länk") } else { tr("ingen länk") }))
                 .collect::<Vec<_>>()
                 .join(", "),
         };
@@ -273,7 +274,7 @@ fn live_table<T: Clone + Default + Send + Sync + 'static, E>(
             && let Some(o) = info.reads.get(&key)
         {
             if let Some(e) = &o.error {
-                ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                ui.colored_label(red(ui), trf(format!("Det gick inte att läsa av: {e}")));
                 tab.fed = Some(tab.generation);
             } else {
                 match parse(&o.text) {
@@ -307,7 +308,7 @@ pub(super) fn tables_section(
         return;
     }
     let ns = topo.node_ns(id);
-    egui::CollapsingHeader::new(RichText::new("Routingtabell").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("Routingtabell")).strong())
         .id_salt(("rt", id))
         .show(ui, |ui| {
             if !info.applied {
@@ -316,7 +317,9 @@ pub(super) fn tables_section(
                 t.set_data(crate::pathtrace::model_routes(topo, id));
                 ui.push_id(tid, |ui| t.ui_model(ui));
                 ui.data_mut(|d| d.insert_temp(tid, t));
-                ui.weak("Enligt ritningen. Bygg nätet för att se den riktiga tabellen.");
+                ui.weak(tr(
+                    "Enligt ritningen. Bygg nätet för att se den riktiga tabellen.",
+                ));
                 return;
             }
             live_table::<RouteTable, _>(
@@ -333,9 +336,9 @@ pub(super) fn tables_section(
                 },
                 |t, ui, built| t.ui(ui, built).refresh,
             );
-            ui.weak("Så ser tabellen ut i datorn just nu.");
+            ui.weak(tr("Så ser tabellen ut i datorn just nu."));
         });
-    egui::CollapsingHeader::new(RichText::new("ARP-tabell").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("ARP-tabell")).strong())
         .id_salt(("arp", id))
         .show(ui, |ui| {
             live_table::<NeighTable, _>(
@@ -349,7 +352,9 @@ pub(super) fn tables_section(
                 |t, r| t.set_data(r),
                 |t, ui, built| t.ui(ui, built).refresh,
             );
-            ui.weak("ARP kopplar en IP-adress till en MAC-adress. Så vet enheten vem den ska skicka till.");
+            ui.weak(tr(
+                "ARP kopplar en IP-adress till en MAC-adress. Så vet enheten vem den ska skicka till.",
+            ));
         });
 }
 
@@ -366,17 +371,17 @@ pub(super) fn nat_section(
         return;
     }
     let Some(ns) = n.netns() else { return };
-    egui::CollapsingHeader::new(RichText::new("NAT-tabell").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("NAT-tabell")).strong())
         .id_salt(("nat_live", id))
         .show(ui, |ui| {
             if !info.applied {
-                ui.weak("Bygg nätet för att se NAT-reglerna och förbindelserna.");
+                ui.weak(tr("Bygg nätet för att se NAT-reglerna och förbindelserna."));
                 return;
             }
-            ui.weak(
+            ui.weak(tr(
                 "Tabellen natlabb i routerns namnrymd och förbindelserna genom den. Den \
                  privata adressen ligger bakom routern och den maskerade är den andra sidan ser.",
-            );
+            ));
 
             // IPv6 har en egen tabell och en egen lista över förbindelser.
             let v6 = topo.ipv6_on(id) && !nat::script6(n).is_empty();
@@ -384,10 +389,10 @@ pub(super) fn nat_section(
             if v6 {
                 family(ui, id, info, actions, ns, true, true);
             }
-            ui.weak(
+            ui.weak(tr(
                 "Förbindelserna läses med conntrack. En tom maskerad adress betyder att \
                  förbindelsen inte är NAT:ad (än).",
-            );
+            ));
         });
 }
 
@@ -401,10 +406,10 @@ fn family(
     v6: bool,
     split: bool,
 ) {
-    let (tag, label) = if v6 { ("6", " (IPv6)") } else { ("", "") };
+    let (tag, label) = if v6 { ("6", tr(" (IPv6)")) } else { ("", "") };
     // Reglerna, per kedja.
     ui.add_space(4.0);
-    ui.label(RichText::new(format!("Regler per kedja{label}")).strong());
+    ui.label(RichText::new(trf(format!("Regler per kedja{label}"))).strong());
     let key = format!("nat-rules{tag}:{id:?}");
     let argv = if v6 {
         nat::rules6_argv(ns)
@@ -415,19 +420,19 @@ fn family(
     match info.reads.get(&key) {
         Some(o) => match &o.error {
             Some(e) => {
-                ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                ui.colored_label(red(ui), trf(format!("Det gick inte att läsa av: {e}")));
             }
             None => {
                 let chains = nat::parse_table(&o.text);
                 if chains.is_empty() {
-                    ui.weak("Tabellen natlabb finns inte.");
+                    ui.weak(tr("Tabellen natlabb finns inte."));
                 } else {
                     egui::Grid::new(("nat_rules", id, v6))
                         .striped(true)
                         .spacing([10.0, 2.0])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Kedja").weak().small());
-                            ui.label(RichText::new("Regler").weak().small());
+                            ui.label(RichText::new(tr("Kedja")).weak().small());
+                            ui.label(RichText::new(tr("Regler")).weak().small());
                             ui.end_row();
                             for c in &chains {
                                 ui.vertical(|ui| {
@@ -438,7 +443,7 @@ fn family(
                                 });
                                 ui.vertical(|ui| {
                                     if c.rules.is_empty() {
-                                        ui.weak("Inga regler.");
+                                        ui.weak(tr("Inga regler."));
                                     } else {
                                         for r in &c.rules {
                                             ui.label(mono(r));
@@ -458,7 +463,7 @@ fn family(
 
     // Förbindelserna.
     ui.add_space(6.0);
-    ui.label(RichText::new(format!("Aktiva förbindelser{label}")).strong());
+    ui.label(RichText::new(trf(format!("Aktiva förbindelser{label}"))).strong());
     let key = format!("nat-conn{tag}:{id:?}");
     let argv = if v6 {
         nat::conntrack6_argv(ns)
@@ -469,14 +474,14 @@ fn family(
     match info.reads.get(&key) {
         Some(o) => match &o.error {
             Some(e) => {
-                ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                ui.colored_label(red(ui), trf(format!("Det gick inte att läsa av: {e}")));
             }
             None => {
                 let mut conns = nat::parse_conntrack(&o.text);
                 // Har IPv6 en egen lista tas IPv6 inte med i den första.
                 conns.retain(|c| !split || c.is_v6() == v6);
                 if conns.is_empty() {
-                    ui.weak("Inga aktiva förbindelser.");
+                    ui.weak(tr("Inga aktiva förbindelser."));
                 } else {
                     let rows = conns
                         .iter()
@@ -494,11 +499,11 @@ fn family(
                         ui,
                         ("nat_conn", id, v6),
                         &[
-                            "Protokoll",
-                            "Tillstånd",
-                            "Förbindelse",
-                            "Privat adress",
-                            "Maskerad adress",
+                            tr("Protokoll"),
+                            tr("Tillstånd"),
+                            tr("Förbindelse"),
+                            tr("Privat adress"),
+                            tr("Maskerad adress"),
                         ],
                         rows,
                     );
@@ -517,22 +522,22 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
     {
         return;
     }
-    heading(ui, "Brandvägg (zoner och regler)");
-    ui.weak(
+    heading(ui, tr("Brandvägg (zoner och regler)"));
+    ui.weak(tr(
         "Zonerna delar in gränssnitten. Trafik inifrån en zon som ingen regel matchar får zonens \
          standardpolicy. Reglerna gäller i ordning, och den första som matchar avgör.",
-    );
+    ));
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Zoner").strong());
+    ui.label(RichText::new(tr("Zoner")).strong());
     let mut zdel = None;
     egui::Grid::new(("fw_zones", id))
         .num_columns(4)
         .spacing([6.0, 4.0])
         .show(ui, |ui| {
-            ui.weak("Namn");
-            ui.weak("Gränssnitt");
-            ui.weak("Standardpolicy");
+            ui.weak(tr("Namn"));
+            ui.weak(tr("Gränssnitt"));
+            ui.weak(tr("Standardpolicy"));
             ui.end_row();
             for (i, z) in n.ns.firewall_zones.iter_mut().enumerate() {
                 ui.add(
@@ -551,7 +556,7 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                             );
                             if ui
                                 .small_button("×")
-                                .on_hover_text("Ta bort gränssnittet")
+                                .on_hover_text(tr("Ta bort gränssnittet"))
                                 .clicked()
                             {
                                 del = Some(j);
@@ -561,7 +566,7 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                     if let Some(j) = del {
                         z.ifaces.remove(j);
                     }
-                    if ui.small_button("+ gränssnitt").clicked() {
+                    if ui.small_button(tr("+ gränssnitt")).clicked() {
                         z.ifaces.push(String::new());
                     }
                 });
@@ -573,7 +578,7 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                             ui.selectable_value(&mut z.policy, a, a.label());
                         }
                     });
-                if ui.small_button("×").on_hover_text("Ta bort zonen").clicked() {
+                if ui.small_button("×").on_hover_text(tr("Ta bort zonen")).clicked() {
                     zdel = Some(i);
                 }
                 ui.end_row();
@@ -582,19 +587,21 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
     if let Some(i) = zdel {
         n.ns.firewall_zones.remove(i);
     }
-    if ui.button("+ Lägg till zon").clicked() {
+    if ui.button(tr("+ Lägg till zon")).clicked() {
         n.ns.firewall_zones.push(FirewallZone::default());
     }
 
     ui.add_space(6.0);
-    ui.label(RichText::new("Regler").strong());
-    ui.weak("Tomma fält matchar allt. En port gäller bara TCP och UDP, och 0 betyder alla portar.");
+    ui.label(RichText::new(tr("Regler")).strong());
+    ui.weak(tr(
+        "Tomma fält matchar allt. En port gäller bara TCP och UDP, och 0 betyder alla portar.",
+    ));
     let mut rdel = None;
     for (i, r) in n.ns.firewall_rules.iter_mut().enumerate() {
         ui.group(|ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Regel {}", i + 1)).strong());
-                if ui.small_button("×").on_hover_text("Ta bort regeln").clicked() {
+                ui.label(RichText::new(trf(format!("Regel {}", i + 1))).strong());
+                if ui.small_button("×").on_hover_text(tr("Ta bort regeln")).clicked() {
                     rdel = Some(i);
                 }
             });
@@ -602,35 +609,35 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                 .num_columns(2)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("In");
+                    ui.label(tr("In"));
                     ui.add(
                         egui::TextEdit::singleline(&mut r.in_zone)
                             .desired_width(165.0)
-                            .hint_text("zon eller gränssnitt, tomt = alla"),
+                            .hint_text(tr("zon eller gränssnitt, tomt = alla")),
                     );
                     ui.end_row();
-                    ui.label("Ut");
+                    ui.label(tr("Ut"));
                     ui.add(
                         egui::TextEdit::singleline(&mut r.out_zone)
                             .desired_width(165.0)
-                            .hint_text("zon eller gränssnitt, tomt = alla"),
+                            .hint_text(tr("zon eller gränssnitt, tomt = alla")),
                     );
                     ui.end_row();
-                    ui.label("Källa");
+                    ui.label(tr("Källa"));
                     ui.add(
                         egui::TextEdit::singleline(&mut r.source)
                             .desired_width(165.0)
-                            .hint_text("10.0.0.0/24, tomt = alla"),
+                            .hint_text(tr("10.0.0.0/24, tomt = alla")),
                     );
                     ui.end_row();
-                    ui.label("Mål");
+                    ui.label(tr("Mål"));
                     ui.add(
                         egui::TextEdit::singleline(&mut r.destination)
                             .desired_width(165.0)
-                            .hint_text("10.1.0.10, tomt = alla"),
+                            .hint_text(tr("10.1.0.10, tomt = alla")),
                     );
                     ui.end_row();
-                    ui.label("Protokoll");
+                    ui.label(tr("Protokoll"));
                     egui::ComboBox::from_id_salt(("fw_proto", id, i))
                         .width(70.0)
                         .selected_text(r.proto.label())
@@ -640,17 +647,17 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                             }
                         });
                     ui.end_row();
-                    ui.label("Port");
+                    ui.label(tr("Port"));
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut r.port).range(0..=65535));
                         if r.port == 0 {
                             ui.weak("(alla)");
                         } else if !r.proto.has_ports() {
-                            ui.weak("(bara TCP och UDP)");
+                            ui.weak(tr("(bara TCP och UDP)"));
                         }
                     });
                     ui.end_row();
-                    ui.label("Åtgärd");
+                    ui.label(tr("Åtgärd"));
                     egui::ComboBox::from_id_salt(("fw_action", id, i))
                         .width(70.0)
                         .selected_text(r.action.label())
@@ -660,8 +667,8 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                             }
                         });
                     ui.end_row();
-                    ui.label("Logga");
-                    ui.checkbox(&mut r.log, "Skriv paketen till kärnloggen");
+                    ui.label(tr("Logga"));
+                    ui.checkbox(&mut r.log, tr("Skriv paketen till kärnloggen"));
                     ui.end_row();
                 });
         });
@@ -669,7 +676,7 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
     if let Some(i) = rdel {
         n.ns.firewall_rules.remove(i);
     }
-    if ui.button("+ Lägg till regel").clicked() {
+    if ui.button(tr("+ Lägg till regel")).clicked() {
         n.ns.firewall_rules.push(FirewallRule::default());
     }
 }
@@ -687,31 +694,31 @@ pub(super) fn firewall_live_section(
         return;
     }
     let Some(ns) = n.netns() else { return };
-    egui::CollapsingHeader::new(RichText::new("Brandväggens regler").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("Brandväggens regler")).strong())
         .id_salt(("fw_live", id))
         .show(ui, |ui| {
             if !info.applied {
-                ui.weak("Bygg nätet för att se räknarna och de loggade paketen.");
+                ui.weak(tr("Bygg nätet för att se räknarna och de loggade paketen."));
                 return;
             }
-            ui.weak(
+            ui.weak(tr(
                 "Tabellen natlabb_fw i routerns namnrymd. Räknaren visar hur många paket varje \
                  regel har matchat.",
-            );
+            ));
 
             ui.add_space(4.0);
-            ui.label(RichText::new("Räknare per regel").strong());
+            ui.label(RichText::new(tr("Räknare per regel")).strong());
             let key = format!("fw-count:{id:?}");
             want(actions, key.clone(), firewall::counters_argv(ns), 2_000);
             match info.reads.get(&key) {
                 Some(o) => match &o.error {
                     Some(e) => {
-                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                        ui.colored_label(red(ui), trf(format!("Det gick inte att läsa av: {e}")));
                     }
                     None => {
                         let counters = firewall::parse_counters(&o.text);
                         if counters.is_empty() {
-                            ui.weak("Tabellen natlabb_fw finns inte.");
+                            ui.weak(tr("Tabellen natlabb_fw finns inte."));
                         } else {
                             let rows = counters
                                 .iter()
@@ -720,7 +727,7 @@ pub(super) fn firewall_live_section(
                                         c.nr.checked_sub(1)
                                             .and_then(|i| n.ns.firewall_rules.get(i))
                                             .map(|r| firewall::describe(r, c.nr))
-                                            .unwrap_or_else(|| format!("Regel {}", c.nr));
+                                            .unwrap_or_else(|| trf(format!("Regel {}", c.nr)));
                                     vec![
                                         RichText::new(what),
                                         mono(c.packets.to_string()),
@@ -728,7 +735,12 @@ pub(super) fn firewall_live_section(
                                     ]
                                 })
                                 .collect();
-                            table(ui, ("fw_count", id), &["Regel", "Paket", "Byte"], rows);
+                            table(
+                                ui,
+                                ("fw_count", id),
+                                &[tr("Regel"), tr("Paket"), tr("Byte")],
+                                rows,
+                            );
                         }
                     }
                 },
@@ -738,23 +750,21 @@ pub(super) fn firewall_live_section(
             }
 
             ui.add_space(6.0);
-            ui.label(RichText::new("Senaste loggade paketen").strong());
+            ui.label(RichText::new(tr("Senaste loggade paketen")).strong());
             let key = format!("fw-log:{id:?}");
             want(actions, key.clone(), firewall::log_argv(ns), 5_000);
             match info.reads.get(&key) {
                 Some(o) => match &o.error {
                     Some(e) => {
-                        ui.colored_label(red(ui), format!("Det gick inte att läsa av: {e}"));
+                        ui.colored_label(red(ui), trf(format!("Det gick inte att läsa av: {e}")));
                     }
                     None => {
                         let logs = firewall::parse_log(&o.text);
                         if logs.is_empty() {
-                            ui.weak("Inga loggade paket.");
-                            ui.weak(
-                                "Kärnan skriver bara brandväggsloggar från en namnrymd när \
+                            ui.weak(tr("Inga loggade paket."));
+                            ui.weak(tr("Kärnan skriver bara brandväggsloggar från en namnrymd när \
                                  net.netfilter.nf_log_all_netns är 1 på datorn \
-                                 (sudo sysctl -w net.netfilter.nf_log_all_netns=1).",
-                            );
+                                 (sudo sysctl -w net.netfilter.nf_log_all_netns=1)."));
                         } else {
                             let start = logs.len().saturating_sub(8);
                             egui::ScrollArea::vertical()
@@ -775,7 +785,7 @@ pub(super) fn firewall_live_section(
                     ui.spinner();
                 }
             }
-            ui.weak("Loggade paket skrivs bara för regler med Logga ikryssad.");
+            ui.weak(tr("Loggade paket skrivs bara för regler med Logga ikryssad."));
         });
 }
 
@@ -791,18 +801,18 @@ pub(super) fn stp_section(
     if !info.applied || !n.kind.is_switch() || !n.switch.stp {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new("Spanning tree just nu").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("Spanning tree just nu")).strong())
         .id_salt(("stp", id))
         .default_open(true)
         .show(ui, |ui| {
             let Some(b) = info.stp.get(&n.name) else {
-                ui.weak("Inte avläst än.");
+                ui.weak(tr("Inte avläst än."));
                 return;
             };
             if b.is_root {
-                ui.label("Den här switchen är rot.");
+                ui.label(tr("Den här switchen är rot."));
             } else {
-                ui.label(format!("Rotbrygga: {}", b.root));
+                ui.label(trf(format!("Rotbrygga: {}", b.root)));
             }
             egui::Grid::new(("stp_ports", id))
                 .num_columns(2)
@@ -834,14 +844,14 @@ fn mst_instances(
     let key = format!("mst:{id:?}");
     want(actions, key.clone(), crate::rstpd::show_argv(id), 2_000);
     let Some(o) = info.reads.get(&key) else {
-        ui.weak("Instanserna är inte avlästa än.");
+        ui.weak(tr("Instanserna är inte avlästa än."));
         return;
     };
     for i in crate::rstpd::parse_instances(&o.text) {
         ui.label(if i.is_root {
-            format!("Instans {}: den här switchen är rot.", i.id)
+            trf(format!("Instans {}: den här switchen är rot.", i.id))
         } else {
-            format!("Instans {}: rot {}", i.id, i.root)
+            trf(format!("Instans {}: rot {}", i.id, i.root))
         });
         egui::Grid::new(("mst_ports", id, i.id))
             .num_columns(3)
@@ -873,19 +883,19 @@ pub(super) fn lldp_section(
     if !info.applied || !crate::lldp::applies(n) {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new("LLDP-grannar").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("LLDP-grannar")).strong())
         .id_salt(("lldp", id))
         .default_open(true)
         .show(ui, |ui| {
             let key = format!("lldp:{id:?}");
             want(actions, key.clone(), crate::lldp::show_argv(id), 5_000);
             let Some(o) = info.reads.get(&key) else {
-                ui.weak("Inte avläst än.");
+                ui.weak(tr("Inte avläst än."));
                 return;
             };
             let seen = crate::lldp::parse_neighbors(&o.text);
             let (Some(seen), None) = (seen, &o.error) else {
-                ui.colored_label(red(ui), "Det gick inte att läsa av lldpd.");
+                ui.colored_label(red(ui), tr("Det gick inte att läsa av lldpd."));
                 return;
             };
             egui::Grid::new(("lldp_ports", id))
@@ -901,7 +911,7 @@ pub(super) fn lldp_section(
                 });
             let diff = crate::lldp::compare(topo, id, &seen, &crate::lldp::host_name());
             if diff.is_empty() {
-                ui.label("Stämmer med ritningen.");
+                ui.label(tr("Stämmer med ritningen."));
             }
             for d in diff {
                 ui.colored_label(red(ui), d.text());
@@ -921,7 +931,7 @@ pub(super) fn mac_section(
     if !n.kind.is_switch() {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new("MAC-adresstabell").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("MAC-adresstabell")).strong())
         .id_salt(("fdb", id))
         .default_open(info.applied)
         .show(ui, |ui| {
@@ -936,7 +946,9 @@ pub(super) fn mac_section(
                 |t, r| t.set_data(r),
                 |t, ui, built| t.ui(ui, built).refresh,
             );
-            ui.weak("Switchen skickar bara ramar vidare till porten där MAC-adressen sågs senast.");
+            ui.weak(tr(
+                "Switchen skickar bara ramar vidare till porten där MAC-adressen sågs senast.",
+            ));
         });
 }
 
@@ -954,19 +966,19 @@ pub(super) fn port_security_section(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    heading(ui, "Port security");
+    heading(ui, tr("Port security"));
     let mut on = iface.port_security.is_some();
     if ui
-        .checkbox(&mut on, "Port security på porten")
-        .on_hover_text(
+        .checkbox(&mut on, tr("Port security på porten"))
+        .on_hover_text(tr(
             "Porten får bara använda de tillåtna och de inlärda MAC-adresserna, högst det högsta antalet.",
-        )
+        ))
         .changed()
     {
         iface.port_security = on.then(PortSecurity::default);
     }
     let Some(ps) = iface.port_security.as_mut() else {
-        ui.weak("Porten lär sig alla MAC-adresser som vanligt.");
+        ui.weak(tr("Porten lär sig alla MAC-adresser som vanligt."));
         return;
     };
 
@@ -974,11 +986,11 @@ pub(super) fn port_security_section(
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Högsta antal MAC-adresser");
+            ui.label(tr("Högsta antal MAC-adresser"));
             ui.add(egui::DragValue::new(&mut ps.max_macs).range(1..=4096))
-                .on_hover_text("Statiska och inlärda adresser räknas tillsammans.");
+                .on_hover_text(tr("Statiska och inlärda adresser räknas tillsammans."));
             ui.end_row();
-            ui.label("Vid överträdelse");
+            ui.label(tr("Vid överträdelse"));
             egui::ComboBox::from_id_salt(("ps_action", id, ifname))
                 .selected_text(ps.violation.label())
                 .show_ui(ui, |ui| {
@@ -988,13 +1000,15 @@ pub(super) fn port_security_section(
                 });
             ui.end_row();
             ui.label("");
-            ui.checkbox(&mut ps.sticky, "Sticky (lärda adresser stannar)")
-                .on_hover_text("Utan sticky glöms en inlärd adress efter en stund utan trafik.");
+            ui.checkbox(&mut ps.sticky, tr("Sticky (lärda adresser stannar)"))
+                .on_hover_text(tr(
+                    "Utan sticky glöms en inlärd adress efter en stund utan trafik.",
+                ));
             ui.end_row();
         });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Tillåtna MAC-adresser").strong());
+    ui.label(RichText::new(tr("Tillåtna MAC-adresser")).strong());
     let mut del = None;
     if !ps.allowed.is_empty() {
         egui::Grid::new(("ps_allowed", id, ifname))
@@ -1008,8 +1022,12 @@ pub(super) fn port_security_section(
                             .hint_text("aa:bb:cc:dd:ee:ff"),
                     );
                     if !crate::model::mac_ok(a) {
-                        ui.colored_label(red(ui), "Ogiltig adress.");
-                    } else if ui.small_button("×").on_hover_text("Ta bort adressen").clicked() {
+                        ui.colored_label(red(ui), tr("Ogiltig adress."));
+                    } else if ui
+                        .small_button("×")
+                        .on_hover_text(tr("Ta bort adressen"))
+                        .clicked()
+                    {
                         del = Some(i);
                     } else {
                         ui.label("");
@@ -1021,27 +1039,33 @@ pub(super) fn port_security_section(
     if let Some(i) = del {
         ps.allowed.remove(i);
     }
-    if ui.button("+ Lägg till adress").clicked() {
+    if ui.button(tr("+ Lägg till adress")).clicked() {
         ps.allowed.push(String::new());
     }
     if kind == NodeKind::OvsSwitch {
-        ui.weak("Open vSwitch bygger reglerna som flöden. Överträdelserna räknas i släppregeln.");
+        ui.weak(tr(
+            "Open vSwitch bygger reglerna som flöden. Överträdelserna räknas i släppregeln.",
+        ));
     } else {
-        ui.weak("Linuxbryggan bygger reglerna med nftables. Överträdelserna loggas i kärnloggen.");
+        ui.weak(tr(
+            "Linuxbryggan bygger reglerna med nftables. Överträdelserna loggas i kärnloggen.",
+        ));
     }
     if ps.violation == PortSecurityAction::Shutdown {
-        ui.weak(
+        ui.weak(tr(
             "Vid en överträdelse stänger en vakt av porten. Vakten kontrollerar att porten hör till \
              labbets switch innan den stängs.",
-        );
+        ));
     }
 
     if !info.applied {
-        ui.weak("Bygg nätet för att se inlärda adresser, överträdelser och portens läge.");
+        ui.weak(tr(
+            "Bygg nätet för att se inlärda adresser, överträdelser och portens läge.",
+        ));
         return;
     }
     let Some(index) = index else {
-        ui.weak("Porten har ingen byggd plats i switchen än.");
+        ui.weak(tr("Porten har ingen byggd plats i switchen än."));
         return;
     };
 
@@ -1105,21 +1129,21 @@ pub(super) fn port_security_section(
         .num_columns(2)
         .spacing([8.0, 2.0])
         .show(ui, |ui| {
-            ui.weak("Läge");
+            ui.weak(tr("Läge"));
             match up {
                 Some(true) => ui.label("uppe"),
                 Some(false) => ui.label(RichText::new("nere").color(red(ui))),
-                None => ui.weak("okänt"),
+                None => ui.weak(tr("okänt")),
             };
             ui.end_row();
-            ui.weak("Överträdelser");
+            ui.weak(tr("Överträdelser"));
             ui.label(state.violations.to_string());
             ui.end_row();
         });
     if up == Some(false) && ps.violation == PortSecurityAction::Shutdown {
         ui.colored_label(
             red(ui),
-            "Porten är nere. Om port security stängde av den öppnar Återställ port den igen.",
+            tr("Porten är nere. Om port security stängde av den öppnar Återställ port den igen."),
         );
     }
 
@@ -1137,7 +1161,7 @@ pub(super) fn port_security_section(
         .map(|m| m.mac.as_str())
         .collect();
     ui.add_space(4.0);
-    ui.label(RichText::new("Inlärda adresser").strong());
+    ui.label(RichText::new(tr("Inlärda adresser")).strong());
     let list = |ui: &mut egui::Ui, what: &str, macs: &[&str]| {
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("{what}:"));
@@ -1149,29 +1173,29 @@ pub(super) fn port_security_section(
         });
     };
     ui.horizontal_wrapped(|ui| {
-        ui.weak("Statiska:");
+        ui.weak(tr("Statiska:"));
         if statics.is_empty() {
             ui.label("-");
         } else {
             ui.label(RichText::new(statics.join(", ")).monospace());
         }
     });
-    list(ui, "Sticky", &sticky);
-    list(ui, "Dynamiska", &dynamic);
+    list(ui, tr("Sticky"), &sticky);
+    list(ui, tr("Dynamiska"), &dynamic);
 
     if kind != NodeKind::OvsSwitch {
         ui.add_space(6.0);
-        ui.label(RichText::new("Senaste överträdelserna").strong());
+        ui.label(RichText::new(tr("Senaste överträdelserna")).strong());
         let key = format!("pslog:{id:?}");
         want(actions, key.clone(), vec!["dmesg".into()], 5_000);
         match info.reads.get(&key) {
             Some(o) if o.error.is_some() => {
-                ui.colored_label(red(ui), "Det gick inte att läsa kärnloggen.");
+                ui.colored_label(red(ui), tr("Det gick inte att läsa kärnloggen."));
             }
             Some(o) => {
                 let logs = portsecurity::parse_log(&o.text, ifname);
                 if logs.is_empty() {
-                    ui.weak("Inga överträdelser har loggats.");
+                    ui.weak(tr("Inga överträdelser har loggats."));
                 } else {
                     let start = logs.len().saturating_sub(5);
                     egui::ScrollArea::vertical()
@@ -1192,18 +1216,20 @@ pub(super) fn port_security_section(
             }
         }
     } else {
-        ui.weak(
+        ui.weak(tr(
             "Open vSwitch skriver inte överträdelserna i kärnloggen. Räknaren ovan visar hur \
              många paket som har stoppats.",
-        );
+        ));
     }
 
     ui.add_space(6.0);
     let can = info.applied && !ifname.is_empty();
     if ui
-        .add_enabled(can, egui::Button::new("Återställ port"))
-        .on_hover_text("Tömmer de inlärda adresserna, nollställer överträdelserna och slår på porten igen.")
-        .on_disabled_hover_text("Bygg nätet först.")
+        .add_enabled(can, egui::Button::new(tr("Återställ port")))
+        .on_hover_text(tr(
+            "Tömmer de inlärda adresserna, nollställer överträdelserna och slår på porten igen.",
+        ))
+        .on_disabled_hover_text(tr("Bygg nätet först."))
         .clicked()
     {
         actions.push(InspectorAction::PortSecurityReset {
@@ -1223,12 +1249,12 @@ pub(super) fn services_section(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    heading(ui, "Tjänster");
-    ui.weak(
+    heading(ui, tr("Tjänster"));
+    ui.weak(tr(
         "En tjänst körs inuti enhetens namnrymd, som en webbserver, DNS-server eller \
          lastbalanserare på en egen port. Konfiguration, zoner och loggar ligger under \
          /run/natlabb/svc, utom Bind9:s som ligger under /var/cache/bind/natlabb.",
-    );
+    ));
     let mut del = None;
     let node = n.name.clone();
     let netns = n.netns().map(String::from);
@@ -1238,7 +1264,7 @@ pub(super) fn services_section(
                 .num_columns(2)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("Motor");
+                    ui.label(tr("Motor"));
                     egui::ComboBox::from_id_salt(("svc_engine", id, i))
                         .selected_text(s.engine.label())
                         .show_ui(ui, |ui| {
@@ -1249,13 +1275,13 @@ pub(super) fn services_section(
                     ui.end_row();
 
                     if s.kind == ServiceKind::Mail {
-                        ui.label("Portar");
-                        ui.label("SMTP 25, IMAP 143");
+                        ui.label(tr("Portar"));
+                        ui.label(tr("SMTP 25, IMAP 143"));
                         ui.end_row();
                         return;
                     }
                     if matches!(s.kind, ServiceKind::Fileserver | ServiceKind::Radius) {
-                        ui.label("Port");
+                        ui.label(tr("Port"));
                         ui.label(s.engine.port().to_string());
                         ui.end_row();
                         return;
@@ -1265,9 +1291,9 @@ pub(super) fn services_section(
                         return;
                     }
                     ui.label(if s.kind == ServiceKind::Balancer {
-                        "Frontend-port"
+                        tr("Frontend-port")
                     } else {
-                        "Port"
+                        tr("Port")
                     });
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut s.port).range(0..=65535))
@@ -1290,13 +1316,13 @@ pub(super) fn services_section(
                     balancer_fields(ui, s, id, i, netns.as_deref(), candidates, info, actions)
                 }
                 ServiceKind::Web => {
-                    ui.label("Egen HTML");
+                    ui.label(tr("Egen HTML"));
                     ui.add(
                         egui::TextEdit::multiline(&mut s.page)
                             .font(egui::TextStyle::Monospace)
                             .desired_width(f32::INFINITY)
                             .desired_rows(4)
-                            .hint_text("tomt = en enkel sida med nodens namn och adress"),
+                            .hint_text(tr("tomt = en enkel sida med nodens namn och adress")),
                     );
                 }
                 ServiceKind::Database => database_fields(ui, s, id, i),
@@ -1325,26 +1351,30 @@ pub(super) fn services_section(
                     want(actions, key.clone(), services::check_argv_for(&node, s, i), 2_000);
                     match info.reads.get(&key) {
                         Some(o) if o.error.is_none() => {
-                            ui.colored_label(Color32::from_rgb(80, 200, 110), "kör");
+                            ui.colored_label(Color32::from_rgb(80, 200, 110), tr("kör"));
                         }
                         Some(_) => {
-                            ui.colored_label(red(ui), "kör inte");
+                            ui.colored_label(red(ui), tr("kör inte"));
                         }
                         None => {
-                            ui.weak("Läser av...");
+                            ui.weak(tr("Läser av..."));
                         }
                     }
                 } else {
-                    ui.weak("Bygg nätet för att se om tjänsten kör.");
+                    ui.weak(tr("Bygg nätet för att se om tjänsten kör."));
                 }
                 if ui
-                    .add_enabled(info.applied, egui::Button::new("Starta om"))
-                    .on_hover_text("Stoppar och startar tjänsten")
+                    .add_enabled(info.applied, egui::Button::new(tr("Starta om")))
+                    .on_hover_text(tr("Stoppar och startar tjänsten"))
                     .clicked()
                 {
                     actions.push(InspectorAction::ServiceRestart { node: id, index: i });
                 }
-                if ui.small_button("×").on_hover_text("Ta bort tjänsten").clicked() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text(tr("Ta bort tjänsten"))
+                    .clicked()
+                {
                     del = Some(i);
                 }
             });
@@ -1359,9 +1389,9 @@ pub(super) fn services_section(
             // latest-handshakes`; OpenVPN har ingen sådan lista.
             if crate::vpn::is_wireguard(s) {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Handskakning").strong());
+                    ui.label(RichText::new(tr("Handskakning")).strong());
                     if !info.applied {
-                        ui.weak("Bygg nätet för att se handskakningen.");
+                        ui.weak(tr("Bygg nätet för att se handskakningen."));
                     } else if let Some(ns) = netns.as_deref() {
                         let key = format!("svc-wg:{id:?}:{i}");
                         want(actions, key.clone(), crate::vpn::handshake_argv(ns, s), 2_000);
@@ -1370,20 +1400,22 @@ pub(super) fn services_section(
                                 ui.label(crate::vpn::handshake_text(&o.text, now_secs()));
                             }
                             Some(_) => {
-                                ui.weak("Tunneln är inte uppe.");
+                                ui.weak(tr("Tunneln är inte uppe."));
                             }
                             None => {
-                                ui.weak("Läser av...");
+                                ui.weak(tr("Läser av..."));
                             }
                         }
                     } else {
-                        ui.weak("Noden kör i datorns namnrymd.");
+                        ui.weak(tr("Noden kör i datorns namnrymd."));
                     }
                 });
             } else if crate::vpn::is_openvpn(s) {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Handskakning").strong());
-                    ui.weak("OpenVPN har ingen handskakningslista; läget syns i error.log.");
+                    ui.label(RichText::new(tr("Handskakning")).strong());
+                    ui.weak(tr(
+                        "OpenVPN har ingen handskakningslista; läget syns i error.log.",
+                    ));
                 });
             }
             // IPsec: säkerhetsassociationerna (IKE-SA och CHILD-SA) och
@@ -1405,15 +1437,15 @@ pub(super) fn services_section(
             // Loggarna läses genom hjälpprocessen (under /run/natlabb/svc eller
             // /var/cache/bind/natlabb för Bind9).
             let logs = services::log_paths_for(&n.name, s, i);
-            egui::CollapsingHeader::new("Senaste loggraderna")
+            egui::CollapsingHeader::new(tr("Senaste loggraderna"))
                 .id_salt(("svc_log", id, i))
                 .show(ui, |ui| {
                     if !info.applied {
-                        ui.weak("Nätet är inte byggt.");
+                        ui.weak(tr("Nätet är inte byggt."));
                         return;
                     }
                     if logs.is_empty() {
-                        ui.weak("Tjänsten skriver ingen loggfil.");
+                        ui.weak(tr("Tjänsten skriver ingen loggfil."));
                         return;
                     }
                     for (name, path) in &logs {
@@ -1428,7 +1460,7 @@ pub(super) fn services_section(
                         match info.reads.get(&key) {
                             Some(o) if o.error.is_none() => {
                                 if o.text.trim().is_empty() {
-                                    ui.weak("Tomt än.");
+                                    ui.weak(tr("Tomt än."));
                                 } else {
                                     egui::ScrollArea::vertical()
                                         .id_salt(("svc_log_s", id, i, name))
@@ -1439,7 +1471,7 @@ pub(super) fn services_section(
                                 }
                             }
                             Some(_) => {
-                                ui.weak("Ingen logg än.");
+                                ui.weak(tr("Ingen logg än."));
                             }
                             None => {
                                 ui.spinner();
@@ -1453,12 +1485,12 @@ pub(super) fn services_section(
         n.ns.services.remove(i);
     }
     if n.creates_netns() {
-        ui.menu_button("+ Lägg till tjänst", |ui| {
-            if ui.button("Webbserver").clicked() {
+        ui.menu_button(tr("+ Lägg till tjänst"), |ui| {
+            if ui.button(tr("Webbserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service::default());
             }
-            if ui.button("DNS-server").clicked() {
+            if ui.button(tr("DNS-server")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Dns,
@@ -1466,7 +1498,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("Databasserver").clicked() {
+            if ui.button(tr("Databasserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Database,
@@ -1478,8 +1510,10 @@ pub(super) fn services_section(
                 });
             }
             if ui
-                .button("IPsec")
-                .on_hover_text("En IPsec-tunnel (strongSwan) mot en annan gateway. Slår på vidarebefordran.")
+                .button(tr("IPsec"))
+                .on_hover_text(tr(
+                    "En IPsec-tunnel (strongSwan) mot en annan gateway. Slår på vidarebefordran.",
+                ))
                 .clicked()
             {
                 n.ns.forwarding = true;
@@ -1490,7 +1524,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("E-postserver").clicked() {
+            if ui.button(tr("E-postserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Mail,
@@ -1499,7 +1533,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("Katalogserver").clicked() {
+            if ui.button(tr("Katalogserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Ldap,
@@ -1507,7 +1541,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("Filserver").clicked() {
+            if ui.button(tr("Filserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Fileserver,
@@ -1516,7 +1550,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("RADIUS-server").clicked() {
+            if ui.button(tr("RADIUS-server")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Radius,
@@ -1524,7 +1558,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("Proxyserver").clicked() {
+            if ui.button(tr("Proxyserver")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Proxy,
@@ -1533,8 +1567,8 @@ pub(super) fn services_section(
                 });
             }
             if ui
-                .button("Tidsserver")
-                .on_hover_text("NTP med chrony. Datorns klocka ändras aldrig.")
+                .button(tr("Tidsserver"))
+                .on_hover_text(tr("NTP med chrony. Datorns klocka ändras aldrig."))
                 .clicked()
             {
                 ui.close();
@@ -1545,8 +1579,8 @@ pub(super) fn services_section(
                 });
             }
             if ui
-                .button("Loggserver")
-                .on_hover_text("Syslog med rsyslog på UDP och TCP 514")
+                .button(tr("Loggserver"))
+                .on_hover_text(tr("Syslog med rsyslog på UDP och TCP 514"))
                 .clicked()
             {
                 ui.close();
@@ -1557,8 +1591,8 @@ pub(super) fn services_section(
                 });
             }
             if ui
-                .button("SNMP-agent")
-                .on_hover_text("snmpd, bara läsning")
+                .button(tr("SNMP-agent"))
+                .on_hover_text(tr("snmpd, bara läsning"))
                 .clicked()
             {
                 ui.close();
@@ -1569,8 +1603,8 @@ pub(super) fn services_section(
                 });
             }
             if ui
-                .button("Övervakning")
-                .on_hover_text("Frågar SNMP-agenter och larmar")
+                .button(tr("Övervakning"))
+                .on_hover_text(tr("Frågar SNMP-agenter och larmar"))
                 .clicked()
             {
                 ui.close();
@@ -1580,7 +1614,7 @@ pub(super) fn services_section(
                     ..Service::default()
                 });
             }
-            if ui.button("IDS/IPS").clicked() {
+            if ui.button(tr("IDS/IPS")).clicked() {
                 ui.close();
                 n.ns.services.push(Service {
                     kind: ServiceKind::Ids,
@@ -1605,7 +1639,14 @@ fn data_live(
 ) {
     let mail = dir.ends_with("/brev");
     ui.add_space(4.0);
-    ui.label(RichText::new(if mail { "Sparade brev" } else { "Sparade filer" }).strong());
+    ui.label(
+        RichText::new(if mail {
+            tr("Sparade brev")
+        } else {
+            tr("Sparade filer")
+        })
+        .strong(),
+    );
     ui.label(mono(dir));
     let key = format!("svc-data:{id:?}:{i}");
     want(actions, key.clone(), crate::svcdata::info_argv(dir), 5_000);
@@ -1616,17 +1657,17 @@ fn data_live(
         .map(|o| crate::svcdata::parse(&o.text).into_iter().next());
     match entry {
         Some(Some(e)) => ui.label(e.size()),
-        Some(None) => ui.weak("Inget sparat än."),
-        None => ui.weak("Storleken visas när programmet är anslutet."),
+        Some(None) => ui.weak(tr("Inget sparat än.")),
+        None => ui.weak(tr("Storleken visas när programmet är anslutet.")),
     };
     let label = if mail {
-        "Töm brevlådorna…"
+        tr("Töm brevlådorna…")
     } else {
-        "Töm filerna…"
+        tr("Töm filerna…")
     };
     if ui
         .button(label)
-        .on_hover_text("Finns kvar vid ombyggnad och rivning tills du tömmer här.")
+        .on_hover_text(tr("Finns kvar vid ombyggnad och rivning tills du tömmer här."))
         .clicked()
     {
         actions.push(InspectorAction::DataClear { node: id, index: i });
@@ -1642,36 +1683,38 @@ fn database_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Databas");
+            ui.label(tr("Databas"));
             ui.add(
                 egui::TextEdit::singleline(&mut s.database)
                     .desired_width(150.0)
                     .hint_text("natlabb"),
             )
-            .on_hover_text("Tomt = natlabb");
+            .on_hover_text(tr("Tomt = natlabb"));
             ui.end_row();
-            ui.label("Användare");
+            ui.label(tr("Användare"));
             ui.add(
                 egui::TextEdit::singleline(&mut s.db_user)
                     .desired_width(150.0)
                     .hint_text("natlabb"),
             )
-            .on_hover_text("Tomt = natlabb. Bara gemener, siffror och _");
+            .on_hover_text(tr("Tomt = natlabb. Bara gemener, siffror och _"));
             ui.end_row();
-            ui.label("Lösenord");
+            ui.label(tr("Lösenord"));
             ui.add(
                 egui::TextEdit::singleline(&mut s.db_password)
                     .desired_width(150.0)
                     .password(true)
                     .hint_text("natlabb"),
             )
-            .on_hover_text("Tomt = natlabb");
+            .on_hover_text(tr("Tomt = natlabb"));
             ui.end_row();
         });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Tillåtna nät").strong());
-    ui.weak("Nät som får ansluta till databasen, t.ex. 10.0.0.0/24. Utan nät får bara noden själv ansluta.");
+    ui.label(RichText::new(tr("Tillåtna nät")).strong());
+    ui.weak(tr(
+        "Nät som får ansluta till databasen, t.ex. 10.0.0.0/24. Utan nät får bara noden själv ansluta.",
+    ));
     let mut del = None;
     for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -1680,7 +1723,7 @@ fn database_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                     .desired_width(150.0)
                     .hint_text("10.0.0.0/24"),
             );
-            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Ta bort nätet")).clicked() {
                 del = Some(ni);
             }
         });
@@ -1688,38 +1731,44 @@ fn database_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if let Some(ni) = del {
         s.allowed_networks.remove(ni);
     }
-    if ui.button("+ Lägg till nät").clicked() {
+    if ui.button(tr("+ Lägg till nät")).clicked() {
         s.allowed_networks.push(String::new());
     }
 
     ui.add_space(4.0);
-    ui.label(RichText::new("SQL vid start").strong());
+    ui.label(RichText::new(tr("SQL vid start")).strong());
     ui.add(
         egui::TextEdit::multiline(&mut s.sql)
             .font(egui::TextStyle::Monospace)
             .desired_width(f32::INFINITY)
             .desired_rows(5)
-            .hint_text("CREATE TABLE ..."),
+            .hint_text(tr("CREATE TABLE ...")),
     );
-    ui.weak("Körs mot databasen varje gång servern startar, som användaren.");
+    ui.weak(tr(
+        "Körs mot databasen varje gång servern startar, som användaren.",
+    ));
 }
 
 /// Domänen och brevlådorna för en e-postserver.
 fn mail_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label("Domän");
+        ui.label(tr("Domän"));
         ui.add(
             egui::TextEdit::singleline(&mut s.mail_domain)
                 .desired_width(150.0)
                 .hint_text(crate::mail::DEFAULT_DOMAIN),
         )
-        .on_hover_text("Adresserna blir brevlåda@domän. Lägg en MX-post för domänen i DNS-servern");
+        .on_hover_text(tr(
+            "Adresserna blir brevlåda@domän. Lägg en MX-post för domänen i DNS-servern",
+        ));
     });
     ui.add_space(4.0);
-    ui.label(RichText::new("Brevlådor").strong());
-    account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till brevlåda");
-    ui.weak("Tomt lösenord = natlabb. Breven sparas när nätet byggs om eller rivs.");
+    ui.label(RichText::new(tr("Brevlådor")).strong());
+    account_fields(ui, &mut s.accounts, id, i, false, tr("+ Lägg till brevlåda"));
+    ui.weak(tr(
+        "Tomt lösenord = natlabb. Breven sparas när nätet byggs om eller rivs.",
+    ));
 }
 
 /// En rad per konto: namn, eventuellt fullständigt namn och lösenord.
@@ -1744,16 +1793,16 @@ fn account_fields(
                     ui.add(
                         egui::TextEdit::singleline(&mut a.full_name)
                             .desired_width(130.0)
-                            .hint_text("fullständigt namn"),
+                            .hint_text(tr("fullständigt namn")),
                     );
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut a.password)
                         .desired_width(90.0)
                         .password(true)
-                        .hint_text("lösenord"),
+                        .hint_text(tr("lösenord")),
                 );
-                if ui.small_button("×").on_hover_text("Ta bort").clicked() {
+                if ui.small_button("×").on_hover_text(tr("Ta bort")).clicked() {
                     del = Some(ai);
                 }
             });
@@ -1771,21 +1820,23 @@ fn account_fields(
 fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label("Bas-DN");
+        ui.label(tr("Bas-DN"));
         ui.add(
             egui::TextEdit::singleline(&mut s.base_dn)
                 .desired_width(180.0)
                 .hint_text(crate::ldap::DEFAULT_BASE_DN),
         )
-        .on_hover_text("Roten i katalogen. Bara dc-led, t.ex. dc=skolan,dc=lab");
+        .on_hover_text(tr("Roten i katalogen. Bara dc-led, t.ex. dc=skolan,dc=lab"));
     });
     ui.add_space(4.0);
-    ui.label(RichText::new("Användare").strong());
-    account_fields(ui, &mut s.accounts, id, i, true, "+ Lägg till användare");
-    ui.weak("Inloggning: uid=namn,ou=users och bas-DN. Tomt lösenord = natlabb.");
+    ui.label(RichText::new(tr("Användare")).strong());
+    account_fields(ui, &mut s.accounts, id, i, true, tr("+ Lägg till användare"));
+    ui.weak(tr(
+        "Inloggning: uid=namn,ou=users och bas-DN. Tomt lösenord = natlabb.",
+    ));
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Grupper").strong());
+    ui.label(RichText::new(tr("Grupper")).strong());
     let users: Vec<String> = s
         .accounts
         .iter()
@@ -1811,7 +1862,11 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                         }
                     }
                 }
-                if ui.small_button("×").on_hover_text("Ta bort gruppen").clicked() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text(tr("Ta bort gruppen"))
+                    .clicked()
+                {
                     del = Some(gi);
                 }
             });
@@ -1820,7 +1875,7 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if let Some(gi) = del {
         s.groups.remove(gi);
     }
-    if ui.button("+ Lägg till grupp").clicked() {
+    if ui.button(tr("+ Lägg till grupp")).clicked() {
         s.groups.push(LdapGroup::default());
     }
 }
@@ -1828,20 +1883,24 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
 /// Användare och delad hemlighet för en RADIUS-server.
 fn radius_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
-    ui.label(RichText::new("Användare").strong());
-    account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till användare");
-    ui.weak("Tomt lösenord = natlabb.");
+    ui.label(RichText::new(tr("Användare")).strong());
+    account_fields(ui, &mut s.accounts, id, i, false, tr("+ Lägg till användare"));
+    ui.weak(tr("Tomt lösenord = natlabb."));
     ui.horizontal(|ui| {
-        ui.label("Delad hemlighet");
+        ui.label(tr("Delad hemlighet"));
         ui.add(
             egui::TextEdit::singleline(&mut s.radius_secret)
                 .desired_width(130.0)
                 .password(true)
                 .hint_text(crate::radius::DEFAULT_SECRET),
         )
-        .on_hover_text("Ska vara densamma på switcharna. Bara bokstäver, siffror och . _ -");
+        .on_hover_text(tr(
+            "Ska vara densamma på switcharna. Bara bokstäver, siffror och . _ -",
+        ));
     });
-    ui.weak("Slå på 802.1X på switchens portar och logga in på datorns ände av kabeln.");
+    ui.weak(tr(
+        "Slå på 802.1X på switchens portar och logga in på datorns ände av kabeln.",
+    ));
 }
 
 /// Lägesraderna för 802.1X på en kabelände: portens läge på switchen, eller
@@ -1856,7 +1915,7 @@ pub(super) fn dot1x_status(
     actions: &mut Vec<InspectorAction>,
 ) {
     if !info.applied {
-        ui.weak("Bygg nätet för att se läget för 802.1X.");
+        ui.weak(tr("Bygg nätet för att se läget för 802.1X."));
         return;
     }
     let (key, path, lines) = match (is_port, index) {
@@ -1866,7 +1925,7 @@ pub(super) fn dot1x_status(
             "1",
         ),
         (true, None) => {
-            ui.weak("Porten spärras när nätet byggs om.");
+            ui.weak(tr("Porten spärras när nätet byggs om."));
             return;
         }
         (false, _) => (
@@ -1881,11 +1940,18 @@ pub(super) fn dot1x_status(
         vec!["tail".into(), "-n".into(), lines.into(), path],
         2_000,
     );
-    ui.label(RichText::new(if is_port { "802.1X-läge" } else { "802.1X-logg" }).strong());
+    ui.label(
+        RichText::new(if is_port {
+            tr("802.1X-läge")
+        } else {
+            tr("802.1X-logg")
+        })
+        .strong(),
+    );
     match info.reads.get(&key) {
         Some(o) if o.error.is_none() => ui.label(mono(o.text.trim().to_string())),
-        Some(_) => ui.weak("Ingen inloggning är igång."),
-        None => ui.weak("Läser av..."),
+        Some(_) => ui.weak(tr("Ingen inloggning är igång.")),
+        None => ui.weak(tr("Läser av...")),
     };
 }
 
@@ -1894,13 +1960,13 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     let samba = s.engine == ServiceEngine::Samba;
     if samba {
         ui.add_space(4.0);
-        ui.label(RichText::new("Användare").strong());
-        account_fields(ui, &mut s.accounts, id, i, false, "+ Lägg till användare");
-        ui.weak("Tomt lösenord = natlabb.");
+        ui.label(RichText::new(tr("Användare")).strong());
+        account_fields(ui, &mut s.accounts, id, i, false, tr("+ Lägg till användare"));
+        ui.weak(tr("Tomt lösenord = natlabb."));
     }
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Utdelningar").strong());
+    ui.label(RichText::new(tr("Utdelningar")).strong());
     let users: Vec<String> = s
         .accounts
         .iter()
@@ -1916,7 +1982,7 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                         .desired_width(90.0)
                         .hint_text("namn"),
                 );
-                ui.checkbox(&mut sh.read_only, "bara läsning");
+                ui.checkbox(&mut sh.read_only, tr("bara läsning"));
                 if samba {
                     for u in &users {
                         let mut on = sh.users.contains(u);
@@ -1931,7 +1997,7 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 }
                 if ui
                     .small_button("×")
-                    .on_hover_text("Ta bort utdelningen")
+                    .on_hover_text(tr("Ta bort utdelningen"))
                     .clicked()
                 {
                     del = Some(si);
@@ -1942,18 +2008,20 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if let Some(si) = del {
         s.shares.remove(si);
     }
-    if ui.button("+ Lägg till utdelning").clicked() {
+    if ui.button(tr("+ Lägg till utdelning")).clicked() {
         s.shares.push(Share::default());
     }
     ui.weak(if samba {
-        "Ingen ikryssad användare = alla. Filerna sparas när nätet byggs om eller rivs."
+        tr("Ingen ikryssad användare = alla. Filerna sparas när nätet byggs om eller rivs.")
     } else {
-        "NFS har ingen inloggning. Montera med mount -t nfs4 adress:/namn. Filerna sparas vid ombyggnad."
+        tr("NFS har ingen inloggning. Montera med mount -t nfs4 adress:/namn. Filerna sparas vid ombyggnad.")
     });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Tillåtna nät").strong());
-    ui.weak("Nät som får ansluta, t.ex. 10.0.0.0/24. Utan nät får alla nät ansluta.");
+    ui.label(RichText::new(tr("Tillåtna nät")).strong());
+    ui.weak(tr(
+        "Nät som får ansluta, t.ex. 10.0.0.0/24. Utan nät får alla nät ansluta.",
+    ));
     let mut del = None;
     for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -1962,7 +2030,7 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                     .desired_width(150.0)
                     .hint_text("10.0.0.0/24"),
             );
-            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Ta bort nätet")).clicked() {
                 del = Some(ni);
             }
         });
@@ -1970,7 +2038,7 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if let Some(ni) = del {
         s.allowed_networks.remove(ni);
     }
-    if ui.button("+ Lägg till nät").clicked() {
+    if ui.button(tr("+ Lägg till nät")).clicked() {
         s.allowed_networks.push(String::new());
     }
 }
@@ -1979,8 +2047,10 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
 /// att alla nät får använda proxyn och att inget blockeras.
 fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
     ui.add_space(4.0);
-    ui.label(RichText::new("Tillåtna nät").strong());
-    ui.weak("Nät som får använda proxyn, t.ex. 10.0.0.0/24. Utan nät får alla nät använda den.");
+    ui.label(RichText::new(tr("Tillåtna nät")).strong());
+    ui.weak(tr(
+        "Nät som får använda proxyn, t.ex. 10.0.0.0/24. Utan nät får alla nät använda den.",
+    ));
     let mut del = None;
     for (ni, net) in s.allowed_networks.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -1989,7 +2059,7 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
                     .desired_width(150.0)
                     .hint_text("10.0.0.0/24"),
             );
-            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Ta bort nätet")).clicked() {
                 del = Some(ni);
             }
         });
@@ -1997,13 +2067,15 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
     if let Some(ni) = del {
         s.allowed_networks.remove(ni);
     }
-    if ui.button("+ Lägg till nät").clicked() {
+    if ui.button(tr("+ Lägg till nät")).clicked() {
         s.allowed_networks.push(String::new());
     }
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Blockerade domäner").strong());
-    ui.weak("Domäner proxyn nekar, t.ex. exempel.se. En domän gäller också dess underdomäner.");
+    ui.label(RichText::new(tr("Blockerade domäner")).strong());
+    ui.weak(tr(
+        "Domäner proxyn nekar, t.ex. exempel.se. En domän gäller också dess underdomäner.",
+    ));
     let mut del = None;
     for (di, domain) in s.blocked_domains.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -2012,7 +2084,11 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
                     .desired_width(150.0)
                     .hint_text("exempel.se"),
             );
-            if ui.small_button("×").on_hover_text("Ta bort domänen").clicked() {
+            if ui
+                .small_button("×")
+                .on_hover_text(tr("Ta bort domänen"))
+                .clicked()
+            {
                 del = Some(di);
             }
         });
@@ -2020,7 +2096,7 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
     if let Some(di) = del {
         s.blocked_domains.remove(di);
     }
-    if ui.button("+ Lägg till domän").clicked() {
+    if ui.button(tr("+ Lägg till domän")).clicked() {
         s.blocked_domains.push(String::new());
     }
 }
@@ -2034,7 +2110,7 @@ fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Läge");
+            ui.label(tr("Läge"));
             egui::ComboBox::from_id_salt(("ids_mode", id, i))
                 .selected_text(s.ids_mode.label())
                 .show_ui(ui, |ui| {
@@ -2045,38 +2121,38 @@ fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
             ui.end_row();
 
             if s.ids_mode == IdsMode::Ids {
-                ui.label("Lyssnar på");
+                ui.label(tr("Lyssnar på"));
                 ui.add(
                     egui::TextEdit::singleline(&mut s.ids_iface)
                         .desired_width(150.0)
                         .hint_text(crate::ids::DEFAULT_IFACE),
                 )
-                .on_hover_text("Gränssnittet i enheten som motorn lyssnar på. Tomt = eth0");
+                .on_hover_text(tr("Gränssnittet i enheten som motorn lyssnar på. Tomt = eth0"));
                 ui.end_row();
             }
         });
     ui.weak(match s.ids_mode {
-        IdsMode::Ids => {
+        IdsMode::Ids => tr(
             "IDS: motorn lyssnar på gränssnittet och skriver larm. Trafiken påverkas inte, och \
-             en regel som stoppar blir ett larm."
-        }
-        IdsMode::Ips => {
+             en regel som stoppar blir ett larm.",
+        ),
+        IdsMode::Ips => tr(
             "IPS: motorn sitter inline (NFQUEUE) i en router eller brandvägg och stoppar trafik \
-             som matchar en regel med åtgärden stoppa."
-        }
+             som matchar en regel med åtgärden stoppa.",
+        ),
     });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Regler").strong());
-    ui.weak(
+    ui.label(RichText::new(tr("Regler")).strong());
+    ui.weak(tr(
         "Namn och text får bara ha vanliga tecken (inga citattecken, semikolon, snedstreck eller \
          lodstreck). Port 0 = alla portar.",
-    );
+    ));
     let mut del = None;
     for (ri, r) in s.ids_rules.iter_mut().enumerate() {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut r.enabled, "")
-                .on_hover_text("Slå regeln av och på");
+                .on_hover_text(tr("Slå regeln av och på"));
             ui.add(
                 egui::TextEdit::singleline(&mut r.name)
                     .desired_width(130.0)
@@ -2100,15 +2176,17 @@ fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 });
             if r.proto.has_ports() {
                 ui.add(egui::DragValue::new(&mut r.port).range(0..=65535))
-                    .on_hover_text("Målport, 0 = alla");
+                    .on_hover_text(tr("Målport, 0 = alla"));
             }
             ui.add(
                 egui::TextEdit::singleline(&mut r.pattern)
                     .desired_width(110.0)
-                    .hint_text("text i innehållet"),
+                    .hint_text(tr("text i innehållet")),
             )
-            .on_hover_text("Text som ska finnas i paketet, t.ex. GET /admin. Tomt = ingen");
-            if ui.small_button("×").on_hover_text("Ta bort regeln").clicked() {
+            .on_hover_text(tr(
+                "Text som ska finnas i paketet, t.ex. GET /admin. Tomt = ingen",
+            ));
+            if ui.small_button("×").on_hover_text(tr("Ta bort regeln")).clicked() {
                 del = Some(ri);
             }
         });
@@ -2117,15 +2195,15 @@ fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         s.ids_rules.remove(ri);
     }
     ui.horizontal(|ui| {
-        if ui.button("+ Lägg till regel").clicked() {
+        if ui.button(tr("+ Lägg till regel")).clicked() {
             s.ids_rules.push(IdsRule {
-                name: "Ny regel".into(),
+                name: tr("Ny regel").into(),
                 ..IdsRule::default()
             });
         }
         if ui
-            .button("Standardregler")
-            .on_hover_text("Ersätter reglerna med ICMP, telnet och ett HTTP-mönster")
+            .button(tr("Standardregler"))
+            .on_hover_text(tr("Ersätter reglerna med ICMP, telnet och ett HTTP-mönster"))
             .clicked()
         {
             s.ids_rules = crate::ids::default_rules();
@@ -2143,9 +2221,9 @@ fn ids_alerts(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    ui.label(RichText::new("Larm").strong());
+    ui.label(RichText::new(tr("Larm")).strong());
     if !info.applied {
-        ui.weak("Bygg nätet för att se larmen.");
+        ui.weak(tr("Bygg nätet för att se larmen."));
         return;
     }
     let (_, path) = crate::ids::alert_file(node, s, i);
@@ -2160,9 +2238,9 @@ fn ids_alerts(
         Some(o) if o.error.is_none() => {
             let alerts = crate::ids::parse_alerts(s.engine, &o.text);
             if alerts.is_empty() {
-                ui.weak("Inga larm än.");
+                ui.weak(tr("Inga larm än."));
             } else {
-                ui.weak(format!("{} larm (de senaste överst).", alerts.len()));
+                ui.weak(trf(format!("{} larm (de senaste överst).", alerts.len())));
                 egui::ScrollArea::vertical()
                     .id_salt(("ids_alerts", id, i))
                     .max_height(140.0)
@@ -2177,7 +2255,7 @@ fn ids_alerts(
             }
         }
         Some(_) => {
-            ui.weak("Ingen larmfil än.");
+            ui.weak(tr("Ingen larmfil än."));
         }
         None => {
             ui.spinner();
@@ -2194,7 +2272,7 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Läge");
+            ui.label(tr("Läge"));
             egui::ComboBox::from_id_salt(("vpn_mode", id, i))
                 .selected_text(s.vpn_mode.label())
                 .show_ui(ui, |ui| {
@@ -2207,25 +2285,25 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
             // IPsec har ingen tunnelgränssnittsadress: kabeln mellan
             // gatewayerna bär tunneln.
             if !ipsec {
-                ui.label("Tunneladress");
+                ui.label(tr("Tunneladress"));
                 ui.add(
                     egui::TextEdit::singleline(&mut s.vpn_address)
                         .desired_width(150.0)
                         .hint_text("10.99.0.1/24"),
                 )
-                .on_hover_text("Gatewayns adress i tunneln med prefix, t.ex. 10.99.0.1/24");
+                .on_hover_text(tr("Gatewayns adress i tunneln med prefix, t.ex. 10.99.0.1/24"));
                 ui.end_row();
             }
 
             // Bara fjärråtkomst kopplar upp sig mot en gateway.
             if !s.vpn_mode.is_site_to_site() {
-                ui.label("Gateway");
+                ui.label(tr("Gateway"));
                 ui.add(
                     egui::TextEdit::singleline(&mut s.vpn_gateway)
                         .desired_width(150.0)
                         .hint_text("10.10.0.1"),
                 )
-                .on_hover_text("Adressen eller namnet på gatewayn datorn kopplar upp sig mot");
+                .on_hover_text(tr("Adressen eller namnet på gatewayn datorn kopplar upp sig mot"));
                 ui.end_row();
             }
         });
@@ -2233,18 +2311,22 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
     ui.label(
         RichText::new(if ipsec {
-            "Nät bakom gatewayn"
+            tr("Nät bakom gatewayn")
         } else {
-            "Nät genom tunneln"
+            tr("Nät genom tunneln")
         })
         .strong(),
     );
     ui.weak(if ipsec {
-        "Nät (CIDR) bakom den här gatewayn, t.ex. 10.20.0.0/24. De är trafikväljarna som skyddas \
-         av tunneln, och den andra sidan lägger en rutt hit."
+        tr(
+            "Nät (CIDR) bakom den här gatewayn, t.ex. 10.20.0.0/24. De är trafikväljarna som skyddas \
+         av tunneln, och den andra sidan lägger en rutt hit.",
+        )
     } else {
-        "Nät (CIDR) som gatewayn routar genom tunneln, t.ex. 10.20.0.0/24. Den andra sidan lägger \
-         en rutt hit."
+        tr(
+            "Nät (CIDR) som gatewayn routar genom tunneln, t.ex. 10.20.0.0/24. Den andra sidan lägger \
+         en rutt hit.",
+        )
     });
     let mut del = None;
     for (ni, net) in s.vpn_networks.iter_mut().enumerate() {
@@ -2254,7 +2336,7 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                     .desired_width(150.0)
                     .hint_text("10.20.0.0/24"),
             );
-            if ui.small_button("×").on_hover_text("Ta bort nätet").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Ta bort nätet")).clicked() {
                 del = Some(ni);
             }
         });
@@ -2262,7 +2344,7 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if let Some(ni) = del {
         s.vpn_networks.remove(ni);
     }
-    if ui.button("+ Lägg till nät").clicked() {
+    if ui.button(tr("+ Lägg till nät")).clicked() {
         s.vpn_networks.push(String::new());
     }
     if ipsec {
@@ -2282,9 +2364,9 @@ fn ipsec_live(
     actions: &mut Vec<InspectorAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("SA:er").strong());
+        ui.label(RichText::new(tr("SA:er")).strong());
         if !info.applied {
-            ui.weak("Bygg nätet för att se SA:erna.");
+            ui.weak(tr("Bygg nätet för att se SA:erna."));
             return;
         }
         let key = format!("svc-sas:{id:?}:{i}");
@@ -2299,10 +2381,10 @@ fn ipsec_live(
                 ui.label(crate::ipsec::sa_summary(&o.text));
             }
             Some(_) => {
-                ui.weak("Tunneln är inte uppe (charon svarar inte).");
+                ui.weak(tr("Tunneln är inte uppe (charon svarar inte)."));
             }
             None => {
-                ui.weak("Läser av...");
+                ui.weak(tr("Läser av..."));
             }
         }
     });
@@ -2314,15 +2396,15 @@ fn ipsec_live(
     {
         if let Some(c) = crate::ipsec_cert::cert_info(&o.text) {
             for (label, value) in [
-                ("Ämne", &c.subject),
-                ("Utfärdare", &c.issuer),
-                ("Giltigt till", &c.not_after),
-                ("SHA-256", &c.fingerprint),
+                (tr("Ämne"), &c.subject),
+                (tr("Utfärdare"), &c.issuer),
+                (tr("Giltigt till"), &c.not_after),
+                (tr("SHA-256"), &c.fingerprint),
             ] {
                 ui.weak(label);
                 ui.add(egui::Label::new(mono(value.clone())).wrap());
             }
-            if ui.button("Kopiera CA-certifikatet").clicked() {
+            if ui.button(tr("Kopiera CA-certifikatet")).clicked() {
                 ui.ctx().copy_text(c.ca_pem.clone());
             }
         }
@@ -2331,7 +2413,7 @@ fn ipsec_live(
         {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                format!("Inloggningen misslyckades: {why}."),
+                trf(format!("Inloggningen misslyckades: {why}.")),
             );
         }
     }
@@ -2343,7 +2425,7 @@ fn ipsec_live(
                 Some(o) if o.error.is_none() => {
                     let text = crate::ipsec::clean_output(&o.text);
                     if text.is_empty() {
-                        ui.weak("Inga SA:er än.");
+                        ui.weak(tr("Inga SA:er än."));
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt(("ipsec_sas_s", id, i))
@@ -2354,7 +2436,7 @@ fn ipsec_live(
                     }
                 }
                 _ => {
-                    ui.weak("Ingen utskrift än.");
+                    ui.weak(tr("Ingen utskrift än."));
                 }
             }
         });
@@ -2364,10 +2446,10 @@ fn ipsec_live(
 fn pxe_fields(ui: &mut egui::Ui, s: &mut DhcpServer) {
     let mut on = s.pxe.is_some();
     if ui
-        .checkbox(&mut on, "Nätverksstart (PXE)")
-        .on_hover_text(
+        .checkbox(&mut on, tr("Nätverksstart (PXE)"))
+        .on_hover_text(tr(
             "Servern delar också ut en startfil över TFTP. En VM med \"Starta från nätet\" hämtar den.",
-        )
+        ))
         .changed()
     {
         s.pxe = on.then(Default::default);
@@ -2376,9 +2458,9 @@ fn pxe_fields(ui: &mut egui::Ui, s: &mut DhcpServer) {
         return;
     };
     for (label, value, hint) in [
-        ("Kärna", &mut p.kernel, "tom = testavbilden"),
-        ("Initrd", &mut p.initrd, "/boot/initrd.img"),
-        ("Argument", &mut p.cmdline, crate::pxe::DEFAULT_CMDLINE),
+        (tr("Kärna"), &mut p.kernel, "tom = testavbilden"),
+        (tr("Initrd"), &mut p.initrd, "/boot/initrd.img"),
+        (tr("Argument"), &mut p.cmdline, crate::pxe::DEFAULT_CMDLINE),
     ] {
         ui.label(label);
         ui.add(
@@ -2397,20 +2479,22 @@ fn dnssec_fields(ui: &mut egui::Ui, s: &mut Service) {
     if s.engine != ServiceEngine::Bind9 {
         return;
     }
-    ui.checkbox(&mut s.dnssec_sign, "Signera zonerna")
-        .on_hover_text("DNSSEC: zonerna signeras vid varje bygge med en ny nyckel som inte sparas.");
+    ui.checkbox(&mut s.dnssec_sign, tr("Signera zonerna"))
+        .on_hover_text(tr(
+            "DNSSEC: zonerna signeras vid varje bygge med en ny nyckel som inte sparas.",
+        ));
     if s.dnssec_sign {
-        ui.checkbox(&mut s.dnssec_broken, "Trasig signatur")
-            .on_hover_text(
+        ui.checkbox(&mut s.dnssec_broken, tr("Trasig signatur"))
+            .on_hover_text(tr(
                 "Signaturerna har redan gått ut: en validerande resolver svarar SERVFAIL, \
                  dig +cd svarar ändå.",
-            );
+            ));
     }
-    ui.checkbox(&mut s.dnssec_validate, "Validera DNSSEC")
-        .on_hover_text(
+    ui.checkbox(&mut s.dnssec_validate, tr("Validera DNSSEC"))
+        .on_hover_text(tr(
             "Gör servern till en validerande resolver för labbets signerade zoner. Sätt den som \
              namnserver på datorerna.",
-        );
+        ));
 }
 
 /// HTTPS: på eller av, vilket certifikat och, när nätet är byggt, vad det
@@ -2424,13 +2508,13 @@ fn https_fields(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    ui.checkbox(&mut s.https, "HTTPS (port 443)")
+    ui.checkbox(&mut s.https, tr("HTTPS (port 443)"))
         .on_hover_text(crate::webcert::hint());
     if !s.https {
         return;
     }
     ui.horizontal(|ui| {
-        ui.label("Certifikat");
+        ui.label(tr("Certifikat"));
         egui::ComboBox::from_id_salt(("web_cert", id, i))
             .selected_text(s.web_cert.label())
             .width(90.0)
@@ -2451,10 +2535,10 @@ fn https_fields(
                 }
             }
             Some(_) => {
-                ui.weak("Inget certifikat än. Bygg om nätet.");
+                ui.weak(tr("Inget certifikat än. Bygg om nätet."));
             }
             None => {
-                ui.weak("Läser av...");
+                ui.weak(tr("Läser av..."));
             }
         }
     }
@@ -2464,17 +2548,17 @@ fn https_fields(
 /// betyder en nyckel som skapas vid varje bygge och standardförslaget.
 fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
-    ui.label(RichText::new("IPsec (IKEv2)").strong());
+    ui.label(RichText::new(tr("IPsec (IKEv2)")).strong());
     let cert = s.ipsec_auth == IpsecAuth::Certificate;
-    ui.weak(
+    ui.weak(tr(
         "Tunneln byggs mot den IPsec-gateway som kabeln leder till. Gatewayernas adresser på \
          kabeln är ändpunkterna, och sidan med lägst id kopplar upp sig.",
-    );
+    ));
     egui::Grid::new(("ipsec_grid", id, i))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Inloggning");
+            ui.label(tr("Inloggning"));
             egui::ComboBox::from_id_salt(("ipsec_auth", id, i))
                 .selected_text(s.ipsec_auth.label())
                 .show_ui(ui, |ui| {
@@ -2484,7 +2568,7 @@ fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 });
             ui.end_row();
             if cert {
-                ui.label("Certifikat");
+                ui.label(tr("Certifikat"));
                 egui::ComboBox::from_id_salt(("ipsec_cert", id, i))
                     .selected_text(s.ipsec_cert.label())
                     .show_ui(ui, |ui| {
@@ -2493,44 +2577,46 @@ fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                         }
                     })
                     .response
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Ge gatewayn ett felaktigt certifikat för att se att den andra sidan nekar \
                          det och att ingen tunnel kommer upp.",
-                    );
+                    ));
                 ui.end_row();
             } else {
                 psk_row(ui, s);
             }
-            ui.label("Krypteringsförslag");
+            ui.label(tr("Krypteringsförslag"));
             ui.add(
                 egui::TextEdit::singleline(&mut s.ipsec_proposal)
                     .desired_width(150.0)
                     .hint_text(crate::ipsec::DEFAULT_PROPOSAL),
             )
-            .on_hover_text("Gäller både IKE och ESP, t.ex. aes256-sha256-modp2048. Tomt = standardförslaget");
+            .on_hover_text(tr(
+                "Gäller både IKE och ESP, t.ex. aes256-sha256-modp2048. Tomt = standardförslaget",
+            ));
             ui.end_row();
         });
     if cert {
-        ui.weak(
+        ui.weak(tr(
             "Labbet får en egen CA och gatewayn en nyckel och ett certifikat för identiteten \
              enhet.natlabb när nätet byggs. Privata nycklar lämnar aldrig datorn.",
-        );
+        ));
     }
 }
 
 /// Raden för den förhandsdelade nyckeln.
 fn psk_row(ui: &mut egui::Ui, s: &mut Service) {
-    ui.label("Förhandsdelad nyckel");
+    ui.label(tr("Förhandsdelad nyckel"));
     ui.add(
         egui::TextEdit::singleline(&mut s.ipsec_psk)
             .desired_width(150.0)
             .password(true)
-            .hint_text("skapas vid bygget"),
+            .hint_text(tr("skapas vid bygget")),
     )
-    .on_hover_text(
+    .on_hover_text(tr(
         "8-64 tecken (bokstäver, siffror, punkt, understreck, bindestreck). Tomt = en \
          slumpmässig nyckel för varje bygge. Gäller nyckeln på gatewayn med lägst id.",
-    );
+    ));
     ui.end_row();
 }
 
@@ -2553,7 +2639,7 @@ fn balancer_fields(
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Algoritm");
+            ui.label(tr("Algoritm"));
             egui::ComboBox::from_id_salt(("bal_algo", id, i))
                 .selected_text(s.algorithm.label())
                 .show_ui(ui, |ui| {
@@ -2563,18 +2649,20 @@ fn balancer_fields(
                 });
             ui.end_row();
 
-            ui.label("Hälsokontroll");
-            ui.checkbox(&mut s.health_check, "Kontrollera att backendarna svarar")
-                .on_hover_text(
+            ui.label(tr("Hälsokontroll"));
+            ui.checkbox(&mut s.health_check, tr("Kontrollera att backendarna svarar"))
+                .on_hover_text(tr(
                     "HAProxy skickar check till backendarna. Med kontrollen av slutar Nginx inte \
                      att skicka trafik dit efter ett fel.",
-                );
+                ));
             ui.end_row();
         });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Backends").strong());
-    ui.weak("Adressen och porten som lastbalanseraren skickar trafiken till. Port 0 betyder port 80.");
+    ui.label(RichText::new(tr("Backends")).strong());
+    ui.weak(tr(
+        "Adressen och porten som lastbalanseraren skickar trafiken till. Port 0 betyder port 80.",
+    ));
     let mut del = None;
     for (bi, b) in s.backends.iter_mut().enumerate() {
         let argv = balance::check_argv(netns, b);
@@ -2589,7 +2677,11 @@ fn balancer_fields(
             if b.port == 0 {
                 ui.weak("(port 80)");
             }
-            if ui.small_button("×").on_hover_text("Ta bort backend").clicked() {
+            if ui
+                .small_button("×")
+                .on_hover_text(tr("Ta bort backend"))
+                .clicked()
+            {
                 del = Some(bi);
             }
             if info.applied {
@@ -2602,15 +2694,15 @@ fn balancer_fields(
                                 ui.colored_label(Color32::from_rgb(80, 200, 110), "svarar");
                             }
                             Some(_) => {
-                                ui.colored_label(red(ui), "svarar inte");
+                                ui.colored_label(red(ui), tr("svarar inte"));
                             }
                             None => {
-                                ui.weak("Läser av...");
+                                ui.weak(tr("Läser av..."));
                             }
                         }
                     }
                     None => {
-                        ui.weak("ingen giltig adress");
+                        ui.weak(tr("ingen giltig adress"));
                     }
                 }
             }
@@ -2620,14 +2712,14 @@ fn balancer_fields(
         s.backends.remove(bi);
     }
     if !info.applied && !s.backends.is_empty() {
-        ui.weak("Bygg nätet för att se om backendarna svarar.");
+        ui.weak(tr("Bygg nätet för att se om backendarna svarar."));
     }
 
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if !candidates.is_empty() {
             egui::ComboBox::from_id_salt(("bal_add", id, i))
-                .selected_text("Välj webbserver i labbet")
+                .selected_text(tr("Välj webbserver i labbet"))
                 .width(210.0)
                 .show_ui(ui, |ui| {
                     for c in candidates {
@@ -2638,7 +2730,7 @@ fn balancer_fields(
                     }
                 });
         }
-        if ui.button("+ Egen backend").clicked() {
+        if ui.button(tr("+ Egen backend")).clicked() {
             s.backends.push(Backend::default());
         }
     });
@@ -2647,7 +2739,7 @@ fn balancer_fields(
 /// Zoner med poster, vidarebefordran och lyssnande adress för en DNS-tjänst.
 fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     ui.add_space(4.0);
-    ui.label(RichText::new("Zoner").strong());
+    ui.label(RichText::new(tr("Zoner")).strong());
     let mut del_zone = None;
     for (zi, z) in s.zones.iter_mut().enumerate() {
         ui.group(|ui| {
@@ -2655,28 +2747,28 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 .num_columns(2)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("Zon");
+                    ui.label(tr("Zon"));
                     ui.add(
                         egui::TextEdit::singleline(&mut z.name)
                             .desired_width(150.0)
                             .hint_text("exempel.se"),
                     );
                     ui.end_row();
-                    ui.label("Namnserver");
+                    ui.label(tr("Namnserver"));
                     ui.add(
                         egui::TextEdit::singleline(&mut z.primary)
                             .desired_width(150.0)
                             .hint_text("ns1.exempel.se"),
                     )
-                    .on_hover_text("Tomt = ns1.<zonnamn>");
+                    .on_hover_text(tr("Tomt = ns1.<zonnamn>"));
                     ui.end_row();
-                    ui.label("E-post");
+                    ui.label(tr("E-post"));
                     ui.add(
                         egui::TextEdit::singleline(&mut z.email)
                             .desired_width(150.0)
                             .hint_text("admin@exempel.se"),
                     )
-                    .on_hover_text("Tomt = hostmaster.<zonnamn>");
+                    .on_hover_text(tr("Tomt = hostmaster.<zonnamn>"));
                     ui.end_row();
                 });
             // Posterna i zonen.
@@ -2685,7 +2777,7 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 .num_columns(5)
                 .spacing([4.0, 3.0])
                 .show(ui, |ui| {
-                    for h in ["Typ", "Namn", "Värde", "Prio"] {
+                    for h in [tr("Typ"), tr("Namn"), tr("Värde"), tr("Prio")] {
                         ui.label(RichText::new(h).weak().small());
                     }
                     ui.end_row();
@@ -2709,8 +2801,8 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                                 .hint_text("10.0.0.2"),
                         );
                         ui.add(egui::DragValue::new(&mut r.priority).range(0..=65535))
-                            .on_hover_text("Prioritet för MX. 0 = 10");
-                        if ui.small_button("×").on_hover_text("Ta bort posten").clicked() {
+                            .on_hover_text(tr("Prioritet för MX. 0 = 10"));
+                        if ui.small_button("×").on_hover_text(tr("Ta bort posten")).clicked() {
                             del_record = Some(ri);
                         }
                         ui.end_row();
@@ -2720,10 +2812,10 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 z.records.remove(ri);
             }
             ui.horizontal(|ui| {
-                if ui.button("+ Lägg till post").clicked() {
+                if ui.button(tr("+ Lägg till post")).clicked() {
                     z.records.push(DnsRecord::default());
                 }
-                if ui.small_button("× Ta bort zonen").clicked() {
+                if ui.small_button(tr("× Ta bort zonen")).clicked() {
                     del_zone = Some(zi);
                 }
             });
@@ -2732,7 +2824,7 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
     if let Some(zi) = del_zone {
         s.zones.remove(zi);
     }
-    if ui.button("+ Lägg till zon").clicked() {
+    if ui.button(tr("+ Lägg till zon")).clicked() {
         s.zones.push(Zone::default());
     }
 
@@ -2741,7 +2833,7 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Vidarebefordran");
+            ui.label(tr("Vidarebefordran"));
             let key = egui::Id::unique(("dns_fwd", id, i));
             if let Some(v) = buf_edit(
                 ui,
@@ -2755,19 +2847,19 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 s.forwarders = v;
             }
             ui.end_row();
-            ui.label("Lyssna");
+            ui.label(tr("Lyssna"));
             ui.add(
                 egui::TextEdit::singleline(&mut s.listen)
                     .desired_width(130.0)
-                    .hint_text("alla nodens adresser"),
+                    .hint_text(tr("alla nodens adresser")),
             );
             ui.end_row();
             if s.engine == ServiceEngine::Bind9 {
-                ui.label("DNS64");
+                ui.label(tr("DNS64"));
                 let mut on = !s.dns64.is_empty();
                 if ui
-                    .checkbox(&mut on, "för IPv6-datorer")
-                    .on_hover_text("Namn med bara IPv4 får en IPv6-adress i NAT64-prefixet.")
+                    .checkbox(&mut on, tr("för IPv6-datorer"))
+                    .on_hover_text(tr("Namn med bara IPv4 får en IPv6-adress i NAT64-prefixet."))
                     .changed()
                 {
                     s.dns64 = if on {
@@ -2778,7 +2870,7 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 }
                 ui.end_row();
                 if on {
-                    ui.label("Prefix");
+                    ui.label(tr("Prefix"));
                     ui.add(egui::TextEdit::singleline(&mut s.dns64).desired_width(130.0));
                     ui.end_row();
                 }
@@ -2829,21 +2921,29 @@ pub(super) fn dhcp_section(
     let name = topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
     let Some(n) = topo.node_mut(id) else { return };
 
-    heading(ui, "DHCP-server");
-    ui.weak("Delar ut adresser till andra enheter, som routern hemma. Ge enheten en adress i nätet och välj gränssnittet.");
+    heading(ui, tr("DHCP-server"));
+    ui.weak(tr("Delar ut adresser till andra enheter, som routern hemma. Ge enheten en adress i nätet och välj gränssnittet."));
     let mut del = None;
     for (i, s) in n.ns.dhcp_servers.iter_mut().enumerate() {
         ui.group(|ui| {
             ui.horizontal(|ui| {
-                ui.label("Gränssnitt");
+                ui.label(tr("Gränssnitt"));
                 egui::ComboBox::from_id_salt(("dhcp_if", id, i))
-                    .selected_text(if s.iface.is_empty() { "välj…" } else { &s.iface })
+                    .selected_text(if s.iface.is_empty() {
+                        tr("välj…")
+                    } else {
+                        &s.iface
+                    })
                     .show_ui(ui, |ui| {
                         for (nm, _) in &ifs {
                             ui.selectable_value(&mut s.iface, nm.clone(), nm);
                         }
                     });
-                if ui.small_button("×").on_hover_text("Ta bort servern").clicked() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text(tr("Ta bort servern"))
+                    .clicked()
+                {
                     del = Some(i);
                 }
             });
@@ -2852,28 +2952,28 @@ pub(super) fn dhcp_section(
                 .find(|(nm, _)| *nm == s.iface)
                 .and_then(|(_, a)| a.first().cloned());
             if s.iface.is_empty() {
-                ui.weak("Välj vilket gränssnitt servern lyssnar på.");
+                ui.weak(tr("Välj vilket gränssnitt servern lyssnar på."));
             } else if own_addr.is_none() {
                 ui.colored_label(
                     yellow(ui),
-                    format!(
+                    trf(format!(
                         "{} har ingen adress än. Servern behöver en adress i samma nät som poolen.",
                         s.iface
-                    ),
+                    )),
                 );
             }
             egui::Grid::new(("dhcp_grid", id, i))
                 .num_columns(2)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("Pool, första");
+                    ui.label(tr("Pool, första"));
                     ui.add(
                         egui::TextEdit::singleline(&mut s.pool_start)
                             .desired_width(130.0)
                             .hint_text("192.168.10.100"),
                     );
                     ui.end_row();
-                    ui.label("Pool, sista");
+                    ui.label(tr("Pool, sista"));
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut s.pool_end)
@@ -2881,8 +2981,8 @@ pub(super) fn dhcp_section(
                                 .hint_text("192.168.10.150"),
                         );
                         if ui
-                            .button("Föreslå")
-                            .on_hover_text("Föreslår en pool i nätet: till exempel .100 till .150")
+                            .button(tr("Föreslå"))
+                            .on_hover_text(tr("Föreslår en pool i nätet: till exempel .100 till .150"))
                             .clicked()
                             && let Some((a, b, gw)) = own_addr.as_deref().and_then(suggest_pool)
                         {
@@ -2894,15 +2994,15 @@ pub(super) fn dhcp_section(
                         }
                     });
                     ui.end_row();
-                    ui.label("Gateway");
+                    ui.label(tr("Gateway"));
                     ui.add(
                         egui::TextEdit::singleline(&mut s.gateway)
                             .desired_width(130.0)
                             .hint_text("standard: egen adress"),
                     )
-                    .on_hover_text("Routern klienterna skickar trafik till andra nät via");
+                    .on_hover_text(tr("Routern klienterna skickar trafik till andra nät via"));
                     ui.end_row();
-                    ui.label("DNS");
+                    ui.label(tr("DNS"));
                     let key = egui::Id::unique(("dhcp_dns", id, i));
                     if let Some(v) = buf_edit(
                         ui,
@@ -2916,7 +3016,7 @@ pub(super) fn dhcp_section(
                         s.dns = v;
                     }
                     ui.end_row();
-                    ui.label("Lånetid");
+                    ui.label(tr("Lånetid"));
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::DragValue::new(&mut s.lease_secs)
@@ -2932,7 +3032,7 @@ pub(super) fn dhcp_section(
             if !s.pool_start.is_empty() || !s.pool_end.is_empty() {
                 match dhcp::pool_size(s) {
                     Ok(n) => {
-                        ui.weak(format!("Poolen rymmer {n} adresser."));
+                        ui.weak(trf(format!("Poolen rymmer {n} adresser.")));
                     }
                     Err(e) => {
                         ui.colored_label(red(ui), format!("{e:#}"));
@@ -2944,7 +3044,7 @@ pub(super) fn dhcp_section(
     if let Some(i) = del {
         n.ns.dhcp_servers.remove(i);
     }
-    if ui.button("+ Lägg till DHCP-server").clicked() {
+    if ui.button(tr("+ Lägg till DHCP-server")).clicked() {
         let first = ifs.iter().find(|(_, a)| !a.is_empty()).or(ifs.first());
         let mut s = DhcpServer {
             iface: first.map(|(n, _)| n.clone()).unwrap_or_default(),
@@ -2959,14 +3059,16 @@ pub(super) fn dhcp_section(
     }
 
     // Relä.
-    heading(ui, "DHCP-relä");
-    ui.weak("Skickar vidare DHCP-frågor till en server i ett annat nät (som ip helper-address i Cisco).");
+    heading(ui, tr("DHCP-relä"));
+    ui.weak(tr(
+        "Skickar vidare DHCP-frågor till en server i ett annat nät (som ip helper-address i Cisco).",
+    ));
     let mut on = n.ns.dhcp_relay.is_some();
-    if ui.checkbox(&mut on, "Använd relä").changed() {
+    if ui.checkbox(&mut on, tr("Använd relä")).changed() {
         n.ns.dhcp_relay = on.then(DhcpRelay::default);
     }
     if let Some(r) = &mut n.ns.dhcp_relay {
-        ui.label("Gränssnitt där klienterna finns");
+        ui.label(tr("Gränssnitt där klienterna finns"));
         ui.horizontal_wrapped(|ui| {
             for (nm, _) in &ifs {
                 let mut sel = r.ifaces.contains(nm);
@@ -2980,7 +3082,7 @@ pub(super) fn dhcp_section(
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Serverns adress");
+            ui.label(tr("Serverns adress"));
             ui.add(
                 egui::TextEdit::singleline(&mut r.server)
                     .desired_width(120.0)
@@ -2997,11 +3099,13 @@ pub(super) fn dhcp_section(
     let serving = !n.ns.dhcp_servers.is_empty();
     if serving {
         let (_, leasefile, logfile) = dhcp::server_paths(&name);
-        egui::CollapsingHeader::new(RichText::new("Aktiva lån").strong())
+        egui::CollapsingHeader::new(RichText::new(tr("Aktiva lån")).strong())
             .id_salt(("leases", id))
             .show(ui, |ui| {
                 if !info.applied {
-                    ui.weak("Nätet är inte byggt. Bygg det så börjar servern dela ut adresser.");
+                    ui.weak(tr(
+                        "Nätet är inte byggt. Bygg det så börjar servern dela ut adresser.",
+                    ));
                     return;
                 }
                 let key = format!("leases:{id:?}");
@@ -3010,12 +3114,14 @@ pub(super) fn dhcp_section(
                     Some(o) if o.error.is_none() => {
                         let leases = dhcp::parse_leases(&o.text);
                         if leases.is_empty() {
-                            ui.weak("Inga lån än. En klient får ett lån när den frågar efter en adress.");
+                            ui.weak(tr(
+                                "Inga lån än. En klient får ett lån när den frågar efter en adress.",
+                            ));
                         } else {
                             table(
                                 ui,
                                 ("lease_g", id),
-                                &["IP", "MAC", "Namn", "Går ut"],
+                                &[tr("IP"), tr("MAC"), tr("Namn"), tr("Går ut")],
                                 leases
                                     .iter()
                                     .map(|l| {
@@ -3035,18 +3141,18 @@ pub(super) fn dhcp_section(
                         }
                     }
                     Some(_) => {
-                        ui.weak("Inga lån än (lånefilen finns inte).");
+                        ui.weak(tr("Inga lån än (lånefilen finns inte)."));
                     }
                     None => {
                         ui.spinner();
                     }
                 }
             });
-        egui::CollapsingHeader::new(RichText::new("DHCP-logg").strong())
+        egui::CollapsingHeader::new(RichText::new(tr("DHCP-logg")).strong())
             .id_salt(("dhcplog", id))
             .show(ui, |ui| {
                 if !info.applied {
-                    ui.weak("Nätet är inte byggt.");
+                    ui.weak(tr("Nätet är inte byggt."));
                     return;
                 }
                 let key = format!("dhcplog:{id:?}");
@@ -3061,9 +3167,9 @@ pub(super) fn dhcp_section(
                         let mut ev = dhcp::parse_log(&o.text);
                         ev.reverse();
                         if ev.is_empty() {
-                            ui.weak(
+                            ui.weak(tr(
                                 "Inget har hänt än. DHCP går i fyra steg: Discover, Offer, Request, Ack.",
-                            );
+                            ));
                         }
                         egui::ScrollArea::vertical()
                             .max_height(220.0)
@@ -3083,7 +3189,7 @@ pub(super) fn dhcp_section(
                             });
                     }
                     Some(_) => {
-                        ui.weak("Ingen logg än.");
+                        ui.weak(tr("Ingen logg än."));
                     }
                     None => {
                         ui.spinner();
@@ -3103,27 +3209,35 @@ fn ra_section(
     info: &InspectorInfo<'_>,
     actions: &mut Vec<InspectorAction>,
 ) {
-    heading(ui, "IPv6: annonser och DHCPv6");
-    ui.weak("Routern skickar router advertisements, så att datorerna i nätet får adress och standardgateway. Gränssnittet måste ha en IPv6-adress med /64.");
+    heading(ui, tr("IPv6: annonser och DHCPv6"));
+    ui.weak(tr("Routern skickar router advertisements, så att datorerna i nätet får adress och standardgateway. Gränssnittet måste ha en IPv6-adress med /64."));
     let mut del = None;
     for (i, s) in n.ns.ra.iter_mut().enumerate() {
         ui.group(|ui| {
             ui.horizontal(|ui| {
-                ui.label("Gränssnitt");
+                ui.label(tr("Gränssnitt"));
                 egui::ComboBox::from_id_salt(("ra_if", id, i))
-                    .selected_text(if s.iface.is_empty() { "välj…" } else { &s.iface })
+                    .selected_text(if s.iface.is_empty() {
+                        tr("välj…")
+                    } else {
+                        &s.iface
+                    })
                     .show_ui(ui, |ui| {
                         for (nm, _) in ifs {
                             ui.selectable_value(&mut s.iface, nm.clone(), nm);
                         }
                     });
-                if ui.small_button("×").on_hover_text("Sluta annonsera").clicked() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text(tr("Sluta annonsera"))
+                    .clicked()
+                {
                     del = Some(i);
                 }
             });
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut s.dhcp6, false, "SLAAC");
-                ui.selectable_value(&mut s.dhcp6, true, "DHCPv6");
+                ui.selectable_value(&mut s.dhcp6, false, tr("SLAAC"));
+                ui.selectable_value(&mut s.dhcp6, true, tr("DHCPv6"));
             });
             egui::Grid::new(("ra_grid", id, i))
                 .num_columns(2)
@@ -3131,8 +3245,8 @@ fn ra_section(
                 .show(ui, |ui| {
                     if s.dhcp6 {
                         for (label, value, hint) in [
-                            ("Pool, första", &mut s.pool_start, "fd00:10::100"),
-                            ("Pool, sista", &mut s.pool_end, "fd00:10::1ff"),
+                            (tr("Pool, första"), &mut s.pool_start, "fd00:10::100"),
+                            (tr("Pool, sista"), &mut s.pool_end, "fd00:10::1ff"),
                         ] {
                             ui.label(label);
                             ui.add(
@@ -3143,7 +3257,7 @@ fn ra_section(
                             ui.end_row();
                         }
                     }
-                    ui.label("DNS");
+                    ui.label(tr("DNS"));
                     let key = egui::Id::unique(("ra_dns", id, i));
                     if let Some(v) = buf_edit(
                         ui,
@@ -3163,7 +3277,7 @@ fn ra_section(
     if let Some(i) = del {
         n.ns.ra.remove(i);
     }
-    if ui.button("+ Annonsera på ett gränssnitt").clicked() {
+    if ui.button(tr("+ Annonsera på ett gränssnitt")).clicked() {
         let first = ifs
             .iter()
             .find(|(_, a)| a.iter().any(|a| a.contains(':')))
@@ -3176,11 +3290,11 @@ fn ra_section(
     }
     if n.ns.ra.iter().any(|s| s.dhcp6) {
         let (_, leasefile, _) = dhcp::ra_paths(name);
-        egui::CollapsingHeader::new(RichText::new("Utdelade IPv6-adresser").strong())
+        egui::CollapsingHeader::new(RichText::new(tr("Utdelade IPv6-adresser")).strong())
             .id_salt(("leases6", id))
             .show(ui, |ui| {
                 if !info.applied {
-                    ui.weak("Nätet är inte byggt.");
+                    ui.weak(tr("Nätet är inte byggt."));
                     return;
                 }
                 let key = format!("leases6:{id:?}");
@@ -3189,12 +3303,12 @@ fn ra_section(
                     Some(o) if o.error.is_none() => {
                         let leases = dhcp::parse_leases6(&o.text);
                         if leases.is_empty() {
-                            ui.weak("Inga adresser utdelade än.");
+                            ui.weak(tr("Inga adresser utdelade än."));
                         } else {
                             table(
                                 ui,
                                 ("lease6_g", id),
-                                &["Adress", "Namn", "Går ut"],
+                                &[tr("Adress"), tr("Namn"), tr("Går ut")],
                                 leases
                                     .iter()
                                     .map(|l| {
@@ -3213,7 +3327,7 @@ fn ra_section(
                         }
                     }
                     Some(_) => {
-                        ui.weak("Inga adresser än (lånefilen finns inte).");
+                        ui.weak(tr("Inga adresser än (lånefilen finns inte)."));
                     }
                     None => {
                         ui.spinner();
@@ -3222,7 +3336,7 @@ fn ra_section(
             });
     }
     if n.ns.ra.iter().any(|s| !s.dhcp6) {
-        ui.weak("Med SLAAC väljer datorerna själva sina adresser. De syns under respektive dator och i routerns grannlista.");
+        ui.weak(tr("Med SLAAC väljer datorerna själva sina adresser. De syns under respektive dator och i routerns grannlista."));
     }
 }
 
@@ -3243,7 +3357,7 @@ fn lease_left(expires: u64) -> String {
         Some(s) if s >= 3600 => format!("om {} h {} min", s / 3600, (s % 3600) / 60),
         Some(s) if s >= 60 => format!("om {} min", s / 60),
         Some(s) => format!("om {s} s"),
-        None => "utgånget".into(),
+        None => tr("utgånget").into(),
     }
 }
 
@@ -3258,13 +3372,13 @@ pub(super) fn container_section(
     use crate::container;
     use crate::model::Engine;
 
-    heading(ui, "Container");
+    heading(ui, tr("Container"));
     let existing = n.container.existing;
     egui::Grid::new(("ct_grid", id))
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Motor");
+            ui.label(tr("Motor"));
             egui::ComboBox::from_id_salt(("ct_engine", id))
                 .selected_text(n.container.engine.label())
                 .show_ui(ui, |ui| {
@@ -3274,21 +3388,21 @@ pub(super) fn container_section(
                 });
             ui.end_row();
 
-            ui.label("Avbild");
+            ui.label(tr("Avbild"));
             ui.horizontal(|ui| {
                 ui.add_enabled(
                     !existing,
                     egui::TextEdit::singleline(&mut n.container.image)
                         .desired_width(130.0)
                         .hint_text(if existing {
-                            "följer containern"
+                            tr("följer containern")
                         } else {
                             "alpine:latest"
                         }),
                 );
                 ui.add_enabled_ui(!existing, |ui| {
                     egui::ComboBox::from_id_salt(("ct_catalog", id))
-                        .selected_text("Välj")
+                        .selected_text(tr("Välj"))
                         .width(50.0)
                         .show_ui(ui, |ui| {
                             for (image, desc) in container::CATALOG {
@@ -3304,7 +3418,7 @@ pub(super) fn container_section(
             });
             ui.end_row();
 
-            ui.label("Kommando");
+            ui.label(tr("Kommando"));
             // Texten sparas i minnet så att ett mellanslag sist i fältet inte försvinner medan man skriver.
             let tid = ui.make_persistent_id(("ct_cmd", id));
             let mut buf: String = ui
@@ -3326,7 +3440,7 @@ pub(super) fn container_section(
             ui.data_mut(|d| d.insert_temp(tid, buf));
             ui.end_row();
 
-            ui.label("Containernamn");
+            ui.label(tr("Containernamn"));
             ui.add(
                 egui::TextEdit::singleline(&mut n.container.name)
                     .desired_width(190.0)
@@ -3336,13 +3450,17 @@ pub(super) fn container_section(
         });
     ui.checkbox(
         &mut n.container.existing,
-        "Befintlig container (kopplas bara in, tas aldrig bort)",
+        tr("Befintlig container (kopplas bara in, tas aldrig bort)"),
     )
-    .on_hover_text("Containern finns redan hos Docker/Podman. Nätlabb startar och tar aldrig bort den.");
+    .on_hover_text(tr(
+        "Containern finns redan hos Docker/Podman. Nätlabb startar och tar aldrig bort den.",
+    ));
     if !existing && n.container.image.trim().is_empty() {
-        ui.colored_label(red(ui), "Ange en avbild, t.ex. alpine:latest.");
+        ui.colored_label(red(ui), tr("Ange en avbild, t.ex. alpine:latest."));
     }
-    ui.weak("Containern startas med --network none och kopplas in i labbets namnrymd när du bygger.");
+    ui.weak(tr(
+        "Containern startas med --network none och kopplas in i labbets namnrymd när du bygger.",
+    ));
 
     // Läget hos motorn.
     let engine = n.container.engine;
@@ -3352,7 +3470,7 @@ pub(super) fn container_section(
         want(actions, key.clone(), container::ps_argv(engine), 3000);
     }
     ui.add_space(6.0);
-    ui.label(RichText::new("Läge").strong());
+    ui.label(RichText::new(tr("Läge")).strong());
     let state = if !info.applied {
         None
     } else {
@@ -3364,19 +3482,19 @@ pub(super) fn container_section(
     let mut running = false;
     match &state {
         None if !info.applied => {
-            ui.weak("Bygg nätet för att se containerns läge.");
+            ui.weak(tr("Bygg nätet för att se containerns läge."));
         }
         None => {
-            ui.weak("Läser av...");
+            ui.weak(tr("Läser av..."));
         }
         Some(Err(e)) => {
-            ui.colored_label(red(ui), format!("{} svarar inte: {e}", engine.label()));
+            ui.colored_label(red(ui), trf(format!("{} svarar inte: {e}", engine.label())));
         }
         Some(Ok(list)) => match list.iter().find(|c| c.name == name) {
             Some(c) => {
                 running = c.running();
                 let (txt, col) = if running {
-                    ("körs", Color32::from_rgb(80, 200, 110))
+                    (tr("körs"), Color32::from_rgb(80, 200, 110))
                 } else {
                     (c.state.as_str(), yellow(ui))
                 };
@@ -3386,41 +3504,41 @@ pub(super) fn container_section(
                 });
             }
             None => {
-                ui.weak("Containern finns inte hos motorn just nu.");
+                ui.weak(tr("Containern finns inte hos motorn just nu."));
             }
         },
     }
     ui.horizontal_wrapped(|ui| {
         let on = info.applied;
         if ui
-            .add_enabled(on && !running, egui::Button::new("Starta"))
-            .on_hover_text("Startar containern (docker/podman start)")
+            .add_enabled(on && !running, egui::Button::new(tr("Starta")))
+            .on_hover_text(tr("Startar containern (docker/podman start)"))
             .clicked()
         {
             actions.push(InspectorAction::ContainerStart(id));
         }
         if ui
-            .add_enabled(on && running, egui::Button::new("Stoppa"))
-            .on_hover_text("Stoppar containern (docker/podman stop)")
+            .add_enabled(on && running, egui::Button::new(tr("Stoppa")))
+            .on_hover_text(tr("Stoppar containern (docker/podman stop)"))
             .clicked()
         {
             actions.push(InspectorAction::ContainerStop(id));
         }
         if ui
-            .add_enabled(on, egui::Button::new("Loggar"))
-            .on_hover_text("Visar de senaste 200 raderna ur containerns logg")
+            .add_enabled(on, egui::Button::new(tr("Loggar")))
+            .on_hover_text(tr("Visar de senaste 200 raderna ur containerns logg"))
             .clicked()
         {
             actions.push(InspectorAction::ContainerLogs(id));
         }
         if ui
-            .add_enabled(on, egui::Button::new("Konsol"))
-            .on_hover_text("Öppnar ett skal i containern i ett terminalfönster")
+            .add_enabled(on, egui::Button::new(tr("Konsol")))
+            .on_hover_text(tr("Öppnar ett skal i containern i ett terminalfönster"))
             .clicked()
         {
             actions.push(InspectorAction::ContainerConsole(id));
         }
-        if ui.button("Containrar...").clicked() {
+        if ui.button(tr("Containrar...")).clicked() {
             actions.push(InspectorAction::ContainerWindow);
         }
     });

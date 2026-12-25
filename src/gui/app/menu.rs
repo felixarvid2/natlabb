@@ -14,22 +14,22 @@ impl App {
                         self.menu_item(ui, *item);
                     }
                     // Att öppna Visa har alltid låst det tema som syns.
-                    if m.items.contains(&actions::Item::Label("Tema")) {
+                    if m.items.contains(&actions::Item::Label(tr("Tema"))) {
                         self.prefs.theme = Some(self.theme());
                     }
                 });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.ai_connected() {
-                    ui.colored_label(green(ui.visuals().dark_mode), "AI ansluten")
-                        .on_hover_text("En AI-assistent är kopplad till Nätlabb");
+                    ui.colored_label(green(ui.visuals().dark_mode), tr("AI ansluten"))
+                        .on_hover_text(tr("En AI-assistent är kopplad till Nätlabb"));
                     ui.separator();
                 }
                 if self.exec_alive() {
                     let who = match (self.backend, self.exec.as_ref().and_then(|e| e.helper_uid())) {
-                        (Backend::DryRun, _) => "Ansluten (torrkörning)".to_owned(),
-                        (_, Some(uid)) => format!("Ansluten som {}", user_label(uid)),
-                        _ => "Ansluten".to_owned(),
+                        (Backend::DryRun, _) => tr("Ansluten (torrkörning)").to_owned(),
+                        (_, Some(uid)) => trf(format!("Ansluten som {}", user_label(uid))),
+                        _ => tr("Ansluten").to_owned(),
                     };
                     ui.add(
                         egui::Label::new(RichText::new(who).color(green(ui.visuals().dark_mode))).truncate(),
@@ -41,7 +41,7 @@ impl App {
                     .as_deref()
                     .and_then(Path::file_name)
                     .map(|n| n.to_string_lossy())
-                    .unwrap_or("Namnlös ritning".into());
+                    .unwrap_or(tr("Namnlös ritning").into());
                 let file = if self.dirty {
                     format!("•  {name}")
                 } else {
@@ -61,7 +61,7 @@ impl App {
                 ui.label(text);
             }
             actions::Item::Templates => {
-                ui.menu_button("Mallar", |ui| {
+                ui.menu_button(tr("Mallar"), |ui| {
                     for (i, t) in templates::all().iter().enumerate() {
                         if ui.button(t.title).on_hover_text(t.description).clicked() {
                             self.request(After::Template(i));

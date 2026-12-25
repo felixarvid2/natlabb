@@ -1,6 +1,7 @@
 //! Små grafer för trafik: en kompakt `sparkline` och en större `TrafficGraph`
 //! med mottaget/skickat i byte/s, axeletiketter och värde under muspekaren.
 
+use crate::i18n::{tr, trf};
 use eframe::egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     pos2, vec2,
@@ -14,13 +15,13 @@ pub const TX_COLOR: Color32 = Color32::from_rgb(255, 170, 60);
 pub fn format_rate(bytes_s: f32) -> String {
     let v = bytes_s.max(0.0);
     let (n, unit) = if v >= 1e9 {
-        (v / 1e9, "GB/s")
+        (v / 1e9, tr("GB/s"))
     } else if v >= 1e6 {
-        (v / 1e6, "MB/s")
+        (v / 1e6, tr("MB/s"))
     } else if v >= 1e3 {
         (v / 1e3, "kB/s")
     } else {
-        return format!("{} B/s", v.round() as u64);
+        return trf(format!("{} B/s", v.round() as u64));
     };
     let s = if n >= 100.0 {
         format!("{n:.0}")
@@ -131,9 +132,9 @@ pub fn sparkline_with(
         StrokeKind::Inside,
     );
     resp.on_hover_text(if samples.is_empty() {
-        "Ingen statistik än".to_string()
+        tr("Ingen statistik än").to_string()
     } else {
-        format!("Högst {}", fmt(peak))
+        trf(format!("Högst {}", fmt(peak)))
     })
 }
 
@@ -156,7 +157,7 @@ impl<'a> TrafficGraph<'a> {
             size: vec2(320.0, 110.0),
             window: 60,
             title: "",
-            names: ["Mottaget", "Skickat"],
+            names: [tr("Mottaget"), tr("Skickat")],
             format: format_rate,
         }
     }
@@ -280,9 +281,9 @@ impl<'a> TrafficGraph<'a> {
             let ago = back;
             return resp.on_hover_ui_at_pointer(|ui| {
                 ui.label(if ago == 0 {
-                    "Senaste mätningen".to_string()
+                    tr("Senaste mätningen").to_string()
                 } else {
-                    format!("{ago} mätningar tidigare")
+                    trf(format!("{ago} mätningar tidigare"))
                 });
                 if let Some(v) = at(self.rx) {
                     ui.colored_label(RX_COLOR, format!("{}: {}", self.names[0], (self.format)(v)));
@@ -296,7 +297,7 @@ impl<'a> TrafficGraph<'a> {
             painter.text(
                 plot.center(),
                 Align2::CENTER_CENTER,
-                "Ingen statistik än",
+                tr("Ingen statistik än"),
                 FontId::proportional(12.0),
                 text,
             );

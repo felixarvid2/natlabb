@@ -5,6 +5,7 @@
 //! om `live` är satt) och lämnar tillbaka svaret med `set_trace`,
 //! `set_findings` eller `set_error`.
 
+use crate::i18n::{tr, trf};
 use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Stroke, vec2};
 
 use crate::control::Edit;
@@ -166,8 +167,8 @@ fn arrow(ui: &mut egui::Ui) {
 
 fn badge(ui: &mut egui::Ui, certainty: Certainty) {
     let (text, c) = match certainty {
-        Certainty::Verified => ("VERIFIERAT", Color32::from_rgb(40, 150, 90)),
-        Certainty::Hypothesis => ("HYPOTES", Color32::from_rgb(190, 140, 30)),
+        Certainty::Verified => (tr("VERIFIERAT"), Color32::from_rgb(40, 150, 90)),
+        Certainty::Hypothesis => (tr("HYPOTES"), Color32::from_rgb(190, 140, 30)),
     };
     egui::Frame::new()
         .fill(c)
@@ -267,7 +268,7 @@ impl TroubleshootWindow {
         let mut fix: Option<(Vec<Edit>, String)> = None;
         let mut copy = false;
         let mut ask = false;
-        egui::Window::new("Felsök nätet")
+        egui::Window::new(tr("Felsök nätet"))
             .open(&mut open)
             .collapsible(false)
             .default_width(560.0)
@@ -276,29 +277,29 @@ impl TroubleshootWindow {
                 egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.content_rect().height() - 120.0).show(
                     ui,
                     |ui| {
-                        ui.label("Välj var paketet startar och vart det ska. Nätlabb följer vägen och visar var och varför det stannar.");
+                        ui.label(tr("Välj var paketet startar och vart det ska. Nätlabb följer vägen och visar var och varför det stannar."));
                         ui.add_space(4.0);
                         egui::Grid::new("ts_pick").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                            ui.label("Från:");
+                            ui.label(tr("Från:"));
                             let cur = self
                                 .from
                                 .and_then(|f| nodes.iter().find(|(id, _)| *id == f))
                                 .map(|(_, n)| n.clone())
-                                .unwrap_or_else(|| "(inga enheter)".into());
+                                .unwrap_or_else(|| tr("(inga enheter)").into());
                             egui::ComboBox::from_id_salt("ts_from").selected_text(cur).show_ui(ui, |ui| {
                                 for (id, name) in &nodes {
                                     ui.selectable_value(&mut self.from, Some(*id), name);
                                 }
                             });
                             ui.end_row();
-                            ui.label("Till:");
+                            ui.label(tr("Till:"));
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.to)
-                                        .hint_text("enhet eller IP-adress, t.ex. 10.0.2.10")
+                                        .hint_text(tr("enhet eller IP-adress, t.ex. 10.0.2.10"))
                                         .desired_width(220.0),
                                 );
-                                egui::ComboBox::from_id_salt("ts_to").selected_text("Välj enhet").show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt("ts_to").selected_text(tr("Välj enhet")).show_ui(ui, |ui| {
                                     for (_, name) in &nodes {
                                         if ui.selectable_label(self.to == *name, name).clicked() {
                                             self.to = name.clone();
@@ -308,14 +309,14 @@ impl TroubleshootWindow {
                             });
                             ui.end_row();
                         });
-                        ui.checkbox(&mut self.live, "Läs av det byggda nätet (rekommenderas)")
-                            .on_hover_text("Jämför ritningen med hur det byggda nätet faktiskt ser ut. Utan bockning bedöms bara ritningen.");
+                        ui.checkbox(&mut self.live, tr("Läs av det byggda nätet (rekommenderas)"))
+                            .on_hover_text(tr("Jämför ritningen med hur det byggda nätet faktiskt ser ut. Utan bockning bedöms bara ritningen."));
                         ui.horizontal(|ui| {
                             let can = self.from.is_some() && !self.to.trim().is_empty() && !self.busy;
-                            if ui.add_enabled(can, egui::Button::new("Följ vägen")).clicked() {
+                            if ui.add_enabled(can, egui::Button::new(tr("Följ vägen"))).clicked() {
                                 want_trace = true;
                             }
-                            if ui.add_enabled(!self.busy, egui::Button::new("Sök fel i hela nätet")).clicked() {
+                            if ui.add_enabled(!self.busy, egui::Button::new(tr("Sök fel i hela nätet"))).clicked() {
                                 want_all = true;
                             }
                             if self.busy {
@@ -333,9 +334,9 @@ impl TroubleshootWindow {
         self.open = open;
 
         if ask && let Some(r) = self.report(topo) {
-            actions.push(TroubleshootAction::AskAi(format!(
+            actions.push(TroubleshootAction::AskAi(trf(format!(
                 "Felsökningen i Nätlabb gav det här. Förklara och föreslå hur det rättas.\n{r}"
-            )));
+            ))));
         }
         if copy && let Some(r) = self.report(topo) {
             ctx.copy_text(r);
@@ -390,8 +391,10 @@ impl TroubleshootWindow {
         match &self.shown {
             Shown::Nothing => {
                 ui.label(
-                    RichText::new("Inget resultat än. Tryck på Följ vägen eller Sök fel i hela nätet.")
-                        .weak(),
+                    RichText::new(tr(
+                        "Inget resultat än. Tryck på Följ vägen eller Sök fel i hela nätet.",
+                    ))
+                    .weak(),
                 );
             }
             Shown::Path(t) => {
@@ -409,28 +412,28 @@ impl TroubleshootWindow {
                     Outcome::Reached => {
                         ui.colored_label(
                             Color32::from_rgb(70, 190, 110),
-                            "Paketet kommer fram, och svaret hittar tillbaka.",
+                            tr("Paketet kommer fram, och svaret hittar tillbaka."),
                         );
                     }
                     Outcome::Stopped { at } => {
                         let n = topo.node(*at).map(|n| n.name.as_str()).unwrap_or("?");
                         ui.colored_label(
                             Color32::from_rgb(230, 80, 80),
-                            format!("Paketet stannar vid {n}."),
+                            trf(format!("Paketet stannar vid {n}.")),
                         );
                     }
                 }
                 ui.label(
                     RichText::new(if t.live {
-                        "Jämfört med det byggda nätet."
+                        tr("Jämfört med det byggda nätet.")
                     } else {
-                        "Bara ritningen bedömdes (nätet lästes inte av)."
+                        tr("Bara ritningen bedömdes (nätet lästes inte av).")
                     })
                     .weak()
                     .small(),
                 );
                 if t.hops.iter().any(|h| !h.note.is_empty()) {
-                    egui::CollapsingHeader::new("Steg för steg")
+                    egui::CollapsingHeader::new(tr("Steg för steg"))
                         .default_open(false)
                         .show(ui, |ui| {
                             for h in &t.hops {
@@ -444,9 +447,9 @@ impl TroubleshootWindow {
             }
             Shown::Network(f) => {
                 if f.is_empty() {
-                    ui.colored_label(Color32::from_rgb(70, 190, 110), "Hittade inga fel i nätet.");
+                    ui.colored_label(Color32::from_rgb(70, 190, 110), tr("Hittade inga fel i nätet."));
                 } else {
-                    ui.label(format!("Hittade {} sak(er) att titta på:", f.len()));
+                    ui.label(trf(format!("Hittade {} sak(er) att titta på:", f.len())));
                     findings_ui(ui, f, fix);
                 }
             }
@@ -454,24 +457,26 @@ impl TroubleshootWindow {
         if !matches!(self.shown, Shown::Nothing) {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Kopiera rapporten").clicked() {
+                if ui.button(tr("Kopiera rapporten")).clicked() {
                     *copy = true;
                 }
                 if ui
-                    .button("Fråga AI:n")
-                    .on_hover_text("Fyller i assistentens textfält. Inget skickas förrän du trycker.")
+                    .button(tr("Fråga AI:n"))
+                    .on_hover_text(tr(
+                        "Fyller i assistentens textfält. Inget skickas förrän du trycker.",
+                    ))
                     .clicked()
                 {
                     *ask = true;
                 }
                 if self.copied {
-                    ui.label(RichText::new("Kopierad.").weak());
+                    ui.label(RichText::new(tr("Kopierad.")).weak());
                 }
             });
             ui.label(
-                RichText::new(
+                RichText::new(tr(
                     "Klistra in i din AI-assistent, eller låt den köra natlabb_troubleshoot via MCP.",
-                )
+                ))
                 .weak()
                 .small(),
             );
@@ -487,7 +492,7 @@ fn findings_ui(ui: &mut egui::Ui, findings: &[Finding], fix: &mut Option<(Vec<Ed
                 ui.label(&f.message);
             });
             if !f.evidence.is_empty() {
-                egui::CollapsingHeader::new("Underlag")
+                egui::CollapsingHeader::new(tr("Underlag"))
                     .id_salt(("ts_ev", i))
                     .default_open(false)
                     .show(ui, |ui| {
@@ -498,13 +503,13 @@ fn findings_ui(ui: &mut egui::Ui, findings: &[Finding], fix: &mut Option<(Vec<Ed
             }
             if !f.fix_text.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Förslag:").strong());
+                    ui.label(RichText::new(tr("Förslag:")).strong());
                     ui.label(&f.fix_text);
                 });
                 if !f.fix.is_empty()
                     && ui
-                        .button("Tillämpa…")
-                        .on_hover_text("Du får se ändringarna först.")
+                        .button(tr("Tillämpa…"))
+                        .on_hover_text(tr("Du får se ändringarna först."))
                         .clicked()
                 {
                     *fix = Some((f.fix.clone(), f.fix_text.clone()));

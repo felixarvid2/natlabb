@@ -2,6 +2,7 @@
 //! inmatningsrad. Tolkningen görs av [`crate::ios`]; appen
 //! (`kommandorad_feat.rs`) gör det som når utanför fönstret.
 
+use crate::i18n::tr;
 use std::collections::VecDeque;
 
 use eframe::egui::{self, Key, Modifiers, RichText, TextStyle};
@@ -43,7 +44,7 @@ impl Tab {
         Tab {
             node,
             session: Session::new(node),
-            lines: vec!["Skriv ? för hjälp och enable för att börja.".into()],
+            lines: vec![tr("Skriv ? för hjälp och enable för att börja.").into()],
             input: String::new(),
             hist_pos: None,
             queue: VecDeque::new(),
@@ -165,7 +166,7 @@ impl TerminalWindow {
             self.active = self.tabs.last().map(|t| t.node);
         }
         let mut open = true;
-        egui::Window::new("Kommandorad (IOS-lik)")
+        egui::Window::new(tr("Kommandorad (IOS-lik)"))
             .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_size([680.0, 420.0])
@@ -178,7 +179,7 @@ impl TerminalWindow {
                             self.active = Some(t.node);
                             t.focus = true;
                         }
-                        if ui.small_button("×").on_hover_text("Stäng").clicked() {
+                        if ui.small_button("×").on_hover_text(tr("Stäng")).clicked() {
                             close = Some(t.node);
                         }
                         ui.add_space(6.0);
@@ -274,7 +275,7 @@ fn tab_ui(ui: &mut egui::Ui, tab: &mut Tab, cx: Context<'_>, actions: &mut Vec<T
     let mut submit = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(&prompt).monospace().strong());
-        if tab.waiting && ui.button("Avbryt").clicked() {
+        if tab.waiting && ui.button(tr("Avbryt")).clicked() {
             tab.cancel();
             actions.push(TermAction::Cancel(tab.node));
         }
