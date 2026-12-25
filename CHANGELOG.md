@@ -1,6 +1,6 @@
 # Ändringslogg
 
-## Kommande
+## 0.11.0
 
 - **Engelska:** hela programmet finns på engelska: fönstret, kurserna, mallarna, felsökningen, rapporten, kommandoraden och AI-assistenten. Välj språk under Visa, eller med `NATLABB_LANG=en`. Den som redan har använt Nätlabb behåller svenskan.
 - **HTTPS i labbet:** webbservrar och lastbalanserare får certifikat från labbets egen CA, som datorerna i labbet litar på. Certifikatet kan vara giltigt, utgånget, ha fel namn eller komma från en okänd CA.
