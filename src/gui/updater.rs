@@ -136,7 +136,10 @@ impl App {
                         if manual {
                             self.upd.win = Some(CheckWin::Error(format!("{e:#}")));
                         } else {
-                            eprintln!("natlabb: uppdateringssökningen misslyckades: {e:#}");
+                            eprintln!(
+                                "{}",
+                                trf(format!("natlabb: uppdateringssökningen misslyckades: {e:#}"))
+                            );
                         }
                     }
                 }

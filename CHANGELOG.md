@@ -2,6 +2,7 @@
 
 ## Kommande
 
+- **Engelska:** hela programmet finns på engelska: fönstret, kurserna, mallarna, felsökningen, rapporten, kommandoraden och AI-assistenten. Välj språk under Visa, eller med `NATLABB_LANG=en`. Den som redan har använt Nätlabb behåller svenskan.
 - **HTTPS i labbet:** webbservrar och lastbalanserare får certifikat från labbets egen CA, som datorerna i labbet litar på. Certifikatet kan vara giltigt, utgånget, ha fel namn eller komma från en okänd CA.
 - **DNSSEC:** Bind9 signerar zoner och kontrollerar signaturer. En trasig signatur går att slå på för att se vad som händer.
 - **Nätverksstart (PXE):** DHCP-servern delar ut startfilen, och en virtuell maskin kan starta från nätet. En liten testavbild följer med, eller så väljer du kärna och initrd på datorn.

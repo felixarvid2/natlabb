@@ -309,9 +309,10 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
         }
         let args = fits(&p.from, s)?;
         // Mallen gäller en mening längre fram i texten: då finns den första för sig.
-        // Bara indrag är inget värde: mallen passar då raden utan indrag.
+        // Bara indrag eller en etikett ("[Varning] pc1") är inget värde: mallen passar då
+        // raden utan den.
         let first = args.first().map_or("", |a| a.1);
-        let blank = !first.is_empty() && first.trim().is_empty();
+        let blank = !first.is_empty() && first.trim().is_empty() || first.trim_start().starts_with('[');
         if matches!(p.from[0], Part::Arg(_)) && (first.contains(". ") || blank) {
             return None;
         }
@@ -334,6 +335,13 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
     let titled = |p: &&Pattern| matches!(&p.from[0], Part::Text(t) if t.ends_with(": "));
     if let Some(en) = weak.iter().filter(titled).find_map(fill) {
         return Some(en);
+    }
+    // En hel parentes: " (ansluten 10.0.0.0/24 (eth0))".
+    if let Some(inner) = s.trim_start().strip_prefix('(').and_then(|x| x.strip_suffix(')'))
+        && inner.matches('(').count() == inner.matches(')').count()
+        && let Some(en) = part(inner)
+    {
+        return Some(format!("{}({en})", &s[..s.len() - s.trim_start().len()]));
     }
     // En rad i en lista: "  1. [Varning] texten (enheten)".
     if !lines {

@@ -345,7 +345,7 @@
 "SNMP-skriptet tar en tjänstekatalog och konfigurationen": "the SNMP script takes a service directory and the configuration",
 "Samtalet är för stort. Börja ett nytt samtal": "The conversation is too large. Start a new conversation",
 "Skapa en nyckel på {page}": "Create a key at {page}",
-"Skriv en fråga, \"ledtråd\" eller \"rätta\". Tom rad avslutar.": "Type a question, \"ledtråd\" (hint) or \"rätta\" (grade). An empty line quits.",
+"Skriv en fråga, \"ledtråd\" eller \"rätta\". Tom rad avslutar.": "Type a question, \"hint\" or \"grade\". An empty line exits.",
 "Släpp igenom VLAN {vid} på porten mot {nm}.": "Allow VLAN {vid} on the port toward {nm}.",
 "Slå på IPv6 i {nm}.": "Turn on IPv6 in {nm}.",
 "Slå på IPv6 i {}.": "Turn on IPv6 in {}.",

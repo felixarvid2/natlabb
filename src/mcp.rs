@@ -6,7 +6,7 @@
 //! protokollet; all loggning går till stderr.
 
 use crate::control::{self, Edit, NotRunning, Request, Response};
-use crate::i18n::trl;
+use crate::i18n::{tr, trl};
 use crate::model::NodeKind;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -63,7 +63,7 @@ fn gui_backend(req: &Request) -> anyhow::Result<Response> {
     let timeout = request_timeout(req);
     match control::call(req, timeout) {
         Err(e) if e.downcast_ref::<NotRunning>().is_some() => {
-            eprintln!("natlabb mcp: Nätlabb är inte öppet, startar det");
+            eprintln!("{}", tr("natlabb mcp: Nätlabb är inte öppet, startar det"));
             start_gui()?;
             let end = Instant::now() + Duration::from_secs(15);
             loop {
@@ -596,7 +596,7 @@ fn tool_list() -> Vec<Value> {
         ),
         tool(
             "natlabb_check",
-            "Validate the drawing. Returns problems (FEL = must fix, VARNING = advice) in Swedish.",
+            "Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.",
             json!({}),
             &[],
         ),

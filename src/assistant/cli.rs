@@ -1,6 +1,7 @@
 //! `natlabb ai`: prova anslutningen, låt AI:n arbeta på en labbfil, och spara
 //! nycklar.
 
+use crate::i18n::{tr, trf};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::mpsc;
@@ -67,7 +68,7 @@ fn converse(
     for event in events {
         match event {
             Event::SessionStarted { .. } => {
-                println!("ansluten");
+                println!("{}", tr("ansluten"));
                 match question {
                     Some(q) => engine.send(Command::Prompt(q.to_string())),
                     None => return Ok(()),
@@ -78,10 +79,16 @@ fn converse(
                 std::io::stdout().flush().ok();
             }
             Event::ToolCall { title, .. } => println!("\n  [{title}]"),
-            Event::ToolDone { ok: false, .. } => println!("  (misslyckades)"),
+            Event::ToolDone { ok: false, .. } => println!("{}", tr("  (misslyckades)")),
             Event::ToolDone { .. } => after_tool()?,
             Event::Permission(p) => {
-                println!("\n  Agenten bad att få köra {} {}: nekat.", p.title, p.arguments);
+                println!(
+                    "{}",
+                    trf(format!(
+                        "\n  Agenten bad att få köra {} {}: nekat.",
+                        p.title, p.arguments
+                    ))
+                );
                 engine.send(Command::Answer {
                     request_id: p.request_id,
                     option_id: p.reject_once,
@@ -144,22 +151,25 @@ pub fn file(s: &Settings, path: &Path, question: &str, yes: bool) -> anyhow::Res
     drop(engine);
     let lab = lab.lock().unwrap_or_else(|e| e.into_inner());
     if !lab.changes.is_empty() {
-        println!("\nÄndringar:");
+        println!("{}", tr("\nÄndringar:"));
         for c in &lab.changes {
             println!("  - {c}");
         }
         let save = yes || {
-            print!("Spara i {}? [j/N] ", path.display());
+            print!("{}", trf(format!("Spara i {}? [j/N] ", path.display())));
             std::io::stdout().flush()?;
             let mut a = String::new();
             std::io::stdin().read_line(&mut a)?;
-            matches!(a.trim().to_lowercase().as_str(), "j" | "ja")
+            matches!(a.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes")
         };
         if save {
             lab.topo.save(path)?;
-            println!("Sparat. Bygg med: sudo natlabb apply {}", path.display());
+            println!(
+                "{}",
+                trf(format!("Sparat. Bygg med: sudo natlabb apply {}", path.display()))
+            );
         } else {
-            println!("Inget sparades.");
+            println!("{}", tr("Inget sparades."));
         }
     }
     result
@@ -196,7 +206,10 @@ pub fn tutor(s: &Settings, path: &Path, question: Option<&str>, lesson: Option<&
             return Ok(());
         }
     }
-    eprintln!("Skriv en fråga, \"ledtråd\" eller \"rätta\". Tom rad avslutar.");
+    eprintln!(
+        "{}",
+        tr("Skriv en fråga, \"ledtråd\" eller \"rätta\". Tom rad avslutar.")
+    );
     loop {
         eprint!("> ");
         std::io::stderr().flush()?;
@@ -205,11 +218,11 @@ pub fn tutor(s: &Settings, path: &Path, question: Option<&str>, lesson: Option<&
             return Ok(());
         }
         match line.trim().to_lowercase().as_str() {
-            "ledtråd" => {
+            "ledtråd" | "hint" => {
                 level = (level + 1).min(3);
                 ask(&tutor::hint_prompt(level))?;
             }
-            "rätta" => ask(tutor::GRADE_PROMPT)?,
+            "rätta" | "grade" => ask(tutor::GRADE_PROMPT)?,
             _ => ask(line.trim())?,
         }
     }
@@ -250,17 +263,20 @@ pub fn key(provider: &str, remove: bool) -> anyhow::Result<()> {
     if remove {
         keys.remove(&p.id);
         keys.save_to(&path).map_err(anyhow::Error::msg)?;
-        println!("Nyckeln för {} är borttagen.", p.name);
+        println!("{}", trf(format!("Nyckeln för {} är borttagen.", p.name)));
         return Ok(());
     }
     if let Some(page) = &p.key_page {
-        eprintln!("Skapa en nyckel på {page}");
+        eprintln!("{}", trf(format!("Skapa en nyckel på {page}")));
     }
-    eprint!("Nyckel för {} (visas inte): ", p.name);
+    eprint!("{}", trf(format!("Nyckel för {} (visas inte): ", p.name)));
     std::io::stderr().flush()?;
     let key = read_hidden()?;
     keys.insert(&p.id, &key).map_err(anyhow::Error::msg)?;
     keys.save_to(&path).map_err(anyhow::Error::msg)?;
-    println!("Sparad i {} (bara läsbar för dig).", path.display());
+    println!(
+        "{}",
+        trf(format!("Sparad i {} (bara läsbar för dig).", path.display()))
+    );
     Ok(())
 }

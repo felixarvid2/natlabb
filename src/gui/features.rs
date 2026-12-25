@@ -106,7 +106,7 @@ impl App {
         self.feat.welcome = !self.prefs.welcome_seen;
         match ControlServer::start() {
             Ok(s) => self.feat.control = Some(s),
-            Err(e) => eprintln!("natlabb: AI-styrningen startade inte: {e:#}"),
+            Err(e) => eprintln!("{}", trf(format!("natlabb: AI-styrningen startade inte: {e:#}"))),
         }
     }
 

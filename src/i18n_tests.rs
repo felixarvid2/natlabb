@@ -303,7 +303,15 @@ fn missing(only: &[String]) -> Vec<(String, String)> {
                 vec![l.text.clone()]
             };
             for text in texts {
-                let wanted = l.marked && text.contains(char::is_alphabetic) || swedish(&text);
+                let wanted = l.marked && text.contains(char::is_alphabetic) || swedish(&text) || {
+                    // Flera ord, varav ett bara finns på svenska: "Ramen {a} -> {b}: Ethernet".
+                    let w: Vec<&str> = text
+                        .split_whitespace()
+                        .filter(|w| !w.contains(['/', '_', '=']))
+                        .collect();
+                    let core = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                    w.len() > 1 && w.iter().any(|w| only_swedish().contains(&core(w)))
+                };
                 if wanted && !have.contains_key(&text) && !skip.contains(&text.replace('\n', "\\n")) {
                     out.push((format!("{name}:{}", l.line), text));
                 }
@@ -420,6 +428,29 @@ fn spraket_foljer_systemet() {
     assert!(!env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "sv:en")]));
 }
 
+/// Ord som bara finns i katalogens svenska: de hör inte hemma i en engelsk mening.
+fn only_swedish() -> &'static BTreeSet<String> {
+    static WORDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+        let words = |s: &str| -> BTreeSet<String> {
+            let text: String = parts(s)
+                .into_iter()
+                .map(|p| if let Part::Text(t) = p { t } else { " ".into() })
+                .collect();
+            text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')))
+                .filter(|w| w.len() > 2 && w.chars().all(char::is_alphabetic))
+                .map(str::to_lowercase)
+                .collect()
+        };
+        let (mut sv, mut en) = (BTreeSet::new(), BTreeSet::new());
+        for (k, (v, _)) in catalog() {
+            sv.extend(words(&k));
+            en.extend(words(&v));
+        }
+        sv.difference(&en).cloned().collect()
+    });
+    &WORDS
+}
+
 /// Svenska som finns kvar i det översatta. Namnen i ritningen räknas inte.
 fn left(s: &str, names: &BTreeSet<String>) -> Option<String> {
     let en = to_english(s);
@@ -432,7 +463,13 @@ fn left(s: &str, names: &BTreeSet<String>) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(" ");
             // Småorden i förhandsgranskningen: "rutt … (i pc1)" och "fil …".
-            swedish_left(&words) || l.contains(" (i ") || l.trim_start().starts_with("fil /")
+            let one = l
+                .split_whitespace()
+                .filter(|w| !w.contains(['/', '@', '.']) || w.ends_with('.'))
+                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+                .filter(|w| !names.contains(*w))
+                .any(|w| only_swedish().contains(&w.to_lowercase()));
+            one || swedish_left(&words) || l.contains(" (i ") || l.trim_start().starts_with("fil /")
         })
         .collect();
     (!bad.is_empty()).then(|| bad.join("\n"))

@@ -283,3 +283,63 @@ while IFS= read -r line; do echo "$(date +%s) $line"; done < fifo >> client.log 
 Ändring {} innehåller {HIDDEN} eller [REDACTED] som inte hör till något sparat värde. Det är maskeringar, inte värden: utelämna fältet eller skriv det nya värdet. Inget ändrades.
 Ändringen finns bara i ritningen: nätet byggs inte förrän du anropar natlabb_build och användaren säger ja. Gör det innan du provar något i nätet, om användaren vill ha det byggt.
 # Nätlabb: loggserver på {node}.\n{GLOBAL}module(load="imudp")\nmodule(load="imtcp")\ntemplate(name="natlabb" type="string" string="%timegenerated:::date-rfc3339% %hostname% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")\nruleset(name="natlabb") {{\n    action(type="omfile" file="/var/log/natlabb.log" template="natlabb")\n}}\ninput(type="imudp" port="{PORT}" ruleset="natlabb")\ninput(type="imtcp" port="{PORT}" ruleset="natlabb")\n
+{{{{ {var} }}}}
+starta om {unit}
+skriv {dest}
+katalogen {path}
+ta bort standardsajten
+SELECT 'CREATE ROLE "{user}" LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{user}')\gexec\nALTER ROLE "{user}" PASSWORD '{{{{ {var} | replace("'", "''") }}}}';\nSELECT 'CREATE DATABASE "{db}" OWNER "{user}"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{db}')\gexec\n
+{{{{ {var} }}}}
+installera paket
+{var} | length > 0
+Allow: POST\n
+400 Bad Request
+400 Bad Request
+--- logg ---
+--- logg ---
+{} och {}
+fel {}(date +%s.%N)
+upp {}(date +%s.%N)
+klar {}(date +%s.%N)
+# Nätlabb: filserver (Samba).\n[global]\nserver role = standalone server\npassdb backend = smbpasswd:{d}/private/smbpasswd\nprivate dir = {d}/private\nstate directory = {d}/state\nlock directory = {d}/lock\ncache directory = {d}/cache\npid directory = {d}/pid\nncalrpc dir = {d}/ncalrpc\nlog file = {d}/log/smbd.log\nlog level = 1 auth_audit:3\nmax log size = 1000\ndisable netbios = yes\nsmb ports = 445\nserver min protocol = SMB2\nload printers = no\nprinting = bsd\nprintcap name = /dev/null\ndisable spoolss = yes\nmap to guest = never\nrestrict anonymous = 2\nusershare max shares = 0\nmulticast dns register = no\n
+# Nätlabb: filserver (NFS-Ganesha).\nNFS_CORE_PARAM {{\n    Protocols = 4;\n    NFS_Port = 2049;\n    Enable_NLM = false;\n    Enable_RQUOTA = false;\n    Enable_UDP = false;\n}}\nNFSV4 {{\n    Graceless = true;\n    RecoveryBackend = fs_ng;\n    RecoveryRoot = {d}/recovery;\n}}\nNFS_KRB5 {{\n    Active_krb5 = false;\n}}\n
+comment "regel 
+natlabb regel 
+log prefix "natlabb regel {nr} "
+comment "regel {nr}"
+{} -> {} {proto}: {sig} ({})
+neighbor {} password [dold]
+ ! {} saknar IPv4-adress (area {area})
+! instans {}: vlan {}, prioritet {priority}
+! 802.1X: managementadress {}, RADIUS-server {}, hemlighet {}
+! enhetstyp: switch ovs
+! enhetstyp: switch
+! enhetstyp: router
+t=$(mktemp -d /run/natlabb/ipsec-pki.XXXXXX)\ntrap 'rm -rf "$t"' EXIT\nexport OPENSSL_CONF="$t/openssl.cnf"\nexport NL_CA="$t/ca"\ncat >"$OPENSSL_CONF" <<'EOF'\n[ca]\ndefault_ca = natlabb\n[natlabb]\ndatabase = $ENV::NL_CA/index\nnew_certs_dir = $ENV::NL_CA/new\nserial = $ENV::NL_CA/serial\ncrlnumber = $ENV::NL_CA/crlnumber\ndefault_md = sha256\ndefault_crl_days = 3650\nunique_subject = no\npolicy = policy\ncrl_extensions = crl_ext\n[crl_ext]\nauthorityKeyIdentifier = keyid:always\n[policy]\norganizationName = optional\ncommonName = supplied\n[req]\ndistinguished_name = dn\n[dn]\n[ca_ext]\nbasicConstraints = critical,CA:true\nkeyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\nEOF\nstamp() { date -u -d "$1" +%Y%m%d%H%M%SZ; }\ngenkey() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1"; }\nmkca() {\n    export NL_CA="$1"\n    mkdir -p "$1/new"\n    : >"$1/index"\n    echo 01 >"$1/serial"\n    echo 01 >"$1/crlnumber"\n    genkey "$1/ca.key"\n    openssl req -new -key "$1/ca.key" -subj "/O=Natlabb/CN=$2" -out "$1/ca.csr"\n    openssl ca -batch -notext -selfsign -keyfile "$1/ca.key" -in "$1/ca.csr" -extensions ca_ext \\n        -startdate "$(stamp '-3 years')" -enddate "$(stamp '+10 years')" -out "$1/ca.pem"\n}\nmkca "$t/ca" "Natlabb labb-CA"\nmkca "$t/other" "Natlabb annan CA"\n
+# Nätlabb: katalogserver (OpenLDAP).\ninclude /etc/ldap/schema/core.schema\ninclude /etc/ldap/schema/cosine.schema\ninclude /etc/ldap/schema/inetorgperson.schema\nmodulepath /usr/lib/ldap\nmoduleload back_mdb\npidfile /var/lib/ldap/slapd.pid\nargsfile /var/lib/ldap/slapd.args\ndatabase mdb\nmaxsize 33554432\nsuffix "{base}"\nrootdn "cn=admin,{base}"\ndirectory /var/lib/ldap/db\naccess to attrs=userPassword\n    by anonymous auth\n    by * none\naccess to *\n    by users read\n    by * none\n
+# Nätlabb: nodens namnservrar.\n
+With service_https: give a deliberately bad certificate to show that clients reject it
+IPsec with ipsec_auth certificate only: give this gateway a deliberately bad certificate to show that the other side rejects it (no tunnel)
+Apply a list of edits to the drawing, in order, as one undo step; they appear live on the user's canvas (and are built at once in build-directly mode). The changes are shown to the user and may need their approval (the call waits up to 300 s; if they decline you get an error and must not retry the same change). Stops at the first failing edit and reports it; earlier edits stay applied. When fixing a problem in an existing network, use natlabb_propose_edits instead. Messages are in Swedish.
+Propose changes to the drawing and explain why. PREFERRED when diagnosing or fixing: never change the network to fix a problem without proposing first. The user sees the proposal with your reason and approves or rejects it; the call waits (up to 300 s) and returns once the changes are approved and applied, or with an error if the user said no. Same edit format as natlabb_edit.
+Why these changes fix the problem, in plain language for the user (evidence first, then the change)
+Validate the drawing. Returns problems (FEL = must fix, VARNING = advice) in Swedish.
+Azure step 2. List the user's Azure VMs (name, resource group, location, power state, public IP, OS) with a `problem` text for each VM that cannot be joined to the lab (e.g. Windows, no public IP, deallocated), or null if it can. Needs a logged-in az (see natlabb_azure_status).
+tid {}(date +%s)
+\necho "Klart. Kontrollera: sudo ip netns list"\n
+\necho "--- namnrymder kvar:"; ip netns list\n
+# Nätlabb: inloggningen.\n"{}" * "{}" *\n
+--- logg ---
+# Nätlabb: tom.\n
+# Nätlabb: tom.\n
+--- logg ---
+# Nätlabb: switcharna i ritningen.\n
+{} och {}
+table inet nordvik {\n  chain forward {\n    type filter hook forward priority 0; policy drop;\n    ct state established,related accept\n    ip saddr 192.168.1.0/26  ip daddr 10.10.110.0/24 accept comment "M-2 kontor -> servernat"\n    ip saddr 192.168.1.64/26 ip daddr 10.10.120.10   accept comment "T6 ekonomi-VLAN -> ekonomisystemet"\n    counter drop comment "allt annat"\n  }\n}\n
+--- logg ---
+--- logg ---
+--- logg ---
+# Nätlabb: accesspunkten.\ninterface={AP_IFACE}\ndriver=nl80211\nbridge={bridge}\nctrl_interface={dir}/ctrl\nssid={}\nhw_mode={mode}\nchannel={}\nieee80211n=1\nwmm_enabled=1\nauth_algs=1\n
+--- logg ---
+--- logg ---
+Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.
