@@ -119,7 +119,21 @@ macro_rules! catalog {
     };
 }
 
-catalog!["gui"];
+catalog![
+    "fonster", "larande", "natet", "ord-b", "tjanster", "styrning", "hjalp", "gui", "ord-a", "ord-b", "ord-c"
+];
+
+fn files() -> Vec<(String, String)> {
+    // Så att en ändrad katalog går att prova utan att bygga om.
+    #[cfg(test)]
+    if let Some(root) = std::env::var_os("I18N_ROOT") {
+        return tests::catalog_files(std::path::Path::new(&root));
+    }
+    FILES
+        .iter()
+        .map(|(n, j)| (n.to_string(), j.to_string()))
+        .collect()
+}
 
 #[derive(Debug, PartialEq, Clone)]
 enum Part {
@@ -171,6 +185,8 @@ fn parts(template: &str) -> Vec<Part> {
 struct Pattern {
     from: Vec<Part>,
     to: Vec<Part>,
+    /// Har mallen flera rader?
+    lines: bool,
     /// Bokstäver i mallens fasta text: den mest bestämda mallen vinner.
     weight: usize,
 }
@@ -191,8 +207,15 @@ fn fits<'a>(from: &[Part], s: &'a str) -> Option<Vec<(String, &'a str)>> {
         [Part::Text(t), rest @ ..] => fits(rest, s.strip_prefix(t.as_str())?),
         [Part::Arg(name)] => Some(vec![(name.clone(), s)]),
         [Part::Arg(name), rest @ ..] => {
-            // Två platser intill varandra går inte att skilja åt.
-            let Part::Text(next) = &rest[0] else { return None };
+            let Part::Text(next) = &rest[0] else {
+                // Två platser intill varandra går inte att skilja åt: den första får allt
+                // fram till nästa text, och resten blir tomma.
+                let n = rest.iter().take_while(|p| matches!(p, Part::Arg(_))).count();
+                let joined: Vec<Part> = std::iter::once(Part::Arg(name.clone()))
+                    .chain(rest[n..].iter().cloned())
+                    .collect();
+                return fits(&joined, s);
+            };
             let mut at = 0;
             while let Some(i) = s[at..].find(next.as_str()) {
                 if let Some(mut v) = fits(rest, &s[at + i..]) {
@@ -214,6 +237,10 @@ struct Catalog {
 /// Minsta antal bokstäver i en mall, så att den inte passar vad som helst.
 const MIN_WEIGHT: usize = 3;
 
+/// Under den här gränsen passar en mall (`{} och {}`, `{} har {}`) det mesta. Den
+/// prövas sist, när hela meningen och dess delar inte finns.
+const STRONG_WEIGHT: usize = 8;
+
 fn unescape(parts: Vec<Part>) -> String {
     parts
         .into_iter()
@@ -224,19 +251,28 @@ fn unescape(parts: Vec<Part>) -> String {
         .collect()
 }
 
+/// En hel rad i en rapport har radbyte i koden men inte när den visas rad för rad.
+fn with_and_without_newline(e: (String, String)) -> Vec<(String, String)> {
+    match (e.0.strip_suffix('\n'), e.1.strip_suffix('\n')) {
+        (Some(sv), Some(en)) => vec![(sv.to_string(), en.to_string()), e],
+        _ => vec![e],
+    }
+}
+
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     let mut c = Catalog {
         fixed: HashMap::new(),
         patterns: Vec::new(),
     };
-    for (name, json) in FILES {
+    for (name, json) in files() {
         let map: HashMap<String, String> =
-            serde_json::from_str(json).unwrap_or_else(|e| panic!("lang/en/{name}.json: {e}"));
-        for (sv, en) in map {
+            serde_json::from_str(&json).unwrap_or_else(|e| panic!("lang/en/{name}.json: {e}"));
+        for (sv, en) in map.into_iter().flat_map(with_and_without_newline) {
             let from = parts(&sv);
             let args = from.iter().any(|p| matches!(p, Part::Arg(_)));
             if args {
                 c.patterns.push(Pattern {
+                    lines: sv.contains('\n'),
                     weight: weight(&from),
                     from,
                     to: parts(&en),
@@ -261,26 +297,62 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
     if let Some(en) = c.fixed.get(s) {
         return Some((*en).to_string());
     }
-    if depth > 4 || !s.contains(char::is_alphabetic) {
+    if depth > 8 || !s.contains(char::is_alphabetic) {
         return None;
     }
     let part = |s: &str| look_up(s, depth + 1);
-    for p in &c.patterns {
-        let Some(args) = fits(&p.from, s) else { continue };
-        return Some(
-            p.to.iter()
-                .map(|x| match x {
-                    Part::Text(t) => t.clone(),
-                    Part::Arg(a) => {
-                        let v = args.iter().find(|(n, _)| n == a).map_or("", |x| x.1);
-                        part(v).unwrap_or_else(|| v.to_string())
-                    }
-                })
-                .collect(),
-        );
+    let lines = s.contains('\n');
+    let fill = |p: &Pattern| {
+        // En mall för en rad gäller inte ett helt stycke.
+        if lines && !p.lines {
+            return None;
+        }
+        let args = fits(&p.from, s)?;
+        // Mallen gäller en mening längre fram i texten: då finns den första för sig.
+        if matches!(p.from[0], Part::Arg(_)) && args[0].1.contains(". ") {
+            return None;
+        }
+        let to = p.to.iter().map(|x| match x {
+            Part::Text(t) => t.clone(),
+            Part::Arg(a) => {
+                let v = args.iter().find(|(n, _)| n == a).map_or("", |x| x.1);
+                part(v).unwrap_or_else(|| v.to_string())
+            }
+        });
+        Some(to.collect::<String>())
+    };
+    let (strong, weak) = c
+        .patterns
+        .split_at(c.patterns.partition_point(|p| p.weight >= STRONG_WEIGHT));
+    if let Some(en) = strong.iter().find_map(fill) {
+        return Some(en);
+    }
+    // En rad i en lista: "  1. [Varning] texten (enheten)".
+    if !lines {
+        let body = s.trim_start_matches(|c: char| {
+            c.is_whitespace() || c.is_ascii_digit() || matches!(c, '.' | '•' | '-')
+        });
+        let (head, body) = match body.strip_prefix('[').and_then(|b| b.split_once("] ")) {
+            Some((tag, rest)) => {
+                let tag = part(tag).unwrap_or_else(|| tag.to_string());
+                (format!("{}[{tag}] ", &s[..s.len() - body.len()]), rest)
+            }
+            None => (s[..s.len() - body.len()].to_string(), body),
+        };
+        if body.len() < s.len()
+            && let Some(en) = part(body)
+        {
+            return Some(head + &en);
+        }
+        if let Some((text, note)) = s.strip_suffix(')').and_then(|t| t.rsplit_once(" ("))
+            && let Some(en) = part(text)
+        {
+            let note = part(note).unwrap_or_else(|| note.to_string());
+            return Some(format!("{en} ({note})"));
+        }
     }
     // Sammansatt text: rad för rad, sedan "namn: resten" och mening för mening.
-    for sep in ["\n", ": ", ". ", "; ", ", "] {
+    for sep in ["\n", " | ", ": ", ". ", "; ", ", "] {
         if s.contains(sep) {
             let done: Vec<Option<String>> = if sep == ": " {
                 let (a, b) = s.split_once(sep)?;
@@ -308,9 +380,11 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
         s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ':' | '…' | '(' | ')' | '•' | '-'));
     if core.len() < s.len() && !core.is_empty() {
         let at = s.find(core)?;
-        return part(core).map(|en| format!("{}{en}{}", &s[..at], &s[at + core.len()..]));
+        if let Some(en) = part(core) {
+            return Some(format!("{}{en}{}", &s[..at], &s[at + core.len()..]));
+        }
     }
-    None
+    weak.iter().find_map(fill)
 }
 
 /// Så många ifyllda texter sparas innan minnet töms.

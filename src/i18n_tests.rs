@@ -11,7 +11,7 @@ fn root() -> PathBuf {
 struct Literal {
     line: usize,
     text: String,
-    /// Står den i `tr("…")` eller `trf(format!("…"))`?
+    /// Står den i `tr("…")`, `trf(format!("…"))` eller `say!("…")`?
     marked: bool,
 }
 
@@ -130,7 +130,7 @@ fn literals(src: &str) -> Vec<Literal> {
 }
 
 fn literal(line: usize, text: String, before: &str) -> Literal {
-    let marked = ["tr(", "trf(format!("].iter().any(|m| {
+    let marked = ["tr(", "trf(format!(", "say!(", "say_err!("].iter().any(|m| {
         before
             .strip_suffix(m)
             .is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
@@ -155,6 +155,28 @@ fn swedish(s: &str) -> bool {
         .iter()
         .any(|w| w.contains(['å', 'ä', 'ö']) && w != "nätlabb");
     odd || words.len() > 1 && words.iter().any(|w| WORDS.contains(&w.as_str()))
+}
+
+/// Som [`swedish`], men för engelsk text: utan platserna och orden som finns i båda språken.
+fn swedish_left(s: &str) -> bool {
+    let mut text = String::new();
+    for p in parts(s) {
+        if let Part::Text(t) = p {
+            text.push_str(&t);
+        }
+        text.push(' ');
+    }
+    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'));
+    let rest: Vec<&str> = words
+        .filter(|w| {
+            // Värden, flaggor och egennamn som är likadana på båda språken.
+            let same = [
+                "tillåt", "neka", "avvisa", "VÄRDE", "Borås", "vid", "med", "till", "fil",
+            ];
+            !same.iter().any(|x| x.eq_ignore_ascii_case(w)) && !w.starts_with("--")
+        })
+        .collect();
+    swedish(&rest.join(" "))
 }
 
 /// Meddelandena i ett skalskript: citerade texter efter `fail` och `echo`, med
@@ -211,6 +233,20 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+pub(super) fn catalog_files(root: &Path) -> Vec<(String, String)> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(root.join("lang/en"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    v.sort();
+    v.iter()
+        .map(|p| {
+            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(p).unwrap())
+        })
+        .collect()
+}
+
 /// Katalogen från disk: nyckel, översättning och fil.
 fn catalog() -> BTreeMap<String, (String, String)> {
     let mut all: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -234,8 +270,8 @@ fn ignored() -> BTreeSet<String> {
     std::fs::read_to_string(root().join("lang/ignore.txt"))
         .unwrap_or_default()
         .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.replace("\\n", "\n"))
+        .filter(|l| !l.is_empty() && !l.starts_with("##"))
+        .map(String::from)
         .collect()
 }
 
@@ -259,7 +295,7 @@ fn missing(only: &[String]) -> Vec<(String, String)> {
             };
             for text in texts {
                 let wanted = l.marked && text.contains(char::is_alphabetic) || swedish(&text);
-                if wanted && !have.contains_key(&text) && !skip.contains(&text) {
+                if wanted && !have.contains_key(&text) && !skip.contains(&text.replace('\n', "\\n")) {
                     out.push((format!("{name}:{}", l.line), text));
                 }
             }
@@ -317,11 +353,25 @@ fn oversattningarna_ar_rimliga() {
             bad.push(format!("{file}: {sv:?} har andra blanksteg i ändarna än {en:?}"));
         }
         let quoted = |s: &str| s.contains('"') || s.contains('`') || s.contains('\'');
-        if en != sv && !quoted(&en) && swedish(&en) {
+        if en != sv && !quoted(&en) && swedish_left(&en) {
             bad.push(format!("{file}: {en:?} ser ut att vara svenska"));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// `catalog!` i i18n.rs tar med alla filer i lang/en.
+#[test]
+fn katalogen_har_alla_filer() {
+    let on_disk: BTreeSet<String> = std::fs::read_dir(root().join("lang/en"))
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.unwrap().path();
+            (p.extension()? == "json").then(|| p.file_stem().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    let included: BTreeSet<String> = FILES.iter().map(|(name, _)| (*name).to_string()).collect();
+    assert_eq!(included, on_disk, "lägg till filen i catalog! i src/i18n.rs");
 }
 
 #[test]
@@ -329,6 +379,7 @@ fn mallar_kanns_igen_ifyllda() {
     let p = |a: &str, b: &str| Pattern {
         from: parts(a),
         to: parts(b),
+        lines: false,
         weight: weight(&parts(a)),
     };
     let x = p(
@@ -345,11 +396,8 @@ fn mallar_kanns_igen_ifyllda() {
         parts("{{a}} {b:?}"),
         [Part::Text("{a} ".into()), Part::Arg("b".into())]
     );
-    assert_eq!(
-        fits(&parts("{a}{b} x"), "12 x"),
-        None,
-        "två platser intill varandra går inte att skilja"
-    );
+    // Två platser intill varandra: den första får allt.
+    assert_eq!(fits(&parts("{a}{b} x"), "12 x"), Some(vec![("a".into(), "12")]));
 }
 
 #[test]
@@ -361,4 +409,149 @@ fn spraket_foljer_systemet() {
     assert!(env(&[("LANG", "en_US.UTF-8")]) && env(&[("LANG", "de_DE")]));
     assert!(!env(&[("LANG", "en_US.UTF-8"), ("LC_ALL", "sv_SE.UTF-8")]));
     assert!(!env(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "sv:en")]));
+}
+
+/// Svenska som finns kvar i det översatta. Namnen i ritningen räknas inte.
+fn left(s: &str, names: &BTreeSet<String>) -> Option<String> {
+    let en = to_english(s);
+    let bad: Vec<&str> = en
+        .lines()
+        .filter(|l| {
+            let words: String = l
+                .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+                .filter(|w| !names.contains(*w))
+                .collect::<Vec<_>>()
+                .join(" ");
+            swedish_left(&words)
+        })
+        .collect();
+    (!bad.is_empty()).then(|| bad.join("\n"))
+}
+
+/// Programmets riktiga text för alla mallar, kurser och fel blir engelska, även där
+/// en mening är hopsatt av flera delar.
+#[test]
+fn riktig_text_blir_engelsk() {
+    use crate::{academy, faulttest, packetflow, pathtrace, plan, report, templates, validate};
+    let mut texts: Vec<(String, String)> = Vec::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut add = |from: &str, s: &str| texts.push((from.to_string(), s.to_string()));
+    for t in templates::all() {
+        let topo = (t.build)();
+        let at = |x: &str| format!("mall {} {x}", t.id);
+        for n in &topo.nodes {
+            names.insert(n.name.clone());
+        }
+        add(&at("titel"), t.title);
+        add(&at("text"), t.description);
+        add(&at("anteckning"), &topo.notes);
+        for p in validate::validate(&topo) {
+            add(&at("kontroll"), &p.message);
+        }
+        let opts = plan::PlanOptions::default();
+        for s in &plan::build_plan(&topo, &opts).steps {
+            add(&at("steg"), &s.title);
+        }
+        add(
+            &at("förhandsgranskning"),
+            &crate::preview::preview(None, &topo, &opts, None, None).to_text(false),
+        );
+        for f in faulttest::choices(&topo) {
+            add(&at("feltest"), &faulttest::label(&topo, &f));
+        }
+        for f in pathtrace::troubleshoot(&topo, None) {
+            add(&at("felsökning"), &pathtrace::report_findings(&topo, &[f]));
+        }
+        let hosts: Vec<_> = topo
+            .nodes
+            .iter()
+            .filter(|n| n.kind == crate::model::NodeKind::Host)
+            .collect();
+        for (a, b) in hosts
+            .iter()
+            .zip(hosts.iter().rev())
+            .filter(|(a, b)| a.id != b.id)
+            .take(3)
+        {
+            if let Ok(tr) = pathtrace::trace(&topo, a.id, &b.name, None) {
+                add(&at("vägspårning"), &pathtrace::report(&topo, &tr));
+            }
+            if let Ok(f) = packetflow::simulate_ping(&topo, a.id, &b.name, None) {
+                add(&at("paketflöde"), &f.summary);
+                for s in &f.steps {
+                    add(&at("paketflöde"), &s.text);
+                }
+            }
+        }
+        // Rapporten: hela raden är en mall, eller texten mellan taggarna. Stilen är inte text.
+        let pieces = |l: &str| -> Vec<String> {
+            l.split('>')
+                .map(|p| p.split('<').next().unwrap_or_default().trim().to_string())
+                .filter(|s| !s.is_empty() && !s.contains(['{', ';']))
+                .collect()
+        };
+        for line in report::html(&topo, "2026-01-01").lines() {
+            if pieces(&to_english(line))
+                .iter()
+                .any(|s| left(s, &names).is_some())
+            {
+                for s in pieces(line) {
+                    add(&at("rapport"), &s);
+                }
+            }
+        }
+    }
+    for c in academy::courses() {
+        add(&format!("kurs {}", c.id), &c.title);
+        for l in &c.lessons {
+            let t = l.start_topology();
+            names.extend(t.nodes.iter().map(|n| n.name.clone()));
+            for s in [&l.title, &l.intro] {
+                add(&format!("övning {}", l.id), s);
+            }
+            for task in &l.tasks {
+                for s in [&task.text, &task.hint, &task.solution_text] {
+                    add(&format!("övning {}", l.id), s);
+                }
+                if let academy::GoalStatus::NotYet(why) = academy::evaluate(&task.goal, &t, None) {
+                    add(&format!("övning {} läge", l.id), &why);
+                }
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let bad: Vec<String> = texts
+        .iter()
+        .filter(|(_, s)| seen.insert(s.clone()))
+        .filter_map(|(at, s)| left(s, &names).map(|l| format!("{at}: {l}")))
+        .collect();
+    if let Some(f) = std::env::var_os("I18N_LEFT") {
+        std::fs::write(f, bad.join("\n") + "\n").unwrap();
+    }
+    assert!(
+        bad.is_empty(),
+        "{} texter har svenska kvar:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// `I18N_TEXT="…" cargo test prova_en_text -- --ignored --nocapture` visar en översättning.
+#[test]
+#[ignore = "verktyg för den som översätter"]
+fn prova_en_text() {
+    println!("{}", to_english(&std::env::var("I18N_TEXT").unwrap_or_default()));
+}
+
+/// Mallen för en senare mening får inte svälja de tidigare.
+#[test]
+fn varje_mening_far_sin_mall() {
+    assert_eq!(
+        to_english("pc1 når inte pc2 än. `pc2` har ingen adress att pinga. Ge den en adress först."),
+        "pc1 cannot reach pc2 yet. `pc2` has no address to ping. Give it an address first."
+    );
+    assert_eq!(
+        to_english("  1. [Varning] pc1 har ingen adress. (pc1)"),
+        "  1. [Warning] pc1 has no address. (pc1)"
+    );
 }
