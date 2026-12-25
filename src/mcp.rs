@@ -804,7 +804,7 @@ fn local_text(name: &str) -> Option<String> {
         "natlabb_list_templates" => Some(
             crate::templates::all()
                 .iter()
-                .map(|t| format!("{}: {} - {}", t.id, trl(&t.title), trl(&t.description)))
+                .map(|t| format!("{}: {} - {}", t.id, trl(t.title), trl(t.description)))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
