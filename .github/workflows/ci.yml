@@ -91,7 +91,7 @@ jobs:
           sudo chmod +x /usr/sbin/policy-rc.d
           sudo -E apt-get install -y curl netcat-openbsd nginx apache2 haproxy bind9 bind9-dnsutils dnsmasq \
             postgresql squid tinyproxy openvpn strongswan-swanctl strongswan-charon suricata snort postfix dovecot-imapd slapd ldap-utils samba smbclient nfs-ganesha nfs-ganesha-vfs nfs-common freeradius openssl hostapd wpasupplicant iperf3 chrony rsyslog snmpd snmp \
-            frr keepalived ppp pppoe iw tayga
+            frr keepalived ppp pppoe iw tayga lldpd
       - name: Kärnmoduler och Open vSwitch
         run: |
           sudo modprobe 8021q vxlan openvswitch wireguard nfs nfsv4 || true

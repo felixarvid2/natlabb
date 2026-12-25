@@ -780,7 +780,13 @@ pub(super) fn firewall_live_section(
 }
 
 /// Rotbrygga och porttillstånd för en switch med spanning tree.
-pub(super) fn stp_section(ui: &mut egui::Ui, topo: &Topology, id: NodeId, info: &InspectorInfo<'_>) {
+pub(super) fn stp_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
     let Some(n) = topo.node(id) else { return };
     if !info.applied || !n.kind.is_switch() || !n.switch.stp {
         return;
@@ -812,6 +818,94 @@ pub(super) fn stp_section(ui: &mut egui::Ui, topo: &Topology, id: NodeId, info: 
                         ui.end_row();
                     }
                 });
+            if n.switch.mstp.is_some() {
+                mst_instances(ui, id, info, actions);
+            }
+        });
+}
+
+/// MSTP: roll och läge per port och instans (CIST står ovanför).
+fn mst_instances(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let key = format!("mst:{id:?}");
+    want(actions, key.clone(), crate::rstpd::show_argv(id), 2_000);
+    let Some(o) = info.reads.get(&key) else {
+        ui.weak("Instanserna är inte avlästa än.");
+        return;
+    };
+    for i in crate::rstpd::parse_instances(&o.text) {
+        ui.label(if i.is_root {
+            format!("Instans {}: den här switchen är rot.", i.id)
+        } else {
+            format!("Instans {}: rot {}", i.id, i.root)
+        });
+        egui::Grid::new(("mst_ports", id, i.id))
+            .num_columns(3)
+            .striped(true)
+            .show(ui, |ui| {
+                for (port, role, state) in &i.ports {
+                    ui.monospace(port);
+                    ui.label(role);
+                    if state == "forwarding" {
+                        ui.label(state);
+                    } else {
+                        ui.colored_label(red(ui), state);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+}
+
+/// Grannarna enligt LLDP, och hur de stämmer med ritningen.
+pub(super) fn lldp_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(n) = topo.node(id) else { return };
+    if !info.applied || !crate::lldp::applies(n) {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new("LLDP-grannar").strong())
+        .id_salt(("lldp", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            let key = format!("lldp:{id:?}");
+            want(actions, key.clone(), crate::lldp::show_argv(id), 5_000);
+            let Some(o) = info.reads.get(&key) else {
+                ui.weak("Inte avläst än.");
+                return;
+            };
+            let seen = crate::lldp::parse_neighbors(&o.text);
+            let (Some(seen), None) = (seen, &o.error) else {
+                ui.colored_label(red(ui), "Det gick inte att läsa av lldpd.");
+                return;
+            };
+            egui::Grid::new(("lldp_ports", id))
+                .num_columns(3)
+                .striped(true)
+                .show(ui, |ui| {
+                    for s in &seen {
+                        ui.monospace(&s.local);
+                        ui.label(&s.name);
+                        ui.monospace(&s.port);
+                        ui.end_row();
+                    }
+                });
+            let diff = crate::lldp::compare(topo, id, &seen, &crate::lldp::host_name());
+            if diff.is_empty() {
+                ui.label("Stämmer med ritningen.");
+            }
+            for d in diff {
+                ui.colored_label(red(ui), d.text());
+            }
         });
 }
 

@@ -634,6 +634,26 @@ pub(super) fn trunks(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+pub(super) fn lldp(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    if !crate::lldp::applies(&l.n) {
+        return text("% LLDP är inte påslaget (kommandot `lldp run`).");
+    }
+    show(vec![crate::lldp::show_argv(l.n.id)], move |out| {
+        let seen =
+            crate::lldp::parse_neighbors(get(out, 0)?).ok_or("% Svaret från lldpd gick inte att tolka.")?;
+        let mut rows = vec![format!("{:<20} {:<24} {}", "Device ID", "Local Intf", "Port ID")];
+        for n in &seen {
+            rows.push(format!("{:<20} {:<24} {}", n.name, l.display(&n.local), n.port));
+        }
+        rows.push(format!("\nTotal entries displayed: {}", seen.len()));
+        for d in crate::lldp::compare(&l.t, l.n.id, &seen, &crate::lldp::host_name()) {
+            rows.push(d.text());
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
 pub(super) fn spanning_tree(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     let s = &l.n.switch;
@@ -668,6 +688,36 @@ pub(super) fn spanning_tree(e: &mut Env, _: &[String]) -> R {
         rows.push(format!("\n{:<24} {}", "Interface", "State"));
         for p in &bridge.ports {
             rows.push(format!("{:<24} {}", l.display(&p.name), p.state));
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
+pub(super) fn mst(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    let Some(m) = l.n.switch.mstp.clone() else {
+        return text("% MSTP är inte påslaget på switchen.");
+    };
+    show(vec![crate::rstpd::show_argv(l.n.id)], move |out| {
+        let mut rows = vec![format!("Region {}, revision {}", m.region, m.revision)];
+        for i in crate::rstpd::parse_instances(get(out, 0)?) {
+            let vlans = m
+                .instances
+                .iter()
+                .find(|x| x.id == i.id)
+                .map_or_else(String::new, |x| {
+                    x.vlans.iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+                });
+            rows.push(format!("\n##### MST{}  vlans mapped: {vlans}", i.id));
+            rows.push(if i.is_root {
+                "Root: this switch".into()
+            } else {
+                format!("Root address {}", i.root)
+            });
+            rows.push(format!("{:<24} {:<12} {}", "Interface", "Role", "State"));
+            for (port, role, state) in &i.ports {
+                rows.push(format!("{:<24} {role:<12} {state}", l.display(port)));
+            }
         }
         Ok(rows.join("\n"))
     })

@@ -21,6 +21,7 @@ use crate::frr;
 use crate::ids;
 use crate::ipsec;
 use crate::ldap;
+use crate::lldp;
 use crate::mail;
 use crate::mcast;
 use crate::mlag;
@@ -33,6 +34,7 @@ use crate::netem;
 use crate::ntp;
 use crate::portsecurity;
 use crate::pppoe;
+use crate::qinq;
 use crate::radius;
 use crate::rstpd;
 use crate::services;
@@ -777,10 +779,27 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                 let mut a = vec!["ip", "link", "add", "name", &n.name, "type", "bridge"];
                 let extra = stp::bridge_args(&n.switch);
                 a.extend(extra.iter().map(String::as_str));
+                if qinq::applies(n) {
+                    a.extend(["vlan_protocol", "802.1ad"]);
+                }
                 c.push(cmd(&a));
                 // RSTP:s spärr finns innan några portar kopplas in.
                 if rstpd::applies(n) {
                     c.push(cmd(&["nft", &rstpd::script(n.id, &n.name)]));
+                }
+                // MST går bara att slå på innan någon port har VLAN.
+                if rstpd::applies(n) && n.switch.mstp.is_some() {
+                    c.push(cmd(&[
+                        "ip",
+                        "link",
+                        "set",
+                        &n.name,
+                        "type",
+                        "bridge",
+                        "vlan_filtering",
+                        "1",
+                    ]));
+                    c.push(cmd_v(rstpd::mst_argv(&n.name)));
                 }
                 c.push(cmd(&["ip", "link", "set", &n.name, "up"]));
             }
@@ -1020,6 +1039,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                     g.mode,
                     ep,
                     lacp.as_ref(),
+                    qinq::applies(n),
                 )));
                 if let Some(m) = ep.iface.mtu {
                     for (dev, _) in &members {
@@ -1163,7 +1183,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         n.name.clone(),
                         name.to_string(),
                     ];
-                    a.extend(vlan_arg(&k.cfg.vlan));
+                    match k.cfg.vlan {
+                        VlanMode::Access(v) if qinq::applies(n) => a.extend(qinq::ovs_port_args(v)),
+                        _ => a.extend(vlan_arg(&k.cfg.vlan)),
+                    }
                     c.push(cmd_v(a));
                 }
                 NodeKind::Host if k.cfg.bridged => {
@@ -1454,6 +1477,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .map(|n| cmd_v(rstpd::start_argv(&rstpd::config(t, n))))
         .collect();
     steps.extend(step("Rapid spanning tree", c));
+
+    // LLDP när gränssnitten finns och är uppe.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| sel.node(n.id) || sel.lldp.contains(&n.id))
+        .filter_map(|n| lldp::config(phys, n))
+        .map(|c| cmd_v(lldp::start_argv(&c)))
+        .collect();
+    steps.extend(step("LLDP", c));
 
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
@@ -2241,6 +2274,7 @@ fn ovs_add_bond(
     mode: BondMode,
     ep: &Endpoint,
     lacp: Option<&(String, u32, Vec<LinkId>)>,
+    customer: bool,
 ) -> Vec<String> {
     // Med en enda kabel finns inget bond: en vanlig port med LACP, som då
     // heter som gränssnittet.
@@ -2270,7 +2304,10 @@ fn ovs_add_bond(
             }
         }
     }
-    a.extend(vlan_arg(&ep.iface.vlan));
+    match ep.iface.vlan {
+        VlanMode::Access(v) if customer => a.extend(qinq::ovs_port_args(v)),
+        _ => a.extend(vlan_arg(&ep.iface.vlan)),
+    }
     // Samma LACP-identitet på båda switcharna, och eget portnummer per kabel.
     if let Some((mac, key, links)) = lacp {
         a.push(format!("other_config:lacp-system-id={mac}"));
@@ -2476,6 +2513,8 @@ struct Sel {
     frr: HashSet<NodeId>,
     /// Orörda switchar vars RSTP-tjänst ska startas om.
     rstp: HashSet<NodeId>,
+    /// Orörda noder vars lldpd ska startas om.
+    lldp: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2505,6 +2544,7 @@ impl Sel {
             ps: HashSet::new(),
             frr: HashSet::new(),
             rstp: HashSet::new(),
+            lldp: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2546,6 +2586,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             Some(n) => {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
+                o2.lldp = n.lldp;
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -2746,6 +2787,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
+    // lldpd på en orörd nod startas om när dess portar ändras.
+    let lldp: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .chain(old.nodes.iter())
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, new.node(n.id)?)))
+        .filter(|(o, n)| lldp::config(old, o) != lldp::config(new, n))
+        .map(|(_, n)| n.id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -2928,6 +2980,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
+            lldp: lldp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -2988,6 +3041,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
+            lldp: lldp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3028,6 +3082,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed,
             rstp,
+            lldp,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3124,6 +3179,15 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     if sel.dot1x {
         steps.extend(step("802.1X", dot1x_down(phys)));
     }
+
+    // lldpd stoppas medan namnrymderna finns.
+    let c = phys
+        .nodes
+        .iter()
+        .filter(|n| lldp::applies(n) && (dirty(n.id) || sel.lldp.contains(&n.id)))
+        .map(|n| ign(cmd_v(lldp::stop_argv(n.id))))
+        .collect();
+    steps.extend(step("LLDP", c));
 
     // RSTP-tjänsten stoppas före bryggan. Spärren tas bort först efter den,
     // så att portarna inte hinner bli en loop (se nedan).
@@ -3967,6 +4031,30 @@ mod tests {
         );
         assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
         assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn lldp_startas_om_utan_att_noden_byggs_om() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Pc, "pc1");
+        let b = named(&mut t, NodeKind::Switch, "br1");
+        t.add_link(a, b);
+        let mut on = t.clone();
+        on.node_mut(a).unwrap().lldp = true;
+        let opts = PlanOptions::default();
+        let config = crate::lldp::config(&on, on.node(a).unwrap()).unwrap();
+        let start = crate::lldp::start_argv(&config);
+        for (old, new, want) in [(&t, &on, &start), (&on, &t, &crate::lldp::stop_argv(a))] {
+            let p = diff_plan(old, new, &opts);
+            assert!(p.cmds().any(|c| c.argv == *want), "{:?}", lines(&p));
+            assert!(
+                !lines(&p)
+                    .iter()
+                    .any(|x| x.contains("netns add") || x.contains("netns del")),
+                "{:?}",
+                lines(&p)
+            );
+        }
     }
 
     #[test]

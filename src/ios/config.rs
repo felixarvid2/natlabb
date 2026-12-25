@@ -284,6 +284,14 @@ fn set_device(e: &Env, field: &str, value: Value) -> R {
     one(json!({"op": "set_device", "name": e.node().name, field: value}))
 }
 
+pub(super) fn lldp_run(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "lldp", json!(true))
+}
+
+pub(super) fn no_lldp_run(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "lldp", json!(false))
+}
+
 pub(super) fn ip_routing(e: &mut Env, _: &[String]) -> R {
     set_device(e, "forwarding", json!(true))
 }

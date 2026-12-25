@@ -229,6 +229,13 @@ pub enum Edit {
         name: String,
         stp: Option<bool>,
         rstp: Option<bool>,
+        /// MSTP med region och instanser (slår på RSTP). Utan region och
+        /// instanser stängs det av.
+        #[serde(default)]
+        mstp: Option<crate::mstp::Mstp>,
+        /// QinQ (802.1ad): operatörsswitch med kundportar.
+        #[serde(default)]
+        qinq: Option<bool>,
         /// 0-61440 i steg om 4096.
         priority: Option<u16>,
         /// Sekunder, 4-30. 0 = standard (15).
@@ -263,6 +270,9 @@ pub enum Edit {
         /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
         /// tom `loopback` stänger av.
         evpn: Option<crate::evpn::Evpn>,
+        /// LLDP (grannupptäckt) på enheten.
+        #[serde(default)]
+        lldp: Option<bool>,
         /// PIM-SM på en router (IPv4). `false` stänger av.
         pim: Option<PimSet>,
         /// IGMP snooping på en switch. `false` tar bort inställningen.
@@ -882,6 +892,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             name,
             stp,
             rstp,
+            mstp,
+            qinq,
             priority,
             forward_delay,
         } => {
@@ -898,6 +910,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let s = &mut n.switch;
             let mut parts = Vec::new();
+            if let Some(v) = *qinq {
+                s.qinq = v;
+                parts.push(if v {
+                    "QinQ på".to_string()
+                } else {
+                    "QinQ av".into()
+                });
+            }
             if let Some(v) = *rstp {
                 s.rstp = v;
                 s.stp |= v;
@@ -906,6 +926,22 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(v) = *stp {
                 s.stp = v;
                 parts.push(if v { "STP på".to_string() } else { "STP av".into() });
+            }
+            if *rstp == Some(false) || *stp == Some(false) {
+                s.mstp = None;
+            }
+            if let Some(m) = mstp {
+                if m.region.is_empty() && m.instances.is_empty() {
+                    s.mstp = None;
+                    parts.push("MSTP av".to_string());
+                } else {
+                    if let Some(e) = m.errors().first() {
+                        bail!("MSTP: {e}.");
+                    }
+                    (s.stp, s.rstp) = (true, true);
+                    s.mstp = Some(m.clone());
+                    parts.push(format!("MSTP, {} instanser", m.instances.len()));
+                }
             }
             if let Some(p) = *priority {
                 s.priority = Some(p);
@@ -1467,6 +1503,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             evpn,
             bfd,
             mpls,
+            lldp,
             pim,
             multicast,
             gateway,
@@ -2712,6 +2749,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(on) = lldp {
+                if *on && !crate::lldp::supported(n.kind) {
+                    bail!("LLDP går inte på {}.", n.kind.label());
+                }
+                n.lldp = *on;
+                parts.push(if *on { "LLDP på".into() } else { "LLDP av".into() });
             }
             if let Some(list) = mirrors {
                 n.switch.mirrors = list.clone();

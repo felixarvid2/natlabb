@@ -344,6 +344,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Intern: startar och stoppar `lldpd` och läser grannarna.
+    #[command(hide = true)]
+    Lldp {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Intern: tjänsten för DHCP snooping och ARP-inspektion.
     #[command(hide = true)]
     Snoopd {
@@ -1381,6 +1387,7 @@ mod natlabb_cli {
             Command::Helper => natlabb::helper::run_helper(),
             Command::Rstpd { args } => natlabb::rstpd::main(&args),
             Command::Snoopd { args } => natlabb::snoop::main(&args),
+            Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
             Command::Multicast {
                 file,

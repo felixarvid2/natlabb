@@ -414,7 +414,11 @@ fn addresses(o: &mut String, t: &Topology) {
         .map(|n| {
             vec![
                 n.name.clone(),
-                if n.switch.rstp { "RSTP" } else { "STP" }.into(),
+                match (&n.switch.mstp, n.switch.rstp) {
+                    (Some(m), _) => format!("MSTP, region {}", m.region),
+                    (None, true) => "RSTP".into(),
+                    (None, false) => "STP".into(),
+                },
                 n.switch
                     .priority
                     .map_or_else(|| "standard".into(), |p| p.to_string()),
@@ -422,6 +426,20 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    let lldp: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::lldp::applies(n))
+        .map(|n| vec![n.name.clone(), crate::lldp::interfaces(t, n).join(", ")])
+        .collect();
+    table(&mut b, &["LLDP på", "Portar"], &lldp);
+    let providers: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::qinq::applies(n))
+        .map(|n| vec![n.name.clone(), "802.1ad".into()])
+        .collect();
+    table(&mut b, &["Operatörsswitch", "QinQ"], &providers);
     let mirrors: Vec<Vec<String>> = t
         .nodes
         .iter()

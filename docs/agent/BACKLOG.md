@@ -1224,16 +1224,27 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   i liveinfon, inspektör, MCP och mallen `l3vpn`. Det riktiga testet (`tests/real_mpls.rs`) gick på kärna 6.8 och 7.0.
   Begränsningar: inte tillsammans med vanlig BGP eller EVPN i samma router, ingen BGP mellan PE och kund, bara IPv4,
   vägberäkningen räknar inte kundrutter som PE lär med OSPF, och Ansible-exporten hoppar över MPLS.
-- [ ] (claimed: claude) LLDP.
+- [x] LLDP.
   Programmet `lldpd`, ett per nod i nodens namnrymd med egen socket och egna filer. Kryssruta per nod. Liveinfon visar grannar,
   och Nätlabb jämför dem med ritningens kablar: saknad, oväntad och fel port. `show lldp neighbors` i kommandoraden.
-- [ ] (claimed: claude) MSTP.
+  Klart: kryssrutan LLDP, `natlabb lldp` med en `lldpd` per nod, grannar och avvikelser (saknad, oväntad, fel port) i panelen
+  och `show lldp neighbors`, ögonblicksbilden, `tests/real_lldp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: inte på VM:ar;
+  ingen markering på ritytan; en egen lldpd på datorn hörs på switcharnas portar men räknas inte som avvikelse.
+- [x] MSTP.
   Byggs ut ur den egna RSTP-tjänsten (`src/rstpd.rs`) för Linuxbryggor: IST och ett antal instanser med VLAN, region (namn och
   revision), prioritet per instans, och kärnans `mst_enabled`. Fungerar mot en brygga med vanlig RSTP. Open vSwitch stöder inte
   MSTP: valideringen säger det. Liveinfon visar roll och läge per port och instans. Mall med två VLAN på var sin väg.
-- [ ] (claimed: claude) QinQ (802.1ad).
+  Klart: `src/mstp.rs` (CIST och instanser, MST BPDU, summan, netlink för `mst_enabled`, VLAN-mappning och tillstånd),
+  körs av `natlabb rstpd`; validering, inspektor, liveinfo, `show spanning-tree mst`, MCP, mallen `mstp`,
+  `tests/real_mstp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: ingen portkostnad eller portprioritet per instans
+  (samma som i CIST), inga `spanning-tree mst`-inställningar i kommandoraden, testat mot sin egen RSTP, inte mot
+  andra tillverkares switchar.
+- [x] QinQ (802.1ad).
   En kundport lägger på en yttre tagg och släpper igenom kundens egna VLAN, i Linuxbryggor (`vlan_protocol 802.1ad`) och Open
   vSwitch (`dot1q-tunnel`). MTU-varning. Paketflödet visar båda taggarna. Mall med två kunder som använder samma VLAN-nummer.
+  Klart: kryssrutan Operatörsswitch (QinQ) gör accessportarna till kundportar (Linuxbrygga `vlan_protocol 802.1ad`, OVS
+  `dot1q-tunnel`), validering och MTU-varning, paketflödet visar båda taggarna, mallen `qinq`, `tests/real_qinq.rs` (körd i VM på
+  6.8 och 7.0). Begränsningar: inte ihop med RSTP, MLAG eller DHCP snooping; kundens BPDU:er tunnlas inte särskilt.
 - [x] EVPN med distribuerad gateway.
   Samma gatewayadress och MAC i varje leaf, symmetrisk routing med ett L3VNI per VRF, och ARP-dämpning (`neigh_suppress`).
   En flyttad dator behåller sin gateway. Bygger på `src/evpn.rs`. Mall eller ett val i mallen `spineleaf`.
@@ -1242,7 +1253,6 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   `spineleaf-gateway`. Begränsningar: vägspårningen visar bara ingångsleafens routinghopp (TTL ett för högt när
   utgångsleafen också routar), inga egna VRF:er i samma router, ett förvalt L3VNI bara för `tenant`, inspektorn
   visar inte VRF:ens routingtabell. Riktigt test `tests/real_evpn_gw.rs` (och `real_evpn.rs`) kördes i VM.
-
 - [x] NAT64 och DNS64.
   NAT64 i en router med `tayga` (inga egna kärnmoduler) och DNS64 i Bind9 (`dns64`). Prefix `64:ff9b::/96` eller ett eget.
   En dator med bara IPv6 når en server med bara IPv4 på namn. Paketflödet visar översättningen. Mall `nat64`.
@@ -1269,7 +1279,6 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   En eller flera `show running-config` (IOS och IOS-XE) blir en ritning: gränssnitt, VLAN, trunkar, SVI, statiska rutter, OSPF,
   BGP, HSRP som VRRP, NAT och port security. Kablarna tas ur gemensamma nät, `description` och `show cdp`/`lldp neighbors` om de
   finns. En rapport visar vad som inte togs med, rad för rad. Lösenord och hashar tas aldrig med. Återanvänder `src/ios/`.
-
   Klart: Arkiv → Importera Cisco-konfiguration…, `natlabb import-cisco FILER -o lab.json` och AI-verktyget
   `natlabb_import_cisco`. L3-switchar blir en switch och routern `namn-l3`. Kommandoraden har fått `description` och
   `ip ospf hello-interval`, och kabeländar ett fält för beskrivning. Gränser: inga ACL:er, route-maps, VRF:er ur filen,

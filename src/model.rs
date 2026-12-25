@@ -1360,6 +1360,9 @@ pub struct Node {
     /// gränssnitten. Gamla labbfiler saknar fältet och läses som `None`.
     #[serde(default, skip_serializing_if = "Appliance::is_none")]
     pub appliance: Appliance,
+    /// Noden kör LLDP (`lldpd`), se `crate::lldp`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lldp: bool,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -2014,6 +2017,12 @@ pub struct SwitchConfig {
     /// RSTP i stället för STP. På en Linuxbrygga sköts det av `crate::rstpd`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rstp: bool,
+    /// MSTP: instanser över olika VLAN (kräver `stp` och `rstp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mstp: Option<crate::mstp::Mstp>,
+    /// `crate::qinq`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub qinq: bool,
     /// Bryggprioritet (0 till 61440 i steg om 4096; lägst blir rot).
     /// `None` = kärnans standard (32768).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2546,6 +2555,7 @@ impl Topology {
             kind,
             pos,
             appliance: Appliance::None,
+            lldp: false,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),

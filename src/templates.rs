@@ -234,6 +234,18 @@ pub fn all() -> Vec<Template> {
             description: "En kundrouter ringer upp hos en leverantör med PPPoE och når en server bakom den.",
             build: pppoe,
         },
+        Template {
+            id: "qinq",
+            title: "QinQ: två kunder i ett operatörsnät",
+            description: "Två kunder använder samma VLAN 10 genom samma operatör, åtskilda av yttre taggar.",
+            build: qinq,
+        },
+        Template {
+            id: "mstp",
+            title: "MSTP: två VLAN på var sin väg",
+            description: "Tre switchar i en ring där VLAN 10 och VLAN 20 går olika vägar.",
+            build: mstp,
+        },
     ]
 }
 
@@ -2172,6 +2184,111 @@ fn dualstack() -> Topology {
     t
 }
 
+fn qinq() -> Topology {
+    let mut t = Topology::default();
+    let p1 = node(&mut t, NodeKind::Switch, "p1", [300.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Switch, "p2", [620.0, 140.0]);
+    for p in [p1, p2] {
+        t.node_mut(p).unwrap().switch.qinq = true;
+    }
+    let trunk = t.add_link(p1, p2);
+    set(&mut t, trunk, p1, "p1-p2", None);
+    set(&mut t, trunk, p2, "p2-p1", None);
+    for p in [p1, p2] {
+        let e = end(&mut t, trunk, p);
+        e.vlan = VlanMode::Trunk(vec![100, 200]);
+        e.mtu = Some(crate::qinq::TRUNK_MTU);
+    }
+    // Kund A och kund B har varsin dator i VLAN 10 på båda sidorna, i samma
+    // IP-nät.
+    for (name, sw, port, svid, addr, x) in [
+        ("a1", p1, "p1-a", 100, "10.1.10.1/24", 120.0),
+        ("b1", p1, "p1-b", 200, "10.1.10.3/24", 300.0),
+        ("a2", p2, "p2-a", 100, "10.1.10.2/24", 620.0),
+        ("b2", p2, "p2-b", 200, "10.1.10.4/24", 800.0),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, [x, 340.0]);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(svid);
+        set(&mut t, l, pc, "eth0", None);
+        end(&mut t, l, pc).vlans = vec![SubIface {
+            vid: 10,
+            addrs: vec![addr.into()],
+            ..SubIface::default()
+        }];
+    }
+    t.name = "QinQ: två kunder i ett operatörsnät".into();
+    t.notes = "p1 och p2 är operatörens switchar med QinQ. Kund A (yttre VLAN 100) och kund B (200) \
+               använder båda VLAN 10 och nätet 10.1.10.0/24, men möts aldrig. Kör ping 10.1.10.2 från a1 \
+               och titta på dubbeltaggen på trunken mellan p1 och p2 i paketflödet. Ping till 10.1.10.3 \
+               (kund B) får inget svar."
+        .into();
+    t
+}
+
+/// MSTP: en ring med tre switchar, en instans per VLAN.
+fn mstp() -> Topology {
+    let mut t = Topology::default();
+    let sw1 = node(&mut t, NodeKind::Switch, "sw1", [460.0, 60.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw2", [260.0, 220.0]);
+    let sw3 = node(&mut t, NodeKind::Switch, "sw3", [660.0, 220.0]);
+    for (sw, cist, one, two) in [
+        // Näst lägsta prioriteten avgör vem som spärrar, så att det inte
+        // beror på MAC-adresserna.
+        (sw1, Some(4096), Some(8192), Some(4096)),
+        (sw2, None, Some(4096), Some(8192)),
+        (sw3, None, None, None),
+    ] {
+        let s = &mut t.node_mut(sw).unwrap().switch;
+        (s.stp, s.rstp) = (true, true);
+        s.priority = cist;
+        s.mstp = Some(crate::mstp::Mstp {
+            region: "natlabb".into(),
+            revision: 1,
+            instances: [(1, 10, one), (2, 20, two)]
+                .into_iter()
+                .map(|(id, vlan, priority)| crate::mstp::Instance {
+                    id,
+                    vlans: vec![vlan],
+                    priority,
+                })
+                .collect(),
+        });
+    }
+    for (a, b, an, bn) in [
+        (sw1, sw2, "s1-s2", "s2-s1"),
+        (sw1, sw3, "s1-s3", "s3-s1"),
+        (sw2, sw3, "s2-s3", "s3-s2"),
+    ] {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, an, None);
+        set(&mut t, l, b, bn, None);
+        for n in [a, b] {
+            end(&mut t, l, n).vlan = VlanMode::Trunk(vec![10, 20]);
+        }
+    }
+    for (name, sw, port, vlan, addr, pos) in [
+        ("a10", sw2, "s2-a", 10, "10.1.10.1/24", [100.0, 360.0]),
+        ("a20", sw2, "s2-b", 20, "10.1.20.1/24", [300.0, 420.0]),
+        ("b10", sw3, "s3-a", 10, "10.1.10.2/24", [620.0, 420.0]),
+        ("b20", sw3, "s3-b", 20, "10.1.20.2/24", [800.0, 360.0]),
+    ] {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(sw, pc);
+        set(&mut t, l, sw, port, None);
+        end(&mut t, l, sw).vlan = VlanMode::Access(vlan);
+        set(&mut t, l, pc, "eth0", Some(addr));
+    }
+    t.name = "MSTP: två VLAN på var sin väg".into();
+    t.notes = "Tre switchar i en ring, region natlabb. Instans 1 (VLAN 10) har sw2 som rot och går direkt \
+               mellan sw2 och sw3. Instans 2 (VLAN 20) har sw1 som rot och går runt genom sw1. Se roll och \
+               läge per instans i panelen (eller `show spanning-tree mst`), och titta i paketflödet på ping \
+               mellan a10 och b10 respektive a20 och b20. Dra ur en kabel och se båda hitta en ny väg."
+        .into();
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2218,7 +2335,9 @@ mod tests {
                 "bgp",
                 "qos",
                 "tradlost",
-                "pppoe"
+                "pppoe",
+                "qinq",
+                "mstp"
             ]
         );
     }

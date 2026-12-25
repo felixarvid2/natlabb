@@ -28,6 +28,8 @@ enum V {
     Direct(LinkId),
     /// VLAN `vid` på en direkt kabel (subgränssnitt i båda ändar).
     DirectVlan(LinkId, u16),
+    /// Kundens VLAN inuti operatörens yttre VLAN (QinQ) i en switch.
+    Inner(NodeId, u16, u16),
 }
 
 #[derive(Default)]
@@ -68,6 +70,9 @@ enum Attach {
     Carrier {
         untagged: V,
         tagged: Vec<u16>,
+        /// Kundport på en operatörsswitch: taggarna i `tagged` bärs inuti
+        /// detta yttre VLAN.
+        svid: Option<u16>,
         sw: Option<NodeId>,
     },
     /// En dator, router eller värdens egen sida: har egna adresser.
@@ -89,10 +94,22 @@ fn attach(
         return Attach::Other;
     };
     match n.kind {
+        NodeKind::Switch | NodeKind::OvsSwitch if n.switch.qinq && matches!(vlan, VlanMode::Access(_)) => {
+            let VlanMode::Access(v) = vlan else {
+                return Attach::Other;
+            };
+            Attach::Carrier {
+                untagged: V::Sw(node, Some(*v)),
+                tagged: all_vids.to_vec(),
+                svid: Some(*v),
+                sw: Some(node),
+            }
+        }
         NodeKind::Switch => match vlan {
             VlanMode::Access(v) => Attach::Carrier {
                 untagged: V::Sw(node, Some(*v)),
                 tagged: vec![],
+                svid: None,
                 sw: Some(node),
             },
             VlanMode::Trunk(ids) => Attach::Carrier {
@@ -101,11 +118,13 @@ fn attach(
                     None => V::Sw(node, None),
                 },
                 tagged: ids.clone(),
+                svid: None,
                 sw: Some(node),
             },
             VlanMode::None => Attach::Carrier {
                 untagged: V::Sw(node, None),
                 tagged: vec![],
+                svid: None,
                 sw: Some(node),
             },
         },
@@ -113,22 +132,26 @@ fn attach(
             VlanMode::Access(v) => Attach::Carrier {
                 untagged: V::Sw(node, Some(*v)),
                 tagged: vec![],
+                svid: None,
                 sw: Some(node),
             },
             VlanMode::None => Attach::Carrier {
                 untagged: V::Sw(node, None),
                 tagged: all_vids.to_vec(),
+                svid: None,
                 sw: Some(node),
             },
             VlanMode::Trunk(ids) => Attach::Carrier {
                 untagged: V::Sw(node, None),
                 tagged: ids.clone(),
+                svid: None,
                 sw: Some(node),
             },
         },
         NodeKind::Host if bridged => Attach::Carrier {
             untagged: V::Bridge(node),
             tagged: vec![],
+            svid: None,
             sw: None,
         },
         NodeKind::Pc | NodeKind::Router | NodeKind::Host | NodeKind::Container => Attach::L3,
@@ -154,6 +177,14 @@ fn all_vlan_ids(t: &Topology) -> Vec<u16> {
     for n in &t.nodes {
         for v in &n.switch.vxlans {
             add(&v.vlan);
+        }
+    }
+    // Kundernas VLAN på operatörsnätet står bara på datorernas undergränssnitt.
+    if t.nodes.iter().any(|n| n.switch.qinq) {
+        for l in &t.links {
+            for ep in [&l.a, &l.b] {
+                set.extend(ep.iface.vlans.iter().map(|s| s.vid));
+            }
         }
     }
     set.into_iter().collect()
@@ -202,7 +233,13 @@ fn build(t: &Topology, subifs: bool) -> Vec<Group> {
         };
         // L3-sidan `n` på en port: själva gränssnittet (om det inte bara är en trunk) och subgränssnitten.
         let on_port = |dsu: &mut Dsu, ends: &mut Vec<(End3, V)>, n: NodeId, carrier: &Attach| {
-            let Attach::Carrier { untagged, tagged, sw } = carrier else {
+            let Attach::Carrier {
+                untagged,
+                tagged,
+                svid,
+                sw,
+            } = carrier
+            else {
                 return;
             };
             dsu.id(*untagged);
@@ -216,6 +253,7 @@ fn build(t: &Topology, subifs: bool) -> Vec<Group> {
                         .and_then(|s| t.node(s))
                         .is_some_and(|s| s.kind == NodeKind::OvsSwitch);
                     let v = match sw {
+                        Some(s) if svid.is_some() => V::Inner(*s, svid.unwrap_or(0), vid),
                         Some(s) if !is_ovs || tagged.contains(&vid) => V::Sw(*s, Some(vid)),
                         _ => continue,
                     };
@@ -229,18 +267,33 @@ fn build(t: &Topology, subifs: bool) -> Vec<Group> {
                 Attach::Carrier {
                     untagged: ua,
                     tagged: ta,
+                    svid: qa,
                     sw: sa,
                 },
                 Attach::Carrier {
                     untagged: ub,
                     tagged: tb,
+                    svid: qb,
                     sw: sb,
                 },
             ) => {
                 dsu.union(*ua, *ub);
                 if let (Some(sa), Some(sb)) = (sa, sb) {
+                    let inner = |sw: NodeId, q: &Option<u16>, v: u16| match q {
+                        Some(s) => V::Inner(sw, *s, v),
+                        None => V::Sw(sw, Some(v)),
+                    };
                     for v in ta.iter().filter(|v| tb.contains(v)) {
-                        dsu.union(V::Sw(*sa, Some(*v)), V::Sw(*sb, Some(*v)));
+                        dsu.union(inner(*sa, qa, *v), inner(*sb, qb, *v));
+                    }
+                    // Mellan operatörsswitchar följer kundens VLAN med i det yttre.
+                    let qinq = |n: NodeId| t.node(n).is_some_and(|n| n.switch.qinq);
+                    if qinq(*sa) && qinq(*sb) && qa.is_none() && qb.is_none() {
+                        for s in ta.iter().filter(|v| tb.contains(v)) {
+                            for c in &vids {
+                                dsu.union(V::Inner(*sa, *s, *c), V::Inner(*sb, *s, *c));
+                            }
+                        }
                     }
                 }
             }

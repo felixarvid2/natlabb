@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 60] = [
+static TOOLS: [Tool; 61] = [
     tool(
         "ip",
         "iproute2",
@@ -216,6 +216,12 @@ static TOOLS: [Tool; 60] = [
     tool("pppoe-server", "pppoe", "PPPoE-leverantören i labbet", false),
     tool("tayga", "tayga", "NAT64 på labbets routrar", false),
     tool("iw", "iw", "det trådlösa nätet (accesspunkter)", false),
+    tool(
+        "lldpd",
+        "lldpd",
+        "grannupptäckt med LLDP på labbets enheter",
+        false,
+    ),
     tool(
         "keepalived",
         "keepalived",

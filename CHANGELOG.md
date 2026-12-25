@@ -2,6 +2,9 @@
 
 ## Kommande
 
+- **MSTP:** flera Spanning Tree-instanser på Linuxbryggor, så att olika VLAN tar olika vägar. Fungerar mot switchar med vanlig RSTP. `show spanning-tree mst` och ny mall: `mstp`. Kräver Linux 5.18.
+- **LLDP:** enheterna hittar sina grannar med `lldpd`, och Nätlabb jämför dem med ritningens kablar: saknad, oväntad eller fel port. `show lldp neighbors`.
+- **QinQ (802.1ad):** en operatörsswitch bär kundernas VLAN i ett yttre VLAN, i Linuxbryggor och Open vSwitch. Paketflödet visar båda taggarna. Ny mall: `qinq`.
 - **EVPN med distribuerad gateway:** samma gatewayadress och MAC i varje leaf, och routing mellan L2-näten utan central router. ARP till kända datorer besvaras av den egna leafen. Ny mall: `spineleaf-gateway`.
 - **NAT64 och DNS64:** datorer med bara IPv6 når servrar med bara IPv4 på namn, med `tayga` i routern och Bind9. Ny mall: `nat64`.
 - **MPLS med L3VPN:** P- och PE-routrar med LDP och VPNv4 håller isär kunder som har samma adresser. Paketflödet visar etiketterna hopp för hopp. Ny mall: `l3vpn`.

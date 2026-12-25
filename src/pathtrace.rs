@@ -581,6 +581,7 @@ fn set_device(
         evpn: None,
         bfd: None,
         mpls: None,
+        lldp: None,
         pim: None,
         multicast: None,
         name: name.into(),
@@ -748,6 +749,8 @@ fn edit_stp(device: &str) -> Edit {
         name: device.into(),
         stp: Some(true),
         rstp: None,
+        mstp: None,
+        qinq: None,
         priority: None,
         forward_delay: None,
     }
