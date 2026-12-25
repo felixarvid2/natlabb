@@ -236,7 +236,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
         if p.is_dir() {
             sources(&p, out);
-        } else if name.ends_with(".rs") && !name.contains("test") && !name.starts_with("i18n") {
+        } else if name.ends_with(".rs") && !name.contains("tests") && !name.starts_with("i18n") {
             out.push(p);
         }
     }
@@ -559,6 +559,7 @@ fn varje_mening_far_sin_mall() {
         to_english("pc1 når inte pc2 än. `pc2` har ingen adress att pinga. Ge den en adress först."),
         "pc1 cannot reach pc2 yet. `pc2` has no address to ping. Give it an address first."
     );
+    assert_eq!(to_english("Mall: Brandvägg med DMZ"), "Template: Firewall with DMZ");
     assert_eq!(
         to_english("  1. [Varning] pc1 har ingen adress. (pc1)"),
         "  1. [Warning] pc1 has no address. (pc1)"

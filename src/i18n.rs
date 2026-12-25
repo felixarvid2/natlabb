@@ -327,6 +327,11 @@ fn look_up(s: &str, depth: u8) -> Option<String> {
     if let Some(en) = strong.iter().find_map(fill) {
         return Some(en);
     }
+    // En kort rubrik: "Mall: {}".
+    let titled = |p: &&Pattern| matches!(&p.from[0], Part::Text(t) if t.ends_with(": "));
+    if let Some(en) = weak.iter().filter(titled).find_map(fill) {
+        return Some(en);
+    }
     // En rad i en lista: "  1. [Varning] texten (enheten)".
     if !lines {
         let body = s.trim_start_matches(|c: char| {

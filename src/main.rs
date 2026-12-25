@@ -1523,7 +1523,7 @@ mod natlabb_cli {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
                     for t in &all {
-                        println!("{}  {}", t.id, trl(&t.title));
+                        println!("{}  {}", t.id, trl(t.title));
                     }
                     return Ok(());
                 };
