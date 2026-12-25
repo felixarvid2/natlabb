@@ -2089,6 +2089,20 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                         .into(),
                 );
             }
+            // DNSSEC: motor, zoner och vem som validerar.
+            for message in crate::dnssec::problems(t, n, s) {
+                warning(out, Some(n.id), None, message);
+            }
+            if (crate::dnssec::signs(s) || crate::dnssec::validates(s))
+                && crate::deps::find_in_path("dnssec-signzone").is_none()
+            {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    "Programmet dnssec-signzone saknas. Installera paketet bind9-utils.".into(),
+                );
+            }
             // Databasens namn, användare, lösenord, nät och SQL.
             if s.kind == crate::model::ServiceKind::Database {
                 for message in crate::postgres::problems(s) {

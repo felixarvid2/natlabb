@@ -373,6 +373,17 @@ Zonnamn, postnamn och adresser kontrolleras innan konfigurationen skrivs. En pos
 
 Bind9 kräver paketet `bind9` och dnsmasq följer med `dnsmasq-base`. Riktigt test i `tests/real_dns.rs` frågar A, AAAA, CNAME, MX och PTR med `dig` för båda motorerna och kontrollerar att nedrivningen städar.
 
+### DNSSEC
+
+På en DNS-server med Bind9 finns **Signera zonerna** och **Validera DNSSEC**. Gör det på två olika servrar: en auktoritativ server med zonen och en resolver, och sätt resolvern som namnserver på datorerna.
+
+- Zonerna signeras vid varje bygge (ECDSA P-256, signaturer i tio år). Den privata nyckeln tas bort direkt efter signeringen och sparas aldrig. Därför byggs alla signerande och validerande servrar om när en av dem ändras.
+- Resolvern får automatiskt ett tillitsankare för varje signerad zon i labbet och skickar frågor om zonen till servern som har den. `dig +dnssec www.labb.test` visar flaggan `ad` (validerat).
+- **Trasig signatur** signerar zonen med signaturer som redan gått ut. Resolvern svarar då `SERVFAIL`, men `dig +cd` (utan validering) svarar fortfarande.
+- Det finns ingen kedja från förälder till barn (inga DS-poster): varje signerad zon har sitt eget ankare. En server validerar inte zoner den själv svarar för.
+
+Kräver `dnssec-keygen` och `dnssec-signzone` (paketet `bind9-utils`, som följer med `bind9`). AI-fälten heter `service_dnssec_sign`, `service_dnssec_validate` och `service_dnssec_broken`.
+
 ### Namnserver på noderna
 
 En nod med egen namnrymd kan få **namnservrar** (fältet `nameservers` i labbfilen). Nätlabb skriver dem till `/etc/netns/<nod>/resolv.conf`. `ip netns exec` monterar den filen över `/etc/resolv.conf` inuti nodens namnrymd, så programmen i noden frågar labbets DNS-server. Datorns egen `/etc/resolv.conf` rörs aldrig, och nedrivningen tar bort filen igen.

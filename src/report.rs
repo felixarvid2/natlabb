@@ -1150,6 +1150,17 @@ fn service_details(s: &Service) -> Vec<String> {
     if crate::webcert::enabled(s) {
         push("HTTPS", format!("certifikat {}", s.web_cert.label()));
     }
+    if crate::dnssec::signs(s) {
+        let broken = if s.dnssec_broken {
+            " med trasig signatur"
+        } else {
+            ""
+        };
+        push("DNSSEC", format!("signerar zonerna{broken}"));
+    }
+    if crate::dnssec::validates(s) {
+        push("DNSSEC", "validerar".into());
+    }
     match s.kind {
         ServiceKind::Dns => {
             push("lyssnar på", addr(&s.listen).unwrap_or_default());

@@ -13,6 +13,7 @@ use crate::container;
 use crate::dhclient;
 use crate::dhcp;
 use crate::dns;
+use crate::dnssec;
 use crate::dot1x;
 use crate::evpn;
 use crate::fileserver;
@@ -1799,6 +1800,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // kopplar upp sig när den startar, och svarar den andra sidan innan den har
     // läst in sin anslutning nekas förhandlingen.
     let mut ipsec_starts: Vec<(NodeId, Cmd, Cmd)> = Vec::new();
+    // DNSSEC: alla signerade zoner och resolvrarnas ankare skapas i ett svep,
+    // efter att filerna skrivits och före att servrarna startar.
+    let dnssec_argv = dnssec::argv(t, &|id| {
+        t.node(id).is_some_and(has_services) && (sel.node(id) || sel.svc.contains(&id))
+    });
+    let mut dnssec_starts: Vec<Cmd> = Vec::new();
     for n in t
         .nodes
         .iter()
@@ -1877,7 +1884,12 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
             let start = services::start_argv(n, i);
             if !start.is_empty() {
-                c.push(in_ns_v(n.netns(), start));
+                let s = &n.ns.services[i];
+                if dnssec::signs(s) || dnssec::validates(s) {
+                    dnssec_starts.push(in_ns_v(n.netns(), start));
+                } else {
+                    c.push(in_ns_v(n.netns(), start));
+                }
             }
             // IPS-läget: kö-regeln läggs när motorn är igång, så att inga
             // paket skickas till en kö som ingen lyssnar på.
@@ -1886,6 +1898,10 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
             }
         }
     }
+    if !dnssec_argv.is_empty() {
+        c.push(cmd_v(dnssec_argv));
+    }
+    c.append(&mut dnssec_starts);
     ipsec_starts.sort_by_key(|x| std::cmp::Reverse(x.0));
     c.extend(
         ipsec_starts
@@ -2816,6 +2832,20 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 .any(|s| webcert::enabled(s) || ipsec::is_ipsec(s))
                 || webcert::trusts(n)
             {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
+    // DNSSEC: nycklarna sparas inte, så alla signerande och validerande
+    // servrar byggs om när en av dem ändras.
+    let has_dnssec = |n: &Node| dnssec::involved(n);
+    if dnssec::signature(old) != dnssec::signature(new)
+        || touched(&dn, &has_dnssec)
+        || touched(&svc_changed, &has_dnssec)
+    {
+        for n in old.nodes.iter().chain(&new.nodes) {
+            if dnssec::involved(n) {
                 svc_changed.insert(n.id);
             }
         }

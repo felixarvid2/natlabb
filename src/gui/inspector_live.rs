@@ -1188,7 +1188,10 @@ pub(super) fn services_section(
                 https_fields(ui, s, &node, id, i, info, actions);
             }
             match s.kind {
-                ServiceKind::Dns => dns_fields(ui, s, id, i),
+                ServiceKind::Dns => {
+                    dnssec_fields(ui, s);
+                    dns_fields(ui, s, id, i)
+                }
                 ServiceKind::Balancer => {
                     balancer_fields(ui, s, id, i, netns.as_deref(), candidates, info, actions)
                 }
@@ -2261,6 +2264,27 @@ fn ipsec_live(
                 }
             }
         });
+}
+
+/// DNSSEC för Bind9: signera zonerna eller validera dem.
+fn dnssec_fields(ui: &mut egui::Ui, s: &mut Service) {
+    if s.engine != ServiceEngine::Bind9 {
+        return;
+    }
+    ui.checkbox(&mut s.dnssec_sign, "Signera zonerna")
+        .on_hover_text("DNSSEC: zonerna signeras vid varje bygge med en ny nyckel som inte sparas.");
+    if s.dnssec_sign {
+        ui.checkbox(&mut s.dnssec_broken, "Trasig signatur")
+            .on_hover_text(
+                "Signaturerna har redan gått ut: en validerande resolver svarar SERVFAIL, \
+                 dig +cd svarar ändå.",
+            );
+    }
+    ui.checkbox(&mut s.dnssec_validate, "Validera DNSSEC")
+        .on_hover_text(
+            "Gör servern till en validerande resolver för labbets signerade zoner. Sätt den som \
+             namnserver på datorerna.",
+        );
 }
 
 /// HTTPS: på eller av, vilket certifikat och, när nätet är byggt, vad det

@@ -414,6 +414,12 @@ pub enum Edit {
         /// Vilket certifikat HTTPS får: `normal`, `expired`, `wrong-name`
         /// eller `unknown-ca`.
         service_web_cert: Option<crate::model::WebCert>,
+        /// Bara för en DNS-server med Bind9: signera zonerna med DNSSEC.
+        service_dnssec_sign: Option<bool>,
+        /// Signera med utgångna signaturer, så att valideringen misslyckas.
+        service_dnssec_broken: Option<bool>,
+        /// Bara för en DNS-server med Bind9: validera labbets signerade zoner.
+        service_dnssec_validate: Option<bool>,
         /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
@@ -1502,6 +1508,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ipsec_cert,
             service_https,
             service_web_cert,
+            service_dnssec_sign,
+            service_dnssec_broken,
+            service_dnssec_validate,
             ospf,
             ospf_router_id,
             ospf_ifaces,
@@ -1666,6 +1675,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_page.is_some()
                 || service_https.is_some()
                 || service_web_cert.is_some()
+                || service_dnssec_sign.is_some()
+                || service_dnssec_broken.is_some()
+                || service_dnssec_validate.is_some()
                 || dns_fields
                 || balancer_fields
                 || db_fields
@@ -3047,6 +3059,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_page.is_some()
                 || service_https.is_some()
                 || service_web_cert.is_some()
+                || service_dnssec_sign.is_some()
+                || service_dnssec_broken.is_some()
+                || service_dnssec_validate.is_some()
                 || dns_fields
                 || balancer_fields
                 || db_fields
@@ -3206,6 +3221,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 if let Some(c) = service_web_cert {
                     s.web_cert = *c;
                     parts.push(format!("webbcertifikat ({})", c.label()));
+                }
+                for (value, field, what) in [
+                    (service_dnssec_sign, &mut s.dnssec_sign, "DNSSEC-signering"),
+                    (service_dnssec_broken, &mut s.dnssec_broken, "trasig signatur"),
+                    (
+                        service_dnssec_validate,
+                        &mut s.dnssec_validate,
+                        "DNSSEC-validering",
+                    ),
+                ] {
+                    if let Some(v) = value {
+                        *field = *v;
+                        parts.push(format!("{what} {}", if *v { "på" } else { "av" }));
+                    }
                 }
                 if let Some(x) = service_page {
                     s.page = x.clone();

@@ -156,6 +156,11 @@ fn zones(s: &Service) -> Vec<(&Zone, String)> {
     out
 }
 
+/// Namnen på tjänstens välformade zoner.
+pub fn zone_names(s: &Service) -> Vec<String> {
+    zones(s).into_iter().map(|(_, n)| n).collect()
+}
+
 /// De välformade vidarebefordrarna.
 fn forwarders(s: &Service) -> Vec<String> {
     s.forwarders
@@ -417,13 +422,14 @@ fn named_conf(n: &Node, index: usize) -> String {
          \x20   listen-on-v6 port {port} {{ {v6}; }};\n\
          \x20   allow-query {{ any; }};\n\
          \x20   recursion yes;\n\
-         \x20   dnssec-validation no;\n",
+         \x20   dnssec-validation {validation};\n",
         node = n.name,
         dir = p.dir,
         pid = p.pid,
         port = port,
         v4 = v4,
-        v6 = v6
+        v6 = v6,
+        validation = if s.dnssec_validate { "yes" } else { "no" }
     );
     let fwd = forwarders(s);
     if !fwd.is_empty() {
@@ -441,15 +447,21 @@ fn named_conf(n: &Node, index: usize) -> String {
          }};\n",
         error = p.error
     ));
+    // Signerade zoner laddas ur filen som `crate::dnssec` skriver.
+    let signed = if s.dnssec_sign { ".signed" } else { "" };
     for (_, name) in zones(s) {
         out.push_str(&format!(
             "zone \"{name}\" {{\n\
              \x20   type master;\n\
-             \x20   file \"{dir}/zones/{name}.zone\";\n\
+             \x20   file \"{dir}/zones/{name}.zone{signed}\";\n\
              }};\n",
             name = name,
             dir = p.dir
         ));
+    }
+    // Tillitsankarna och forward-zonerna skrivs av DNSSEC-skriptet.
+    if s.dnssec_validate {
+        out.push_str(&format!("include \"{}/{}\";\n", p.dir, crate::dnssec::CONF_FILE));
     }
     out
 }

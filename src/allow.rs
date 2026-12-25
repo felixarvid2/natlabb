@@ -2681,6 +2681,7 @@ enum Script {
     IpsecSas,
     IpsecPki,
     LabPki,
+    Dnssec,
     LabTrust,
     NtpSetup,
     NtpStart,
@@ -2881,6 +2882,10 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::LabPki,
+        );
+        add(
+            ["sh", "-c", crate::dnssec::script()].map(String::from).to_vec(),
+            Script::Dnssec,
         );
         add(
             ["sh", "-c", crate::webcert::trust_script()]
@@ -3955,6 +3960,10 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
         },
         Script::LabPki => lab_pki(rest),
+        Script::Dnssec => match rest {
+            [n, args @ ..] if n == crate::dnssec::SCRIPT_NAME && crate::dnssec::args_ok(args) => Ok(()),
+            _ => Err("DNSSEC-skriptet fick ogiltiga argument".into()),
+        },
         Script::LabTrust => match rest {
             [n, nodes @ ..] if n == crate::webcert::TRUST_NAME && !nodes.is_empty() => {
                 if let Some(bad) = nodes.iter().find(|n| !resolv_name_ok(n)) {

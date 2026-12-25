@@ -1302,6 +1302,15 @@ pub struct Service {
     /// Vilket certifikat HTTPS får.
     #[serde(default, skip_serializing_if = "WebCert::is_normal")]
     pub web_cert: WebCert,
+    /// DNS-server med Bind9: signera zonerna med DNSSEC. Se `crate::dnssec`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_sign: bool,
+    /// Signera med utgångna signaturer, så att valideringen misslyckas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_broken: bool,
+    /// DNS-server med Bind9: validera svaren för labbets signerade zoner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnssec_validate: bool,
 }
 
 impl Default for Service {
@@ -1345,6 +1354,9 @@ impl Default for Service {
             radius_secret: String::new(),
             https: false,
             web_cert: WebCert::Normal,
+            dnssec_sign: false,
+            dnssec_broken: false,
+            dnssec_validate: false,
         }
     }
 }
