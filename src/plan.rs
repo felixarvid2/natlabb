@@ -20,6 +20,7 @@ use crate::frr;
 use crate::ids;
 use crate::ipsec;
 use crate::ldap;
+use crate::lldp;
 use crate::mail;
 use crate::mcast;
 use crate::mlag;
@@ -1461,6 +1462,16 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         .collect();
     steps.extend(step("Rapid spanning tree", c));
 
+    // LLDP när gränssnitten finns och är uppe.
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| sel.node(n.id) || sel.lldp.contains(&n.id))
+        .filter_map(|n| lldp::config(phys, n))
+        .map(|c| cmd_v(lldp::start_argv(&c)))
+        .collect();
+    steps.extend(step("LLDP", c));
+
     // Kabelegenskaper, när alla portar finns.
     let mut c = Vec::new();
     // En loop utan spanning tree stryps, så att stormen inte tar datorn.
@@ -2468,6 +2479,8 @@ struct Sel {
     frr: HashSet<NodeId>,
     /// Orörda switchar vars RSTP-tjänst ska startas om.
     rstp: HashSet<NodeId>,
+    /// Orörda noder vars lldpd ska startas om.
+    lldp: HashSet<NodeId>,
     /// Byggs 802.1X-delen om (alla switchar och inloggningar på en gång)?
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
@@ -2497,6 +2510,7 @@ impl Sel {
             ps: HashSet::new(),
             frr: HashSet::new(),
             rstp: HashSet::new(),
+            lldp: HashSet::new(),
             dot1x: true,
             mlag: true,
             snoop: None,
@@ -2538,6 +2552,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             Some(n) => {
                 let mut o2 = o.clone();
                 o2.pos = n.pos;
+                o2.lldp = n.lldp;
                 // Adresser och rutter inuti Azure-VM:en sätts av Anslut, inte av tunneln.
                 o2.azure.addrs = n.azure.addrs.clone();
                 o2.azure.routes = n.azure.routes.clone();
@@ -2733,6 +2748,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         .map(|n| n.id)
         .collect();
 
+    // lldpd på en orörd nod startas om när dess portar ändras.
+    let lldp: HashSet<NodeId> = new
+        .nodes
+        .iter()
+        .chain(old.nodes.iter())
+        .filter(|n| !dn.contains(&n.id))
+        .filter_map(|n| Some((old.node(n.id)?, new.node(n.id)?)))
+        .filter(|(o, n)| lldp::config(old, o) != lldp::config(new, n))
+        .map(|(_, n)| n.id)
+        .collect();
+
     // Orörda L3-noder med ändrad länk: rutter (och värdens tunnlar) läggs om.
     let mut route = HashSet::new();
     let mut vx = HashSet::new();
@@ -2915,6 +2941,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
+            lldp: lldp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -2975,6 +3002,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed.clone(),
             rstp: rstp.clone(),
+            lldp: lldp.clone(),
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped.clone()),
@@ -3015,6 +3043,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             ps: ps.clone(),
             frr: frr_changed,
             rstp,
+            lldp,
             dot1x: dot1x_changed,
             mlag: mlag_changed,
             snoop: Some(snooped),
@@ -3111,6 +3140,15 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     if sel.dot1x {
         steps.extend(step("802.1X", dot1x_down(phys)));
     }
+
+    // lldpd stoppas medan namnrymderna finns.
+    let c = phys
+        .nodes
+        .iter()
+        .filter(|n| lldp::applies(n) && (dirty(n.id) || sel.lldp.contains(&n.id)))
+        .map(|n| ign(cmd_v(lldp::stop_argv(n.id))))
+        .collect();
+    steps.extend(step("LLDP", c));
 
     // RSTP-tjänsten stoppas före bryggan. Spärren tas bort först efter den,
     // så att portarna inte hinner bli en loop (se nedan).
@@ -3935,6 +3973,30 @@ mod tests {
         );
         assert!(v.contains(&"bridge vlan del dev v-pc1 vid 1".to_string()));
         assert!(!v.iter().any(|x| x.starts_with("ovs-vsctl")), "{v:?}");
+    }
+
+    #[test]
+    fn lldp_startas_om_utan_att_noden_byggs_om() {
+        let mut t = Topology::default();
+        let a = named(&mut t, NodeKind::Pc, "pc1");
+        let b = named(&mut t, NodeKind::Switch, "br1");
+        t.add_link(a, b);
+        let mut on = t.clone();
+        on.node_mut(a).unwrap().lldp = true;
+        let opts = PlanOptions::default();
+        let config = crate::lldp::config(&on, on.node(a).unwrap()).unwrap();
+        let start = crate::lldp::start_argv(&config);
+        for (old, new, want) in [(&t, &on, &start), (&on, &t, &crate::lldp::stop_argv(a))] {
+            let p = diff_plan(old, new, &opts);
+            assert!(p.cmds().any(|c| c.argv == *want), "{:?}", lines(&p));
+            assert!(
+                !lines(&p)
+                    .iter()
+                    .any(|x| x.contains("netns add") || x.contains("netns del")),
+                "{:?}",
+                lines(&p)
+            );
+        }
     }
 
     #[test]

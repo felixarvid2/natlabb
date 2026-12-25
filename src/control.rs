@@ -248,6 +248,9 @@ pub enum Edit {
         /// BGP EVPN med VXLAN (en leaf eller spine). Ersätter inställningarna;
         /// tom `loopback` stänger av.
         evpn: Option<crate::evpn::Evpn>,
+        /// LLDP (grannupptäckt) på enheten.
+        #[serde(default)]
+        lldp: Option<bool>,
         /// PIM-SM på en router (IPv4). `false` stänger av.
         pim: Option<PimSet>,
         /// IGMP snooping på en switch. `false` tar bort inställningen.
@@ -1439,6 +1442,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             policy,
             isis,
             evpn,
+            lldp,
             pim,
             multicast,
             gateway,
@@ -2609,6 +2613,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     parts.push("802.1X på switchen".into());
                 }
+            }
+            if let Some(on) = lldp {
+                if *on && !crate::lldp::supported(n.kind) {
+                    bail!("LLDP går inte på {}.", n.kind.label());
+                }
+                n.lldp = *on;
+                parts.push(if *on { "LLDP på".into() } else { "LLDP av".into() });
             }
             if let Some(list) = mirrors {
                 n.switch.mirrors = list.clone();

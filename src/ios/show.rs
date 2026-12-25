@@ -634,6 +634,26 @@ pub(super) fn trunks(e: &mut Env, _: &[String]) -> R {
     })
 }
 
+pub(super) fn lldp(e: &mut Env, _: &[String]) -> R {
+    let l = live(e)?;
+    if !crate::lldp::applies(&l.n) {
+        return text("% LLDP är inte påslaget (kommandot `lldp run`).");
+    }
+    show(vec![crate::lldp::show_argv(l.n.id)], move |out| {
+        let seen =
+            crate::lldp::parse_neighbors(get(out, 0)?).ok_or("% Svaret från lldpd gick inte att tolka.")?;
+        let mut rows = vec![format!("{:<20} {:<24} {}", "Device ID", "Local Intf", "Port ID")];
+        for n in &seen {
+            rows.push(format!("{:<20} {:<24} {}", n.name, l.display(&n.local), n.port));
+        }
+        rows.push(format!("\nTotal entries displayed: {}", seen.len()));
+        for d in crate::lldp::compare(&l.t, l.n.id, &seen, &crate::lldp::host_name()) {
+            rows.push(d.text());
+        }
+        Ok(rows.join("\n"))
+    })
+}
+
 pub(super) fn spanning_tree(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
     let s = &l.n.switch;

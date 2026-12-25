@@ -569,6 +569,17 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
                 i.effect = Effect::Delete;
             }
         }
+        [_, crate::lldp::COMMAND, action @ ("start" | "stop"), id, ..] => {
+            i.res = Some(Resource::new(ResKind::Process, &format!("lldpd {id}"), None));
+            if *action == "start" {
+                i.effect = Effect::Create;
+                if let Ok(id) = id.parse() {
+                    i.undo = Some(crate::lldp::stop_argv(id));
+                }
+            } else {
+                i.effect = Effect::Delete;
+            }
+        }
         [_, crate::snoop::COMMAND, action @ ("start" | "stop"), id, ..] => {
             i.res = Some(Resource::new(ResKind::Process, &format!("snoopd {id}"), None));
             if *action == "start" {

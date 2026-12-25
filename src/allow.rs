@@ -469,12 +469,13 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
                 Some(c) if c == crate::snoop::COMMAND => crate::snoop::args_ok(&argv[2..]),
+                Some(c) if c == crate::lldp::COMMAND => crate::lldp::args_ok(&argv[2..]),
                 _ => false,
             };
         return if ok {
             Ok(())
         } else {
-            Err("natlabb får bara köras som RSTP- eller snoopingtjänsten med planens argument".into())
+            Err("natlabb får bara köras som RSTP-, snooping- eller LLDP-tjänsten med planens argument".into())
         };
     }
     let prog = prog_name(first)?;

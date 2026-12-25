@@ -86,6 +86,9 @@ pub struct NodeState {
     /// IGMP-grupper på routrar.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub multicast: BTreeSet<String>,
+    /// LLDP-grannarna: `"port: namn port"`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lldp: BTreeSet<String>,
     /// IS-IS-grannarna: `"namn på gränssnitt, nivå N: tillstånd"`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub isis: BTreeSet<String>,
@@ -444,6 +447,14 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             s.multicast.extend(p.rp.iter().map(|x| format!("RP {x}")));
             s.multicast
                 .extend(p.groups.iter().map(|x| format!("IGMP-grupp {x}")));
+        }
+        if !s.missing
+            && crate::lldp::applies(n)
+            && let Ok(out) = run(&crate::lldp::show_argv(n.id))
+            && let Some(seen) = crate::lldp::parse_neighbors(&out)
+        {
+            s.lldp
+                .extend(seen.iter().map(|x| format!("{}: {} {}", x.local, x.name, x.port)));
         }
         if !s.missing && n.switch.multicast.is_some() && n.kind.is_switch() {
             let read = |a: &[String]| run(a).ok();
@@ -1085,6 +1096,12 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for new in y.multicast.difference(&x.multicast) {
             d.add(name, format!("Multicast ny: {new}"));
+        }
+        for gone in x.lldp.difference(&y.lldp) {
+            d.add(name, format!("LLDP-granne borta: {gone}"));
+        }
+        for new in y.lldp.difference(&x.lldp) {
+            d.add(name, format!("LLDP-granne ny: {new}"));
         }
         for gone in x.isis.difference(&y.isis) {
             d.add(name, format!("IS-IS-granne borta: {gone}"));

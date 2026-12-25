@@ -1355,6 +1355,9 @@ pub struct Node {
     /// gränssnitten. Gamla labbfiler saknar fältet och läses som `None`.
     #[serde(default, skip_serializing_if = "Appliance::is_none")]
     pub appliance: Appliance,
+    /// Noden kör LLDP (`lldpd`), se `crate::lldp`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lldp: bool,
     /// För `Pc`, `Router` och `Host`.
     #[serde(default)]
     pub ns: NsConfig,
@@ -2005,7 +2008,6 @@ pub struct SwitchConfig {
     /// RSTP i stället för STP. På en Linuxbrygga sköts det av `crate::rstpd`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rstp: bool,
-    /// Operatörsswitch med QinQ (802.1ad): accessportarna är kundportar, se
     /// `crate::qinq`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub qinq: bool,
@@ -2536,6 +2538,7 @@ impl Topology {
             kind,
             pos,
             appliance: Appliance::None,
+            lldp: false,
             ns,
             switch: SwitchConfig::default(),
             vm: VmConfig::default(),

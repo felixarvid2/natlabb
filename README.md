@@ -225,6 +225,18 @@ En operatör kan bära flera kunders nät genom samma switchar, också när kund
 
 CLI och MCP: `{"op":"set_switch","name":"p1","qinq":true}`. Mallen **qinq** har två kunder med VLAN 10. Riktigt test i `tests/real_qinq.rs`.
 
+## LLDP
+
+Kryssa i **LLDP (grannupptäckt)** på en dator, router, värd, container eller switch. Nätlabb kör då `lldpd`, ett per nod i nodens namnrymd (switchar i datorns egen, bara på sina egna portar), med egen socket och egna filer i `/run/natlabb/lldp/`. Datorns egen `lldpd` påverkas inte.
+
+I ett byggt nät visar panelen **LLDP-grannar**, och kommandot `show lldp neighbors` i kommandoraden. Grannarna jämförs med ritningens kablar mellan noder som båda kör LLDP:
+
+- **Saknad:** kabeln finns i ritningen men grannen hörs inte.
+- **Oväntad:** en granne hörs på en port där ritningen inte har någon sådan kabel.
+- **Fel port:** rätt granne, men på en annan av dess portar.
+
+En brygga skickar inte LLDP vidare, så en switch måste ha LLDP påslaget för att synas. Sändningen är var femte sekund. Kräver paketet `lldpd`. Riktigt test i `tests/real_lldp.rs`.
+
 ## Port security på switchar
 
 Både **Switch (brygga)** och **Switch (Open vSwitch)** har port security på portarna. Markera kabeln till switchen och slå på **Port security på porten** i högerpanelen:
@@ -1600,6 +1612,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip arp` | >, # | router | ARP-tabellen |
 | `show mac address-table` | >, # | switch | Inlärda MAC-adresser |
 | `show vlan [brief]` | >, # | switch | VLAN och deras portar |
+| `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
 | `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
 | `show ip bgp summary` | >, # | router | BGP-sessionerna |
@@ -1625,6 +1638,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no ip route <ip> <ip> <if>` | config | router | Ta bort en statisk rutt |
 | `ipv6 route <prefix6> <ip6>` | config | router | Statisk IPv6-rutt |
 | `no ipv6 route <prefix6> <ip6>` | config | router | Ta bort en IPv6-rutt |
+| `lldp run` | config | båda | Slå på LLDP (grannupptäckt) |
+| `no lldp run` | config | båda | Stäng av LLDP |
 | `ip routing` | config | router | Vidarebefordra IPv4 mellan näten |
 | `no ip routing` | config | router | Vidarebefordra inte |
 | `ipv6 unicast-routing` | config | router | Slå på IPv6 och vidarebefordran |
@@ -1838,6 +1853,7 @@ Källkoden ligger i `src/`:
 | `dns.rs` | DNS-konfigurationen för Bind9 och dnsmasq |
 | `ids.rs` | IDS/IPS: regler, konfiguration och skript för Suricata och Snort, och larmen |
 | `qinq.rs` | QinQ (802.1ad): kundportar och kontrollerna |
+| `lldp.rs` | LLDP: `lldpd` per nod och jämförelsen med ritningen |
 | `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
 | `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
 | `templates.rs` | Mallarna |

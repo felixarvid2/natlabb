@@ -571,6 +571,7 @@ fn set_device(
         policy: None,
         isis: None,
         evpn: None,
+        lldp: None,
         pim: None,
         multicast: None,
         name: name.into(),

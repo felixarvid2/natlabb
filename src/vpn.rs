@@ -870,6 +870,7 @@ mod tests {
             kind,
             pos: [0.0, 0.0],
             appliance: Appliance::None,
+            lldp: false,
             ns: crate::model::NsConfig::default(),
             switch: crate::model::SwitchConfig::default(),
             vm: crate::model::VmConfig::default(),

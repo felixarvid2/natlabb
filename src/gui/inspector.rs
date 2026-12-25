@@ -825,6 +825,10 @@ fn node_view(
                     ui.end_row();
                 }
             });
+        if crate::lldp::supported(kind) {
+            ui.checkbox(&mut n.lldp, "LLDP (grannupptäckt)")
+                .on_hover_text("lldpd på enheten: grannarna jämförs med ritningens kablar.");
+        }
         if n.name.trim().is_empty() {
             ui.colored_label(red(ui), "Enheten måste ha ett namn.");
         } else if kind != NodeKind::Pc
@@ -1195,6 +1199,7 @@ fn node_view(
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info);
+    live::lldp_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);
 
     // Gränssnitt.

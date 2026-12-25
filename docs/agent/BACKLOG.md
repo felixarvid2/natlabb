@@ -1215,9 +1215,12 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [ ] (claimed: claude) MPLS med L3VPN.
   P- och PE-routrar med LDP (`ldpd`) över OSPF eller IS-IS, kundens VRF i PE med RD och RT, och VPNv4 mellan PE med iBGP.
   Samma adresser hos två kunder. Paketflödet visar etiketterna, liveinfon LFIB och VPN-rutter. Mall `l3vpn`.
-- [ ] (claimed: claude) LLDP.
+- [x] LLDP.
   Programmet `lldpd`, ett per nod i nodens namnrymd med egen socket och egna filer. Kryssruta per nod. Liveinfon visar grannar,
   och Nätlabb jämför dem med ritningens kablar: saknad, oväntad och fel port. `show lldp neighbors` i kommandoraden.
+  Klart: kryssrutan LLDP, `natlabb lldp` med en `lldpd` per nod, grannar och avvikelser (saknad, oväntad, fel port) i panelen
+  och `show lldp neighbors`, ögonblicksbilden, `tests/real_lldp.rs` (körd i VM på 6.8 och 7.0). Begränsningar: inte på VM:ar;
+  ingen markering på ritytan; en egen lldpd på datorn hörs på switcharnas portar men räknas inte som avvikelse.
 - [ ] (claimed: claude) MSTP.
   Byggs ut ur den egna RSTP-tjänsten (`src/rstpd.rs`) för Linuxbryggor: IST och ett antal instanser med VLAN, region (namn och
   revision), prioritet per instans, och kärnans `mst_enabled`. Fungerar mot en brygga med vanlig RSTP. Open vSwitch stöder inte

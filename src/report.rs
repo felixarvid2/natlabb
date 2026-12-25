@@ -422,6 +422,13 @@ fn addresses(o: &mut String, t: &Topology) {
         })
         .collect();
     table(&mut b, &["Switch", "Spanning tree", "Bryggprioritet"], &trees);
+    let lldp: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .filter(|n| crate::lldp::applies(n))
+        .map(|n| vec![n.name.clone(), crate::lldp::interfaces(t, n).join(", ")])
+        .collect();
+    table(&mut b, &["LLDP på", "Portar"], &lldp);
     let providers: Vec<Vec<String>> = t
         .nodes
         .iter()

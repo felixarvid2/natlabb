@@ -468,6 +468,9 @@ pub fn running_config(t: &Topology, node: NodeId) -> String {
         format!("hostname {}", n.name),
         "!".into(),
     ];
+    if n.lldp {
+        out.extend(["lldp run".into(), "!".into()]);
+    }
     if n.kind.is_switch() {
         switch(&masked, n, &mut out);
     } else {
