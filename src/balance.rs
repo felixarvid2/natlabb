@@ -96,6 +96,7 @@ fn haproxy_conf(n: &Node, index: usize) -> String {
          \n\
          frontend http\n\
          \x20   bind *:{port}\n\
+         {tls}\
          \x20   default_backend servers\n\
          \n\
          backend servers\n\
@@ -103,6 +104,15 @@ fn haproxy_conf(n: &Node, index: usize) -> String {
         node = n.name,
         pid = p.pid,
         port = crate::services::port(s),
+        tls = if s.https {
+            format!(
+                "    bind *:{} ssl crt {}/tls/bundle.pem\n",
+                crate::webcert::HTTPS_PORT,
+                p.dir
+            )
+        } else {
+            String::new()
+        },
         algo = haproxy_balance(s.algorithm)
     );
     for (i, (addr, port)) in backends(s).iter().enumerate() {
@@ -157,13 +167,19 @@ fn nginx_conf(n: &Node, index: usize) -> String {
          \n\
          \x20   server {{\n\
          \x20       listen {port};\n\
+         {tls}\
          \x20       server_name _;\n\
          \x20       location / {{\n\
          \x20           proxy_pass http://backend;\n\
          \x20       }}\n\
          \x20   }}\n\
          }}\n",
-        port = crate::services::port(s)
+        port = crate::services::port(s),
+        tls = if s.https {
+            crate::services::nginx_tls(&p)
+        } else {
+            String::new()
+        }
     ));
     out
 }

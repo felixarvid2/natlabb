@@ -2177,6 +2177,42 @@ fn haproxy(ctx: Ctx, args: &[String]) -> R {
     Ok(())
 }
 
+/// Labbets certifikatskript: antalet IPsec-gatewayer, deras tre argument och
+/// sedan tre för varje HTTPS-tjänst.
+fn lab_pki(rest: &[String]) -> R {
+    let bad = || "certifikatskriptet fick ogiltiga argument".to_string();
+    let [n, count, args @ ..] = rest else {
+        return Err(bad());
+    };
+    let gws: usize = count.parse().ok().filter(|c| *c <= 1000).ok_or_else(bad)?;
+    if n != crate::webcert::PKI_NAME || args.len() <= gws * 3 || (args.len() - gws * 3) % 3 != 0 {
+        return Err(bad());
+    }
+    let (gw, web) = args.split_at(gws * 3);
+    for g in gw.chunks(3) {
+        if !crate::services::dir_ok(&g[0])
+            || !crate::ipsec_cert::identity_ok(&g[1])
+            || !crate::ipsec_cert::state_ok(&g[2])
+        {
+            return Err(bad());
+        }
+    }
+    for w in web.chunks(3) {
+        if !crate::services::dir_ok(&w[0])
+            || !crate::webcert::state_ok(&w[1])
+            || !crate::webcert::sans_ok(&w[2])
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+/// Nodens egen `/etc/ssl` under `/etc/netns` (se `crate::webcert`).
+fn netns_ssl_ok(d: &str) -> bool {
+    d.strip_suffix("/ssl").is_some_and(resolv_dir_ok)
+}
+
 /// Ett namnrymdsnamn i `/etc/netns`, utan `.` och `..`.
 fn resolv_name_ok(n: &str) -> bool {
     name_ok(n) && n != "." && n != ".."
@@ -2233,6 +2269,8 @@ fn rm(args: &[String]) -> R {
                     || crate::wifi::dir_ok(d)
                     || crate::services::path_ok(d)
                     || crate::services::bind_path_ok(d)
+                    || d == crate::webcert::CA_DIR
+                    || netns_ssl_ok(d)
                     || crate::portsecurity::path_ok(d)
                     || crate::dot1x::dir_ok(d, 's')
                     || crate::dot1x::dir_ok(d, 'c')) =>
@@ -2642,6 +2680,8 @@ enum Script {
     IpsecStart,
     IpsecSas,
     IpsecPki,
+    LabPki,
+    LabTrust,
     NtpSetup,
     NtpStart,
     NtpShow,
@@ -2835,6 +2875,18 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::IpsecPki,
+        );
+        add(
+            ["sh", "-c", crate::webcert::pki_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LabPki,
+        );
+        add(
+            ["sh", "-c", crate::webcert::trust_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::LabTrust,
         );
         add(
             ["sh", "-c", crate::ntp::setup_script()]
@@ -3901,6 +3953,16 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             _ => {
                 Err("IPsec-certifikatskriptet tar katalog, identitet och tillstånd för varje gateway".into())
             }
+        },
+        Script::LabPki => lab_pki(rest),
+        Script::LabTrust => match rest {
+            [n, nodes @ ..] if n == crate::webcert::TRUST_NAME && !nodes.is_empty() => {
+                if let Some(bad) = nodes.iter().find(|n| !resolv_name_ok(n)) {
+                    return Err(format!("Namnrymden \"{}\" är inte tillåten", short(bad)));
+                }
+                Ok(())
+            }
+            _ => Err("tillitsskriptet tar en eller flera noder".into()),
         },
         Script::NtpSetup => match rest {
             [n, dir, conf] if n == crate::ntp::SETUP_NAME && crate::ntp::dir_ok(dir) => base64_ok(conf),
@@ -7600,5 +7662,54 @@ mod tests {
         let mut bad = start;
         bad[2].push_str("\n rm -rf /");
         assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn https_commands_are_allowed_and_locked_down() {
+        let mut t = service_lab();
+        for n in &mut t.nodes {
+            for s in &mut n.ns.services {
+                s.https = true;
+            }
+        }
+        assert!(crate::webcert::used(&t));
+        let opts = PlanOptions::default();
+        let mut cmds: Vec<Vec<String>> = Vec::new();
+        for p in [plan::build_plan(&t, &opts), plan::teardown_plan(&t)] {
+            cmds.extend(p.cmds().map(|c| c.argv.clone()));
+        }
+        all_ok("https", &cmds);
+        let find = |name: &str| {
+            cmds.iter()
+                .find(|c| c.get(3).map(String::as_str) == Some(name))
+                .unwrap_or_else(|| panic!("{name} saknas i planen"))
+                .clone()
+        };
+        let pki = find(crate::webcert::PKI_NAME);
+        for (i, value) in [(4, "1"), (4, "x"), (5, "/etc"), (6, "annat"), (7, "DNS:a b")] {
+            let mut bad = pki.clone();
+            bad[i] = value.into();
+            assert!(check(&bad).is_err(), "{i} {value}");
+        }
+        let mut bad = pki.clone();
+        bad.truncate(bad.len() - 1);
+        assert!(check(&bad).is_err());
+        let trust = find(crate::webcert::TRUST_NAME);
+        for value in ["..", ".", "a/b", "a b"] {
+            let mut bad = trust.clone();
+            bad[4] = value.into();
+            assert!(check(&bad).is_err(), "{value}");
+        }
+        let mut bad = trust;
+        bad[2].push_str("\n rm -rf /");
+        assert!(check(&bad).is_err());
+        all_ok(
+            "tillit bort",
+            &[v("rm -rf /etc/netns/pc1/ssl"), v("rm -rf /run/natlabb/ca")],
+        );
+        deny("rm -rf /etc/netns/pc1");
+        deny("rm -rf /etc/ssl");
+        deny("rm -rf /etc/netns/../ssl");
+        deny("rm -rf /etc/netns/pc1/ssl/certs");
     }
 }

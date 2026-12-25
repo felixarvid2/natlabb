@@ -42,6 +42,7 @@ use crate::vpn;
 use crate::vrf;
 use crate::vrrp;
 use crate::wan;
+use crate::webcert;
 use crate::wifi;
 
 /// Slag av resurs i kärnan (eller på disk) som ett kommando skapar, ändrar eller tar bort.
@@ -1781,13 +1782,18 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     // IPsec med certifikat: labbets CA och alla gatewayers certifikat skapas i
     // ett svep, innan gatewayerna startas.
-    let pki = crate::ipsec_cert::pki_argv(t, &|id| {
-        ipsec::charon_path().is_some()
-            && t.node(id).is_some_and(has_services)
-            && (sel.node(id) || sel.svc.contains(&id))
+    // Med HTTPS i ritningen skapas också webbservrarnas certifikat, och
+    // datorerna får lita på CA:n (se `webcert`).
+    let cert_wanted = |id: NodeId| sel.node(id) || sel.svc.contains(&id);
+    let pki = webcert::pki_argv(t, &cert_wanted, &|id| {
+        ipsec::charon_path().is_some() && t.node(id).is_some_and(has_services) && cert_wanted(id)
     });
     if !pki.is_empty() {
         c.push(cmd_v(pki));
+    }
+    let trust = webcert::trust_argv(t, &cert_wanted);
+    if !trust.is_empty() {
+        c.push(cmd_v(trust));
     }
     // IPsec-gatewayerna startas sist, den med högst id först: den med lägst id
     // kopplar upp sig när den startar, och svarar den andra sidan innan den har
@@ -2794,6 +2800,27 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // HTTPS: CA:ns nyckel sparas inte, så alla certifikat utfärdas om när ett
+    // av dem ska bytas, och datorerna får det nya CA-certifikatet.
+    let has_https = |n: &Node| n.ns.services.iter().any(webcert::enabled);
+    if (webcert::used(old) || webcert::used(new))
+        && (webcert::signature(old) != webcert::signature(new)
+            || touched(&dn, &has_https)
+            || touched(&svc_changed, &has_https)
+            || ipsec_touched)
+    {
+        for n in old.nodes.iter().chain(&new.nodes) {
+            if n.ns
+                .services
+                .iter()
+                .any(|s| webcert::enabled(s) || ipsec::is_ipsec(s))
+                || webcert::trusts(n)
+            {
+                svc_changed.insert(n.id);
+            }
+        }
+    }
+
     // E-postservrarna känner till varandras domäner och adresser.
     if mail::lab(old) != mail::lab(new) {
         for n in &new.nodes {
@@ -3170,6 +3197,24 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
     let mut c = Vec::new();
+    // Datorerna slutar lita på labbets CA.
+    if webcert::used(t) {
+        for n in t.nodes.iter().filter(|n| webcert::trusts(n)) {
+            let Some(ns) = n.netns() else { continue };
+            if dirty(n.id) || sel.svc.contains(&n.id) {
+                c.push(ign(cmd(&["rm", "-rf", &webcert::node_ssl_dir(ns)])));
+                c.push(ign(cmd(&["rmdir", &dns::resolv_dir(ns)])));
+            }
+        }
+        if t.nodes
+            .iter()
+            .filter(|n| n.ns.services.iter().any(webcert::enabled))
+            .all(|n| dirty(n.id) || sel.svc.contains(&n.id))
+        {
+            c.push(ign(cmd(&["rm", "-rf", webcert::CA_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
     let mut any = false;
     let mut all = true;
     for n in t.nodes.iter().filter(|n| has_services(n)) {
@@ -7005,5 +7050,38 @@ mod tests {
             let rebuilt = p.cmds().any(|c| c.argv.contains(&"del-br".to_string()));
             assert_eq!(rebuilt, userspace);
         }
+    }
+
+    #[test]
+    fn https_skapar_ca_och_tillit_och_bygger_om_vid_andring() {
+        let mut t = Topology::default();
+        let web = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        let pc = t.add_node(NodeKind::Pc, [0.0, 0.0]);
+        t.node_mut(web).unwrap().name = "web1".into();
+        t.node_mut(pc).unwrap().name = "pc1".into();
+        let l = t.add_link(web, pc);
+        t.link_mut(l).unwrap().a.iface.addrs = vec!["10.0.0.1/24".into()];
+        t.node_mut(web).unwrap().ns.services = vec![crate::model::Service::default()];
+        let opts = PlanOptions::default();
+        let text = |p: &Plan| p.cmds().map(|c| c.argv.join(" ")).collect::<Vec<_>>().join("\n");
+        let plain = text(&build_plan(&t, &opts));
+        assert!(!plain.contains("natlabb-lab-pki") && !plain.contains("/etc/netns/pc1/ssl"));
+        let mut tls = t.clone();
+        tls.node_mut(web).unwrap().ns.services[0].https = true;
+        let built = text(&build_plan(&tls, &opts));
+        let pos = |s: &str| built.find(s).unwrap_or_else(|| panic!("{s} saknas"));
+        assert!(pos(crate::webcert::PKI_NAME) < pos("natlabb-trust"));
+        assert!(pos("natlabb-trust") < pos("nginx -c"));
+        let down = text(&teardown_plan(&tls));
+        assert!(down.contains("rm -rf /etc/netns/pc1/ssl") && down.contains("rm -rf /run/natlabb/ca"));
+        // Ett annat certifikat: allt utfärdas om. Ingen ändring: inget.
+        assert!(!text(&diff_plan(&tls, &tls, &opts)).contains(crate::webcert::PKI_NAME));
+        let mut bad = tls.clone();
+        bad.node_mut(web).unwrap().ns.services[0].web_cert = crate::model::WebCert::Expired;
+        let d = text(&diff_plan(&tls, &bad, &opts));
+        assert!(d.contains(crate::webcert::PKI_NAME) && d.contains("natlabb-trust"));
+        // HTTPS av: tilliten tas bort.
+        let d = text(&diff_plan(&tls, &t, &opts));
+        assert!(d.contains("rm -rf /etc/netns/pc1/ssl") && !d.contains(crate::webcert::PKI_NAME));
     }
 }

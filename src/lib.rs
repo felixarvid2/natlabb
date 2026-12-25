@@ -93,6 +93,7 @@ pub mod vpn;
 pub mod vrf;
 pub mod vrrp;
 pub mod wan;
+pub mod webcert;
 pub mod wifi;
 
 #[cfg(feature = "gui")]

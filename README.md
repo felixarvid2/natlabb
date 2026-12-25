@@ -316,6 +316,14 @@ En AI-assistent kan sätta samma fält med `natlabb_edit` och `set_device`: `ser
 
 Valideringen före bygget varnar om motorn inte är installerad, om två tjänster vill ha samma port och om noden saknar en adress att visa på startsidan.
 
+### HTTPS med certifikat från labbets CA
+
+Kryssa i **HTTPS (port 443)** på en webbserver (Nginx eller Apache) eller en lastbalanserare (HAProxy eller Nginx). Tjänsten svarar då både på sin vanliga port och på 443. Nätlabb skapar en certifikatutfärdare (CA) för labbet vid varje bygge, samma som IPsec-gatewayerna använder, och utfärdar ett certifikat per tjänst. Namnen i certifikatet är serverns adresser, `<enhet>.natlabb` och de namn i labbets DNS-zoner (A, AAAA och CNAME) som pekar på adresserna.
+
+Labbets datorer litar på CA:n: Nätlabb lägger en egen `/etc/ssl` för noden i `/etc/netns/<nod>/`, som `ip netns exec` monterar i nodens mountnamnrymd. Det gäller allt som körs i noden, även konsolen, så `curl https://www.labb.test/` fungerar direkt. Datorns egen `/etc/ssl` och webbläsarnas certifikatlager rörs aldrig. Noder med andra tjänster än webb, lastbalanserare och DNS får inte ankaret, eftersom de kan behöva datorns egna filer under `/etc/ssl`.
+
+Med **Certifikat** väljer du ett avsiktligt fel och ser klienten neka: *utgånget*, *fel namn* (certifikatet gäller ett namn ingen använder) eller *okänd CA*. `curl -k` går då fortfarande igenom. De privata nycklarna ligger bara i tjänstens katalog (`tls/`, 0700 och 0600), och CA:ns nyckel sparas inte alls. Därför utfärdas alla certifikat om, och HTTPS- och IPsec-tjänsterna startas om, när något av dem ändras. Kräver `openssl`. AI-fälten heter `service_https` och `service_web_cert`.
+
 ## DNS-server
 
 Palettposten **DNS-server** skapar en dator med en DNS-server (Bind9). Koppla den till en switch, ge den en adress och bygg nätet, och fråga den sedan från en annan dator med `dig @ADRESS www.exempel.se`.

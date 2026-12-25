@@ -82,7 +82,7 @@ pub fn domain_ok(s: &str) -> bool {
 
 /// Det fullständiga namnet (med avslutande punkt) för `name` i `zone`.
 /// `@` betyder zonen själv, och ett namn som redan ligger i zonen lämnas.
-fn fqdn(name: &str, zone: &str) -> Option<String> {
+pub(crate) fn fqdn(name: &str, zone: &str) -> Option<String> {
     if !name_ok(name) {
         return None;
     }

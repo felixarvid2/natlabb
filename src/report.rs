@@ -1147,6 +1147,9 @@ fn service_details(s: &Service) -> Vec<String> {
             d.push(format!("{label}: {value}"));
         }
     };
+    if crate::webcert::enabled(s) {
+        push("HTTPS", format!("certifikat {}", s.web_cert.label()));
+    }
     match s.kind {
         ServiceKind::Dns => {
             push("lyssnar på", addr(&s.listen).unwrap_or_default());

@@ -639,6 +639,8 @@ fn set_device(
         ipsec_proposal: None,
         ipsec_auth: None,
         ipsec_cert: None,
+        service_https: None,
+        service_web_cert: None,
         ospf: None,
         ospf_router_id: None,
         ospf_ifaces: None,

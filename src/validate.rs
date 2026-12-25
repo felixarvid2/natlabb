@@ -2076,6 +2076,19 @@ fn check_services(t: &Topology, out: &mut Vec<Problem>) {
                     warning(out, Some(n.id), None, message);
                 }
             }
+            // HTTPS: motor, port och ett avsiktligt felaktigt certifikat.
+            for message in crate::webcert::problems(s) {
+                warning(out, Some(n.id), None, message);
+            }
+            if crate::webcert::enabled(s) && crate::deps::find_in_path("openssl").is_none() {
+                warning(
+                    out,
+                    Some(n.id),
+                    None,
+                    "Programmet openssl saknas, så HTTPS får inget certifikat. Installera paketet openssl."
+                        .into(),
+                );
+            }
             // Databasens namn, användare, lösenord, nät och SQL.
             if s.kind == crate::model::ServiceKind::Database {
                 for message in crate::postgres::problems(s) {

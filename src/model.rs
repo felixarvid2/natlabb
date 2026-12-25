@@ -1019,6 +1019,40 @@ impl IpsecCert {
     }
 }
 
+/// Vilket certifikat en HTTPS-tjänst får. De felaktiga visar vad en klient
+/// nekar. Se `crate::webcert`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WebCert {
+    #[default]
+    Normal,
+    Expired,
+    WrongName,
+    UnknownCa,
+}
+
+impl WebCert {
+    pub const ALL: [WebCert; 4] = [
+        WebCert::Normal,
+        WebCert::Expired,
+        WebCert::WrongName,
+        WebCert::UnknownCa,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WebCert::Normal => "giltigt",
+            WebCert::Expired => "utgånget",
+            WebCert::WrongName => "fel namn",
+            WebCert::UnknownCa => "okänd CA",
+        }
+    }
+
+    pub fn is_normal(&self) -> bool {
+        *self == WebCert::Normal
+    }
+}
+
 /// Läget för en IDS/IPS-tjänst.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1261,6 +1295,13 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
+    /// med ett certifikat från labbets CA? Se `crate::webcert`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
+    /// Vilket certifikat HTTPS får.
+    #[serde(default, skip_serializing_if = "WebCert::is_normal")]
+    pub web_cert: WebCert,
 }
 
 impl Default for Service {
@@ -1302,6 +1343,8 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            https: false,
+            web_cert: WebCert::Normal,
         }
     }
 }

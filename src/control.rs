@@ -408,6 +408,12 @@ pub enum Edit {
         /// Bara för en IPsec-gateway med certifikat: `normal`, `expired`,
         /// `wrong-ca`, `revoked` eller `wrong-identity`.
         ipsec_cert: Option<IpsecCert>,
+        /// Bara för en webbserver eller lastbalanserare: HTTPS på port 443
+        /// med ett certifikat från labbets CA.
+        service_https: Option<bool>,
+        /// Vilket certifikat HTTPS får: `normal`, `expired`, `wrong-name`
+        /// eller `unknown-ca`.
+        service_web_cert: Option<crate::model::WebCert>,
         /// OSPF (FRR) på eller av. Något av de andra `ospf_`-fälten slår också
         /// på OSPF. När det slås på utan `ospf_ifaces` deltar alla gränssnitt
         /// med adress, och vidarebefordran slås på.
@@ -1494,6 +1500,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             ipsec_proposal,
             ipsec_auth,
             ipsec_cert,
+            service_https,
+            service_web_cert,
             ospf,
             ospf_router_id,
             ospf_ifaces,
@@ -1656,6 +1664,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if (service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
+                || service_https.is_some()
+                || service_web_cert.is_some()
                 || dns_fields
                 || balancer_fields
                 || db_fields
@@ -1670,7 +1680,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && !t.node(id).unwrap().creates_netns()
             {
                 bail!(
-                    "service_engine, service_port, service_page, DNS-fälten, \
+                    "service_engine, service_port, service_page, service_https, service_web_cert, DNS-fälten, \
                      lastbalanserarfälten, databasfälten, proxyns fält, IDS/IPS-fälten, VPN-fälten, IPsec-fälten, e-postfälten, katalogfälten, filserverns och RADIUS-serverns fält gäller en \
                      dator, router eller värd med egen namnrymd, inte {}.",
                     kind.label()
@@ -3035,6 +3045,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || service_engine.is_some()
                 || service_port.is_some()
                 || service_page.is_some()
+                || service_https.is_some()
+                || service_web_cert.is_some()
                 || dns_fields
                 || balancer_fields
                 || db_fields
@@ -3186,6 +3198,14 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     } else {
                         format!("tjänsteport {p}")
                     });
+                }
+                if let Some(h) = service_https {
+                    s.https = *h;
+                    parts.push(format!("HTTPS {}", if *h { "på" } else { "av" }));
+                }
+                if let Some(c) = service_web_cert {
+                    s.web_cert = *c;
+                    parts.push(format!("webbcertifikat ({})", c.label()));
                 }
                 if let Some(x) = service_page {
                     s.page = x.clone();

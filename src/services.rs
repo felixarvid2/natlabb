@@ -261,7 +261,8 @@ pub fn page_html(node: &str, addr: &str, custom: &str) -> String {
     )
 }
 
-fn nginx_conf(p: &Paths, port: u16) -> String {
+fn nginx_conf(p: &Paths, port: u16, https: bool) -> String {
+    let tls = if https { nginx_tls(p) } else { String::new() };
     format!(
         "worker_processes 1;\n\
          pid {pid};\n\
@@ -278,6 +279,7 @@ fn nginx_conf(p: &Paths, port: u16) -> String {
          \x20   index index.html;\n\
          \x20   server {{\n\
          \x20       listen {port};\n\
+         {tls}\
          \x20       server_name _;\n\
          \x20       location / {{\n\
          \x20           try_files $uri $uri/ =404;\n\
@@ -288,19 +290,47 @@ fn nginx_conf(p: &Paths, port: u16) -> String {
         error = p.error,
         log = p.log,
         www = p.www,
-        port = port
+        port = port,
+        tls = tls
+    )
+}
+
+/// Raderna i ett `server`-block som lägger till HTTPS (se `crate::webcert`).
+pub(crate) fn nginx_tls(p: &Paths) -> String {
+    format!(
+        "        listen {port} ssl;\n\
+         \x20       ssl_certificate {dir}/tls/web.pem;\n\
+         \x20       ssl_certificate_key {dir}/tls/web.key;\n",
+        port = crate::webcert::HTTPS_PORT,
+        dir = p.dir
+    )
+}
+
+/// Apaches HTTPS-del (se `crate::webcert`).
+fn apache_tls(p: &Paths) -> String {
+    format!(
+        "LoadModule ssl_module {m}/mod_ssl.so\n\
+         Listen {port}\n\
+         <VirtualHost *:{port}>\n\
+         \x20   SSLEngine on\n\
+         \x20   SSLCertificateFile \"{dir}/tls/web.pem\"\n\
+         \x20   SSLCertificateKeyFile \"{dir}/tls/web.key\"\n\
+         </VirtualHost>\n",
+        m = APACHE_MODULES,
+        port = crate::webcert::HTTPS_PORT,
+        dir = p.dir
     )
 }
 
 /// Modulkatalogen i Debians och Ubuntus apache2-paket.
 pub const APACHE_MODULES: &str = "/usr/lib/apache2/modules";
 
-fn apache_conf(p: &Paths, port: u16) -> String {
+fn apache_conf(p: &Paths, port: u16, https: bool) -> String {
     let m = APACHE_MODULES;
     // `unixd` och `log_config` är inbyggda i Debians och Ubuntus apache2, så
     // de laddas inte (det går inte att ladda en inbyggd modul). `mime` lämnas
     // bort eftersom den kräver en `mime.types`-fil; sidan serveras ändå.
-    format!(
+    let mut conf = format!(
         "ServerRoot \"{dir}\"\n\
          PidFile \"{pid}\"\n\
          ErrorLog \"{error}\"\n\
@@ -326,7 +356,11 @@ fn apache_conf(p: &Paths, port: u16) -> String {
         log = p.log,
         m = m,
         port = port
-    )
+    );
+    if https {
+        conf.push_str(&apache_tls(p));
+    }
+    conf
 }
 
 /// Konfigurationen för tjänst `index` på `n`.
@@ -369,8 +403,8 @@ pub fn config(n: &Node, index: usize) -> String {
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
-        ServiceEngine::Nginx => nginx_conf(&p, port(s)),
-        ServiceEngine::Apache => apache_conf(&p, port(s)),
+        ServiceEngine::Nginx => nginx_conf(&p, port(s), s.https),
+        ServiceEngine::Apache => apache_conf(&p, port(s), s.https),
         _ => String::new(),
     }
 }

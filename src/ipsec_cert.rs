@@ -28,7 +28,7 @@ const DOMAIN: &str = "natlabb";
 
 /// Ordet som skriptet får för tillståndet. Fel identitet syns i själva
 /// identiteten, så den utfärdas som ett vanligt certifikat.
-fn state_word(c: IpsecCert) -> &'static str {
+pub(crate) fn state_word(c: IpsecCert) -> &'static str {
     match c {
         IpsecCert::Normal | IpsecCert::WrongIdentity => "normal",
         IpsecCert::Expired => "expired",
@@ -43,7 +43,7 @@ pub fn state_ok(s: &str) -> bool {
 }
 
 /// Enhetens namn som en del av ett domännamn.
-fn label(name: &str) -> String {
+pub(crate) fn label(name: &str) -> String {
     let clean: String = name
         .chars()
         .map(|c| {
@@ -82,15 +82,12 @@ pub fn identity_ok(i: &str) -> bool {
     })
 }
 
-/// Skriptet: för varje gateway tre argument (tjänstekatalog, identitet,
-/// tillstånd). Privata nycklar skrivs bara till filer, aldrig till utdata.
-pub fn pki_script() -> &'static str {
-    r#"#!/bin/sh
-# Nätlabb: skapar labbets certifikatutfärdare och gatewayernas nycklar och certifikat.
-set -e
-umask 077
-mkdir -p /run/natlabb
-t=$(mktemp -d /run/natlabb/ipsec-pki.XXXXXX)
+/// Den gemensamma början för labbets certifikatskript: en tillfällig katalog,
+/// labbets CA och en annan CA (för felaktiga certifikat). Delas med
+/// `crate::webcert`, så att hela labbet har en CA.
+macro_rules! ca_setup {
+    () => {
+        r#"t=$(mktemp -d /run/natlabb/ipsec-pki.XXXXXX)
 trap 'rm -rf "$t"' EXIT
 export OPENSSL_CONF="$t/openssl.cnf"
 export NL_CA="$t/ca"
@@ -135,9 +132,14 @@ mkca() {
 }
 mkca "$t/ca" "Natlabb labb-CA"
 mkca "$t/other" "Natlabb annan CA"
-dirs=""
-while [ "$#" -ge 3 ]; do
-    d="$1"
+"#
+    };
+}
+
+/// Kroppen i slingan som utfärdar en gateways certifikat (`$1`-`$3`).
+macro_rules! issue_gateway {
+    () => {
+        r#"    d="$1"
     id="$2"
     state="$3"
     shift 3
@@ -164,13 +166,42 @@ while [ "$#" -ge 3 ]; do
     fi
     cp "$t/ca/ca.pem" "$d/swanctl/x509ca/ca.pem"
     dirs="$dirs $d"
-done
-export NL_CA="$t/ca"
+"#
+    };
+}
+
+/// Spärrlistan, som skrivs när alla certifikat är utfärdade.
+macro_rules! write_crl {
+    () => {
+        r#"export NL_CA="$t/ca"
 openssl ca -gencrl -cert "$t/ca/ca.pem" -keyfile "$t/ca/ca.key" -out "$t/ca.crl"
 for d in $dirs; do
     cp "$t/ca.crl" "$d/swanctl/x509crl/ca.crl"
 done
 "#
+    };
+}
+
+pub(crate) use {ca_setup, issue_gateway, write_crl};
+
+/// Skriptet: för varje gateway tre argument (tjänstekatalog, identitet,
+/// tillstånd). Privata nycklar skrivs bara till filer, aldrig till utdata.
+pub fn pki_script() -> &'static str {
+    concat!(
+        r#"#!/bin/sh
+# Nätlabb: skapar labbets certifikatutfärdare och gatewayernas nycklar och certifikat.
+set -e
+umask 077
+mkdir -p /run/natlabb
+"#,
+        ca_setup!(),
+        r#"dirs=""
+while [ "$#" -ge 3 ]; do
+"#,
+        issue_gateway!(),
+        "done\n",
+        write_crl!()
+    )
 }
 
 /// Gatewayerna i `t` som loggar in med certifikat och har en tunnel.
