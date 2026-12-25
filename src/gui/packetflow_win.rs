@@ -9,6 +9,7 @@
 //! - `Highlight`: paketet som ritytan ska rita (`paint_packet`), eller `None`
 //!   när det ska tas bort (fönstret stängs eller inget flöde finns).
 
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, RichText, Stroke, StrokeKind, vec2};
 
 use crate::model::{NodeId, NodeKind, Topology};
@@ -72,8 +73,8 @@ impl Default for PacketFlowWindow {
 /// Som [`kind_label`], men IPv6-grannupptäckten heter ND i stället för ARP.
 fn step_label(s: &Step) -> &'static str {
     match s.kind {
-        StepKind::ArpRequest if s.is_nd() => "ND-fråga",
-        StepKind::ArpReply if s.is_nd() => "ND-svar",
+        StepKind::ArpRequest if s.is_nd() => tr("ND-fråga"),
+        StepKind::ArpReply if s.is_nd() => tr("ND-svar"),
         _ => kind_label(&s.kind),
     }
 }
@@ -81,27 +82,27 @@ fn step_label(s: &Step) -> &'static str {
 /// Kort svensk etikett för ett stegs typ.
 pub fn kind_label(k: &StepKind) -> &'static str {
     match k {
-        StepKind::ArpRequest => "ARP-fråga",
-        StepKind::ArpReply => "ARP-svar",
-        StepKind::ArpCached => "ARP-cache",
-        StepKind::Frame => "Ethernet-ram",
-        StepKind::SwitchLearn => "Switch lär",
-        StepKind::SwitchFlood => "Switch flödar",
-        StepKind::SwitchForward => "Switch skickar",
-        StepKind::VlanTag => "VLAN-tagg på",
-        StepKind::VlanUntag => "VLAN-tagg av",
-        StepKind::Route => "Routing",
-        StepKind::Nat => "NAT",
-        StepKind::Firewall => "Brandvägg",
-        StepKind::VxlanEncap => "VXLAN in",
-        StepKind::VxlanDecap => "VXLAN ut",
-        StepKind::VpnEncap => "VPN in",
-        StepKind::VpnDecap => "VPN ut",
-        StepKind::Mpls => "MPLS",
-        StepKind::IcmpEchoRequest => "Echo Request",
-        StepKind::IcmpEchoReply => "Echo Reply",
-        StepKind::Drop { .. } => "STOPP",
-        StepKind::Deliver => "Framme",
+        StepKind::ArpRequest => tr("ARP-fråga"),
+        StepKind::ArpReply => tr("ARP-svar"),
+        StepKind::ArpCached => tr("ARP-cache"),
+        StepKind::Frame => tr("Ethernet-ram"),
+        StepKind::SwitchLearn => tr("Switch lär"),
+        StepKind::SwitchFlood => tr("Switch flödar"),
+        StepKind::SwitchForward => tr("Switch skickar"),
+        StepKind::VlanTag => tr("VLAN-tagg på"),
+        StepKind::VlanUntag => tr("VLAN-tagg av"),
+        StepKind::Route => tr("Routing"),
+        StepKind::Nat => tr("NAT"),
+        StepKind::Firewall => tr("Brandvägg"),
+        StepKind::VxlanEncap => tr("VXLAN in"),
+        StepKind::VxlanDecap => tr("VXLAN ut"),
+        StepKind::VpnEncap => tr("VPN in"),
+        StepKind::VpnDecap => tr("VPN ut"),
+        StepKind::Mpls => tr("MPLS"),
+        StepKind::IcmpEchoRequest => tr("Echo Request"),
+        StepKind::IcmpEchoReply => tr("Echo Reply"),
+        StepKind::Drop { .. } => tr("STOPP"),
+        StepKind::Deliver => tr("Framme"),
     }
 }
 
@@ -256,7 +257,7 @@ impl PacketFlowWindow {
             progress: if s.is_on_link() { self.progress } else { 0.0 },
             color: step_color(s),
             label: if matches!(s.kind, StepKind::Drop { .. }) {
-                "STOPP".into()
+                tr("STOPP").into()
             } else {
                 s.packet_label().into()
             },
@@ -294,11 +295,11 @@ impl PacketFlowWindow {
     fn banner(&self, ui: &mut egui::Ui) {
         let (text, color) = match self.flow.as_ref().map(|f| f.source) {
             Some(Source::Observed) => (
-                "OBSERVERAT — från verklig trafik i det byggda nätet",
+                tr("OBSERVERAT — från verklig trafik i det byggda nätet"),
                 Color32::from_rgb(30, 120, 70),
             ),
             _ => (
-                "PEDAGOGISK SIMULERING — så här bör paketet gå enligt ritningen",
+                tr("PEDAGOGISK SIMULERING — så här bör paketet gå enligt ritningen"),
                 Color32::from_rgb(40, 90, 170),
             ),
         };
@@ -335,7 +336,7 @@ impl PacketFlowWindow {
 
         let mut open = self.open;
         let mut action: Option<PacketFlowAction> = None;
-        egui::Window::new("Paketflöde")
+        egui::Window::new(tr("Paketflöde"))
             .open(&mut open)
             .collapsible(false)
             .default_width(620.0)
@@ -371,17 +372,19 @@ impl PacketFlowWindow {
         let mut action = None;
         self.banner(ui);
         ui.add_space(4.0);
-        ui.label("Välj var paketet startar och vart det ska, och följ ett ping genom nätet steg för steg.");
+        ui.label(tr(
+            "Välj var paketet startar och vart det ska, och följ ett ping genom nätet steg för steg.",
+        ));
         egui::Grid::new("pf_pick")
             .num_columns(2)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Från:");
+                ui.label(tr("Från:"));
                 let cur = self
                     .from
                     .and_then(|f| nodes.iter().find(|(id, _)| *id == f))
                     .map(|(_, n)| n.clone())
-                    .unwrap_or_else(|| "(inga enheter)".into());
+                    .unwrap_or_else(|| tr("(inga enheter)").into());
                 egui::ComboBox::from_id_salt("pf_from")
                     .selected_text(cur)
                     .show_ui(ui, |ui| {
@@ -390,15 +393,15 @@ impl PacketFlowWindow {
                         }
                     });
                 ui.end_row();
-                ui.label("Till:");
+                ui.label(tr("Till:"));
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.to)
-                            .hint_text("enhet eller IP-adress, t.ex. 10.0.2.10")
+                            .hint_text(tr("enhet eller IP-adress, t.ex. 10.0.2.10"))
                             .desired_width(220.0),
                     );
                     egui::ComboBox::from_id_salt("pf_to")
-                        .selected_text("Välj enhet")
+                        .selected_text(tr("Välj enhet"))
                         .show_ui(ui, |ui| {
                             for (_, name) in nodes {
                                 if ui.selectable_label(self.to == *name, name).clicked() {
@@ -411,11 +414,13 @@ impl PacketFlowWindow {
             });
         ui.checkbox(
             &mut self.live,
-            "Läs av det byggda nätet (riktiga MAC-adresser och tillstånd)",
+            tr("Läs av det byggda nätet (riktiga MAC-adresser och tillstånd)"),
         );
         ui.horizontal(|ui| {
             let can = self.from.is_some() && !self.to.trim().is_empty() && !self.busy;
-            if ui.add_enabled(can, egui::Button::new("Simulera ping")).clicked()
+            if ui
+                .add_enabled(can, egui::Button::new(tr("Simulera ping")))
+                .clicked()
                 && let Some(from) = self.from
             {
                 self.busy = true;
@@ -427,8 +432,10 @@ impl PacketFlowWindow {
                 });
             }
             if ui
-                .add_enabled(can, egui::Button::new("Observera riktig ping"))
-                .on_hover_text("Kör en riktig ping i det byggda nätet och fångar ramarna på kablarna.")
+                .add_enabled(can, egui::Button::new(tr("Observera riktig ping")))
+                .on_hover_text(tr(
+                    "Kör en riktig ping i det byggda nätet och fångar ramarna på kablarna.",
+                ))
                 .clicked()
                 && let Some(from) = self.from
             {
@@ -444,11 +451,11 @@ impl PacketFlowWindow {
             }
         });
         if let Some(e) = &self.error {
-            ui.colored_label(DROP_COLOR, e);
+            ui.colored_label(DROP_COLOR, trl(e));
         }
         if self.flow.is_none() {
             ui.add_space(6.0);
-            ui.weak("Inget flöde än. Tryck på Simulera ping.");
+            ui.weak(tr("Inget flöde än. Tryck på Simulera ping."));
             return action;
         }
 
@@ -456,20 +463,20 @@ impl PacketFlowWindow {
         self.controls(ui);
         if let Some(f) = &self.flow {
             let col = if f.delivered { OK_COLOR } else { DROP_COLOR };
-            ui.colored_label(col, &f.summary);
+            ui.colored_label(col, trl(&f.summary));
             if f.source == Source::Simulation {
                 ui.weak(if f.observed_macs {
-                    "MAC-adresserna är avlästa från det byggda nätet."
+                    tr("MAC-adresserna är avlästa från det byggda nätet.")
                 } else {
-                    "MAC-adresserna är påhittade men fasta (02:00:…) i den här simuleringen."
+                    tr("MAC-adresserna är påhittade men fasta (02:00:…) i den här simuleringen.")
                 });
             }
         }
         ui.horizontal(|ui| {
-            legend(ui, L2_COLOR, "Lager 2 (switchning)");
-            legend(ui, L3_COLOR, "Lager 3 (routing)");
-            legend(ui, DROP_COLOR, "Stopp");
-            legend(ui, OK_COLOR, "Framme");
+            legend(ui, L2_COLOR, tr("Lager 2 (switchning)"));
+            legend(ui, L3_COLOR, tr("Lager 3 (routing)"));
+            legend(ui, DROP_COLOR, tr("Stopp"));
+            legend(ui, OK_COLOR, tr("Framme"));
         });
         self.step_list(ui, topo);
         ui.separator();
@@ -480,18 +487,21 @@ impl PacketFlowWindow {
     fn controls(&mut self, ui: &mut egui::Ui) {
         let n = self.len();
         ui.horizontal(|ui| {
-            if ui.button("Till början").clicked() {
+            if ui.button(tr("Till början")).clicked() {
                 self.playing = false;
                 self.goto(0);
             }
             if ui
-                .add_enabled(self.step > 0 || self.progress > 0.0, egui::Button::new("Bakåt"))
+                .add_enabled(
+                    self.step > 0 || self.progress > 0.0,
+                    egui::Button::new(tr("Bakåt")),
+                )
                 .clicked()
             {
                 self.playing = false;
                 self.goto(self.step.saturating_sub(1));
             }
-            let label = if self.playing { "Pausa" } else { "Spela" };
+            let label = if self.playing { tr("Pausa") } else { tr("Spela") };
             if ui.button(label).clicked() {
                 if self.playing {
                     self.playing = false;
@@ -503,19 +513,19 @@ impl PacketFlowWindow {
                 }
             }
             if ui
-                .add_enabled(self.step + 1 < n, egui::Button::new("Framåt"))
+                .add_enabled(self.step + 1 < n, egui::Button::new(tr("Framåt")))
                 .clicked()
             {
                 self.playing = false;
                 self.goto(self.step + 1);
             }
-            ui.label(format!("Steg {} av {}", self.step + 1, n));
+            ui.label(trf(format!("Steg {} av {}", self.step + 1, n)));
         });
         ui.horizontal(|ui| {
-            ui.label("Hastighet:");
+            ui.label(tr("Hastighet:"));
             ui.add(
                 egui::Slider::new(&mut self.speed, 0.2..=4.0)
-                    .suffix(" steg/s")
+                    .suffix(tr(" steg/s"))
                     .logarithmic(true),
             );
         });
@@ -558,30 +568,30 @@ impl PacketFlowWindow {
         ui.horizontal(|ui| {
             ui.label(RichText::new(step_label(s)).strong().color(step_color(s)));
             ui.label(match s.layer {
-                Layer::L2 => "Lager 2",
-                Layer::L3 => "Lager 3",
+                Layer::L2 => tr("Lager 2"),
+                Layer::L3 => tr("Lager 3"),
             });
             if let Some(t) = s.t_secs {
                 ui.weak(format!("t = +{t:.6} s"));
             }
         });
-        ui.add(egui::Label::new(&s.text).wrap());
+        ui.add(egui::Label::new(trl(&s.text)).wrap());
         let why = layer_explanation(s);
         if !why.is_empty() {
             ui.add_space(2.0);
             ui.add(egui::Label::new(RichText::new(why).italics().weak()).wrap());
         }
         if let StepKind::Drop { reason } = &s.kind {
-            ui.colored_label(DROP_COLOR, format!("Varför: {reason}"));
+            ui.colored_label(DROP_COLOR, trf(format!("Varför: {reason}")));
         }
         if !s.flood_ports.is_empty() {
-            ui.label(format!("Flödas ut på: {}", s.flood_ports.join(", ")));
+            ui.label(trf(format!("Flödas ut på: {}", s.flood_ports.join(", "))));
         }
         // Rubriker.
         let hdr_empty = s.headers == Headers::default();
         if !hdr_empty {
             ui.add_space(4.0);
-            ui.label(RichText::new("Rubriker i paketet").strong());
+            ui.label(RichText::new(tr("Rubriker i paketet")).strong());
             headers_ui(ui, &s.headers, "pf_h", false);
         }
         // MAC-tabell: den senaste som hör till steget eller före det.
@@ -592,14 +602,14 @@ impl PacketFlowWindow {
         if let Some((sw, rows)) = table {
             ui.add_space(4.0);
             let name = topo.node(*sw).map(|n| n.name.as_str()).unwrap_or("?");
-            ui.label(RichText::new(format!("MAC-tabell i {name}")).strong());
+            ui.label(RichText::new(trf(format!("MAC-tabell i {name}"))).strong());
             egui::Grid::new("pf_mactab")
                 .striped(true)
                 .num_columns(3)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("MAC-adress").weak());
-                    ui.label(RichText::new("Port").weak());
-                    ui.label(RichText::new("VLAN").weak());
+                    ui.label(RichText::new(tr("MAC-adress")).weak());
+                    ui.label(RichText::new(tr("Port")).weak());
+                    ui.label(RichText::new(tr("VLAN")).weak());
                     ui.end_row();
                     let newest = rows.len().saturating_sub(1);
                     for (i, (mac, port, vlan)) in rows.iter().enumerate() {
@@ -619,9 +629,9 @@ impl PacketFlowWindow {
         }
         if !flow.findings.is_empty() && matches!(s.kind, StepKind::Drop { .. }) {
             ui.add_space(4.0);
-            ui.label(RichText::new("Fynd").strong());
+            ui.label(RichText::new(tr("Fynd")).strong());
             for f in flow.findings.iter().take(3) {
-                ui.add(egui::Label::new(format!("• {}", f.message)).wrap());
+                ui.add(egui::Label::new(format!("• {}", trl(&f.message))).wrap());
             }
         }
     }
@@ -651,34 +661,36 @@ fn place_name(topo: &Topology, at: Location) -> String {
 /// Skillnaden mellan lager 2 och lager 3 i just det här steget.
 fn layer_explanation(s: &Step) -> &'static str {
     match s.kind {
-        StepKind::SwitchLearn | StepKind::SwitchFlood | StepKind::SwitchForward => {
-            "Lager 2: switchen tittar bara på MAC-adresserna (och VLAN). IP-rubriken rörs inte och TTL ändras inte."
-        }
+        StepKind::SwitchLearn | StepKind::SwitchFlood | StepKind::SwitchForward => tr(
+            "Lager 2: switchen tittar bara på MAC-adresserna (och VLAN). IP-rubriken rörs inte och TTL ändras inte.",
+        ),
         StepKind::VlanTag | StepKind::VlanUntag => {
-            "Lager 2: 802.1Q-taggen sitter i Ethernet-rubriken. IP-paketet inuti är orört."
+            tr("Lager 2: 802.1Q-taggen sitter i Ethernet-rubriken. IP-paketet inuti är orört.")
         }
-        StepKind::Route => {
-            "Lager 3: routern tittar på mål-IP-adressen, väljer utgång i routingtabellen, minskar TTL och bygger en ny Ethernet-ram med nya MAC-adresser."
+        StepKind::Route => tr(
+            "Lager 3: routern tittar på mål-IP-adressen, väljer utgång i routingtabellen, minskar TTL och bygger en ny Ethernet-ram med nya MAC-adresser.",
+        ),
+        StepKind::Nat => tr(
+            "Lager 3: NAT skriver om en adress i IP-rubriken (källNAT ut genom WAN eller DNAT för en vidarebefordrad port). MAC-adresserna och TTL ändras inte.",
+        ),
+        StepKind::Firewall => tr(
+            "Lager 3: brandväggen i forward-kedjan jämför paketets gränssnitt, adresser, protokoll och port med reglerna i ordning. Den första regeln som matchar avgör.",
+        ),
+        StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached if s.is_nd() => tr(
+            "Lager 2: IPv6 har ingen ARP. Grannupptäckten (ND, ICMPv6) översätter nästa hopps adress till en MAC-adress med en multicastfråga.",
+        ),
+        StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => tr(
+            "Lager 2: ARP översätter nästa hopps IP-adress till en MAC-adress. Frågan är broadcast, svaret går direkt till frågaren.",
+        ),
+        StepKind::VxlanEncap | StepKind::VxlanDecap => tr(
+            "Ramen (lager 2) bärs som UDP-data över ett IP-nät (lager 3). Underlay ser bara de yttre rubrikerna.",
+        ),
+        StepKind::VpnEncap | StepKind::VpnDecap => tr(
+            "Lager 3: VPN-gatewayn lägger IP-paketet som UDP-data (IPsec: krypterat som ESP, IP-protokoll 50) i en tunnel till den andra gatewayn. Kabeln mellan dem ser bara det yttre paketet.",
+        ),
+        StepKind::Frame => {
+            tr("Samma ram följer kabeln. MAC-adresserna ändras bara när en router gör en ny ram.")
         }
-        StepKind::Nat => {
-            "Lager 3: NAT skriver om en adress i IP-rubriken (källNAT ut genom WAN eller DNAT för en vidarebefordrad port). MAC-adresserna och TTL ändras inte."
-        }
-        StepKind::Firewall => {
-            "Lager 3: brandväggen i forward-kedjan jämför paketets gränssnitt, adresser, protokoll och port med reglerna i ordning. Den första regeln som matchar avgör."
-        }
-        StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached if s.is_nd() => {
-            "Lager 2: IPv6 har ingen ARP. Grannupptäckten (ND, ICMPv6) översätter nästa hopps adress till en MAC-adress med en multicastfråga."
-        }
-        StepKind::ArpRequest | StepKind::ArpReply | StepKind::ArpCached => {
-            "Lager 2: ARP översätter nästa hopps IP-adress till en MAC-adress. Frågan är broadcast, svaret går direkt till frågaren."
-        }
-        StepKind::VxlanEncap | StepKind::VxlanDecap => {
-            "Ramen (lager 2) bärs som UDP-data över ett IP-nät (lager 3). Underlay ser bara de yttre rubrikerna."
-        }
-        StepKind::VpnEncap | StepKind::VpnDecap => {
-            "Lager 3: VPN-gatewayn lägger IP-paketet som UDP-data (IPsec: krypterat som ESP, IP-protokoll 50) i en tunnel till den andra gatewayn. Kabeln mellan dem ser bara det yttre paketet."
-        }
-        StepKind::Frame => "Samma ram följer kabeln. MAC-adresserna ändras bara när en router gör en ny ram.",
         _ => "",
     }
 }
@@ -686,22 +698,22 @@ fn layer_explanation(s: &Step) -> &'static str {
 fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
     let title = |t: &str| {
         if inner {
-            format!("Inre: {t}")
+            trf(format!("Inre: {t}"))
         } else {
             t.to_string()
         }
     };
     if let Some(e) = &h.eth {
-        egui::CollapsingHeader::new(title("Ethernet II"))
+        egui::CollapsingHeader::new(title(tr("Ethernet II")))
             .id_salt((id, "eth"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "ethg")).num_columns(2).show(ui, |ui| {
-                    row(ui, "Käll-MAC", &e.src_mac);
-                    row(ui, "Mål-MAC", &e.dst_mac);
+                    row(ui, tr("Käll-MAC"), &e.src_mac);
+                    row(ui, tr("Mål-MAC"), &e.dst_mac);
                     row(
                         ui,
-                        "Typ",
+                        tr("Typ"),
                         &format!("0x{:04x} ({})", e.ethertype, ethertype_name(e.ethertype)),
                     );
                 });
@@ -709,127 +721,135 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
         if let Some(v) = e.vlan {
             let outer = e.cvlan.is_some();
             egui::CollapsingHeader::new(title(if outer {
-                "802.1ad (yttre tagg, QinQ)"
+                tr("802.1ad (yttre tagg, QinQ)")
             } else {
-                "802.1Q (VLAN-tagg)"
+                tr("802.1Q (VLAN-tagg)")
             }))
             .id_salt((id, "vlan"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "vlang")).num_columns(2).show(ui, |ui| {
-                    row(ui, "VLAN-id", &v.to_string());
-                    row(ui, "TPID", if outer { "0x88a8" } else { "0x8100" });
+                    row(ui, tr("VLAN-id"), &v.to_string());
+                    row(ui, tr("TPID"), if outer { "0x88a8" } else { "0x8100" });
                 });
             });
         }
         if let Some(v) = e.cvlan {
-            egui::CollapsingHeader::new(title("802.1Q (kundens tagg)"))
+            egui::CollapsingHeader::new(title(tr("802.1Q (kundens tagg)")))
                 .id_salt((id, "cvlan"))
                 .default_open(true)
                 .show(ui, |ui| {
                     egui::Grid::new((id, "cvlang")).num_columns(2).show(ui, |ui| {
-                        row(ui, "VLAN-id", &v.to_string());
-                        row(ui, "TPID", "0x8100");
+                        row(ui, tr("VLAN-id"), &v.to_string());
+                        row(ui, tr("TPID"), "0x8100");
                     });
                 });
         }
     }
     if let Some(a) = &h.arp {
         let nd = a.target_ip.is_ipv6();
-        egui::CollapsingHeader::new(title(if nd { "Grannupptäckt (ND)" } else { "ARP" }))
+        egui::CollapsingHeader::new(title(if nd { tr("Grannupptäckt (ND)") } else { tr("ARP") }))
             .id_salt((id, "arp"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "arpg")).num_columns(2).show(ui, |ui| {
                     row(
                         ui,
-                        "Operation",
+                        tr("Operation"),
                         if a.op == 1 {
-                            "1 (fråga, request)"
+                            tr("1 (fråga, request)")
                         } else {
-                            "2 (svar, reply)"
+                            tr("2 (svar, reply)")
                         },
                     );
-                    row(ui, "Avsändar-MAC", &a.sender_mac);
-                    row(ui, "Avsändar-IP", &a.sender_ip.to_string());
-                    row(ui, "Mål-MAC", &a.target_mac);
-                    row(ui, "Mål-IP", &a.target_ip.to_string());
+                    row(ui, tr("Avsändar-MAC"), &a.sender_mac);
+                    row(ui, tr("Avsändar-IP"), &a.sender_ip.to_string());
+                    row(ui, tr("Mål-MAC"), &a.target_mac);
+                    row(ui, tr("Mål-IP"), &a.target_ip.to_string());
                 });
             });
     }
     if let Some(i) = &h.ip {
-        egui::CollapsingHeader::new(title(if i.dst.is_ipv6() { "IPv6" } else { "IPv4" }))
+        egui::CollapsingHeader::new(title(if i.dst.is_ipv6() { tr("IPv6") } else { tr("IPv4") }))
             .id_salt((id, "ip"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "ipg")).num_columns(2).show(ui, |ui| {
-                    row(ui, "Källa", &i.src.to_string());
-                    row(ui, "Mål", &i.dst.to_string());
-                    row(ui, "TTL", &i.ttl.to_string());
-                    row(ui, "Protokoll", &format!("{} ({})", i.proto, proto_name(i.proto)));
+                    row(ui, tr("Källa"), &i.src.to_string());
+                    row(ui, tr("Mål"), &i.dst.to_string());
+                    row(ui, tr("TTL"), &i.ttl.to_string());
+                    row(
+                        ui,
+                        tr("Protokoll"),
+                        &format!("{} ({})", i.proto, proto_name(i.proto)),
+                    );
                 });
             });
     }
     if let Some(v) = &h.vpn {
-        egui::CollapsingHeader::new(title(if v.is_esp() { "ESP (IPsec)" } else { "UDP + VPN" }))
-            .id_salt((id, "vpn"))
-            .default_open(true)
-            .show(ui, |ui| {
-                egui::Grid::new((id, "vpng")).num_columns(2).show(ui, |ui| {
-                    row(ui, "Motor", v.engine.label());
-                    if v.is_esp() {
-                        row(ui, "Innehåll", "krypterat (ESP i tunnelläge)");
-                    } else {
-                        row(ui, "UDP källport", &v.udp_src.to_string());
-                        row(ui, "UDP målport", &v.udp_dst.to_string());
-                    }
-                });
+        egui::CollapsingHeader::new(title(if v.is_esp() {
+            tr("ESP (IPsec)")
+        } else {
+            tr("UDP + VPN")
+        }))
+        .id_salt((id, "vpn"))
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new((id, "vpng")).num_columns(2).show(ui, |ui| {
+                row(ui, tr("Motor"), tr(v.engine.label()));
+                if v.is_esp() {
+                    row(ui, tr("Innehåll"), tr("krypterat (ESP i tunnelläge)"));
+                } else {
+                    row(ui, tr("UDP källport"), &v.udp_src.to_string());
+                    row(ui, tr("UDP målport"), &v.udp_dst.to_string());
+                }
             });
+        });
     }
     if !h.mpls.is_empty() {
-        egui::CollapsingHeader::new(title("MPLS"))
+        egui::CollapsingHeader::new(title(tr("MPLS")))
             .id_salt((id, "mpls"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "mplsg")).num_columns(2).show(ui, |ui| {
                     for (i, l) in h.mpls.iter().enumerate() {
-                        row(ui, &format!("Etikett {}", i + 1), l);
+                        row(ui, &trf(format!("Etikett {}", i + 1)), l);
                     }
                 });
             });
     }
     if let Some(v) = &h.vxlan {
-        egui::CollapsingHeader::new(title("UDP + VXLAN"))
+        egui::CollapsingHeader::new(title(tr("UDP + VXLAN")))
             .id_salt((id, "vx"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "vxg")).num_columns(2).show(ui, |ui| {
-                    row(ui, "UDP källport", &v.udp_src.to_string());
-                    row(ui, "UDP målport", &v.udp_dst.to_string());
-                    row(ui, "VNI", &v.vni.to_string());
+                    row(ui, tr("UDP källport"), &v.udp_src.to_string());
+                    row(ui, tr("UDP målport"), &v.udp_dst.to_string());
+                    row(ui, tr("VNI"), &v.vni.to_string());
                 });
             });
     }
     if let Some(c) = &h.icmp {
-        egui::CollapsingHeader::new(title("ICMP"))
+        egui::CollapsingHeader::new(title(tr("ICMP")))
             .id_salt((id, "icmp"))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new((id, "icmpg")).num_columns(2).show(ui, |ui| {
                     let t = match c.type_ {
-                        8 => "8 (Echo Request)".to_string(),
-                        0 => "0 (Echo Reply)".to_string(),
+                        8 => tr("8 (Echo Request)").to_string(),
+                        0 => tr("0 (Echo Reply)").to_string(),
                         n => n.to_string(),
                     };
-                    row(ui, "Typ", &t);
-                    row(ui, "Kod", &c.code.to_string());
-                    row(ui, "Id", &c.id.to_string());
-                    row(ui, "Sekvens", &c.seq.to_string());
+                    row(ui, tr("Typ"), &t);
+                    row(ui, tr("Kod"), &c.code.to_string());
+                    row(ui, tr("Id"), &c.id.to_string());
+                    row(ui, tr("Sekvens"), &c.seq.to_string());
                 });
             });
     }
     if let Some(inner_h) = &h.inner {
-        ui.label(RichText::new("Den inkapslade ramen").strong());
+        ui.label(RichText::new(tr("Den inkapslade ramen")).strong());
         headers_ui(ui, inner_h, &format!("{id}i"), true);
     }
 }
@@ -842,23 +862,23 @@ fn row(ui: &mut egui::Ui, k: &str, v: &str) {
 
 fn ethertype_name(t: u16) -> &'static str {
     match t {
-        0x0800 => "IPv4",
-        0x0806 => "ARP",
-        0x86dd => "IPv6",
-        0x8100 => "802.1Q",
+        0x0800 => tr("IPv4"),
+        0x0806 => tr("ARP"),
+        0x86dd => tr("IPv6"),
+        0x8100 => tr("802.1Q"),
         0x88a8 => "802.1ad",
-        _ => "annan",
+        _ => tr("annan"),
     }
 }
 
 fn proto_name(p: u8) -> &'static str {
     match p {
-        1 => "ICMP",
-        6 => "TCP",
-        17 => "UDP",
-        50 => "ESP",
-        58 => "ICMPv6",
-        _ => "annat",
+        1 => tr("ICMP"),
+        6 => tr("TCP"),
+        17 => tr("UDP"),
+        50 => tr("ESP"),
+        58 => tr("ICMPv6"),
+        _ => tr("annat"),
     }
 }
 

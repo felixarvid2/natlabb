@@ -22,21 +22,33 @@ mod troubleshoot_win;
 mod tutorial;
 mod welcome;
 
+use crate::i18n::{tr, trl};
+use crate::model::Topology;
 use std::path::PathBuf;
 
 pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Nätlabb")
+            .with_title(tr("Nätlabb"))
             .with_app_id("natlabb")
             .with_min_inner_size([800.0, 540.0])
             .with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Nätlabb",
+        tr("Nätlabb"),
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, file)))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// En mall eller ett uppdrag som läggs i ritningen: namnet och anteckningarna
+/// skrivs på det valda språket, och är sedan användarens egna.
+pub(crate) fn localized(mut t: Topology) -> Topology {
+    if crate::i18n::english() {
+        t.name = trl(&t.name).into_owned();
+        t.notes = trl(&t.notes).into_owned();
+    }
+    t
 }

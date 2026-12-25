@@ -1,6 +1,7 @@
 //! Felsök nätet: fönstret från `troubleshoot_win`, vägspårning på en tråd och
 //! markeringen av vägen i ritytan.
 
+use crate::i18n::tr;
 use std::sync::mpsc::{Receiver, channel};
 
 use super::*;
@@ -83,28 +84,28 @@ impl App {
 impl App {
     fn dhcp_help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.tr.dhcp_help;
-        egui::Window::new("Så fungerar DHCP i Nätlabb").default_pos(egui::pos2(240.0, 100.0))
+        egui::Window::new(tr("Så fungerar DHCP i Nätlabb")).default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {
                 ui.label(
-                    "DHCP ger enheter en adress automatiskt. I Nätlabb är en PC eller en router \
-                     servern, och den kör en riktig dnsmasq i sin egen namnrymd.",
+                    tr("DHCP ger enheter en adress automatiskt. I Nätlabb är en PC eller en router \
+                     servern, och den kör en riktig dnsmasq i sin egen namnrymd."),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("Så gör du").strong());
-                ui.label("1. Markera en PC eller router och öppna DHCP-server i sidopanelen.");
-                ui.label("2. Välj gränssnitt (undergränssnitt för VLAN går bra) och tryck Föreslå för en adresspool.");
-                ui.label("3. Bocka i Hämta adress med DHCP på klientens gränssnitt.");
-                ui.label("4. Bygg nätet. Aktiva lån och DHCP-logg visas när det är byggt.");
+                ui.label(RichText::new(tr("Så gör du")).strong());
+                ui.label(tr("1. Markera en PC eller router och öppna DHCP-server i sidopanelen."));
+                ui.label(tr("2. Välj gränssnitt (undergränssnitt för VLAN går bra) och tryck Föreslå för en adresspool."));
+                ui.label(tr("3. Bocka i Hämta adress med DHCP på klientens gränssnitt."));
+                ui.label(tr("4. Bygg nätet. Aktiva lån och DHCP-logg visas när det är byggt."));
                 ui.add_space(6.0);
-                ui.label(RichText::new("Steg i loggen (DORA)").strong());
-                ui.label("Discover: klienten ropar efter en server. Offer: servern föreslår en adress.");
-                ui.label("Request: klienten ber om adressen. Ack: servern bekräftar och lånet startar.");
+                ui.label(RichText::new(tr("Steg i loggen (DORA)")).strong());
+                ui.label(tr("Discover: klienten ropar efter en server. Offer: servern föreslår en adress."));
+                ui.label(tr("Request: klienten ber om adressen. Ack: servern bekräftar och lånet startar."));
                 ui.add_space(6.0);
                 ui.label(
-                    "Ligger servern i ett annat nät än klienterna behövs ett DHCP-relä på routern \
-                     mellan dem. Tar poolen slut syns det som röda rader (ingen adress) i loggen.",
+                    tr("Ligger servern i ett annat nät än klienterna behövs ett DHCP-relä på routern \
+                     mellan dem. Tar poolen slut syns det som röda rader (ingen adress) i loggen."),
                 );
             });
         self.tr.dhcp_help = open;

@@ -1303,6 +1303,6 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
   `tests/real_flerdator.rs` med två namnrymder som datorer, både med utbytt ssh och med riktig sshd. Inte provat mellan två
   fysiska datorer.
 
-- [ ] (claimed: claude) Engelska som andra språk.
-  Byggs sist. Val under Inställningar, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
+- [x] Engelska som andra språk.
+  Byggs sist. Val under Visa, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
   En text utan översättning visas på svenska, och ett test hittar dem.

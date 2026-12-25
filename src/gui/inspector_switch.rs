@@ -1,6 +1,7 @@
 //! Inspektorns delar för switchens säkerhets- och mätfunktioner: portspegling
 //! och DHCP snooping.
 
+use crate::i18n::{tr, trf};
 use eframe::egui::{self, RichText};
 
 use super::inspector::{InspectorAction, InspectorInfo};
@@ -17,7 +18,7 @@ fn port_combo(
     egui::ComboBox::from_id_salt(salt)
         .width(105.0)
         .selected_text(if value.is_empty() {
-            "välj port".to_string()
+            tr("välj port").to_string()
         } else {
             value.clone()
         })
@@ -40,12 +41,16 @@ pub(super) fn mirror_fields(
     actions: &mut Vec<InspectorAction>,
 ) {
     ui.add_space(6.0);
-    ui.label(RichText::new("Portspegling (SPAN)").strong());
+    ui.label(RichText::new(tr("Portspegling (SPAN)")).strong());
     let mut remove = None;
     for (i, m) in mirrors.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(format!("Session {}", i + 1));
-            if ui.small_button("×").on_hover_text("Ta bort sessionen").clicked() {
+            ui.label(trf(format!("Session {}", i + 1)));
+            if ui
+                .small_button("×")
+                .on_hover_text(tr("Ta bort sessionen"))
+                .clicked()
+            {
                 remove = Some(i);
             }
         });
@@ -53,24 +58,28 @@ pub(super) fn mirror_fields(
             .num_columns(2)
             .spacing([4.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Målport");
+                ui.label(tr("Målport"));
                 port_combo(ui, ("span_target", id, i), &mut m.target, ports);
                 ui.end_row();
             });
-        ui.weak("Källportar");
+        ui.weak(tr("Källportar"));
         let mut gone = None;
         for (j, s) in m.sources.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 port_combo(ui, ("span_source", id, i, j), &mut s.port, ports);
                 egui::ComboBox::from_id_salt(("span_dir", id, i, j))
                     .width(55.0)
-                    .selected_text(s.direction.label())
+                    .selected_text(tr(s.direction.label()))
                     .show_ui(ui, |ui| {
                         for d in MirrorDirection::ALL {
-                            ui.selectable_value(&mut s.direction, d, d.label());
+                            ui.selectable_value(&mut s.direction, d, tr(d.label()));
                         }
                     });
-                if ui.small_button("×").on_hover_text("Ta bort källporten").clicked() {
+                if ui
+                    .small_button("×")
+                    .on_hover_text(tr("Ta bort källporten"))
+                    .clicked()
+                {
                     gone = Some(j);
                 }
             });
@@ -78,12 +87,12 @@ pub(super) fn mirror_fields(
         if let Some(j) = gone {
             m.sources.remove(j);
         }
-        if ui.button("+ Källport").clicked() {
+        if ui.button(tr("+ Källport")).clicked() {
             m.sources.push(MirrorSource::default());
         }
         if kind == NodeKind::Switch {
-            ui.checkbox(&mut m.keep_traffic, "Vanlig trafik också")
-                .on_hover_text("Annars bär målporten bara kopiorna.");
+            ui.checkbox(&mut m.keep_traffic, tr("Vanlig trafik också"))
+                .on_hover_text(tr("Annars bär målporten bara kopiorna."));
         }
         if info.applied && !m.target.is_empty() {
             let [packets, bytes] = span::counter_paths(&m.target);
@@ -100,15 +109,15 @@ pub(super) fn mirror_fields(
                     .map(|o| o.text.trim().to_string())
             };
             match (read(packets), read(bytes)) {
-                (Some(p), Some(b)) => ui.weak(format!("Skickat till målporten: {p} ramar, {b} byte")),
-                _ => ui.weak("Räknarna kan inte läsas än."),
+                (Some(p), Some(b)) => ui.weak(trf(format!("Skickat till målporten: {p} ramar, {b} byte"))),
+                _ => ui.weak(tr("Räknarna kan inte läsas än.")),
             };
         }
     }
     if let Some(i) = remove {
         mirrors.remove(i);
     }
-    if ui.button("+ Spegling").clicked() {
+    if ui.button(tr("+ Spegling")).clicked() {
         mirrors.push(Mirror::default());
     }
 }
@@ -126,8 +135,10 @@ pub(super) fn snooping_fields(
     ui.add_space(6.0);
     let mut on = n.switch.snooping.is_some();
     if ui
-        .checkbox(&mut on, "DHCP snooping och ARP-inspektion")
-        .on_hover_text("Obetrodda portar får inte svara som DHCP-server, och deras ARP kontrolleras.")
+        .checkbox(&mut on, tr("DHCP snooping och ARP-inspektion"))
+        .on_hover_text(tr(
+            "Obetrodda portar får inte svara som DHCP-server, och deras ARP kontrolleras.",
+        ))
         .changed()
     {
         n.switch.snooping = on.then(|| Snooping {
@@ -141,7 +152,7 @@ pub(super) fn snooping_fields(
     let Some(s) = &mut n.switch.snooping else {
         return;
     };
-    ui.weak("Betrodda portar (mot DHCP-server, relä, upplänk)");
+    ui.weak(tr("Betrodda portar (mot DHCP-server, relä, upplänk)"));
     for p in ports {
         let mut trusted = s.trusted.contains(p);
         if ui.checkbox(&mut trusted, p).changed() {
@@ -153,8 +164,8 @@ pub(super) fn snooping_fields(
         }
     }
     if ui
-        .button("Föreslå")
-        .on_hover_text("Portarna mot DHCP-servern eller reläet.")
+        .button(tr("Föreslå"))
+        .on_hover_text(tr("Portarna mot DHCP-servern eller reläet."))
         .clicked()
     {
         s.trusted = suggested.to_vec();
@@ -162,11 +173,11 @@ pub(super) fn snooping_fields(
     if kind == NodeKind::Switch {
         ui.horizontal(|ui| {
             let mut limit = s.rate_limit.is_some();
-            ui.checkbox(&mut limit, "Takbegränsa");
+            ui.checkbox(&mut limit, tr("Takbegränsa"));
             let mut rate = s.rate_limit.unwrap_or(50);
             if limit {
                 ui.add(egui::DragValue::new(&mut rate).range(1..=snoop::MAX_RATE))
-                    .on_hover_text("ARP- och DHCP-paket per sekund från en obetrodd port.");
+                    .on_hover_text(tr("ARP- och DHCP-paket per sekund från en obetrodd port."));
             }
             s.rate_limit = limit.then_some(rate);
         });
@@ -183,23 +194,23 @@ pub(super) fn snooping_fields(
         info.reads.get(&key)
     };
     let show = read(format!("snoop:{id}"), snoop::show_argv(id));
-    ui.weak("Bindningar (lärda av DHCP)");
+    ui.weak(tr("Bindningar (lärda av DHCP)"));
     match show {
         Some(o) => {
             let list = snoop::parse_show(&o.text);
             if list.is_empty() {
-                ui.weak("Inga bindningar än.");
+                ui.weak(tr("Inga bindningar än."));
             }
             for b in list {
                 ui.label(RichText::new(format!("{}  {}", b.ip, b.port)).monospace())
                     .on_hover_text(b.mac);
             }
             if o.error.is_some() {
-                ui.weak("Snoopingtjänsten kör inte. Bygg om nätet.");
+                ui.weak(tr("Snoopingtjänsten kör inte. Bygg om nätet."));
             }
         }
         None => {
-            ui.weak("Läser ...");
+            ui.weak(tr("Läser ..."));
         }
     }
     let key = format!("snoop-counters:{id}");
@@ -210,7 +221,7 @@ pub(super) fn snooping_fields(
         } else {
             snoop::parse_nft_counters(&o.text)
         };
-        ui.weak("Kastade paket");
+        ui.weak(tr("Kastade paket"));
         for ((port, what), packets) in counts.into_iter().filter(|c| c.1 > 0) {
             ui.label(RichText::new(format!("{port} {what}: {packets}")).monospace());
         }

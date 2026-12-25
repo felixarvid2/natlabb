@@ -5,6 +5,7 @@
 //! var tredje sekund om rutan är ikryssad). Appen kör kommandona
 //! (`inspect::*_argv`) som root och matar tillbaka svaret med `set_data`.
 
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{self, Color32, CornerRadius, RichText};
 
 use crate::inspect::{FdbEntry, FdbKind, NeighEntry, RouteEntry, RouteKind, fdb_moves};
@@ -63,10 +64,13 @@ impl Refresher {
             self.fresh = false;
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(built, egui::Button::new("Uppdatera")).clicked() {
+            if ui
+                .add_enabled(built, egui::Button::new(tr("Uppdatera")))
+                .clicked()
+            {
                 want = true;
             }
-            ui.checkbox(&mut self.auto, "Uppdatera automatiskt");
+            ui.checkbox(&mut self.auto, tr("Uppdatera automatiskt"));
         });
         if built {
             if !self.loaded {
@@ -133,6 +137,7 @@ fn route_matches(r: &RouteEntry, filter: &str) -> bool {
             .iter()
             .any(|s| contains_ci(s, f))
         || contains_ci(kind_text(r.kind), f)
+        || contains_ci(tr(kind_text(r.kind)), f)
         || contains_ci(r.source(), f)
 }
 
@@ -187,7 +192,7 @@ impl RouteTable {
             ..TableOutput::default()
         };
         if !built {
-            hint(ui, "Bygg nätet först så syns tabellen.");
+            hint(ui, tr("Bygg nätet först så syns tabellen."));
             return out;
         }
         self.body(ui, &mut out);
@@ -201,8 +206,8 @@ impl RouteTable {
 
     fn body(&mut self, ui: &mut egui::Ui, out: &mut TableOutput<RouteEntry>) {
         ui.horizontal(|ui| {
-            filter_box(ui, "Filter:", &mut self.filter, 160.0);
-            ui.checkbox(&mut self.show_local, "Visa även lokala rutter");
+            filter_box(ui, tr("Filter:"), &mut self.filter, 160.0);
+            ui.checkbox(&mut self.show_local, tr("Visa även lokala rutter"));
         });
         let rows: Vec<usize> = (0..self.routes.len())
             .filter(|&i| {
@@ -214,9 +219,9 @@ impl RouteTable {
             hint(
                 ui,
                 if self.routes.is_empty() {
-                    "Inga rutter. Har datorn en adress? Ge den en adress i inspektören."
+                    tr("Inga rutter. Har datorn en adress? Ge den en adress i inspektören.")
                 } else {
-                    "Inga rutter matchar filtret."
+                    tr("Inga rutter matchar filtret.")
                 },
             );
             return;
@@ -233,11 +238,17 @@ impl RouteTable {
                     .striped(true)
                     .spacing([14.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["Destination", "Nästa hopp", "Gränssnitt", "Källa", "Metric"] {
+                        for h in [
+                            tr("Destination"),
+                            tr("Nästa hopp"),
+                            tr("Gränssnitt"),
+                            tr("Källa"),
+                            tr("Metric"),
+                        ] {
                             ui.label(RichText::new(h).strong());
                         }
                         if vrfs {
-                            ui.label(RichText::new("VRF").strong());
+                            ui.label(RichText::new(tr("VRF")).strong());
                         }
                         ui.end_row();
                         for i in rows {
@@ -248,7 +259,7 @@ impl RouteTable {
                             }
                             ui.label(if r.via.is_empty() { "\u{2013}" } else { &r.via });
                             ui.label(&r.dev);
-                            chip(ui, r.source(), kind_color(r.kind));
+                            chip(ui, &trl(r.source()), kind_color(r.kind));
                             ui.label(r.metric.map(|m| m.to_string()).unwrap_or_default());
                             if vrfs {
                                 ui.label(if r.table == "main" { "\u{2013}" } else { &r.table });
@@ -304,28 +315,30 @@ impl MacTable {
             ..TableOutput::default()
         };
         if !built {
-            hint(ui, "Bygg nätet först så syns tabellen.");
+            hint(ui, tr("Bygg nätet först så syns tabellen."));
             return out;
         }
         ui.horizontal_wrapped(|ui| {
-            filter_box(ui, "MAC:", &mut self.mac_filter, 72.0);
-            filter_box(ui, "VLAN:", &mut self.vlan_filter, 34.0);
-            filter_box(ui, "Port:", &mut self.port_filter, 50.0);
+            filter_box(ui, tr("MAC:"), &mut self.mac_filter, 72.0);
+            filter_box(ui, tr("VLAN:"), &mut self.vlan_filter, 34.0);
+            filter_box(ui, tr("Port:"), &mut self.port_filter, 50.0);
         });
         if self.entries.is_empty() {
             hint(
                 ui,
-                "Tabellen är tom: switchen har inte sett någon trafik än. Pinga mellan två datorer så fylls den.",
+                tr(
+                    "Tabellen är tom: switchen har inte sett någon trafik än. Pinga mellan två datorer så fylls den.",
+                ),
             );
             return out;
         }
         if !self.moved.is_empty() {
             ui.colored_label(
                 Color32::from_rgb(235, 190, 80),
-                format!(
+                trf(format!(
                     "{} adress(er) har bytt port sedan förra avläsningen (markerade med gult).",
                     self.moved.len()
-                ),
+                )),
             );
         }
         let rows: Vec<usize> = (0..self.entries.len())
@@ -339,7 +352,7 @@ impl MacTable {
             })
             .collect();
         if rows.is_empty() {
-            hint(ui, "Inga adresser matchar filtren.");
+            hint(ui, tr("Inga adresser matchar filtren."));
             return out;
         }
         let amber = Color32::from_rgb(235, 190, 80);
@@ -350,7 +363,7 @@ impl MacTable {
                     .striped(true)
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["MAC", "VLAN", "Port", "Typ", "Ålder"] {
+                        for h in [tr("MAC"), tr("VLAN"), tr("Port"), tr("Typ"), tr("Ålder")] {
                             ui.label(RichText::new(h).strong());
                         }
                         ui.end_row();
@@ -366,7 +379,7 @@ impl MacTable {
                             };
                             let mut r = ui.selectable_label(self.selected == Some(i), color(e.mac.clone()));
                             if let Some((_, _, from, to)) = &mv {
-                                r = r.on_hover_text(format!("flyttade från {from} till {to}"));
+                                r = r.on_hover_text(trf(format!("flyttade från {from} till {to}")));
                             }
                             if r.clicked() {
                                 self.selected = Some(i);
@@ -377,9 +390,9 @@ impl MacTable {
                             ));
                             ui.label(color(e.port.clone()));
                             ui.label(match e.kind {
-                                FdbKind::Dynamic => "inlärd",
-                                FdbKind::Static => "statisk",
-                                FdbKind::Local => "switchens egen",
+                                FdbKind::Dynamic => tr("inlärd"),
+                                FdbKind::Static => tr("statisk"),
+                                FdbKind::Local => tr("switchens egen"),
                             });
                             ui.label(e.age_secs.map(|a| a.to_string()).unwrap_or_default());
                             ui.end_row();
@@ -414,14 +427,16 @@ impl NeighTable {
             ..TableOutput::default()
         };
         if !built {
-            hint(ui, "Bygg nätet först så syns tabellen.");
+            hint(ui, tr("Bygg nätet först så syns tabellen."));
             return out;
         }
-        ui.horizontal(|ui| filter_box(ui, "Filter:", &mut self.filter, 160.0));
+        ui.horizontal(|ui| filter_box(ui, tr("Filter:"), &mut self.filter, 160.0));
         if self.entries.is_empty() {
             hint(
                 ui,
-                "ARP-tabellen är tom: datorn har inte pratat med någon i nätet än. Pinga en granne så dyker den upp.",
+                tr(
+                    "ARP-tabellen är tom: datorn har inte pratat med någon i nätet än. Pinga en granne så dyker den upp.",
+                ),
             );
             return out;
         }
@@ -429,7 +444,7 @@ impl NeighTable {
             .filter(|&i| neigh_matches(&self.entries[i], &self.filter))
             .collect();
         if rows.is_empty() {
-            hint(ui, "Inga grannar matchar filtret.");
+            hint(ui, tr("Inga grannar matchar filtret."));
             return out;
         }
         egui::ScrollArea::both()
@@ -439,7 +454,7 @@ impl NeighTable {
                     .striped(true)
                     .spacing([14.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["IP-adress", "MAC", "Gränssnitt", "Läge"] {
+                        for h in [tr("IP-adress"), tr("MAC"), tr("Gränssnitt"), tr("Läge")] {
                             ui.label(RichText::new(h).strong());
                         }
                         ui.end_row();

@@ -49,6 +49,9 @@ pub enum Cmd {
     TemaMorkt,
     TemaLjust,
     TemaKontrast,
+    SprakSystem,
+    SprakSvenska,
+    SprakEnglish,
     Valkommen,
     Academy,
     HjalpAzure,
@@ -80,7 +83,7 @@ impl Shortcut {
             s.push_str("Ctrl+");
         }
         if self.shift {
-            s.push_str("Skift+");
+            s.push_str(tr("Skift+"));
         }
         s.push_str(if self.key == "Delete" { "Del" } else { self.key });
         s
@@ -255,6 +258,10 @@ pub const DEFS: &[Def] = &[
     d(Cmd::TemaMorkt, "tema_morkt", "Mörkt").kind(Kind::Choice),
     d(Cmd::TemaLjust, "tema_ljust", "Ljust").kind(Kind::Choice),
     d(Cmd::TemaKontrast, "tema_kontrast", "Hög kontrast").kind(Kind::Choice),
+    d(Cmd::SprakSystem, "sprak_system", "Som systemet").kind(Kind::Choice),
+    // Språken heter vad de heter på sitt eget språk.
+    d(Cmd::SprakSvenska, "sprak_svenska", "Svenska").kind(Kind::Choice),
+    d(Cmd::SprakEnglish, "sprak_english", "English").kind(Kind::Choice),
     d(Cmd::Valkommen, "valkommen", "Välkommen och guide"),
     d(Cmd::Academy, "academy", "Nätlabb Academy (övningar)…"),
     d(Cmd::HjalpAzure, "hjalp_azure", "Så kopplar du in Azure"),
@@ -297,6 +304,7 @@ pub struct Menu {
     pub items: &'static [Item],
 }
 
+use crate::i18n::tr;
 use Item::{Cmd as C, Label, Line, Templates};
 
 pub const MENUS: &[Menu] = &[
@@ -368,6 +376,11 @@ pub const MENUS: &[Menu] = &[
             C(Cmd::TemaMorkt),
             C(Cmd::TemaLjust),
             C(Cmd::TemaKontrast),
+            Line,
+            Label("Språk / Language"),
+            C(Cmd::SprakSystem),
+            C(Cmd::SprakSvenska),
+            C(Cmd::SprakEnglish),
         ],
     },
     Menu {
@@ -415,6 +428,9 @@ pub fn menu_of(cmd: Cmd) -> Option<&'static str> {
 pub fn title(cmd: Cmd) -> String {
     let d = def(cmd);
     match d.kind {
+        Kind::Choice if matches!(cmd, Cmd::SprakSystem | Cmd::SprakSvenska | Cmd::SprakEnglish) => {
+            format!("Språk: {}", d.text)
+        }
         Kind::Choice => format!("Tema: {}", d.text),
         _ => d.text.to_string(),
     }
@@ -498,6 +514,8 @@ pub struct Entry {
     /// Stabil nyckel för de senast använda.
     pub key: String,
     pub text: String,
+    /// Samma text på svenska när programmet är på engelska, så att sökningen hittar båda.
+    pub also: String,
 }
 
 /// Index i `entries` i visningsordning. Utan sökord kommer de senast använda först
@@ -513,7 +531,7 @@ pub fn search(query: &str, entries: &[Entry], recent: &[String]) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(i, e)| {
-            let s = score(query, &e.text)?;
+            let s = score(query, &e.text).max(score(query, &e.also))?;
             Some((-s, rank(e), e.text.chars().count(), i))
         })
         .collect();
@@ -587,6 +605,7 @@ mod tests {
             .map(|t| Entry {
                 key: t.to_string(),
                 text: t.to_string(),
+                also: String::new(),
             })
             .collect()
     }

@@ -1,6 +1,7 @@
 //! QoS på ett gränssnitt i inspektorn: klasserna, villkoren och räknarna i det
 //! byggda nätet.
 
+use crate::i18n::{tr, trf};
 use eframe::egui::{self, RichText};
 
 use super::{InspectorAction, InspectorInfo};
@@ -15,7 +16,7 @@ fn kbit(ui: &mut egui::Ui, v: &mut u32, zero: &'static str) {
             .speed(50.0)
             .custom_formatter(move |n, _| {
                 if n == 0.0 {
-                    zero.to_string()
+                    tr(zero).to_string()
                 } else {
                     format!("{n} kbit/s")
                 }
@@ -33,7 +34,7 @@ fn dscp(ui: &mut egui::Ui, v: &mut Option<u8>) {
         }
         if let Some(d) = v {
             ui.add(egui::DragValue::new(d).range(0..=63))
-                .on_hover_text("46 = EF (tal), 34 = AF41 (video), 8 = CS1 (bakgrund)");
+                .on_hover_text(tr("46 = EF (tal), 34 = AF41 (video), 8 = CS1 (bakgrund)"));
         }
     });
 }
@@ -44,41 +45,44 @@ fn match_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, 
         .num_columns(2)
         .spacing([4.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Protokoll");
+            ui.label(tr("Protokoll"));
             egui::ComboBox::from_id_salt(("qos_proto", salt))
-                .selected_text(m.proto.label())
+                .selected_text(tr(m.proto.label()))
                 .show_ui(ui, |ui| {
                     for p in [QosProto::Any, QosProto::Tcp, QosProto::Udp, QosProto::Icmp] {
-                        ui.selectable_value(&mut m.proto, p, p.label());
+                        ui.selectable_value(&mut m.proto, p, tr(p.label()));
                     }
                 });
             ui.end_row();
-            ui.label("Port");
-            ui.add(
-                egui::DragValue::new(&mut m.port)
-                    .custom_formatter(|n, _| if n == 0.0 { "alla".into() } else { format!("{n}") }),
-            );
+            ui.label(tr("Port"));
+            ui.add(egui::DragValue::new(&mut m.port).custom_formatter(|n, _| {
+                if n == 0.0 {
+                    tr("alla").into()
+                } else {
+                    format!("{n}")
+                }
+            }));
             ui.end_row();
-            ui.label("Källa");
+            ui.label(tr("Källa"));
             ui.add(
                 egui::TextEdit::singleline(&mut m.source)
                     .desired_width(130.0)
-                    .hint_text("alla"),
+                    .hint_text(tr("alla")),
             );
             ui.end_row();
-            ui.label("Mål");
+            ui.label(tr("Mål"));
             ui.add(
                 egui::TextEdit::singleline(&mut m.destination)
                     .desired_width(130.0)
-                    .hint_text("alla"),
+                    .hint_text(tr("alla")),
             );
             ui.end_row();
-            ui.label("DSCP");
+            ui.label(tr("DSCP"));
             dscp(ui, &mut m.dscp);
             ui.end_row();
         });
     if let Some(p) = m.problem() {
-        ui.weak(format!("Byggs inte: {p}."));
+        ui.weak(trf(format!("Byggs inte: {p}.")));
     }
 }
 
@@ -87,28 +91,28 @@ fn class_fields(ui: &mut egui::Ui, i: usize, c: &mut QosClass) {
         .num_columns(2)
         .spacing([4.0, 4.0])
         .show(ui, |ui| {
-            ui.label("Namn");
+            ui.label(tr("Namn"));
             ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(130.0));
             ui.end_row();
-            ui.label("Garanterat");
+            ui.label(tr("Garanterat"));
             kbit(ui, &mut c.min_kbit, "inget");
             ui.end_row();
-            ui.label("Högst");
-            kbit(ui, &mut c.max_kbit, "hela länken");
+            ui.label(tr("Högst"));
+            kbit(ui, &mut c.max_kbit, tr("hela länken"));
             ui.end_row();
-            ui.label("Prioritet");
+            ui.label(tr("Prioritet"));
             ui.add(egui::DragValue::new(&mut c.priority).range(0..=qos::PRIO_MAX))
-                .on_hover_text("0 går först, 7 sist");
+                .on_hover_text(tr("0 går först, 7 sist"));
             ui.end_row();
-            ui.label("Märk DSCP");
+            ui.label(tr("Märk DSCP"));
             dscp(ui, &mut c.set_dscp);
             ui.end_row();
         });
     let mut remove = None;
     for (j, m) in c.matches.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.weak(format!("Villkor {}", j + 1));
-            if ui.small_button("Ta bort").clicked() {
+            ui.weak(trf(format!("Villkor {}", j + 1)));
+            if ui.small_button(tr("Ta bort")).clicked() {
                 remove = Some(j);
             }
         });
@@ -118,9 +122,9 @@ fn class_fields(ui: &mut egui::Ui, i: usize, c: &mut QosClass) {
         c.matches.remove(j);
     }
     if c.matches.is_empty() {
-        ui.weak("Inga villkor: standardklassen för övrig trafik.");
+        ui.weak(tr("Inga villkor: standardklassen för övrig trafik."));
     }
-    if c.matches.len() < qos::MATCHES_MAX && ui.button("Lägg till villkor").clicked() {
+    if c.matches.len() < qos::MATCHES_MAX && ui.button(tr("Lägg till villkor")).clicked() {
         c.matches.push(QosMatch {
             proto: QosProto::Udp,
             port: 5004,
@@ -133,9 +137,9 @@ fn class_fields(ui: &mut egui::Ui, i: usize, c: &mut QosClass) {
 pub(super) fn qos_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, iface: &mut Iface) {
     let count = iface.qos.as_ref().map_or(0, |q| q.classes.len());
     let title = if count == 0 {
-        "QoS".to_string()
+        tr("QoS").to_string()
     } else {
-        format!("QoS ({count} klasser)")
+        trf(format!("QoS ({count} klasser)"))
     };
     // Id:t måste skilja gränssnitten åt även inuti rutan.
     let id = egui::IdSalt::new(("qos", key));
@@ -147,17 +151,17 @@ pub(super) fn qos_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt
 /// Hastigheten och klasserna.
 fn class_list(ui: &mut egui::Ui, iface: &mut Iface) {
     let mut q = iface.qos.clone().unwrap_or_default();
-    ui.weak("Gäller det som skickas ut här.");
+    ui.weak(tr("Gäller det som skickas ut här."));
     ui.horizontal(|ui| {
-        ui.label("Hastighet");
+        ui.label(tr("Hastighet"));
         kbit(ui, &mut q.rate_kbit, "kabelns");
     });
     let mut remove = None;
     for (i, c) in q.classes.iter_mut().enumerate() {
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Klass {}", i + 1)).strong());
-            if ui.small_button("Ta bort").clicked() {
+            ui.label(RichText::new(trf(format!("Klass {}", i + 1))).strong());
+            if ui.small_button(tr("Ta bort")).clicked() {
                 remove = Some(i);
             }
         });
@@ -166,14 +170,14 @@ fn class_list(ui: &mut egui::Ui, iface: &mut Iface) {
     if let Some(i) = remove {
         q.classes.remove(i);
     }
-    if q.classes.len() < qos::CLASSES_MAX && ui.button("Lägg till klass").clicked() {
+    if q.classes.len() < qos::CLASSES_MAX && ui.button(tr("Lägg till klass")).clicked() {
         q.classes.push(QosClass {
             name: format!("klass {}", q.classes.len() + 1),
             ..QosClass::default()
         });
     }
     for p in q.problems() {
-        ui.weak(format!("Fel: {p}."));
+        ui.weak(trf(format!("Fel: {p}.")));
     }
     let new: Option<Qos> = (!q.is_empty()).then_some(q);
     if new != iface.qos {
@@ -199,23 +203,23 @@ pub(super) fn qos_status(
         argv: qos::show_argv(ns, &p.ifname),
         every_ms: 2_000,
     });
-    ui.label(RichText::new("QoS just nu").italics());
+    ui.label(RichText::new(tr("QoS just nu")).italics());
     let stats = match info.reads.get(&key) {
-        None => return drop(ui.weak("läser ...")),
-        Some(o) if o.error.is_some() => return drop(ui.weak("gick inte att läsa")),
+        None => return drop(ui.weak(tr("läser ..."))),
+        Some(o) if o.error.is_some() => return drop(ui.weak(tr("gick inte att läsa"))),
         Some(o) => qos::parse_stats(&o.text),
     };
     if stats.is_empty() {
-        ui.weak("ingen QoS-kö");
+        ui.weak(tr("ingen QoS-kö"));
         return;
     }
     egui::Grid::new(("qos_stats", ns, &p.ifname))
         .num_columns(3)
         .spacing([8.0, 2.0])
         .show(ui, |ui| {
-            ui.weak("Klass");
-            ui.weak("Byte");
-            ui.weak("Tappade");
+            ui.weak(tr("Klass"));
+            ui.weak(tr("Byte"));
+            ui.weak(tr("Tappade"));
             ui.end_row();
             for s in stats {
                 ui.label(q.class_name(s.id).unwrap_or("?"));

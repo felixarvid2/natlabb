@@ -2,6 +2,7 @@
 //! ligger kvar i app.rs; här kommer fångster som går via `capture`.
 
 use crate::deps::Packages;
+use crate::i18n::{tr, trf};
 use std::os::unix::process::CommandExt;
 
 use super::bottom::CapKind;
@@ -25,14 +26,17 @@ impl App {
     fn capture_point(&mut self, link: LinkId, node: Option<NodeId>) -> Option<capture::Point> {
         if self.applied.is_none() {
             self.message(
-                "Nätet är inte byggt",
-                "Bygg nätet först (Bygg direkt gör det åt dig). Då finns gränssnitten som fångsten läser från.",
+                tr("Nätet är inte byggt"),
+                tr("Bygg nätet först (Bygg direkt gör det åt dig). Då finns gränssnitten som fångsten läser från."),
             );
             return None;
         }
         let p = capture::point(&self.topo, link, node);
         if p.is_none() {
-            self.message("Kan inte fånga här", "Kabelns ände har inget eget gränssnitt.");
+            self.message(
+                tr("Kan inte fånga här"),
+                tr("Kabelns ände har inget eget gränssnitt."),
+            );
         }
         p
     }
@@ -47,8 +51,8 @@ impl App {
     ) -> u64 {
         let id = self.bottom.alloc();
         let prefix = match kind {
-            CapKind::Wireshark => "Wireshark",
-            CapKind::Pcap => "PCAP",
+            CapKind::Wireshark => tr("Wireshark"),
+            CapKind::Pcap => tr("PCAP"),
             CapKind::Text => "",
         };
         self.bottom.captures.push(Capture {
@@ -83,19 +87,19 @@ impl App {
             return;
         };
         if let Err(e) = capture::check_capture_filter(filter) {
-            self.message("Ogiltigt filter", e);
+            self.message(tr("Ogiltigt filter"), e);
             return;
         }
         let Some(exec) = self.live_exec() else {
             self.message(
-                "Inte ansluten",
-                "Tryck på Anslut i verktygsfältet och försök igen.",
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
             );
             return;
         };
         let fifo = capture::fifo_path(&p.label.replace([' ', '(', ')'], "-"));
         if let Err(e) = capture::make_fifo(&fifo) {
-            self.message("Kunde inte förbereda Wireshark", format!("{e:#}"));
+            self.message(tr("Kunde inte förbereda Wireshark"), format!("{e:#}"));
             return;
         }
         if self.capture_elsewhere(&capture::tcpdump_fifo_argv(&p, filter, &fifo)) {
@@ -107,7 +111,7 @@ impl App {
         if is_root()
             && let Ok(user) = std::env::var("SUDO_USER")
         {
-            let mut pre: Vec<String> = ["sudo", "-u", user.as_str(), "-E"].map(String::from).to_vec();
+            let mut pre: Vec<String> = ["sudo", "-u", user.as_str(), tr("-E")].map(String::from).to_vec();
             pre.append(&mut argv);
             argv = pre;
         }
@@ -118,7 +122,7 @@ impl App {
             .stderr(Stdio::null())
             .process_group(0);
         if let Err(e) = cmd.spawn() {
-            self.message("Wireshark startade inte", format!("{e}"));
+            self.message(tr("Wireshark startade inte"), format!("{e}"));
             self.bottom.captures.retain(|c| c.id != id);
             return;
         }
@@ -127,11 +131,11 @@ impl App {
         if let Some(c) = self.bottom.capture_mut(id) {
             c.job = Some(job);
             c.fifo = Some(fifo);
-            c.print(format!("Skickar paketen från {} till Wireshark.", p.label));
-            c.print("Stäng Wireshark eller tryck på Stoppa för att sluta fånga.");
+            c.print(trf(format!("Skickar paketen från {} till Wireshark.", p.label)));
+            c.print(tr("Stäng Wireshark eller tryck på Stoppa för att sluta fånga."));
         }
         self.bottom.tab = Tab::Capture;
-        self.event(format!("Wireshark öppnas för {}.", p.label));
+        self.event(trf(format!("Wireshark öppnas för {}.", p.label)));
     }
 
     /// Dialogen "Fånga till PCAP-fil".
@@ -159,13 +163,13 @@ impl App {
             return;
         };
         if let Err(e) = capture::check_capture_filter(&d.filter) {
-            self.message("Ogiltigt filter", e);
+            self.message(tr("Ogiltigt filter"), e);
             return;
         }
         let Some(exec) = self.live_exec() else {
             self.message(
-                "Inte ansluten",
-                "Tryck på Anslut i verktygsfältet och försök igen.",
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
             );
             return;
         };
@@ -176,7 +180,7 @@ impl App {
         if let Some(dir) = file.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
-            self.message("Kan inte skriva filen", format!("{}: {e}", dir.display()));
+            self.message(tr("Kan inte skriva filen"), format!("{}: {e}", dir.display()));
             return;
         }
         let id = self.new_capture(CapKind::Pcap, &p, d.link, d.node, &d.filter);
@@ -184,8 +188,10 @@ impl App {
         self.routes.insert(job, Route::Capture(id));
         if let Some(c) = self.bottom.capture_mut(id) {
             c.job = Some(job);
-            c.print(format!("Sparar paketen i {}.", file.display()));
-            c.print("Tryck på Stoppa när du har fångat nog. Öppna filen i Wireshark efteråt.");
+            c.print(trf(format!("Sparar paketen i {}.", file.display())));
+            c.print(tr(
+                "Tryck på Stoppa när du har fångat nog. Öppna filen i Wireshark efteråt.",
+            ));
         }
         self.bottom.tab = Tab::Capture;
     }
@@ -193,7 +199,7 @@ impl App {
     pub(super) fn capture_windows(&mut self, ctx: &egui::Context) {
         if self.cap.need_wireshark {
             let mut act = None;
-            egui::Window::new("Wireshark saknas")
+            egui::Window::new(tr("Wireshark saknas"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -201,19 +207,19 @@ impl App {
                     ui.set_max_width(440.0);
                     let apt = Packages::detect() == Packages::Apt;
                     ui.label(if apt {
-                        "Wireshark är inte installerat. Nätlabb kan installera det åt dig."
+                        tr("Wireshark är inte installerat. Nätlabb kan installera det åt dig.")
                     } else {
-                        "Wireshark är inte installerat."
+                        tr("Wireshark är inte installerat.")
                     });
-                    ui.weak("Fliken Fångst i Nätlabb fungerar utan Wireshark: högerklicka på en kabel och välj Fånga trafik.");
+                    ui.weak(tr("Fliken Fångst i Nätlabb fungerar utan Wireshark: högerklicka på en kabel och välj Fånga trafik."));
                     ui.horizontal(|ui| {
                         if ui
-                            .button(if apt { "Installera Wireshark" } else { "Så installerar du det" })
+                            .button(if apt { tr("Installera Wireshark") } else { tr("Så installerar du det") })
                             .clicked()
                         {
                             act = Some(true);
                         }
-                        if ui.button("Avbryt").clicked() {
+                        if ui.button(tr("Avbryt")).clicked() {
                             act = Some(false);
                         }
                     });
@@ -230,39 +236,39 @@ impl App {
         if let Some(d) = &mut self.cap.pcap {
             let mut act = None;
             let err = capture::check_capture_filter(&d.filter).err();
-            egui::Window::new("Fånga till PCAP-fil")
+            egui::Window::new(tr("Fånga till PCAP-fil"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_max_width(520.0);
-                    ui.label("Spara paketen i en fil som du kan öppna i Wireshark.");
+                    ui.label(tr("Spara paketen i en fil som du kan öppna i Wireshark."));
                     ui.add(egui::TextEdit::singleline(&mut d.path).desired_width(480.0));
                     ui.horizontal(|ui| {
-                        ui.label("Filter:");
+                        ui.label(tr("Filter:"));
                         ui.add(
                             egui::TextEdit::singleline(&mut d.filter)
                                 .desired_width(300.0)
-                                .hint_text("tomt = allt, t.ex. icmp"),
+                                .hint_text(tr("tomt = allt, t.ex. icmp")),
                         );
                     });
                     if let Some(e) = &err {
                         ui.colored_label(
                             Color32::from_rgb(240, 100, 100),
-                            format!("Filtret är ogiltigt: {e}"),
+                            trf(format!("Filtret är ogiltigt: {e}")),
                         );
                     }
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
                                 err.is_none() && !d.path.trim().is_empty(),
-                                egui::Button::new("Starta"),
+                                egui::Button::new(tr("Starta")),
                             )
                             .clicked()
                         {
                             act = Some(true);
                         }
-                        if ui.button("Avbryt").clicked() {
+                        if ui.button(tr("Avbryt")).clicked() {
                             act = Some(false);
                         }
                     });

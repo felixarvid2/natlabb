@@ -2,6 +2,7 @@
 //! kort paus, med bara de kommandon som skiljer det byggda från ritningen.
 
 use super::*;
+use crate::i18n::{tr, trf};
 
 /// Hur länge ritningen ska vara orörd innan ändringen byggs.
 const SETTLE: Duration = Duration::from_millis(600);
@@ -107,51 +108,51 @@ impl App {
     pub(super) fn direct_chip(&self, dark: bool, changed: bool) -> (String, Color32) {
         if let Some(r) = &self.running {
             return (
-                format!("Bygger… {}/{}", r.done.min(r.total), r.total),
+                trf(format!("Bygger… {}/{}", r.done.min(r.total), r.total)),
                 amber(dark),
             );
         }
         if self.tx.busy() {
-            return ("Väntar på granskning…".into(), amber(dark));
+            return (tr("Väntar på granskning…").into(), amber(dark));
         }
         if self.pending_since.is_some() && changed {
             if validate::has_errors(&self.problems) {
-                return ("Väntar: rätta felen först".into(), amber(dark));
+                return (tr("Väntar: rätta felen först").into(), amber(dark));
             }
             if !self.exec_alive() {
-                return ("Väntar på anslutning".into(), amber(dark));
+                return (tr("Väntar på anslutning").into(), amber(dark));
             }
-            return ("Ändrar…".into(), amber(dark));
+            return (tr("Ändrar…").into(), amber(dark));
         }
         if !self.exec_alive() {
-            return ("Inte ansluten".into(), amber(dark));
+            return (tr("Inte ansluten").into(), amber(dark));
         }
         if self.backend == Backend::DryRun {
-            return ("Torrkörning".into(), amber(dark));
+            return (tr("Torrkörning").into(), amber(dark));
         }
         if changed {
-            return ("Ej synkroniserat".into(), amber(dark));
+            return (tr("Ej synkroniserat").into(), amber(dark));
         }
-        ("I takt med datorn".into(), green(dark))
+        (tr("I takt med datorn").into(), green(dark))
     }
 
     pub(super) fn direct_dialogs(&mut self, ctx: &egui::Context) {
         let dry = self.backend == Backend::DryRun;
         if self.confirm_riv {
             let mut c = None;
-            egui::Window::new(if dry { "Ta bort simuleringen?" } else { "Riv nätet?" }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            egui::Window::new(if dry { tr("Ta bort simuleringen?") } else { tr("Riv nätet?") }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.set_max_width(440.0);
                 ui.label(if dry {
-                    "Det simulerade nätet tas bort. Ritningen ligger kvar i läget Bygg med knappen."
+                    tr("Det simulerade nätet tas bort. Ritningen ligger kvar i läget Bygg med knappen.")
                 } else {
-                    "Allt som byggts på datorn tas bort. Programmet byter till läget Bygg med knappen, så att ritningen inte byggs upp igen direkt. Ritningen ligger kvar."
+                    tr("Allt som byggts på datorn tas bort. Programmet byter till läget Bygg med knappen, så att ritningen inte byggs upp igen direkt. Ritningen ligger kvar.")
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button(if dry { "Ta bort" } else { "Riv" }).clicked() {
+                    if ui.button(if dry { tr("Ta bort") } else { tr("Riv") }).clicked() {
                         c = Some(true);
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         c = Some(false);
                     }
                 });
@@ -162,7 +163,9 @@ impl App {
                     self.mode = Mode::Manual;
                     self.pending_since = None;
                     self.teardown_real();
-                    self.toast("Bytte till Bygg med knappen så att nätet inte byggs om direkt.");
+                    self.toast(tr(
+                        "Bytte till Bygg med knappen så att nätet inte byggs om direkt.",
+                    ));
                 }
                 Some(false) => self.confirm_riv = false,
                 None => {}
@@ -170,19 +173,19 @@ impl App {
         }
         if let Some(n) = self.confirm_mode {
             let mut c = None;
-            egui::Window::new("Bygg direkt").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            egui::Window::new(tr("Bygg direkt")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.set_max_width(440.0);
                 ui.label(if dry {
-                    format!("Ändringen simulerar {n} kommandon. Fortsätt?")
+                    trf(format!("Ändringen simulerar {n} kommandon. Fortsätt?"))
                 } else {
-                    format!("Ritningen skiljer sig från det som är byggt. Ändringen kör {n} kommandon på datorn. Fortsätt?")
+                    trf(format!("Ritningen skiljer sig från det som är byggt. Ändringen kör {n} kommandon på datorn. Fortsätt?"))
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Fortsätt").clicked() {
+                    if ui.button(tr("Fortsätt")).clicked() {
                         c = Some(true);
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         c = Some(false);
                     }
                 });
@@ -199,19 +202,19 @@ impl App {
         }
         if self.pending_replace.is_some() {
             let mut c = None;
-            egui::Window::new(if dry { "Ersätt simuleringen?" } else { "Det byggda nätet ersätts" }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            egui::Window::new(if dry { tr("Ersätt simuleringen?") } else { tr("Det byggda nätet ersätts") }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.set_max_width(440.0);
                 ui.label(if dry {
-                    "Den nya ritningen ersätter det simulerade nätet. Fortsätt?"
+                    tr("Den nya ritningen ersätter det simulerade nätet. Fortsätt?")
                 } else {
-                    "Det byggda nätet ersätts. Det som inte finns i den nya ritningen rivs på datorn. Fortsätt?"
+                    tr("Det byggda nätet ersätts. Det som inte finns i den nya ritningen rivs på datorn. Fortsätt?")
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Fortsätt").clicked() {
+                    if ui.button(tr("Fortsätt")).clicked() {
                         c = Some(true);
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         c = Some(false);
                     }
                 });

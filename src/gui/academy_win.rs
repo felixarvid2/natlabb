@@ -16,6 +16,8 @@
 //!
 //! Kontrollen sker automatiskt en kort stund efter varje ändring i ritningen, och med Kontrollera.
 
+use crate::gui::localized;
+use crate::i18n::{tr, trf, trl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -326,7 +328,7 @@ impl AcademyWindow {
         let mut action: Option<AcademyAction> = None;
         let mut open = self.open;
         let max_h = (ctx.content_rect().height() - 140.0).max(200.0);
-        egui::Window::new("Nätlabb Academy")
+        egui::Window::new(tr("Nätlabb Academy"))
             .default_pos(egui::pos2(240.0, 100.0))
             .open(&mut open)
             .collapsible(false)
@@ -366,10 +368,10 @@ impl AcademyWindow {
                             .id_salt("acad_left")
                             .max_height(max_h)
                             .show(ui, |ui| {
-                                if ui.button("Gör ett prov…").clicked() {
+                                if ui.button(tr("Gör ett prov…")).clicked() {
                                     self.exam.open_setup();
                                 }
-                                if ui.button("Egna uppdrag och slumpade fel").clicked() {
+                                if ui.button(tr("Egna uppdrag och slumpade fel")).clicked() {
                                     self.selected = Some(OWN.to_string());
                                 }
                                 ui.add_space(6.0);
@@ -417,13 +419,13 @@ impl AcademyWindow {
     fn left(&mut self, ui: &mut egui::Ui, courses: &[Course], progress: &Progress) {
         for c in courses {
             let title = if c.coming_soon {
-                RichText::new(&c.title).strong().weak()
+                RichText::new(trl(&c.title)).strong().weak()
             } else {
-                RichText::new(&c.title).strong()
+                RichText::new(trl(&c.title)).strong()
             };
             ui.label(title);
             if c.coming_soon {
-                ui.label(RichText::new("kommer senare").italics().weak());
+                ui.label(RichText::new(tr("kommer senare")).italics().weak());
             } else {
                 ui.add(
                     egui::ProgressBar::new(progress.course_fraction(c))
@@ -437,14 +439,18 @@ impl AcademyWindow {
             for (i, l) in c.lessons.iter().enumerate() {
                 if progress.lesson_unlocked(c, i) {
                     let (d, n) = progress.lesson_counts(l);
-                    let label = format!("{}  ({d}/{n})", l.title);
+                    let label = format!("{}  ({d}/{n})", trl(&l.title));
                     let sel = self.selected.as_deref() == Some(l.id.as_str());
                     if ui.selectable_label(sel, label).clicked() {
                         self.selected = Some(l.id.clone());
                     }
                 } else {
-                    let why = if c.coming_soon { "kommer senare" } else { "låst" };
-                    ui.label(RichText::new(format!("{}  ({why})", l.title)).weak());
+                    let why = if c.coming_soon {
+                        tr("kommer senare")
+                    } else {
+                        tr("låst")
+                    };
+                    ui.label(RichText::new(format!("{}  ({why})", trl(&l.title))).weak());
                 }
             }
             ui.add_space(8.0);
@@ -455,27 +461,31 @@ impl AcademyWindow {
     fn free_panel(&mut self, ui: &mut egui::Ui) -> Option<AcademyAction> {
         let mut action = None;
         ui.separator();
-        ui.label(RichText::new("Slumpat uppdrag").strong());
+        ui.label(RichText::new(tr("Slumpat uppdrag")).strong());
         let tpls = templates::all();
         self.free_template = self.free_template.min(tpls.len().saturating_sub(1));
         egui::ComboBox::from_id_salt("acad_tpl")
             .width(210.0)
-            .selected_text(tpls.get(self.free_template).map(|t| t.title).unwrap_or("-"))
+            .selected_text(tpls.get(self.free_template).map(|t| tr(t.title)).unwrap_or("-"))
             .show_ui(ui, |ui| {
                 for (i, t) in tpls.iter().enumerate() {
-                    ui.selectable_value(&mut self.free_template, i, t.title);
+                    ui.selectable_value(&mut self.free_template, i, tr(t.title));
                 }
             });
         egui::ComboBox::from_id_salt("acad_kind")
             .width(210.0)
-            .selected_text(self.free_kind.map(|k| k.label()).unwrap_or("Valfritt fel"))
+            .selected_text(
+                self.free_kind
+                    .map(|k| tr(k.label()))
+                    .unwrap_or(tr("Valfritt fel")),
+            )
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.free_kind, None, "Valfritt fel");
+                ui.selectable_value(&mut self.free_kind, None, tr("Valfritt fel"));
                 for k in FaultKind::ALL {
-                    ui.selectable_value(&mut self.free_kind, Some(k), k.label());
+                    ui.selectable_value(&mut self.free_kind, Some(k), tr(k.label()));
                 }
             });
-        if ui.button("Skapa uppdrag").clicked()
+        if ui.button(tr("Skapa uppdrag")).clicked()
             && let Some(tpl) = tpls.get(self.free_template)
         {
             let seed = std::time::SystemTime::now()
@@ -485,6 +495,7 @@ impl AcademyWindow {
             match scenario::generate(&(tpl.build)(), self.free_kind, seed) {
                 Ok(s) => {
                     self.free_msg = None;
+                    let s = localized_scenario(s);
                     self.begin_scenario(FREE, &s);
                     action = Some(AcademyAction::StartScenario(s));
                 }
@@ -492,7 +503,7 @@ impl AcademyWindow {
             }
         }
         if let Some(m) = &self.free_msg {
-            ui.label(RichText::new(m).color(Color32::LIGHT_RED));
+            ui.label(RichText::new(trl(m)).color(Color32::LIGHT_RED));
         }
         action
     }
@@ -520,8 +531,8 @@ impl AcademyWindow {
     ) -> Option<AcademyAction> {
         let mut action = None;
         let Some(sel) = self.selected.clone() else {
-            ui.heading("Välkommen till Nätlabb Academy");
-            ui.label("Välj en lektion till vänster. Varje lektion börjar med en kort förklaring och några uppgifter. Programmet kontrollerar själv när en uppgift är löst.");
+            ui.heading(tr("Välkommen till Nätlabb Academy"));
+            ui.label(tr("Välj en lektion till vänster. Varje lektion börjar med en kort förklaring och några uppgifter. Programmet kontrollerar själv när en uppgift är löst."));
             return None;
         };
         if sel == OWN {
@@ -534,40 +545,41 @@ impl AcademyWindow {
             return a;
         }
         if sel == FREE {
-            ui.heading("Slumpat felsökningsuppdrag");
+            ui.heading(tr("Slumpat felsökningsuppdrag"));
             if self.scen.as_ref().is_some_and(|(id, _)| id == FREE) {
                 if let Some(a) = self.scenario_panel(ui, FREE, "scenario") {
                     action = Some(a);
                 }
             } else {
-                ui.label("Skapa ett uppdrag till vänster.");
+                ui.label(tr("Skapa ett uppdrag till vänster."));
             }
             return action;
         }
         let Some(lesson) = courses.iter().flat_map(|c| &c.lessons).find(|l| l.id == sel) else {
-            ui.label("Lektionen finns inte.");
+            ui.label(tr("Lektionen finns inte."));
             return None;
         };
-        ui.heading(&lesson.title);
-        ui.label(&lesson.intro);
+        ui.heading(trl(&lesson.title));
+        ui.label(trl(&lesson.intro));
         ui.add_space(6.0);
         let scen = lesson.scenario();
         let is_loaded = self.applies(&lesson.id);
         let step = company::is_step(&lesson.id);
         let load_text = match (step, is_loaded) {
-            (false, _) => "Ladda övningen i ritningen",
-            (true, false) => "Ladda steget i ritningen",
-            (true, true) => "Börja om från det här steget",
+            (false, _) => tr("Ladda övningen i ritningen"),
+            (true, false) => tr("Ladda steget i ritningen"),
+            (true, true) => tr("Börja om från det här steget"),
         };
         ui.horizontal_wrapped(|ui| {
             if let Some(s) = &scen {
                 if ui
-                    .button("Starta uppdraget")
-                    .on_hover_text("Ritar nätet med felet.")
+                    .button(tr("Starta uppdraget"))
+                    .on_hover_text(tr("Ritar nätet med felet."))
                     .clicked()
                 {
-                    self.begin_scenario(&lesson.id, s);
-                    action = Some(AcademyAction::StartScenario(s.clone()));
+                    let s = localized_scenario(s.clone());
+                    self.begin_scenario(&lesson.id, &s);
+                    action = Some(AcademyAction::StartScenario(s));
                 }
             } else if !lesson
                 .tasks
@@ -580,15 +592,15 @@ impl AcademyWindow {
                 self.scen = None;
                 self.dirty_at = Some(0.0);
                 action = Some(AcademyAction::LoadLesson(
-                    lesson.start_topology(),
+                    localized(lesson.start_topology()),
                     lesson.id.clone(),
                 ));
             }
             if step && !is_loaded {
                 if !topo.nodes.is_empty()
                     && ui
-                        .button("Fortsätt med ritningen som finns")
-                        .on_hover_text("Kontrollerar stegen mot ritningen, utan att ersätta den.")
+                        .button(tr("Fortsätt med ritningen som finns"))
+                        .on_hover_text(tr("Kontrollerar stegen mot ritningen, utan att ersätta den."))
                         .clicked()
                 {
                     self.own.leave();
@@ -598,8 +610,8 @@ impl AcademyWindow {
                 }
                 if !progress.network.is_empty()
                     && ui
-                        .button("Hämta det sparade företagsnätet")
-                        .on_hover_text("Nätet som det såg ut när du senast klarade en uppgift.")
+                        .button(tr("Hämta det sparade företagsnätet"))
+                        .on_hover_text(tr("Nätet som det såg ut när du senast klarade en uppgift."))
                         .clicked()
                     && let Ok(t) = Topology::from_json(&progress.network)
                 {
@@ -610,7 +622,7 @@ impl AcademyWindow {
                     action = Some(AcademyAction::LoadLesson(t, lesson.id.clone()));
                 }
             }
-            if ui.button("Kontrollera").clicked() {
+            if ui.button(tr("Kontrollera")).clicked() {
                 self.recheck(topo, progress, live);
                 if live.is_some() {
                     let mut need = Vec::new();
@@ -635,8 +647,10 @@ impl AcademyWindow {
                 .any(|t| !matches!(t.goal, Goal::SubnetQuiz { .. }))
         {
             ui.label(
-                RichText::new("Ladda övningen först så att uppgifterna kan kontrolleras mot ritningen.")
-                    .weak(),
+                RichText::new(tr(
+                    "Ladda övningen först så att uppgifterna kan kontrolleras mot ritningen.",
+                ))
+                .weak(),
             );
         }
         ui.add_space(6.0);
@@ -661,14 +675,16 @@ impl AcademyWindow {
                 .and_then(|c| c.lessons.iter().skip_while(|l| l.id != lesson.id).nth(1));
             match next {
                 Some(n) => {
-                    ui.label(RichText::new("Steget är klart. Bygg vidare på samma ritning.").color(GREEN));
-                    if ui.button("Gå till nästa steg").clicked() {
+                    ui.label(
+                        RichText::new(tr("Steget är klart. Bygg vidare på samma ritning.")).color(GREEN),
+                    );
+                    if ui.button(tr("Gå till nästa steg")).clicked() {
                         self.selected = Some(n.id.clone());
                         self.dirty_at = Some(0.0);
                     }
                 }
                 None => {
-                    ui.label(RichText::new("Företagsnätet är klart.").color(GREEN));
+                    ui.label(RichText::new(tr("Företagsnätet är klart.")).color(GREEN));
                 }
             }
         }
@@ -687,17 +703,17 @@ impl AcademyWindow {
         ui.horizontal_top(|ui| {
             status_dot(ui, done);
             ui.vertical(|ui| {
-                ui.label(RichText::new(&t.text).strong());
+                ui.label(RichText::new(trl(&t.text)).strong());
                 if !done
                     && !matches!(t.goal, Goal::SubnetQuiz { .. })
                     && let Some(GoalStatus::NotYet(why)) = self.statuses.get(&t.id)
                     && self.applies(&lesson.id)
                 {
-                    ui.label(RichText::new(why).small().weak());
+                    ui.label(RichText::new(trl(why)).small().weak());
                 }
                 if !done && matches!(self.statuses.get(&t.id), Some(GoalStatus::NeedsLive)) {
                     ui.label(
-                        RichText::new("Kontrolleras i det byggda nätet: tryck på Kontrollera.")
+                        RichText::new(tr("Kontrolleras i det byggda nätet: tryck på Kontrollera."))
                             .small()
                             .weak(),
                     );
@@ -710,10 +726,10 @@ impl AcademyWindow {
                         let r = ui.add(
                             egui::TextEdit::singleline(a)
                                 .desired_width(160.0)
-                                .hint_text("ditt svar"),
+                                .hint_text(tr("ditt svar")),
                         );
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("Svara").clicked() || enter {
+                        if ui.button(tr("Svara")).clicked() || enter {
                             let ans = a.clone();
                             let ok = progress.answer_quiz(t, &ans);
                             self.quiz_feedback.insert(t.id.clone(), ok);
@@ -724,16 +740,16 @@ impl AcademyWindow {
                     });
                     if self.quiz_feedback.get(&t.id) == Some(&false) {
                         ui.label(
-                            RichText::new("Inte riktigt. Försök igen eller ta en ledtråd.")
+                            RichText::new(tr("Inte riktigt. Försök igen eller ta en ledtråd."))
                                 .color(Color32::LIGHT_RED),
                         );
                     }
                 }
                 ui.horizontal(|ui| {
-                    if !done && ui.small_button("Ledtråd").clicked() {
+                    if !done && ui.small_button(tr("Ledtråd")).clicked() {
                         self.hints_open.insert(t.id.clone());
                     }
-                    if !done && ui.small_button("Visa lösning").clicked() {
+                    if !done && ui.small_button(tr("Visa lösning")).clicked() {
                         self.solution_open.insert(t.id.clone());
                         if t.solution.is_some() || matches!(t.goal, Goal::ScenarioSolved { .. }) {
                             action = Some(AcademyAction::ShowSolution(lesson.id.clone(), t.id.clone()));
@@ -741,15 +757,16 @@ impl AcademyWindow {
                     }
                 });
                 if self.hints_open.contains(&t.id) && !done {
-                    ui.label(RichText::new(format!("Ledtråd: {}", t.hint)).italics());
+                    ui.label(RichText::new(trf(format!("Ledtråd: {}", t.hint))).italics());
                 }
                 if self.solution_open.contains(&t.id) && !done {
                     ui.label(
-                        RichText::new(format!("Lösning: {}", t.solution_text)).color(Color32::LIGHT_BLUE),
+                        RichText::new(trf(format!("Lösning: {}", t.solution_text)))
+                            .color(Color32::LIGHT_BLUE),
                     );
                     if matches!(t.goal, Goal::AllOf(_)) && t.id.starts_with("fw-") && t.solution.is_some() {
                         ui.label(
-                            RichText::new("Reglerna skrivs i fältet nft på routern r.")
+                            RichText::new(tr("Reglerna skrivs i fältet nft på routern r."))
                                 .small()
                                 .weak(),
                         );
@@ -764,26 +781,26 @@ impl AcademyWindow {
         let (_, s) = self.scen.clone()?;
         let mut action = None;
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(s.mission()).strong().size(15.0));
-            ui.label(format!(
+            ui.label(RichText::new(trl(&s.mission())).strong().size(15.0));
+            ui.label(trf(format!(
                 "Typ av fel: gissa själv. Svårighet: {}/3.",
                 s.fault.difficulty()
-            ));
+            )));
             let solved = self.scen_status.as_ref().is_some_and(|x| x.solved);
             if let Some(st) = &self.scen_status {
                 let c = if st.solved { GREEN } else { Color32::GRAY };
-                ui.label(RichText::new(&st.message).color(c));
+                ui.label(RichText::new(trl(&st.message)).color(c));
             }
             for (i, h) in s.hint_levels.iter().take(self.scen_hints).enumerate() {
-                ui.label(RichText::new(format!("Ledtråd {}: {h}", i + 1)).italics());
+                ui.label(RichText::new(trf(format!("Ledtråd {}: {h}", i + 1))).italics());
             }
             ui.horizontal(|ui| {
                 if !solved && !self.scen_gave_up {
                     let more = self.scen_hints < s.hint_levels.len();
-                    if ui.add_enabled(more, egui::Button::new("Ledtråd")).clicked() {
+                    if ui.add_enabled(more, egui::Button::new(tr("Ledtråd"))).clicked() {
                         self.scen_hints += 1;
                     }
-                    if ui.button("Ge upp och visa lösningen").clicked() {
+                    if ui.button(tr("Ge upp och visa lösningen")).clicked() {
                         self.scen_gave_up = true;
                         action = Some(AcademyAction::ShowSolution(
                             lesson_id.to_string(),
@@ -793,7 +810,7 @@ impl AcademyWindow {
                 }
             });
             if self.scen_gave_up && !solved {
-                ui.label(RichText::new(format!("Lösning: {}", s.solution)).color(Color32::LIGHT_BLUE));
+                ui.label(RichText::new(trf(format!("Lösning: {}", s.solution))).color(Color32::LIGHT_BLUE));
             }
         });
         action
@@ -805,6 +822,13 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Scenariots nät på det valda språket (se `localized`).
+fn localized_scenario(mut s: Scenario) -> Scenario {
+    s.base = localized(s.base);
+    s.broken = localized(s.broken);
+    s
 }
 
 #[cfg(test)]

@@ -94,8 +94,8 @@ pub fn import(files: &[(String, String)]) -> Result<Import> {
     let mut report = Report::default();
     for ((device, kind), n) in &parsed.secrets {
         report.secrets.push(format!(
-            "{device}: {kind}, {n} rad{}",
-            if *n == 1 { "" } else { "er" }
+            "{device}: {kind}, {n} {}",
+            if *n == 1 { "rad" } else { "rader" }
         ));
     }
     Ok(build::build(&parsed, report, files.len() > 1))

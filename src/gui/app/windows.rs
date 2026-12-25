@@ -72,7 +72,9 @@ fn observe_capture_argv(ns: Option<String>, iface: &str, mpls: bool) -> Vec<Stri
 fn observe_ping_argv(ns: Option<String>, to_ip: &str) -> Vec<String> {
     in_ns(
         ns,
-        ["ping", "-c", "1", "-W", "2", to_ip].map(String::from).to_vec(),
+        ["ping", "-c", "1", tr("-W"), "2", to_ip]
+            .map(String::from)
+            .to_vec(),
     )
 }
 
@@ -88,7 +90,7 @@ fn observe_blocking(topo: &Topology, from: NodeId, to: &str, exec: &Executor) ->
         }
     }
     if links.is_empty() {
-        return Err("Vägen innehåller ingen kabel att fånga på.".into());
+        return Err(tr("Vägen innehåller ingen kabel att fånga på.").into());
     }
     let (to_ip, _) = pathtrace::resolve_target(topo, to).map_err(|e| format!("{e:#}"))?;
     let mut caps = Vec::new();
@@ -118,7 +120,7 @@ fn observe_blocking(topo: &Topology, from: NodeId, to: &str, exec: &Executor) ->
         .collect();
     let mut flow = packetflow::observed_from_capture(topo, from, &to_ip, &captures);
     if !ping.ok() && flow.steps.is_empty() {
-        return Err("Pingen fick inget svar och fångsterna såg ingen trafik.".into());
+        return Err(tr("Pingen fick inget svar och fångsterna såg ingen trafik.").into());
     }
     flow.summary = flow.summary.trim().to_string();
     Ok(flow)
@@ -176,9 +178,11 @@ impl App {
             .cloned();
         let (Some(applied), Some(exec)) = (built, self.live_exec()) else {
             self.pf.win.set_error(
-                "Den observerade pingen kräver att nätet är byggt och att du är ansluten. \
-                 Bygg nätet (F5) och försök igen."
-                    .into(),
+                tr(
+                    "Den observerade pingen kräver att nätet är byggt och att du är ansluten. \
+                 Bygg nätet (F5) och försök igen.",
+                )
+                .into(),
             );
             return;
         };
@@ -223,7 +227,7 @@ impl App {
         if self.tr.win.open || self.pf.win.open {
             self.tr.win.open = false;
             self.pf.win.open = false;
-            self.toast("Felsök och paketvägen är avstängda under provet.");
+            self.toast(tr("Felsök och paketvägen är avstängda under provet."));
         }
         self.tr.highlight = None;
         self.pf.cursor = None;
@@ -346,7 +350,7 @@ impl App {
                 .is_some_and(|x| academy::apply_solution(&mut t, x))
         };
         if !done {
-            self.toast("Den här uppgiften har ingen lösning att tillämpa.");
+            self.toast(tr("Den här uppgiften har ingen lösning att tillämpa."));
             return;
         }
         if t != self.topo {
@@ -417,7 +421,7 @@ impl App {
                 let (ip, _) = pathtrace::resolve_target(&applied, &to).ok()?;
                 let argv = in_ns(
                     applied.node_ns(node.id),
-                    ["ping", "-c", "2", "-W", "1", ip.as_str()]
+                    ["ping", "-c", "2", tr("-W"), "1", ip.as_str()]
                         .map(String::from)
                         .to_vec(),
                 );

@@ -2,6 +2,7 @@
 //! trådlösa länk och läget i det byggda nätet.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::model::Node;
 use crate::wifi::{self, ApConfig, Security};
 
@@ -10,11 +11,13 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
     if n.kind != NodeKind::Host || !n.creates_netns() {
         return;
     }
-    heading(ui, "Trådlöst");
+    heading(ui, tr("Trådlöst"));
     let mut on = n.ns.ap.is_some();
     if ui
-        .checkbox(&mut on, "Accesspunkt")
-        .on_hover_text("Värden sänder ett trådlöst nät som ligger i samma brygga som kablarna.")
+        .checkbox(&mut on, tr("Accesspunkt"))
+        .on_hover_text(tr(
+            "Värden sänder ett trådlöst nät som ligger i samma brygga som kablarna.",
+        ))
         .changed()
     {
         n.ns.ap = on.then(ApConfig::default);
@@ -25,21 +28,21 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            ui.label("SSID");
+            ui.label(tr("SSID"));
             ui.add(egui::TextEdit::singleline(&mut c.ssid).desired_width(145.0));
             ui.end_row();
-            ui.label("Skydd");
+            ui.label(tr("Skydd"));
             egui::ComboBox::from_id_salt(("wifi_security", id))
-                .selected_text(c.security.label())
+                .selected_text(tr(c.security.label()))
                 .width(90.0)
                 .show_ui(ui, |ui| {
                     for s in Security::ALL {
-                        ui.selectable_value(&mut c.security, s, s.label());
+                        ui.selectable_value(&mut c.security, s, tr(s.label()));
                     }
                 });
             ui.end_row();
             if c.security != Security::Open {
-                ui.label("Lösenord");
+                ui.label(tr("Lösenord"));
                 ui.add(
                     egui::TextEdit::singleline(&mut c.password)
                         .password(true)
@@ -48,7 +51,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                 );
                 ui.end_row();
             }
-            ui.label("Kanal");
+            ui.label(tr("Kanal"));
             egui::ComboBox::from_id_salt(("wifi_channel", id))
                 .selected_text(channel_label(c.channel))
                 .width(90.0)
@@ -58,12 +61,12 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                     }
                 });
             ui.end_row();
-            ui.label("VLAN");
+            ui.label(tr("VLAN"));
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut vlan)
                         .desired_width(145.0)
-                        .hint_text("otaggat"),
+                        .hint_text(tr("otaggat")),
                 )
                 .changed()
             {
@@ -72,13 +75,13 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
             ui.end_row();
         });
     if c.security != Security::Open && !wifi::password_ok(c.key()) {
-        ui.colored_label(yellow(ui), "Lösenordet ska vara 8 till 63 tecken.");
+        ui.colored_label(yellow(ui), tr("Lösenordet ska vara 8 till 63 tecken."));
     }
 }
 
 fn channel_label(ch: u8) -> String {
     let band = if ch > 14 { "5" } else { "2,4" };
-    format!("{ch} ({band} GHz)")
+    trf(format!("{ch} ({band} GHz)"))
 }
 
 /// Är `node`s ände av länken accesspunktens sida av en trådlös länk? Den har
@@ -102,7 +105,7 @@ pub(super) fn client_row(
         return;
     };
     let Some(n) = topo.node(peer.node) else { return };
-    ui.label(RichText::new(format!("{} (trådlös)", n.name)).strong());
+    ui.label(RichText::new(trf(format!("{} (trådlös)", n.name))).strong());
     if info.applied {
         let argv = wifi::show_argv(&n.name, &peer.iface.name, false);
         let key = format!("wifi-sta:{:?}", n.id);
@@ -110,17 +113,17 @@ pub(super) fn client_row(
             match &s.ssid {
                 Some(_) => {
                     let signal = s.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
-                    ui.label(format!("Ansluten{signal}"));
+                    ui.label(trf(format!("Ansluten{signal}")));
                 }
                 None => {
-                    ui.colored_label(yellow(ui), "Inte ansluten");
+                    ui.colored_label(yellow(ui), tr("Inte ansluten"));
                 }
             }
         }
     }
     if ui
-        .small_button("Visa den trådlösa länken")
-        .on_hover_text("Lösenord och datorns inställningar finns på länken.")
+        .small_button(tr("Visa den trådlösa länken"))
+        .on_hover_text(tr("Lösenord och datorns inställningar finns på länken."))
         .clicked()
     {
         actions.push(InspectorAction::SelectLink(id));
@@ -140,8 +143,10 @@ pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) 
         return;
     }
     if ui
-        .checkbox(&mut radio, "Trådlös")
-        .on_hover_text("Datorn får ett eget radiokort och loggar in på accesspunkten.")
+        .checkbox(&mut radio, tr("Trådlös"))
+        .on_hover_text(tr(
+            "Datorn får ett eget radiokort och loggar in på accesspunkten.",
+        ))
         .changed()
     {
         wifi::set_radio(topo, id, radio);
@@ -149,12 +154,12 @@ pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) 
     let Some(l) = topo.link_mut(id) else { return };
     for ep in [&mut l.a, &mut l.b] {
         if let Some(login) = &mut ep.iface.wifi {
-            ui.label("Datorns lösenord");
+            ui.label(tr("Datorns lösenord"));
             ui.add(
                 egui::TextEdit::singleline(&mut login.password)
                     .password(true)
                     .desired_width(145.0)
-                    .hint_text("accesspunktens"),
+                    .hint_text(tr("accesspunktens")),
             );
         }
     }
@@ -175,11 +180,11 @@ fn read(
     match info.reads.get(&key) {
         Some(o) if o.error.is_none() => Some(wifi::parse_status(&o.text)),
         Some(_) => {
-            ui.colored_label(yellow(ui), "Tillståndet gick inte att läsa.");
+            ui.colored_label(yellow(ui), tr("Tillståndet gick inte att läsa."));
             None
         }
         None => {
-            ui.weak("Läser av...");
+            ui.weak(tr("Läser av..."));
             None
         }
     }
@@ -204,12 +209,12 @@ pub(super) fn live_section(
     if ap.is_none() && station.is_none() {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new("Trådlöst just nu").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("Trådlöst just nu")).strong())
         .id_salt(("wifi_live", id))
         .default_open(true)
         .show(ui, |ui| {
             if !info.applied {
-                ui.weak("Bygg nätet för att se det trådlösa.");
+                ui.weak(tr("Bygg nätet för att se det trådlösa."));
                 return;
             }
             let log = if let Some(c) = ap {
@@ -218,10 +223,14 @@ pub(super) fn live_section(
                 let Some(s) = read(ui, info, actions, key, argv) else {
                     return;
                 };
-                let what = if s.running { "sänder" } else { "stoppad" };
-                ui.label(format!("{} {what}, {} datorer", c.ssid, s.clients.len()));
+                let what = if s.running { tr("sänder") } else { tr("stoppad") };
+                ui.label(trf(format!("{} {what}, {} datorer", c.ssid, s.clients.len())));
                 for c in &s.clients {
-                    let state = if c.authorized { "ansluten" } else { "loggar in" };
+                    let state = if c.authorized {
+                        tr("ansluten")
+                    } else {
+                        tr("loggar in")
+                    };
                     let signal = c.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
                     ui.label(format!("{} {state}{signal}", c.mac));
                 }
@@ -235,19 +244,19 @@ pub(super) fn live_section(
                 };
                 match &s.ssid {
                     Some(ssid) => {
-                        ui.label(RichText::new(format!("Ansluten till {ssid}")).strong());
+                        ui.label(RichText::new(trf(format!("Ansluten till {ssid}"))).strong());
                         if let Some(signal) = s.signal {
-                            ui.label(format!("Signal {signal} dBm"));
+                            ui.label(trf(format!("Signal {signal} dBm")));
                         }
                     }
                     None => {
-                        ui.colored_label(yellow(ui), "Inte ansluten");
+                        ui.colored_label(yellow(ui), tr("Inte ansluten"));
                     }
                 }
                 s.log
             };
             ui.add_space(4.0);
-            ui.label(RichText::new("Logg").strong());
+            ui.label(RichText::new(tr("Logg")).strong());
             for line in log.iter().rev().take(5).rev() {
                 ui.label(RichText::new(line).monospace().size(11.0));
             }

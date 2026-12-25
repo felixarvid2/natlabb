@@ -2,6 +2,7 @@
 
 ## Kommande
 
+- **Engelska:** hela programmet finns på engelska: fönstret, kurserna, mallarna, felsökningen, rapporten, kommandoraden och AI-assistenten. Välj språk under Visa, eller med `NATLABB_LANG=en`. Den som redan har använt Nätlabb behåller svenskan.
 - **HTTPS i labbet:** webbservrar och lastbalanserare får certifikat från labbets egen CA, som datorerna i labbet litar på. Certifikatet kan vara giltigt, utgånget, ha fel namn eller komma från en okänd CA.
 - **DNSSEC:** Bind9 signerar zoner och kontrollerar signaturer. En trasig signatur går att slå på för att se vad som händer.
 - **Nätverksstart (PXE):** DHCP-servern delar ut startfilen, och en virtuell maskin kan starta från nätet. En liten testavbild följer med, eller så väljer du kärna och initrd på datorn.
@@ -15,6 +16,7 @@
 - **BFD** för OSPF, IS-IS och BGP: ett avbrott upptäcks på under en sekund även när gränssnittet är uppe. Feltestet visar skillnaden med och utan.
 - **Import från Cisco:** `show running-config` från IOS och IOS-XE blir en ritning, med en rapport över vad som inte följde med. Lösenord tas aldrig med. Arkiv-menyn, `natlabb import-cisco` eller genom en AI.
 - **Kommandopalett (Ctrl+K):** sök bland allt i menyerna, mallarna och enheterna. Listan över kortkommandon under Hjälp är nu fullständig.
+- Rättat: RIP, RIPng och EVPN med distribuerad gateway fungerar nu även med FRR 10.
 - Rättat: i ett trådlöst nät med lösenord fick datorerna ingen adress på Linux 7.3.
 
 ## 0.10.0

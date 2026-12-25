@@ -5,6 +5,7 @@
 //! gränssnittet blockerar aldrig.
 
 use crate::deps::Packages;
+use crate::i18n::{tr, trf, trl};
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -194,7 +195,9 @@ impl AzureWindow {
             }
             Msg::Checked(Err(e)) => {
                 self.stage = Stage::LoggedOut;
-                self.error = Some(format!("Kunde inte läsa inloggningen: {e}. Prova Logga in igen."));
+                self.error = Some(trf(format!(
+                    "Kunde inte läsa inloggningen: {e}. Prova Logga in igen."
+                )));
                 false
             }
             Msg::Subs(Ok(s)) => {
@@ -202,9 +205,9 @@ impl AzureWindow {
                 false
             }
             Msg::Subs(Err(e)) => {
-                self.error = Some(format!(
+                self.error = Some(trf(format!(
                     "Kunde inte hämta prenumerationerna: {e}. Tryck på Uppdatera."
-                ));
+                )));
                 false
             }
             Msg::Vms(Ok(v)) => {
@@ -215,9 +218,9 @@ impl AzureWindow {
             }
             Msg::Vms(Err(e)) => {
                 self.vms_loaded = true;
-                self.error = Some(format!(
+                self.error = Some(trf(format!(
                     "Kunde inte hämta VM:arna: {e}. Kontrollera att du är inloggad och tryck på Uppdatera."
-                ));
+                )));
                 false
             }
             Msg::VmAction { key, what, res } => {
@@ -225,7 +228,7 @@ impl AzureWindow {
                 match res {
                     Ok(()) => true,
                     Err(e) => {
-                        self.error = Some(format!("Kunde inte {what} {key}: {e}"));
+                        self.error = Some(trf(format!("Kunde inte {what} {key}: {e}")));
                         true
                     }
                 }
@@ -240,7 +243,7 @@ impl AzureWindow {
                         self.stage = Stage::LoggedOut;
                         self.error = None;
                     }
-                    Err(e) => self.error = Some(format!("Kunde inte logga ut: {e}")),
+                    Err(e) => self.error = Some(trf(format!("Kunde inte logga ut: {e}"))),
                 }
                 false
             }
@@ -263,9 +266,9 @@ impl AzureWindow {
                 }
                 LoginState::Failed(e) => {
                     self.login = None;
-                    self.error = Some(format!(
+                    self.error = Some(trf(format!(
                         "Inloggningen misslyckades: {e}. Tryck på Logga in för att försöka igen."
-                    ));
+                    )));
                 }
                 s => self.login_state = s,
             }
@@ -323,7 +326,7 @@ impl AzureWindow {
 
         let mut intents: Vec<Intent> = Vec::new();
         let mut open = self.open;
-        egui::Window::new("Azure")
+        egui::Window::new(tr("Azure"))
             .open(&mut open)
             .collapsible(false)
             .default_width(760.0)
@@ -347,7 +350,7 @@ impl AzureWindow {
                         self.login_state = LoginState::Starting;
                         self.error = None;
                     }
-                    Err(e) => self.error = Some(format!("Kunde inte starta az: {e:#}")),
+                    Err(e) => self.error = Some(trf(format!("Kunde inte starta az: {e:#}"))),
                 },
                 Intent::CancelLogin => {
                     if let Some(j) = &mut self.login {
@@ -400,20 +403,20 @@ impl AzureWindow {
             Stage::Checking => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Kollar Azure CLI och inloggningen …");
+                    ui.label(tr("Kollar Azure CLI och inloggningen …"));
                 });
             }
             Stage::Missing => {
-                ui.label("Azure CLI (az) finns inte på den här datorn. Det behövs för att logga in och hitta dina VM:ar i Azure.");
+                ui.label(tr("Azure CLI (az) finns inte på den här datorn. Det behövs för att logga in och hitta dina VM:ar i Azure."));
                 // Microsofts installationsskript är för Debian och Ubuntu.
                 if Packages::detect() == Packages::Apt {
-                    if ui.button("Installera Azure CLI").clicked() {
+                    if ui.button(tr("Installera Azure CLI")).clicked() {
                         intents.push(Intent::Install);
                     }
                     ui.add_space(4.0);
-                    ui.label("Eller installera själv. Kopiera och kör:");
+                    ui.label(tr("Eller installera själv. Kopiera och kör:"));
                 } else {
-                    ui.label("Installera det själv:");
+                    ui.label(tr("Installera det själv:"));
                 }
                 let mut text = self.help.clone();
                 ui.add(
@@ -421,7 +424,7 @@ impl AzureWindow {
                         .desired_width(f32::INFINITY)
                         .font(egui::TextStyle::Monospace),
                 );
-                if ui.button("Jag har installerat det, kolla igen").clicked() {
+                if ui.button(tr("Jag har installerat det, kolla igen")).clicked() {
                     intents.push(Intent::Recheck);
                 }
             }
@@ -430,54 +433,56 @@ impl AzureWindow {
         }
         if let Some(e) = &self.error {
             ui.add_space(6.0);
-            ui.colored_label(Color32::from_rgb(235, 90, 90), e);
+            ui.colored_label(Color32::from_rgb(235, 90, 90), trl(e));
         }
         ui.add_space(6.0);
-        egui::CollapsingHeader::new("Hur fungerar det?").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("Hur fungerar det?")).default_open(false).show(ui, |ui| {
             ui.label(
-                "Nätlabb sätter upp en krypterad tunnel (WireGuard) från den här datorn till VM:ens publika IP-adress i Azure. \
-                 Inuti tunneln går en VXLAN-tunnel, så att Azure-VM:en hamnar på samma switch som resten av labben.",
+                tr("Nätlabb sätter upp en krypterad tunnel (WireGuard) från den här datorn till VM:ens publika IP-adress i Azure. \
+                 Inuti tunneln går en VXLAN-tunnel, så att Azure-VM:en hamnar på samma switch som resten av labben."),
             );
             ui.label(
-                "Azure-sidan ordnas med az vm run-command, så du behöver ingen SSH. Nätlabb öppnar också en UDP-port i VM:ens \
-                 nätverkssäkerhetsgrupp. Det kostar inget extra, och det fungerar både från en virtuell maskin och bakom en router (NAT).",
+                tr("Azure-sidan ordnas med az vm run-command, så du behöver ingen SSH. Nätlabb öppnar också en UDP-port i VM:ens \
+                 nätverkssäkerhetsgrupp. Det kostar inget extra, och det fungerar både från en virtuell maskin och bakom en router (NAT)."),
             );
         });
     }
 
     fn ui_login(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, intents: &mut Vec<Intent>) {
         if self.login.is_none() {
-            ui.label("Du är inte inloggad i Azure. Logga in med ditt Microsoft-konto så ser vi dina VM:ar.");
-            if ui.button("Logga in").clicked() {
+            ui.label(tr(
+                "Du är inte inloggad i Azure. Logga in med ditt Microsoft-konto så ser vi dina VM:ar.",
+            ));
+            if ui.button(tr("Logga in")).clicked() {
                 intents.push(Intent::Login);
             }
             return;
         }
         match &self.login_state {
             LoginState::Code { url, code } => {
-                ui.label(format!("Öppna {url} och skriv koden:"));
+                ui.label(trf(format!("Öppna {url} och skriv koden:")));
                 ui.label(RichText::new(code).size(32.0).monospace().strong());
                 ui.horizontal(|ui| {
-                    if ui.button("Kopiera koden").clicked() {
+                    if ui.button(tr("Kopiera koden")).clicked() {
                         ctx.copy_text(code.clone());
                     }
-                    if ui.button("Öppna sidan").clicked() {
+                    if ui.button(tr("Öppna sidan")).clicked() {
                         ctx.open_url(egui::OpenUrl::new_tab(url));
                     }
                 });
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Väntar på att du loggar in i webbläsaren …");
+                    ui.label(tr("Väntar på att du loggar in i webbläsaren …"));
                 });
             }
             _ => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Startar inloggningen …");
+                    ui.label(tr("Startar inloggningen …"));
                 });
             }
         }
-        if ui.button("Avbryt").clicked() {
+        if ui.button(tr("Avbryt")).clicked() {
             intents.push(Intent::CancelLogin);
         }
     }
@@ -486,7 +491,7 @@ impl AzureWindow {
         let acc = self.account.clone();
         if let Some(a) = &acc {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Inloggad som {} \u{2013} prenumeration", a.user));
+                ui.label(trf(format!("Inloggad som {} \u{2013} prenumeration", a.user)));
                 egui::ComboBox::from_id_salt("azure_sub")
                     .selected_text(&a.subscription_name)
                     .show_ui(ui, |ui| {
@@ -498,10 +503,10 @@ impl AzureWindow {
                             }
                         }
                     });
-                if ui.button("Uppdatera").clicked() {
+                if ui.button(tr("Uppdatera")).clicked() {
                     intents.push(Intent::Refresh);
                 }
-                if ui.button("Logga ut").clicked() {
+                if ui.button(tr("Logga ut")).clicked() {
                     intents.push(Intent::Logout);
                 }
                 if self.busy > 0 {
@@ -513,13 +518,13 @@ impl AzureWindow {
         if self.vms.is_empty() {
             if self.vms_loaded {
                 ui.label(
-                    "Inga VM:ar i den här prenumerationen. Skapa en Linux-VM i Azure-portalen (minsta storleken räcker, t.ex. B1s) \
-                     och tryck på Uppdatera.",
+                    tr("Inga VM:ar i den här prenumerationen. Skapa en Linux-VM i Azure-portalen (minsta storleken räcker, t.ex. B1s) \
+                     och tryck på Uppdatera."),
                 );
             } else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Hämtar VM:ar …");
+                    ui.label(tr("Hämtar VM:ar …"));
                 });
             }
             return;
@@ -530,7 +535,14 @@ impl AzureWindow {
             .num_columns(6)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                for h in ["Namn", "Resursgrupp", "Läge", "Publik IP", "OS", ""] {
+                for h in [
+                    tr("Namn"),
+                    tr("Resursgrupp"),
+                    tr("Läge"),
+                    tr("Publik IP"),
+                    tr("OS"),
+                    "",
+                ] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
@@ -560,12 +572,12 @@ impl AzureWindow {
                     ui.label(&vm.os_type);
                     ui.horizontal(|ui| {
                         let problem = vm.problem();
-                        let add = ui.add_enabled(vm.is_linux(), egui::Button::new("Lägg till"));
+                        let add = ui.add_enabled(vm.is_linux(), egui::Button::new(tr("Lägg till")));
                         let add = match &problem {
-                            Some(p) => add.on_hover_text(p).on_disabled_hover_text(p),
-                            None => add.on_hover_text(
+                            Some(p) => add.on_hover_text(trl(p)).on_disabled_hover_text(trl(p)),
+                            None => add.on_hover_text(tr(
                                 "Lägger VM:en i ritningen, så att du kan dra en kabel till den",
-                            ),
+                            )),
                         };
                         if add.clicked() {
                             intents.push(Intent::Add(vm.clone()));
@@ -573,10 +585,10 @@ impl AzureWindow {
                         if busy {
                             ui.spinner();
                         } else if vm.running() {
-                            if ui.button("Stoppa").clicked() {
+                            if ui.button(tr("Stoppa")).clicked() {
                                 intents.push(Intent::AskStop(k.clone()));
                             }
-                        } else if ui.button("Starta").clicked() {
+                        } else if ui.button(tr("Starta")).clicked() {
                             intents.push(Intent::Start(vm.clone()));
                         }
                     });
@@ -585,7 +597,10 @@ impl AzureWindow {
             });
         for vm in &vms {
             if let Some(p) = vm.problem() {
-                ui.colored_label(Color32::from_rgb(235, 190, 80), format!("{}: {p}", vm.name));
+                ui.colored_label(
+                    Color32::from_rgb(235, 190, 80),
+                    format!("{}: {}", vm.name, trl(&p)),
+                );
             }
         }
         if let Some(k) = self.confirm_stop.clone()
@@ -593,15 +608,15 @@ impl AzureWindow {
         {
             ui.add_space(6.0);
             ui.group(|ui| {
-                ui.label(format!(
+                ui.label(trf(format!(
                     "Stoppa {}? Det stänger av och avallokerar VM:en, så att den inte kostar något.",
                     vm.name
-                ));
+                )));
                 ui.horizontal(|ui| {
-                    if ui.button("Stoppa").clicked() {
+                    if ui.button(tr("Stoppa")).clicked() {
                         intents.push(Intent::ConfirmStop(vm.clone()));
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         intents.push(Intent::CancelStop);
                     }
                 });

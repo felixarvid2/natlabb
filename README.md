@@ -1,5 +1,7 @@
 # Nätlabb
 
+[Read in English](README.en.md)
+
 Nätlabb är ett skrivbordsprogram i Rust (egui) för Linux. Man ritar ett nät, ungefär som i Cisco Packet Tracer, men det som ritas byggs på riktigt i Linux-kärnan. Datorer och routrar är nätverksnamnrymder (network namespaces), kablar är veth-par, switchar är Linux-bryggor eller Open vSwitch, och VXLAN-tunnlar och TAP-gränssnitt för riktiga virtuella maskiner finns också. Programmet är gjort för laborationerna 01A, 01B och 02A och för Nordvik-projektet (M-1 till M-3).
 
 ![Labb 02A i Nätlabb med två värdar, två datorer och en VXLAN-tunnel](docs/skarmbild.png)
@@ -42,6 +44,18 @@ Debianpaketet byggs med `sh packaging/build-deb.sh` och hamnar i `target/debian/
 Du kan rita som vanlig användare. För att bygga nätet i Linux behöver hjälpprogrammet root. Välj **pkexec**, **sudo** eller **root** (om du redan är root) i menyn bredvid **Anslut**. I läget **Bygg direkt** körs väntande ändringar så snart du ansluter. Använd en labbdator eller en virtuell maskin.
 
 Välj **torrkörning** och klicka på **Anslut** om du vill simulera ett bygge. Du kan följa kommandona i fliken **Logg**. Simuleringen sparas bara i minnet och påverkar varken det byggda nätet eller dess bygglogg.
+
+## Språk
+
+Nätlabb finns på svenska och engelska. I fönstret väljer du under **Visa → Språk / Language**: **Som systemet**, **Svenska** eller **English**. **Som systemet** ger engelska om datorn är inställd på ett annat språk än svenska. Första gången programmet startas gäller systemets språk; den som redan har använt Nätlabb behåller svenskan.
+
+Valet sparas i `~/.config/natlabb/language.json`, så att kommandoraden talar samma språk som fönstret. Miljövariabeln `NATLABB_LANG` (`en`, `sv` eller `system`) går före det sparade valet:
+
+```
+NATLABB_LANG=en natlabb --help
+```
+
+Utan variabel och sparat val är kommandoraden på svenska. Kommandon, flaggor, JSON, exporterade filer och kommentarerna i `show running-config` är desamma på båda språken.
 
 ## Bygga ett nät
 
@@ -1900,7 +1914,7 @@ Prova med **Testa anslutningen** i fönstret eller `natlabb machines check labb.
 
 **Om en dator inte går att nå** byggs ingenting. Rivning tar bort det som går att nå och säger vad som ligger kvar. Riv igen när datorn svarar.
 
-**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller IPsec-certifikat måste ligga på samma dator. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
+**Det här går inte:** en kabel mellan datorer kan inte vara trådlös, ingå i en bond eller MLAG eller sitta på en enhet med bara ett gränssnitt. Noder som delar 802.1X, MLAG, trådlöst nät eller DNSSEC, eller som har certifikat (HTTPS eller IPsec), måste ligga på samma dator. En klient på en annan dator än webbservern litar inte på labbets CA. Den som tar emot en portspegling måste ligga på samma dator som switchen. VM:ar och Azure-enheter går bara på den här datorn. Tunneln har MTU 1450, och en urkopplad kabel märks inte i andra änden. Fångst till Wireshark eller fil fungerar bara för enheter på den här datorn (**Fånga paket** går för alla), skript, containerlab och Ansible kan inte exporteras för ett delat labb, och `natlabb speedtest`, `multicast`, `faulttest` och `kommandorad` i terminalen nekas för det (använd fönstret). Två labb med samma datorer samtidigt kan få samma VNI.
 
 ## Säkra byggen: granska, återställning och märken
 

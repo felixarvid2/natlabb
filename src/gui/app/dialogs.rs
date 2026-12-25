@@ -17,7 +17,7 @@ impl App {
                     ui.set_max_width(480.0);
                     ui.label(text);
                     ui.add_space(8.0);
-                    if ui.button("OK").clicked() {
+                    if ui.button(tr("OK")).clicked() {
                         close = true;
                     }
                 });
@@ -27,36 +27,38 @@ impl App {
         }
         // Väntar på lösenord.
         if self.connect.is_some() {
-            egui::Window::new("Ansluter")
+            egui::Window::new(tr("Ansluter"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Väntar på lösenord…");
+                        ui.label(tr("Väntar på lösenord…"));
                     });
-                    ui.weak("Skriv lösenordet i det fönster eller den terminal som öppnades.");
+                    ui.weak(tr(
+                        "Skriv lösenordet i det fönster eller den terminal som öppnades.",
+                    ));
                 });
         }
         // Spara ändringar?
         if let Some(what) = self.ask_save {
             let mut choice = None;
-            egui::Window::new("Spara ändringarna?")
+            egui::Window::new(tr("Spara ändringarna?"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label("Det finns osparade ändringar i nätet.");
+                    ui.label(tr("Det finns osparade ändringar i nätet."));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Spara").clicked() {
+                        if ui.button(tr("Spara")).clicked() {
                             choice = Some(0);
                         }
-                        if ui.button("Släng").clicked() {
+                        if ui.button(tr("Släng")).clicked() {
                             choice = Some(1);
                         }
-                        if ui.button("Avbryt").clicked() {
+                        if ui.button(tr("Avbryt")).clicked() {
                             choice = Some(2);
                         }
                     });
@@ -89,10 +91,10 @@ impl App {
         if let Some(mut fd) = self.file_dialog.take() {
             let mut outcome: Option<bool> = None;
             let title = match fd.purpose {
-                Purpose::Open => "Öppna",
-                Purpose::Save => "Spara som",
-                Purpose::Script => "Kör skript",
-                Purpose::Export => "Exportera bygg.sh och riv.sh",
+                Purpose::Open => tr("Öppna"),
+                Purpose::Save => tr("Spara som"),
+                Purpose::Script => tr("Kör skript"),
+                Purpose::Export => tr("Exportera bygg.sh och riv.sh"),
             };
             egui::Window::new(title)
                 .collapsible(false)
@@ -100,9 +102,9 @@ impl App {
                 .show(ctx, |ui| {
                     ui.set_min_width(460.0);
                     ui.label(if fd.purpose == Purpose::Export {
-                        "Mapp"
+                        tr("Mapp")
                     } else {
-                        "Sökväg"
+                        tr("Sökväg")
                     });
                     let r = ui.add(egui::TextEdit::singleline(&mut fd.path).desired_width(f32::INFINITY));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -110,16 +112,18 @@ impl App {
                     }
                     ui.add_space(6.0);
                     if fd.purpose != Purpose::Export {
-                        ui.label(format!("Filer i {}", fd.dir.display()));
+                        ui.label(trf(format!("Filer i {}", fd.dir.display())));
                     } else {
-                        ui.weak("Skripten bygg.sh och riv.sh skrivs i mappen (den skapas om den saknas).");
+                        ui.weak(tr(
+                            "Skripten bygg.sh och riv.sh skrivs i mappen (den skapas om den saknas).",
+                        ));
                     }
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         if fd.files.is_empty() {
                             ui.weak(if fd.purpose == Purpose::Script {
-                                "Inga .sh-filer hittades."
+                                tr("Inga .sh-filer hittades.")
                             } else {
-                                "Inga .json-filer hittades."
+                                tr("Inga .json-filer hittades.")
                             });
                         }
                         for f in &fd.files {
@@ -138,15 +142,15 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let ok_label = match fd.purpose {
-                            Purpose::Open => "Öppna",
-                            Purpose::Save => "Spara",
-                            Purpose::Script => "Kör",
-                            Purpose::Export => "Exportera",
+                            Purpose::Open => tr("Öppna"),
+                            Purpose::Save => tr("Spara"),
+                            Purpose::Script => tr("Kör"),
+                            Purpose::Export => tr("Exportera"),
                         };
                         if ui.button(ok_label).clicked() {
                             outcome = Some(true);
                         }
-                        if ui.button("Avbryt").clicked() {
+                        if ui.button(tr("Avbryt")).clicked() {
                             outcome = Some(false);
                         }
                     });
@@ -183,14 +187,14 @@ impl App {
         }
         // Avläsning pågår.
         if self.discover_rx.is_some() {
-            egui::Window::new("Läser in nätet")
+            egui::Window::new(tr("Läser in nätet"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Läser av namnrymder, bryggor och Open vSwitch på datorn…");
+                        ui.label(tr("Läser av namnrymder, bryggor och Open vSwitch på datorn…"));
                     });
                 });
         }
@@ -208,19 +212,21 @@ impl App {
                 ScriptKind::Bygg
             };
             let text = plan::script(src, &self.plan_opts(), kind);
-            egui::Window::new("Skript")
+            egui::Window::new(tr("Skript"))
                 .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([640.0, 480.0])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut teardown, false, "Bygg (bygg.sh)");
-                        ui.selectable_value(&mut teardown, true, "Riv (riv.sh)");
-                        if ui.button("Kopiera").clicked() {
+                        ui.selectable_value(&mut teardown, false, tr("Bygg (bygg.sh)"));
+                        ui.selectable_value(&mut teardown, true, tr("Riv (riv.sh)"));
+                        if ui.button(tr("Kopiera")).clicked() {
                             ctx.copy_text(text.clone());
                         }
                     });
-                    ui.weak("Samma kommandon som programmet kör, som ett skalskript du kan köra själv.");
+                    ui.weak(tr(
+                        "Samma kommandon som programmet kör, som ett skalskript du kan köra själv.",
+                    ));
                     egui::ScrollArea::both()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -239,64 +245,64 @@ impl App {
         if let Some(h) = self.help {
             let mut open = true;
             let title = match h {
-                Help::About => "Om Nätlabb",
-                Help::Keys => "Kortkommandon",
-                Help::Vm => "VM för vana: TAP och egen QEMU",
+                Help::About => tr("Om Nätlabb"),
+                Help::Keys => tr("Kortkommandon"),
+                Help::Vm => tr("VM för vana: TAP och egen QEMU"),
             };
             egui::Window::new(title).open(&mut open).default_width(520.0).default_pos(egui::pos2(240.0, 100.0)).show(ctx, |ui| match h {
                 Help::About => {
-                    ui.label(RichText::new("Nätlabb").strong().size(18.0));
-                    ui.label(format!("Version {}", crate::update::CURRENT));
+                    ui.label(RichText::new(tr("Nätlabb")).strong().size(18.0));
+                    ui.label(trf(format!("Version {}", crate::update::CURRENT)));
                     ui.label(
-                        "Rita ett nät som i Cisco Packet Tracer, men bygg det på riktigt i Linux: namnrymder \
+                        tr("Rita ett nät som i Cisco Packet Tracer, men bygg det på riktigt i Linux: namnrymder \
                          (ip netns), veth-par, Linuxbryggor, Open vSwitch, VXLAN och TAP-gränssnitt för riktiga \
-                         virtuella maskiner.",
+                         virtuella maskiner."),
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        "Kommandona körs som root i en hjälpprocess. Ett byggt nät finns kvar i datorn tills du \
-                         river det, även om du stänger programmet. Vill du se kommandona väljer du Nät, Visa skript.",
+                        tr("Kommandona körs som root i en hjälpprocess. Ett byggt nät finns kvar i datorn tills du \
+                         river det, även om du stänger programmet. Vill du se kommandona väljer du Nät, Visa skript."),
                     );
                 }
                 Help::Keys => {
                     egui::Grid::new("keys_grid").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                         for (k, d) in crate::actions::key_help() {
-                            ui.label(RichText::new(k).monospace());
-                            ui.label(d);
+                            ui.label(RichText::new(trl(&k)).monospace());
+                            ui.label(trl(&d));
                             ui.end_row();
                         }
                     });
                 }
                 Help::Vm => {
-                    ui.label(RichText::new("Virtuell maskin").strong());
+                    ui.label(RichText::new(tr("Virtuell maskin")).strong());
                     ui.label(
-                        "En enhet av sorten Virtuell maskin skapar ett TAP-gränssnitt när nätet byggs. Dra en kabel \
-                         från den till en switch eller en dator. TAP-namnet (t.ex. tap-vm1) ställer du in på kabeln.",
+                        tr("En enhet av sorten Virtuell maskin skapar ett TAP-gränssnitt när nätet byggs. Dra en kabel \
+                         från den till en switch eller en dator. TAP-namnet (t.ex. tap-vm1) ställer du in på kabeln."),
                     );
                     ui.add_space(4.0);
-                    ui.label(RichText::new("QEMU").strong());
+                    ui.label(RichText::new(tr("QEMU")).strong());
                     ui.label(
-                        "Ange en diskavbild och tryck på Starta VM, eller kopiera QEMU-kommandot och kör det själv. \
-                         Kommandot använder TAP-gränssnittet med `-netdev tap,ifname=...,script=no`.",
+                        tr("Ange en diskavbild och tryck på Starta VM, eller kopiera QEMU-kommandot och kör det själv. \
+                         Kommandot använder TAP-gränssnittet med `-netdev tap,ifname=...,script=no`."),
                     );
                     ui.add_space(4.0);
                     ui.label(RichText::new("libvirt").strong());
                     ui.label(
-                        "Kopiera libvirt-XML:en och klistra in den som ett <interface type='ethernet'>-block i \
-                         VM:ens XML (virsh edit). libvirt använder då det färdiga TAP-gränssnittet.",
+                        tr("Kopiera libvirt-XML:en och klistra in den som ett <interface type='ethernet'>-block i \
+                         VM:ens XML (virsh edit). libvirt använder då det färdiga TAP-gränssnittet."),
                     );
                     ui.add_space(4.0);
-                    ui.label(RichText::new("VirtualBox").strong());
+                    ui.label(RichText::new(tr("VirtualBox")).strong());
                     ui.label(
-                        "Välj Bryggat nätverkskort i VM:ens inställningar och ange TAP-gränssnittet som \
-                         \"Namn\". (Eller använd ett Befintligt gränssnitt, se nedan.)",
+                        tr("Välj Bryggat nätverkskort i VM:ens inställningar och ange TAP-gränssnittet som \
+                         \"Namn\". (Eller använd ett Befintligt gränssnitt, se nedan.)"),
                     );
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Befintligt gränssnitt").strong());
+                    ui.label(RichText::new(tr("Befintligt gränssnitt")).strong());
                     ui.label(
-                        "En enhet av sorten Befintligt gränssnitt kopplar in ett gränssnitt som redan finns på datorn \
+                        tr("En enhet av sorten Befintligt gränssnitt kopplar in ett gränssnitt som redan finns på datorn \
                          i en switch. Skriv dess namn, t.ex. virbr0, vnet0 (libvirt), vboxnet0 (VirtualBox) eller \
-                         eth1. Då kan en VM som du startat med libvirt eller VirtualBox delta i nätet du ritat.",
+                         eth1. Då kan en VM som du startat med libvirt eller VirtualBox delta i nätet du ritat."),
                     );
                 }
             });
@@ -322,7 +328,7 @@ impl App {
                     }
                 }
             }
-            egui::Window::new("Ping")
+            egui::Window::new(tr("Ping"))
                 .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .collapsible(false)
@@ -332,7 +338,7 @@ impl App {
                         .num_columns(2)
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label("Från");
+                            ui.label(tr("Från"));
                             let cur = nodes
                                 .iter()
                                 .find(|(i, _)| *i == p.node)
@@ -346,12 +352,12 @@ impl App {
                                     }
                                 });
                             ui.end_row();
-                            ui.label("Till");
+                            ui.label(tr("Till"));
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut p.dest)
                                         .desired_width(150.0)
-                                        .hint_text("adress eller namn"),
+                                        .hint_text(tr("adress eller namn")),
                                 );
                                 egui::ComboBox::from_id_salt("ping_dst")
                                     .selected_text("...")
@@ -368,17 +374,21 @@ impl App {
                                     });
                             });
                             ui.end_row();
-                            ui.label("Antal");
+                            ui.label(tr("Antal"));
                             ui.add(egui::DragValue::new(&mut p.count).range(1..=1000));
                             ui.end_row();
-                            ui.label("Storlek");
-                            ui.add(egui::DragValue::new(&mut p.size).range(0..=65000).suffix(" byte"));
+                            ui.label(tr("Storlek"));
+                            ui.add(
+                                egui::DragValue::new(&mut p.size)
+                                    .range(0..=65000)
+                                    .suffix(tr(" byte")),
+                            );
                             ui.end_row();
                         });
-                    ui.checkbox(&mut p.nofrag, "Fragmentera inte (-M do)");
+                    ui.checkbox(&mut p.nofrag, tr("Fragmentera inte (-M do)"));
                     ui.add_space(6.0);
                     if ui
-                        .add_enabled(!p.dest.trim().is_empty(), egui::Button::new("Kör"))
+                        .add_enabled(!p.dest.trim().is_empty(), egui::Button::new(tr("Kör")))
                         .clicked()
                     {
                         run = true;
@@ -429,14 +439,16 @@ impl App {
         let Some(ask) = &self.acad.ask else { return };
         let (title, text, yes) = match ask {
             AcademyAsk::Replace(_) => (
-                "Ersätt nuvarande ritning?",
-                "Övningen ersätter ritningen. Du kan ångra med Ctrl+Z. Är nätet byggt rivs det som inte finns i övningen.",
-                "Ersätt",
+                tr("Ersätt nuvarande ritning?"),
+                tr(
+                    "Övningen ersätter ritningen. Du kan ångra med Ctrl+Z. Är nätet byggt rivs det som inte finns i övningen.",
+                ),
+                tr("Ersätt"),
             ),
             AcademyAsk::Solution(..) => (
-                "Visa och tillämpa lösningen?",
-                "Lösningen görs på ritningen som ett ångra-steg (Ctrl+Z tar bort den).",
-                "Tillämpa",
+                tr("Visa och tillämpa lösningen?"),
+                tr("Lösningen görs på ritningen som ett ångra-steg (Ctrl+Z tar bort den)."),
+                tr("Tillämpa"),
             ),
         };
         let mut c = None;
@@ -452,7 +464,7 @@ impl App {
                     if ui.button(yes).clicked() {
                         c = Some(true);
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         c = Some(false);
                     }
                 });
@@ -479,9 +491,9 @@ fn risk_color(l: crate::preview::RiskLevel) -> Color32 {
 
 fn risk_badge(ui: &mut egui::Ui, l: crate::preview::RiskLevel) {
     let text = match l {
-        crate::preview::RiskLevel::Info => "Info",
-        crate::preview::RiskLevel::Warning => "Varning",
-        crate::preview::RiskLevel::Danger => "Fara",
+        crate::preview::RiskLevel::Info => tr("Info"),
+        crate::preview::RiskLevel::Warning => tr("Varning"),
+        crate::preview::RiskLevel::Danger => tr("Fara"),
     };
     egui::Frame::new()
         .fill(risk_color(l))
@@ -520,18 +532,18 @@ impl App {
         let plain = !update && !p.needs_confirmation && p.max_risk().is_none_or(|l| l <= RiskLevel::Info);
         let mut go = None;
         let max_h = (ctx.content_rect().height() - 220.0).max(180.0);
-        egui::Window::new("Granska ändringarna")
+        egui::Window::new(tr("Granska ändringarna"))
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .default_width(600.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new(p.summary()).strong());
+                ui.label(RichText::new(trl(&p.summary())).strong());
                 ui.label(if self.backend == Backend::DryRun {
-                    "Torrkörning. Datorns nätverk påverkas inte."
+                    tr("Torrkörning. Datorns nätverk påverkas inte.")
                 } else if update {
-                    "Uppdatering av det byggda nätet: bara skillnaden mot det som är byggt körs."
+                    tr("Uppdatering av det byggda nätet: bara skillnaden mot det som är byggt körs.")
                 } else {
-                    "Nytt nät: allt nedan skapas på datorn."
+                    tr("Nytt nät: allt nedan skapas på datorn.")
                 });
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
@@ -539,39 +551,39 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if !p.risks.is_empty() {
-                            ui.label(RichText::new("Risker").strong());
+                            ui.label(RichText::new(tr("Risker")).strong());
                             let mut risks: Vec<_> = p.risks.iter().collect();
                             risks.sort_by_key(|r| std::cmp::Reverse(r.level));
                             for r in risks {
                                 ui.horizontal_wrapped(|ui| {
                                     risk_badge(ui, r.level);
-                                    let l = ui.label(&r.text);
+                                    let l = ui.label(trl(&r.text));
                                     if let Some(res) = &r.resource {
-                                        l.on_hover_text(res.label());
+                                        l.on_hover_text(trl(&res.label()));
                                     }
                                 });
                             }
                             ui.add_space(4.0);
                         }
-                        ui.checkbox(&mut rv.only_risks, "Visa bara risker");
+                        ui.checkbox(&mut rv.only_risks, tr("Visa bara risker"));
                         if rv.only_risks {
                             return;
                         }
                         for (title, list, open) in [
-                            ("Skapas", &p.creates, true),
-                            ("Ändras", &p.changes, !p.changes.is_empty()),
-                            ("Tas bort", &p.deletes, !p.deletes.is_empty()),
+                            (tr("Skapas"), &p.creates, true),
+                            (tr("Ändras"), &p.changes, !p.changes.is_empty()),
+                            (tr("Tas bort"), &p.deletes, !p.deletes.is_empty()),
                         ] {
                             egui::CollapsingHeader::new(format!("{title} ({})", list.len()))
                                 .id_salt(title)
                                 .default_open(open)
                                 .show(ui, |ui| {
                                     for c in list {
-                                        ui.label(c.res.label()).on_hover_text(&c.detail);
+                                        ui.label(trl(&c.res.label())).on_hover_text(trl(&c.detail));
                                     }
                                 });
                         }
-                        egui::CollapsingHeader::new(format!("Kommandon ({})", p.commands.len()))
+                        egui::CollapsingHeader::new(trf(format!("Kommandon ({})", p.commands.len())))
                             .id_salt("cmds")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -581,7 +593,7 @@ impl App {
                                     .map(|l| l.strip_prefix("$ ").unwrap_or(l))
                                     .collect::<Vec<_>>()
                                     .join("\n");
-                                if ui.button("Kopiera").clicked() {
+                                if ui.button(tr("Kopiera")).clicked() {
                                     ui.ctx().copy_text(text.clone());
                                 }
                                 ui.add(
@@ -592,16 +604,16 @@ impl App {
                             });
                     });
                 if plain {
-                    ui.checkbox(&mut rv.dont_show_again, "Visa inte igen för vanliga byggen");
+                    ui.checkbox(&mut rv.dont_show_again, tr("Visa inte igen för vanliga byggen"));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let (label, fill) = if danger {
-                        ("Bygg ändå", Some(risk_color(RiskLevel::Danger)))
+                        (tr("Bygg ändå"), Some(risk_color(RiskLevel::Danger)))
                     } else if direct {
-                        ("Ändra", None)
+                        (tr("Ändra"), None)
                     } else {
-                        ("Bygg", None)
+                        (tr("Bygg"), None)
                     };
                     let mut b = egui::Button::new(RichText::new(label).strong());
                     if let Some(f) = fill {
@@ -610,7 +622,7 @@ impl App {
                     if ui.add(b).clicked() {
                         go = Some(true);
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         go = Some(false);
                     }
                 });
@@ -632,50 +644,50 @@ impl App {
         let created = r.created();
         let mut act = None;
         let dark = self.prefs.dark;
-        egui::Window::new("Bygget misslyckades")
+        egui::Window::new(tr("Bygget misslyckades"))
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .default_width(560.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
                     if let Some(x) = r.failures.first() {
-                        ui.label(RichText::new(format!("Steg {}: {}", x.pos.step + 1, x.step_title)).strong());
+                        ui.label(RichText::new(trf(format!("Steg {}: {}", x.pos.step + 1, x.step_title))).strong());
                         ui.label(RichText::new(format!("$ {}", plan::cmd_line(&x.argv))).monospace());
                         let e = x.stderr.trim();
-                        ui.label(RichText::new(if e.is_empty() { "(inget felmeddelande)" } else { e }).color(Color32::from_rgb(220, 90, 90)));
+                        ui.label(RichText::new(if e.is_empty() { tr("(inget felmeddelande)").into() } else { trl(e) }).color(Color32::from_rgb(220, 90, 90)));
                     }
                     ui.add_space(6.0);
                     if kept {
-                        ui.label(format!(
+                        ui.label(trf(format!(
                             "Det som hann byggas ligger kvar ({} resurser). Rätta orsaken och försök igen, eller återställ.",
                             created.len()
-                        ));
+                        )));
                     } else if r.rollback_failed.is_empty() {
                         let n = r.rolled_back.len();
                         if update && r.restored {
-                            ui.label(RichText::new("Nätet är som före ändringen.").color(green(dark)).strong());
+                            ui.label(RichText::new(tr("Nätet är som före ändringen.")).color(green(dark)).strong());
                         } else if update {
-                            ui.label(RichText::new("Nätet är som före ändringen (inget gammalt behövde återskapas).").color(green(dark)));
+                            ui.label(RichText::new(tr("Nätet är som före ändringen (inget gammalt behövde återskapas).")).color(green(dark)));
                         } else {
-                            ui.label(RichText::new(format!("Det som byggts ångrades ({n} kommandon). Inget ligger kvar.")).color(green(dark)));
+                            ui.label(RichText::new(trf(format!("Det som byggts ångrades ({n} kommandon). Inget ligger kvar."))).color(green(dark)));
                         }
                     } else {
-                        ui.label(RichText::new("Något gick inte att ångra och ligger kvar. Riv nätet för att städa.").color(amber(dark)));
+                        ui.label(RichText::new(tr("Något gick inte att ångra och ligger kvar. Riv nätet för att städa.")).color(amber(dark)));
                         for x in &r.rollback_failed {
-                            ui.label(RichText::new(format!("{} ({})", plan::cmd_line(&x.argv), x.stderr.trim())).small().monospace());
+                            ui.label(RichText::new(format!("{} ({})", plan::cmd_line(&x.argv), trl(x.stderr.trim()))).small().monospace());
                         }
                     }
                     if !created.is_empty() {
-                        egui::CollapsingHeader::new(format!("Skapades före felet och finns kvar ({})", created.len()))
+                        egui::CollapsingHeader::new(trf(format!("Skapades före felet och finns kvar ({})", created.len())))
                             .default_open(kept)
                             .show(ui, |ui| {
                                 for c in &created {
-                                    ui.label(c.label());
+                                    ui.label(trl(&c.label()));
                                 }
                             });
                     }
                     if !r.rolled_back.is_empty() {
-                        egui::CollapsingHeader::new(format!("Ångrat ({})", r.rolled_back.len()))
+                        egui::CollapsingHeader::new(trf(format!("Ångrat ({})", r.rolled_back.len())))
                             .default_open(false)
                             .show(ui, |ui| {
                                 for c in &r.rolled_back {
@@ -687,26 +699,26 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if kept {
-                        if ui.button("Försök igen").on_hover_text("Fortsätt från kommandot som föll").clicked() {
+                        if ui.button(tr("Försök igen")).on_hover_text(tr("Fortsätt från kommandot som föll")).clicked() {
                             act = Some(FailAct::Retry);
                         }
-                        if ui.button("Återställ").on_hover_text("Ångra det som byggts").clicked() {
+                        if ui.button(tr("Återställ")).on_hover_text(tr("Ångra det som byggts")).clicked() {
                             act = Some(FailAct::Rollback);
                         }
-                    } else if ui.button("Bygg om").clicked() {
+                    } else if ui.button(tr("Bygg om")).clicked() {
                         act = Some(FailAct::Rebuild);
                     }
-                    if ui.button("Visa logg").clicked() {
+                    if ui.button(tr("Visa logg")).clicked() {
                         act = Some(FailAct::Log);
                     }
                     if ui
-                        .button("Fråga AI:n")
-                        .on_hover_text("Fyller i assistentens textfält. Inget skickas förrän du trycker.")
+                        .button(tr("Fråga AI:n"))
+                        .on_hover_text(tr("Fyller i assistentens textfält. Inget skickas förrän du trycker."))
                         .clicked()
                     {
                         act = Some(FailAct::Ask);
                     }
-                    if ui.button("Stäng").clicked() {
+                    if ui.button(tr("Stäng")).clicked() {
                         act = Some(FailAct::Close);
                     }
                 });
@@ -740,29 +752,31 @@ impl App {
     fn skipped_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.tx.skipped else { return };
         let mut act = None;
-        egui::Window::new("Nätet är rivet, men något lämnades kvar")
+        egui::Window::new(tr("Nätet är rivet, men något lämnades kvar"))
             .collapsible(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .default_width(520.0)
             .show(ctx, |ui| {
-                ui.label("Det här skapades inte av Nätlabb (eller av en äldre version) och lämnas kvar:");
+                ui.label(tr(
+                    "Det här skapades inte av Nätlabb (eller av en äldre version) och lämnas kvar:",
+                ));
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for k in &d.skipped {
-                        ui.label(format!("\u{2022} {}", k.reason));
+                        ui.label(format!("\u{2022} {}", trl(&k.reason)));
                     }
                 });
                 ui.add_space(6.0);
                 if d.armed {
                     ui.label(
-                        RichText::new("Det här kan ta bort nät som inte är Nätlabbs. Är du säker?")
+                        RichText::new(tr("Det här kan ta bort nät som inte är Nätlabbs. Är du säker?"))
                             .color(risk_color(crate::preview::RiskLevel::Danger)),
                     );
                 }
                 ui.horizontal(|ui| {
                     let label = if d.armed {
-                        "Ja, riv ändå"
+                        tr("Ja, riv ändå")
                     } else {
-                        "Riv ändå (force)"
+                        tr("Riv ändå (force)")
                     };
                     if ui
                         .add(egui::Button::new(label).fill(risk_color(crate::preview::RiskLevel::Danger)))
@@ -774,7 +788,7 @@ impl App {
                             d.armed = true;
                         }
                     }
-                    if ui.button("Låt vara").clicked() {
+                    if ui.button(tr("Låt vara")).clicked() {
                         act = Some(false);
                     }
                 });
@@ -783,7 +797,7 @@ impl App {
             Some(true) => self.tx_force_teardown(),
             Some(false) => {
                 self.tx.skipped = None;
-                self.toast("Nätet är rivet. Det som inte är Nätlabbs lämnades kvar.");
+                self.toast(tr("Nätet är rivet. Det som inte är Nätlabbs lämnades kvar."));
             }
             None => {}
         }

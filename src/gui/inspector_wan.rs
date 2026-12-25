@@ -2,6 +2,7 @@
 //! byggda nätets tillstånd per länk.
 
 use super::*;
+use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
 use crate::wan::{self, PolicyRule, Uplink, Wan};
 
@@ -9,7 +10,7 @@ fn text(ui: &mut egui::Ui, value: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(value)
             .desired_width(145.0)
-            .hint_text(hint),
+            .hint_text(trl(hint).into_owned()),
     );
 }
 
@@ -19,7 +20,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
     if !n.creates_netns() || !(router || n.ns.wan.is_some() || !n.ns.policy.is_empty()) {
         return;
     }
-    heading(ui, "Internetlänkar och regler");
+    heading(ui, tr("Internetlänkar och regler"));
     links(ui, n, id, ifaces);
     ui.add_space(6.0);
     rules(ui, n, id, ifaces);
@@ -30,30 +31,30 @@ fn links(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     let mut up = None;
     if let Some(w) = &mut n.ns.wan {
         for (nr, u) in w.uplinks.iter_mut().enumerate() {
-            ui.label(RichText::new(format!("Länk {}", nr + 1)).strong());
+            ui.label(RichText::new(trf(format!("Länk {}", nr + 1))).strong());
             egui::Grid::new(("wan_link", id, nr))
                 .num_columns(2)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("Gränssnitt");
+                    ui.label(tr("Gränssnitt"));
                     dev_combo(ui, ("wan_if", id, nr), &mut u.iface, ifaces, 90.0);
                     ui.end_row();
-                    ui.label("Gateway");
+                    ui.label(tr("Gateway"));
                     text(ui, &mut u.gateway, "203.0.113.1");
                     ui.end_row();
-                    ui.label("Gateway IPv6");
+                    ui.label(tr("Gateway IPv6"));
                     text(ui, &mut u.gateway6, "(valfritt)");
                     ui.end_row();
-                    ui.label("Provmål");
+                    ui.label(tr("Provmål"));
                     text(ui, &mut u.check, "198.51.100.1");
                     ui.end_row();
                     if !u.gateway6.is_empty() {
-                        ui.label("Provmål IPv6");
+                        ui.label(tr("Provmål IPv6"));
                         text(ui, &mut u.check6, "(gatewayen)");
                         ui.end_row();
                     }
                     if w.balance {
-                        ui.label("Vikt");
+                        ui.label(tr("Vikt"));
                         ui.add(super::routing::auto(&mut u.weight, 100, "1"));
                         ui.end_row();
                     }
@@ -61,13 +62,13 @@ fn links(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
             ui.horizontal(|ui| {
                 if nr > 0
                     && ui
-                        .small_button("Upp")
-                        .on_hover_text("Föredra den här länken mer.")
+                        .small_button(tr("Upp"))
+                        .on_hover_text(tr("Föredra den här länken mer."))
                         .clicked()
                 {
                     up = Some(nr);
                 }
-                if ui.small_button("Ta bort länken").clicked() {
+                if ui.small_button(tr("Ta bort länken")).clicked() {
                     remove = Some(nr);
                 }
             });
@@ -78,27 +79,29 @@ fn links(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
         if let Some(i) = remove {
             w.uplinks.remove(i);
         }
-        ui.checkbox(&mut w.balance, "Dela lasten")
-            .on_hover_text("Annars används den första länken som svarar.");
-        ui.checkbox(&mut w.nat, "NAT ut genom länkarna");
+        ui.checkbox(&mut w.balance, tr("Dela lasten"))
+            .on_hover_text(tr("Annars används den första länken som svarar."));
+        ui.checkbox(&mut w.nat, tr("NAT ut genom länkarna"));
         egui::Grid::new(("wan_times", id))
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Provtid (s)");
+                ui.label(tr("Provtid (s)"));
                 ui.add(super::routing::auto(&mut w.interval, 60, "2"));
                 ui.end_row();
-                ui.label("Missar för nere");
+                ui.label(tr("Missar för nere"));
                 ui.add(super::routing::auto(&mut w.fail, 20, "3"));
                 ui.end_row();
-                ui.label("Svar för uppe");
+                ui.label(tr("Svar för uppe"));
                 ui.add(super::routing::auto(&mut w.recover, 20, "3"));
                 ui.end_row();
             });
     }
     if ui
-        .button("+ Lägg till internetlänk")
-        .on_hover_text("Två eller flera leverantörer med hälsokontroll och automatisk växling.")
+        .button(tr("+ Lägg till internetlänk"))
+        .on_hover_text(tr(
+            "Två eller flera leverantörer med hälsokontroll och automatisk växling.",
+        ))
         .clicked()
     {
         n.ns.forwarding = true;
@@ -117,51 +120,51 @@ fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     let links: Vec<String> = wan::uplinks(n).iter().map(|u| u.iface.clone()).collect();
     let mut remove = None;
     for (nr, r) in n.ns.policy.iter_mut().enumerate() {
-        ui.label(RichText::new(format!("Regel {}", nr + 1)).strong());
+        ui.label(RichText::new(trf(format!("Regel {}", nr + 1))).strong());
         egui::Grid::new(("policy", id, nr))
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Källa");
+                ui.label(tr("Källa"));
                 text(ui, &mut r.src, "alla");
                 ui.end_row();
-                ui.label("Mål");
+                ui.label(tr("Mål"));
                 text(ui, &mut r.dst, "alla");
                 ui.end_row();
-                ui.label("Protokoll");
-                let shown = if r.proto.is_empty() { "alla" } else { &r.proto };
+                ui.label(tr("Protokoll"));
+                let shown = if r.proto.is_empty() { tr("alla") } else { &r.proto };
                 egui::ComboBox::from_id_salt(("policy_proto", id, nr))
                     .selected_text(shown.to_string())
                     .width(90.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.proto, String::new(), "alla");
+                        ui.selectable_value(&mut r.proto, String::new(), tr("alla"));
                         for p in ["tcp", "udp", "icmp"] {
                             ui.selectable_value(&mut r.proto, p.to_string(), p);
                         }
                     });
                 ui.end_row();
                 if matches!(r.proto.as_str(), "tcp" | "udp") {
-                    ui.label("Port");
+                    ui.label(tr("Port"));
                     ui.add(super::routing::auto(&mut r.port, 65535, "alla"));
                     ui.end_row();
                 } else {
                     r.port = 0;
                 }
-                ui.label("In på");
+                ui.label(tr("In på"));
                 dev_combo(ui, ("policy_iif", id, nr), &mut r.iif, ifaces, 90.0);
                 ui.end_row();
-                ui.label("Ut genom länk");
+                ui.label(tr("Ut genom länk"));
                 dev_combo(ui, ("policy_link", id, nr), &mut r.uplink, &links, 90.0);
                 ui.end_row();
                 if r.uplink.is_empty() {
-                    ui.label("Eller nästa hopp");
+                    ui.label(tr("Eller nästa hopp"));
                     text(ui, &mut r.via, "10.0.0.1");
                     ui.end_row();
                 } else {
                     r.via.clear();
                 }
             });
-        if ui.small_button("Ta bort regeln").clicked() {
+        if ui.small_button(tr("Ta bort regeln")).clicked() {
             remove = Some(nr);
         }
     }
@@ -169,8 +172,8 @@ fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
         n.ns.policy.remove(i);
     }
     if ui
-        .button("+ Lägg till regel")
-        .on_hover_text("Välj nästa hopp efter källa, mål, port eller gränssnitt.")
+        .button(tr("+ Lägg till regel"))
+        .on_hover_text(tr("Välj nästa hopp efter källa, mål, port eller gränssnitt."))
         .clicked()
     {
         n.ns.forwarding = true;
@@ -190,12 +193,12 @@ pub(super) fn live_section(
     if wan::watch_argv(n).is_empty() {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new("Internetlänkarnas tillstånd").strong())
+    egui::CollapsingHeader::new(RichText::new(tr("Internetlänkarnas tillstånd")).strong())
         .id_salt(("wan_live", id))
         .default_open(true)
         .show(ui, |ui| {
             if !info.applied {
-                ui.weak("Bygg nätet för att se vilka länkar som svarar.");
+                ui.weak(tr("Bygg nätet för att se vilka länkar som svarar."));
                 return;
             }
             let key = format!("wan-status:{id:?}");
@@ -207,28 +210,28 @@ pub(super) fn live_section(
             let status = match info.reads.get(&key) {
                 Some(o) if o.error.is_none() => wan::parse_status(&o.text),
                 Some(_) => {
-                    ui.colored_label(yellow(ui), "Tillståndet gick inte att läsa.");
+                    ui.colored_label(yellow(ui), tr("Tillståndet gick inte att läsa."));
                     return;
                 }
                 None => {
-                    ui.weak("Läser av...");
+                    ui.weak(tr("Läser av..."));
                     return;
                 }
             };
             if status.uplinks.is_empty() {
-                ui.weak("Vakten har inte provat länkarna än.");
+                ui.weak(tr("Vakten har inte provat länkarna än."));
             }
             for u in &status.uplinks {
                 ui.horizontal(|ui| {
                     if u.up {
-                        ui.label(RichText::new("Uppe").strong());
+                        ui.label(RichText::new(tr("Uppe")).strong());
                     } else {
-                        ui.colored_label(yellow(ui), "Nere");
+                        ui.colored_label(yellow(ui), tr("Nere"));
                     }
                     ui.label(&u.iface);
                     match u.up6 {
-                        Some(true) => ui.label("IPv6 uppe"),
-                        Some(false) => ui.colored_label(yellow(ui), "IPv6 nere"),
+                        Some(true) => ui.label(tr("IPv6 uppe")),
+                        Some(false) => ui.colored_label(yellow(ui), tr("IPv6 nere")),
                         None => ui.label(""),
                     };
                 });

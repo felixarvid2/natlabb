@@ -14,7 +14,7 @@ impl App {
         match self.ft.show(ctx, topo, built, self.path.as_deref()) {
             Some(FaulttestAction::Start(req)) => {
                 if let Some((why, _)) = self.faulttest_start(req, None) {
-                    self.message("Feltestet kan inte startas", why);
+                    self.message(tr("Feltestet kan inte startas"), why);
                 }
             }
             None => {}
@@ -25,7 +25,7 @@ impl App {
     pub(super) fn faulttest_blocks(&mut self) -> bool {
         let running = self.ft.running();
         if running {
-            self.toast("Vänta tills feltestet är klart, eller avbryt det.");
+            self.toast(tr("Vänta tills feltestet är klart, eller avbryt det."));
         }
         running
     }

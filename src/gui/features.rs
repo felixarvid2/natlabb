@@ -1,6 +1,7 @@
 //! Nybörjarstöd, VM:ar och AI-styrning (MCP): välkomstfönster, guide,
 //! nedladdning och start av VM:ar, samt förfrågningar från `natlabb mcp`.
 
+use crate::i18n::{tr, trf};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,7 +106,7 @@ impl App {
         self.feat.welcome = !self.prefs.welcome_seen;
         match ControlServer::start() {
             Ok(s) => self.feat.control = Some(s),
-            Err(e) => eprintln!("natlabb: AI-styrningen startade inte: {e:#}"),
+            Err(e) => eprintln!("{}", trf(format!("natlabb: AI-styrningen startade inte: {e:#}"))),
         }
     }
 
@@ -124,13 +125,16 @@ impl App {
     /// inte stannar.
     pub(super) fn service_restart(&mut self, id: NodeId, index: usize) {
         if self.applied.is_none() {
-            self.message("Nätet är inte byggt", "Bygg nätet först, så att tjänsten finns.");
+            self.message(
+                tr("Nätet är inte byggt"),
+                tr("Bygg nätet först, så att tjänsten finns."),
+            );
             return;
         }
         let Some(exec) = self.live_exec() else {
             self.message(
-                "Inte ansluten",
-                "Tryck på Anslut i verktygsfältet och försök igen.",
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
             );
             return;
         };
@@ -138,7 +142,7 @@ impl App {
         let Some(s) = n.ns.services.get(index) else {
             return;
         };
-        let what = format!("Omstart av {}", services::describe(s));
+        let what = trf(format!("Omstart av {}", services::describe(s)));
         let (stop, start) = services::restart_argv(n, index);
         let stop = services::in_ns(n, stop);
         let start = services::in_ns(n, start);
@@ -173,20 +177,23 @@ impl App {
     /// överträdelserna och slår på porten igen. Körs i bakgrunden.
     pub(super) fn port_security_reset(&mut self, id: NodeId, ifname: String) {
         if self.applied.is_none() {
-            self.message("Nätet är inte byggt", "Bygg nätet först, så att porten finns.");
+            self.message(
+                tr("Nätet är inte byggt"),
+                tr("Bygg nätet först, så att porten finns."),
+            );
             return;
         }
         let Some(exec) = self.live_exec() else {
             self.message(
-                "Inte ansluten",
-                "Tryck på Anslut i verktygsfältet och försök igen.",
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
             );
             return;
         };
         let Some(cmds) = portsecurity::reset_argv(&self.topo, id, &ifname) else {
             return;
         };
-        let what = format!("Återställningen av {ifname}");
+        let what = trf(format!("Återställningen av {ifname}"));
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             for argv in cmds {
@@ -220,8 +227,8 @@ impl App {
         });
         for (what, r) in done {
             match r {
-                Ok(()) => self.toast(format!("{what} klar.")),
-                Err(e) => self.message(&format!("{what} misslyckades"), e),
+                Ok(()) => self.toast(trf(format!("{what} klar."))),
+                Err(e) => self.message(&trf(format!("{what} misslyckades")), e),
             }
         }
         if !self.feat.svc_ops.is_empty() {
@@ -242,7 +249,7 @@ impl App {
         }
         let packages = deps::Packages::detect();
         if packages != deps::Packages::Apt {
-            self.message("Installera programmen själv", packages.install_help(&pkgs));
+            self.message(tr("Installera programmen själv"), packages.install_help(&pkgs));
             return;
         }
         if self.exec_alive() {
@@ -271,11 +278,11 @@ impl App {
         self.refresh_missing();
         self.az_refresh();
         if ok {
-            self.toast("Paketen är installerade.");
+            self.toast(tr("Paketen är installerade."));
         } else {
             self.message(
-                "Installationen misslyckades",
-                "Se fliken Logg för felet. Kontrollera internetanslutningen och försök igen, eller installera paketen själv med apt.",
+                tr("Installationen misslyckades"),
+                tr("Se fliken Logg för felet. Kontrollera internetanslutningen och försök igen, eller installera paketen själv med apt."),
             );
         }
     }
@@ -333,14 +340,16 @@ impl App {
         for (id, r) in finished {
             self.feat.downloads.remove(&id);
             match r {
-                Some(Ok(_)) => self.toast("Avbilden är nedladdad."),
+                Some(Ok(_)) => self.toast(tr("Avbilden är nedladdad.")),
                 Some(Err(e)) => self.message(
-                    "Nedladdningen misslyckades",
-                    format!("{e:#}\n\nKontrollera internetanslutningen och tryck på Ladda ner igen."),
+                    tr("Nedladdningen misslyckades"),
+                    trf(format!(
+                        "{e:#}\n\nKontrollera internetanslutningen och tryck på Ladda ner igen."
+                    )),
                 ),
                 None => self.message(
-                    "Nedladdningen avbröts",
-                    "Tryck på Ladda ner för att försöka igen.",
+                    tr("Nedladdningen avbröts"),
+                    tr("Tryck på Ladda ner för att försöka igen."),
                 ),
             }
         }
@@ -360,7 +369,7 @@ impl App {
     fn vm_finish(&mut self, id: NodeId, ok: bool, msg: String) {
         match self.feat.vm_reply.remove(&id) {
             Some(p) => p.reply(resp(ok, msg)),
-            None if !ok => self.message("Kan inte starta VM:en", msg),
+            None if !ok => self.message(tr("Kan inte starta VM:en"), msg),
             None => self.toast(msg),
         }
     }
@@ -370,13 +379,13 @@ impl App {
             self.feat.vm_reply.insert(id, p);
         }
         let Some(node) = self.topo.node(id) else {
-            return self.vm_finish(id, false, "Enheten finns inte.".into());
+            return self.vm_finish(id, false, tr("Enheten finns inte.").into());
         };
         if node.kind != NodeKind::Vm {
-            return self.vm_finish(id, false, format!("{} är ingen virtuell maskin.", node.name));
+            return self.vm_finish(id, false, trf(format!("{} är ingen virtuell maskin.", node.name)));
         }
         if self.feat.vm_jobs.contains_key(&id) {
-            return self.vm_finish(id, true, format!("{} kör redan.", node.name));
+            return self.vm_finish(id, true, trf(format!("{} kör redan.", node.name)));
         }
         if self.feat.vm_prep.contains_key(&id) || self.feat.vm_queue.contains(&id) {
             return;
@@ -385,14 +394,15 @@ impl App {
             return self.vm_finish(
                 id,
                 false,
-                "Välj en avbild först (steg 1 i panelen till höger), eller ange en egen diskavbild.".into(),
+                tr("Välj en avbild först (steg 1 i panelen till höger), eller ange en egen diskavbild.")
+                    .into(),
             );
         }
         if self.qemu_missing() {
             return self.vm_finish(
                 id,
                 false,
-                "QEMU saknas. Tryck på Installera QEMU i panelen till höger.".into(),
+                tr("QEMU saknas. Tryck på Installera QEMU i panelen till höger.").into(),
             );
         }
         if let Some(img) = vm::find_image(&node.vm.image)
@@ -403,14 +413,14 @@ impl App {
             return self.vm_finish(
                 id,
                 false,
-                "Avbilden hämtas nu. Tryck på Starta VM igen när nedladdningen är klar.".into(),
+                tr("Avbilden hämtas nu. Tryck på Starta VM igen när nedladdningen är klar.").into(),
             );
         }
         if self.topo.links_of(id).next().is_none() {
             return self.vm_finish(
                 id,
                 false,
-                "Dra en kabel från VM:en till en switch eller dator först.".into(),
+                tr("Dra en kabel från VM:en till en switch eller dator först.").into(),
             );
         }
         let built = self
@@ -421,12 +431,12 @@ impl App {
             if self.mode == Mode::Direct {
                 self.feat.vm_queue.insert(id);
                 self.pending_since = Some(Instant::now() - Duration::from_secs(1));
-                self.toast("Bygger nätet först, sedan startar VM:en.");
+                self.toast(tr("Bygger nätet först, sedan startar VM:en."));
             } else {
                 return self.vm_finish(
                     id,
                     false,
-                    "Nätet är inte byggt än. Tryck på Bygg (F5) och starta sedan VM:en.".into(),
+                    tr("Nätet är inte byggt än. Tryck på Bygg (F5) och starta sedan VM:en.").into(),
                 );
             }
             return;
@@ -466,7 +476,7 @@ impl App {
                 self.vm_finish(
                     id,
                     false,
-                    "Det finns fel i ritningen. Rätta dem (se fliken Problem) och försök igen.".into(),
+                    tr("Det finns fel i ritningen. Rätta dem (se fliken Problem) och försök igen.").into(),
                 );
             }
         }
@@ -505,7 +515,7 @@ impl App {
             return self.vm_finish(
                 id,
                 false,
-                "Inte ansluten. Tryck på Anslut i verktygsfältet.".into(),
+                tr("Inte ansluten. Tryck på Anslut i verktygsfältet.").into(),
             );
         };
         let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
@@ -518,22 +528,22 @@ impl App {
                     c.attached = true;
                     c.job = Some(job);
                     c.lines.clear();
-                    c.print(format!("Startar {name}… Det kan ta en stund."));
+                    c.print(trf(format!("Startar {name}… Det kan ta en stund.")));
                     for l in p.login_hint.lines() {
                         c.print(l.to_string());
                     }
-                    c.print("Det du skriver här går till VM:ens serieport.");
+                    c.print(tr("Det du skriver här går till VM:ens serieport."));
                 }
             }
         } else {
             let key = self.bottom.push_log(
-                format!("VM {name}: {}", plan::cmd_line(&p.argv)),
+                trf(format!("VM {name}: {}", plan::cmd_line(&p.argv))),
                 LogStatus::Running,
             );
             self.routes.insert(job, Route::Log(key));
         }
-        self.event(format!("{name} startar. Det kan ta en stund."));
-        self.vm_finish(id, true, format!("{name} är startad."));
+        self.event(trf(format!("{name} startar. Det kan ta en stund.")));
+        self.vm_finish(id, true, trf(format!("{name} är startad.")));
     }
 
     pub(super) fn vm_stop(&mut self, id: NodeId) {
@@ -564,7 +574,7 @@ impl App {
             .map(|n| n.name.clone())
             .collect();
         if let Some(n) = new_nodes.last() {
-            self.event(format!("Lade till {n}. Nästa steg: dra en kabel till den."));
+            self.event(trf(format!("Lade till {n}. Nästa steg: dra en kabel till den.")));
         }
         let new_links: Vec<_> = self
             .topo
@@ -575,11 +585,11 @@ impl App {
             .collect();
         for l in new_links {
             let name = |id| self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
-            self.event(format!(
+            self.event(trf(format!(
                 "Kabel dragen mellan {} och {}.",
                 name(l.a.node),
                 name(l.b.node)
-            ));
+            )));
             if !self.prefs.auto_address {
                 continue;
             }
@@ -629,7 +639,7 @@ impl App {
                     }
                     _ => {}
                 }
-                self.event(format!("Kabel dragen. {nm} fick adressen {a}."));
+                self.event(trf(format!("Kabel dragen. {nm} fick adressen {a}.")));
             }
         }
     }
@@ -637,14 +647,18 @@ impl App {
     pub(super) fn auto_address_now(&mut self) {
         let descs = addressing::auto_address(&mut self.topo);
         if descs.is_empty() {
-            self.toast("Alla gränssnitt har redan adresser.");
+            self.toast(tr("Alla gränssnitt har redan adresser."));
             return;
         }
         for d in &descs {
-            self.bottom.push_log(format!("Adress: {d}"), LogStatus::Info);
+            self.bottom.push_log(trf(format!("Adress: {d}")), LogStatus::Info);
         }
-        self.toast(format!("{} adresser sattes: {}", descs.len(), descs.join(", ")));
-        self.event(format!("Satte {} adresser automatiskt.", descs.len()));
+        self.toast(trf(format!(
+            "{} adresser sattes: {}",
+            descs.len(),
+            descs.join(", ")
+        )));
+        self.event(trf(format!("Satte {} adresser automatiskt.", descs.len())));
     }
 
     // -----------------------------------------------------------------------
@@ -765,7 +779,7 @@ impl App {
                     self.event(m);
                     self.want_fit = true;
                 }
-                None => self.toast("Det här steget gör du själv. Följ texten i rutan."),
+                None => self.toast(tr("Det här steget gör du själv. Följ texten i rutan.")),
             }
         }
         if close {
@@ -778,20 +792,20 @@ impl App {
         if let Some(id) = self.feat.confirm_reset {
             let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
             let mut c = None;
-            egui::Window::new("Återställ disken?")
+            egui::Window::new(tr("Återställ disken?"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_max_width(420.0);
-                    ui.label(format!(
+                    ui.label(trf(format!(
                         "Allt som ändrats inuti {name} raderas, och VM:en startar som ny nästa gång."
-                    ));
+                    )));
                     ui.horizontal(|ui| {
-                        if ui.button("Återställ").clicked() {
+                        if ui.button(tr("Återställ")).clicked() {
                             c = Some(true);
                         }
-                        if ui.button("Avbryt").clicked() {
+                        if ui.button(tr("Avbryt")).clicked() {
                             c = Some(false);
                         }
                     });
@@ -800,8 +814,8 @@ impl App {
                 Some(true) => {
                     self.feat.confirm_reset = None;
                     match vm::reset_disk(&name) {
-                        Ok(()) => self.toast("Disken är återställd."),
-                        Err(e) => self.message("Kunde inte återställa disken", format!("{e:#}")),
+                        Ok(()) => self.toast(tr("Disken är återställd.")),
+                        Err(e) => self.message(tr("Kunde inte återställa disken"), format!("{e:#}")),
                     }
                 }
                 Some(false) => self.feat.confirm_reset = None,
@@ -820,17 +834,17 @@ impl App {
             let s = n.ns.services.get(index)?;
             let dir = crate::svcdata::dir(s, &data_lab, &n.name)?;
             let what = if crate::mail::is_mail(s) {
-                format!(
+                trf(format!(
                     "Alla brev i brevlådorna på {} tas bort, även i brevlådor som inte längre finns \
                      i listan, och breven som väntar i kön.",
                     n.name
-                )
+                ))
             } else {
-                format!(
+                trf(format!(
                     "Alla filer i utdelningarna på {} tas bort, även i utdelningar som inte längre \
                      finns i listan.",
                     n.name
-                )
+                ))
             };
             Some((dir, what))
         });
@@ -839,7 +853,7 @@ impl App {
             return;
         };
         let mut answer = None;
-        egui::Window::new("Ta bort sparade data?")
+        egui::Window::new(tr("Ta bort sparade data?"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -847,12 +861,12 @@ impl App {
                 ui.set_max_width(420.0);
                 ui.label(what);
                 ui.label(RichText::new(&dir).monospace().small());
-                ui.label("Det går inte att ångra.");
+                ui.label(tr("Det går inte att ångra."));
                 ui.horizontal(|ui| {
-                    if ui.button("Ta bort").clicked() {
+                    if ui.button(tr("Ta bort")).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Avbryt").clicked() {
+                    if ui.button(tr("Avbryt")).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -870,8 +884,8 @@ impl App {
     fn data_clear(&mut self, dir: String) {
         let Some(exec) = self.live_exec() else {
             self.message(
-                "Inte ansluten",
-                "Tryck på Anslut i verktygsfältet och försök igen.",
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
             );
             return;
         };
@@ -887,7 +901,7 @@ impl App {
             let _ = tx.send(r);
         });
         self.feat.svc_ops.push(SvcOp {
-            what: "Borttagningen av sparade data".into(),
+            what: tr("Borttagningen av sparade data").into(),
             rx,
         });
     }
@@ -897,13 +911,13 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Så kör du en VM").default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(480.0).show(ctx, |ui| {
+        egui::Window::new(tr("Så kör du en VM")).default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(480.0).show(ctx, |ui| {
             for (i, t) in [
-                "Lägg ut en Virtuell maskin från listan till vänster och dra en kabel från den till en switch.",
-                "Markera VM:en och välj en avbild i panelen till höger. Alpine rekommenderas: den får sin adress automatiskt. CirrOS är minst, men där sätter du adressen själv.",
-                "Tryck på Ladda ner. Avbilden hämtas en gång och delas av alla VM:ar av samma sort.",
-                "Ge VM:en en adress under steg 3 (Föreslå hittar en ledig). Den sätts inuti VM:en när den startar.",
-                "Tryck på Starta VM. Nätet byggs först vid behov. Konsolen öppnas längst ner: logga in med uppgifterna som visas och testa ping.",
+                tr("Lägg ut en Virtuell maskin från listan till vänster och dra en kabel från den till en switch."),
+                tr("Markera VM:en och välj en avbild i panelen till höger. Alpine rekommenderas: den får sin adress automatiskt. CirrOS är minst, men där sätter du adressen själv."),
+                tr("Tryck på Ladda ner. Avbilden hämtas en gång och delas av alla VM:ar av samma sort."),
+                tr("Ge VM:en en adress under steg 3 (Föreslå hittar en ledig). Den sätts inuti VM:en när den startar."),
+                tr("Tryck på Starta VM. Nätet byggs först vid behov. Konsolen öppnas längst ner: logga in med uppgifterna som visas och testa ping."),
             ]
             .iter()
             .enumerate()
@@ -915,7 +929,7 @@ impl App {
             }
             ui.add_space(6.0);
             if !self.feat.kvm {
-                ui.weak("Den här datorn saknar /dev/kvm, så VM:ar går långsamt (emulering).");
+                ui.weak(tr("Den här datorn saknar /dev/kvm, så VM:ar går långsamt (emulering)."));
             }
         });
         self.feat.help_vm = open;
@@ -926,53 +940,53 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Koppla en AI (MCP)").default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(520.0).show(ctx, |ui| {
-            ui.checkbox(&mut self.prefs.ai_enabled, "Låt AI-assistenter styra Nätlabb")
-                .on_hover_text("När detta är av svarar Nätlabb nej på alla förfrågningar från AI-assistenter");
+        egui::Window::new(tr("Koppla en AI (MCP)")).default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(520.0).show(ctx, |ui| {
+            ui.checkbox(&mut self.prefs.ai_enabled, tr("Låt AI-assistenter styra Nätlabb"))
+                .on_hover_text(tr("När detta är av svarar Nätlabb nej på alla förfrågningar från AI-assistenter"));
             ui.add_enabled(
                 self.prefs.ai_enabled,
-                egui::Checkbox::new(&mut self.prefs.ai_auto_apply, "Låt AI:n ändra utan att fråga"),
+                egui::Checkbox::new(&mut self.prefs.ai_auto_apply, tr("Låt AI:n ändra utan att fråga")),
             )
-            .on_hover_text("Av (rekommenderas): varje ändring visas först och görs bara om du godkänner");
+            .on_hover_text(tr("Av (rekommenderas): varje ändring visas först och görs bara om du godkänner"));
             if !self.prefs.ai_auto_apply {
-                ui.weak("AI:n analyserar och föreslår. Du godkänner ändringar innan de görs.");
+                ui.weak(tr("AI:n analyserar och föreslår. Du godkänner ändringar innan de görs."));
             } else {
-                ui.colored_label(Color32::from_rgb(230, 180, 80), "AI:n ändrar nätet direkt, utan att du godkänner varje ändring.");
+                ui.colored_label(Color32::from_rgb(230, 180, 80), tr("AI:n ändrar nätet direkt, utan att du godkänner varje ändring."));
             }
             ui.add_space(4.0);
             ui.label(
-                "En AI-assistent (t.ex. Claude) kan läsa ritningen, följa vägen för ett paket, läsa routing-, MAC- och \
+                tr("En AI-assistent (t.ex. Claude) kan läsa ritningen, följa vägen för ett paket, läsa routing-, MAC- och \
                  ARP-tabeller och köra läsande felsökning som ping och ip addr. Ändringar (lägga ut enheter, dra \
-                 kablar, sätta adresser) visas för dig först. Den kan inte köra godtyckliga kommandon.",
+                 kablar, sätta adresser) visas för dig först. Den kan inte köra godtyckliga kommandon."),
             );
             ui.add_space(4.0);
             ui.weak(
-                "Med den här kopplingen skickar Nätlabb inget till någon AI-tjänst: bara den assistent du själv kopplar in läser uppgifterna. Den inbyggda assistenten (knappen AI) är en annan sak och har egna inställningar.",
+                tr("Med den här kopplingen skickar Nätlabb inget till någon AI-tjänst: bara den assistent du själv kopplar in läser uppgifterna. Den inbyggda assistenten (knappen AI) är en annan sak och har egna inställningar."),
             );
             if self.feat.control.is_none() {
-                ui.colored_label(Color32::from_rgb(230, 180, 80), "Lyssnaren startade inte (kanske kör ett annat Nätlabb redan).");
+                ui.colored_label(Color32::from_rgb(230, 180, 80), tr("Lyssnaren startade inte (kanske kör ett annat Nätlabb redan)."));
             }
             ui.add_space(8.0);
-            ui.label(RichText::new("Claude Code").strong());
+            ui.label(RichText::new(tr("Claude Code")).strong());
             let cc = "claude mcp add natlabb -- natlabb mcp";
             ui.horizontal(|ui| {
                 ui.label(RichText::new(cc).monospace());
-                if ui.button("Kopiera").clicked() {
+                if ui.button(tr("Kopiera")).clicked() {
                     ctx.copy_text(cc.into());
                 }
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("Claude Desktop (claude_desktop_config.json)").strong());
+            ui.label(RichText::new(tr("Claude Desktop (claude_desktop_config.json)")).strong());
             let js = r#"{"mcpServers":{"natlabb":{"command":"natlabb","args":["mcp"]}}}"#;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(js).monospace());
-                if ui.button("Kopiera").clicked() {
+                if ui.button(tr("Kopiera")).clicked() {
                     ctx.copy_text(js.into());
                 }
             });
             ui.add_space(6.0);
-            ui.weak("Nätlabb måste vara öppet medan assistenten arbetar.");
-            ui.weak("Lösenord och nycklar i ritningen döljs för assistenten.");
+            ui.weak(tr("Nätlabb måste vara öppet medan assistenten arbetar."));
+            ui.weak(tr("Lösenord och nycklar i ritningen döljs för assistenten."));
         });
         self.feat.ai_win = open;
     }
@@ -1014,7 +1028,7 @@ impl App {
             match rx.try_recv() {
                 Ok(r) => p.reply(r),
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.feat.diag.push((rx, p)),
-                Err(_) => p.reply(resp(false, "Kommandot avbröts oväntat.")),
+                Err(_) => p.reply(resp(false, tr("Kommandot avbröts oväntat."))),
             }
         }
         if !self.feat.waits.is_empty() || !self.feat.diag.is_empty() {
@@ -1028,7 +1042,7 @@ impl App {
         finished: &Option<(bool, Option<(String, String)>)>,
     ) -> Option<Response> {
         if w.since.elapsed() > Duration::from_secs(180) {
-            return Some(resp(false, "Tidsgränsen gick ut innan bygget blev klart."));
+            return Some(resp(false, tr("Tidsgränsen gick ut innan bygget blev klart.")));
         }
         if !w.started {
             if self.running.is_some() {
@@ -1039,11 +1053,14 @@ impl App {
                     self.problems = validate::validate(&self.topo);
                     if validate::has_errors(&self.problems) {
                         let list: Vec<String> = self.problems.iter().map(|p| p.message.clone()).collect();
-                        return Some(resp(false, format!("Ritningen har fel: {}", list.join("; "))));
+                        return Some(resp(
+                            false,
+                            trf(format!("Ritningen har fel: {}", list.join("; "))),
+                        ));
                     }
                     if self.mode == Mode::Direct {
                         if direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo) {
-                            return Some(resp(true, "Redan byggt."));
+                            return Some(resp(true, tr("Redan byggt.")));
                         }
                         self.pending_since = Some(Instant::now() - Duration::from_secs(1));
                     } else {
@@ -1052,7 +1069,7 @@ impl App {
                 }
                 WaitKind::Teardown => {
                     if self.applied.is_none() {
-                        return Some(resp(true, "Inget var byggt."));
+                        return Some(resp(true, tr("Inget var byggt.")));
                     }
                     self.mode = Mode::Manual;
                     self.pending_since = None;
@@ -1065,7 +1082,7 @@ impl App {
         if let Some((ok, failed)) = finished {
             if !*ok {
                 let (line, out) = failed.clone().unwrap_or_default();
-                return Some(resp(false, format!("Kommandot misslyckades: {line}\n{out}")));
+                return Some(resp(false, trf(format!("Kommandot misslyckades: {line}\n{out}"))));
             }
             let more = w.kind == WaitKind::Build
                 && self.mode == Mode::Direct
@@ -1074,9 +1091,9 @@ impl App {
                 return Some(resp(
                     true,
                     if w.kind == WaitKind::Build {
-                        "Nätet är byggt."
+                        tr("Nätet är byggt.")
                     } else {
-                        "Nätet är rivet."
+                        tr("Nätet är rivet.")
                     },
                 ));
             }
@@ -1085,12 +1102,12 @@ impl App {
             if w.kind == WaitKind::Build
                 && direct::same_net(&self.applied.clone().unwrap_or_default(), &self.topo)
             {
-                return Some(resp(true, "Nätet är byggt."));
+                return Some(resp(true, tr("Nätet är byggt.")));
             }
             if !self.exec_alive() {
                 return Some(resp(
                     false,
-                    "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
+                    tr("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet."),
                 ));
             }
         }
@@ -1101,7 +1118,7 @@ impl App {
         if !self.prefs.ai_enabled {
             p.reply(resp(
                 false,
-                "AI-styrning är avstängd. Slå på den under Hjälp > Koppla en AI (MCP).",
+                tr("AI-styrning är avstängd. Slå på den under Hjälp > Koppla en AI (MCP)."),
             ));
             return;
         }
@@ -1123,17 +1140,17 @@ impl App {
     /// från den inbyggda assistenten sedan panelen godkänt den.
     pub(super) fn serve_request(&mut self, p: Pending) {
         let read = match &p.request {
-            Request::GetNetwork => Some("ritningen".to_string()),
-            Request::Check => Some("kontroll av ritningen".to_string()),
-            Request::ListMachines => Some("datorerna".to_string()),
-            Request::Speedtest { from, to, .. } => Some(format!("hastighetstest {from} till {to}")),
+            Request::GetNetwork => Some(tr("ritningen").to_string()),
+            Request::Check => Some(tr("kontroll av ritningen").to_string()),
+            Request::ListMachines => Some(tr("datorerna").to_string()),
+            Request::Speedtest { from, to, .. } => Some(trf(format!("hastighetstest {from} till {to}"))),
             Request::Multicast { from, to, .. } => {
-                Some(format!("multicast från {from} till {}", to.join(", ")))
+                Some(trf(format!("multicast från {from} till {}", to.join(", "))))
             }
-            Request::Diagnose { device, command } => Some(format!("{command} i {device}")),
-            Request::AzureStatus => Some("Azure-status".to_string()),
-            Request::AzureListVms { .. } => Some("Azure-VM:ar".to_string()),
-            Request::ListContainers { .. } => Some("containrar".to_string()),
+            Request::Diagnose { device, command } => Some(trf(format!("{command} i {device}"))),
+            Request::AzureStatus => Some(tr("Azure-status").to_string()),
+            Request::AzureListVms { .. } => Some(tr("Azure-VM:ar").to_string()),
+            Request::ListContainers { .. } => Some(tr("containrar").to_string()),
             _ => None,
         };
         if let Some(r) = read {
@@ -1177,7 +1194,7 @@ impl App {
                 p.reply(Response {
                     ok,
                     message: if list.is_empty() {
-                        "Inga problem.".into()
+                        tr("Inga problem.").into()
                     } else {
                         list.join("; ")
                     },
@@ -1195,7 +1212,7 @@ impl App {
             | Request::SnapshotRestore { .. } => self.snapshot_request(p),
             Request::Grade => {
                 if self.acad.win.exam_active() {
-                    return p.reply(resp(false, "Rättningen är avstängd under provet."));
+                    return p.reply(resp(false, tr("Rättningen är avstängd under provet.")));
                 }
                 p.reply(crate::assistant::tutor::grade(
                     &self.acad.win.exercise(),
@@ -1231,12 +1248,12 @@ impl App {
                     Err(m) => return p.reply(resp(false, m)),
                 };
                 let Some(applied) = &self.applied else {
-                    return p.reply(resp(false, "Nätet är inte byggt än."));
+                    return p.reply(resp(false, tr("Nätet är inte byggt än.")));
                 };
                 let Some(node) = applied.nodes.iter().find(|n| n.name == device) else {
                     return p.reply(resp(
                         false,
-                        format!("Enheten {device} finns inte i det byggda nätet."),
+                        trf(format!("Enheten {device} finns inte i det byggda nätet.")),
                     ));
                 };
                 let ns = applied.node_ns(node.id);
@@ -1244,13 +1261,13 @@ impl App {
                 if ns.is_none() && argv.first().is_some_and(|c| c == "curl") {
                     return p.reply(resp(
                         false,
-                        "curl får bara köras i en enhet med egen namnrymd, inte på datorn själv.",
+                        tr("curl får bara köras i en enhet med egen namnrymd, inte på datorn själv."),
                     ));
                 }
                 let Some(exec) = self.live_exec() else {
                     return p.reply(resp(
                         false,
-                        "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
+                        tr("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet."),
                     ));
                 };
                 let mut full: Vec<String> = Vec::new();
@@ -1275,24 +1292,24 @@ impl App {
             Request::Multicast { from, to, options } => self.multicast_request(from, to, options, p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
-                    return p.reply(resp(false, "Nätet är inte byggt än."));
+                    return p.reply(resp(false, tr("Nätet är inte byggt än.")));
                 };
                 let Some(id) = applied.nodes.iter().find(|n| n.name == device).map(|n| n.id) else {
                     return p.reply(resp(
                         false,
-                        format!("Switchen {device} finns inte i det byggda nätet."),
+                        trf(format!("Switchen {device} finns inte i det byggda nätet.")),
                     ));
                 };
                 let Some(cmds) = portsecurity::reset_argv(applied, id, &iface) else {
                     return p.reply(resp(
                         false,
-                        format!("{iface} är ingen port security-port i {device}."),
+                        trf(format!("{iface} är ingen port security-port i {device}.")),
                     ));
                 };
                 let Some(exec) = self.live_exec() else {
                     return p.reply(resp(
                         false,
-                        "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
+                        tr("Nätlabb är inte anslutet för root. Tryck på Anslut i programmet."),
                     ));
                 };
                 let (tx, rx) = channel();
@@ -1310,7 +1327,10 @@ impl App {
                             return;
                         }
                     }
-                    let _ = tx.send(resp(true, format!("Porten {iface} i {device} är återställd.")));
+                    let _ = tx.send(resp(
+                        true,
+                        trf(format!("Porten {iface} i {device} är återställd.")),
+                    ));
                 });
                 self.feat.diag.push((rx, p));
             }
@@ -1330,11 +1350,12 @@ impl App {
                         })
                     });
                     let message = match (&installed, &acc) {
-                        (false, _) => "az (Azure CLI) är inte installerat.".to_string(),
+                        (false, _) => tr("az (Azure CLI) är inte installerat.").to_string(),
                         (_, None) => {
-                            "az är installerat men ingen är inloggad. Logga in under Nät, Azure.".to_string()
+                            tr("az är installerat men ingen är inloggad. Logga in under Nät, Azure.")
+                                .to_string()
                         }
-                        (_, Some(a)) => format!("Inloggad som {} ({}).", a.user, a.subscription_name),
+                        (_, Some(a)) => trf(format!("Inloggad som {} ({}).", a.user, a.subscription_name)),
                     };
                     let _ = tx.send(Response {
                         ok: true,
@@ -1365,7 +1386,7 @@ impl App {
                                 .collect();
                             Response {
                                 ok: true,
-                                message: format!("{} VM:ar.", data.len()),
+                                message: trf(format!("{} VM:ar.", data.len())),
                                 data: serde_json::json!(data),
                             }
                         }
@@ -1384,7 +1405,7 @@ impl App {
                 let id = self.topo.nodes.iter().find(|n| n.name == device).map(|n| n.id);
                 match id {
                     Some(id) => self.vm_start(id, Some(p)),
-                    None => p.reply(resp(false, format!("Enheten {device} finns inte."))),
+                    None => p.reply(resp(false, trf(format!("Enheten {device} finns inte.")))),
                 }
             }
         }
@@ -1418,66 +1439,69 @@ impl App {
         let name = |id: NodeId| self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
         match self.canvas.tool {
             Tool::Cable => match self.canvas.cable_from {
-                Some(f) => format!("Välj den andra änden av kabeln från {}. Esc avbryter.", name(f)),
-                None => "Klicka på två enheter för att dra en kabel. Esc avbryter.".into(),
+                Some(f) => trf(format!(
+                    "Välj den andra änden av kabeln från {}. Esc avbryter.",
+                    name(f)
+                )),
+                None => tr("Klicka på två enheter för att dra en kabel. Esc avbryter.").into(),
             },
-            Tool::Place(k) => format!(
+            Tool::Place(k) => trf(format!(
                 "Placera {} med ett klick. Håll Skift för flera. Esc avbryter.",
                 k.label()
-            ),
-            Tool::PlaceAppliance(a) => format!(
+            )),
+            Tool::PlaceAppliance(a) => trf(format!(
                 "Placera {} med ett klick. Håll Skift för flera. Esc avbryter.",
                 a.label()
-            ),
+            )),
             Tool::Select => {
                 if self.topo.nodes.is_empty() {
-                    return "Du hittar färdiga labbar under Arkiv / Mallar.".into();
+                    return tr("Du hittar färdiga labbar under Arkiv / Mallar.").into();
                 }
                 if let Selection::Node(n) = self.canvas.selection {
                     let nm = name(n);
                     if self.topo.links_of(n).next().is_none() {
-                        return format!(
+                        return trf(format!(
                             "Dra en kabel: välj verktyget Kabel, klicka på {nm} och sedan på en annan enhet."
-                        );
+                        ));
                     }
                     if let Some(a) = self.topo.node(n).filter(|x| x.kind == NodeKind::Azure) {
                         if a.azure.connected() {
                             return match a.azure.addrs.first() {
-                                Some(ad) => format!(
+                                Some(ad) => trf(format!(
                                     "{nm} är ansluten. Dubbelklicka på en dator och pinga {}.",
                                     ad.split('/').next().unwrap_or(ad)
-                                ),
-                                None => format!(
+                                )),
+                                None => trf(format!(
                                     "{nm} är ansluten. Ge den en adress under steg 3 så kan du pinga den."
-                                ),
+                                )),
                             };
                         }
-                        return "Följ stegen i panelen till höger: logga in, välj VM, ge adress och tryck på Anslut.".into();
+                        return tr("Följ stegen i panelen till höger: logga in, välj VM, ge adress och tryck på Anslut.").into();
                     }
                     if let Some(v) = self.topo.node(n).filter(|x| x.kind == NodeKind::Vm) {
                         if self.feat.run_set.contains(&n) {
-                            return format!(
+                            return trf(format!(
                                 "{nm} kör. Skriv i konsolen längst ner, eller tryck på Stoppa i panelen till höger."
-                            );
+                            ));
                         }
                         if v.vm.image.is_empty() && v.vm.disk.trim().is_empty() && !v.vm.netboot {
-                            return "Välj avbild i panelen till höger och tryck på Starta VM.".into();
+                            return tr("Välj avbild i panelen till höger och tryck på Starta VM.").into();
                         }
-                        return "Tryck på Starta VM i panelen till höger.".into();
+                        return tr("Tryck på Starta VM i panelen till höger.").into();
                     }
-                    return format!("Dubbelklicka på {nm} för att öppna en konsol.");
+                    return trf(format!("Dubbelklicka på {nm} för att öppna en konsol."));
                 }
                 if self.topo.links.is_empty() {
-                    return "Välj verktyget Kabel och koppla ihop enheterna.".into();
+                    return tr("Välj verktyget Kabel och koppla ihop enheterna.").into();
                 }
                 if self.mode == Mode::Manual {
-                    "Tryck på Bygg (F5) när du är klar.".into()
+                    tr("Tryck på Bygg (F5) när du är klar.").into()
                 } else if self.backend == Backend::DryRun {
-                    "Torrkörning ändrar inte datorns nätverk.".into()
+                    tr("Torrkörning ändrar inte datorns nätverk.").into()
                 } else if !self.exec_alive() && self.pending_since.is_some() {
-                    "När du ansluter byggs väntande ändringar direkt.".into()
+                    tr("När du ansluter byggs väntande ändringar direkt.").into()
                 } else {
-                    "Dra för att flytta enheter. Högerklicka för fler val.".into()
+                    tr("Dra för att flytta enheter. Högerklicka för fler val.").into()
                 }
             }
         }
@@ -1488,16 +1512,16 @@ impl App {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Visa allt")
-                    .on_hover_text("Anpassa hela nätet till ritytan")
+                    .button(tr("Visa allt"))
+                    .on_hover_text(tr("Anpassa hela nätet till ritytan"))
                     .clicked()
                 {
                     self.want_fit = true;
                 }
-                let plus = ui.button("+").on_hover_text("Zooma in");
+                let plus = ui.button("+").on_hover_text(tr("Zooma in"));
                 let percent = format!("{:.0} %", self.canvas.zoom * 100.0);
-                let reset = ui.button(percent).on_hover_text("Återställ till 100 %");
-                let minus = ui.button("−").on_hover_text("Zooma ut");
+                let reset = ui.button(percent).on_hover_text(tr("Återställ till 100 %"));
+                let minus = ui.button("−").on_hover_text(tr("Zooma ut"));
                 let factor = if plus.clicked() {
                     1.2
                 } else if minus.clicked() {
@@ -1548,7 +1572,7 @@ impl App {
         for id in ids {
             self.feat.vm_jobs.remove(&id);
             let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
-            self.event(format!("{name} har stoppat."));
+            self.event(trf(format!("{name} har stoppat.")));
         }
     }
 }
@@ -1557,40 +1581,42 @@ impl App {
 pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
     match k {
         NodeKind::Pc => (
-            "en vanlig dator",
-            "En dator med eget nätverk. Ge den en adress och testa ping mellan datorer",
+            tr("en vanlig dator"),
+            tr("En dator med eget nätverk. Ge den en adress och testa ping mellan datorer"),
         ),
         NodeKind::Router => (
-            "kopplar ihop nät",
-            "En router skickar trafik mellan olika nät (olika adressområden)",
+            tr("kopplar ihop nät"),
+            tr("En router skickar trafik mellan olika nät (olika adressområden)"),
         ),
         NodeKind::Switch => (
-            "kopplar ihop datorer",
-            "En switch kopplar ihop flera enheter i samma nät, med VLAN på portarna. Börja här",
+            tr("kopplar ihop datorer"),
+            tr("En switch kopplar ihop flera enheter i samma nät, med VLAN på portarna. Börja här"),
         ),
         NodeKind::OvsSwitch => (
-            "switch med VLAN",
-            "En switch med fler funktioner, bland annat VLAN och VXLAN",
+            tr("switch med VLAN"),
+            tr("En switch med fler funktioner, bland annat VLAN och VXLAN"),
         ),
         NodeKind::Host => (
-            "din egen dator",
-            "Representerar datorn du sitter vid, så att nätet kan nå den",
+            tr("din egen dator"),
+            tr("Representerar datorn du sitter vid, så att nätet kan nå den"),
         ),
         NodeKind::Vm => (
-            "riktig virtuell dator",
-            "En virtuell maskin med eget operativsystem (kräver QEMU)",
+            tr("riktig virtuell dator"),
+            tr("En virtuell maskin med eget operativsystem (kräver QEMU)"),
         ),
         NodeKind::Azure => (
-            "VM i Microsoft Azure",
-            "En VM i Azure som kopplas in genom en tunnel (kräver az)",
+            tr("VM i Microsoft Azure"),
+            tr("En VM i Azure som kopplas in genom en tunnel (kräver az)"),
         ),
         NodeKind::Container => (
-            "Docker eller Podman",
-            "En Docker- eller Podman-container som kopplas in i nätet. Den får egna adresser som en dator",
+            tr("Docker eller Podman"),
+            tr(
+                "En Docker- eller Podman-container som kopplas in i nätet. Den får egna adresser som en dator",
+            ),
         ),
         NodeKind::External => (
-            "befintligt nätkort",
-            "Kopplar in ett nätkort som redan finns på datorn",
+            tr("befintligt nätkort"),
+            tr("Kopplar in ett nätkort som redan finns på datorn"),
         ),
     }
 }

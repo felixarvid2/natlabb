@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 use super::{Env, Mode, PoolDraft, Reply, ifname};
 use crate::control::{self, Edit};
 use crate::frr::{self, BgpNeighbor, OspfIface, RipIface};
+use crate::i18n::trl;
 use crate::model::{DhcpServer, Iface, Mirror, MirrorDirection, MirrorSource, Route, SubIface, VlanMode};
 
 type R = Result<Reply, String>;
 
 fn text(s: impl Into<String>) -> R {
-    Ok(Reply::Text(s.into()))
+    Ok(Reply::Text(trl(&s.into()).into_owned()))
 }
 
 fn edit(v: Value) -> Result<Edit, String> {

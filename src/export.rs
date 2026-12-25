@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use crate::addressing;
+use crate::i18n::tr;
 use crate::layout;
 use crate::model::{Endpoint, Link, Node, NodeId, NodeKind, Topology, VlanMode, Vxlan};
 use crate::overview::{self, GroupKind};
@@ -358,15 +359,20 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         .filter(|k| t.nodes.iter().any(|n| n.kind == **k))
         .map(|k| Leg::Kind(*k))
         .collect();
-    legend.push(Leg::Line("Kabel", 2.5, None, p.link));
+    legend.push(Leg::Line(tr("Kabel"), 2.5, None, p.link));
     if has_trunk {
-        legend.push(Leg::Line("Trunk", 5.0, None, p.trunk));
+        legend.push(Leg::Line(tr("Trunk"), 5.0, None, p.trunk));
     }
     if has_tunnel {
-        legend.push(Leg::Line("Tunnel (VXLAN, WireGuard)", 2.5, Some("7 5"), p.tunnel));
+        legend.push(Leg::Line(
+            tr("Tunnel (VXLAN, WireGuard)"),
+            2.5,
+            Some("7 5"),
+            p.tunnel,
+        ));
     }
     if has_down {
-        legend.push(Leg::Line("Gränssnitt nere", 2.5, Some("3 3"), p.down));
+        legend.push(Leg::Line(tr("Gränssnitt nere"), 2.5, Some("3 3"), p.down));
     }
     if groups.iter().any(|g| g.kind == GroupKind::Subnet) {
         legend.push(Leg::Hull(false));
@@ -410,10 +416,11 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
     if t.nodes.is_empty() {
         let _ = writeln!(
             o,
-            r#"<text x="{}" y="{}" font-size="14" text-anchor="middle" fill="{}">Tom topologi</text>"#,
+            r#"<text x="{}" y="{}" font-size="14" text-anchor="middle" fill="{}">{}</text>"#,
             width / 2.0,
             title_h + graph_h / 2.0,
-            p.sub
+            p.sub,
+            tr("Tom topologi")
         );
     }
 
@@ -550,11 +557,11 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         };
         // Mot två switchar: mitt mellan enheten och de två.
         let (a, mut b) = (pos(na), pos(nb));
-        let mut label = g.mode.label().to_string();
+        let mut label = tr(g.mode.label()).to_string();
         if let Some(second) = g.second.and_then(|n| t.node(n)) {
             let c = pos(second);
             b = ((b.0 + c.0) / 2.0, (b.1 + c.1) / 2.0);
-            label.push_str(", två switchar");
+            label.push_str(tr(", två switchar"));
         }
         let _ = writeln!(
             labels,
@@ -655,7 +662,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
                     cx + 40.0,
                     cy + 4.0,
                     p.text,
-                    xml_escape(k.label())
+                    xml_escape(tr(k.label()))
                 );
             }
             Leg::Line(label, w, dash, color) => {
@@ -681,7 +688,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
                     cx + 40.0,
                     cy + 4.0,
                     p.text,
-                    if *vlan { "VLAN" } else { "Nät (subnät)" }
+                    tr(if *vlan { "VLAN" } else { "Nät (subnät)" })
                 );
             }
         }

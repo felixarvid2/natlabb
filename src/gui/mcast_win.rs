@@ -1,6 +1,7 @@
 //! Fönstret "Prova multicast": välj sändare, mottagare, grupp, takt och tid,
 //! och se vad varje mottagare fick. Testet körs på en egen tråd.
 
+use crate::i18n::{tr, trl};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -77,7 +78,7 @@ impl App {
             s.from = nodes.first().cloned();
         }
         s.to.retain(|t| nodes.contains(t) && Some(t) != s.from.as_ref());
-        egui::Window::new("Prova multicast")
+        egui::Window::new(tr("Prova multicast"))
             .open(&mut open)
             .default_width(360.0)
             .default_pos(egui::pos2(240.0, 100.0))
@@ -87,7 +88,7 @@ impl App {
                         .num_columns(2)
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label("Sändare:");
+                            ui.label(tr("Sändare:"));
                             egui::ComboBox::from_id_salt("mc_from")
                                 .selected_text(s.from.clone().unwrap_or_default())
                                 .show_ui(ui, |ui| {
@@ -96,19 +97,19 @@ impl App {
                                     }
                                 });
                             ui.end_row();
-                            ui.label("Grupp:");
+                            ui.label(tr("Grupp:"));
                             ui.add(egui::TextEdit::singleline(&mut s.options.group).desired_width(145.0));
                             ui.end_row();
-                            ui.label("Paket per sekund:");
+                            ui.label(tr("Paket per sekund:"));
                             ui.add(egui::DragValue::new(&mut s.options.pps).range(1..=stream::PPS_MAX));
                             ui.end_row();
-                            ui.label("Sekunder:");
+                            ui.label(tr("Sekunder:"));
                             ui.add(
                                 egui::DragValue::new(&mut s.options.seconds).range(1..=stream::SECONDS_MAX),
                             );
                             ui.end_row();
                         });
-                    ui.label("Mottagare:");
+                    ui.label(tr("Mottagare:"));
                     ui.horizontal_wrapped(|ui| {
                         for n in nodes.iter().filter(|n| Some(*n) != s.from.as_ref()) {
                             let mut on = s.to.contains(n);
@@ -124,23 +125,23 @@ impl App {
                 if running {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Sänder och tar emot...");
-                        if ui.button("Avbryt").clicked() {
+                        ui.label(tr("Sänder och tar emot..."));
+                        if ui.button(tr("Avbryt")).clicked() {
                             s.cancel.store(true, Ordering::SeqCst);
                         }
                     });
                 } else {
                     let ready = s.from.is_some() && !s.to.is_empty();
-                    start = ui.add_enabled(ready, egui::Button::new("Starta")).clicked();
+                    start = ui.add_enabled(ready, egui::Button::new(tr("Starta"))).clicked();
                 }
                 match &s.result {
                     Some(Ok(r)) => {
                         for l in r.lines() {
-                            ui.label(RichText::new(l));
+                            ui.label(RichText::new(trl(&l)));
                         }
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(ui.visuals().warn_fg_color, e);
+                        ui.colored_label(ui.visuals().warn_fg_color, trl(e));
                     }
                     None => {}
                 }
@@ -153,7 +154,7 @@ impl App {
 
     fn multicast_start(&mut self) {
         let (Some(applied), Some(exec)) = (self.applied.clone(), self.live_exec()) else {
-            self.mcast.result = Some(Err("Bygg nätet och tryck på Anslut (root) först.".into()));
+            self.mcast.result = Some(Err(tr("Bygg nätet och tryck på Anslut (root) först.").into()));
             return;
         };
         let Some(from) = self.mcast.from.clone() else {
@@ -175,12 +176,12 @@ impl App {
             data: serde_json::Value::Null,
         };
         let Some(applied) = self.applied.clone() else {
-            return p.reply(fail("Nätet är inte byggt än."));
+            return p.reply(fail(tr("Nätet är inte byggt än.")));
         };
         let Some(exec) = self.live_exec() else {
-            return p.reply(fail(
+            return p.reply(fail(tr(
                 "Nätlabb är inte anslutet för root. Tryck på Anslut i programmet.",
-            ));
+            )));
         };
         let (tx, rx) = channel();
         let (answer_tx, answer_rx) = channel();

@@ -2233,7 +2233,7 @@ fn lab_pki(rest: &[String]) -> R {
         return Err(bad());
     };
     let gws: usize = count.parse().ok().filter(|c| *c <= 1000).ok_or_else(bad)?;
-    if n != crate::webcert::PKI_NAME || args.len() <= gws * 3 || (args.len() - gws * 3) % 3 != 0 {
+    if n != crate::webcert::PKI_NAME || args.len() <= gws * 3 || !(args.len() - gws * 3).is_multiple_of(3) {
         return Err(bad());
     }
     let (gw, web) = args.split_at(gws * 3);

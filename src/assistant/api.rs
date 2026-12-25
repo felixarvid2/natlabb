@@ -29,7 +29,21 @@ pub struct Config {
     pub key: Option<String>,
 }
 
+/// Systeminstruktionen. När programmet är på engelska ska även svaren vara det.
 fn system_prompt(tools: &Tools) -> String {
+    let base = base_prompt(tools);
+    if crate::i18n::english() {
+        format!("{base}\n\n{ENGLISH}")
+    } else {
+        base
+    }
+}
+
+const ENGLISH: &str = "The program is set to English. Reply in English unless the user writes in another \
+language, and use the English names of buttons and menus. This replaces what is said above about Swedish. \
+Values such as tillåt, neka and avvisa keep their Swedish spelling in tool arguments.";
+
+fn base_prompt(tools: &Tools) -> String {
     if tools.is_tutor() {
         return super::tutor::INSTRUCTIONS.into();
     }

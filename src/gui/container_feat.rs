@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::container::{self, ContainerInfo};
+use crate::i18n::{tr, trf, trl};
 use crate::model::{ContainerConfig, Engine};
 
 type Listing = Result<Vec<ContainerInfo>, String>;
@@ -50,11 +51,11 @@ fn hint(engine: Engine, err: &str) -> String {
         || e.contains("inte tillåtet")
         || e.contains("kunde inte starta");
     if missing {
-        "Installera docker.io eller podman.".into()
+        tr("Installera docker.io eller podman.").into()
     } else if engine == Engine::Docker {
-        "Starta tjänsten: sudo systemctl start docker".into()
+        tr("Starta tjänsten: sudo systemctl start docker").into()
     } else {
-        "Kontrollera att podman fungerar: sudo podman ps".into()
+        tr("Kontrollera att podman fungerar: sudo podman ps").into()
     }
 }
 
@@ -76,7 +77,7 @@ impl App {
         let Some(exec) = self.live_exec() else {
             self.ct.lists.insert(
                 engine,
-                Err("Inte ansluten. Tryck på Anslut i verktygsfältet och försök igen.".into()),
+                Err(tr("Inte ansluten. Tryck på Anslut i verktygsfältet och försök igen.").into()),
             );
             return;
         };
@@ -97,8 +98,8 @@ impl App {
     fn ct_op(&mut self, what: String, argv: Vec<String>) {
         let Some(exec) = self.live_exec() else {
             self.message(
-                "Inte ansluten",
-                "Tryck på Anslut i verktygsfältet och försök igen.",
+                tr("Inte ansluten"),
+                tr("Tryck på Anslut i verktygsfältet och försök igen."),
             );
             return;
         };
@@ -117,14 +118,14 @@ impl App {
     pub(super) fn ct_start(&mut self, id: NodeId) {
         if let Some(n) = self.topo.node(id) {
             let (name, argv) = (n.container_name().to_string(), container::start_argv(n));
-            self.ct_op(format!("Start av {name}"), argv);
+            self.ct_op(trf(format!("Start av {name}")), argv);
         }
     }
 
     pub(super) fn ct_stop(&mut self, id: NodeId) {
         if let Some(n) = self.topo.node(id) {
             let (name, argv) = (n.container_name().to_string(), container::stop_argv(n));
-            self.ct_op(format!("Stopp av {name}"), argv);
+            self.ct_op(trf(format!("Stopp av {name}")), argv);
         }
     }
 
@@ -144,7 +145,7 @@ impl App {
     fn ct_fetch_logs(&mut self, win: usize) {
         let Some(exec) = self.live_exec() else {
             if let Some(w) = self.ct.logs.get_mut(win) {
-                w.error = Some("Inte ansluten. Tryck på Anslut i verktygsfältet.".into());
+                w.error = Some(tr("Inte ansluten. Tryck på Anslut i verktygsfältet.").into());
             }
             return;
         };
@@ -183,7 +184,7 @@ impl App {
                 self.ct.logs.push(LogWin {
                     id: self.ct.next_id,
                     node: id,
-                    title: format!("Loggar: {name}"),
+                    title: trf(format!("Loggar: {name}")),
                     text: String::new(),
                     error: None,
                     rx: None,
@@ -205,7 +206,7 @@ impl App {
         let Some(exec) = self.live_exec() else {
             p.reply(reply(
                 false,
-                "Inte ansluten. Anslut hjälpprocessen först.".into(),
+                tr("Inte ansluten. Anslut hjälpprocessen först.").into(),
                 serde_json::Value::Null,
             ));
             return;
@@ -226,9 +227,9 @@ impl App {
             let r = if all.is_empty() && !errors.is_empty() {
                 reply(false, errors.join("; "), serde_json::Value::Null)
             } else {
-                let mut m = format!("{} containrar.", all.len());
+                let mut m = trf(format!("{} containrar.", all.len()));
                 if !errors.is_empty() {
-                    m.push_str(&format!(" Fel: {}", errors.join("; ")));
+                    m.push_str(&trf(format!(" Fel: {}", errors.join("; "))));
                 }
                 reply(true, m, container::list_json(&all))
             };
@@ -260,10 +261,10 @@ impl App {
         }
         self.canvas.selection = Selection::Node(id);
         self.last_edit = None;
-        self.toast(format!(
+        self.toast(trf(format!(
             "La till {label}. Dra en kabel till en switch{}.",
-            if existing { "" } else { " och bygg nätet" }
-        ));
+            if existing { "" } else { tr(" och bygg nätet") }
+        )));
     }
 
     /// Bakgrundssvar: listor, start/stopp och loggar.
@@ -296,8 +297,8 @@ impl App {
         });
         for (what, r) in done {
             match r {
-                Ok(_) => self.toast(format!("{what} klart.")),
-                Err(e) => self.message(&format!("{what} misslyckades"), e),
+                Ok(_) => self.toast(trf(format!("{what} klart."))),
+                Err(e) => self.message(&trf(format!("{what} misslyckades")), e),
             }
         }
         for w in &mut self.ct.logs {
@@ -342,7 +343,7 @@ impl App {
             .map(|n| (n.container.engine, n.container_name().to_string()))
             .collect();
         let mut new_engine = engine;
-        egui::Window::new("Containrar")
+        egui::Window::new(tr("Containrar"))
             .open(&mut open)
             .collapsible(false)
             .default_width(640.0)
@@ -353,16 +354,16 @@ impl App {
                     .max_height(ctx.content_rect().height() - 120.0)
                     .show(ui, |ui| {
                         ui.weak(
-                            "Docker- och Podman-containrar kopplas in i nätet som egna enheter. \
-                             Listorna hämtas som root.",
+                            tr("Docker- och Podman-containrar kopplas in i nätet som egna enheter. \
+                             Listorna hämtas som root."),
                         );
                         ui.horizontal(|ui| {
                             for e in Engine::ALL {
-                                ui.selectable_value(&mut new_engine, e, e.label());
+                                ui.selectable_value(&mut new_engine, e, tr(e.label()));
                             }
                             ui.add_space(8.0);
                             let loading = self.ct.loading.contains_key(&engine);
-                            if ui.add_enabled(!loading, egui::Button::new("Uppdatera")).clicked() {
+                            if ui.add_enabled(!loading, egui::Button::new(tr("Uppdatera"))).clicked() {
                                 refresh = true;
                             }
                             if loading {
@@ -372,14 +373,14 @@ impl App {
                         ui.add_space(4.0);
                         match self.ct.lists.get(&engine) {
                             None => {
-                                ui.weak("Hämtar...");
+                                ui.weak(tr("Hämtar..."));
                             }
                             Some(Err(e)) => {
-                                ui.colored_label(red(ui.visuals().dark_mode), format!("{} svarar inte: {e}", engine.label()));
+                                ui.colored_label(red(ui.visuals().dark_mode), trf(format!("{} svarar inte: {e}", tr(engine.label()))));
                                 ui.label(hint(engine, e));
                             }
                             Some(Ok(list)) if list.is_empty() => {
-                                ui.weak(format!("Inga containrar hos {}.", engine.label()));
+                                ui.weak(trf(format!("Inga containrar hos {}.", engine.label())));
                             }
                             Some(Ok(list)) => {
                                 egui::Grid::new(("ct_list", engine))
@@ -387,7 +388,7 @@ impl App {
                                     .striped(true)
                                     .spacing([12.0, 4.0])
                                     .show(ui, |ui| {
-                                        for h in ["Namn", "Avbild", "Läge", "Ursprung", ""] {
+                                        for h in [tr("Namn"), tr("Avbild"), tr("Läge"), tr("Ursprung"), ""] {
                                             ui.label(RichText::new(h).weak().small());
                                         }
                                         ui.end_row();
@@ -395,23 +396,23 @@ impl App {
                                             ui.label(RichText::new(&c.name).strong());
                                             ui.label(&c.image);
                                             let (txt, col) = if c.running() {
-                                                ("körs", Color32::from_rgb(80, 200, 110))
+                                                (tr("körs"), Color32::from_rgb(80, 200, 110))
                                             } else {
                                                 (c.state.as_str(), Color32::GRAY)
                                             };
                                             ui.colored_label(col, txt);
                                             ui.label(if c.natlabb.is_some() {
-                                                "skapad av Nätlabb"
+                                                tr("skapad av Nätlabb")
                                             } else {
                                                 ""
                                             });
                                             let here = in_lab.iter().any(|(e, n)| *e == engine && *n == c.name);
                                             if here {
-                                                ui.weak("finns i labbet");
+                                                ui.weak(tr("finns i labbet"));
                                             } else if ui
-                                                .button("Lägg till i labbet")
+                                                .button(tr("Lägg till i labbet"))
                                                 .on_hover_text(
-                                                    "Kopplas bara in och ut. Nätlabb tar aldrig bort containern.",
+                                                    tr("Kopplas bara in och ut. Nätlabb tar aldrig bort containern."),
                                                 )
                                                 .clicked()
                                             {
@@ -429,11 +430,11 @@ impl App {
                             }
                         }
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Ny container från avbild").strong());
+                        ui.label(RichText::new(tr("Ny container från avbild")).strong());
                         ui.separator();
                         ui.weak(
-                            "Nätlabb startar containern med --network none när du bygger och tar bort den \
-                             när du river nätet. Avbilden hämtas om den saknas.",
+                            tr("Nätlabb startar containern med --network none när du bygger och tar bort den \
+                             när du river nätet. Avbilden hämtas om den saknas."),
                         );
                         egui::Grid::new("ct_catalog")
                             .num_columns(3)
@@ -441,8 +442,8 @@ impl App {
                             .show(ui, |ui| {
                                 for (image, desc) in container::CATALOG {
                                     ui.label(RichText::new(*image).monospace());
-                                    ui.label(*desc);
-                                    if ui.button("Lägg till").clicked() {
+                                    ui.label(tr(desc));
+                                    if ui.button(tr("Lägg till")).clicked() {
                                         add = Some(ContainerConfig {
                                             engine,
                                             image: (*image).to_string(),
@@ -470,25 +471,25 @@ impl App {
         let mut refetch: Option<usize> = None;
         for (i, w) in self.ct.logs.iter_mut().enumerate() {
             let mut open = w.open;
-            egui::Window::new(w.title.clone())
+            egui::Window::new(trl(&w.title).into_owned())
                 .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([640.0, 380.0])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(w.rx.is_none(), egui::Button::new("Uppdatera"))
+                            .add_enabled(w.rx.is_none(), egui::Button::new(tr("Uppdatera")))
                             .clicked()
                         {
                             refetch = Some(i);
                         }
-                        ui.weak("De senaste 200 raderna");
+                        ui.weak(tr("De senaste 200 raderna"));
                         if w.rx.is_some() {
                             ui.spinner();
                         }
                     });
                     if let Some(e) = &w.error {
-                        ui.colored_label(red(ui.visuals().dark_mode), e);
+                        ui.colored_label(red(ui.visuals().dark_mode), trl(e));
                     }
                     egui::ScrollArea::both()
                         .id_salt(("ct_log_scroll", w.id))
@@ -496,7 +497,7 @@ impl App {
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             if w.text.is_empty() && w.rx.is_none() && w.error.is_none() {
-                                ui.weak("Loggen är tom.");
+                                ui.weak(tr("Loggen är tom."));
                             }
                             ui.add(egui::Label::new(RichText::new(&w.text).monospace()).extend());
                         });

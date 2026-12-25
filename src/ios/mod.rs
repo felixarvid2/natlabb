@@ -12,6 +12,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
 
 use crate::control::{self, Edit};
+use crate::i18n::{tr, trf, trl};
 use crate::model::{Node, NodeId, NodeKind, Topology};
 
 mod config;
@@ -86,9 +87,11 @@ impl Fail {
 
     /// Felet med markören, där raden skrevs efter `indent` tecken prompt.
     pub fn render(&self, indent: usize) -> String {
+        // Översätts här, där felet visas: `msg` är alltid svenska.
+        let msg = trl(&self.msg);
         match self.col {
-            Some(c) => format!("{}^\n{}", " ".repeat(indent + c), self.msg),
-            None => self.msg.clone(),
+            Some(c) => format!("{}^\n{msg}", " ".repeat(indent + c)),
+            None => msg.into_owned(),
         }
     }
 }
@@ -594,7 +597,7 @@ impl Session {
     /// Hjälpen för raden före ett `?`.
     pub fn help(&self, ctx: Context<'_>, line: &str) -> String {
         let Some(kind) = ctx.topo.node(self.node).map(|n| n.kind) else {
-            return "% Enheten finns inte längre i ritningen.".into();
+            return tr("% Enheten finns inte längre i ritningen.").into();
         };
         let mut tokens = tokenize(line);
         let partial = if line.is_empty() || line.ends_with(char::is_whitespace) {
@@ -614,7 +617,7 @@ impl Session {
             (self.mode.bit(), &tokens[..])
         };
         let Ok((cands, _)) = narrow(available(bit, kind), rest) else {
-            return "% Ogiltig inmatning.".into();
+            return tr("% Ogiltig inmatning.").into();
         };
         let n = rest.len();
         let mut next: BTreeMap<&str, Vec<&Cmd>> = BTreeMap::new();
@@ -627,7 +630,7 @@ impl Session {
         }
         let done = partial.is_empty() && finished(&cands, n).is_some();
         if next.is_empty() && !done {
-            return "% Inget passar här.".into();
+            return tr("% Inget passar här.").into();
         }
         // En rad utan mellanslag före `?` räknar upp orden som börjar så.
         if !partial.is_empty() {
@@ -641,7 +644,7 @@ impl Session {
                     .or_else(|| table::word_help(word))
                     .filter(|_| word.starts_with('<') || !same)
                     .unwrap_or_else(|| if same { cmds[0].help } else { "" });
-                format!("  {word:<18} {help}").trim_end().to_string()
+                format!("  {word:<18} {}", tr(help)).trim_end().to_string()
             })
             .collect();
         if done {
@@ -704,7 +707,7 @@ fn wrong_place(kind: NodeKind, bit: u16, tokens: &[Token]) -> Option<String> {
 pub fn apply(t: &Topology, edits: &[Edit], note: &str) -> Result<(Topology, String), String> {
     let mut new = t.clone();
     for e in edits {
-        control::apply_edit(&mut new, e).map_err(|e| format!("% {e:#}"))?;
+        control::apply_edit(&mut new, e).map_err(|e| trl(&format!("% {e:#}")).into_owned())?;
     }
     let before: BTreeSet<String> = crate::validate::validate(t)
         .into_iter()
@@ -712,11 +715,11 @@ pub fn apply(t: &Topology, edits: &[Edit], note: &str) -> Result<(Topology, Stri
         .collect();
     let mut out: Vec<String> = Vec::new();
     if !note.is_empty() {
-        out.push(note.to_string());
+        out.push(trl(note).into_owned());
     }
     for p in crate::validate::validate(&new) {
         if !before.contains(&p.message) {
-            out.push(format!("%Obs: {}", p.message));
+            out.push(trf(format!("%Obs: {}", p.message)));
         }
     }
     Ok((new, out.join("\n")))
@@ -731,7 +734,7 @@ pub fn masked(line: &str) -> String {
         && i + 1 < words.len()
     {
         words.truncate(i + 1);
-        words.push("[dold]");
+        words.push(tr("[dold]"));
     }
     words.join(" ")
 }

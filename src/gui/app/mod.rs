@@ -20,6 +20,7 @@ use crate::capture;
 use crate::discover::{self, Discovered};
 use crate::exec::{Backend, Event, Executor};
 use crate::helper::JobId;
+use crate::i18n::{self, Language, tr, trf, trl};
 use crate::model::{LinkId, NodeId, NodeKind, Topology};
 use crate::plan::{self, Plan, PlanOptions, ScriptKind};
 use crate::status::{self, StatusMap};

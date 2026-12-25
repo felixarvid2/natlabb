@@ -1,6 +1,7 @@
 //! Azure i huvudfönstret: inloggningsstatus, VM-lista, Anslut/Koppla från,
 //! tunnelns hälsa och hjälpfönstret. Själva Azure-fönstret ligger i azure_win.rs.
 
+use crate::i18n::{tr, trf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::azure_win::{AzureAction, AzureWindow};
@@ -192,10 +193,10 @@ impl App {
         self.canvas.selection = Selection::Node(id);
         self.last_edit = None;
         self.want_fit = true;
-        self.event(format!("Dra en kabel från {name} till en switch."));
-        self.toast(format!(
+        self.event(trf(format!("Dra en kabel från {name} till en switch.")));
+        self.toast(trf(format!(
             "La till {name}. Dra en kabel från {name} till en switch."
-        ));
+        )));
     }
 
     // -----------------------------------------------------------------------
@@ -223,10 +224,10 @@ impl App {
             let _ = t2.send(AzMsg::Line(l.to_string()));
         };
         let title = match kind {
-            JobKind::Connect => format!("Azure: ansluter {name} ({})", cfg.vm_name),
-            JobKind::Disconnect => format!("Azure: kopplar från {name}"),
-            JobKind::Start => format!("Azure: startar {}", cfg.vm_name),
-            JobKind::Stop => format!("Azure: stoppar {}", cfg.vm_name),
+            JobKind::Connect => trf(format!("Azure: ansluter {name} ({})", cfg.vm_name)),
+            JobKind::Disconnect => trf(format!("Azure: kopplar från {name}")),
+            JobKind::Start => trf(format!("Azure: startar {}", cfg.vm_name)),
+            JobKind::Stop => trf(format!("Azure: stoppar {}", cfg.vm_name)),
         };
         let log_key = self.bottom.push_log(title, LogStatus::Running);
         std::thread::spawn(move || {
@@ -250,7 +251,7 @@ impl App {
                 }
             }));
             if run.is_err() {
-                let _ = tx.send(AzMsg::Finished(Err("az gick inte att köra".into())));
+                let _ = tx.send(AzMsg::Finished(Err(tr("az gick inte att köra").into())));
             }
         });
         self.az.busy.insert(id, label.to_string());
@@ -275,79 +276,87 @@ impl App {
         };
         let id = self.topo.nodes.iter().find(|n| n.name == device).map(|n| n.id);
         let Some(id) = id else {
-            return reply(p, false, format!("Enheten {device} finns inte."));
+            return reply(p, false, trf(format!("Enheten {device} finns inte.")));
         };
         if self.topo.node(id).is_some_and(|n| n.kind != NodeKind::Azure) {
-            return reply(p, false, format!("{device} är ingen Azure-VM."));
+            return reply(p, false, trf(format!("{device} är ingen Azure-VM.")));
         }
         let cfg = self.az_node_cfg(id).unwrap_or_default();
         if !cfg.chosen() {
             return reply(
                 p,
                 false,
-                format!("{device} har ingen VM vald. Sätt azure_vm med natlabb_edit (set_device) först."),
+                trf(format!(
+                    "{device} har ingen VM vald. Sätt azure_vm med natlabb_edit (set_device) först."
+                )),
             );
         }
         if self.az.busy.contains_key(&id) {
             return reply(
                 p,
                 false,
-                format!("{device} håller redan på med något. Försök igen om en stund."),
+                trf(format!(
+                    "{device} håller redan på med något. Försök igen om en stund."
+                )),
             );
         }
         if what == "connect" {
             if self.wg_missing() {
-                return reply(p, false, "WireGuard saknas på datorn. Installera det under Azure-fönstret eller i panelen och försök igen.".into());
+                return reply(p, false, tr("WireGuard saknas på datorn. Installera det under Azure-fönstret eller i panelen och försök igen.").into());
             }
             if self.topo.links_of(id).next().is_none() {
                 return reply(
                     p,
                     false,
-                    format!("Dra en kabel från {device} till en switch först."),
+                    trf(format!("Dra en kabel från {device} till en switch först.")),
                 );
             }
         }
         let (kind, label) = match what {
-            "connect" => (JobKind::Connect, "Ansluter (AI)…"),
-            "disconnect" => (JobKind::Disconnect, "Kopplar från (AI)…"),
-            "start" => (JobKind::Start, "Startar VM:en i Azure (AI)…"),
-            _ => (JobKind::Stop, "Stoppar VM:en i Azure (AI)…"),
+            "connect" => (JobKind::Connect, tr("Ansluter (AI)…")),
+            "disconnect" => (JobKind::Disconnect, tr("Kopplar från (AI)…")),
+            "start" => (JobKind::Start, tr("Startar VM:en i Azure (AI)…")),
+            _ => (JobKind::Stop, tr("Stoppar VM:en i Azure (AI)…")),
         };
         if self.az_job_start(id, kind, label) {
             self.az.replies.push((id, p));
         } else {
-            reply(p, false, "Kunde inte starta jobbet.".into());
+            reply(p, false, tr("Kunde inte starta jobbet.").into());
         }
     }
 
     pub(super) fn az_connect(&mut self, id: NodeId) {
         if self.wg_missing() {
             self.message(
-                "WireGuard saknas",
-                "Tunneln behöver WireGuard. Tryck på Installera WireGuard i panelen till höger och försök igen.",
+                tr("WireGuard saknas"),
+                tr("Tunneln behöver WireGuard. Tryck på Installera WireGuard i panelen till höger och försök igen."),
             );
             return;
         }
         if self.topo.links_of(id).next().is_none() {
             self.message(
-                "Dra en kabel först",
-                "Dra en kabel från Azure-VM:en till en switch (eller en dator) innan du ansluter. Då vet programmet var tunneln ska sitta.",
+                tr("Dra en kabel först"),
+                tr("Dra en kabel från Azure-VM:en till en switch (eller en dator) innan du ansluter. Då vet programmet var tunneln ska sitta."),
             );
             return;
         }
-        self.az_job_start(id, JobKind::Connect, "Ansluter… det tar någon minut");
+        self.az_job_start(id, JobKind::Connect, tr("Ansluter… det tar någon minut"));
     }
 
     pub(super) fn az_disconnect(&mut self, id: NodeId) {
-        self.az_job_start(id, JobKind::Disconnect, "Kopplar från…");
+        self.az_job_start(id, JobKind::Disconnect, tr("Kopplar från…"));
     }
 
     pub(super) fn az_start_vm(&mut self, id: NodeId) {
-        self.az_job_start(id, JobKind::Start, "Startar VM:en i Azure… det tar någon minut");
+        self.az_job_start(
+            id,
+            JobKind::Start,
+            tr("Startar VM:en i Azure… det tar någon minut"),
+        );
     }
 
     pub(super) fn az_stop_vm(&mut self, id: NodeId) {
-        self.az_job_start(id, JobKind::Stop, "Stoppar VM:en i Azure…");
+        self.az_job_start(id, JobKind::Stop, tr("Stoppar VM:en i Azure…"));
     }
 
     fn az_job_done(&mut self, job: AzJob, msg: AzMsg) {
@@ -375,11 +384,13 @@ impl App {
                     }
                     self.az.hs.remove(&id);
                     self.az.tunnel.remove(&id);
-                    self.event(format!("{name} är förberedd i Azure. Tunneln byggs nu."));
+                    self.event(trf(format!("{name} är förberedd i Azure. Tunneln byggs nu.")));
                     if self.mode == Mode::Manual {
-                        self.toast("Azure-sidan är klar. Tryck på Bygg (F5) för att bygga tunneln.");
+                        self.toast(tr(
+                            "Azure-sidan är klar. Tryck på Bygg (F5) för att bygga tunneln.",
+                        ));
                     } else {
-                        self.toast("Azure-sidan är klar. Tunneln byggs.");
+                        self.toast(tr("Azure-sidan är klar. Tunneln byggs."));
                     }
                 }
             }
@@ -387,8 +398,8 @@ impl App {
                 outcome = (false, e.clone());
                 set_status(self, false, Some(e.clone()));
                 self.message(
-                    "Det gick inte att ansluta",
-                    format!("{e}\n\nKontrollera att du är inloggad (Nät, Azure), att VM:en är igång och att den har en publik adress. Se fliken Logg för detaljer."),
+                    tr("Det gick inte att ansluta"),
+                    trf(format!("{e}\n\nKontrollera att du är inloggad (Nät, Azure), att VM:en är igång och att den har en publik adress. Se fliken Logg för detaljer.")),
                 );
             }
             (JobKind::Disconnect, AzMsg::Finished(r)) => {
@@ -404,17 +415,17 @@ impl App {
                 match r {
                     Ok(()) => {
                         set_status(self, true, None);
-                        self.toast("Frånkopplad.");
+                        self.toast(tr("Frånkopplad."));
                     }
                     Err(e) => {
                         outcome = (
                             true,
-                            format!("Frånkopplad här, men Azure-sidan städades inte: {e}"),
+                            trf(format!("Frånkopplad här, men Azure-sidan städades inte: {e}")),
                         );
                         set_status(self, false, Some(e.clone()));
                         self.message(
-                            "Frånkopplad här, men Azure-sidan städades inte",
-                            format!("{e}\n\nTunneln på den här datorn är borta. Om VM:en var avstängd tas resten bort nästa gång du ansluter."),
+                            tr("Frånkopplad här, men Azure-sidan städades inte"),
+                            trf(format!("{e}\n\nTunneln på den här datorn är borta. Om VM:en var avstängd tas resten bort nästa gång du ansluter.")),
                         );
                     }
                 }
@@ -424,15 +435,15 @@ impl App {
                     Ok(()) => {
                         set_status(self, true, None);
                         self.toast(if job.kind == JobKind::Start {
-                            "VM:en i Azure är startad."
+                            tr("VM:en i Azure är startad.")
                         } else {
-                            "VM:en i Azure är stoppad."
+                            tr("VM:en i Azure är stoppad.")
                         });
                     }
                     Err(e) => {
                         outcome = (false, e.clone());
                         set_status(self, false, Some(e.clone()));
-                        self.message("Azure-kommandot misslyckades", e);
+                        self.message(tr("Azure-kommandot misslyckades"), e);
                     }
                 }
                 self.az.vms_loaded = false;
@@ -453,10 +464,10 @@ impl App {
         for p in waiting {
             let (ok, m) = outcome.clone();
             let done_msg = match job.kind {
-                JobKind::Connect => format!("{name} är ansluten i Azure och tunneln byggs."),
-                JobKind::Disconnect => format!("{name} är frånkopplad."),
-                JobKind::Start => format!("VM:en för {name} är startad i Azure."),
-                JobKind::Stop => format!("VM:en för {name} är stoppad i Azure."),
+                JobKind::Connect => trf(format!("{name} är ansluten i Azure och tunneln byggs.")),
+                JobKind::Disconnect => trf(format!("{name} är frånkopplad.")),
+                JobKind::Start => trf(format!("VM:en för {name} är startad i Azure.")),
+                JobKind::Stop => trf(format!("VM:en för {name} är stoppad i Azure.")),
             };
             if ok && job.kind == JobKind::Connect {
                 self.ai_wait_build(p, done_msg);
@@ -546,7 +557,7 @@ impl App {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
-                        done = Some(AzMsg::Finished(Err("az avslutades oväntat".into())));
+                        done = Some(AzMsg::Finished(Err(tr("az avslutades oväntat").into())));
                         break;
                     }
                 }
@@ -655,13 +666,13 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Så kopplar du in Azure").default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(500.0).show(ctx, |ui| {
+        egui::Window::new(tr("Så kopplar du in Azure")).default_pos(egui::pos2(240.0, 100.0)).open(&mut open).default_width(500.0).show(ctx, |ui| {
             for (i, t) in [
-                "Installera az (Azure CLI). Tryck på Azure i verktygsfältet så erbjuder fönstret att installera det åt dig.",
-                "Logga in: fönstret visar en kod och en webbadress. Öppna adressen i en webbläsare, skriv koden och logga in med ditt Azure-konto.",
-                "Lägg till VM:en: välj den i listan och tryck på Lägg till i ritningen. Den dyker upp som en blå moln-enhet.",
-                "Dra en kabel från Azure-enheten till en switch och tryck på Föreslå för en adress i samma nät som resten av labben.",
-                "Tryck på Anslut i panelen till höger. Programmet förbereder VM:en och bygger tunneln. Därefter kan du öppna en konsol på en dator och pinga Azure-VM:ens adress.",
+                tr("Installera az (Azure CLI). Tryck på Azure i verktygsfältet så erbjuder fönstret att installera det åt dig."),
+                tr("Logga in: fönstret visar en kod och en webbadress. Öppna adressen i en webbläsare, skriv koden och logga in med ditt Azure-konto."),
+                tr("Lägg till VM:en: välj den i listan och tryck på Lägg till i ritningen. Den dyker upp som en blå moln-enhet."),
+                tr("Dra en kabel från Azure-enheten till en switch och tryck på Föreslå för en adress i samma nät som resten av labben."),
+                tr("Tryck på Anslut i panelen till höger. Programmet förbereder VM:en och bygger tunneln. Därefter kan du öppna en konsol på en dator och pinga Azure-VM:ens adress."),
             ]
             .iter()
             .enumerate()
@@ -672,10 +683,10 @@ impl App {
                 });
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("Bra att veta").strong());
-            ui.label("VM:en måste vara en Linux-VM med publik IP-adress. Tunneln kostar inget extra i Azure.");
-            ui.label("Det fungerar även från en VM eller bakom NAT, eftersom den här datorn alltid är den som ringer upp.");
-            ui.label("Stäng av Azure-VM:en när du är klar (Stoppa i panelen), så att den inte kostar pengar.");
+            ui.label(RichText::new(tr("Bra att veta")).strong());
+            ui.label(tr("VM:en måste vara en Linux-VM med publik IP-adress. Tunneln kostar inget extra i Azure."));
+            ui.label(tr("Det fungerar även från en VM eller bakom NAT, eftersom den här datorn alltid är den som ringer upp."));
+            ui.label(tr("Stäng av Azure-VM:en när du är klar (Stoppa i panelen), så att den inte kostar pengar."));
         });
         self.az.help = open;
     }

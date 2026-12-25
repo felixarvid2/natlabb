@@ -26,7 +26,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.message("Kunde inte spara", format!("{e:#}"));
+                self.message(tr("Kunde inte spara"), format!("{e:#}"));
                 false
             }
         }
@@ -35,7 +35,10 @@ impl App {
     pub(super) fn load_from(&mut self, path: PathBuf) {
         match Topology::load(&path) {
             Ok(t) => self.replace_confirm(t, Some(path)),
-            Err(e) => self.message("Kunde inte öppna filen", format!("{}\n\n{e:#}", path.display())),
+            Err(e) => self.message(
+                tr("Kunde inte öppna filen"),
+                format!("{}\n\n{e:#}", path.display()),
+            ),
         }
     }
 
@@ -57,7 +60,7 @@ impl App {
     pub(super) fn request(&mut self, what: After) {
         // Under ett prov får ritningen inte bytas ut: mallarna är facit.
         if !matches!(what, After::Quit) && self.acad.win.exam_active() {
-            self.toast("Avsluta eller avbryt provet först.");
+            self.toast(tr("Avsluta eller avbryt provet först."));
             return;
         }
         if self.dirty {
@@ -73,7 +76,7 @@ impl App {
             After::Open => self.open_file_dialog(false, None),
             After::Template(i) => {
                 if let Some(t) = templates::all().get(i) {
-                    let topo = (t.build)();
+                    let topo = crate::gui::localized((t.build)());
                     self.replace_confirm(topo, None);
                 }
             }
@@ -154,7 +157,7 @@ impl App {
         use std::os::unix::fs::PermissionsExt;
         let opts = self.plan_opts();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.message("Kunde inte skapa mappen", format!("{}\n\n{e}", dir.display()));
+            self.message(tr("Kunde inte skapa mappen"), format!("{}\n\n{e}", dir.display()));
             return;
         }
         self.prefs.last_script_dir = Some(dir.clone());
@@ -167,12 +170,18 @@ impl App {
             match r {
                 Ok(()) => {
                     self.bottom
-                        .push_log(format!("Skrev {}", p.display()), LogStatus::Ok);
+                        .push_log(trf(format!("Skrev {}", p.display())), LogStatus::Ok);
                 }
-                Err(e) => self.message("Kunde inte skriva skriptet", format!("{}\n\n{e}", p.display())),
+                Err(e) => self.message(
+                    tr("Kunde inte skriva skriptet"),
+                    format!("{}\n\n{e}", p.display()),
+                ),
             }
         }
-        self.toast(format!("Exporterade bygg.sh och riv.sh till {}.", dir.display()));
+        self.toast(trf(format!(
+            "Exporterade bygg.sh och riv.sh till {}.",
+            dir.display()
+        )));
     }
 
     // -----------------------------------------------------------------------
@@ -181,8 +190,8 @@ impl App {
     pub(super) fn run_script(&mut self, path: PathBuf) {
         if self.script_job.is_some() {
             self.message(
-                "Ett skript körs redan",
-                "Vänta tills det är klart, eller tryck på Avbryt i fliken Skript.",
+                tr("Ett skript körs redan"),
+                tr("Vänta tills det är klart, eller tryck på Avbryt i fliken Skript."),
             );
             return;
         }
@@ -213,7 +222,7 @@ impl App {
 
     pub(super) fn load_from_computer(&mut self) {
         if self.acad.win.exam_active() {
-            self.toast("Avsluta eller avbryt provet först.");
+            self.toast(tr("Avsluta eller avbryt provet först."));
             return;
         }
         if self.discover_rx.is_some() {
@@ -259,7 +268,7 @@ impl App {
                     self.adopt(d);
                 }
             }
-            Err(e) => self.message("Kunde inte läsa in nätet", format!("{e:#}")),
+            Err(e) => self.message(tr("Kunde inte läsa in nätet"), format!("{e:#}")),
         }
     }
 
@@ -275,18 +284,18 @@ impl App {
         self.activity.clear();
         self.prev_counters.clear();
         for n in &d.notes {
-            self.bottom.push_log(n.clone(), LogStatus::Info);
+            self.bottom.push_log(trl(n).into_owned(), LogStatus::Info);
         }
         if d.notes.is_empty() {
-            self.toast("Nätet lästes in från datorn.");
+            self.toast(tr("Nätet lästes in från datorn."));
         } else {
             self.bottom.tab = Tab::Log;
             self.message(
-                "Nätet lästes in",
-                format!(
+                tr("Nätet lästes in"),
+                trf(format!(
                     "Följande kunde inte tolkas eller hoppades över:\n\n{}",
                     d.notes.join("\n")
-                ),
+                )),
             );
         }
     }

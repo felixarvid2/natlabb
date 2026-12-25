@@ -6,15 +6,15 @@ use super::*;
 impl App {
     pub(super) fn console_argv(&self, node: NodeId, input: &str) -> Result<Vec<String>, String> {
         let Some(applied) = &self.applied else {
-            return Err("Nätet är inte byggt än. Tryck på Bygg (F5) och försök igen.".into());
+            return Err(tr("Nätet är inte byggt än. Tryck på Bygg (F5) och försök igen.").into());
         };
         if !self.exec_alive() {
-            return Err("Inte ansluten. Tryck på Anslut i verktygsfältet.".into());
+            return Err(tr("Inte ansluten. Tryck på Anslut i verktygsfältet.").into());
         }
         if applied.node(node).is_none() {
-            return Err("Enheten fanns inte när nätet byggdes. Bygg om nätet.".into());
+            return Err(tr("Enheten fanns inte när nätet byggdes. Bygg om nätet.").into());
         }
-        let argv = shell_words::split(input).map_err(|e| format!("Fel i kommandot: {e}"))?;
+        let argv = shell_words::split(input).map_err(|e| trf(format!("Fel i kommandot: {e}")))?;
         if argv.is_empty() {
             return Err(String::new());
         }
@@ -77,9 +77,9 @@ impl App {
         if let Some(c) = self.bottom.capture_mut(id) {
             c.job = spawned;
             if !applied {
-                c.print("Nätet är inte byggt än. Bygg det och tryck på Start.");
+                c.print(tr("Nätet är inte byggt än. Bygg det och tryck på Start."));
             } else if spawned.is_none() {
-                c.print("Inte ansluten. Tryck på Anslut i verktygsfältet.");
+                c.print(tr("Inte ansluten. Tryck på Anslut i verktygsfältet."));
             } else {
                 c.print(format!("$ {}", plan::cmd_line(&argv)));
             }
@@ -93,7 +93,10 @@ impl App {
         let (e1, e2) = if single { (peer, own) } else { (own, peer) };
         let node = e1.node;
         let Some(p) = self.topo.placement(e1, e2) else {
-            self.message("Kan inte fånga här", "Kabelns ände har inget eget gränssnitt.");
+            self.message(
+                tr("Kan inte fånga här"),
+                tr("Kabelns ände har inget eget gränssnitt."),
+            );
             return;
         };
         let name = self.topo.node(node).map(|n| n.name.clone()).unwrap_or_default();
@@ -135,7 +138,7 @@ impl App {
         let running = self.bottom.console_mut(cid).is_some_and(|c| c.job.is_some());
         if running {
             if let Some(c) = self.bottom.console_mut(cid) {
-                c.print("Ett kommando körs redan. Tryck på Avbryt först.");
+                c.print(tr("Ett kommando körs redan. Tryck på Avbryt först."));
             }
             return;
         }
@@ -149,8 +152,8 @@ impl App {
     pub(super) fn open_terminal(&mut self, id: NodeId) {
         if self.applied.is_none() {
             self.message(
-                "Nätet är inte byggt",
-                "Bygg nätet först, så att namnrymden finns.",
+                tr("Nätet är inte byggt"),
+                tr("Bygg nätet först, så att namnrymden finns."),
             );
             return;
         }
@@ -199,11 +202,11 @@ impl App {
             }
         }
         self.message(
-            "Hittade ingen terminal",
-            format!(
+            tr("Hittade ingen terminal"),
+            trf(format!(
                 "Installera en terminalemulator, eller kör själv:\n{}",
                 plan::cmd_line(&inner)
-            ),
+            )),
         );
     }
 }

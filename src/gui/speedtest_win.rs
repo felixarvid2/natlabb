@@ -1,10 +1,11 @@
-//! Fönstret "Mät hastighet": val av enheter och inställningar, graf över
+//! Fönstret tr("Mät hastighet"): val av enheter och inställningar, graf över
 //! bandbredden per sekund och sammanfattningen. Fönstret kör ingenting själv;
 //! `show` returnerar en [`SpeedtestAction`].
 
 use eframe::egui::{self, RichText};
 
 use crate::gui::graphs::TrafficGraph;
+use crate::i18n::{tr, trl};
 use crate::model::{NodeId, Topology};
 use crate::speedtest::{self, Direction, Options, Report};
 
@@ -76,7 +77,7 @@ impl SpeedtestWindow {
         };
         let running = self.progress.is_some();
         let mut open = true;
-        egui::Window::new("Mät hastighet")
+        egui::Window::new(tr("Mät hastighet"))
             .open(&mut open)
             .default_width(420.0)
             .default_pos(egui::pos2(240.0, 100.0))
@@ -87,12 +88,12 @@ impl SpeedtestWindow {
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
                             for (label, salt, pick) in [
-                                ("Från:", "sp_from", &mut self.from),
-                                ("Till:", "sp_to", &mut self.to),
+                                (tr("Från:"), "sp_from", &mut self.from),
+                                (tr("Till:"), "sp_to", &mut self.to),
                             ] {
                                 ui.label(label);
                                 egui::ComboBox::from_id_salt(salt)
-                                    .selected_text(name(*pick).unwrap_or_else(|| "(inga enheter)".into()))
+                                    .selected_text(name(*pick).unwrap_or_else(|| tr("(inga enheter)").into()))
                                     .show_ui(ui, |ui| {
                                         for (id, n) in &nodes {
                                             ui.selectable_value(pick, Some(*id), n);
@@ -100,33 +101,33 @@ impl SpeedtestWindow {
                                     });
                                 ui.end_row();
                             }
-                            ui.label("Protokoll:");
+                            ui.label(tr("Protokoll:"));
                             ui.horizontal(|ui| {
                                 ui.selectable_value(&mut self.options.udp, false, "TCP");
                                 ui.selectable_value(&mut self.options.udp, true, "UDP");
                             });
                             ui.end_row();
                             if self.options.udp {
-                                ui.label("Målhastighet:");
+                                ui.label(tr("Målhastighet:"));
                                 let v = self.udp_mbit.get_or_insert(10.0);
                                 ui.add(egui::DragValue::new(v).range(0.1..=10_000.0).suffix(" Mbit/s"));
                                 self.options.udp_kbit = (*v * 1000.0) as u32;
                                 ui.end_row();
                             }
-                            ui.label("Riktning:");
+                            ui.label(tr("Riktning:"));
                             ui.horizontal(|ui| {
                                 for d in [Direction::Forward, Direction::Reverse, Direction::Both] {
-                                    ui.selectable_value(&mut self.options.direction, d, d.label());
+                                    ui.selectable_value(&mut self.options.direction, d, tr(d.label()));
                                 }
                             });
                             ui.end_row();
-                            ui.label("Strömmar:");
+                            ui.label(tr("Strömmar:"));
                             ui.add(
                                 egui::DragValue::new(&mut self.options.streams)
                                     .range(1..=speedtest::STREAMS_MAX),
                             );
                             ui.end_row();
-                            ui.label("Tid:");
+                            ui.label(tr("Tid:"));
                             ui.add(
                                 egui::DragValue::new(&mut self.options.seconds)
                                     .range(speedtest::SECONDS_MIN..=speedtest::SECONDS_MAX)
@@ -139,14 +140,14 @@ impl SpeedtestWindow {
                 ui.horizontal(|ui| {
                     if running {
                         ui.spinner();
-                        ui.label(self.progress.as_deref().unwrap_or(""));
-                        if ui.button("Avbryt").clicked() {
+                        ui.label(trl(self.progress.as_deref().unwrap_or("")));
+                        if ui.button(tr("Avbryt")).clicked() {
                             actions.push(SpeedtestAction::Cancel);
                         }
                     } else {
                         let ok = built && self.from.is_some() && self.to.is_some();
-                        let start = ui.add_enabled(ok, egui::Button::new("Starta"));
-                        if start.on_disabled_hover_text("Bygg nätet först").clicked()
+                        let start = ui.add_enabled(ok, egui::Button::new(tr("Starta")));
+                        if start.on_disabled_hover_text(tr("Bygg nätet först")).clicked()
                             && let (Some(from), Some(to)) = (name(self.from), name(self.to))
                         {
                             actions.push(SpeedtestAction::Start {
@@ -160,7 +161,7 @@ impl SpeedtestWindow {
                 match &self.result {
                     Some(Err(e)) => {
                         ui.separator();
-                        ui.colored_label(ui.visuals().error_fg_color, e);
+                        ui.colored_label(ui.visuals().error_fg_color, trl(e));
                     }
                     Some(Ok(r)) => {
                         ui.separator();
@@ -187,18 +188,19 @@ fn report_ui(ui: &mut egui::Ui, r: &Report) {
     };
     let (fwd, back) = (series(false), series(true));
     TrafficGraph::new(&fwd, &back)
-        .title("Bandbredd per sekund")
-        .series(["Framåt", "Bakåt"], mbit)
+        .title(tr("Bandbredd per sekund"))
+        .series([tr("Framåt"), tr("Bakåt")], mbit)
         .window(fwd.len().max(back.len()))
         .size(egui::vec2(ui.available_width().max(320.0), 140.0))
         .show(ui);
     ui.add_space(4.0);
     for (i, line) in r.lines().into_iter().enumerate() {
-        let text = RichText::new(line);
+        let text = RichText::new(trl(&line));
         ui.label(if i == 0 { text.strong() } else { text });
     }
-    if ui.button("Kopiera").clicked() {
-        ui.ctx().copy_text(r.lines().join("\n"));
+    if ui.button(tr("Kopiera")).clicked() {
+        ui.ctx()
+            .copy_text(r.lines().iter().map(|l| trl(l)).collect::<Vec<_>>().join("\n"));
     }
 }
 

@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -533,12 +533,92 @@ enum ContainerCmd {
     Images,
 }
 
-fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-    match cli.cmd {
+fn main() -> std::process::ExitCode {
+    natlabb::i18n::set(natlabb::i18n::from_env(natlabb::i18n::saved()));
+    let cli = parse_args();
+    let done = match cli.cmd {
         Some(c) => natlabb_cli::run(c),
         None => run_gui(cli.file),
+    };
+    match done {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {}", error_text(&e));
+            std::process::ExitCode::FAILURE
+        }
     }
+}
+
+/// Argumenten, med hjälpen på det valda språket.
+fn parse_args() -> Cli {
+    let mut cmd = Cli::command();
+    if natlabb::i18n::english() {
+        cmd = translate_help(cmd);
+    }
+    let matches = cmd.get_matches_mut();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.format(&mut cmd).exit())
+}
+
+/// Byter ut hjälptexterna i hela trädet av kommandon mot översättningarna.
+fn translate_help(mut c: clap::Command) -> clap::Command {
+    let t = |s: &clap::builder::StyledStr| natlabb::i18n::trl(&s.to_string()).into_owned();
+    if let Some(s) = c.get_about().map(t) {
+        c = c.about(s);
+    }
+    if let Some(s) = c.get_long_about().map(t) {
+        c = c.long_about(s);
+    }
+    c.mut_args(|mut a| {
+        if let Some(s) = a.get_help().map(t) {
+            a = a.help(s);
+        }
+        if let Some(s) = a.get_long_help().map(t) {
+            a = a.long_help(s);
+        }
+        let name = a
+            .get_value_names()
+            .and_then(|n| n.first())
+            .and_then(|n| english_value_name(n));
+        match name {
+            Some(n) => a.value_name(n),
+            None => a,
+        }
+    })
+    .mut_subcommands(translate_help)
+}
+
+/// Platshållarna i hjälpen (`--ut <UTFIL>`).
+fn english_value_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "UTFIL" => "OUTFILE",
+        "ENHET" => "DEVICE",
+        "FIL" => "FILE",
+        "KATALOG" => "DIR",
+        _ => return None,
+    })
+}
+
+/// Felet och dess orsaker, på det valda språket. Samma form som `main` skriver
+/// ett `Err` i.
+fn error_text(e: &anyhow::Error) -> String {
+    let chain: Vec<String> = e
+        .chain()
+        .map(|c| natlabb::i18n::trl(&c.to_string()).into_owned())
+        .collect();
+    let mut out = chain.first().cloned().unwrap_or_default();
+    let causes = chain.get(1..).unwrap_or_default();
+    if !causes.is_empty() {
+        out.push_str("\n\nCaused by:");
+        for (i, c) in causes.iter().enumerate() {
+            let number = if causes.len() > 1 {
+                format!("{i}: ")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("\n    {number}{c}"));
+        }
+    }
+    out
 }
 
 #[cfg(feature = "gui")]
@@ -551,12 +631,29 @@ fn run_gui(_file: Option<PathBuf>) -> anyhow::Result<()> {
     anyhow::bail!("byggt utan grafiskt gränssnitt; se `natlabb --help`")
 }
 
+/// `println!` och `eprintln!` på det valda språket.
+macro_rules! say {
+    () => {
+        println!()
+    };
+    ($($arg:tt)*) => {
+        println!("{}", natlabb::i18n::trf(format!($($arg)*)))
+    };
+}
+
+macro_rules! say_err {
+    ($($arg:tt)*) => {
+        eprintln!("{}", natlabb::i18n::trf(format!($($arg)*)))
+    };
+}
+
 mod natlabb_cli {
     use super::{
         AzureCmd, Command, ContainerCmd, DataCmd, ExportCmd, ImportCmd, MachinesCmd, SnapshotCmd, UppdragCmd,
     };
     use anyhow::{Context, bail};
     use natlabb::backend::{LinuxBackend, local_runner};
+    use natlabb::i18n::{english, tr, trf, trl};
     use natlabb::model::Topology;
     use natlabb::plan::{self, Plan, PlanOptions};
     use natlabb::preview;
@@ -603,22 +700,22 @@ mod natlabb_cli {
 
     fn update(check: bool) -> anyhow::Result<()> {
         use natlabb::update;
-        println!("Nuvarande version: {}", update::CURRENT);
+        say!("Nuvarande version: {}", update::CURRENT);
         let rel = match update::fetch_latest() {
             Ok(r) => r,
             Err(e) => {
-                println!("Kunde inte söka efter uppdateringar: {e}");
+                say!("Kunde inte söka efter uppdateringar: {e}");
                 return Ok(());
             }
         };
-        println!("Senaste version:   {}", rel.version);
+        say!("Senaste version:   {}", rel.version);
         if !update::is_newer(&rel.version, update::CURRENT) {
-            println!("Du har senaste versionen.");
+            say!("Du har senaste versionen.");
             return Ok(());
         }
-        println!("En nyare version finns: {}", rel.html_url);
+        say!("En nyare version finns: {}", rel.html_url);
         if let Some(help) = natlabb::deps::Packages::detect().update_help() {
-            println!("{help}");
+            say!("{help}");
             return Ok(());
         }
         if check {
@@ -627,7 +724,7 @@ mod natlabb_cli {
         let dir = dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("natlabb");
-        println!("Laddar ner…");
+        say!("Laddar ner…");
         let deb = update::download(&rel, &dir)?;
         let argv = update::install_argv(&deb);
         // SAFETY: geteuid har inga förutsättningar.
@@ -636,9 +733,9 @@ mod natlabb_cli {
             if !status.success() {
                 bail!("installationen misslyckades");
             }
-            println!("Uppdaterad till {}. Starta om Nätlabb.", rel.version);
+            say!("Uppdaterad till {}. Starta om Nätlabb.", rel.version);
         } else {
-            println!(
+            say!(
                 "Kör detta som root för att installera:\n  sudo apt install {}",
                 deb.display()
             );
@@ -701,13 +798,13 @@ mod natlabb_cli {
                         .map(|n| n.name.as_str())
                         .collect();
                     let at = t.machines.iter().find(|x| x.id == m);
-                    println!(
+                    say!(
                         "{}: adress {}, ssh {}, noder: {}",
                         machines::name_of(&t, m),
                         at.map_or(t.local_address.as_str(), |x| x.address.as_str()),
                         at.map_or("-", |x| x.ssh.as_str()),
                         if nodes.is_empty() {
-                            "inga".to_string()
+                            tr("inga").to_string()
                         } else {
                             nodes.join(", ")
                         }
@@ -718,21 +815,21 @@ mod natlabb_cli {
             MachinesCmd::Check { file } => {
                 let t = Topology::load(&file)?;
                 if t.machines.is_empty() {
-                    println!("Labbet har inga andra datorer.");
+                    say!("Labbet har inga andra datorer.");
                     return Ok(());
                 }
                 let fleet = machines::Fleet::new(&[&t]);
                 let mut failed = 0;
                 for m in &t.machines {
                     match fleet.connect(m.id) {
-                        Ok(_) => println!(
+                        Ok(_) => say!(
                             "{}: svarar, samma version ({}).",
                             m.name,
                             env!("CARGO_PKG_VERSION")
                         ),
                         Err(e) => {
                             failed += 1;
-                            println!("{e}");
+                            say!("{e}");
                         }
                     }
                 }
@@ -754,7 +851,7 @@ mod natlabb_cli {
         }
         let live = natlabb::inspect::collect(t, &run_in(t));
         if !live.missing_ns.is_empty() {
-            eprintln!(
+            say_err!(
                 "Obs: nätet är inte (helt) byggt; namnrymder som saknas: {}",
                 live.missing_ns.join(", ")
             );
@@ -764,6 +861,8 @@ mod natlabb_cli {
 
     /// En tabell med kolumnrubriker, kolumnerna lika breda.
     pub fn text_table(head: &[&str], rows: &[Vec<String>]) -> String {
+        let head: Vec<std::borrow::Cow<str>> = head.iter().map(|h| trl(h)).collect();
+        let head: Vec<&str> = head.iter().map(|h| &**h).collect();
         let mut width: Vec<usize> = head.iter().map(|h| h.chars().count()).collect();
         for r in rows {
             for (w, c) in width.iter_mut().zip(r) {
@@ -778,7 +877,7 @@ mod natlabb_cli {
                 .collect();
             format!("{}\n", l.join("  ").trim_end())
         };
-        let mut out = line(head.to_vec());
+        let mut out = line(head);
         for r in rows {
             out.push_str(&line(r.iter().map(String::as_str).collect()));
         }
@@ -799,7 +898,10 @@ mod natlabb_cli {
                 ]
             })
             .collect();
-        text_table(&["NAMN", "MOTOR", "AVBILD", "LÄGE", "NATLABB"], &rows)
+        text_table(
+            &[tr("NAMN"), tr("MOTOR"), tr("AVBILD"), tr("LÄGE"), "NATLABB"],
+            &rows,
+        )
     }
 
     fn container(cmd: ContainerCmd) -> anyhow::Result<()> {
@@ -808,9 +910,9 @@ mod natlabb_cli {
             ContainerCmd::Images => {
                 let rows: Vec<Vec<String>> = natlabb::container::CATALOG
                     .iter()
-                    .map(|(i, d)| vec![i.to_string(), d.to_string()])
+                    .map(|(i, d)| vec![i.to_string(), trl(d).into_owned()])
                     .collect();
-                print!("{}", text_table(&["AVBILD", "BESKRIVNING"], &rows));
+                print!("{}", text_table(&[tr("AVBILD"), tr("BESKRIVNING")], &rows));
                 Ok(())
             }
             ContainerCmd::List { engine } => {
@@ -826,16 +928,16 @@ mod natlabb_cli {
                 let mut all = Vec::new();
                 for e in engines {
                     if natlabb::deps::find_in_path(e.program()).is_none() {
-                        eprintln!("{} finns inte installerat; hoppar över.", e.label());
+                        say_err!("{} finns inte installerat; hoppar över.", e.label());
                         continue;
                     }
                     match local_run(&natlabb::container::ps_argv(e)) {
                         Ok(out) => all.extend(natlabb::container::parse_ps(e, &out)),
-                        Err(err) => eprintln!("{}: {err:#}", e.label()),
+                        Err(err) => say_err!("{}: {err:#}", e.label()),
                     }
                 }
                 if all.is_empty() {
-                    println!("Inga containrar.");
+                    say!("Inga containrar.");
                 } else {
                     print!("{}", container_table(&all));
                 }
@@ -858,12 +960,18 @@ mod natlabb_cli {
                         r.via.clone()
                     },
                     r.dev.clone(),
-                    r.source().to_string(),
+                    trl(r.source()).into_owned(),
                     r.metric.map(|m| m.to_string()).unwrap_or_else(|| "-".into()),
                 ]
             })
             .collect();
-        let mut head = vec!["MÅL", "NÄSTA HOPP", "UT PÅ", "KÄLLA", "METRIK"];
+        let mut head = vec![
+            tr("MÅL"),
+            tr("NÄSTA HOPP"),
+            tr("UT PÅ"),
+            tr("KÄLLA"),
+            tr("METRIK"),
+        ];
         if vrfs {
             head.push("VRF");
             for (row, r) in rows.iter_mut().zip(routes) {
@@ -887,16 +995,16 @@ mod natlabb_cli {
                     e.vlan.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
                     e.port.clone(),
                     match e.kind {
-                        FdbKind::Dynamic => "dynamisk",
-                        FdbKind::Static => "statisk",
-                        FdbKind::Local => "egen",
+                        FdbKind::Dynamic => tr("dynamisk"),
+                        FdbKind::Static => tr("statisk"),
+                        FdbKind::Local => tr("egen"),
                     }
                     .to_string(),
                     e.age_secs.map(|a| format!("{a} s")).unwrap_or_else(|| "-".into()),
                 ]
             })
             .collect();
-        text_table(&["MAC", "VLAN", "PORT", "TYP", "ÅLDER"], &rows)
+        text_table(&["MAC", "VLAN", tr("PORT"), tr("TYP"), tr("ÅLDER")], &rows)
     }
 
     fn find_device(t: &Topology, name: &str) -> anyhow::Result<natlabb::model::NodeId> {
@@ -928,13 +1036,13 @@ mod natlabb_cli {
             if let Some(ns) = live.ns.get(key)
                 && !ns.routes.is_empty()
             {
-                println!("Routingtabell för {device} (från det byggda nätet):");
+                say!("Routingtabell för {device} (från det byggda nätet):");
                 print!("{}", routes_table(&ns.routes));
                 return Ok(());
             }
-            eprintln!("Obs: nätet är inte byggt; visar tabellen som ritningen ger.");
+            say_err!("Obs: nätet är inte byggt; visar tabellen som ritningen ger.");
         }
-        println!("Routingtabell för {device} (enligt ritningen):");
+        say!("Routingtabell för {device} (enligt ritningen):");
         print!("{}", routes_table(&natlabb::pathtrace::model_routes(&t, id)));
         Ok(())
     }
@@ -956,9 +1064,9 @@ mod natlabb_cli {
             .context("kunde inte läsa MAC-tabellen (är nätet byggt?)")?;
         let fdb = natlabb::inspect::parse_fdb(node, &out)?;
         if fdb.is_empty() {
-            println!("MAC-tabellen i {switch} är tom. Skicka lite trafik (ping) och försök igen.");
+            say!("MAC-tabellen i {switch} är tom. Skicka lite trafik (ping) och försök igen.");
         } else {
-            println!("MAC-adresstabell för {switch}:");
+            say!("MAC-adresstabell för {switch}:");
             print!("{}", fdb_table(&fdb));
         }
         Ok(())
@@ -979,7 +1087,7 @@ mod natlabb_cli {
         for argv in cmds {
             local_run(&argv).with_context(|| format!("kunde inte köra {}", argv.join(" ")))?;
         }
-        println!("Porten {iface} i {switch} är återställd.");
+        say!("Porten {iface} i {switch} är återställd.");
         Ok(())
     }
 
@@ -987,8 +1095,8 @@ mod natlabb_cli {
         let t = Topology::load(file)?;
         let id = find_device(&t, from)?;
         let state = if live { Some(live_state(&t)?) } else { None };
-        let tr = natlabb::pathtrace::trace(&t, id, to, state.as_ref())?;
-        print!("{}", natlabb::pathtrace::report(&t, &tr));
+        let found = natlabb::pathtrace::trace(&t, id, to, state.as_ref())?;
+        print!("{}", trl(&natlabb::pathtrace::report(&t, &found)));
         Ok(())
     }
 
@@ -997,9 +1105,9 @@ mod natlabb_cli {
         let state = if live { Some(live_state(&t)?) } else { None };
         let findings = natlabb::pathtrace::troubleshoot(&t, state.as_ref());
         if findings.is_empty() {
-            println!("Inga fel hittades.");
+            say!("Inga fel hittades.");
         } else {
-            print!("{}", natlabb::pathtrace::report_findings(&t, &findings));
+            print!("{}", trl(&natlabb::pathtrace::report_findings(&t, &findings)));
         }
         Ok(())
     }
@@ -1020,18 +1128,18 @@ mod natlabb_cli {
                         v.public_ip.clone()
                     },
                     v.os_type.clone(),
-                    v.problem().unwrap_or_else(|| "-".into()),
+                    v.problem().map_or_else(|| "-".into(), |p| trl(&p).into_owned()),
                 ]
             })
             .collect();
         let head = [
-            "NAMN",
-            "RESURSGRUPP",
-            "PLATS",
-            "LÄGE",
-            "PUBLIK IP",
+            tr("NAMN"),
+            tr("RESURSGRUPP"),
+            tr("PLATS"),
+            tr("LÄGE"),
+            tr("PUBLIK IP"),
             "OS",
-            "PROBLEM",
+            tr("PROBLEM"),
         ]
         .map(String::from);
         let mut width = [0usize; 7];
@@ -1065,7 +1173,7 @@ mod natlabb_cli {
             bail!(
                 "det finns ingen enhet som heter \"{device}\" i filen (Azure-enheter: {})",
                 if names.is_empty() {
-                    "inga".into()
+                    tr("inga").into()
                 } else {
                     names.join(", ")
                 }
@@ -1089,7 +1197,7 @@ mod natlabb_cli {
 
     fn warn_root() {
         if unsafe { libc::geteuid() } == 0 {
-            eprintln!(
+            say_err!(
                 "Obs: du kör som root, så az sparar inloggningen i roots hemkatalog (/root/.azure). Kör som vanlig användare i stället."
             );
         }
@@ -1100,17 +1208,17 @@ mod natlabb_cli {
         match cmd {
             AzureCmd::Status => {
                 if !azure::installed() {
-                    println!("az (Azure CLI): finns inte");
-                    println!("{}", azure::install_help());
+                    say!("az (Azure CLI): finns inte");
+                    say!("{}", azure::install_help());
                     return Ok(());
                 }
-                println!("az (Azure CLI): installerat");
+                say!("az (Azure CLI): installerat");
                 match azure::account()? {
                     Some(a) => {
-                        println!("Inloggad som:   {}", a.user);
-                        println!("Prenumeration:  {} ({})", a.subscription_name, a.subscription_id);
+                        say!("Inloggad som:   {}", a.user);
+                        say!("Prenumeration:  {} ({})", a.subscription_name, a.subscription_id);
                     }
-                    None => println!("Inte inloggad. Kör: natlabb azure login"),
+                    None => say!("Inte inloggad. Kör: natlabb azure login"),
                 }
                 Ok(())
             }
@@ -1125,7 +1233,7 @@ mod natlabb_cli {
                     bail!("inloggningen misslyckades");
                 }
                 if let Some(a) = azure::account()? {
-                    println!("Inloggad som {} ({}).", a.user, a.subscription_name);
+                    say!("Inloggad som {} ({}).", a.user, a.subscription_name);
                 }
                 Ok(())
             }
@@ -1133,7 +1241,7 @@ mod natlabb_cli {
                 need_az()?;
                 let vms = azure::list_vms(subscription.as_deref().unwrap_or(""))?;
                 if vms.is_empty() {
-                    println!("Inga VM:ar i prenumerationen.");
+                    say!("Inga VM:ar i prenumerationen.");
                 } else {
                     print!("{}", vm_table(&vms));
                 }
@@ -1144,13 +1252,13 @@ mod natlabb_cli {
                 warn_root();
                 let mut t = Topology::load(&file)?;
                 let id = azure_node(&t, &device)?;
-                let c = azure::connect(&t, id, &|s| println!("{s}"))?;
+                let c = azure::connect(&t, id, &|s| say!("{s}"))?;
                 let n = t.node_mut(id).unwrap();
                 n.azure.remote_pubkey = c.remote_pubkey;
                 n.azure.public_ip = c.public_ip;
                 t.save(&file)?;
-                println!("Azure-sidan är klar och sparad i {}.", file.display());
-                println!("Nästa steg: sudo natlabb apply {}", file.display());
+                say!("Azure-sidan är klar och sparad i {}.", file.display());
+                say!("Nästa steg: sudo natlabb apply {}", file.display());
                 Ok(())
             }
             AzureCmd::Disconnect { file, device } => {
@@ -1158,11 +1266,11 @@ mod natlabb_cli {
                 warn_root();
                 let mut t = Topology::load(&file)?;
                 let id = azure_node(&t, &device)?;
-                azure::disconnect(&t.node(id).unwrap().azure.clone(), &|s| println!("{s}"))?;
+                azure::disconnect(&t.node(id).unwrap().azure.clone(), &|s| say!("{s}"))?;
                 t.node_mut(id).unwrap().azure.remote_pubkey.clear();
                 t.save(&file)?;
-                println!("Tunneln i Azure är borttagen och sparad i {}.", file.display());
-                println!(
+                say!("Tunneln i Azure är borttagen och sparad i {}.", file.display());
+                say!(
                     "Riv det som byggts här med: sudo natlabb teardown {}",
                     file.display()
                 );
@@ -1187,17 +1295,24 @@ mod natlabb_cli {
         match cmd {
             DataCmd::List => {
                 if all.is_empty() {
-                    println!("Inga sparade filer eller brev.");
+                    say!("Inga sparade filer eller brev.");
                 }
                 for e in &all {
-                    println!("{}  [{}]  {}  {}  {}", e.name, e.id(), e.kind(), e.size(), e.dir);
+                    println!(
+                        "{}  [{}]  {}  {}  {}",
+                        e.name,
+                        e.id(),
+                        trl(e.kind()),
+                        e.size(),
+                        e.dir
+                    );
                 }
             }
             DataCmd::Clear { names, yes } => {
                 let mut dirs: Vec<&str> = Vec::new();
                 for name in &names {
                     for e in svcdata::select(&all, name).map_err(anyhow::Error::msg)? {
-                        println!("Tas bort: {} {} ({})  {}", e.name, e.kind(), e.size(), e.dir);
+                        say!("Tas bort: {} {} ({})  {}", e.name, e.kind(), e.size(), e.dir);
                         dirs.push(&e.dir);
                     }
                 }
@@ -1205,7 +1320,7 @@ mod natlabb_cli {
                     bail!("Inget togs bort. Kör med --yes för att ta bort utan att fråga.");
                 }
                 exec(svcdata::clear_argv(&dirs))?;
-                println!("Borttaget.");
+                say!("Borttaget.");
             }
         }
         Ok(())
@@ -1237,14 +1352,14 @@ mod natlabb_cli {
                 let Some(c) = natlabb::ipsec_cert::cert_info(&text) else {
                     bail!("{device} har inget certifikat. Välj inloggning med certifikat och bygg nätet.");
                 };
-                println!("Ämne: {}\nUtfärdare: {}", c.subject, c.issuer);
-                println!("Giltigt till: {}\nSHA-256: {}", c.not_after, c.fingerprint);
+                say!("Ämne: {}\nUtfärdare: {}", c.subject, c.issuer);
+                say!("Giltigt till: {}\nSHA-256: {}", c.not_after, c.fingerprint);
                 if let Some(why) = natlabb::ipsec_cert::failure_reason(&text) {
-                    println!("Senaste fel: {why}");
+                    say!("Senaste fel: {why}");
                 }
                 if let Some(path) = out {
                     std::fs::write(&path, c.ca_pem)?;
-                    println!("CA-certifikatet sparat i {}.", path.display());
+                    say!("CA-certifikatet sparat i {}.", path.display());
                 }
                 Ok(())
             }
@@ -1262,7 +1377,7 @@ mod natlabb_cli {
                         let Some(ns) = p.ns else { continue };
                         found = true;
                         let out = local_run(&natlabb::qos::show_argv(&ns, &p.ifname))?;
-                        println!("{ns} {}:", p.ifname);
+                        say!("{ns} {}:", p.ifname);
                         let rows: Vec<Vec<String>> = natlabb::qos::parse_stats(&out)
                             .into_iter()
                             .map(|s| {
@@ -1274,11 +1389,14 @@ mod natlabb_cli {
                                 ]
                             })
                             .collect();
-                        print!("{}", text_table(&["Klass", "Byte", "Paket", "Tappade"], &rows));
+                        print!(
+                            "{}",
+                            text_table(&[tr("Klass"), tr("Byte"), tr("Paket"), tr("Tappade")], &rows)
+                        );
                     }
                 }
                 if !found {
-                    println!("Ritningen har ingen QoS.");
+                    say!("Ritningen har ingen QoS.");
                 }
                 Ok(())
             }
@@ -1313,13 +1431,15 @@ mod natlabb_cli {
                 only_here(&t, "Hastighetstestet")?;
                 let never = std::sync::atomic::AtomicBool::new(false);
                 let r = speedtest::test(&speedtest::run_local, &t, &from, &to, &options, &never, &|p| {
-                    eprintln!("{p}...")
+                    say_err!("{p}...")
                 })
                 .map_err(anyhow::Error::msg)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&r)?);
                 } else {
-                    println!("{}", r.lines().join("\n"));
+                    for line in r.lines() {
+                        println!("{}", trl(&line));
+                    }
                 }
                 Ok(())
             }
@@ -1340,7 +1460,7 @@ mod natlabb_cli {
                 let t = Topology::load(&file)?;
                 let problems = validate::validate(&t);
                 if problems.is_empty() {
-                    println!("Inga problem.");
+                    say!("Inga problem.");
                     return Ok(());
                 }
                 print_problems(&t, &problems);
@@ -1403,7 +1523,7 @@ mod natlabb_cli {
                 let all = natlabb::templates::all();
                 let Some(id) = id else {
                     for t in &all {
-                        println!("{}  {}", t.id, t.title);
+                        println!("{}  {}", t.id, trl(t.title));
                     }
                     return Ok(());
                 };
@@ -1441,7 +1561,7 @@ mod natlabb_cli {
                 };
                 let d = natlabb::discover::discover(&run)?;
                 for n in &d.notes {
-                    eprintln!("Obs: {n}");
+                    say_err!("Obs: {n}");
                 }
                 let json = d.topo.to_json()?;
                 match out {
@@ -1518,13 +1638,15 @@ mod natlabb_cli {
                     &to,
                     &options,
                     &never,
-                    &|p| eprintln!("{p}"),
+                    &|p| say_err!("{p}"),
                 )
                 .map_err(anyhow::Error::msg)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&r)?);
                 } else {
-                    println!("{}", r.lines().join("\n"));
+                    for line in r.lines() {
+                        println!("{}", trl(&line));
+                    }
                 }
                 Ok(())
             }
@@ -1552,9 +1674,13 @@ mod natlabb_cli {
         let t = load_checked(file)?;
         only_here(&t, "Feltestet")?;
         if fel.is_empty() {
-            println!("Fel som går att prova (--fel):");
+            say!("Fel som går att prova (--fel):");
             for f in faulttest::choices(&t) {
-                println!("  {:<30} {}", faulttest::spec(&t, &f), faulttest::label(&t, &f));
+                say!(
+                    "  {:<30} {}",
+                    faulttest::spec(&t, &f),
+                    trl(&faulttest::label(&t, &f))
+                );
             }
             return Ok(());
         }
@@ -1588,23 +1714,23 @@ mod natlabb_cli {
             &req,
             faulttest::local_exec(),
             &INTERRUPTED,
-            &mut |line| eprintln!("{line}"),
+            &mut |line| say_err!("{line}"),
         )?;
         if json {
             println!("{}", serde_json::to_string_pretty(&run)?);
         } else {
-            print!("{}", run.text());
+            print!("{}", trl(&run.text()));
         }
         if let Some(name) = save {
             let before = faulttest::load_saved(file)?
                 .into_iter()
                 .rfind(|s| s.name != name && s.run.specs == run.specs);
             faulttest::save(file, name, &run, in_report)?;
-            eprintln!("Sparade i {}.", faulttest::saved_path(file).display());
+            say_err!("Sparade i {}.", faulttest::saved_path(file).display());
             if let Some(b) = before {
-                eprintln!("Jämfört med {}:", b.name);
+                say_err!("Jämfört med {}:", b.name);
                 for line in faulttest::compare(&b.run, &run) {
-                    eprintln!("  {line}");
+                    say_err!("  {line}");
                 }
             }
         }
@@ -1615,7 +1741,7 @@ mod natlabb_cli {
         let t = Topology::load(file)?;
         let out = out.unwrap_or_else(|| file.with_extension("html"));
         natlabb::report::write(&t, &out, Some(file))?;
-        println!("Skrev {}.", out.display());
+        say!("Skrev {}.", out.display());
         Ok(())
     }
 
@@ -1625,11 +1751,11 @@ mod natlabb_cli {
 
     fn print_problems(t: &Topology, problems: &[Problem]) {
         for p in problems {
-            let level = if p.severity == Severity::Error {
+            let level = tr(if p.severity == Severity::Error {
                 "FEL"
             } else {
                 "VARNING"
-            };
+            });
             let mut what = String::new();
             if let Some(n) = p.node.and_then(|id| t.node(id)) {
                 what = format!(" [{}]", n.name);
@@ -1638,7 +1764,7 @@ mod natlabb_cli {
                 let name = |id| t.node(id).map(|n| n.name.as_str()).unwrap_or("?");
                 what.push_str(&format!(" [länk {} - {}]", name(l.a.node), name(l.b.node)));
             }
-            println!("{level}{what}: {}", p.message);
+            say!("{level}{what}: {}", p.message);
         }
     }
 
@@ -1679,7 +1805,7 @@ mod natlabb_cli {
         let problems = validate::validate(&t);
         if !problems.is_empty() {
             print_problems(&t, &problems);
-            println!();
+            say!();
         }
         let opts = options_for(file);
         let (state, owners) = if live {
@@ -1694,8 +1820,8 @@ mod natlabb_cli {
             (None, None)
         };
         let p = preview::preview(old.as_ref(), &t, &opts, state.as_ref(), owners.as_ref());
-        print!("{}", p.to_text(commands));
-        println!("{}", p.summary());
+        print!("{}", trl(&p.to_text(commands)));
+        say!("{}", p.summary());
         Ok(())
     }
 
@@ -1705,7 +1831,7 @@ mod natlabb_cli {
         if !std::io::stdin().is_terminal() {
             return false;
         }
-        eprint!("{question} [j/N] ");
+        eprint!("{} {} ", trl(question), if english() { "[y/N]" } else { "[j/N]" });
         let mut s = String::new();
         std::io::stdin().read_line(&mut s).is_ok()
             && matches!(s.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes")
@@ -1716,11 +1842,11 @@ mod natlabb_cli {
         Box::new(|p| match p {
             Progress::Start { line, .. } => println!("$ {line}"),
             Progress::Done { output, .. } if !output.is_empty() => println!("{output}"),
-            Progress::UndoStart { line, .. } => println!("ångra: $ {line}"),
+            Progress::UndoStart { line, .. } => say!("ångra: $ {line}"),
             Progress::UndoDone {
                 ok: false, output, ..
             } => println!("{output}"),
-            Progress::Note(n) => println!("{n}"),
+            Progress::Note(n) => say!("{n}"),
             _ => {}
         })
     }
@@ -1749,7 +1875,7 @@ mod natlabb_cli {
             ApplyMode::StopAndRollback
         };
         if dry_run {
-            print!("{}", p.to_text(true));
+            print!("{}", trl(&p.to_text(true)));
             let denied: Vec<String> = p
                 .plan
                 .cmds()
@@ -1760,11 +1886,11 @@ mod natlabb_cli {
                 })
                 .collect();
             for d in &denied {
-                println!("Skulle nekas av säkerhetsregel: {d}");
+                say!("Skulle nekas av säkerhetsregel: {d}");
             }
             let mut b = DryRunBackend::new();
             let r = b.apply(&p.plan, mode);
-            println!("Torrkörning: {} kommandon, inget kördes.", r.done.len());
+            say!("Torrkörning: {} kommandon, inget kördes.", r.done.len());
             return Ok(());
         }
         let mut backend = LinuxBackend::new(runner_for(&topos), Some(journal_of(file)));
@@ -1784,13 +1910,13 @@ mod natlabb_cli {
                 bail!("topologin har ändrats sedan körningen som misslyckades; kör apply utan --resume");
             }
             from_pos = Pos { step, cmd };
-            println!(
+            say!(
                 "Fortsätter från steg {}, kommando {} i förra körningen.",
                 step + 1,
                 cmd + 1
             );
         } else if p.needs_confirmation && !yes {
-            print!("{}", p.to_text(false));
+            print!("{}", trl(&p.to_text(false)));
             if !confirm("Det här är en riskfylld eller borttagande ändring. Fortsätta?") {
                 bail!("avbrutet; inget byggdes (kör om med --yes för att godkänna)");
             }
@@ -1801,10 +1927,10 @@ mod natlabb_cli {
         } else {
             backend.apply(&p.plan, mode)
         };
-        println!();
-        print!("{}", r.report());
+        say!();
+        print!("{}", trl(&r.report()));
         if let Some(path) = &r.journal_path {
-            println!("Journal: {}", path.display());
+            say!("Journal: {}", path.display());
         }
         if !r.ok {
             bail!("bygget misslyckades");
@@ -1833,28 +1959,28 @@ mod natlabb_cli {
         match cmd {
             UppdragCmd::Visa { file } => {
                 let e = Exercise::load(&file)?;
-                let kind = if e.exam { "Prov" } else { "Uppdrag" };
+                let kind = tr(if e.exam { "Prov" } else { "Uppdrag" });
                 println!("{kind}: {}", e.title);
                 if !e.description.is_empty() {
                     println!("{}", e.description);
                 }
                 if let Some(m) = e.minutes {
-                    println!("Tidsgräns: {m} minuter");
+                    say!("Tidsgräns: {m} minuter");
                 }
-                println!("Poäng: {}", e.max_points());
+                say!("Poäng: {}", e.max_points());
                 for (i, t) in e.tasks.iter().enumerate() {
-                    println!("\nUppgift {}: {} ({} p)", i + 1, t.title, t.points);
+                    say!("\nUppgift {}: {} ({} p)", i + 1, t.title, t.points);
                     if !t.instructions.is_empty() {
                         println!("{}", t.instructions);
                     }
-                    println!("Mål:");
+                    say!("Mål:");
                     for g in &t.goals {
-                        println!("  - {}", g.text());
+                        println!("  - {}", trl(&g.text()));
                     }
                 }
-                println!("\nDet här körs om nätet byggs:");
+                say!("\nDet här körs om nätet byggs:");
                 for c in uppdrag::contents(&e) {
-                    println!("  {c}");
+                    say!("  {c}");
                 }
                 Ok(())
             }
@@ -1862,7 +1988,7 @@ mod natlabb_cli {
                 let e = Exercise::load(&file)?;
                 let t = uppdrag_task(&e, task)?.start_topology();
                 write_new(&out, &t.to_json()?)?;
-                println!("Skrev {}", out.display());
+                say!("Skrev {}", out.display());
                 Ok(())
             }
             UppdragCmd::Check {
@@ -1886,15 +2012,19 @@ mod natlabb_cli {
                 }
                 let graded = uppdrag::grade(t, &topo, &results);
                 for g in &graded {
-                    println!("{} {}", if g.ok { "godkänd  " } else { "underkänd" }, g.text);
+                    println!(
+                        "{} {}",
+                        tr(if g.ok { "godkänd  " } else { "underkänd" }),
+                        trl(&g.text)
+                    );
                     if !g.why.is_empty() {
-                        println!("          {}", g.why);
+                        println!("          {}", trl(&g.why));
                     }
                 }
                 if !uppdrag::passed(&graded) {
                     bail!("uppgiften är inte löst");
                 }
-                println!("Uppgiften är löst ({} p).", t.points);
+                say!("Uppgiften är löst ({} p).", t.points);
                 Ok(())
             }
         }
@@ -1914,21 +2044,21 @@ mod natlabb_cli {
             None => slump::generate(level, seed)?,
         };
         write_new(out, &g.exercise.to_json()?)?;
-        println!("{}", g.exercise.title);
-        println!("Skrev {}. Börja med:", out.display());
-        println!("  natlabb uppdrag start {} labb.json", out.display());
+        say!("{}", g.exercise.title);
+        say!("Skrev {}. Börja med:", out.display());
+        say!("  natlabb uppdrag start {} labb.json", out.display());
         Ok(())
     }
 
     /// Läget i det byggda nätet, om det går att läsa och något av det finns.
     fn snapshot_live(t: &Topology) -> Option<natlabb::snapshot::NetState> {
         if !is_root() {
-            eprintln!("Obs: utan sudo tas bara ritningen med, inte nätets läge.");
+            say_err!("Obs: utan sudo tas bara ritningen med, inte nätets läge.");
             return None;
         }
         let live = natlabb::snapshot::collect_live(t, &run_in(t));
         if live.is_none() {
-            eprintln!("Obs: nätet är inte byggt; bara ritningen tas med.");
+            say_err!("Obs: nätet är inte byggt; bara ritningen tas med.");
         }
         live
     }
@@ -1940,15 +2070,15 @@ mod natlabb_cli {
                 let t = Topology::load(&file)?;
                 let s = snapshot::new(&name, &t, snapshot_live(&t))?;
                 let path = snapshot::save(&file, &s)?;
-                println!("Sparade \"{}\" i {}.", s.name, path.display());
+                say!("Sparade \"{}\" i {}.", s.name, path.display());
             }
             SnapshotCmd::List { file } => {
                 let (all, bad) = snapshot::list(&file)?;
                 for b in bad {
-                    eprintln!("Gick inte att läsa {b}");
+                    say_err!("Gick inte att läsa {b}");
                 }
                 if all.is_empty() {
-                    println!("Inga ögonblicksbilder.");
+                    say!("Inga ögonblicksbilder.");
                 } else {
                     let rows: Vec<Vec<String>> = all
                         .iter()
@@ -1956,11 +2086,14 @@ mod natlabb_cli {
                             vec![
                                 s.name.clone(),
                                 natlabb::journal::fmt_time(s.time),
-                                if s.live.is_some() { "ja" } else { "nej" }.into(),
+                                tr(if s.live.is_some() { "ja" } else { "nej" }).into(),
                             ]
                         })
                         .collect();
-                    print!("{}", text_table(&["NAMN", "TID (UTC)", "LÄGE"], &rows));
+                    print!(
+                        "{}",
+                        text_table(&[tr("NAMN"), tr("TID (UTC)"), tr("LÄGE")], &rows)
+                    );
                 }
             }
             SnapshotCmd::Diff { file, a, b } => {
@@ -1973,7 +2106,7 @@ mod natlabb_cli {
                         snapshot::new("nu", &t, live)?
                     }
                 };
-                print!("{}", snapshot::compare(&first, &second).text());
+                print!("{}", trl(&snapshot::compare(&first, &second).text()));
             }
             SnapshotCmd::Restore {
                 file,
@@ -1987,12 +2120,12 @@ mod natlabb_cli {
                 let s = snapshot::load(&file, &name)?;
                 let old = Topology::load(&file)?;
                 if old == s.topology {
-                    println!("Ritningen är redan som i \"{}\".", s.name);
+                    say!("Ritningen är redan som i \"{}\".", s.name);
                 } else {
                     let backup = format!("före återställning {}", natlabb::journal::now());
                     snapshot::save(&file, &snapshot::new(&backup, &old, None)?)?;
                     s.topology.save(&file)?;
-                    println!(
+                    say!(
                         "{} är återställd till \"{}\". Den tidigare ritningen sparades som \"{backup}\".",
                         file.display(),
                         s.name
@@ -2004,7 +2137,7 @@ mod natlabb_cli {
             }
             SnapshotCmd::Delete { file, name } => {
                 snapshot::delete(&file, &name)?;
-                println!("Tog bort \"{}\".", name.trim());
+                say!("Tog bort \"{}\".", name.trim());
             }
         }
         Ok(())
@@ -2012,9 +2145,9 @@ mod natlabb_cli {
 
     fn left_out(skipped: &[String]) {
         if !skipped.is_empty() {
-            eprintln!("Följde inte med:");
+            say_err!("Följde inte med:");
             for s in skipped {
-                eprintln!("  {s}");
+                say_err!("  {s}");
             }
         }
     }
@@ -2030,7 +2163,7 @@ mod natlabb_cli {
                         }
                         std::fs::write(&out, &e.text)
                             .with_context(|| format!("kunde inte skriva {}", out.display()))?;
-                        println!("Sparade {}.", out.display());
+                        say!("Sparade {}.", out.display());
                     }
                     None => print!("{}", e.text),
                 }
@@ -2044,7 +2177,7 @@ mod natlabb_cli {
                     file.with_file_name(name)
                 });
                 natlabb::ansible::write(&b, &dir)?;
-                println!("Sparade playbook och inventory i {}.", dir.display());
+                say!("Sparade playbook och inventory i {}.", dir.display());
                 left_out(&b.skipped);
             }
         }
@@ -2063,7 +2196,7 @@ mod natlabb_cli {
         let i = natlabb::cisco_import::load(files)?;
         write_drawing(&i.topo, out)?;
         for line in i.report.lines() {
-            eprintln!("{line}");
+            say_err!("{line}");
         }
         Ok(())
     }
@@ -2076,7 +2209,7 @@ mod natlabb_cli {
                 std::fs::File::create_new(&out)
                     .and_then(|mut f| f.write_all(json.as_bytes()))
                     .with_context(|| format!("kunde inte skapa {}", out.display()))?;
-                println!(
+                say!(
                     "Sparade {} ({} enheter, {} kablar).",
                     out.display(),
                     topo.nodes.len(),
@@ -2109,17 +2242,17 @@ mod natlabb_cli {
                 println!("$ {}", plan::cmd_line(&c.argv));
             }
             for k in &skipped {
-                println!("Lämnas kvar: {}", k.reason);
+                say!("Lämnas kvar: {}", k.reason);
             }
-            println!("Torrkörning: inget kördes.");
+            say!("Torrkörning: inget kördes.");
             return Ok(());
         }
         backend.set_progress(Some(print_progress()));
         let r = backend.teardown(&t, force);
-        println!();
-        print!("{}", r.report());
+        say!();
+        print!("{}", trl(&r.report()));
         if !r.skipped.is_empty() {
-            println!(
+            say!(
                 "Allt som saknar märke lämnades kvar. Byggdes nätet av Nätlabb 0.4.0 (utan märken)? Kör då om med --force."
             );
         }
@@ -2127,7 +2260,7 @@ mod natlabb_cli {
             .iter()
             .any(|n| n.ns.services.iter().any(|s| natlabb::svcdata::kind(s).is_some()))
         {
-            println!(
+            say!(
                 "Filer och brev ligger kvar i {} (se `natlabb data list`).",
                 natlabb::svcdata::ROOT
             );
@@ -2150,7 +2283,7 @@ mod natlabb_cli {
         let j = journal_of(file);
         let runs = j.last_runs(last.max(1));
         if runs.is_empty() {
-            println!(
+            say!(
                 "Ingen journal än för {} (förväntad plats: {}).",
                 file.display(),
                 j.path().map(|p| p.display().to_string()).unwrap_or_default()
@@ -2158,18 +2291,18 @@ mod natlabb_cli {
             return Ok(());
         }
         for r in &runs {
-            println!("#{}  {}", r.header.id, r.summary());
+            println!("#{}  {}", r.header.id, trl(&r.summary()));
         }
         if details {
             let r = &runs[0];
-            println!();
+            say!();
             for e in &r.entries {
                 let st = match &e.status {
                     natlabb::journal::Status::Ok => "ok".to_string(),
-                    natlabb::journal::Status::Failed(m) => format!("FEL: {m}"),
-                    natlabb::journal::Status::Skipped(m) => format!("hoppade över: {m}"),
-                    natlabb::journal::Status::Undone => "ångrad".to_string(),
-                    natlabb::journal::Status::UndoFailed(m) => format!("kunde inte ångras: {m}"),
+                    natlabb::journal::Status::Failed(m) => trf(format!("FEL: {m}")),
+                    natlabb::journal::Status::Skipped(m) => trf(format!("hoppade över: {m}")),
+                    natlabb::journal::Status::Undone => tr("ångrad").to_string(),
+                    natlabb::journal::Status::UndoFailed(m) => trf(format!("kunde inte ångras: {m}")),
                 };
                 println!(
                     "{:?} {}.{}  {}  [{}]",
@@ -2188,11 +2321,70 @@ mod natlabb_cli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
     use natlabb::azure::AzVm;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("natlabb").chain(args.iter().copied()))
+    }
+
+    /// Hjälptexterna i trädet: (kommandot, texten).
+    fn help_texts(c: &clap::Command, path: &str, out: &mut Vec<(String, String)>) {
+        let own = [c.get_about(), c.get_long_about()].into_iter();
+        let args = c.get_arguments().flat_map(|a| [a.get_help(), a.get_long_help()]);
+        for text in own.chain(args).flatten() {
+            out.push((path.to_string(), text.to_string()));
+        }
+        // De interna kommandona (`helper`, `snoopd` …) startas inte av någon för hand.
+        for sub in c.get_subcommands().filter(|s| !s.is_hide_set()) {
+            help_texts(sub, &format!("{path} {}", sub.get_name()), out);
+        }
+    }
+
+    /// All hjälp har en översättning (lang/en/hjalp.json). Listan som skrivs ut
+    /// har texterna precis så som nycklarna ska se ut.
+    #[test]
+    fn hjalpen_ar_oversatt() {
+        let mut all = Vec::new();
+        help_texts(&Cli::command(), "natlabb", &mut all);
+        assert!(all.len() > 100, "{}", all.len());
+        let swedish = |s: &str| s.replace("Nätlabb", "").contains(['å', 'ä', 'ö', 'Å', 'Ä', 'Ö']);
+        let missing: Vec<String> = all
+            .iter()
+            .filter(|(_, text)| {
+                let en = natlabb::i18n::to_english(text);
+                en == *text || swedish(&en)
+            })
+            .map(|(path, text)| format!("{path}\t{text:?}"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{} hjälptexter saknar översättning:\n{}",
+            missing.len(),
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn oversatt_hjalp_ger_samma_argument() {
+        let mut cmd = translate_help(Cli::command());
+        cmd.build();
+        let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
+        let mut before = Cli::command();
+        before.build();
+        assert_eq!(
+            names,
+            before
+                .get_subcommands()
+                .map(clap::Command::get_name)
+                .collect::<Vec<_>>()
+        );
+        let m = cmd
+            .try_get_matches_from(["natlabb", "trace", "lab.json", "pc1", "pc2"])
+            .unwrap();
+        assert!(matches!(
+            Cli::from_arg_matches(&m).unwrap().cmd,
+            Some(Command::Trace { .. })
+        ));
     }
 
     #[test]

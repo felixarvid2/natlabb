@@ -6,6 +6,7 @@
 //! `overview::summary`) och, om det finns, `OverviewStats`. Den kör inget
 //! själv utan returnerar en `OverviewAction` som appen utför.
 
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Painter, Pos2, RichText, Sense, Shape, Stroke,
     StrokeKind, Ui, vec2,
@@ -32,9 +33,9 @@ impl Theme {
 
     pub fn label(self) -> &'static str {
         match self {
-            Theme::Mörkt => "Mörkt",
-            Theme::Ljust => "Ljust",
-            Theme::HögKontrast => "Hög kontrast",
+            Theme::Mörkt => tr("Mörkt"),
+            Theme::Ljust => tr("Ljust"),
+            Theme::HögKontrast => tr("Hög kontrast"),
         }
     }
 
@@ -249,7 +250,7 @@ pub fn paint_kind_icon(painter: &Painter, center: Pos2, size: f32, kind: NodeKin
             painter.text(
                 center,
                 Align2::CENTER_CENTER,
-                "VM",
+                tr("VM"),
                 FontId::proportional(17.0 * s),
                 c,
             );
@@ -395,7 +396,7 @@ impl OverviewPanel {
         }
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Nätverksöversikt")
+        egui::Window::new(tr("Nätverksöversikt"))
             .open(&mut open)
             .default_size([470.0, 640.0])
             .default_pos(egui::pos2((ctx.content_rect().right() - 490.0).max(0.0), 70.0))
@@ -428,22 +429,22 @@ impl OverviewPanel {
         // Knappar och visningsval.
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button("Placera automatiskt")
-                .on_hover_text("Lägger ut enheterna lagervis utan att något överlappar")
+                .button(tr("Placera automatiskt"))
+                .on_hover_text(tr("Lägger ut enheterna lagervis utan att något överlappar"))
                 .clicked()
             {
                 set(OverviewAction::AutoLayout);
             }
-            if ui.button("Exportera SVG").clicked() {
+            if ui.button(tr("Exportera SVG")).clicked() {
                 set(OverviewAction::ExportSvg);
             }
-            if ui.button("Exportera PNG").clicked() {
+            if ui.button(tr("Exportera PNG")).clicked() {
                 set(OverviewAction::ExportPng);
             }
         });
         ui.horizontal_wrapped(|ui| {
             if ui
-                .checkbox(&mut self.show_groups, "Visa nät som grupper")
+                .checkbox(&mut self.show_groups, tr("Visa nät som grupper"))
                 .changed()
             {
                 set(OverviewAction::ShowGroups(self.show_groups));
@@ -451,24 +452,24 @@ impl OverviewPanel {
             if ui
                 .add_enabled(
                     self.show_groups,
-                    egui::Checkbox::new(&mut self.show_vlans, "Visa VLAN"),
+                    egui::Checkbox::new(&mut self.show_vlans, tr("Visa VLAN")),
                 )
                 .changed()
             {
                 set(OverviewAction::ShowVlans(self.show_vlans));
             }
             if ui
-                .checkbox(&mut self.ip_labels, "IP-adresser på kablarna")
+                .checkbox(&mut self.ip_labels, tr("IP-adresser på kablarna"))
                 .changed()
             {
                 set(OverviewAction::ToggleIpLabels(self.ip_labels));
             }
             let before = self.theme;
             egui::ComboBox::from_id_salt("overview_theme")
-                .selected_text(format!("Tema: {}", self.theme.label()))
+                .selected_text(trf(format!("Tema: {}", self.theme.label())))
                 .show_ui(ui, |ui| {
                     for t in Theme::ALL {
-                        ui.selectable_value(&mut self.theme, t, t.label());
+                        ui.selectable_value(&mut self.theme, t, tr(t.label()));
                     }
                 });
             if self.theme != before {
@@ -485,26 +486,30 @@ impl OverviewPanel {
                 .find(|(k, _)| *k == NodeKind::Container)
                 .map_or(0, |(_, n)| *n);
             let tiles: [(usize, &str, Option<Color32>); 9] = [
-                (summary.nodes, "Enheter", None),
-                (summary.links, "Länkar", None),
-                (summary.routers, "Routrar", Some(kind_color(NodeKind::Router, th))),
+                (summary.nodes, tr("Enheter"), None),
+                (summary.links, tr("Länkar"), None),
+                (
+                    summary.routers,
+                    tr("Routrar"),
+                    Some(kind_color(NodeKind::Router, th)),
+                ),
                 (
                     summary.switches,
-                    "Switchar",
+                    tr("Switchar"),
                     Some(kind_color(NodeKind::Switch, th)),
                 ),
-                (summary.vms, "VM", Some(kind_color(NodeKind::Vm, th))),
+                (summary.vms, tr("VM"), Some(kind_color(NodeKind::Vm, th))),
                 (
                     containers,
-                    "Containrar",
+                    tr("Containrar"),
                     Some(kind_color(NodeKind::Container, th)),
                 ),
-                (summary.namespaces, "Namnrymder", None),
-                (summary.subnets.len(), "Nät", None),
-                (summary.vlans.len(), "VLAN", None),
+                (summary.namespaces, tr("Namnrymder"), None),
+                (summary.subnets.len(), tr("Nät"), None),
+                (summary.vlans.len(), tr("VLAN"), None),
             ];
             // Rutan för containrar visas bara när labbet har några.
-            for (n, label, color) in tiles.into_iter().filter(|t| t.1 != "Containrar" || t.0 > 0) {
+            for (n, label, color) in tiles.into_iter().filter(|t| t.1 != tr("Containrar") || t.0 > 0) {
                 egui::Frame::NONE
                     .fill(ui.visuals().faint_bg_color)
                     .corner_radius(6)
@@ -528,15 +533,15 @@ impl OverviewPanel {
         ui.horizontal_wrapped(|ui| {
             dot(ui, th.ok());
             let built = stats.is_some_and(|s| s.rates.is_some());
-            ui.label(format!(
+            ui.label(trf(format!(
                 "{} gränssnitt {}",
                 summary.ifaces_up,
-                if built { "uppe" } else { "uppe i ritningen" }
-            ));
+                if built { tr("uppe") } else { tr("uppe i ritningen") }
+            )));
             ui.add_space(8.0);
             let down = summary.ifaces_down.len();
             dot(ui, if down > 0 { th.bad() } else { th.ok() });
-            ui.label(RichText::new(format!("{down} nere")).color(if down > 0 {
+            ui.label(RichText::new(trf(format!("{down} nere"))).color(if down > 0 {
                 th.bad()
             } else {
                 ui.visuals().text_color()
@@ -545,15 +550,15 @@ impl OverviewPanel {
             let (errs, devs) = (summary.nodes_with_errors(), summary.nodes_with_problems());
             if devs == 0 {
                 dot(ui, th.ok());
-                ui.label("Inga problem");
+                ui.label(tr("Inga problem"));
             } else {
                 dot(ui, if errs > 0 { th.bad() } else { th.warn() });
-                ui.label(format!("{errs} enheter med fel, {} avvikande", devs - errs));
+                ui.label(trf(format!("{errs} enheter med fel, {} avvikande", devs - errs)));
             }
         });
 
         // Slag.
-        egui::CollapsingHeader::new("Enheter per slag")
+        egui::CollapsingHeader::new(tr("Enheter per slag"))
             .default_open(true)
             .show(ui, |ui| {
                 let max = summary.by_kind.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1) as f32;
@@ -564,7 +569,7 @@ impl OverviewPanel {
                         ui.allocate_ui_with_layout(
                             vec2(150.0, 18.0),
                             egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| ui.label(kind.label()),
+                            |ui| ui.label(tr(kind.label())),
                         );
                         let (r, painter) =
                             ui.allocate_painter(vec2(120.0 * *n as f32 / max + 2.0, 12.0), Sense::hover());
@@ -575,20 +580,20 @@ impl OverviewPanel {
             });
 
         // Nät.
-        egui::CollapsingHeader::new(format!("Nät ({})", summary.subnets.len()))
+        egui::CollapsingHeader::new(trf(format!("Nät ({})", summary.subnets.len())))
             .default_open(true)
             .show(ui, |ui| {
                 if summary.subnets.is_empty() {
-                    ui.label(RichText::new("Inga nät med adresser än.").weak());
+                    ui.label(RichText::new(tr("Inga nät med adresser än.")).weak());
                 }
                 for s in &summary.subnets {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(&s.cidr).monospace().strong());
                         if let Some(v) = s.vlan {
-                            ui.label(RichText::new(format!("VLAN {v}")).color(th.warn()));
+                            ui.label(RichText::new(trf(format!("VLAN {v}"))).color(th.warn()));
                         }
                         if !s.gateways.is_empty() {
-                            ui.label(RichText::new(format!("gateway {}", s.gateways.join(", "))).weak());
+                            ui.label(RichText::new(trf(format!("gateway {}", s.gateways.join(", ")))).weak());
                         }
                     });
                     ui.indent("ov_sn", |ui| name_list(ui, summary, &s.nodes, th, &mut set));
@@ -597,20 +602,20 @@ impl OverviewPanel {
 
         // VLAN.
         if !summary.vlans.is_empty() {
-            egui::CollapsingHeader::new(format!("VLAN ({})", summary.vlans.len()))
+            egui::CollapsingHeader::new(trf(format!("VLAN ({})", summary.vlans.len())))
                 .default_open(true)
                 .show(ui, |ui| {
                     for v in &summary.vlans {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("VLAN {}", v.vid)).strong());
-                            ui.label(RichText::new(format!("{} portar", v.ports)).weak());
+                            ui.label(RichText::new(trf(format!("VLAN {}", v.vid))).strong());
+                            ui.label(RichText::new(trf(format!("{} portar", v.ports))).weak());
                             if !v.subnets.is_empty() {
                                 ui.label(RichText::new(v.subnets.join(", ")).monospace());
                             }
                         });
                         ui.indent("ov_vl", |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Switchar:").weak());
+                                ui.label(RichText::new(tr("Switchar:")).weak());
                             });
                             name_list(ui, summary, &v.switches, th, &mut set);
                         });
@@ -621,7 +626,8 @@ impl OverviewPanel {
         // Gränssnitt som är nere.
         if !summary.ifaces_down.is_empty() {
             egui::CollapsingHeader::new(
-                RichText::new(format!("Gränssnitt nere ({})", summary.ifaces_down.len())).color(th.bad()),
+                RichText::new(trf(format!("Gränssnitt nere ({})", summary.ifaces_down.len())))
+                    .color(th.bad()),
             )
             .default_open(true)
             .show(ui, |ui| {
@@ -637,8 +643,8 @@ impl OverviewPanel {
                         }
                         ui.label(
                             RichText::new(match d.reason {
-                                DownReason::Model => "avstängt i modellen",
-                                DownReason::Live => "nere i nätet",
+                                DownReason::Model => tr("avstängt i modellen"),
+                                DownReason::Live => tr("nere i nätet"),
                             })
                             .weak(),
                         );
@@ -648,11 +654,11 @@ impl OverviewPanel {
         }
 
         // Problem.
-        egui::CollapsingHeader::new(format!("Problem ({})", summary.problems.len()))
+        egui::CollapsingHeader::new(trf(format!("Problem ({})", summary.problems.len())))
             .default_open(true)
             .show(ui, |ui| {
                 if summary.problems.is_empty() {
-                    ui.label(RichText::new("Inga enheter med fel eller avvikelser.").color(th.ok()));
+                    ui.label(RichText::new(tr("Inga enheter med fel eller avvikelser.")).color(th.ok()));
                 }
                 for p in &summary.problems {
                     ui.horizontal_wrapped(|ui| {
@@ -667,14 +673,14 @@ impl OverviewPanel {
                                 _ => OverviewAction::SelectNode(p.node),
                             });
                         }
-                        ui.label(&p.text);
+                        ui.label(trl(&p.text));
                     });
                 }
             });
 
         // VM-last.
         if let Some(st) = stats.filter(|s| !s.vms.is_empty()) {
-            egui::CollapsingHeader::new(format!("Virtuella maskiner ({})", st.vms.len()))
+            egui::CollapsingHeader::new(trf(format!("Virtuella maskiner ({})", st.vms.len())))
                 .default_open(true)
                 .show(ui, |ui| {
                     for vm in st.vms {
@@ -687,9 +693,9 @@ impl OverviewPanel {
                                     ui.add(
                                         egui::ProgressBar::new((s.cpu_percent / 100.0).clamp(0.0, 1.0))
                                             .desired_width(110.0)
-                                            .text(format!("CPU {:.0} %", s.cpu_percent)),
+                                            .text(trf(format!("CPU {:.0} %", s.cpu_percent))),
                                     );
-                                    ui.label(format!("Minne {:.0} MB", s.rss_mb));
+                                    ui.label(trf(format!("Minne {:.0} MB", s.rss_mb)));
                                     if vm.cpu_history.len() >= 2 {
                                         graphs::sparkline_with(
                                             ui,
@@ -702,7 +708,7 @@ impl OverviewPanel {
                                     }
                                 }
                                 None => {
-                                    ui.label(RichText::new("ingen mätning (körs inte?)").weak());
+                                    ui.label(RichText::new(tr("ingen mätning (körs inte?)")).weak());
                                 }
                             }
                         });
@@ -713,7 +719,7 @@ impl OverviewPanel {
         // Trafik.
         if let Some(st) = stats.filter(|s| s.rates.is_some()) {
             let rates = st.rates.unwrap();
-            egui::CollapsingHeader::new("Trafik")
+            egui::CollapsingHeader::new(tr("Trafik"))
                 .default_open(true)
                 .show(ui, |ui| {
                     let free: Vec<&StatIface> = st
@@ -724,7 +730,7 @@ impl OverviewPanel {
                     if self.selected.len() < MAX_GRAPHS && !free.is_empty() {
                         let mut pick: Option<(Option<String>, String)> = None;
                         egui::ComboBox::from_id_salt("ov_add_iface")
-                            .selected_text("Lägg till gränssnitt")
+                            .selected_text(tr("Lägg till gränssnitt"))
                             .height(300.0)
                             .show_ui(ui, |ui| {
                                 for i in &free {
@@ -744,7 +750,9 @@ impl OverviewPanel {
                         }
                     }
                     if self.selected.is_empty() {
-                        ui.label(RichText::new("Välj gränssnitt ovan för att se trafiken (byte/s).").weak());
+                        ui.label(
+                            RichText::new(tr("Välj gränssnitt ovan för att se trafiken (byte/s).")).weak(),
+                        );
                     }
                     let mut remove: Option<usize> = None;
                     for (idx, (ns, name)) in self.selected.iter().enumerate() {
@@ -764,7 +772,7 @@ impl OverviewPanel {
                                 .title(&title)
                                 .size(vec2(360.0, 100.0))
                                 .show(ui);
-                            if ui.small_button("x").on_hover_text("Ta bort grafen").clicked() {
+                            if ui.small_button("x").on_hover_text(tr("Ta bort grafen")).clicked() {
                                 remove = Some(idx);
                             }
                         });
@@ -772,10 +780,10 @@ impl OverviewPanel {
                             let bad = c.rx_errors + c.tx_errors + c.rx_dropped + c.tx_dropped;
                             if bad > 0 {
                                 ui.label(
-                                    RichText::new(format!(
+                                    RichText::new(trf(format!(
                                         "Fel {}/{}, tappade paket {}/{} (mottaget/skickat)",
                                         c.rx_errors, c.tx_errors, c.rx_dropped, c.tx_dropped
-                                    ))
+                                    )))
                                     .small()
                                     .color(th.bad()),
                                 );
@@ -789,7 +797,7 @@ impl OverviewPanel {
         } else if stats.is_none() {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Starta nätet för att se trafik och VM-last.")
+                RichText::new(tr("Starta nätet för att se trafik och VM-last."))
                     .weak()
                     .small(),
             );

@@ -150,6 +150,8 @@ pub struct App {
     pub(super) round: Option<PollRound>,
     pub(super) last_poll: Option<Instant>,
     pub(super) prefs: Prefs,
+    /// Språket i fönstret, sparat i en egen fil som kommandoraden också läser.
+    pub(super) language: Language,
     pub(super) theme_applied: Option<Theme>,
     pub(super) last_title: String,
     pub(super) canvas_rect: egui::Rect,
@@ -210,12 +212,33 @@ pub struct App {
     pub(super) ft: crate::gui::faulttest_win::FaulttestWindow,
 }
 
+/// Språket när programmet startar. Ett nytt program följer systemet; den som
+/// redan har använt det behåller svenskan.
+fn first_language(used_before: bool) -> Language {
+    if let Some(l) = i18n::saved() {
+        return l;
+    }
+    let l = if used_before {
+        Language::Svenska
+    } else {
+        Language::System
+    };
+    if !cfg!(test) {
+        let _ = i18n::save(l);
+    }
+    l
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
         let prefs: Prefs = cc
             .storage
             .and_then(|s| eframe::get_value(s, PREFS_KEY))
             .unwrap_or_default();
+        let language = first_language(cc.storage.is_some_and(|s| s.get_string(PREFS_KEY).is_some()));
+        if !cfg!(test) {
+            i18n::set(i18n::from_env(Some(language)));
+        }
         let backend = Backend::detect();
         let (mut applied, gone) = match state_path(backend).and_then(|p| load_state(&p)) {
             Some((t, gone)) => (Some(t), gone),
@@ -281,6 +304,7 @@ impl App {
             round: None,
             last_poll: None,
             prefs,
+            language,
             theme_applied: None,
             last_title: String::new(),
             canvas_rect: egui::Rect::NOTHING,
@@ -329,10 +353,11 @@ impl App {
         };
         if gone {
             app.bottom.push_log(
-                "Datorn har startats om sedan nätet byggdes, så det finns inte kvar. Bygg det igen.".into(),
+                tr("Datorn har startats om sedan nätet byggdes, så det finns inte kvar. Bygg det igen.")
+                    .into(),
                 LogStatus::Info,
             );
-            app.toast("Datorn har startats om, så nätet behöver byggas igen.");
+            app.toast(tr("Datorn har startats om, så nätet behöver byggas igen."));
         }
         if auto_connect {
             app.connect = Some((Then::Nothing, 0));
@@ -346,11 +371,12 @@ impl App {
     }
 
     pub(super) fn message(&mut self, title: &str, text: impl Into<String>) {
-        self.messages.push_back((title.to_string(), text.into()));
+        self.messages
+            .push_back((trl(title).into_owned(), trl(&text.into()).into_owned()));
     }
 
     pub(super) fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
+        self.toast = Some((trl(&text.into()).into_owned(), Instant::now()));
     }
 
     pub(super) fn exec_alive(&self) -> bool {
@@ -363,10 +389,10 @@ impl App {
 
     pub(super) fn title(&self) -> String {
         let n = if self.topo.name.trim().is_empty() {
-            "namnlös"
+            tr("namnlös")
         } else {
             self.topo.name.trim()
         };
-        format!("Nätlabb – {n}{}", if self.dirty { " *" } else { "" })
+        trf(format!("Nätlabb – {n}{}", if self.dirty { " *" } else { "" }))
     }
 }

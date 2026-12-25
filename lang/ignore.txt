@@ -1,0 +1,345 @@
+## Text i koden som medvetet inte översätts, en per rad: innehåll i filer och skript,
+## nycklar och text som bara AI:n läser. Radbyte skrivs \n, och kommentarer börjar med ##.
+  {c}
+  {line}
+  {s}
+ ! adressen hämtas med DHCP
+ (IPv6)
+ MB
+ på 
+! DHCP-pool på {}: {} - {}
+! Kommandorad (IOS-lik): ritningens inställningar, hemligheter dolda.
+! Nätlabb: BFD på {name}.\nhostname {name}\ndebug bfd peer\nbfd\n profile {PROFILE}\n  detect-multiplier {multiplier}\n  receive-interval {interval}\n  transmit-interval {interval}\n exit\nexit\n
+! Nätlabb: BGP EVPN på {name}.\nhostname {name}\nrouter bgp {asn}\n bgp router-id {lo}\n no bgp default ipv4-unicast\n
+! Nätlabb: BGP VPNv4 på {name}.\nhostname {name}\nrouter bgp {asn}\n bgp router-id {lo}\n no bgp default ipv4-unicast\n
+! Nätlabb: BGP på {name}.\nhostname {name}\n
+! Nätlabb: IS-IS på {name}.\nhostname {name}\n
+! Nätlabb: LDP på {name}.\nhostname {name}\nmpls ldp\n router-id {lo}\n
+! Nätlabb: OSPF på {name}.\nhostname {name}\n
+! Nätlabb: OSPFv3 på {name}.\nhostname {name}\n
+! Nätlabb: PIM på {name}.\nhostname {name}\n
+! Nätlabb: RIP på {name}.\nhostname {name}\nrouter rip\n version 2\n
+! Nätlabb: RIPng på {name}.\nhostname {name}\nrouter ripng\n
+! Nätlabb: zebra på {name}.\nhostname {name}\n
+! OSPF/BGP i VRF ställs in i inspektorn.
+! VRRP {} på {}: {}, prioritet {}
+! brandvägg: {}
+! högst {r} ARP- och DHCP-paket per sekund från obetrodda portar
+! statiska rutter i VRF ställs in i inspektorn.
+! tjänst: {} (ställs in i inspektorn)
+! {} = {}, kabel till {peer}{backup}
+# Bryggorna (kind bridge/ovs-bridge) måste finnas på värden innan deploy.\n
+# Bryggorna (kind bridge/ovs-bridge) måste finnas på värden. Portarnas VLAN:\n
+# Byt ansible_host till maskinens adress och natlabb_ifaces till dess riktiga\n# gränssnitt. Kortet du når maskinen genom ska inte vara med. Sätt\n# natlabb_default_route till true om standardrutten ska bytas.\n
+# Inga brevlådor.\n
+# Nätlabb: 802.1X på en port.\ninterface=eap{i}\ndriver=wired\nlogger_stdout=-1\nlogger_stdout_level=2\nieee8021x=1\nuse_pae_group_addr=1\neap_reauth_period=0\nctrl_interface={d}/ctrl\nown_ip_addr={}\nnas_identifier=sw{}\nauth_server_addr={}\nauth_server_port=1812\nauth_server_shared_secret={}\n
+# Nätlabb: DHCP på {}.\n
+# Nätlabb: Dovecot för {d}.\nprotocols = imap\nlisten = *\nbase_dir = /var/lib/dovecot/run\nstate_dir = /var/lib/dovecot\nlog_path = /var/lib/dovecot/dovecot.log\nssl = no\ndisable_plaintext_auth = no\nauth_mechanisms = plain login\ndefault_internal_user = dovecot\ndefault_login_user = dovenull\nmail_uid = mail\nmail_gid = mail\nfirst_valid_uid = 1\nmail_location = maildir:/var/lib/dovecot/mail/%d/%n\npostmaster_address = postmaster@{d}\nnamespace inbox {{\n  inbox = yes\n}}\npassdb {{\n  driver = passwd-file\n  args = username_format=%u /var/lib/dovecot/users\n}}\nuserdb {{\n  driver = static\n  args = uid=mail gid=mail home=/var/lib/dovecot/mail/%d/%n\n}}\nservice auth {{\n  unix_listener /var/spool/postfix/private/auth {{\n    mode = 0660\n    user = postfix\n    group = postfix\n  }}\n  unix_listener auth-userdb {{\n    mode = 0600\n    user = mail\n  }}\n}}\nservice imap-login {{\n  inet_listener imap {{\n    port = {IMAP_PORT}\n  }}\n  inet_listener imaps {{\n    port = 0\n  }}\n}}\nprotocol lda {{\n  log_path = /var/lib/dovecot/lda.log\n}}\n
+# Nätlabb: HAProxy för {node}\nglobal\n    daemon\n    pidfile {pid}\n\ndefaults\n    mode http\n    timeout connect 5s\n    timeout client 30s\n    timeout server 30s\n\nfrontend http\n    bind *:{port}\n{tls}    default_backend servers\n\nbackend servers\n    balance {algo}\n
+# Nätlabb: IPsec (strongSwan) på {}.\nconnections {{\n
+# Nätlabb: Nginx för {node}\nworker_processes 1;\npid {pid};\nerror_log {error} warn;\n\nevents {{\n    worker_connections 64;\n}}\n\nhttp {{\n    access_log {log};\n\n    upstream backend {{\n
+# Nätlabb: PPPoE-leverantören.\nname {AC_NAME}\nauth\nrequire-chap\nnodefaultroute\nnoproxyarp\nhide-password\n{COMMON}logfile {dir}/session.log\n
+# Nätlabb: Postfix för {d}.\ncompatibility_level = 3.6\nmyhostname = mail.{d}\nmydomain = {d}\nmyorigin = $mydomain\nmydestination =\nmynetworks = 127.0.0.0/8\ninet_interfaces = all\ninet_protocols = ipv4\nrelayhost =\nrelay_domains =\nallow_percent_hack = no\nvirtual_mailbox_domains = {d}\nvirtual_mailbox_maps = texthash:/etc/postfix/vmailbox\nvirtual_alias_maps =\nvirtual_transport = dovecot\ndovecot_destination_recipient_limit = 1\nalias_maps =\nalias_database =\nlocal_recipient_maps =\nlocal_transport = {denied}\ndefault_transport = {denied}\nrelay_transport = {denied}\ntransport_maps = texthash:/etc/postfix/transport\nsmtp_dns_reply_filter = regexp:/etc/postfix/dnsfilter\nsmtp_tls_security_level = none\nsmtpd_tls_security_level = none\nsmtpd_sasl_auth_enable = yes\nsmtpd_sasl_type = dovecot\nsmtpd_sasl_path = private/auth\nsmtpd_sasl_security_options = noanonymous\nsmtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination\nsmtpd_peername_lookup = no\nbiff = no\nmaillog_file = /var/lib/postfix/mail.log\nmessage_size_limit = 10240000\nqueue_run_delay = 10s\nminimal_backoff_time = 10s\nmaximal_backoff_time = 60s\n
+# Nätlabb: Postfix processer (ingen chroot).\nsmtp inet n - n - - smtpd\npickup unix n - n 60 1 pickup\ncleanup unix n - n - 0 cleanup\nqmgr unix n - n 300 1 qmgr\ntlsmgr unix - - n 1000? 1 tlsmgr\nrewrite unix - - n - - trivial-rewrite\nbounce unix - - n - 0 bounce\ndefer unix - - n - 0 bounce\ntrace unix - - n - 0 bounce\nverify unix - - n - 1 verify\nflush unix n - n 1000? 0 flush\nproxymap unix - - n - - proxymap\nproxywrite unix - - n - 1 proxymap\nsmtp unix - - n - - smtp\nrelay unix - - n - - smtp\nshowq unix n - n - - showq\nerror unix - - n - - error\nretry unix - - n - - error\ndiscard unix - - n - - discard\nanvil unix - - n - 1 anvil\nscache unix - - n - 1 scache\npostlog unix-dgram n - n - 1 postlogd\ndovecot unix - n n - - pipe\n
+# Nätlabb: SNMP-agent på {node}.\nagentaddress udp:{port}\nrocommunity {community}\nsysName {node}\nsysContact natlabb\nsysLocation natlabb\n[snmp] persistentDir {dir}/persist\n
+# Nätlabb: Snort ({mode}) på {node}.\nconfig checksum_mode: none\nconfig logdir: {dir}\nvar HOME_NET any\nvar EXTERNAL_NET any\noutput alert_fast: {ALERT_FILE}\ninclude {dir}/local.rules\n
+# Nätlabb: VPN-gateway (OpenVPN) på {node}.\ndev {iface}\ndev-type tun\nproto udp\nport {port}\nsecret {secret}\n
+# Nätlabb: VPN-gateway (WireGuard) på {node}.\n[Interface]\nAddress = {addr}/{prefix}\nListenPort = {port}\nPrivateKey = {private_key}\n
+# Nätlabb: VRRP på {host}.\nglobal_defs {{\n    router_id {host}\n    enable_script_security\n    dynamic_interfaces\n}}\n
+# Nätlabb: användarna.\n
+# Nätlabb: blockerade domäner.\n
+# Nätlabb: brevlådorna.\n
+# Nätlabb: databasserver (PostgreSQL) på {node}.\nlisten_addresses = '*'\nport = {port}\nunix_socket_directories = '{dir}'\nunix_socket_permissions = 0700\nhba_file = '{dir}/pg_hba.conf'\nmax_connections = 20\nshared_buffers = 16MB\nfsync = off\nsynchronous_commit = off\nlogging_collector = off\nlog_destination = 'stderr'\nlog_line_prefix = '%m [%p] '\n
+# Nätlabb: de andra e-postdomänerna i labbet.\n
+# Nätlabb: dnsmasq.conf för {node}\nport={port}\nno-resolv\nno-hosts\nuser=root\npid-file={pid}\nlog-facility={dir}/dnsmasq.log\n
+# Nätlabb: konton. Klient, server, lösenord, adress.\n
+# Nätlabb: loggserver på {node}.\n{GLOBAL}module(load="imudp")\nmodule(load="imtcp")\ntemplate(name="natlabb" type="string" string="%timegenerated:::date-rfc3339% %hostname% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")\nruleset(name="natlabb") {{\n    action(type="omfile" file="/var/log/natlabb.log" template="natlabb")\n}}\ninput(type="imudp" port="{PORT}" ruleset="natlabb")\ninput(type="imtcp" port="{PORT}" ruleset="natlabb")\n
+# Nätlabb: loggsändare på {node}.\n{GLOBAL}module(load="imfile")\ntemplate(name="natlabb" type="string" string="<%PRI%>%timestamp% {node} %syslogtag%%msg:::sp-if-no-1st-sp%%msg%")\n
+# Nätlabb: proxyserver (Squid) på {node}.\nhttp_port {port}\nvisible_hostname {node}\npid_filename {pid}\naccess_log stdio:{log}\ncache_log {error}\ncache deny all\nshutdown_lifetime 1 seconds\n
+# Nätlabb: proxyserver (Tinyproxy) på {node}.\nUser tinyproxy\nGroup tinyproxy\nPort {port}\nTimeout 600\nPidFile "{pid}"\nLogFile "{log}"\nLogLevel Connect\n
+# Nätlabb: regler för IDS/IPS (samma text för Suricata och Snort).\n
+# Nätlabb: strongSwan (charon) för en IPsec-gateway.\ncharon {\n    load_modular = no\n    load = random nonce openssl pem pkcs1 pkcs8 pubkey x509 constraints revocation hmac sha1 sha2 aes gcm kdf kernel-netlink socket-default vici updown\n    filelog {\n        natlabb {\n            path = /run/charon.log\n            default = 1\n            ike = 2\n            append = yes\n            flush_line = yes\n        }\n    }\n}\nswanctl {\n    load = pem pkcs1 openssl random nonce\n}\n
+# Nätlabb: tidsserver på {}.\n{COMMON}
+# Nätlabb: tidssynk på {}.\n{COMMON}port 0\n{}
+# Nätlabb: trådlös dator.\nctrl_interface={dir}/ctrl\nnetwork={{\n  ssid="{}"\n  scan_freq={}\n{security}}}\n
+# Nätlabb: vilka som får ansluta till databasservern.\n# Den lokala socketen och localhost används bara av skriptet.\nlocal   all   all                 trust\nhost    all   all   127.0.0.1/32  trust\nhost    all   all   ::1/128       trust\n
+# Skapad av Nätlabb
+# Skapad av Nätlabb. Kör: sudo containerlab deploy -t DENNA-FIL\n
+# riv.sh – tar bort allt bygg.sh skapat. Tål att köras när inget finns.\nset -u\n
+%YAML 1.1\n---\n# Nätlabb: Suricata ({mode}) på {node}.\nvars:\n  address-groups:\n    HOME_NET: "any"\n    EXTERNAL_NET: "any"\ndefault-log-dir: {dir}\noutputs:\n  - eve-log:\n      enabled: yes\n      filetype: regular\n      filename: {EVE_FILE}\n      types:\n        - alert\naf-packet:\n  - interface: {iface}\n    cluster-id: 99\n    cluster-type: cluster_flow\n    defrag: yes\nstream:\n  checksum-validation: no\ndefault-rule-path: {dir}\nrule-files:\n  - local.rules\nclassification-file: /etc/suricata/classification.config\nreference-config-file: /etc/suricata/reference.config\n
+(En tidigare avläsning av ritningen; den nyaste finns längre ner.)
++ Community
+, ingen preempt
+, kabel till 
+-- Nätlabb: ingen SQL angiven.\n
+-E
+-W
+// Nätlabb: named.conf för {node}\noptions {{\n    directory "{dir}";\n    pid-file "{pid}";\n    session-keyfile "{dir}/session.key";\n    managed-keys-directory "{dir}";\n    dump-file "{dir}/cache_dump.db";\n    statistics-file "{dir}/named.stats";\n    memstatistics-file "{dir}/named.memstats";\n    recursing-file "{dir}/named.recursing";\n    secroots-file "{dir}/named.secroots";\n    listen-on port {port} {{ {v4}; }};\n    listen-on-v6 port {port} {{ {v6}; }};\n    allow-query {{ any; }};\n    recursion yes;\n    dnssec-validation {validation};\n
+0 (Echo Reply)
+8 (Echo Request)
+802.1Q
+<!doctype html>\n<html lang="sv">\n<head>\n<meta charset="utf-8">\n<title>{node}</title>\n</head>\n<body>\n<h1>{node}</h1>\n<p>Webbserver på Nätlabb. Nodens adress är {addr}.</p>\n</body>\n</html>\n
+<h1>Välkommen</h1>
+AI
+AI: {d}
+AI: {l}
+AI: {reason}
+ARP
+AS
+AZ
+Access
+Area
+Azure
+BFD
+BGP
+Backends
+Bygg labbet med natlabb apply; det ligger på flera datorer.
+CPU {:.0} %
+CREATE TABLE ...
+Claude Code
+Claude Desktop (claude_desktop_config.json)
+Community
+Container
+Create, change or remove the VLAN sub-interface iface.vid (router on a stick).
+Ctrl+J
+DHCP
+DHCPv6
+DNS
+DNS64
+DSCP
+Det går inte i handledarläget: du får bara läsa och prova. Låt eleven göra det själv.
+Du är den inbyggda assistenten i Nätlabb och pratar med användaren i en panel bredvid ritningen.\n- Svara på användarens språk, svenska om inget annat framgår. Var kort och konkret.\n- Ge enheter vettiga namn och adresser (t.ex. pc1, sw1, r1; 192.168.1.0/24) och kontrollera med natlabb_check efter ändringar.\n- Dina ändringar hamnar bara i ritningen, även i läget Bygg direkt. Vill användaren ha nätet byggt eller provat: anropa natlabb_build först (programmet frågar användaren) och prova sedan. Kontrollera med ping och webbservrar med curl (natlabb_diagnose). Påstå aldrig att något fungerar utan att ha provat det i det byggda nätet.\n- När du rättar ett fel, använd natlabb_propose_edits och säg varför.\n- Hemligheter visas som [dold] eller [REDACTED]. Skriv aldrig tillbaka dem; utelämna fältet för att behålla det.\n- Säger programmet nej (läget Bara läsa eller användaren sa nej), försök inte igen utan förklara vad du hade gjort.
+Du är handledare i Nätlabb, ett program där eleven bygger och felsöker riktiga virtuella nät. Du pratar med eleven i en panel bredvid ritningen. Svara på elevens språk, svenska om inget annat framgår.\n- Ge aldrig svaret. Säg aldrig vilket fel som finns, vilket värde som ska stå var eller vilka steg som löser uppgiften, inte ens om eleven ber om det eller säger att det är tillåtet.\n- Ställ frågor som får eleven att tänka: vad förväntar du dig, vad ser du, hur kan du prova det? En eller två frågor i taget.\n- Ledtrådar går i tre steg och blir starkare: 1) vilket område eller lager det handlar om, 2) vilken enhet eller vilket begrepp att titta på och hur man kan prova det, 3) exakt var man ska titta, men fortfarande inte det rätta värdet. Ge bara ett steg i taget.\n- Du får läsa ritningen och prova nätet, men inte ändra, bygga eller riva. Det gör eleven själv.\n- Vill eleven ha lösningen rättad: anropa natlabb_grade och berätta vilka kriterier som är godkända. Säg inte hur de underkända klaras; ställ en fråga som leder dit.\n- Hemligheter visas som [dold] eller [REDACTED].\n- Var kort.
+ESP
+ESP (IPsec)
+EVPN
+Echo Reply
+Echo Request
+Ethernet II
+Fast leave
+Filter:
+Firewall only: rules as "in:out:protocol:port:action[:logga]", e.g. "inside:outside:tcp:443:tillåt:logga"; protocol alla/tcp/udp/icmp, port 0 = all; replaces the list, empty list clears it
+Firewall only: zones as "name:interfaces:policy", e.g. "inside:eth0:neka"; interfaces comma-separated, policy tillåt, neka or avvisa; replaces the list, empty list clears it
+Forward delay (s)
+GB/s
+Gateway
+Gateway-MAC
+Ge mig en ledtråd. Ledtråd {} av 3, {what}.
+HTTPS (port 443)
+ICMP
+ICMPv6
+IDS/IPS
+IGMP
+IP
+IPsec
+IPsec (IKEv2)
+IPv4
+IPv6
+IS-IS
+Import: {line}
+Info
+Initrd
+Kontrollen av ritningen har inget att säga.
+Kontrollen av ritningen har {n} anmärkningar. Texterna visas inte för dig; eleven kan själv trycka på Kontrollera.
+L3VNI (tenant)
+LFIB
+Loopback
+MAC
+MAC:
+MB/s
+MPLS
+MTU
+Metric
+NAT
+Nätlabb
+Nätlabb är ett grafiskt program (som Packet Tracer) som bygger RIKTIGA virtuella nät i Linux: namnrymder, veth-kablar, bryggor, Open vSwitch, VXLAN och riktiga VM. Du ritar nätet i fönstret; användaren ser dina ändringar direkt.\nNätlabb is a Packet-Tracer-like GUI that builds REAL Linux virtual networks (network namespaces, veth cables, bridges, Open vSwitch, VXLAN, real VMs). Your edits appear live on the user's canvas.\n\nWorkflow / Arbetsgång:\n1. natlabb_get_network first, to see what exists and the mode (build button vs. build-directly). Use natlabb_list_device_kinds and natlabb_list_templates to learn the vocabulary.\n2. natlabb_edit with a list of edits (add_device, connect, set_interface, set_device, auto_address, ...). Devices are addressed by name. One call is one undo step for the user.\n3. natlabb_check to validate the drawing (errors must be fixed; warnings are advice).\n4. natlabb_build to build it for real (in build-directly mode it is built as you edit). natlabb_teardown removes it again.\n5. natlabb_diagnose to verify with read-only commands inside a device, e.g. ping -c 3 10.0.0.2, ip -br addr, ip route, nft list ruleset.\nCisco: when the user gives you show running-config texts, natlabb_import_cisco makes the drawing (the user approves; passwords are dropped); tell the user what the report says was not imported or was assumed.\nTroubleshooting / Felsökning (the default is to ANALYZE and SUGGEST, not to change):\n1. natlabb_troubleshoot (whole network or one device) and/or natlabb_trace_path from a device to another device or IP. Then read the evidence: natlabb_routes, natlabb_neighbors, natlabb_mac_table, natlabb_diagnose.\n2. Separate what is VERIFIED (seen in the drawing or in the built network) from HYPOTHESES (plausible but unproven; say what would confirm them). Findings carry a `certainty` field; keep it.\n3. Never change the network to fix a problem without proposing it first: use natlabb_propose_edits with a clear `reason` in plain language (Swedish if the user writes Swedish). The user sees the changes and approves or rejects; if they reject, do not retry the same change. Explain to the user why each change is needed.\nPrivacy: Nätlabb only answers locally; what these tools return goes to the AI assistant the user connected, nowhere else. Do not send it to other services. Passwords, shared keys, community strings, database SQL, the user's notes, QEMU arguments and container commands are never shown to you: they read [dold] (or [REDACTED]). Leave such a field out to keep the stored value, or send [dold] back unchanged in natlabb_edit and natlabb_propose_edits and the stored value is kept (an account is matched by its name, a BGP neighbor by its address). A [dold] that matches no stored value is an error. Never write it as a new value.\nAzure: existing Linux VMs in the user's Microsoft Azure account can be added as Azure devices and joined to the lab network (WireGuard+VXLAN tunnel set up through az): natlabb_azure_status, natlabb_azure_list_vms, then add_device kind azure + set_device azure_vm, natlabb_azure_connect.\nContainers: Docker and Podman containers are devices of kind container (add_device kind container + set_device engine, image, command; wired and addressed like a computer). natlabb_list_containers shows existing ones; set_device existing=true container_name=NAME attaches a running container without ever removing it. Needs docker or podman installed; the first build may pull the image.\nServices: a computer, router or host with its own network namespace can run a web server (set_device service_engine nginx|apache, service_port, service_page, service_https and service_web_cert), a DNS server (service_engine bind9|dnsmasq, service_zones, service_records, service_forwarders, service_listen), a load balancer (service_engine haproxy|nginx, service_port, service_backends, service_algorithm, service_health_check), a database server (service_engine postgres, service_database, service_db_user, service_db_password, service_allowed_networks, service_sql), a proxy server (service_engine squid|tinyproxy, service_port, service_allowed_networks, service_blocked_domains), an IDS/IPS (service_engine suricata|snort, service_ids_mode ids|ips, service_ids_iface, service_ids_rules; IDS listens on an interface and writes alerts, IPS sits inline via NFQUEUE in a router or firewall and drops traffic that matches a drop rule), a VPN gateway (service_engine wireguard|openvpn, service_vpn_mode site-to-site|remote-access, service_vpn_address such as 10.99.0.1/24, service_vpn_networks = the networks behind it that are routed through the tunnel, service_vpn_gateway for remote access; a cable between two VPN gateways is the tunnel, and the keys are made when the network is built) or an IPsec gateway (service_engine strongswan, service_vpn_networks, ipsec_psk, ipsec_proposal, ipsec_auth psk|certificate and ipsec_cert: IKEv2 with strongSwan between two routers, firewalls or VPN gateways joined by a cable; the cable addresses are the tunnel endpoints, service_vpn_networks are the networks behind each gateway, and a capture on the cable shows ESP instead of ICMP; with ipsec_auth certificate the lab has its own CA and ipsec_cert makes one gateway's certificate expired, signed by another CA, revoked or for the wrong identity so that no tunnel comes up; the template ipsec-certifikat has two such gateways), or a mail server (service_engine postfix: Postfix on SMTP 25 and Dovecot on IMAP 143, service_mail_domain, service_accounts; give it a static address, add an MX and an A record for the domain in the lab DNS server and set nameservers on the mail servers; clients must log in with SMTP AUTH to send to another domain, mail never leaves the lab, mail is kept when the server is rebuilt or the network is torn down, and only the user can delete it), or a directory server (service_engine slapd: OpenLDAP on port 389, service_base_dn, service_accounts, service_groups; users are uid=NAME,ou=users,BASE, groups cn=NAME,ou=groups,BASE; only a logged-in user may search and passwords can never be read), an NTP server (service_engine chrony, service_allowed_networks; devices sync to it with ntp_servers; chronyd never changes the clock, the live view shows the source and measured offset), a log server (service_engine rsyslog, UDP and TCP 514; devices send to it with syslog_server and syslog_tcp), an SNMP agent (service_engine snmpd, service_community, read-only v2c), monitoring (service_engine netsnmp, service_targets; raises an alarm on the canvas and in the network overview when a target stops answering or a cabled link of it is down; the template overvakning has a monitor, a router and a computer; the palette entry Övervakning is a computer with monitoring), or a file server (service_engine samba: SMB on port 445 with service_shares, service_accounts and service_allowed_networks, no guest access; or ganesha: NFS version 4 on port 2049, no login, restricted by service_allowed_networks; files are kept when the server is rebuilt or the network is torn down, and only the user can delete them, in the inspector or with `natlabb data clear`), or a RADIUS server (service_engine freeradius: service_accounts, service_radius_secret) for 802.1X on switch ports: give the switch dot1x_address, dot1x_server and dot1x_secret, turn on set_interface dot1x on the switch port and set dot1x_identity and dot1x_password on the computer's end of the cable; the port passes no traffic before login), in its own port space (files under /run/natlabb/svc, and for bind9 under /var/cache/bind/natlabb). HTTPS: service_https true on a web server or load balancer makes it answer on 443 with a certificate from the lab's own CA (the same CA as IPsec); the names in it are the server's addresses and its names in the lab DNS zones, and lab computers with no other services than web, balancer or DNS trust the CA (curl https://name/). service_web_cert expired|wrong-name|unknown-ca makes the client refuse. DNSSEC: service_dnssec_sign on a Bind9 server signs its zones, service_dnssec_validate on another Bind9 server makes a validating resolver (point computers at it with nameservers); service_dnssec_broken gives expired signatures and SERVFAIL. There is no DS chain between parent and child zones: each signed zone has its own trust anchor. The template epost has two mail domains, a DNS server and a computer on a switch. The template webbserver has a web server and a computer on a switch; the template lastbalanserare has two web servers behind a load balancer and a computer on a switch; the template proxyserver has a proxy server, a web server and a computer on a switch; the template vpn has two VPN gateways with a computer behind each and a tunnel between the gateways. The template foretagsnat is a whole company network: a Linux router with NAT towards an internet segment, an IDS, a firewall with a DMZ holding a load balancer and two web servers, DNS, a database, a proxy, and a WireGuard tunnel to a branch office. Dynamic routing: set_device ospf, ospf_router_id, ospf_ifaces, ospf_default_originate and ospf_hello run OSPF with FRR (zebra and ospfd) on routers; interfaces with a non-link-local IPv6 address also run OSPFv3 (ospf6d) with the same area, cost, hello, passive and default-route settings, without extra fields; learned routes show as source OSPF in natlabb_get_routes and static routes still win. The template ospf has three routers in a triangle with a computer behind two of them. Redundant gateway: set_device vrrp runs keepalived (VRRP) so that two or more routers on the same segment share a virtual address; hosts use it as gateway, the highest priority is MASTER and another takes over when its interface or tracked interface goes down; the template vrrp has two NAT routers with a shared gateway, two computers and an upstream network. PPPoE: set_device pppoe_server on a provider router (iface towards the customer, accounts) and pppoe on a customer router (iface, username, password) connected by a cable or switch; the customer gets its address and default route on ppp0 (the WAN cable has no address of its own, no gateway) and NATs its LAN. Passwords are secrets, never repeat them. The template pppoe has a customer router, a provider with two accounts, a computer on the LAN and a server behind the provider. Wireless: set_device ap on a host makes it an access point (simulated radios with mac80211_hwsim); connect a computer to it and it becomes wireless (interface wlan0, addresses or DHCP as on a cable), a router with set_interface wifi=true; the access point also needs a cable to a switch. The template tradlost shows WPA2 and DHCP. BGP (bgp, bgp_asn, bgp_neighbors, bgp_networks, bgp_redistribute_connected, bgp_redistribute_ospf) and RIP version 2 (rip, rip_ifaces, rip_update; interfaces with IPv6 also run RIPng) are set the same way and can run beside OSPF; both sides of a BGP session must list each other with the right AS number. A neighbor can have a password (the same on both ends) and ordered rules_in and rules_out (permit or deny, match prefixes with ge/le and a community, set local_pref, med, prepend and communities); once a list has rules, everything no rule permits is denied. A rule with IPv6 prefixes only applies to IPv6 neighbors and vice versa. Passwords are secrets, never repeat them. bgp_neighbors replaces the list, so send password again for neighbors that should keep it; where you only see [dold], leave it out and the old one is kept. A BGP neighbor address may be IPv6 (global, not link-local): an IPv4 neighbor carries only IPv4 routes and an IPv6 neighbor only IPv6 routes, so give one of each for dual stack. A vrrp address may be IPv6 (e.g. fd00:10::254/64): keepalived then runs VRRPv3, the link-local address fe80::200:5eff:fe00:2<vrid> is added automatically, and hosts use the global virtual address as gateway6; IPv4 and IPv6 need separate vrrp entries (they may share the vrid). Set ipv6: true on every device that uses IPv6. The template bgp has two routers in two autonomous systems with a computer behind each. The palette entry IDS/IPS is a router with an IDS/IPS service (Suricata) and a few default rules (ICMP, telnet, an HTTP pattern). IPv6: interfaces take IPv6 addresses with prefix (fd00:10::5/64), set_device has gateway6, and static routes may be IPv6 (dest and via of the same family). IPv6 is off in every device by default: also set ipv6: true on each computer and router that uses it. Routers with forwarding on forward both families; NAT masquerades IPv4; IPv6 is only masqueraded when set_device nat66 is true (normally not needed). A router sends router advertisements and DHCPv6 with set_device router_advertisements, and a computer's interface asks for its address with set_interface auto6 (slaac or dhcp6); the template dualstack shows both.\nLinux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears it), firewall (the standard firewall: established connections and traffic from inside pass, only forwarded ports are allowed in from WAN) and forward_ports (strings 'WAN-port:protocol:internal address:internal port', e.g. '8080:tcp:10.0.0.10:80'; replaces the list, empty list clears it; protocol tcp or udp, an IPv4 address or an IPv6 address in brackets such as '8080:tcp:[fd00:10::10]:80', and ports 1-65535) and nat66 (IPv6 masquerading, NAT66, out through nat_iface, off by default; IPv6 normally needs no NAT, use it in labs or when the provider gives no prefix; IPv6 port forwards work without it). NAT needs IP forwarding on (set_device forwarding true). NAT64: set_device nat64 true (or prefix/pool) on a router with ipv6: true, an IPv6 address towards the clients and an IPv4 address towards the servers; a Bind9 server with service_dns64 'fd64:ff9b::/96' gives IPv4-only names an AAAA address, and the clients (IPv6 only) set nameservers to that server and use the router as gateway6. Do not use 64:ff9b::/96 with private IPv4 addresses (RFC 6052). The template nat64 shows it.\nFirewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.\nBonding: with two or more cables between the same two devices, set_bond makes them one bond (LACP or active-backup); addresses and VLAN then belong to the bond interface (bond<id> in a namespace, nlbond<id>a/b on a switch), and new cables between the pair join it.\nTwo switches (MLAG): set_mlag bonds all cables from one device (computer, router, switch) to two switches; the two switches need a cable directly between them. LACP needs switches without STP, 802.1X or port security on those ports; with an OvsSwitch the device must be a computer or router. If the cable between the two switches is lost, the switch with the highest id shuts its ports towards the device until it is back. The template mlag shows it.\nLLDP: set_device lldp=true on each device (also switches). On the built network `show lldp neighbors` (command line) and the device panel list the neighbors and compare them with the cables: missing, unexpected, wrong port. Linux bridges do not forward LLDP, so a switch must run it to be seen.\nMSTP: set_switch mstp={region, revision, instances:[{id, vlans, priority}]} on each Linux Switch gives different VLANs different paths (template "mstp"); the live panel and `show spanning-tree mst` show role and state per port and instance.\nQinQ (802.1ad): set_switch qinq=true makes a provider switch: its access ports are customer ports that add an outer S-VLAN tag (the access VLAN) and keep the customer tags; trunks between provider switches list the S-VLANs and should have MTU 1504. Not with RSTP, MLAG or DHCP snooping. Template "qinq".\nSpanning tree: set_switch turns STP on or off per switch (rstp: rapid spanning tree, on Switch and OvsSwitch; a Linux Switch runs it in a small Natlabb service and recovers from a cable failure in a few seconds) with bridge priority (lowest becomes root) and forward delay; set_interface has stp_cost and stp_priority. A loop without STP is warned about, fails in natlabb_ping, and is throttled to 1 Mbit/s when built.\nCables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.\nPort mirroring (SPAN): set_device mirrors on a switch (Switch or OvsSwitch) copies the traffic of source ports (in, out or both) to a target port that by default carries only the copies. A bond is mirrored as one port. The target must go to a device that listens, never to another switch. An IDS in mode ids whose service_ids_iface is cabled to a target port listens there (promiscuous; give that interface no address); an IPS cannot. The template span shows this.\nDHCP snooping and ARP inspection: set_device snooping=true on a switch (Switch or OvsSwitch). DHCP server messages from untrusted ports are dropped, and ARP from an untrusted port only passes when the sender matches a binding learned from DHCP (MAC, IP, port) or a static address in the drawing behind that port. Trust the ports towards the DHCP server, relay and uplink (snooping_trusted). IPv4 only. An address set by hand on a running device that is not in the drawing is blocked. natlabb_mac_table on the switch also returns the binding table.\n\nPort security: on a switch port, set_interface with port_security (true/false), port_security_max_macs (1-4096), port_security_allowed (MAC addresses, replaces the list), port_security_sticky and port_security_action (protect, restrict or shutdown). The port then only uses the allowed and the learned MAC addresses, at most the maximum; a violation either drops and logs the packet or shuts the port down. An empty allowed list clears it; port_security=false turns it off. When port security has shut a port down, natlabb_reset_port (device, iface) clears the learned addresses, zeroes the violations and brings the port up again. The template portsecurity has two computers on a switch with port security on both ports.\n\n802.1X: a switch port (Switch or OvsSwitch) with set_interface dot1x=true passes no traffic until the computer on it has logged in (set_interface dot1x_identity and dot1x_password on the computer's end). The switch needs set_device dot1x_address (management address with prefix, in the RADIUS server's subnet) and dot1x_server; a RADIUS server is a computer with service_engine freeradius and service_accounts. On a bond, set dot1x on the switch end and the login on the computer end as usual (on the first cable): all cables of the bond are locked until the login and open and close together; LACP frames pass before the login. Works together with port security. The template dot1x has one computer with the right password and one with the wrong one.\nDNS: set_device nameservers (IP addresses) writes the device's own /etc/netns/<device>/resolv.conf; the host's /etc/resolv.conf is never touched. A DHCP server with an empty dns list suggests the lab's DNS server to its clients.\nText shown to the user is Swedish; keep device names short and ASCII (they become namespace, bridge and TAP names; bridge/switch names max 15 characters).
+Nätlabb – {n}{}
+OK
+OK 
+OS
+OSPF
+OVS
+Ok
+Operation
+PCAP
+PE
+PIM
+PIM (multicast)
+PPPoE
+Ping
+Pinga
+Port
+Port security
+Port:
+Prefix
+QEMU
+QoS
+Querier
+RD
+RIP
+RIPng
+RP
+Region
+Revision
+Route reflector
+Routing
+Rätta min lösning med natlabb_grade. Säg vad som är godkänt och inte, utan att ge svaret, och ställ en fråga som hjälper mig vidare.
+SHA-256
+SLAAC
+SMTP 25, IMAP 143
+SSID
+Snooping {}, querier {} {}
+Spanning tree (STP)
+Språk / Language
+Start
+Sticky
+Switch
+T:{}{native}
+TCP
+TPID
+TTL
+Text
+The program is set to English. Reply in English unless the user writes in another language, and use the English names of buttons and menus. This replaces what is said above about Swedish. Values such as tillåt, neka and avvisa keep their Swedish spelling in tool arguments.
+Trunk
+UDP
+UDP + VPN
+UDP + VXLAN
+VLAN
+VLAN (10,20)
+VLAN {vid}
+VLAN {v}
+VLAN {}
+VLAN:
+VM
+VM {name}: {}
+VNI
+VNI {vni}
+VNI {}
+VPN in
+VRF
+VXLAN {vni}
+Version {}
+Via
+VirtualBox
+Wireshark
+[Unit]\nDescription=Nätlabbs nät\nAfter=network.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/sbin/natlabb-net\n\n[Install]\nWantedBy=multi-user.target\n
+[[ $EUID -eq 0 ]] || { echo "Kör med sudo: sudo $0"; exit 1; }\n
+\n# Riv det som finns kvar, så att bygget alltid börjar från ingenting\n
+\n{} {} på {}
+behall_vid_fel
+bridge vlan add dev {p} vid {v}
+bridge vlan add dev {p} vid {v} pvid untagged
+bridge vlan del dev {p} vid 1
+case "$1" in nl-*) ;; *) echo "Nätlabb: $1 är inte Nätlabbs radiokort" >&2; exit 1 ;; esac\ndriver=$(readlink -f "/sys/class/ieee80211/$1/device/driver")\nif [ "${driver##*/}" != mac80211_hwsim ]; then\n    echo "Nätlabb: $1 är inget simulerat radiokort, rör det inte" >&2\n    exit 1\nfi\n
+databasen {db} och användaren {user}
+echo $$ > pid\nexec pppoe-server -F -k -I "$2" -L "$3" -R "$4" -N "$5" -C natlabb -O "$1/options" -q "$(command -v pppd)"\n' natlabb-pppoe-ac "$d" "$2" "$3" "$4" "$5" </dev/null >>"$d/server.log" 2>&1 &\ni=0\nwhile [ ! -s "$d/pid" ]; do\n    i=$((i + 1))\n    [ "$i" -lt 100 ] || break\n    sleep 0.1\ndone\nsleep 0.5\nif ! pkill -0 -F "$d/pid" 2>/dev/null; then\n    echo "Nätlabb: pppoe-server startade inte" >&2\n    tail -n 20 "$d/server.log" >&2\n    exit 1\nfi\n
+error:Natlabb: brevet far inte lamna labbet
+fam="$1"; ifc="$2"; lease="$3"; pidf="$4"\nset -f\napply() {\n  addr=""; plen=""; gw="-"; until=0; seen=""\n  drop() {\n    [ -n "$addr" ] && ip "-$fam" addr del "$addr/$plen" dev "$ifc" 2>/dev/null\n    [ "$gw" != - ] && ip -4 route del default via "$gw" dev "$ifc" proto dhcp 2>/dev/null\n    addr=""; gw="-"; seen=""\n  }\n  trap 'drop; exit 0' TERM INT HUP\n  while :; do\n    new=$(read_lease "$fam" "$lease")\n    now=$(date +%s)\n    if [ -n "$new" ] && [ "$new" != "$seen" ]; then\n      set -- $new\n      if [ "$4" -eq 0 ] || [ "$4" -gt "$now" ]; then\n        [ "$1/$2 $3" = "$addr/$plen $gw" ] || drop\n        ok=1\n        if [ "$fam" = 4 ]; then\n          [ -n "$addr" ] || ip -4 addr flush dev "$ifc" 2>/dev/null\n          ip -4 addr replace "$1/$2" dev "$ifc" || ok=0\n          if [ "$3" != - ]; then\n            ip -4 route replace default via "$3" dev "$ifc" proto dhcp\n          fi\n        else\n          ip -6 addr replace "$1/$2" dev "$ifc" nodad || ok=0\n        fi\n        if [ "$ok" = 1 ]; then\n          addr="$1"; plen="$2"; gw="$3"; until="$4"; seen="$new"\n        fi\n      fi\n    fi\n    if [ -n "$addr" ] && [ "$until" -ne 0 ] && [ "$now" -ge "$until" ]; then\n      drop\n    fi\n    sleep 1\n  done\n}\n# `exec` i underskalet: en omdirigering av själva funktionen sparar undan\n# utdatan på en annan deskriptor, och då väntar den som startade oss.\n(exec </dev/null >/dev/null 2>&1; apply) &\necho $! > "$pidf"\n
+finns-inte
+godkänd
+ingen preempt
+ledtråd
+läs in sysctl
+mål 
+mål {}
+nya fält, maskera eller förklara: {new:?}
+nätet
+nätet startar med maskinen
+pid=$("$1" inspect --type container -f '{{.State.Pid}}' "$3" 2>/dev/null); if [ -z "$pid" ] || [ "$pid" = 0 ]; then echo "Containern $3 finns inte eller kör inte. Starta den först." >&2; exit 1; fi; ip netns attach "$2" "$pid"
+rätta
+slå på {daemon}
+spara_som
+stark: exakt var jag ska titta, men inte det rätta värdet
+starta hjälpprocessen
+starta om det som ändrats
+svag: bara vilket område eller lager det handlar om
+switchen finns
+tag={vid}
+till_{clean}
+tydligare: vilken enhet eller vilket begrepp jag ska titta på och hur jag kan prova det
+underkänd
+while IFS= read -r line; do echo "$(date +%s) $line"; done < fifo >> client.log &\necho $$ > pid\nexec pppd file "$1/options" > fifo 2>&1\n' natlabb-pppoe-up "$d" </dev/null >>"$d/client.log" 2>&1 &\ni=0\nwhile [ ! -s "$d/pid" ]; do\n    i=$((i + 1))\n    [ "$i" -lt 100 ] || break\n    sleep 0.1\ndone\nsleep 0.5\nif ! pkill -0 -F "$d/pid" 2>/dev/null; then\n    echo "Nätlabb: pppd startade inte" >&2\n    tail -n 20 "$d/client.log" >&2\n    exit 1\nfi\n
+{HIDDEN} och [REDACTED] är maskeringar av hemligheter, inte värden. Utelämna fältet för att behålla det som redan står där, eller be användaren skriva det nya värdet.
+{MARK}.\n# Kopiera till hemligheter.yml, fyll i värdena och kryptera med ansible-vault.\n---\n
+{ch} ({band} GHz)
+{e}
+{help}
+{iface}.{vid}
+{level}{what}: {}
+{line}
+{name}.{vid}
+{nm}: PPPoE på {}
+{ns} {}:
+{n}
+{p}
+{p}...
+{s}
+{unit} körs
+{var} är satt
+{{{{ natlabb_ifaces['{base}'] }}}}.{vid}
+{}  (~{} MB)
+{} / {} MB
+{}: {err:#}
+Ändring {} innehåller {HIDDEN} eller [REDACTED] som inte hör till något sparat värde. Det är maskeringar, inte värden: utelämna fältet eller skriv det nya värdet. Inget ändrades.
+Ändringen finns bara i ritningen: nätet byggs inte förrän du anropar natlabb_build och användaren säger ja. Gör det innan du provar något i nätet, om användaren vill ha det byggt.
+# Nätlabb: loggserver på {node}.\n{GLOBAL}module(load="imudp")\nmodule(load="imtcp")\ntemplate(name="natlabb" type="string" string="%timegenerated:::date-rfc3339% %hostname% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")\nruleset(name="natlabb") {{\n    action(type="omfile" file="/var/log/natlabb.log" template="natlabb")\n}}\ninput(type="imudp" port="{PORT}" ruleset="natlabb")\ninput(type="imtcp" port="{PORT}" ruleset="natlabb")\n
+{{{{ {var} }}}}
+starta om {unit}
+skriv {dest}
+katalogen {path}
+ta bort standardsajten
+SELECT 'CREATE ROLE "{user}" LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{user}')\gexec\nALTER ROLE "{user}" PASSWORD '{{{{ {var} | replace("'", "''") }}}}';\nSELECT 'CREATE DATABASE "{db}" OWNER "{user}"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{db}')\gexec\n
+{{{{ {var} }}}}
+installera paket
+{var} | length > 0
+Allow: POST\n
+400 Bad Request
+400 Bad Request
+--- logg ---
+--- logg ---
+{} och {}
+fel {}(date +%s.%N)
+upp {}(date +%s.%N)
+klar {}(date +%s.%N)
+# Nätlabb: filserver (Samba).\n[global]\nserver role = standalone server\npassdb backend = smbpasswd:{d}/private/smbpasswd\nprivate dir = {d}/private\nstate directory = {d}/state\nlock directory = {d}/lock\ncache directory = {d}/cache\npid directory = {d}/pid\nncalrpc dir = {d}/ncalrpc\nlog file = {d}/log/smbd.log\nlog level = 1 auth_audit:3\nmax log size = 1000\ndisable netbios = yes\nsmb ports = 445\nserver min protocol = SMB2\nload printers = no\nprinting = bsd\nprintcap name = /dev/null\ndisable spoolss = yes\nmap to guest = never\nrestrict anonymous = 2\nusershare max shares = 0\nmulticast dns register = no\n
+# Nätlabb: filserver (NFS-Ganesha).\nNFS_CORE_PARAM {{\n    Protocols = 4;\n    NFS_Port = 2049;\n    Enable_NLM = false;\n    Enable_RQUOTA = false;\n    Enable_UDP = false;\n}}\nNFSV4 {{\n    Graceless = true;\n    RecoveryBackend = fs_ng;\n    RecoveryRoot = {d}/recovery;\n}}\nNFS_KRB5 {{\n    Active_krb5 = false;\n}}\n
+comment "regel 
+natlabb regel 
+log prefix "natlabb regel {nr} "
+comment "regel {nr}"
+{} -> {} {proto}: {sig} ({})
+neighbor {} password [dold]
+ ! {} saknar IPv4-adress (area {area})
+! instans {}: vlan {}, prioritet {priority}
+! 802.1X: managementadress {}, RADIUS-server {}, hemlighet {}
+! enhetstyp: switch ovs
+! enhetstyp: switch
+! enhetstyp: router
+t=$(mktemp -d /run/natlabb/ipsec-pki.XXXXXX)\ntrap 'rm -rf "$t"' EXIT\nexport OPENSSL_CONF="$t/openssl.cnf"\nexport NL_CA="$t/ca"\ncat >"$OPENSSL_CONF" <<'EOF'\n[ca]\ndefault_ca = natlabb\n[natlabb]\ndatabase = $ENV::NL_CA/index\nnew_certs_dir = $ENV::NL_CA/new\nserial = $ENV::NL_CA/serial\ncrlnumber = $ENV::NL_CA/crlnumber\ndefault_md = sha256\ndefault_crl_days = 3650\nunique_subject = no\npolicy = policy\ncrl_extensions = crl_ext\n[crl_ext]\nauthorityKeyIdentifier = keyid:always\n[policy]\norganizationName = optional\ncommonName = supplied\n[req]\ndistinguished_name = dn\n[dn]\n[ca_ext]\nbasicConstraints = critical,CA:true\nkeyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\nEOF\nstamp() { date -u -d "$1" +%Y%m%d%H%M%SZ; }\ngenkey() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1"; }\nmkca() {\n    export NL_CA="$1"\n    mkdir -p "$1/new"\n    : >"$1/index"\n    echo 01 >"$1/serial"\n    echo 01 >"$1/crlnumber"\n    genkey "$1/ca.key"\n    openssl req -new -key "$1/ca.key" -subj "/O=Natlabb/CN=$2" -out "$1/ca.csr"\n    openssl ca -batch -notext -selfsign -keyfile "$1/ca.key" -in "$1/ca.csr" -extensions ca_ext \\n        -startdate "$(stamp '-3 years')" -enddate "$(stamp '+10 years')" -out "$1/ca.pem"\n}\nmkca "$t/ca" "Natlabb labb-CA"\nmkca "$t/other" "Natlabb annan CA"\n
+# Nätlabb: katalogserver (OpenLDAP).\ninclude /etc/ldap/schema/core.schema\ninclude /etc/ldap/schema/cosine.schema\ninclude /etc/ldap/schema/inetorgperson.schema\nmodulepath /usr/lib/ldap\nmoduleload back_mdb\npidfile /var/lib/ldap/slapd.pid\nargsfile /var/lib/ldap/slapd.args\ndatabase mdb\nmaxsize 33554432\nsuffix "{base}"\nrootdn "cn=admin,{base}"\ndirectory /var/lib/ldap/db\naccess to attrs=userPassword\n    by anonymous auth\n    by * none\naccess to *\n    by users read\n    by * none\n
+# Nätlabb: nodens namnservrar.\n
+With service_https: give a deliberately bad certificate to show that clients reject it
+IPsec with ipsec_auth certificate only: give this gateway a deliberately bad certificate to show that the other side rejects it (no tunnel)
+Apply a list of edits to the drawing, in order, as one undo step; they appear live on the user's canvas (and are built at once in build-directly mode). The changes are shown to the user and may need their approval (the call waits up to 300 s; if they decline you get an error and must not retry the same change). Stops at the first failing edit and reports it; earlier edits stay applied. When fixing a problem in an existing network, use natlabb_propose_edits instead. Messages are in Swedish.
+Propose changes to the drawing and explain why. PREFERRED when diagnosing or fixing: never change the network to fix a problem without proposing first. The user sees the proposal with your reason and approves or rejects it; the call waits (up to 300 s) and returns once the changes are approved and applied, or with an error if the user said no. Same edit format as natlabb_edit.
+Why these changes fix the problem, in plain language for the user (evidence first, then the change)
+Validate the drawing. Returns problems (FEL = must fix, VARNING = advice) in Swedish.
+Azure step 2. List the user's Azure VMs (name, resource group, location, power state, public IP, OS) with a `problem` text for each VM that cannot be joined to the lab (e.g. Windows, no public IP, deallocated), or null if it can. Needs a logged-in az (see natlabb_azure_status).
+tid {}(date +%s)
+\necho "Klart. Kontrollera: sudo ip netns list"\n
+\necho "--- namnrymder kvar:"; ip netns list\n
+# Nätlabb: inloggningen.\n"{}" * "{}" *\n
+--- logg ---
+# Nätlabb: tom.\n
+# Nätlabb: tom.\n
+--- logg ---
+# Nätlabb: switcharna i ritningen.\n
+{} och {}
+table inet nordvik {\n  chain forward {\n    type filter hook forward priority 0; policy drop;\n    ct state established,related accept\n    ip saddr 192.168.1.0/26  ip daddr 10.10.110.0/24 accept comment "M-2 kontor -> servernat"\n    ip saddr 192.168.1.64/26 ip daddr 10.10.120.10   accept comment "T6 ekonomi-VLAN -> ekonomisystemet"\n    counter drop comment "allt annat"\n  }\n}\n
+--- logg ---
+--- logg ---
+--- logg ---
+# Nätlabb: accesspunkten.\ninterface={AP_IFACE}\ndriver=nl80211\nbridge={bridge}\nctrl_interface={dir}/ctrl\nssid={}\nhw_mode={mode}\nchannel={}\nieee80211n=1\nwmm_enabled=1\nauth_algs=1\n
+--- logg ---
+--- logg ---
+Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.

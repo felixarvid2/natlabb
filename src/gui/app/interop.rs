@@ -25,13 +25,17 @@ fn list(skipped: &[String]) -> String {
     }
     // Rapporten från en Cisco-import har egna rubriker.
     let own = skipped[0].starts_with("Enheter: ");
-    let mut s = String::from(if own { "\n\n" } else { "\n\nFöljde inte med:\n" });
+    let mut s = String::from(if own {
+        "\n\n"
+    } else {
+        tr("\n\nFöljde inte med:\n")
+    });
     for l in skipped.iter().take(25) {
         s.push_str(l);
         s.push('\n');
     }
     if skipped.len() > 25 {
-        s.push_str(&format!("och {} till.", skipped.len() - 25));
+        s.push_str(&trf(format!("och {} till.", skipped.len() - 25)));
     }
     s
 }
@@ -39,7 +43,7 @@ fn list(skipped: &[String]) -> String {
 impl App {
     pub(super) fn open_interop(&mut self, kind: Kind) {
         if self.acad.win.exam_active() {
-            self.toast("Avsluta eller avbryt provet först.");
+            self.toast(tr("Avsluta eller avbryt provet först."));
             return;
         }
         let base = self
@@ -64,27 +68,31 @@ impl App {
         };
         let (title, help, button) = match kind {
             Kind::Cisco => (
-                "Importera Cisco-konfiguration",
-                "En sökväg per rad till filer med show running-config (IOS eller IOS-XE), och gärna \
+                tr("Importera Cisco-konfiguration"),
+                tr(
+                    "En sökväg per rad till filer med show running-config (IOS eller IOS-XE), och gärna \
                  show cdp neighbors detail eller show lldp neighbors detail. En mapp tar med sina \
                  .txt-, .cfg-, .conf- och .log-filer. Lösenord och nycklar tas aldrig med.",
-                "Importera",
+                ),
+                tr("Importera"),
             ),
             Kind::Import => (
-                "Importera containerlab",
-                "En .clab.yml-fil. Inget i filen körs: adresser och rutter läses ur ip-kommandona, \
+                tr("Importera containerlab"),
+                tr(
+                    "En .clab.yml-fil. Inget i filen körs: adresser och rutter läses ur ip-kommandona, \
                  och det som inte förstås listas.",
-                "Importera",
+                ),
+                tr("Importera"),
             ),
             Kind::Clab => (
-                "Exportera containerlab",
-                "Adresser, VLAN och rutter som exec-rader. Tjänster och lösenord tas inte med.",
-                "Exportera",
+                tr("Exportera containerlab"),
+                tr("Adresser, VLAN och rutter som exec-rader. Tjänster och lösenord tas inte med."),
+                tr("Exportera"),
             ),
             Kind::Ansible => (
-                "Exportera Ansible",
-                "Inventory, playbook och en exempelfil för lösenorden, i en katalog.",
-                "Exportera",
+                tr("Exportera Ansible"),
+                tr("Inventory, playbook och en exempelfil för lösenorden, i en katalog."),
+                tr("Exportera"),
             ),
         };
         let (mut go, mut cancel) = (false, false);
@@ -94,7 +102,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_min_width(460.0);
                 ui.label(help);
-                ui.label("Sökväg");
+                ui.label(tr("Sökväg"));
                 let field = if kind == Kind::Cisco {
                     egui::TextEdit::multiline(&mut path).desired_rows(4)
                 } else {
@@ -104,7 +112,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     go = ui.button(button).clicked();
-                    cancel = ui.button("Avbryt").clicked();
+                    cancel = ui.button(tr("Avbryt")).clicked();
                 });
             });
         if cancel {
@@ -141,8 +149,8 @@ impl App {
                     std::fs::write(&p, &e.text)
                         .map(|()| {
                             self.message(
-                                "Exporterat",
-                                format!("Sparade {}.{}", p.display(), list(&e.skipped)),
+                                tr("Exporterat"),
+                                trf(format!("Sparade {}.{}", p.display(), list(&e.skipped))),
                             )
                         })
                         .map_err(Into::into)
@@ -152,12 +160,12 @@ impl App {
                 let b = ansible::export(&self.topo);
                 ansible::write(&b, &p).map(|()| {
                     self.message(
-                        "Exporterat",
-                        format!(
+                        tr("Exporterat"),
+                        trf(format!(
                             "Sparade playbook och inventory i {}.{}",
                             p.display(),
                             list(&b.skipped)
-                        ),
+                        )),
                     )
                 })
             }
@@ -190,15 +198,16 @@ impl App {
         self.dirty = true;
         // Hela rapporten i loggen: rutan visar bara början.
         for line in &i.skipped {
-            self.bottom.push_log(format!("Import: {line}"), LogStatus::Info);
+            self.bottom
+                .push_log(trf(format!("Import: {line}")), LogStatus::Info);
         }
         self.message(
-            "Importerat",
-            format!(
+            tr("Importerat"),
+            trf(format!(
                 "Granska ritningen och bygg sedan med Bygg. Direktbygget är avslaget. Hela rapporten \
                  står i loggen längst ner.{}",
                 list(&i.skipped)
-            ),
+            )),
         );
     }
 }

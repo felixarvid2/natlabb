@@ -2,6 +2,8 @@
 //! förteckning över vad den kör innan något händer), slumpa ett uppdrag och genomföra det.
 //! Rättningen ligger i `crate::uppdrag`, slumpen i `crate::slump`.
 
+use crate::gui::localized;
+use crate::i18n::{tr, trf, trl};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -49,11 +51,15 @@ struct Run {
 
 impl Run {
     fn new(exercise: Exercise, facit: Option<Generated>, before: Topology) -> Run {
-        let expected = exercise
+        let mut expected = exercise
             .tasks
             .first()
             .map(Task::start_topology)
             .unwrap_or_default();
+        // Bara slumpade uppdrag är programmets text; en fils ritning är författarens.
+        if facit.is_some() {
+            expected = localized(expected);
+        }
         Run {
             exercise,
             index: 0,
@@ -110,6 +116,7 @@ impl Run {
         self.live.clear();
         self.note.clear();
         match self.task() {
+            Some(t) if self.facit.is_some() => self.expected = localized(t.start_topology()),
             Some(t) => self.expected = t.start_topology(),
             None => self.finished = Some(now),
         }
@@ -209,7 +216,7 @@ impl OwnUi {
         }
         if r.started.is_some() && r.remaining(now) == Some(0) {
             r.end(topo, now);
-            r.note = "Tiden är ute.".into();
+            r.note = tr("Tiden är ute.").into();
             if r.exercise.exam {
                 exam::record(&mut progress.exams, r.result(now));
             }
@@ -223,15 +230,15 @@ impl OwnUi {
             return;
         };
         match results {
-            None => r.note = "Nätet är inte byggt: bara ritningen rättas.".into(),
+            None => r.note = tr("Nätet är inte byggt: bara ritningen rättas.").into(),
             Some(_) if stale => {
-                r.note = "Det byggda nätet stämmer inte med ritningen. Bygg om och pröva igen.".into();
+                r.note = tr("Det byggda nätet stämmer inte med ritningen. Bygg om och pröva igen.").into();
             }
             Some(x) => {
                 r.note = if x.values().all(|v| *v) {
-                    "Det byggda nätet håller med.".into()
+                    tr("Det byggda nätet håller med.").into()
                 } else {
-                    "Något stämmer inte i det byggda nätet.".into()
+                    tr("Något stämmer inte i det byggda nätet.").into()
                 };
                 r.live = x;
                 if let (Some(t), Some(topo)) = (r.exercise.tasks.get(r.index), &r.graded_for) {
@@ -258,7 +265,7 @@ impl OwnUi {
             s => match s.parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    self.error = Some("Fröet ska vara ett tal.".into());
+                    self.error = Some(tr("Fröet ska vara ett tal.").into());
                     return None;
                 }
             },
@@ -297,46 +304,48 @@ impl OwnUi {
             State::Running(_) => self.running(ui, topo, progress, now),
         };
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).color(Color32::LIGHT_RED));
+            ui.label(RichText::new(trl(e)).color(Color32::LIGHT_RED));
         }
         action
     }
 
     fn menu(&mut self, ui: &mut egui::Ui, topo: &Topology, editor: &mut Editor) -> Option<AcademyAction> {
-        ui.heading("Egna uppdrag och prov");
-        ui.label("Öppna en uppdragsfil (.natuppdrag), eller gör en egen i redigeraren.");
+        ui.heading(tr("Egna uppdrag och prov"));
+        ui.label(tr(
+            "Öppna en uppdragsfil (.natuppdrag), eller gör en egen i redigeraren.",
+        ));
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.path)
                     .desired_width(340.0)
-                    .hint_text("Sökväg till filen"),
+                    .hint_text(tr("Sökväg till filen")),
             );
-            if ui.button("Öppna").clicked() {
+            if ui.button(tr("Öppna")).clicked() {
                 let p = self.path.clone();
                 self.open(&p);
             }
         });
-        if ui.button("Uppdragsredigeraren…").clicked() {
+        if ui.button(tr("Uppdragsredigeraren…")).clicked() {
             editor.open = true;
         }
         ui.add_space(12.0);
         ui.separator();
-        ui.heading("Slumpa ett fel");
-        ui.label(
+        ui.heading(tr("Slumpa ett fel"));
+        ui.label(tr(
             "Ett fungerande nät får ett eller flera fel. Målen rättas mot nätet, så alla sätt att \
              rätta räknas. Samma frö och svårighet ger samma uppdrag.",
-        );
+        ));
         ui.horizontal(|ui| {
             for (i, l) in Level::ALL.iter().enumerate() {
-                ui.radio_value(&mut self.level, i, l.label());
+                ui.radio_value(&mut self.level, i, tr(l.label()));
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Nät");
+            ui.label(tr("Nät"));
             let name = |b: Base| match b {
-                Base::BySeed => "Mall som fröet väljer".to_string(),
-                Base::Own => "Min ritning".to_string(),
-                Base::Template(id) => format!("Mallen {id}"),
+                Base::BySeed => tr("Mall som fröet väljer").to_string(),
+                Base::Own => tr("Min ritning").to_string(),
+                Base::Template(id) => trf(format!("Mallen {id}")),
             };
             egui::ComboBox::from_id_salt("slump_base")
                 .width(200.0)
@@ -351,14 +360,14 @@ impl OwnUi {
                 });
         });
         ui.horizontal(|ui| {
-            ui.label("Frö");
+            ui.label(tr("Frö"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.seed)
                     .desired_width(110.0)
-                    .hint_text("slumpas"),
+                    .hint_text(tr("slumpas")),
             );
         });
-        if ui.button("Slumpa ett fel").clicked() {
+        if ui.button(tr("Slumpa ett fel")).clicked() {
             return self.generate(topo);
         }
         None
@@ -368,35 +377,37 @@ impl OwnUi {
         let State::Preview(e) = &self.state else {
             return None;
         };
-        ui.heading(&e.title);
-        ui.label(&e.description);
-        let mut facts = vec![format!(
+        ui.heading(trl(&e.title));
+        ui.label(trl(&e.description));
+        let mut facts = vec![trf(format!(
             "{} {}, {} poäng",
             e.tasks.len(),
             if e.tasks.len() == 1 {
-                "uppgift"
+                tr("uppgift")
             } else {
-                "uppgifter"
+                tr("uppgifter")
             },
             e.max_points()
-        )];
+        ))];
         if let Some(m) = e.minutes {
-            facts.push(format!("{m} minuter"));
+            facts.push(trf(format!("{m} minuter")));
         }
         if e.exam {
-            facts.push("prov: inga ledtrådar, ingen AI och ingen felsökningshjälp".into());
+            facts.push(tr("prov: inga ledtrådar, ingen AI och ingen felsökningshjälp").into());
         }
         ui.label(facts.join(", "));
         ui.add_space(6.0);
-        ui.label(RichText::new("Det här körs om du bygger nätet").strong());
+        ui.label(RichText::new(tr("Det här körs om du bygger nätet")).strong());
         for c in uppdrag::contents(e) {
-            ui.label(c);
+            ui.label(trl(&c));
         }
-        ui.label("Filen kommer från någon annan. Bygg bara nätet om du litar på det.");
+        ui.label(tr(
+            "Filen kommer från någon annan. Bygg bara nätet om du litar på det.",
+        ));
         let (mut start, mut back) = (false, false);
         ui.horizontal(|ui| {
-            start = ui.button("Börja").clicked();
-            back = ui.button("Tillbaka").clicked();
+            start = ui.button(tr("Börja")).clicked();
+            back = ui.button(tr("Tillbaka")).clicked();
         });
         if back {
             self.state = State::Menu;
@@ -423,42 +434,42 @@ impl OwnUi {
         };
         let mut action = None;
         let mut close = false;
-        ui.heading(&r.exercise.title);
+        ui.heading(trl(&r.exercise.title));
         if r.finished.is_some() {
             let res = r.result(now);
-            ui.label(&r.note);
+            ui.label(trl(&r.note));
             ui.label(
-                RichText::new(format!(
+                RichText::new(trf(format!(
                     "Klart: {} av {} poäng, {} av {} uppgifter lösta.",
                     res.score(),
                     res.max(),
                     res.solved(),
                     res.tasks.len()
-                ))
+                )))
                 .strong(),
             );
             for t in &res.tasks {
-                ui.label(format!(
+                ui.label(trf(format!(
                     "{}: {}, {} av {} p",
                     t.kind,
                     t.outcome.label(),
                     t.points,
                     t.max
-                ));
+                )));
             }
             ui.horizontal(|ui| {
-                if ui.button("Återställ din ritning").clicked() {
+                if ui.button(tr("Återställ din ritning")).clicked() {
                     action = Some(AcademyAction::RestoreDrawing(r.before.clone()));
                 }
-                close = ui.button("Klar").clicked();
+                close = ui.button(tr("Klar")).clicked();
             });
         } else if !r.shown {
-            ui.label("Uppgiftens nät ligger inte i ritningen.");
+            ui.label(tr("Uppgiftens nät ligger inte i ritningen."));
             ui.horizontal(|ui| {
-                if ui.button("Ladda uppgiftens nät").clicked() {
+                if ui.button(tr("Ladda uppgiftens nät")).clicked() {
                     action = Some(AcademyAction::ExamTask(r.expected.clone()));
                 }
-                close = r.started.is_none() && ui.button("Avbryt").clicked();
+                close = r.started.is_none() && ui.button(tr("Avbryt")).clicked();
             });
         }
         if r.finished.is_none() && r.started.is_some() {
@@ -469,7 +480,7 @@ impl OwnUi {
                     ui.visuals().text_color()
                 };
                 ui.label(
-                    RichText::new(format!("Tid kvar: {}", exam::clock(left)))
+                    RichText::new(trf(format!("Tid kvar: {}", exam::clock(left))))
                         .size(18.0)
                         .color(color),
                 );
@@ -478,66 +489,71 @@ impl OwnUi {
             let exam_mode = r.exercise.exam;
             if let Some(task) = r.exercise.tasks.get(r.index).filter(|_| r.shown) {
                 if !r.exercise.description.is_empty() && r.index == 0 {
-                    ui.label(&r.exercise.description);
+                    ui.label(trl(&r.exercise.description));
                 }
                 ui.add_space(4.0);
                 let head = if many {
-                    format!(
+                    trf(format!(
                         "Uppgift {} av {}: {}",
                         r.index + 1,
                         r.exercise.tasks.len(),
                         task.title
-                    )
+                    ))
                 } else {
-                    task.title.clone()
+                    trl(&task.title).into_owned()
                 };
                 ui.label(RichText::new(head).strong().size(15.0));
-                ui.label(&task.instructions);
-                ui.label(RichText::new(format!("Mål ({} p)", task.points)).strong());
+                ui.label(trl(&task.instructions));
+                ui.label(RichText::new(trf(format!("Mål ({} p)", task.points))).strong());
                 let solved = !exam_mode && uppdrag::passed(&r.graded);
                 for (i, g) in task.goals.iter().enumerate() {
                     match r.graded.get(i).filter(|_| !exam_mode) {
-                        Some(x) if x.ok => ui.label(RichText::new(format!("Klart: {}", x.text)).color(GREEN)),
-                        Some(x) => ui.label(format!("Kvar: {}", x.text)).on_hover_text(&x.why),
-                        None => ui.label(g.text()),
+                        Some(x) if x.ok => {
+                            ui.label(RichText::new(trf(format!("Klart: {}", x.text))).color(GREEN))
+                        }
+                        Some(x) => ui
+                            .label(trf(format!("Kvar: {}", x.text)))
+                            .on_hover_text(trl(&x.why)),
+                        None => ui.label(trl(&g.text())),
                     };
                 }
                 if solved {
-                    ui.label(RichText::new("Löst!").color(GREEN).strong());
+                    ui.label(RichText::new(tr("Löst!")).color(GREEN).strong());
                 }
                 if !r.note.is_empty() {
-                    ui.label(&r.note);
+                    ui.label(trl(&r.note));
                 }
                 if !exam_mode {
                     for (i, h) in task.hints.iter().take(r.hints).enumerate() {
-                        ui.label(RichText::new(format!("Ledtråd {}: {h}", i + 1)).italics());
+                        ui.label(RichText::new(trf(format!("Ledtråd {}: {h}", i + 1))).italics());
                     }
                 }
                 let mut submit = false;
                 ui.horizontal(|ui| {
                     if !exam_mode {
-                        if r.hints < task.hints.len() && ui.button("Ledtråd").clicked() {
+                        if r.hints < task.hints.len() && ui.button(tr("Ledtråd")).clicked() {
                             r.hints += 1;
                         }
-                        if ui.button("Pröva i det byggda nätet").clicked() {
+                        if ui.button(tr("Pröva i det byggda nätet")).clicked() {
                             action = Some(AcademyAction::Probe(task.clone()));
                         }
                     }
                     if many || exam_mode {
-                        submit = ui.button("Lämna in uppgiften").clicked();
+                        submit = ui.button(tr("Lämna in uppgiften")).clicked();
                     }
                 });
                 if let Some(g) = r.facit.as_ref().filter(|_| !solved) {
                     if r.gave_up {
                         for (f, answer) in &g.faults {
                             ui.label(
-                                RichText::new(format!("{}: {answer}", f.label())).color(Color32::LIGHT_BLUE),
+                                RichText::new(format!("{}: {}", tr(f.label()), trl(answer)))
+                                    .color(Color32::LIGHT_BLUE),
                             );
                         }
-                        if ui.button("Lägg in det fungerande nätet").clicked() {
-                            action = Some(AcademyAction::ExamTask(g.base.clone()));
+                        if ui.button(tr("Lägg in det fungerande nätet")).clicked() {
+                            action = Some(AcademyAction::ExamTask(localized(g.base.clone())));
                         }
-                    } else if ui.button("Ge upp och visa lösningen").clicked() {
+                    } else if ui.button(tr("Ge upp och visa lösningen")).clicked() {
                         r.gave_up = true;
                     }
                 }
@@ -555,19 +571,19 @@ impl OwnUi {
             ui.add_space(12.0);
             if r.confirm_abort {
                 ui.horizontal(|ui| {
-                    ui.label("Avsluta nu? Det som inte är inlämnat rättas som det ser ut.");
-                    if ui.button("Ja, avsluta").clicked() {
+                    ui.label(tr("Avsluta nu? Det som inte är inlämnat rättas som det ser ut."));
+                    if ui.button(tr("Ja, avsluta")).clicked() {
                         r.end(topo, now);
                         r.confirm_abort = false;
                         if exam_mode {
                             exam::record(&mut progress.exams, r.result(now));
                         }
                     }
-                    if ui.button("Nej, fortsätt").clicked() {
+                    if ui.button(tr("Nej, fortsätt")).clicked() {
                         r.confirm_abort = false;
                     }
                 });
-            } else if ui.button("Avsluta").clicked() {
+            } else if ui.button(tr("Avsluta")).clicked() {
                 r.confirm_abort = true;
             }
         }

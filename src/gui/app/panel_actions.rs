@@ -24,9 +24,9 @@ impl App {
                 CanvasAction::AnimatePing(n) => self.open_flow_from(n),
                 CanvasAction::AskAi(n) => {
                     if let Some(name) = self.topo.node(n).map(|n| n.name.clone()) {
-                        self.ask_ai(&format!(
+                        self.ask_ai(&trf(format!(
                             "Förklara enheten {name} och kontrollera att den är rätt inställd."
-                        ));
+                        )));
                     }
                 }
                 CanvasAction::Faulttest(f) => self.ft.open_with(Some(f)),
@@ -88,7 +88,7 @@ impl App {
                 }
                 InspectorAction::Copy { text, what } => {
                     ctx.copy_text(text);
-                    self.toast(format!("Kopierade {what}."));
+                    self.toast(trf(format!("Kopierade {what}.")));
                 }
                 InspectorAction::Notice(t) => self.toast(t),
             }
@@ -126,7 +126,7 @@ impl App {
                         self.stop_job(j);
                         self.routes.remove(&j);
                         if let Some(c) = self.bottom.capture_mut(id) {
-                            c.print("[stoppad]");
+                            c.print(tr("[stoppad]"));
                         }
                     }
                 }

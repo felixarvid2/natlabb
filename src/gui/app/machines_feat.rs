@@ -54,11 +54,11 @@ impl App {
         }
         let name = machines::name_of(&self.topo, m);
         self.message(
-            "Enheten ligger på en annan dator",
-            format!(
+            tr("Enheten ligger på en annan dator"),
+            trf(format!(
                 "Fångst till Wireshark eller fil går bara på den här datorn. Enheten ligger på {name}: \
                  välj Fånga paket, som visar paketen som text."
-            ),
+            )),
         );
         true
     }

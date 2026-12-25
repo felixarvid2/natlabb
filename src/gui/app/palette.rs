@@ -35,7 +35,37 @@ fn theme_of(cmd: Cmd) -> Option<Theme> {
     }
 }
 
+fn language_of(cmd: Cmd) -> Option<Language> {
+    match cmd {
+        Cmd::SprakSystem => Some(Language::System),
+        Cmd::SprakSvenska => Some(Language::Svenska),
+        Cmd::SprakEnglish => Some(Language::English),
+        _ => None,
+    }
+}
+
+/// En rad i paletten: visas på programmets språk men går att söka på båda.
+fn entry(key: String, sv: String) -> Entry {
+    Entry {
+        key,
+        text: trl(&sv).into_owned(),
+        also: sv,
+    }
+}
+
 impl App {
+    fn choose_language(&mut self, l: Language) {
+        self.language = l;
+        // Testerna delar språket och får inte skriva i användarens inställningar.
+        if cfg!(test) {
+            return;
+        }
+        i18n::set(l);
+        if let Err(e) = i18n::save(l) {
+            self.toast(trf(format!("Språkvalet gick inte att spara: {e}")));
+        }
+    }
+
     pub(super) fn cmd_enabled(&self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Angra => !self.undo.is_empty(),
@@ -61,7 +91,11 @@ impl App {
             Cmd::VlanGrupper => self.canvas.show_vlans,
             Cmd::Etiketter => self.canvas.show_labels,
             Cmd::AutoUppdatera => self.prefs.check_updates,
-            c => return theme_of(c).map(|t| t == self.theme()),
+            c => {
+                return theme_of(c)
+                    .map(|t| t == self.theme())
+                    .or_else(|| language_of(c).map(|l| l == self.language));
+            }
         })
     }
 
@@ -110,7 +144,7 @@ impl App {
                 self.problems = validate::validate(&self.topo);
                 self.bottom.tab = Tab::Problems;
                 if self.problems.is_empty() {
-                    self.toast("Inga problem hittades.");
+                    self.toast(tr("Inga problem hittades."));
                 }
             }
             Cmd::Oversikt => self.ov.panel.open = !self.ov.panel.open,
@@ -119,6 +153,11 @@ impl App {
             Cmd::Etiketter => self.canvas.show_labels = !self.canvas.show_labels,
             Cmd::Zooma => self.want_fit = true,
             Cmd::TemaMorkt | Cmd::TemaLjust | Cmd::TemaKontrast => self.prefs.theme = theme_of(cmd),
+            Cmd::SprakSystem | Cmd::SprakSvenska | Cmd::SprakEnglish => {
+                if let Some(l) = language_of(cmd) {
+                    self.choose_language(l);
+                }
+            }
             Cmd::Valkommen => self.feat.welcome = true,
             Cmd::Academy => self.acad.win.open = true,
             Cmd::HjalpAzure => self.az.help = true,
@@ -161,11 +200,8 @@ impl App {
         let mut entries = Vec::new();
         let mut rows = Vec::new();
         for d in actions::DEFS.iter().filter(|d| d.cmd != Cmd::Palett) {
-            entries.push(Entry {
-                key: d.id.to_string(),
-                text: actions::title(d.cmd),
-            });
-            let mut hint = actions::menu_of(d.cmd).unwrap_or_default().to_string();
+            entries.push(entry(d.id.to_string(), actions::title(d.cmd)));
+            let mut hint = tr(actions::menu_of(d.cmd).unwrap_or_default()).to_string();
             if !d.shortcuts.is_empty() {
                 hint = format!("{hint}  {}", d.shortcut_text());
             }
@@ -175,23 +211,22 @@ impl App {
             });
         }
         for (i, t) in templates::all().iter().enumerate() {
-            entries.push(Entry {
-                key: format!("mall:{}", t.id),
-                text: format!("Mall: {}", t.title),
-            });
+            entries.push(entry(format!("mall:{}", t.id), format!("Mall: {}", t.title)));
             rows.push(Row {
                 target: Target::Template(i),
                 hint: String::new(),
             });
         }
         for n in &self.topo.nodes {
+            // Enhetens namn översätts inte.
             entries.push(Entry {
                 key: format!("nod:{}", n.name),
-                text: format!("Gå till: {}", n.name),
+                text: trf(format!("Gå till: {}", n.name)),
+                also: format!("Gå till: {}", n.name),
             });
             rows.push(Row {
                 target: Target::Node(n.id),
-                hint: n.kind.label().to_string(),
+                hint: tr(n.kind.label()).to_string(),
             });
         }
         (entries, rows)
@@ -244,7 +279,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut query)
                     .desired_width(f32::INFINITY)
-                    .hint_text("Sök kommando, mall eller enhet…"),
+                    .hint_text(tr("Sök kommando, mall eller enhet…")),
             );
             r.request_focus();
             if r.changed() {
@@ -258,7 +293,7 @@ impl App {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     if hits.is_empty() {
-                        ui.weak("Inget matchar.");
+                        ui.weak(tr("Inget matchar."));
                     }
                     for (n, &i) in hits.iter().enumerate() {
                         let checked = match rows[i].target {
@@ -266,7 +301,7 @@ impl App {
                             _ => None,
                         };
                         let text = match checked {
-                            Some(true) => format!("{} (på)", entries[i].text),
+                            Some(true) => trf(format!("{} (på)", entries[i].text)),
                             _ => entries[i].text.clone(),
                         };
                         let button = egui::Button::selectable(n == selected, text)
@@ -413,6 +448,15 @@ mod tests {
             })
             .collect();
         assert_eq!(labels.len(), Theme::ALL.len());
+    }
+
+    #[test]
+    fn valt_sprak_syns_i_menyn() {
+        let mut lab = Lab::new();
+        lab.app.run_cmd(Cmd::SprakEnglish);
+        assert_eq!(lab.app.cmd_checked(Cmd::SprakEnglish), Some(true));
+        assert_eq!(lab.app.cmd_checked(Cmd::SprakSvenska), Some(false));
+        assert_eq!(lab.app.cmd_checked(Cmd::SprakSystem), Some(false));
     }
 
     #[test]
