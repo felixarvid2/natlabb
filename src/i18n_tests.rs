@@ -480,10 +480,27 @@ fn left(s: &str, names: &BTreeSet<String>) -> Option<String> {
 #[test]
 fn riktig_text_blir_engelsk() {
     use crate::backend::{ApplyResult, Failure, Skipped, TeardownResult};
+    use crate::model::{ServiceEngine, ServiceKind};
     use crate::{academy, faulttest, packetflow, pathtrace, plan, report, templates, validate};
     let mut texts: Vec<(String, String)> = Vec::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut add = |from: &str, s: &str| texts.push((from.to_string(), s.to_string()));
+    // Varningarna om program som saknas syns bara på en dator utan dem.
+    for kind in ServiceKind::ALL {
+        for e in ServiceEngine::ALL.into_iter().filter(|e| e.suits(kind)) {
+            let (k, e, package) = (kind.label(), e.label(), e.package());
+            let who = format!("{k} ({e}) i r1");
+            add(
+                "program saknas",
+                &format!("{e} är inte installerat, så {who} kan inte startas. Installera paketet {package}."),
+            );
+            add("start", &format!("startar {k} ({e}) på r1"));
+        }
+    }
+    add(
+        "program saknas",
+        "FRR är inte installerat, så OSPF och BGP i r1 startas inte. Installera paketet frr.",
+    );
     for (ignored, unreachable) in [(0, vec![]), (4, vec!["r1".to_string()])] {
         let cmd = Failure {
             pos: Default::default(),
