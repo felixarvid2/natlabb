@@ -2,7 +2,8 @@
 //! förteckning över vad den kör innan något händer), slumpa ett uppdrag och genomföra det.
 //! Rättningen ligger i `crate::uppdrag`, slumpen i `crate::slump`.
 
-use crate::i18n::{tr, trf};
+use crate::gui::localized;
+use crate::i18n::{tr, trf, trl};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -50,11 +51,15 @@ struct Run {
 
 impl Run {
     fn new(exercise: Exercise, facit: Option<Generated>, before: Topology) -> Run {
-        let expected = exercise
+        let mut expected = exercise
             .tasks
             .first()
             .map(Task::start_topology)
             .unwrap_or_default();
+        // Bara slumpade uppdrag är programmets text; en fils ritning är författarens.
+        if facit.is_some() {
+            expected = localized(expected);
+        }
         Run {
             exercise,
             index: 0,
@@ -111,6 +116,7 @@ impl Run {
         self.live.clear();
         self.note.clear();
         match self.task() {
+            Some(t) if self.facit.is_some() => self.expected = localized(t.start_topology()),
             Some(t) => self.expected = t.start_topology(),
             None => self.finished = Some(now),
         }
@@ -298,7 +304,7 @@ impl OwnUi {
             State::Running(_) => self.running(ui, topo, progress, now),
         };
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).color(Color32::LIGHT_RED));
+            ui.label(RichText::new(trl(e)).color(Color32::LIGHT_RED));
         }
         action
     }
@@ -331,7 +337,7 @@ impl OwnUi {
         ));
         ui.horizontal(|ui| {
             for (i, l) in Level::ALL.iter().enumerate() {
-                ui.radio_value(&mut self.level, i, l.label());
+                ui.radio_value(&mut self.level, i, tr(l.label()));
             }
         });
         ui.horizontal(|ui| {
@@ -358,7 +364,7 @@ impl OwnUi {
             ui.add(
                 egui::TextEdit::singleline(&mut self.seed)
                     .desired_width(110.0)
-                    .hint_text("slumpas"),
+                    .hint_text(tr("slumpas")),
             );
         });
         if ui.button(tr("Slumpa ett fel")).clicked() {
@@ -371,20 +377,20 @@ impl OwnUi {
         let State::Preview(e) = &self.state else {
             return None;
         };
-        ui.heading(&e.title);
-        ui.label(&e.description);
+        ui.heading(trl(&e.title));
+        ui.label(trl(&e.description));
         let mut facts = vec![trf(format!(
             "{} {}, {} poäng",
             e.tasks.len(),
             if e.tasks.len() == 1 {
-                "uppgift"
+                tr("uppgift")
             } else {
-                "uppgifter"
+                tr("uppgifter")
             },
             e.max_points()
         ))];
         if let Some(m) = e.minutes {
-            facts.push(format!("{m} minuter"));
+            facts.push(trf(format!("{m} minuter")));
         }
         if e.exam {
             facts.push(tr("prov: inga ledtrådar, ingen AI och ingen felsökningshjälp").into());
@@ -393,7 +399,7 @@ impl OwnUi {
         ui.add_space(6.0);
         ui.label(RichText::new(tr("Det här körs om du bygger nätet")).strong());
         for c in uppdrag::contents(e) {
-            ui.label(c);
+            ui.label(trl(&c));
         }
         ui.label(tr(
             "Filen kommer från någon annan. Bygg bara nätet om du litar på det.",
@@ -428,10 +434,10 @@ impl OwnUi {
         };
         let mut action = None;
         let mut close = false;
-        ui.heading(&r.exercise.title);
+        ui.heading(trl(&r.exercise.title));
         if r.finished.is_some() {
             let res = r.result(now);
-            ui.label(&r.note);
+            ui.label(trl(&r.note));
             ui.label(
                 RichText::new(trf(format!(
                     "Klart: {} av {} poäng, {} av {} uppgifter lösta.",
@@ -483,7 +489,7 @@ impl OwnUi {
             let exam_mode = r.exercise.exam;
             if let Some(task) = r.exercise.tasks.get(r.index).filter(|_| r.shown) {
                 if !r.exercise.description.is_empty() && r.index == 0 {
-                    ui.label(&r.exercise.description);
+                    ui.label(trl(&r.exercise.description));
                 }
                 ui.add_space(4.0);
                 let head = if many {
@@ -494,10 +500,10 @@ impl OwnUi {
                         task.title
                     ))
                 } else {
-                    task.title.clone()
+                    trl(&task.title).into_owned()
                 };
                 ui.label(RichText::new(head).strong().size(15.0));
-                ui.label(&task.instructions);
+                ui.label(trl(&task.instructions));
                 ui.label(RichText::new(trf(format!("Mål ({} p)", task.points))).strong());
                 let solved = !exam_mode && uppdrag::passed(&r.graded);
                 for (i, g) in task.goals.iter().enumerate() {
@@ -505,15 +511,17 @@ impl OwnUi {
                         Some(x) if x.ok => {
                             ui.label(RichText::new(trf(format!("Klart: {}", x.text))).color(GREEN))
                         }
-                        Some(x) => ui.label(trf(format!("Kvar: {}", x.text))).on_hover_text(&x.why),
-                        None => ui.label(g.text()),
+                        Some(x) => ui
+                            .label(trf(format!("Kvar: {}", x.text)))
+                            .on_hover_text(trl(&x.why)),
+                        None => ui.label(trl(&g.text())),
                     };
                 }
                 if solved {
                     ui.label(RichText::new(tr("Löst!")).color(GREEN).strong());
                 }
                 if !r.note.is_empty() {
-                    ui.label(&r.note);
+                    ui.label(trl(&r.note));
                 }
                 if !exam_mode {
                     for (i, h) in task.hints.iter().take(r.hints).enumerate() {
@@ -538,11 +546,12 @@ impl OwnUi {
                     if r.gave_up {
                         for (f, answer) in &g.faults {
                             ui.label(
-                                RichText::new(format!("{}: {answer}", f.label())).color(Color32::LIGHT_BLUE),
+                                RichText::new(format!("{}: {}", tr(f.label()), trl(answer)))
+                                    .color(Color32::LIGHT_BLUE),
                             );
                         }
                         if ui.button(tr("Lägg in det fungerande nätet")).clicked() {
-                            action = Some(AcademyAction::ExamTask(g.base.clone()));
+                            action = Some(AcademyAction::ExamTask(localized(g.base.clone())));
                         }
                     } else if ui.button(tr("Ge upp och visa lösningen")).clicked() {
                         r.gave_up = true;

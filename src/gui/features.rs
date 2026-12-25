@@ -227,8 +227,8 @@ impl App {
         });
         for (what, r) in done {
             match r {
-                Ok(()) => self.toast(format!("{what} klar.")),
-                Err(e) => self.message(&format!("{what} misslyckades"), e),
+                Ok(()) => self.toast(trf(format!("{what} klar."))),
+                Err(e) => self.message(&trf(format!("{what} misslyckades")), e),
             }
         }
         if !self.feat.svc_ops.is_empty() {
@@ -653,7 +653,11 @@ impl App {
         for d in &descs {
             self.bottom.push_log(trf(format!("Adress: {d}")), LogStatus::Info);
         }
-        self.toast(format!("{} adresser sattes: {}", descs.len(), descs.join(", ")));
+        self.toast(trf(format!(
+            "{} adresser sattes: {}",
+            descs.len(),
+            descs.join(", ")
+        )));
         self.event(trf(format!("Satte {} adresser automatiskt.", descs.len())));
     }
 
@@ -1136,17 +1140,17 @@ impl App {
     /// från den inbyggda assistenten sedan panelen godkänt den.
     pub(super) fn serve_request(&mut self, p: Pending) {
         let read = match &p.request {
-            Request::GetNetwork => Some("ritningen".to_string()),
+            Request::GetNetwork => Some(tr("ritningen").to_string()),
             Request::Check => Some(tr("kontroll av ritningen").to_string()),
-            Request::ListMachines => Some("datorerna".to_string()),
+            Request::ListMachines => Some(tr("datorerna").to_string()),
             Request::Speedtest { from, to, .. } => Some(trf(format!("hastighetstest {from} till {to}"))),
             Request::Multicast { from, to, .. } => {
                 Some(trf(format!("multicast från {from} till {}", to.join(", "))))
             }
-            Request::Diagnose { device, command } => Some(format!("{command} i {device}")),
+            Request::Diagnose { device, command } => Some(trf(format!("{command} i {device}"))),
             Request::AzureStatus => Some(tr("Azure-status").to_string()),
             Request::AzureListVms { .. } => Some(tr("Azure-VM:ar").to_string()),
-            Request::ListContainers { .. } => Some("containrar".to_string()),
+            Request::ListContainers { .. } => Some(tr("containrar").to_string()),
             _ => None,
         };
         if let Some(r) = read {
@@ -1568,7 +1572,7 @@ impl App {
         for id in ids {
             self.feat.vm_jobs.remove(&id);
             let name = self.topo.node(id).map(|n| n.name.clone()).unwrap_or_default();
-            self.event(format!("{name} har stoppat."));
+            self.event(trf(format!("{name} har stoppat.")));
         }
     }
 }
@@ -1577,7 +1581,7 @@ impl App {
 pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
     match k {
         NodeKind::Pc => (
-            "en vanlig dator",
+            tr("en vanlig dator"),
             tr("En dator med eget nätverk. Ge den en adress och testa ping mellan datorer"),
         ),
         NodeKind::Router => (
@@ -1585,7 +1589,7 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
             tr("En router skickar trafik mellan olika nät (olika adressområden)"),
         ),
         NodeKind::Switch => (
-            "kopplar ihop datorer",
+            tr("kopplar ihop datorer"),
             tr("En switch kopplar ihop flera enheter i samma nät, med VLAN på portarna. Börja här"),
         ),
         NodeKind::OvsSwitch => (
@@ -1593,11 +1597,11 @@ pub(super) fn kind_help(k: NodeKind) -> (&'static str, &'static str) {
             tr("En switch med fler funktioner, bland annat VLAN och VXLAN"),
         ),
         NodeKind::Host => (
-            "din egen dator",
+            tr("din egen dator"),
             tr("Representerar datorn du sitter vid, så att nätet kan nå den"),
         ),
         NodeKind::Vm => (
-            "riktig virtuell dator",
+            tr("riktig virtuell dator"),
             tr("En virtuell maskin med eget operativsystem (kräver QEMU)"),
         ),
         NodeKind::Azure => (

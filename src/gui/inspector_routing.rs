@@ -183,7 +183,7 @@ fn iface_label(ifaces: &[String], name: &String) -> String {
     if ifaces.contains(name) {
         name.clone()
     } else {
-        format!("{name} (saknas)")
+        trf(format!("{name} (saknas)"))
     }
 }
 
@@ -254,7 +254,7 @@ fn ospf_settings(
                         .on_hover_text(tr("Skriv 0 för att låta OSPF räkna ut den"));
                     ui.checkbox(&mut x.passive, "")
                         .on_hover_text(tr("Nätet annonseras, men inga grannar söks här."));
-                    ui.checkbox(&mut x.bfd, "").on_hover_text(BFD_HINT);
+                    ui.checkbox(&mut x.bfd, "").on_hover_text(tr(BFD_HINT));
                 }
                 ui.end_row();
             }
@@ -297,14 +297,20 @@ pub(super) fn auto<'a>(
 ) -> egui::DragValue<'a> {
     egui::DragValue::new(v)
         .range(0..=max)
-        .custom_formatter(move |v, _| if v == 0.0 { text.into() } else { format!("{v:.0}") })
+        .custom_formatter(move |v, _| {
+            if v == 0.0 {
+                tr(text).into()
+            } else {
+                format!("{v:.0}")
+            }
+        })
 }
 
 /// Texten i ett tomt router-id-fält.
 fn id_hint(derived: Option<std::net::Ipv4Addr>) -> String {
     match derived {
-        Some(a) => format!("automatiskt: {a}"),
-        None => "automatiskt".into(),
+        Some(a) => trf(format!("automatiskt: {a}")),
+        None => tr("automatiskt").into(),
     }
 }
 
@@ -353,7 +359,7 @@ fn bgp_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, router_id: Option<s
                     ui.checkbox(&mut x.next_hop_self, "").on_hover_text(tr(
                         "Den här noden blir nästa hopp. Behövs oftast mot iBGP-grannar.",
                     ));
-                    ui.checkbox(&mut x.bfd, "").on_hover_text(BFD_HINT);
+                    ui.checkbox(&mut x.bfd, "").on_hover_text(tr(BFD_HINT));
                     if ui
                         .small_button("×")
                         .on_hover_text(tr("Ta bort grannen"))
@@ -417,7 +423,7 @@ fn neighbor_policy(ui: &mut egui::Ui, id: NodeId, index: usize, x: &mut BgpNeigh
                     egui::TextEdit::singleline(&mut x.password)
                         .password(true)
                         .desired_width(150.0)
-                        .hint_text("inget"),
+                        .hint_text(tr("inget")),
                 )
                 .on_hover_text(tr(
                     "TCP MD5. Måste vara samma hos grannen. Inga mellanslag eller citattecken.",
@@ -520,7 +526,7 @@ fn rule_fields(ui: &mut egui::Ui, r: &mut Rule) {
         ui.add(
             egui::TextEdit::singleline(&mut r.community)
                 .desired_width(100.0)
-                .hint_text("alla"),
+                .hint_text(tr("alla")),
         );
     });
     if r.action == Action::Deny {
@@ -906,7 +912,7 @@ fn bgp_peers(ui: &mut egui::Ui, id: NodeId, text: &str, n: &Node) {
             trf(format!(
                 "{}: {} lösenord, regler in {} och ut {}.",
                 x.address,
-                if x.password { "med" } else { "utan" },
+                if x.password { tr("med") } else { tr("utan") },
                 x.rules_in,
                 x.rules_out
             ))
@@ -953,7 +959,7 @@ fn bfd_sessions(ui: &mut egui::Ui, id: NodeId, text: &str) {
     let rows = list
         .into_iter()
         .map(|x| {
-            let state = if x.up { "uppe" } else { "nere" };
+            let state = if x.up { tr("uppe") } else { tr("nere") };
             let since = if x.up {
                 format!("{} s", x.uptime)
             } else {

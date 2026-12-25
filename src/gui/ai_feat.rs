@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::control::{self, Edit, Pending, Request, Response};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::inspect::{self, LiveState};
 use crate::pathtrace;
 
@@ -243,7 +243,7 @@ impl App {
                 ui.label(RichText::new(trf(format!("{} ändring(ar):", a.lines.len()))).strong());
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for l in &a.lines {
-                        ui.label(format!("• {l}"));
+                        ui.label(format!("• {}", trl(l)));
                     }
                 });
                 ui.add_space(4.0);
@@ -288,7 +288,7 @@ impl App {
         let built = applied.as_ref().is_some_and(|a| direct::same_net(a, &topo));
         let req = p.request.clone();
         let log = match &req {
-            Request::Routes { device } => format!("routingtabellen i {device}"),
+            Request::Routes { device } => trf(format!("routingtabellen i {device}")),
             Request::MacTable { device } => trf(format!("MAC-tabellen i {device}")),
             Request::Neighbors { device } => trf(format!("ARP-tabellen i {device}")),
             Request::Trace { from, to } => trf(format!("vägen från {from} till {to}")),
@@ -367,7 +367,7 @@ fn ai_read_blocking(
                 })
                 .map(|r| Response {
                     ok: true,
-                    message: format!("{} rutter i {device}.", r.len()),
+                    message: trf(format!("{} rutter i {device}.", r.len())),
                     data: control::routes_json(&r),
                 }),
             1 => {
@@ -377,7 +377,7 @@ fn ai_read_blocking(
                 run(&inspect::fdb_argv(n))
                     .and_then(|o| inspect::parse_fdb(n, &o))
                     .map(|r| {
-                        let mut message = format!("{} adresser i {device}.", r.len());
+                        let mut message = trf(format!("{} adresser i {device}.", r.len()));
                         if crate::snoop::applies(n) {
                             message.push_str(&match run(&crate::snoop::show_argv(n.id)) {
                                 Ok(o) => crate::snoop::bindings_text(&crate::snoop::parse_show(&o)),
@@ -395,7 +395,7 @@ fn ai_read_blocking(
                 .and_then(|o| inspect::parse_neigh(&o))
                 .map(|r| Response {
                     ok: true,
-                    message: format!("{} grannar i {device}.", r.len()),
+                    message: trf(format!("{} grannar i {device}.", r.len())),
                     data: control::neigh_json(&r),
                 }),
         }

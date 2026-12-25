@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::container::{self, ContainerInfo};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::model::{ContainerConfig, Engine};
 
 type Listing = Result<Vec<ContainerInfo>, String>;
@@ -227,7 +227,7 @@ impl App {
             let r = if all.is_empty() && !errors.is_empty() {
                 reply(false, errors.join("; "), serde_json::Value::Null)
             } else {
-                let mut m = format!("{} containrar.", all.len());
+                let mut m = trf(format!("{} containrar.", all.len()));
                 if !errors.is_empty() {
                     m.push_str(&trf(format!(" Fel: {}", errors.join("; "))));
                 }
@@ -297,8 +297,8 @@ impl App {
         });
         for (what, r) in done {
             match r {
-                Ok(_) => self.toast(format!("{what} klart.")),
-                Err(e) => self.message(&format!("{what} misslyckades"), e),
+                Ok(_) => self.toast(trf(format!("{what} klart."))),
+                Err(e) => self.message(&trf(format!("{what} misslyckades")), e),
             }
         }
         for w in &mut self.ct.logs {
@@ -359,7 +359,7 @@ impl App {
                         );
                         ui.horizontal(|ui| {
                             for e in Engine::ALL {
-                                ui.selectable_value(&mut new_engine, e, e.label());
+                                ui.selectable_value(&mut new_engine, e, tr(e.label()));
                             }
                             ui.add_space(8.0);
                             let loading = self.ct.loading.contains_key(&engine);
@@ -376,7 +376,7 @@ impl App {
                                 ui.weak(tr("Hämtar..."));
                             }
                             Some(Err(e)) => {
-                                ui.colored_label(red(ui.visuals().dark_mode), trf(format!("{} svarar inte: {e}", engine.label())));
+                                ui.colored_label(red(ui.visuals().dark_mode), trf(format!("{} svarar inte: {e}", tr(engine.label()))));
                                 ui.label(hint(engine, e));
                             }
                             Some(Ok(list)) if list.is_empty() => {
@@ -442,7 +442,7 @@ impl App {
                             .show(ui, |ui| {
                                 for (image, desc) in container::CATALOG {
                                     ui.label(RichText::new(*image).monospace());
-                                    ui.label(*desc);
+                                    ui.label(tr(desc));
                                     if ui.button(tr("Lägg till")).clicked() {
                                         add = Some(ContainerConfig {
                                             engine,
@@ -471,7 +471,7 @@ impl App {
         let mut refetch: Option<usize> = None;
         for (i, w) in self.ct.logs.iter_mut().enumerate() {
             let mut open = w.open;
-            egui::Window::new(w.title.clone())
+            egui::Window::new(trl(&w.title).into_owned())
                 .default_pos(egui::pos2(240.0, 100.0))
                 .open(&mut open)
                 .default_size([640.0, 380.0])
@@ -489,7 +489,7 @@ impl App {
                         }
                     });
                     if let Some(e) = &w.error {
-                        ui.colored_label(red(ui.visuals().dark_mode), e);
+                        ui.colored_label(red(ui.visuals().dark_mode), trl(e));
                     }
                     egui::ScrollArea::both()
                         .id_salt(("ct_log_scroll", w.id))

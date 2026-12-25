@@ -5,7 +5,7 @@
 //! om `live` är satt) och lämnar tillbaka svaret med `set_trace`,
 //! `set_findings` eller `set_error`.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Stroke, vec2};
 
 use crate::control::Edit;
@@ -324,7 +324,7 @@ impl TroubleshootWindow {
                             }
                         });
                         if let Some(e) = &self.error {
-                            ui.colored_label(Color32::from_rgb(235, 90, 90), e);
+                            ui.colored_label(Color32::from_rgb(235, 90, 90), trl(e));
                         }
                         ui.separator();
                         self.ui_result(ui, topo, &mut fix, &mut copy, &mut ask);
@@ -339,7 +339,7 @@ impl TroubleshootWindow {
             ))));
         }
         if copy && let Some(r) = self.report(topo) {
-            ctx.copy_text(r);
+            ctx.copy_text(trl(&r).into_owned());
             self.copied = true;
         }
         if want_trace && let Some(from) = self.from {
@@ -438,7 +438,7 @@ impl TroubleshootWindow {
                         .show(ui, |ui| {
                             for h in &t.hops {
                                 let n = topo.node(h.node).map(|n| n.name.as_str()).unwrap_or("?");
-                                ui.label(format!("{n}: {}", h.note));
+                                ui.label(format!("{n}: {}", trl(&h.note)));
                             }
                         });
                 }
@@ -489,7 +489,7 @@ fn findings_ui(ui: &mut egui::Ui, findings: &[Finding], fix: &mut Option<(Vec<Ed
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
                 badge(ui, f.certainty);
-                ui.label(&f.message);
+                ui.label(trl(&f.message));
             });
             if !f.evidence.is_empty() {
                 egui::CollapsingHeader::new(tr("Underlag"))
@@ -497,14 +497,14 @@ fn findings_ui(ui: &mut egui::Ui, findings: &[Finding], fix: &mut Option<(Vec<Ed
                     .default_open(false)
                     .show(ui, |ui| {
                         for e in &f.evidence {
-                            ui.label(RichText::new(e).monospace().small());
+                            ui.label(RichText::new(trl(e)).monospace().small());
                         }
                     });
             }
             if !f.fix_text.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr("Förslag:")).strong());
-                    ui.label(&f.fix_text);
+                    ui.label(trl(&f.fix_text));
                 });
                 if !f.fix.is_empty()
                     && ui
@@ -512,7 +512,7 @@ fn findings_ui(ui: &mut egui::Ui, findings: &[Finding], fix: &mut Option<(Vec<Ed
                         .on_hover_text(tr("Du får se ändringarna först."))
                         .clicked()
                 {
-                    *fix = Some((f.fix.clone(), f.fix_text.clone()));
+                    *fix = Some((f.fix.clone(), trl(&f.fix_text).into_owned()));
                 }
             }
         });

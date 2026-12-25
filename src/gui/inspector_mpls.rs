@@ -2,7 +2,7 @@
 //! kundernas VRF:er, och det byggda nätets LDP-grannar, LFIB och VPN-rutter.
 
 use super::*;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
 use crate::mpls::{self, L3Vrf};
 
@@ -10,7 +10,7 @@ fn field(ui: &mut egui::Ui, value: &mut String, hint: &str) -> egui::Response {
     ui.add(
         egui::TextEdit::singleline(value)
             .desired_width(145.0)
-            .hint_text(hint),
+            .hint_text(trl(hint).into_owned()),
     )
 }
 
@@ -48,7 +48,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                 egui::TextEdit::singleline(&mut m.password)
                     .desired_width(145.0)
                     .password(true)
-                    .hint_text("(inget)"),
+                    .hint_text(tr("(inget)")),
             )
             .on_hover_text(tr("MD5 för LDP och BGP. Alla MPLS-routrar ska ha samma."));
             ui.end_row();
@@ -145,7 +145,7 @@ pub(super) fn live(ui: &mut egui::Ui, id: NodeId, text: &str) {
             .into_iter()
             .map(|x| {
                 let out = if x.out_labels.is_empty() {
-                    "tas bort".to_string()
+                    tr("tas bort").to_string()
                 } else {
                     x.out_labels
                 };

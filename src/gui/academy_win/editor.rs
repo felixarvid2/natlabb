@@ -1,7 +1,7 @@
 //! Uppdragsredigeraren: ett eget fönster för att göra uppdrag och prov, prova att de går att
 //! lösa och spara dem som en delbar fil. Lösenord i startnätet varnas för och kan bytas ut.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, RichText};
@@ -316,8 +316,10 @@ impl Editor {
                     Some(x) if x.ok => {
                         ui.label(RichText::new(trf(format!("Klart: {}", x.text))).color(GREEN))
                     }
-                    Some(x) => ui.label(trf(format!("Kvar: {}", x.text))).on_hover_text(&x.why),
-                    None => ui.label(g.text()),
+                    Some(x) => ui
+                        .label(trf(format!("Kvar: {}", x.text)))
+                        .on_hover_text(trl(&x.why)),
+                    None => ui.label(trl(&g.text())),
                 };
             });
         }
@@ -409,7 +411,7 @@ impl Editor {
             }
         });
         if !self.message.is_empty() {
-            ui.label(&self.message);
+            ui.label(trl(&self.message));
         }
         action
     }
@@ -419,10 +421,10 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("goal_kind")
             .width(160.0)
-            .selected_text(KINDS[f.kind.min(KINDS.len() - 1)])
+            .selected_text(tr(KINDS[f.kind.min(KINDS.len() - 1)]))
             .show_ui(ui, |ui| {
                 for (i, k) in KINDS.iter().enumerate() {
-                    if ui.selectable_value(&mut f.kind, i, *k).changed() {
+                    if ui.selectable_value(&mut f.kind, i, tr(k)).changed() {
                         f.b.clear();
                         f.c.clear();
                     }
@@ -431,7 +433,7 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
         if f.kind <= 7 {
             egui::ComboBox::from_id_salt("goal_a")
                 .width(120.0)
-                .selected_text(if f.a.is_empty() { "enhet" } else { &f.a })
+                .selected_text(if f.a.is_empty() { tr("enhet") } else { &f.a })
                 .show_ui(ui, |ui| {
                     for n in names {
                         ui.selectable_value(&mut f.a, n.clone(), n);
@@ -466,10 +468,10 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
     if f.kind == 7 {
         egui::ComboBox::from_id_salt("goal_service")
             .width(160.0)
-            .selected_text(ServiceKind::ALL[f.service.min(14)].label())
+            .selected_text(tr(ServiceKind::ALL[f.service.min(14)].label()))
             .show_ui(ui, |ui| {
                 for (i, k) in ServiceKind::ALL.iter().enumerate() {
-                    ui.selectable_value(&mut f.service, i, k.label());
+                    ui.selectable_value(&mut f.service, i, tr(k.label()));
                 }
             });
     }
@@ -477,10 +479,10 @@ fn goal_form(ui: &mut egui::Ui, f: &mut Form, names: &[String]) {
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("goal_device")
                 .width(160.0)
-                .selected_text(NodeKind::ALL[f.device.min(8)].label())
+                .selected_text(tr(NodeKind::ALL[f.device.min(8)].label()))
                 .show_ui(ui, |ui| {
                     for (i, k) in NodeKind::ALL.iter().enumerate() {
-                        ui.selectable_value(&mut f.device, i, k.label());
+                        ui.selectable_value(&mut f.device, i, tr(k.label()));
                     }
                 });
             ui.label(tr("Minst"));

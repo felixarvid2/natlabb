@@ -9,12 +9,12 @@ impl App {
             crate::gui::design::brand(ui);
             ui.separator();
             for m in actions::MENUS {
-                ui.menu_button(m.title, |ui| {
+                ui.menu_button(tr(m.title), |ui| {
                     for item in m.items {
                         self.menu_item(ui, *item);
                     }
                     // Att öppna Visa har alltid låst det tema som syns.
-                    if m.items.contains(&actions::Item::Label(tr("Tema"))) {
+                    if m.items.contains(&actions::Item::Label("Tema")) {
                         self.prefs.theme = Some(self.theme());
                     }
                 });
@@ -58,12 +58,12 @@ impl App {
                 ui.separator();
             }
             actions::Item::Label(text) => {
-                ui.label(text);
+                ui.label(tr(text));
             }
             actions::Item::Templates => {
                 ui.menu_button(tr("Mallar"), |ui| {
                     for (i, t) in templates::all().iter().enumerate() {
-                        if ui.button(t.title).on_hover_text(t.description).clicked() {
+                        if ui.button(tr(t.title)).on_hover_text(tr(t.description)).clicked() {
                             self.request(After::Template(i));
                             ui.close();
                         }
@@ -76,17 +76,17 @@ impl App {
                 let mut on = self.cmd_checked(cmd).unwrap_or(false);
                 let mut r = match d.kind {
                     Kind::Button => {
-                        let mut button = egui::Button::new(d.text);
+                        let mut button = egui::Button::new(tr(d.text));
                         if !d.shortcuts.is_empty() {
                             button = button.shortcut_text(d.shortcut_text());
                         }
                         ui.add_enabled(enabled, button)
                     }
-                    Kind::Toggle => ui.add_enabled(enabled, egui::Checkbox::new(&mut on, d.text)),
-                    Kind::Choice => ui.selectable_label(on, d.text),
+                    Kind::Toggle => ui.add_enabled(enabled, egui::Checkbox::new(&mut on, tr(d.text))),
+                    Kind::Choice => ui.selectable_label(on, tr(d.text)),
                 };
                 if let Some(h) = d.hover {
-                    r = r.on_hover_text(h);
+                    r = r.on_hover_text(tr(h));
                 }
                 if r.clicked() {
                     self.run_cmd(cmd);

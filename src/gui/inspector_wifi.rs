@@ -33,11 +33,11 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
             ui.end_row();
             ui.label(tr("Skydd"));
             egui::ComboBox::from_id_salt(("wifi_security", id))
-                .selected_text(c.security.label())
+                .selected_text(tr(c.security.label()))
                 .width(90.0)
                 .show_ui(ui, |ui| {
                     for s in Security::ALL {
-                        ui.selectable_value(&mut c.security, s, s.label());
+                        ui.selectable_value(&mut c.security, s, tr(s.label()));
                     }
                 });
             ui.end_row();
@@ -66,7 +66,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                 .add(
                     egui::TextEdit::singleline(&mut vlan)
                         .desired_width(145.0)
-                        .hint_text("otaggat"),
+                        .hint_text(tr("otaggat")),
                 )
                 .changed()
             {
@@ -159,7 +159,7 @@ pub(super) fn link_settings(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) 
                 egui::TextEdit::singleline(&mut login.password)
                     .password(true)
                     .desired_width(145.0)
-                    .hint_text("accesspunktens"),
+                    .hint_text(tr("accesspunktens")),
             );
         }
     }
@@ -223,10 +223,14 @@ pub(super) fn live_section(
                 let Some(s) = read(ui, info, actions, key, argv) else {
                     return;
                 };
-                let what = if s.running { tr("sänder") } else { "stoppad" };
-                ui.label(format!("{} {what}, {} datorer", c.ssid, s.clients.len()));
+                let what = if s.running { tr("sänder") } else { tr("stoppad") };
+                ui.label(trf(format!("{} {what}, {} datorer", c.ssid, s.clients.len())));
                 for c in &s.clients {
-                    let state = if c.authorized { "ansluten" } else { "loggar in" };
+                    let state = if c.authorized {
+                        tr("ansluten")
+                    } else {
+                        tr("loggar in")
+                    };
                     let signal = c.signal.map(|s| format!(", {s} dBm")).unwrap_or_default();
                     ui.label(format!("{} {state}{signal}", c.mac));
                 }

@@ -16,7 +16,8 @@
 //!
 //! Kontrollen sker automatiskt en kort stund efter varje ändring i ritningen, och med Kontrollera.
 
-use crate::i18n::{tr, trf};
+use crate::gui::localized;
+use crate::i18n::{tr, trf, trl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -418,13 +419,13 @@ impl AcademyWindow {
     fn left(&mut self, ui: &mut egui::Ui, courses: &[Course], progress: &Progress) {
         for c in courses {
             let title = if c.coming_soon {
-                RichText::new(&c.title).strong().weak()
+                RichText::new(trl(&c.title)).strong().weak()
             } else {
-                RichText::new(&c.title).strong()
+                RichText::new(trl(&c.title)).strong()
             };
             ui.label(title);
             if c.coming_soon {
-                ui.label(RichText::new("kommer senare").italics().weak());
+                ui.label(RichText::new(tr("kommer senare")).italics().weak());
             } else {
                 ui.add(
                     egui::ProgressBar::new(progress.course_fraction(c))
@@ -438,18 +439,18 @@ impl AcademyWindow {
             for (i, l) in c.lessons.iter().enumerate() {
                 if progress.lesson_unlocked(c, i) {
                     let (d, n) = progress.lesson_counts(l);
-                    let label = format!("{}  ({d}/{n})", l.title);
+                    let label = format!("{}  ({d}/{n})", trl(&l.title));
                     let sel = self.selected.as_deref() == Some(l.id.as_str());
                     if ui.selectable_label(sel, label).clicked() {
                         self.selected = Some(l.id.clone());
                     }
                 } else {
                     let why = if c.coming_soon {
-                        "kommer senare"
+                        tr("kommer senare")
                     } else {
                         tr("låst")
                     };
-                    ui.label(RichText::new(format!("{}  ({why})", l.title)).weak());
+                    ui.label(RichText::new(format!("{}  ({why})", trl(&l.title))).weak());
                 }
             }
             ui.add_space(8.0);
@@ -465,19 +466,23 @@ impl AcademyWindow {
         self.free_template = self.free_template.min(tpls.len().saturating_sub(1));
         egui::ComboBox::from_id_salt("acad_tpl")
             .width(210.0)
-            .selected_text(tpls.get(self.free_template).map(|t| t.title).unwrap_or("-"))
+            .selected_text(tpls.get(self.free_template).map(|t| tr(t.title)).unwrap_or("-"))
             .show_ui(ui, |ui| {
                 for (i, t) in tpls.iter().enumerate() {
-                    ui.selectable_value(&mut self.free_template, i, t.title);
+                    ui.selectable_value(&mut self.free_template, i, tr(t.title));
                 }
             });
         egui::ComboBox::from_id_salt("acad_kind")
             .width(210.0)
-            .selected_text(self.free_kind.map(|k| k.label()).unwrap_or(tr("Valfritt fel")))
+            .selected_text(
+                self.free_kind
+                    .map(|k| tr(k.label()))
+                    .unwrap_or(tr("Valfritt fel")),
+            )
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.free_kind, None, tr("Valfritt fel"));
                 for k in FaultKind::ALL {
-                    ui.selectable_value(&mut self.free_kind, Some(k), k.label());
+                    ui.selectable_value(&mut self.free_kind, Some(k), tr(k.label()));
                 }
             });
         if ui.button(tr("Skapa uppdrag")).clicked()
@@ -490,6 +495,7 @@ impl AcademyWindow {
             match scenario::generate(&(tpl.build)(), self.free_kind, seed) {
                 Ok(s) => {
                     self.free_msg = None;
+                    let s = localized_scenario(s);
                     self.begin_scenario(FREE, &s);
                     action = Some(AcademyAction::StartScenario(s));
                 }
@@ -497,7 +503,7 @@ impl AcademyWindow {
             }
         }
         if let Some(m) = &self.free_msg {
-            ui.label(RichText::new(m).color(Color32::LIGHT_RED));
+            ui.label(RichText::new(trl(m)).color(Color32::LIGHT_RED));
         }
         action
     }
@@ -553,8 +559,8 @@ impl AcademyWindow {
             ui.label(tr("Lektionen finns inte."));
             return None;
         };
-        ui.heading(&lesson.title);
-        ui.label(&lesson.intro);
+        ui.heading(trl(&lesson.title));
+        ui.label(trl(&lesson.intro));
         ui.add_space(6.0);
         let scen = lesson.scenario();
         let is_loaded = self.applies(&lesson.id);
@@ -571,8 +577,9 @@ impl AcademyWindow {
                     .on_hover_text(tr("Ritar nätet med felet."))
                     .clicked()
                 {
-                    self.begin_scenario(&lesson.id, s);
-                    action = Some(AcademyAction::StartScenario(s.clone()));
+                    let s = localized_scenario(s.clone());
+                    self.begin_scenario(&lesson.id, &s);
+                    action = Some(AcademyAction::StartScenario(s));
                 }
             } else if !lesson
                 .tasks
@@ -585,7 +592,7 @@ impl AcademyWindow {
                 self.scen = None;
                 self.dirty_at = Some(0.0);
                 action = Some(AcademyAction::LoadLesson(
-                    lesson.start_topology(),
+                    localized(lesson.start_topology()),
                     lesson.id.clone(),
                 ));
             }
@@ -696,13 +703,13 @@ impl AcademyWindow {
         ui.horizontal_top(|ui| {
             status_dot(ui, done);
             ui.vertical(|ui| {
-                ui.label(RichText::new(&t.text).strong());
+                ui.label(RichText::new(trl(&t.text)).strong());
                 if !done
                     && !matches!(t.goal, Goal::SubnetQuiz { .. })
                     && let Some(GoalStatus::NotYet(why)) = self.statuses.get(&t.id)
                     && self.applies(&lesson.id)
                 {
-                    ui.label(RichText::new(why).small().weak());
+                    ui.label(RichText::new(trl(why)).small().weak());
                 }
                 if !done && matches!(self.statuses.get(&t.id), Some(GoalStatus::NeedsLive)) {
                     ui.label(
@@ -719,7 +726,7 @@ impl AcademyWindow {
                         let r = ui.add(
                             egui::TextEdit::singleline(a)
                                 .desired_width(160.0)
-                                .hint_text("ditt svar"),
+                                .hint_text(tr("ditt svar")),
                         );
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if ui.button(tr("Svara")).clicked() || enter {
@@ -774,7 +781,7 @@ impl AcademyWindow {
         let (_, s) = self.scen.clone()?;
         let mut action = None;
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(s.mission()).strong().size(15.0));
+            ui.label(RichText::new(trl(&s.mission())).strong().size(15.0));
             ui.label(trf(format!(
                 "Typ av fel: gissa själv. Svårighet: {}/3.",
                 s.fault.difficulty()
@@ -782,7 +789,7 @@ impl AcademyWindow {
             let solved = self.scen_status.as_ref().is_some_and(|x| x.solved);
             if let Some(st) = &self.scen_status {
                 let c = if st.solved { GREEN } else { Color32::GRAY };
-                ui.label(RichText::new(&st.message).color(c));
+                ui.label(RichText::new(trl(&st.message)).color(c));
             }
             for (i, h) in s.hint_levels.iter().take(self.scen_hints).enumerate() {
                 ui.label(RichText::new(trf(format!("Ledtråd {}: {h}", i + 1))).italics());
@@ -815,6 +822,13 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Scenariots nät på det valda språket (se `localized`).
+fn localized_scenario(mut s: Scenario) -> Scenario {
+    s.base = localized(s.base);
+    s.broken = localized(s.broken);
+    s
 }
 
 #[cfg(test)]

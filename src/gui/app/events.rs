@@ -102,7 +102,7 @@ impl App {
                     } else if code != Some(0) {
                         match code {
                             Some(n) => c.print(trf(format!("[avslutades med kod {n}]"))),
-                            None => c.print("[avbrutet]"),
+                            None => c.print(tr("[avbrutet]")),
                         }
                     }
                 }

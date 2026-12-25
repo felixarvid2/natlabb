@@ -1,6 +1,6 @@
 //! Egenskapspanelen för den markerade enheten eller kabeln.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Color32, RichText};
@@ -227,7 +227,7 @@ fn buf_edit<T: PartialEq>(
     let resp = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id.with("te"))
-            .hint_text(hint)
+            .hint_text(trl(hint).into_owned())
             .desired_width(width),
     );
     let mut last = model_text;
@@ -331,7 +331,7 @@ fn vxlan_list(
                         ui.add(
                             egui::TextEdit::singleline(&mut vx.dev)
                                 .desired_width(150.0)
-                                .hint_text("(valfritt)"),
+                                .hint_text(tr("(valfritt)")),
                         );
                     }
                     ui.end_row();
@@ -544,7 +544,7 @@ fn subif_list(
 }
 
 fn title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).strong().size(17.0));
+    ui.label(RichText::new(trl(text)).strong().size(17.0));
     ui.add_space(2.0);
     ui.separator();
     ui.add_space(3.0);
@@ -553,7 +553,7 @@ fn title(ui: &mut egui::Ui, text: &str) {
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(7.0);
     ui.separator();
-    ui.label(RichText::new(text).strong().size(14.5));
+    ui.label(RichText::new(trl(text)).strong().size(14.5));
 }
 
 fn red(ui: &egui::Ui) -> Color32 {
@@ -601,17 +601,17 @@ fn vrf_combo(
     width: f32,
 ) {
     let shown = if value.is_empty() {
-        "(ingen)".to_string()
+        tr("(ingen)").to_string()
     } else if names.contains(value) {
         value.clone()
     } else {
-        format!("{value} (saknas)")
+        trf(format!("{value} (saknas)"))
     };
     egui::ComboBox::from_id_salt(salt)
         .width(width)
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            ui.selectable_value(value, String::new(), "(ingen)");
+            ui.selectable_value(value, String::new(), tr("(ingen)"));
             for c in names {
                 ui.selectable_value(value, c.clone(), c);
             }
@@ -633,7 +633,7 @@ fn dev_combo(
     width: f32,
 ) {
     let shown = if value.is_empty() {
-        "(ingen)".to_string()
+        tr("(ingen)").to_string()
     } else {
         value.clone()
     };
@@ -641,7 +641,7 @@ fn dev_combo(
         .width(width)
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            ui.selectable_value(value, String::new(), "(ingen)");
+            ui.selectable_value(value, String::new(), tr("(ingen)"));
             for c in choices {
                 ui.selectable_value(value, c.clone(), c);
             }
@@ -746,7 +746,7 @@ fn nothing_view(
         });
     } else {
         let word = if warnings == 1 { "varning" } else { "varningar" };
-        ui.label(format!("{errors} fel, {warnings} {word}"));
+        ui.label(trf(format!("{errors} fel, {warnings} {word}")));
         for p in info.problems.iter().take(6) {
             let (icon, c) = match p.severity {
                 Severity::Error => (tr("Fel"), red(ui)),
@@ -754,7 +754,7 @@ fn nothing_view(
             };
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(icon).color(c));
-                ui.label(&p.message);
+                ui.label(trl(&p.message));
             });
         }
         if info.problems.len() > 6 {
@@ -833,7 +833,7 @@ fn node_view(
                 ui.end_row();
                 if label != kind.label() {
                     ui.label(tr("Sort"));
-                    ui.label(kind.label());
+                    ui.label(tr(kind.label()));
                     ui.end_row();
                 }
             });
@@ -912,14 +912,14 @@ fn node_view(
                     ui.add(
                         egui::TextEdit::singleline(&mut n.ns.gateway)
                             .desired_width(190.0)
-                            .hint_text("t.ex. 10.10.110.1"),
+                            .hint_text(tr("t.ex. 10.10.110.1")),
                     );
                     ui.end_row();
                     ui.label(tr("IPv6-gateway"));
                     ui.add(
                         egui::TextEdit::singleline(&mut n.ns.gateway6)
                             .desired_width(190.0)
-                            .hint_text("t.ex. fd00:10::1"),
+                            .hint_text(tr("t.ex. fd00:10::1")),
                     );
                     ui.end_row();
                     if kind == NodeKind::Host {
@@ -1006,7 +1006,7 @@ fn node_view(
                     crate::vrf::set_names(n, &names);
                 }
                 for (name, table) in crate::vrf::tables(n) {
-                    ui.weak(format!("{name}: tabell {table}"));
+                    ui.weak(trf(format!("{name}: tabell {table}")));
                 }
                 if !n.ns.vrfs.is_empty() {
                     ui.weak(tr("Välj VRF på varje gränssnitt (markera kabeln)."));
@@ -1085,10 +1085,10 @@ fn node_view(
                             for (i, f) in n.ns.forwards.iter_mut().enumerate() {
                                 egui::ComboBox::from_id_salt(("fwd_proto", id, i))
                                     .width(64.0)
-                                    .selected_text(f.proto.label())
+                                    .selected_text(tr(f.proto.label()))
                                     .show_ui(ui, |ui| {
                                         for p in ForwardProto::ALL {
-                                            ui.selectable_value(&mut f.proto, p, p.label());
+                                            ui.selectable_value(&mut f.proto, p, tr(p.label()));
                                         }
                                     });
                                 ui.add(egui::DragValue::new(&mut f.external).range(0..=65535))
@@ -1350,7 +1350,7 @@ fn dual_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId, g: &bond::Gro
     let (h, one, two) = (name(g.a), name(g.b), name(second));
     let mut mode = Some(g.mode);
     heading(ui, tr("Länkaggregering"));
-    let text = |m: Option<BondMode>| m.map_or("av", BondMode::label);
+    let text = |m: Option<BondMode>| m.map_or(tr("av"), |m| tr(m.label()));
     egui::ComboBox::from_id_salt(("bond", id))
         .selected_text(text(mode))
         .show_ui(ui, |ui| {
@@ -1411,7 +1411,7 @@ fn pair_fields(ui: &mut egui::Ui, topo: &mut Topology, id: LinkId) {
     }
     let before = mode;
     heading(ui, tr("Länkaggregering"));
-    let text = |m: Option<BondMode>| m.map_or("av", BondMode::label);
+    let text = |m: Option<BondMode>| m.map_or(tr("av"), |m| tr(m.label()));
     egui::ComboBox::from_id_salt(("bond", id))
         .selected_text(text(mode))
         .show_ui(ui, |ui| {
@@ -1821,7 +1821,7 @@ fn dot1x_fields(ui: &mut egui::Ui, n: &mut Node) {
             let mut vlan = d.vlan.unwrap_or(0);
             if ui
                 .add(egui::DragValue::new(&mut vlan).range(0..=4094))
-                .on_hover_text("0 = bryggans vanliga VLAN")
+                .on_hover_text(tr("0 = bryggans vanliga VLAN"))
                 .changed()
             {
                 d.vlan = (vlan != 0).then_some(vlan);
@@ -1859,7 +1859,7 @@ fn stp_switch_fields(ui: &mut egui::Ui, id: NodeId, kind: NodeKind, s: &mut Swit
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
             ui.label(tr("Bryggprioritet"));
-            let label = |p: Option<u16>| p.map_or("standard (32768)".into(), |p| p.to_string());
+            let label = |p: Option<u16>| p.map_or(tr("standard (32768)").into(), |p| p.to_string());
             egui::ComboBox::from_id_salt(("stp_priority", id))
                 .selected_text(label(s.priority))
                 .show_ui(ui, |ui| {
@@ -1946,7 +1946,7 @@ fn mstp_fields(ui: &mut egui::Ui, id: NodeId, s: &mut SwitchConfig) {
                 }
                 ui.end_row();
                 ui.label(tr("Prioritet"));
-                let label = |p: Option<u16>| p.map_or("standard (32768)".into(), |p| p.to_string());
+                let label = |p: Option<u16>| p.map_or(tr("standard (32768)").into(), |p| p.to_string());
                 egui::ComboBox::from_id_salt(("msti_priority", id, k))
                     .selected_text(label(i.priority))
                     .show_ui(ui, |ui| {
@@ -2040,10 +2040,10 @@ fn iface_fields(
 
                 ui.label(tr("Auto-IPv6"));
                 egui::ComboBox::from_id_salt(("auto6", key))
-                    .selected_text(iface.auto6.label())
+                    .selected_text(tr(iface.auto6.label()))
                     .show_ui(ui, |ui| {
                         for a in [Auto6::Off, Auto6::Slaac, Auto6::Dhcp6] {
-                            ui.selectable_value(&mut iface.auto6, a, a.label());
+                            ui.selectable_value(&mut iface.auto6, a, tr(a.label()));
                         }
                     })
                     .response
@@ -2125,7 +2125,7 @@ fn iface_fields(
                 egui::TextEdit::singleline(&mut iface.description)
                     .char_limit(80)
                     .desired_width(145.0)
-                    .hint_text("beskrivning"),
+                    .hint_text(tr("beskrivning")),
             );
             ui.end_row();
 
@@ -2183,10 +2183,10 @@ fn status_block(ui: &mut egui::Ui, info: &InspectorInfo<'_>, place: Option<&Plac
                     ui.label(s.mtu.to_string());
                     ui.end_row();
                     ui.weak(tr("Mottaget"));
-                    ui.label(format!("{} paket ({} byte)", s.rx_packets, s.rx_bytes));
+                    ui.label(trf(format!("{} paket ({} byte)", s.rx_packets, s.rx_bytes)));
                     ui.end_row();
                     ui.weak(tr("Skickat"));
-                    ui.label(format!("{} paket ({} byte)", s.tx_packets, s.tx_bytes));
+                    ui.label(trf(format!("{} paket ({} byte)", s.tx_packets, s.tx_bytes)));
                     ui.end_row();
                 });
         }
@@ -2225,7 +2225,7 @@ fn vm_section(
     let custom_flag: bool = ui.data(|d| d.get_temp(custom_id)).unwrap_or(false);
     let custom = n.vm.image.is_empty() && (custom_flag || !n.vm.disk.trim().is_empty());
     let cur = match vm::find_image(&n.vm.image) {
-        Some(i) => i.title.to_string(),
+        Some(i) => tr(i.title).to_string(),
         None if custom => tr("Egen diskavbild…").to_string(),
         None => tr("Ingen (bara nätverkskort)").to_string(),
     };
@@ -2237,7 +2237,7 @@ fn vm_section(
                 let label = trf(format!("{}  (~{} MB)", img.title, img.size_mb));
                 if ui
                     .selectable_label(n.vm.image == img.id, label)
-                    .on_hover_text(img.description)
+                    .on_hover_text(tr(img.description))
                     .clicked()
                 {
                     n.vm.image = img.id.to_string();
@@ -2267,13 +2267,13 @@ fn vm_section(
         });
     let img = vm::find_image(&n.vm.image);
     if let Some(i) = img {
-        ui.weak(i.description);
+        ui.weak(tr(i.description));
     }
     if custom {
         ui.add(
             egui::TextEdit::singleline(&mut n.vm.disk)
                 .desired_width(f32::INFINITY)
-                .hint_text("/sökväg/till/disk.qcow2"),
+                .hint_text(tr("/sökväg/till/disk.qcow2")),
         )
         .on_hover_text(tr("Sökvägen till en diskavbild du redan har"));
     }
@@ -2338,7 +2338,7 @@ fn vm_section(
         ui.add(
             egui::TextEdit::singleline(&mut n.vm.gateway)
                 .desired_width(150.0)
-                .hint_text("t.ex. 10.10.110.1"),
+                .hint_text(tr("t.ex. 10.10.110.1")),
         )
         .on_hover_text(tr("Routern VM:en skickar trafik till andra nät via"));
     });
@@ -2426,7 +2426,7 @@ fn vm_section(
                     ui.end_row();
                     ui.label(tr("Processorer"));
                     ui.add(egui::DragValue::new(&mut n.vm.cpus).range(0..=64))
-                        .on_hover_text("0 betyder en processor");
+                        .on_hover_text(tr("0 betyder en processor"));
                     ui.end_row();
                     ui.label(tr("MAC-adress"));
                     let ph = n.vm.mac_for(n.id);
@@ -2512,7 +2512,7 @@ fn azure_section(
             (Some(true), Some(a)) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(green, tr("Inloggad"));
-                    ui.label(format!("som {} ({})", a.user, a.subscription_name));
+                    ui.label(trf(format!("som {} ({})", a.user, a.subscription_name)));
                 });
             }
             (None, _) => {
@@ -2560,7 +2560,7 @@ fn azure_section(
                     let problem = v.problem();
                     let sel = n.azure.vm_name == v.name && n.azure.resource_group == v.resource_group;
                     let label = match &problem {
-                        Some(p) => format!("{}  ({})", v.name, p),
+                        Some(p) => format!("{}  ({})", v.name, trl(p)),
                         None => format!("{}  ({}, {})", v.name, v.location, v.power_state),
                     };
                     let r = ui.add_enabled(problem.is_none() || sel, egui::Button::selectable(sel, label));
@@ -2591,7 +2591,7 @@ fn azure_section(
         .find(|v| v.name == n.azure.vm_name && v.resource_group == n.azure.resource_group)
     {
         if let Some(p) = v.problem() {
-            ui.colored_label(yellow(ui), p);
+            ui.colored_label(yellow(ui), trl(&p));
         } else {
             ui.weak(format!(
                 "{} i {}, {}. Publik adress {}.",
@@ -2675,11 +2675,11 @@ fn azure_section(
     if let Some(label) = busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(label);
+            ui.label(trl(&label));
         });
         if let Some(lines) = az.progress.get(&id) {
             for l in lines.iter().rev().take(4).rev() {
-                ui.weak(l);
+                ui.weak(trl(l));
             }
         }
     } else if connected {

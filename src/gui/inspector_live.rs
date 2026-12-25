@@ -4,7 +4,7 @@
 //! Panelen läser inget själv. Den ber appen läsa (`InspectorAction::Read`) så länge en
 //! sektion är öppen, och visar det som kommit tillbaka (`InspectorInfo::reads`).
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::net::Ipv4Addr;
 
 use super::*;
@@ -78,7 +78,7 @@ pub(super) fn netem_status(
             Some(o) if o.error.is_some() => tr("gick inte att läsa").to_string(),
             Some(o) => crate::netem::parse_show(&o.text).unwrap_or_else(|| tr("ingen netem-kö").into()),
         };
-        ui.weak(format!("{} {}: {text}", ns.unwrap_or("datorn"), p.ifname));
+        ui.weak(format!("{} {}: {text}", ns.unwrap_or(tr("datorn")), p.ifname));
     }
 }
 
@@ -130,7 +130,13 @@ pub(super) fn bond_status(
                 } else {
                     members
                         .iter()
-                        .map(|m| format!("{} {}", m.name, if m.active { "aktiv" } else { tr("inte aktiv") }))
+                        .map(|m| {
+                            format!(
+                                "{} {}",
+                                m.name,
+                                if m.active { tr("aktiv") } else { tr("inte aktiv") }
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 }
@@ -572,10 +578,10 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                 });
                 egui::ComboBox::from_id_salt(("fw_policy", id, i))
                     .width(68.0)
-                    .selected_text(z.policy.label())
+                    .selected_text(tr(z.policy.label()))
                     .show_ui(ui, |ui| {
                         for a in FirewallAction::ALL {
-                            ui.selectable_value(&mut z.policy, a, a.label());
+                            ui.selectable_value(&mut z.policy, a, tr(a.label()));
                         }
                     });
                 if ui.small_button("×").on_hover_text(tr("Ta bort zonen")).clicked() {
@@ -640,10 +646,10 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                     ui.label(tr("Protokoll"));
                     egui::ComboBox::from_id_salt(("fw_proto", id, i))
                         .width(70.0)
-                        .selected_text(r.proto.label())
+                        .selected_text(tr(r.proto.label()))
                         .show_ui(ui, |ui| {
                             for p in FirewallProto::ALL {
-                                ui.selectable_value(&mut r.proto, p, p.label());
+                                ui.selectable_value(&mut r.proto, p, tr(p.label()));
                             }
                         });
                     ui.end_row();
@@ -651,7 +657,7 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut r.port).range(0..=65535));
                         if r.port == 0 {
-                            ui.weak("(alla)");
+                            ui.weak(tr("(alla)"));
                         } else if !r.proto.has_ports() {
                             ui.weak(tr("(bara TCP och UDP)"));
                         }
@@ -660,10 +666,10 @@ pub(super) fn firewall_section(ui: &mut egui::Ui, n: &mut Node, id: NodeId) {
                     ui.label(tr("Åtgärd"));
                     egui::ComboBox::from_id_salt(("fw_action", id, i))
                         .width(70.0)
-                        .selected_text(r.action.label())
+                        .selected_text(tr(r.action.label()))
                         .show_ui(ui, |ui| {
                             for a in FirewallAction::ALL {
-                                ui.selectable_value(&mut r.action, a, a.label());
+                                ui.selectable_value(&mut r.action, a, tr(a.label()));
                             }
                         });
                     ui.end_row();
@@ -726,7 +732,7 @@ pub(super) fn firewall_live_section(
                                     let what =
                                         c.nr.checked_sub(1)
                                             .and_then(|i| n.ns.firewall_rules.get(i))
-                                            .map(|r| firewall::describe(r, c.nr))
+                                            .map(|r| trl(&firewall::describe(r, c.nr)).into_owned())
                                             .unwrap_or_else(|| trf(format!("Regel {}", c.nr)));
                                     vec![
                                         RichText::new(what),
@@ -821,9 +827,9 @@ pub(super) fn stp_section(
                     for p in &b.ports {
                         ui.monospace(&p.name);
                         if crate::stp::is_blocked(&p.state) {
-                            ui.colored_label(red(ui), p.label());
+                            ui.colored_label(red(ui), trl(&p.label()));
                         } else {
-                            ui.label(p.label());
+                            ui.label(trl(&p.label()).into_owned());
                         }
                         ui.end_row();
                     }
@@ -914,7 +920,7 @@ pub(super) fn lldp_section(
                 ui.label(tr("Stämmer med ritningen."));
             }
             for d in diff {
-                ui.colored_label(red(ui), d.text());
+                ui.colored_label(red(ui), trl(&d.text()));
             }
         });
 }
@@ -992,10 +998,10 @@ pub(super) fn port_security_section(
             ui.end_row();
             ui.label(tr("Vid överträdelse"));
             egui::ComboBox::from_id_salt(("ps_action", id, ifname))
-                .selected_text(ps.violation.label())
+                .selected_text(tr(ps.violation.label()))
                 .show_ui(ui, |ui| {
                     for a in PortSecurityAction::ALL {
-                        ui.selectable_value(&mut ps.violation, a, a.label());
+                        ui.selectable_value(&mut ps.violation, a, tr(a.label()));
                     }
                 });
             ui.end_row();
@@ -1131,8 +1137,8 @@ pub(super) fn port_security_section(
         .show(ui, |ui| {
             ui.weak(tr("Läge"));
             match up {
-                Some(true) => ui.label("uppe"),
-                Some(false) => ui.label(RichText::new("nere").color(red(ui))),
+                Some(true) => ui.label(tr("uppe")),
+                Some(false) => ui.label(RichText::new(tr("nere")).color(red(ui))),
                 None => ui.weak(tr("okänt")),
             };
             ui.end_row();
@@ -1266,10 +1272,10 @@ pub(super) fn services_section(
                 .show(ui, |ui| {
                     ui.label(tr("Motor"));
                     egui::ComboBox::from_id_salt(("svc_engine", id, i))
-                        .selected_text(s.engine.label())
+                        .selected_text(tr(s.engine.label()))
                         .show_ui(ui, |ui| {
                             for e in ServiceEngine::for_kind(s.kind) {
-                                ui.selectable_value(&mut s.engine, e, e.label());
+                                ui.selectable_value(&mut s.engine, e, tr(e.label()));
                             }
                         });
                     ui.end_row();
@@ -1297,7 +1303,7 @@ pub(super) fn services_section(
                     });
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut s.port).range(0..=65535))
-                            .on_hover_text("0 = standardporten");
+                            .on_hover_text(tr("0 = standardporten"));
                         if s.port == 0 {
                             ui.weak(format!("(port {})", services::port(s)));
                         }
@@ -1397,7 +1403,7 @@ pub(super) fn services_section(
                         want(actions, key.clone(), crate::vpn::handshake_argv(ns, s), 2_000);
                         match info.reads.get(&key) {
                             Some(o) if o.error.is_none() => {
-                                ui.label(crate::vpn::handshake_text(&o.text, now_secs()));
+                                ui.label(trl(&crate::vpn::handshake_text(&o.text, now_secs())));
                             }
                             Some(_) => {
                                 ui.weak(tr("Tunneln är inte uppe."));
@@ -1787,7 +1793,7 @@ fn account_fields(
                 ui.add(
                     egui::TextEdit::singleline(&mut a.name)
                         .desired_width(90.0)
-                        .hint_text("namn"),
+                        .hint_text(tr("namn")),
                 );
                 if full_name {
                     ui.add(
@@ -1850,7 +1856,7 @@ fn ldap_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 ui.add(
                     egui::TextEdit::singleline(&mut g.name)
                         .desired_width(90.0)
-                        .hint_text("gruppnamn"),
+                        .hint_text(tr("gruppnamn")),
                 );
                 for u in &users {
                     let mut member = g.members.contains(u);
@@ -1980,7 +1986,7 @@ fn share_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                 ui.add(
                     egui::TextEdit::singleline(&mut sh.name)
                         .desired_width(90.0)
-                        .hint_text("namn"),
+                        .hint_text(tr("namn")),
                 );
                 ui.checkbox(&mut sh.read_only, tr("bara läsning"));
                 if samba {
@@ -2082,7 +2088,7 @@ fn proxy_fields(ui: &mut egui::Ui, s: &mut Service) {
             ui.add(
                 egui::TextEdit::singleline(domain)
                     .desired_width(150.0)
-                    .hint_text("exempel.se"),
+                    .hint_text(tr("exempel.se")),
             );
             if ui
                 .small_button("×")
@@ -2112,10 +2118,10 @@ fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .show(ui, |ui| {
             ui.label(tr("Läge"));
             egui::ComboBox::from_id_salt(("ids_mode", id, i))
-                .selected_text(s.ids_mode.label())
+                .selected_text(tr(s.ids_mode.label()))
                 .show_ui(ui, |ui| {
                     for m in IdsMode::ALL {
-                        ui.selectable_value(&mut s.ids_mode, m, m.label());
+                        ui.selectable_value(&mut s.ids_mode, m, tr(m.label()));
                     }
                 });
             ui.end_row();
@@ -2156,22 +2162,22 @@ fn ids_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
             ui.add(
                 egui::TextEdit::singleline(&mut r.name)
                     .desired_width(130.0)
-                    .hint_text("namn"),
+                    .hint_text(tr("namn")),
             );
             egui::ComboBox::from_id_salt(("ids_action", id, i, ri))
                 .width(70.0)
-                .selected_text(r.action.label())
+                .selected_text(tr(r.action.label()))
                 .show_ui(ui, |ui| {
                     for a in IdsAction::ALL {
-                        ui.selectable_value(&mut r.action, a, a.label());
+                        ui.selectable_value(&mut r.action, a, tr(a.label()));
                     }
                 });
             egui::ComboBox::from_id_salt(("ids_proto", id, i, ri))
                 .width(60.0)
-                .selected_text(r.proto.label())
+                .selected_text(tr(r.proto.label()))
                 .show_ui(ui, |ui| {
                     for p in IdsProto::ALL {
-                        ui.selectable_value(&mut r.proto, p, p.label());
+                        ui.selectable_value(&mut r.proto, p, tr(p.label()));
                     }
                 });
             if r.proto.has_ports() {
@@ -2274,10 +2280,10 @@ fn vpn_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .show(ui, |ui| {
             ui.label(tr("Läge"));
             egui::ComboBox::from_id_salt(("vpn_mode", id, i))
-                .selected_text(s.vpn_mode.label())
+                .selected_text(tr(s.vpn_mode.label()))
                 .show_ui(ui, |ui| {
                     for m in VpnMode::ALL {
-                        ui.selectable_value(&mut s.vpn_mode, m, m.label());
+                        ui.selectable_value(&mut s.vpn_mode, m, tr(m.label()));
                     }
                 });
             ui.end_row();
@@ -2378,7 +2384,7 @@ fn ipsec_live(
         );
         match info.reads.get(&key) {
             Some(o) if o.error.is_none() => {
-                ui.label(crate::ipsec::sa_summary(&o.text));
+                ui.label(trl(&crate::ipsec::sa_summary(&o.text)));
             }
             Some(_) => {
                 ui.weak(tr("Tunneln är inte uppe (charon svarar inte)."));
@@ -2458,7 +2464,7 @@ fn pxe_fields(ui: &mut egui::Ui, s: &mut DhcpServer) {
         return;
     };
     for (label, value, hint) in [
-        (tr("Kärna"), &mut p.kernel, "tom = testavbilden"),
+        (tr("Kärna"), &mut p.kernel, tr("tom = testavbilden")),
         (tr("Initrd"), &mut p.initrd, "/boot/initrd.img"),
         (tr("Argument"), &mut p.cmdline, crate::pxe::DEFAULT_CMDLINE),
     ] {
@@ -2466,11 +2472,11 @@ fn pxe_fields(ui: &mut egui::Ui, s: &mut DhcpServer) {
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(145.0)
-                .hint_text(hint),
+                .hint_text(trl(hint).into_owned()),
         );
     }
     for e in crate::pxe::errors(p) {
-        ui.colored_label(red(ui), e);
+        ui.colored_label(red(ui), trl(&e));
     }
 }
 
@@ -2509,18 +2515,18 @@ fn https_fields(
     actions: &mut Vec<InspectorAction>,
 ) {
     ui.checkbox(&mut s.https, tr("HTTPS (port 443)"))
-        .on_hover_text(crate::webcert::hint());
+        .on_hover_text(trl(&crate::webcert::hint()).into_owned());
     if !s.https {
         return;
     }
     ui.horizontal(|ui| {
         ui.label(tr("Certifikat"));
         egui::ComboBox::from_id_salt(("web_cert", id, i))
-            .selected_text(s.web_cert.label())
+            .selected_text(tr(s.web_cert.label()))
             .width(90.0)
             .show_ui(ui, |ui| {
                 for c in crate::model::WebCert::ALL {
-                    ui.selectable_value(&mut s.web_cert, c, c.label());
+                    ui.selectable_value(&mut s.web_cert, c, tr(c.label()));
                 }
             });
     });
@@ -2560,20 +2566,20 @@ fn ipsec_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
         .show(ui, |ui| {
             ui.label(tr("Inloggning"));
             egui::ComboBox::from_id_salt(("ipsec_auth", id, i))
-                .selected_text(s.ipsec_auth.label())
+                .selected_text(tr(s.ipsec_auth.label()))
                 .show_ui(ui, |ui| {
                     for a in IpsecAuth::ALL {
-                        ui.selectable_value(&mut s.ipsec_auth, a, a.label());
+                        ui.selectable_value(&mut s.ipsec_auth, a, tr(a.label()));
                     }
                 });
             ui.end_row();
             if cert {
                 ui.label(tr("Certifikat"));
                 egui::ComboBox::from_id_salt(("ipsec_cert", id, i))
-                    .selected_text(s.ipsec_cert.label())
+                    .selected_text(tr(s.ipsec_cert.label()))
                     .show_ui(ui, |ui| {
                         for c in IpsecCert::ALL {
-                            ui.selectable_value(&mut s.ipsec_cert, c, c.label());
+                            ui.selectable_value(&mut s.ipsec_cert, c, tr(c.label()));
                         }
                     })
                     .response
@@ -2641,10 +2647,10 @@ fn balancer_fields(
         .show(ui, |ui| {
             ui.label(tr("Algoritm"));
             egui::ComboBox::from_id_salt(("bal_algo", id, i))
-                .selected_text(s.algorithm.label())
+                .selected_text(tr(s.algorithm.label()))
                 .show_ui(ui, |ui| {
                     for a in BalanceAlgorithm::ALL {
-                        ui.selectable_value(&mut s.algorithm, a, a.label());
+                        ui.selectable_value(&mut s.algorithm, a, tr(a.label()));
                     }
                 });
             ui.end_row();
@@ -2673,9 +2679,9 @@ fn balancer_fields(
                     .hint_text("10.0.0.2"),
             );
             ui.add(egui::DragValue::new(&mut b.port).range(0..=65535))
-                .on_hover_text("0 = port 80");
+                .on_hover_text(tr("0 = port 80"));
             if b.port == 0 {
-                ui.weak("(port 80)");
+                ui.weak(tr("(port 80)"));
             }
             if ui
                 .small_button("×")
@@ -2691,7 +2697,7 @@ fn balancer_fields(
                         want(actions, key.clone(), argv, 2_000);
                         match info.reads.get(&key) {
                             Some(o) if o.error.is_none() => {
-                                ui.colored_label(Color32::from_rgb(80, 200, 110), "svarar");
+                                ui.colored_label(Color32::from_rgb(80, 200, 110), tr("svarar"));
                             }
                             Some(_) => {
                                 ui.colored_label(red(ui), tr("svarar inte"));
@@ -2751,7 +2757,7 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                     ui.add(
                         egui::TextEdit::singleline(&mut z.name)
                             .desired_width(150.0)
-                            .hint_text("exempel.se"),
+                            .hint_text(tr("exempel.se")),
                     );
                     ui.end_row();
                     ui.label(tr("Namnserver"));
@@ -2783,11 +2789,11 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
                     ui.end_row();
                     for (ri, r) in z.records.iter_mut().enumerate() {
                         egui::ComboBox::from_id_salt(("record_kind", id, i, zi, ri))
-                            .selected_text(r.kind.label())
+                            .selected_text(tr(r.kind.label()))
                             .width(64.0)
                             .show_ui(ui, |ui| {
                                 for k in DnsRecordKind::ALL {
-                                    ui.selectable_value(&mut r.kind, k, k.label());
+                                    ui.selectable_value(&mut r.kind, k, tr(k.label()));
                                 }
                             });
                         ui.add(
@@ -2879,7 +2885,7 @@ fn dns_fields(ui: &mut egui::Ui, s: &mut Service, id: NodeId, i: usize) {
 
     // Det som inte är välformat lämnas bort när konfigurationen skrivs.
     for p in dns::problems(s) {
-        ui.colored_label(yellow(ui), p);
+        ui.colored_label(yellow(ui), trl(&p));
     }
 }
 
@@ -2998,7 +3004,7 @@ pub(super) fn dhcp_section(
                     ui.add(
                         egui::TextEdit::singleline(&mut s.gateway)
                             .desired_width(130.0)
-                            .hint_text("standard: egen adress"),
+                            .hint_text(tr("standard: egen adress")),
                     )
                     .on_hover_text(tr("Routern klienterna skickar trafik till andra nät via"));
                     ui.end_row();
@@ -3023,8 +3029,8 @@ pub(super) fn dhcp_section(
                                 .range(0..=864_000)
                                 .suffix(" s"),
                         )
-                        .on_hover_text("0 = en timme");
-                        ui.weak(if s.lease_secs == 0 { "(en timme)" } else { "" });
+                        .on_hover_text(tr("0 = en timme"));
+                        ui.weak(if s.lease_secs == 0 { tr("(en timme)") } else { "" });
                     });
                     ui.end_row();
                 });
@@ -3183,7 +3189,7 @@ pub(super) fn dhcp_section(
                                         format!("{} {} {} {}", e.time, step.to_uppercase(), e.mac, e.ip);
                                     let rt = mono(line.trim().to_string());
                                     ui.label(if bad { rt.color(red(ui)) } else { rt });
-                                    let ex = RichText::new(e.kind.explain()).small();
+                                    let ex = RichText::new(tr(e.kind.explain())).small();
                                     ui.label(if bad { ex.color(red(ui)) } else { ex.weak() });
                                 }
                             });
@@ -3252,7 +3258,7 @@ fn ra_section(
                             ui.add(
                                 egui::TextEdit::singleline(value)
                                     .desired_width(190.0)
-                                    .hint_text(hint),
+                                    .hint_text(trl(hint).into_owned()),
                             );
                             ui.end_row();
                         }
@@ -3350,13 +3356,13 @@ fn now_secs() -> u64 {
 
 fn lease_left(expires: u64) -> String {
     if expires == 0 {
-        return "aldrig".into();
+        return tr("aldrig").into();
     }
     let now = now_secs();
     match expires.checked_sub(now) {
-        Some(s) if s >= 3600 => format!("om {} h {} min", s / 3600, (s % 3600) / 60),
-        Some(s) if s >= 60 => format!("om {} min", s / 60),
-        Some(s) => format!("om {s} s"),
+        Some(s) if s >= 3600 => trf(format!("om {} h {} min", s / 3600, (s % 3600) / 60)),
+        Some(s) if s >= 60 => trf(format!("om {} min", s / 60)),
+        Some(s) => trf(format!("om {s} s")),
         None => tr("utgånget").into(),
     }
 }
@@ -3380,10 +3386,10 @@ pub(super) fn container_section(
         .show(ui, |ui| {
             ui.label(tr("Motor"));
             egui::ComboBox::from_id_salt(("ct_engine", id))
-                .selected_text(n.container.engine.label())
+                .selected_text(tr(n.container.engine.label()))
                 .show_ui(ui, |ui| {
                     for e in Engine::ALL {
-                        ui.selectable_value(&mut n.container.engine, e, e.label());
+                        ui.selectable_value(&mut n.container.engine, e, tr(e.label()));
                     }
                 });
             ui.end_row();
@@ -3432,7 +3438,7 @@ pub(super) fn container_section(
                 !existing,
                 egui::TextEdit::singleline(&mut buf)
                     .desired_width(190.0)
-                    .hint_text("tomt = avbildens eget"),
+                    .hint_text(tr("tomt = avbildens eget")),
             );
             if r.changed() {
                 n.container.command = buf.split_whitespace().map(String::from).collect();
@@ -3444,7 +3450,7 @@ pub(super) fn container_section(
             ui.add(
                 egui::TextEdit::singleline(&mut n.container.name)
                     .desired_width(190.0)
-                    .hint_text("tomt = nodens namn"),
+                    .hint_text(tr("tomt = nodens namn")),
             );
             ui.end_row();
         });
@@ -3488,7 +3494,7 @@ pub(super) fn container_section(
             ui.weak(tr("Läser av..."));
         }
         Some(Err(e)) => {
-            ui.colored_label(red(ui), trf(format!("{} svarar inte: {e}", engine.label())));
+            ui.colored_label(red(ui), trf(format!("{} svarar inte: {e}", tr(engine.label()))));
         }
         Some(Ok(list)) => match list.iter().find(|c| c.name == name) {
             Some(c) => {

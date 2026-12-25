@@ -13,6 +13,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::control::{Pending, Response};
 use crate::faulttest::{self, Exec, Fault, Request, Run, Saved, probe};
+use crate::i18n::{tr, trf, trl};
 use crate::model::{NodeId, Topology};
 use crate::plan::PlanOptions;
 
@@ -88,7 +89,7 @@ impl FaulttestWindow {
     pub fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.cancel.store(true, Ordering::SeqCst);
-            self.status = "Avbryter och återställer felet.".into();
+            self.status = tr("Avbryter och återställer felet.").into();
         }
     }
 
@@ -112,7 +113,7 @@ impl FaulttestWindow {
             let _ = tx.send(Msg::Done(r.map_err(|e| format!("{e:#}"))));
         });
         (self.error, self.result, self.compare) = (None, None, None);
-        self.status = "Startar.".into();
+        self.status = tr("Startar.").into();
         self.open = true;
         self.job = Some(Job {
             rx,
@@ -156,7 +157,7 @@ impl FaulttestWindow {
         }
         match done {
             Ok(run) => {
-                self.status = "Klart. Felet är återställt.".into();
+                self.status = tr("Klart. Felet är återställt.").into();
                 self.result = Some(run);
             }
             Err(e) => {
@@ -186,7 +187,7 @@ impl FaulttestWindow {
         }
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Feltest")
+        egui::Window::new(tr("Feltest"))
             .open(&mut open)
             .default_width(620.0)
             .default_pos(egui::pos2(240.0, 100.0))
@@ -208,12 +209,12 @@ impl FaulttestWindow {
         lab: Option<&Path>,
     ) -> Option<FaulttestAction> {
         let mut action = None;
-        ui.label(
+        ui.label(tr(
             "Inför ett fel i det byggda nätet, mät avbrottet med ping och återställ. Felet återställs \
              alltid, även om programmet avbryts.",
-        );
+        ));
         if !built {
-            ui.colored_label(LOST, "Bygg nätet först.");
+            ui.colored_label(LOST, tr("Bygg nätet först."));
         }
         let running = self.running();
         ui.add_enabled_ui(!running, |ui| self.setup(ui, t));
@@ -229,14 +230,14 @@ impl FaulttestWindow {
         }
         ui.horizontal(|ui| {
             if running {
-                if ui.button("Avbryt och återställ").clicked() {
+                if ui.button(tr("Avbryt och återställ")).clicked() {
                     self.cancel();
                 }
                 ui.spinner();
             } else if ui
                 .add_enabled(
                     built && !faults.is_empty() && !pairs.is_empty(),
-                    egui::Button::new("Starta feltestet"),
+                    egui::Button::new(tr("Starta feltestet")),
                 )
                 .clicked()
             {
@@ -247,14 +248,14 @@ impl FaulttestWindow {
                     services: self.services.clone(),
                 }));
             }
-            ui.label(&self.status);
+            ui.label(trl(&self.status));
         });
         if let Some(e) = &self.error {
-            ui.colored_label(LOST, e);
+            ui.colored_label(LOST, trl(e));
         }
         if let Some(run) = self.result.clone() {
             ui.separator();
-            show_run(ui, "Resultat", &run);
+            show_run(ui, tr("Resultat"), &run);
             self.save_row(ui, lab, &run);
         }
         if !running {
@@ -266,12 +267,12 @@ impl FaulttestWindow {
     fn setup(&mut self, ui: &mut egui::Ui, t: &Topology) {
         let all = faulttest::choices(t);
         self.faults.retain(|f| all.contains(f));
-        ui.label(RichText::new("Fel").strong());
+        ui.label(RichText::new(tr("Fel")).strong());
         let mut remove = None;
         for (i, f) in self.faults.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(faulttest::label(t, f));
-                if ui.small_button("Ta bort").clicked() {
+                ui.label(trl(&faulttest::label(t, f)));
+                if ui.small_button(tr("Ta bort")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -284,16 +285,18 @@ impl FaulttestWindow {
                 .picked
                 .as_ref()
                 .filter(|f| all.contains(f))
-                .map_or("Välj fel".into(), |f| faulttest::label(t, f));
+                .map_or(tr("Välj fel").into(), |f| {
+                    trl(&faulttest::label(t, f)).into_owned()
+                });
             egui::ComboBox::from_id_salt("ft_fault")
                 .width(360.0)
                 .selected_text(text)
                 .show_ui(ui, |ui| {
                     for f in &all {
-                        ui.selectable_value(&mut self.picked, Some(f.clone()), faulttest::label(t, f));
+                        ui.selectable_value(&mut self.picked, Some(f.clone()), trl(&faulttest::label(t, f)));
                     }
                 });
-            if ui.button("Lägg till fel").clicked()
+            if ui.button(tr("Lägg till fel")).clicked()
                 && let Some(f) = self.picked.clone().filter(|f| all.contains(f))
                 && !self.faults.contains(&f)
             {
@@ -301,12 +304,12 @@ impl FaulttestWindow {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Ska nå varandra").strong());
+        ui.label(RichText::new(tr("Ska nå varandra")).strong());
         let mut remove = None;
         for (i, (a, b)) in self.pairs.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("{a} och {b}"));
-                if ui.small_button("Ta bort").clicked() {
+                ui.label(trf(format!("{a} och {b}")));
+                if ui.small_button(tr("Ta bort")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -326,7 +329,7 @@ impl FaulttestWindow {
                 egui::ComboBox::from_id_salt(id)
                     .width(130.0)
                     .selected_text(if value.is_empty() {
-                        "Välj enhet"
+                        tr("Välj enhet")
                     } else {
                         value.as_str()
                     })
@@ -337,7 +340,7 @@ impl FaulttestWindow {
                     });
             }
             let pair = (self.from.clone(), self.to.clone());
-            if ui.button("Lägg till par").clicked()
+            if ui.button(tr("Lägg till par")).clicked()
                 && pair.0 != pair.1
                 && nodes.contains(&pair.0)
                 && nodes.contains(&pair.1)
@@ -353,13 +356,13 @@ impl FaulttestWindow {
             .flat_map(|n| {
                 n.ns.services.iter().enumerate().filter_map(move |(i, s)| {
                     probe::method(s)?;
-                    Some(((n.id, i), format!("{}: {}", n.name, probe::row_name(s))))
+                    Some(((n.id, i), format!("{}: {}", n.name, trl(&probe::row_name(s)))))
                 })
             })
             .collect();
         self.services.retain(|s| services.iter().any(|x| x.0 == *s));
         if !services.is_empty() {
-            ui.label("Prova också tjänsten (stoppade tjänster provas alltid)");
+            ui.label(tr("Prova också tjänsten (stoppade tjänster provas alltid)"));
             for (id, name) in &services {
                 let mut on = self.services.contains(id);
                 if ui.checkbox(&mut on, name).changed() {
@@ -372,7 +375,7 @@ impl FaulttestWindow {
             }
         }
         ui.horizontal(|ui| {
-            ui.label("Felet är kvar i");
+            ui.label(tr("Felet är kvar i"));
             ui.add(
                 egui::DragValue::new(&mut self.seconds)
                     .range(1..=faulttest::MAX_SECS)
@@ -383,24 +386,24 @@ impl FaulttestWindow {
 
     fn save_row(&mut self, ui: &mut egui::Ui, lab: Option<&Path>, run: &Run) {
         let Some(lab) = lab else {
-            ui.label("Spara labbet för att kunna spara resultat och jämföra.");
+            ui.label(tr("Spara labbet för att kunna spara resultat och jämföra."));
             return;
         };
         ui.horizontal(|ui| {
-            ui.label("Namn");
+            ui.label(tr("Namn"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.name)
                     .desired_width(140.0)
-                    .hint_text("före"),
+                    .hint_text(tr("före")),
             );
-            ui.checkbox(&mut self.in_report, "Med i labbrapporten");
+            ui.checkbox(&mut self.in_report, tr("Med i labbrapporten"));
             let name = self.name.trim().to_string();
             if ui
-                .add_enabled(!name.is_empty(), egui::Button::new("Spara"))
+                .add_enabled(!name.is_empty(), egui::Button::new(tr("Spara")))
                 .clicked()
             {
                 match faulttest::save(lab, &name, run, self.in_report) {
-                    Ok(()) => self.status = format!("Sparade {name}."),
+                    Ok(()) => self.status = trf(format!("Sparade {name}.")),
                     Err(e) => self.error = Some(format!("{e:#}")),
                 }
             }
@@ -412,7 +415,7 @@ impl FaulttestWindow {
         match faulttest::load_saved(lab) {
             Ok(list) => self.saved = list,
             Err(e) => {
-                ui.colored_label(LOST, format!("{e:#}"));
+                ui.colored_label(LOST, trl(&format!("{e:#}")));
                 return;
             }
         }
@@ -420,29 +423,32 @@ impl FaulttestWindow {
             return;
         }
         ui.separator();
-        ui.label(RichText::new("Sparade körningar").strong());
+        ui.label(RichText::new(tr("Sparade körningar")).strong());
         let mut changed = None;
         let mut delete = None;
         for (i, s) in self.saved.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("{}: {}", s.name, s.run.faults.join(" och ")));
-                if ui.selectable_label(self.compare == Some(i), "Jämför").clicked() {
+                ui.label(format!("{}: {}", s.name, faults(&s.run)));
+                if ui
+                    .selectable_label(self.compare == Some(i), tr("Jämför"))
+                    .clicked()
+                {
                     self.compare = (self.compare != Some(i)).then_some(i);
                 }
                 let mut report = s.in_report;
-                if ui.checkbox(&mut report, "I rapporten").changed() {
+                if ui.checkbox(&mut report, tr("I rapporten")).changed() {
                     changed = Some((i, report));
                 }
-                if ui.small_button("Ta bort").clicked() {
+                if ui.small_button(tr("Ta bort")).clicked() {
                     delete = Some(i);
                 }
             });
         }
         if let Some(s) = self.compare.and_then(|i| self.saved.get(i)).cloned() {
-            show_run(ui, &format!("Sparad: {}", s.name), &s.run);
+            show_run(ui, &trf(format!("Sparad: {}", s.name)), &s.run);
             if let Some(now) = &self.result {
                 for line in faulttest::compare(&s.run, now) {
-                    ui.label(line);
+                    ui.label(trl(&line));
                 }
             }
         }
@@ -464,7 +470,7 @@ impl FaulttestWindow {
 /// Tidslinjen och förklaringen.
 fn show_run(ui: &mut egui::Ui, title: &str, run: &Run) {
     ui.label(RichText::new(title).strong());
-    ui.label(format!("{} i {} s", run.faults.join(" och "), run.seconds));
+    ui.label(trf(format!("{} i {} s", faults(run), run.seconds)));
     let begin = run.directions.iter().map(|d| d.begin).fold(0.0, f64::min);
     let end = run
         .directions
@@ -474,18 +480,18 @@ fn show_run(ui: &mut egui::Ui, title: &str, run: &Run) {
         .max(begin + 1.0);
     let width = (ui.available_width() - 8.0).clamp(200.0, 560.0);
     for d in &run.directions {
-        ui.label(format!(
+        ui.label(trf(format!(
             "{}: {} av {} {}, avbrott {}",
-            d.title(),
+            trl(&d.title()),
             d.lost,
             d.sent,
             if d.service.is_empty() {
-                "paket borta"
+                tr("paket borta")
             } else {
-                "försök misslyckades"
+                tr("försök misslyckades")
             },
             seconds(d.outage)
-        ));
+        )));
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), egui::Sense::hover());
         let x = |t: f64| rect.left() + ((t - begin) / (end - begin)).clamp(0.0, 1.0) as f32 * width;
         let painter = ui.painter();
@@ -505,14 +511,14 @@ fn show_run(ui: &mut egui::Ui, title: &str, run: &Run) {
         }
         if let Some(p) = response.hover_pos() {
             let at = begin + f64::from((p.x - rect.left()) / width) * (end - begin);
-            response.on_hover_text(format!("{} efter felet", seconds(at)));
+            response.on_hover_text(trf(format!("{} efter felet", seconds(at))));
         }
     }
     // Texterna under strecken.
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), egui::Sense::hover());
     for (t, text, align) in [
-        (0.0, "fel", egui::Align2::CENTER_TOP),
-        (run.restore_at, "återställt", egui::Align2::CENTER_TOP),
+        (0.0, tr("fel"), egui::Align2::CENTER_TOP),
+        (run.restore_at, tr("återställt"), egui::Align2::CENTER_TOP),
     ] {
         let x = rect.left() + ((t - begin) / (end - begin)).clamp(0.0, 1.0) as f32 * width;
         ui.painter().text(
@@ -524,15 +530,26 @@ fn show_run(ui: &mut egui::Ui, title: &str, run: &Run) {
         );
     }
     for line in run.verdict.iter().chain(&run.notes) {
-        ui.label(line);
+        ui.label(trl(line));
     }
     for w in &run.warnings {
-        ui.colored_label(LOST, w);
+        ui.colored_label(LOST, trl(w));
     }
 }
 
+/// Felen i en körning, på en rad.
+fn faults(run: &Run) -> String {
+    let v: Vec<_> = run.faults.iter().map(|f| trl(f)).collect();
+    v.join(tr(" och "))
+}
+
 fn seconds(s: f64) -> String {
-    format!("{s:.1} s").replace('.', ",")
+    let t = format!("{s:.1} s");
+    if crate::i18n::english() {
+        t
+    } else {
+        t.replace('.', ",")
+    }
 }
 
 #[cfg(test)]

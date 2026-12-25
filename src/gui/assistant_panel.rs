@@ -4,7 +4,7 @@
 //! (`app/assistant.rs`) sköter motorn, verktygen, filerna och nätet. Besluten om
 //! vad AI:n får göra (`gate`) och det som går att prova utan fönster ligger här.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, FontId, RichText, TextFormat, Ui};
 use serde::{Deserialize, Serialize};
@@ -634,7 +634,7 @@ fn engine_choice(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAct
     let current = state.settings.effective();
     let width = (ui.available_width() - 4.0).max(90.0);
     egui::ComboBox::from_id_salt("assistant_engine")
-        .selected_text(state.settings.summary())
+        .selected_text(trl(&state.settings.summary()).into_owned())
         .width(width)
         .truncate()
         .show_ui(ui, |ui| {
@@ -698,10 +698,10 @@ fn settings_view(ui: &mut Ui, state: &mut PanelState, actions: &mut Vec<PanelAct
     });
     match &state.form.status {
         Some(Ok(m)) => {
-            ui.label(m);
+            ui.label(trl(m));
         }
         Some(Err(m)) => {
-            ui.colored_label(ui.visuals().error_fg_color, m);
+            ui.colored_label(ui.visuals().error_fg_color, trl(m));
         }
         None => {}
     }
@@ -917,10 +917,10 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
             Entry::Agent(text) => answer_text(ui, text.trim()),
             Entry::Tool { title, state } => {
                 let text = match state {
-                    ToolState::Running => RichText::new(format!("{title}\u{2026}")).weak(),
-                    ToolState::Done => RichText::new(title).weak(),
+                    ToolState::Running => RichText::new(format!("{}\u{2026}", trl(title))).weak(),
+                    ToolState::Done => RichText::new(trl(title)).weak(),
                     ToolState::Failed => {
-                        RichText::new(format!("{title}: misslyckades")).color(ui.visuals().warn_fg_color)
+                        RichText::new(trf(format!("{title}: misslyckades"))).color(ui.visuals().warn_fg_color)
                     }
                 };
                 ui.add(egui::Label::new(text.size(12.0)).wrap());
@@ -938,10 +938,10 @@ fn conversation(ui: &mut Ui, state: &mut PanelState, topo: &Topology, actions: &
             Entry::Question(q) if q.answer.as_deref() == Some(REPLACED) => {}
             Entry::Question(q) => question_card(ui, q, &mut state.build_no_ask, actions),
             Entry::Note(n) => {
-                ui.add(egui::Label::new(RichText::new(n).weak()).wrap());
+                ui.add(egui::Label::new(RichText::new(trl(n)).weak()).wrap());
             }
             Entry::Problem(p) => {
-                ui.add(egui::Label::new(RichText::new(p).color(ui.visuals().error_fg_color)).wrap());
+                ui.add(egui::Label::new(RichText::new(trl(p)).color(ui.visuals().error_fg_color)).wrap());
             }
         });
     }
@@ -969,7 +969,7 @@ fn card(ui: &mut Ui, title: &str, lines: &[String], buttons: impl FnOnce(&mut Ui
         .corner_radius(8)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
+            ui.add(egui::Label::new(RichText::new(trl(title)).strong()).wrap());
             egui::ScrollArea::vertical()
                 .id_salt("card_lines")
                 .max_height(180.0)
@@ -978,7 +978,7 @@ fn card(ui: &mut Ui, title: &str, lines: &[String], buttons: impl FnOnce(&mut Ui
                 .show(ui, |ui| {
                     for l in lines {
                         let bullet = if lines.len() > 1 { "\u{2022} " } else { "" };
-                        ui.add(egui::Label::new(format!("{bullet}{l}")).wrap());
+                        ui.add(egui::Label::new(format!("{bullet}{}", trl(l))).wrap());
                     }
                 });
             ui.horizontal_wrapped(buttons);
@@ -990,7 +990,7 @@ fn question_card(ui: &mut Ui, q: &Question, no_ask: &mut bool, actions: &mut Vec
     let id = q.id;
     card(ui, &q.title, &q.detail, |ui| {
         if let Some(a) = &q.answer {
-            ui.weak(a);
+            ui.weak(trl(a));
             return;
         }
         if let QuestionKind::Permission { allow_always, .. } = &q.kind {

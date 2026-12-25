@@ -102,7 +102,7 @@ pub(super) fn switch_fields(
         ui.weak(tr("Läser av..."));
         return;
     };
-    let on = |v: bool| if v { tr("på") } else { "av" };
+    let on = |v: bool| if v { tr("på") } else { tr("av") };
     ui.label(trf(format!(
         "Snooping {}, querier {} {}",
         on(live.snooping),
@@ -122,7 +122,7 @@ pub(super) fn switch_fields(
         .show(ui, |ui| {
             for g in &live.groups {
                 ui.label(RichText::new(&g.group).monospace());
-                let fixed = if g.fixed { " (fast)" } else { "" };
+                let fixed = if g.fixed { tr(" (fast)") } else { "" };
                 ui.label(format!("{}{fixed}", g.port));
                 ui.end_row();
             }

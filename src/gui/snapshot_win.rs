@@ -3,7 +3,7 @@
 //! Fönstret gör ingenting själv. `show` returnerar [`SnapAction`]; appen
 //! (`app/snapshots.rs`) utför det och lägger tillbaka listan och resultatet.
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trl};
 use eframe::egui::{self, RichText};
 
 use crate::snapshot::Diff;
@@ -84,7 +84,7 @@ impl SnapshotWindow {
                     }
                 });
                 if let Some(s) = &self.status {
-                    ui.label(s);
+                    ui.label(trl(s));
                 }
                 if self.busy {
                     ui.horizontal(|ui| {
@@ -173,13 +173,13 @@ impl SnapshotWindow {
                                 ui.label(tr("Inga skillnader."));
                             }
                             for (device, lines) in &d.devices {
-                                ui.label(RichText::new(device).strong());
+                                ui.label(RichText::new(trl(device)).strong());
                                 for l in lines {
-                                    ui.label(format!("  {l}"));
+                                    ui.label(format!("  {}", trl(l)));
                                 }
                             }
                             for n in &d.notes {
-                                ui.weak(n);
+                                ui.weak(trl(n));
                             }
                         });
                 }

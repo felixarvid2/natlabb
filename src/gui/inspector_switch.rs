@@ -69,10 +69,10 @@ pub(super) fn mirror_fields(
                 port_combo(ui, ("span_source", id, i, j), &mut s.port, ports);
                 egui::ComboBox::from_id_salt(("span_dir", id, i, j))
                     .width(55.0)
-                    .selected_text(s.direction.label())
+                    .selected_text(tr(s.direction.label()))
                     .show_ui(ui, |ui| {
                         for d in MirrorDirection::ALL {
-                            ui.selectable_value(&mut s.direction, d, d.label());
+                            ui.selectable_value(&mut s.direction, d, tr(d.label()));
                         }
                     });
                 if ui

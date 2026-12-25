@@ -9,7 +9,7 @@
 //! - `Highlight`: paketet som ritytan ska rita (`paint_packet`), eller `None`
 //!   när det ska tas bort (fönstret stängs eller inget flöde finns).
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, RichText, Stroke, StrokeKind, vec2};
 
 use crate::model::{NodeId, NodeKind, Topology};
@@ -451,7 +451,7 @@ impl PacketFlowWindow {
             }
         });
         if let Some(e) = &self.error {
-            ui.colored_label(DROP_COLOR, e);
+            ui.colored_label(DROP_COLOR, trl(e));
         }
         if self.flow.is_none() {
             ui.add_space(6.0);
@@ -463,7 +463,7 @@ impl PacketFlowWindow {
         self.controls(ui);
         if let Some(f) = &self.flow {
             let col = if f.delivered { OK_COLOR } else { DROP_COLOR };
-            ui.colored_label(col, &f.summary);
+            ui.colored_label(col, trl(&f.summary));
             if f.source == Source::Simulation {
                 ui.weak(if f.observed_macs {
                     tr("MAC-adresserna är avlästa från det byggda nätet.")
@@ -525,7 +525,7 @@ impl PacketFlowWindow {
             ui.label(tr("Hastighet:"));
             ui.add(
                 egui::Slider::new(&mut self.speed, 0.2..=4.0)
-                    .suffix(" steg/s")
+                    .suffix(tr(" steg/s"))
                     .logarithmic(true),
             );
         });
@@ -575,7 +575,7 @@ impl PacketFlowWindow {
                 ui.weak(format!("t = +{t:.6} s"));
             }
         });
-        ui.add(egui::Label::new(&s.text).wrap());
+        ui.add(egui::Label::new(trl(&s.text)).wrap());
         let why = layer_explanation(s);
         if !why.is_empty() {
             ui.add_space(2.0);
@@ -631,7 +631,7 @@ impl PacketFlowWindow {
             ui.add_space(4.0);
             ui.label(RichText::new(tr("Fynd")).strong());
             for f in flow.findings.iter().take(3) {
-                ui.add(egui::Label::new(format!("• {}", f.message)).wrap());
+                ui.add(egui::Label::new(format!("• {}", trl(&f.message))).wrap());
             }
         }
     }
@@ -721,7 +721,7 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
         if let Some(v) = e.vlan {
             let outer = e.cvlan.is_some();
             egui::CollapsingHeader::new(title(if outer {
-                "802.1ad (yttre tagg, QinQ)"
+                tr("802.1ad (yttre tagg, QinQ)")
             } else {
                 tr("802.1Q (VLAN-tagg)")
             }))
@@ -759,7 +759,7 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
                         if a.op == 1 {
                             tr("1 (fråga, request)")
                         } else {
-                            "2 (svar, reply)"
+                            tr("2 (svar, reply)")
                         },
                     );
                     row(ui, tr("Avsändar-MAC"), &a.sender_mac);
@@ -796,7 +796,7 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
         .default_open(true)
         .show(ui, |ui| {
             egui::Grid::new((id, "vpng")).num_columns(2).show(ui, |ui| {
-                row(ui, tr("Motor"), v.engine.label());
+                row(ui, tr("Motor"), tr(v.engine.label()));
                 if v.is_esp() {
                     row(ui, tr("Innehåll"), tr("krypterat (ESP i tunnelläge)"));
                 } else {
@@ -867,7 +867,7 @@ fn ethertype_name(t: u16) -> &'static str {
         0x86dd => tr("IPv6"),
         0x8100 => tr("802.1Q"),
         0x88a8 => "802.1ad",
-        _ => "annan",
+        _ => tr("annan"),
     }
 }
 
@@ -878,7 +878,7 @@ fn proto_name(p: u8) -> &'static str {
         17 => tr("UDP"),
         50 => tr("ESP"),
         58 => tr("ICMPv6"),
-        _ => "annat",
+        _ => tr("annat"),
     }
 }
 

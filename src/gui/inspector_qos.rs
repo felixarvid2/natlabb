@@ -16,7 +16,7 @@ fn kbit(ui: &mut egui::Ui, v: &mut u32, zero: &'static str) {
             .speed(50.0)
             .custom_formatter(move |n, _| {
                 if n == 0.0 {
-                    zero.to_string()
+                    tr(zero).to_string()
                 } else {
                     format!("{n} kbit/s")
                 }
@@ -47,31 +47,34 @@ fn match_fields(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, 
         .show(ui, |ui| {
             ui.label(tr("Protokoll"));
             egui::ComboBox::from_id_salt(("qos_proto", salt))
-                .selected_text(m.proto.label())
+                .selected_text(tr(m.proto.label()))
                 .show_ui(ui, |ui| {
                     for p in [QosProto::Any, QosProto::Tcp, QosProto::Udp, QosProto::Icmp] {
-                        ui.selectable_value(&mut m.proto, p, p.label());
+                        ui.selectable_value(&mut m.proto, p, tr(p.label()));
                     }
                 });
             ui.end_row();
             ui.label(tr("Port"));
-            ui.add(
-                egui::DragValue::new(&mut m.port)
-                    .custom_formatter(|n, _| if n == 0.0 { "alla".into() } else { format!("{n}") }),
-            );
+            ui.add(egui::DragValue::new(&mut m.port).custom_formatter(|n, _| {
+                if n == 0.0 {
+                    tr("alla").into()
+                } else {
+                    format!("{n}")
+                }
+            }));
             ui.end_row();
             ui.label(tr("Källa"));
             ui.add(
                 egui::TextEdit::singleline(&mut m.source)
                     .desired_width(130.0)
-                    .hint_text("alla"),
+                    .hint_text(tr("alla")),
             );
             ui.end_row();
             ui.label(tr("Mål"));
             ui.add(
                 egui::TextEdit::singleline(&mut m.destination)
                     .desired_width(130.0)
-                    .hint_text("alla"),
+                    .hint_text(tr("alla")),
             );
             ui.end_row();
             ui.label(tr("DSCP"));

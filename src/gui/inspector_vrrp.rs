@@ -127,11 +127,11 @@ pub(super) fn live_section(
             };
             for (v, state) in n.ns.vrrp.iter().zip(&status.states) {
                 ui.horizontal(|ui| {
-                    let text = RichText::new(state.label()).strong();
+                    let text = RichText::new(tr(state.label())).strong();
                     match state {
                         State::Master => ui.label(text),
-                        State::Backup => ui.weak(state.label()),
-                        State::Fault | State::Stopped => ui.colored_label(yellow(ui), state.label()),
+                        State::Backup => ui.weak(tr(state.label())),
+                        State::Fault | State::Stopped => ui.colored_label(yellow(ui), tr(state.label())),
                     };
                     ui.label(trf(format!("{} på {} (VRRP-id {})", v.address, v.iface, v.vrid)));
                 });

@@ -496,7 +496,7 @@ impl App {
         let label = run.as_ref().map(|r| r.label.clone()).unwrap_or_default();
         if res.ok {
             self.feat.plan_finished = Some((true, None));
-            self.last_change = Some(format!("{label}: {} kommandon, klart", res.done.len()));
+            self.last_change = Some(trf(format!("{label}: {} kommandon, klart", res.done.len())));
             if ctx.purpose == TxPurpose::Build || ctx.current.is_none() {
                 self.toast(if self.backend == Backend::DryRun {
                     tr("Torrkörningen är klar. Datorns nätverk är oförändrat.")
@@ -510,7 +510,7 @@ impl App {
         let line = f.map(|f| plan::cmd_line(&f.argv)).unwrap_or_default();
         let out = f.map(|f| f.stderr.clone()).unwrap_or_default();
         self.feat.plan_finished = Some((false, Some((line, out))));
-        self.last_change = Some(format!("{label}: misslyckades"));
+        self.last_change = Some(trf(format!("{label}: misslyckades")));
         for l in res.report().lines() {
             self.bottom.push_log(l.to_string(), LogStatus::Info);
         }
@@ -659,12 +659,12 @@ impl App {
                                     let text = format!(
                                         "{mark} {}  {}",
                                         journal::fmt_time(r.header.started),
-                                        r.header.kind.label()
+                                        tr(r.header.kind.label())
                                     );
                                     let sel = w.selected == Some(r.header.id);
                                     if ui
                                         .selectable_label(sel, egui::RichText::new(text).color(col))
-                                        .on_hover_text(r.summary())
+                                        .on_hover_text(trl(&r.summary()))
                                         .clicked()
                                     {
                                         w.selected = Some(r.header.id);
@@ -677,7 +677,7 @@ impl App {
                         let Some(r) = w.runs.iter().find(|r| Some(r.header.id) == w.selected) else {
                             return;
                         };
-                        ui.label(egui::RichText::new(r.summary()).strong());
+                        ui.label(egui::RichText::new(trl(&r.summary())).strong());
                         ui.label(trf(format!("Planen hade {} kommandon.", r.header.total)));
                         egui::ScrollArea::both()
                             .id_salt("jr_detail")
@@ -714,7 +714,9 @@ impl App {
                                         && !m.trim().is_empty()
                                     {
                                         ui.label(
-                                            egui::RichText::new(format!("    {}", m.trim())).weak().small(),
+                                            egui::RichText::new(format!("    {}", trl(m.trim())))
+                                                .weak()
+                                                .small(),
                                         );
                                     }
                                 }

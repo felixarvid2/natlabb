@@ -2,7 +2,7 @@
 //! sessionens läge i det byggda nätet.
 
 use super::*;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
 use crate::pppoe::{self, PppoeAccount, PppoeClient, PppoeServer, State};
 
@@ -11,7 +11,7 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(value)
             .desired_width(145.0)
-            .hint_text(hint),
+            .hint_text(trl(hint).into_owned()),
     );
     ui.end_row();
 }
@@ -183,13 +183,13 @@ pub(super) fn live_section(
                         State::Refused | State::Stopped => ui.colored_label(yellow(ui), text),
                     };
                     for s in &status.sessions {
-                        ui.label(format!("{}: {} (motpart {})", s.iface, s.local, s.peer));
+                        ui.label(trf(format!("{}: {} (motpart {})", s.iface, s.local, s.peer)));
                     }
                     if let Some(u) = status.uptime {
-                        ui.label(format!("uppe i {}", pppoe::uptime_text(u)));
+                        ui.label(trf(format!("uppe i {}", pppoe::uptime_text(u))));
                     }
                 } else {
-                    let what = if status.running { tr("kör") } else { "stoppad" };
+                    let what = if status.running { tr("kör") } else { tr("stoppad") };
                     ui.label(trf(format!(
                         "Leverantören {what}, {} sessioner",
                         status.sessions.len()

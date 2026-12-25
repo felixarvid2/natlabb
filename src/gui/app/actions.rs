@@ -76,7 +76,7 @@ impl App {
             After::Open => self.open_file_dialog(false, None),
             After::Template(i) => {
                 if let Some(t) = templates::all().get(i) {
-                    let topo = (t.build)();
+                    let topo = crate::gui::localized((t.build)());
                     self.replace_confirm(topo, None);
                 }
             }

@@ -1,6 +1,6 @@
 //! Ritytan: enheter, kablar, verktyg, panorering och zoom.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::collections::HashMap;
 
 use eframe::egui::{
@@ -924,7 +924,7 @@ pub fn show(
     if z >= 0.45 {
         for (l, poly) in topo.links.iter().zip(&polys) {
             if let (Some(poly), Some(n)) = (poly, l.netem_active()) {
-                cable_labels.push((middle(poly), n.label()));
+                cable_labels.push((middle(poly), trl(&n.label()).into_owned()));
             }
         }
         for g in crate::bond::groups(topo) {
@@ -935,12 +935,12 @@ pub fn show(
                 .filter(|(l, _)| g.links.contains(&l.id))
                 .filter_map(|(_, poly)| poly.as_ref().map(middle))
                 .collect();
-            let mut text = g.mode.label().to_string();
+            let mut text = tr(g.mode.label()).to_string();
             let mut at = at;
             if g.second.is_some() {
                 // Mot två switchar: en linje tvärs över kablarna visar att de hör
                 // ihop. Mitt på kablarna skymmer den inte enhetens namn.
-                text.push_str(", två switchar");
+                text.push_str(tr(", två switchar"));
                 at = topo
                     .links
                     .iter()
@@ -1102,7 +1102,7 @@ pub fn show(
             let sub_font = FontId::proportional((fs * 0.82).max(10.0));
             let sub_pos = pos2(r.center().x, name_rect.max.y + 1.0);
             let sub = if in_root {
-                Some("(datorn)")
+                Some(tr("(datorn)"))
             } else if n.netns().is_some() {
                 topo.links_of(n.id)
                     .find_map(|l| l.ends_for(n.id).and_then(|(e, _)| e.iface.addrs.first()))
@@ -1222,7 +1222,7 @@ pub fn show(
             let c = pos2(r.min.x + 22.0 * z, r.min.y + 2.0 * z);
             let bg = Rect::from_center_size(c, vec2(50.0 * z.max(0.6), 13.0 * z.max(0.6)));
             let (col, text) = if up {
-                (Color32::from_rgb(40, 160, 70), "ansluten")
+                (Color32::from_rgb(40, 160, 70), tr("ansluten"))
             } else {
                 (Color32::from_rgb(190, 80, 70), tr("ingen kontakt"))
             };
@@ -1509,7 +1509,7 @@ pub fn show(
         if !probs.is_empty() {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 for p in probs {
-                    ui.colored_label(sev_color(p.severity), &p.message);
+                    ui.colored_label(sev_color(p.severity), trl(&p.message));
                 }
             });
         }
@@ -2051,7 +2051,7 @@ fn problem_label(p: Option<crate::pathtrace::Problem>) -> &'static str {
     match p {
         Some(NoAddress) => tr("ingen adress"),
         Some(MissingRoute) => tr("ingen rutt"),
-        Some(WrongGateway) => "fel gateway",
+        Some(WrongGateway) => tr("fel gateway"),
         Some(IfaceDown) => tr("gränssnitt nere"),
         Some(WrongMask) => tr("fel nätmask"),
         Some(VlanMismatch) => tr("VLAN stämmer inte"),
@@ -2140,7 +2140,7 @@ fn paint_groups(
             let y = bounds.min.y + 6.0;
             let x = left_edge_at(&hull_pts, y + 8.0).unwrap_or(bounds.min.x) + 8.0;
             let (bg, fg) = pill_colors(theme, c);
-            let gal = painter.layout_no_wrap(g.label.clone(), font, fg);
+            let gal = painter.layout_no_wrap(trl(&g.label).into_owned(), font, fg);
             let rect = Rect::from_min_size(pos2(x, y), gal.size() + vec2(8.0, 3.0));
             painter.rect_filled(rect, CornerRadius::same(4), bg);
             painter.galley(rect.min + vec2(4.0, 1.5), gal, fg);

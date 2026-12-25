@@ -129,7 +129,7 @@ impl App {
                     && direct
                     && let Some(c) = &self.last_change
                 {
-                    ui.add(egui::Label::new(RichText::new(c).weak()).truncate())
+                    ui.add(egui::Label::new(RichText::new(trl(c)).weak()).truncate())
                         .on_hover_text(trf(format!("Senaste ändring: {c}")));
                 }
             });
@@ -177,10 +177,10 @@ impl App {
         let mut next = self.backend;
         egui::ComboBox::from_id_salt("backend")
             .width(112.0)
-            .selected_text(self.backend.label())
+            .selected_text(tr(self.backend.label()))
             .show_ui(ui, |ui| {
                 for b in [Backend::Direct, Backend::Sudo, Backend::Pkexec, Backend::DryRun] {
-                    ui.selectable_value(&mut next, b, b.label());
+                    ui.selectable_value(&mut next, b, tr(b.label()));
                 }
             })
             .response
@@ -291,11 +291,12 @@ fn tool_text(tool: Tool) -> (&'static str, &'static str, &'static str) {
         ),
         Tool::Place(k) => {
             let (sub, tip) = features::kind_help(k);
-            (k.label(), sub, tip)
+            (tr(k.label()), sub, tip)
         }
         Tool::PlaceAppliance(a) => {
             let (sub, tip) = a.help();
-            (a.label(), sub, tip)
+            let (sub, tip) = (tr(sub), tr(tip));
+            (tr(a.label()), sub, tip)
         }
     }
 }

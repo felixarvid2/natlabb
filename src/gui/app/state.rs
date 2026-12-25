@@ -371,11 +371,12 @@ impl App {
     }
 
     pub(super) fn message(&mut self, title: &str, text: impl Into<String>) {
-        self.messages.push_back((title.to_string(), text.into()));
+        self.messages
+            .push_back((trl(title).into_owned(), trl(&text.into()).into_owned()));
     }
 
     pub(super) fn toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
+        self.toast = Some((trl(&text.into()).into_owned(), Instant::now()));
     }
 
     pub(super) fn exec_alive(&self) -> bool {

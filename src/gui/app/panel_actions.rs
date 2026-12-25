@@ -126,7 +126,7 @@ impl App {
                         self.stop_job(j);
                         self.routes.remove(&j);
                         if let Some(c) = self.bottom.capture_mut(id) {
-                            c.print("[stoppad]");
+                            c.print(tr("[stoppad]"));
                         }
                     }
                 }

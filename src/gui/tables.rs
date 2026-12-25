@@ -5,7 +5,7 @@
 //! var tredje sekund om rutan är ikryssad). Appen kör kommandona
 //! (`inspect::*_argv`) som root och matar tillbaka svaret med `set_data`.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{self, Color32, CornerRadius, RichText};
 
 use crate::inspect::{FdbEntry, FdbKind, NeighEntry, RouteEntry, RouteKind, fdb_moves};
@@ -137,6 +137,7 @@ fn route_matches(r: &RouteEntry, filter: &str) -> bool {
             .iter()
             .any(|s| contains_ci(s, f))
         || contains_ci(kind_text(r.kind), f)
+        || contains_ci(tr(kind_text(r.kind)), f)
         || contains_ci(r.source(), f)
 }
 
@@ -258,7 +259,7 @@ impl RouteTable {
                             }
                             ui.label(if r.via.is_empty() { "\u{2013}" } else { &r.via });
                             ui.label(&r.dev);
-                            chip(ui, r.source(), kind_color(r.kind));
+                            chip(ui, &trl(r.source()), kind_color(r.kind));
                             ui.label(r.metric.map(|m| m.to_string()).unwrap_or_default());
                             if vrfs {
                                 ui.label(if r.table == "main" { "\u{2013}" } else { &r.table });
@@ -390,8 +391,8 @@ impl MacTable {
                             ui.label(color(e.port.clone()));
                             ui.label(match e.kind {
                                 FdbKind::Dynamic => tr("inlärd"),
-                                FdbKind::Static => "statisk",
-                                FdbKind::Local => "switchens egen",
+                                FdbKind::Static => tr("statisk"),
+                                FdbKind::Local => tr("switchens egen"),
                             });
                             ui.label(e.age_secs.map(|a| a.to_string()).unwrap_or_default());
                             ui.end_row();

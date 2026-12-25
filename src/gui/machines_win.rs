@@ -1,7 +1,7 @@
 //! Fönstret "Datorer", valet i inspektorn och märkningen på ritytan för labb
 //! som ligger på flera datorer (se `crate::machines`).
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -94,7 +94,7 @@ impl MachinesWindow {
                 if !m.ssh.is_empty()
                     && let Err(e) = machines::valid_target(&m.ssh)
                 {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    ui.colored_label(ui.visuals().error_fg_color, trl(&e));
                 }
                 if used {
                     ui.weak(tr(
@@ -122,7 +122,7 @@ impl MachinesWindow {
                         ui.label(tr("Svarar, med samma version."));
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
+                        ui.colored_label(ui.visuals().error_fg_color, trl(&e));
                     }
                     None => {}
                 }

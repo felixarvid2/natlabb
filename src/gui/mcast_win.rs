@@ -1,7 +1,7 @@
 //! Fönstret "Prova multicast": välj sändare, mottagare, grupp, takt och tid,
 //! och se vad varje mottagare fick. Testet körs på en egen tråd.
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trl};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -137,11 +137,11 @@ impl App {
                 match &s.result {
                     Some(Ok(r)) => {
                         for l in r.lines() {
-                            ui.label(RichText::new(l));
+                            ui.label(RichText::new(trl(&l)));
                         }
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(ui.visuals().warn_fg_color, e);
+                        ui.colored_label(ui.visuals().warn_fg_color, trl(e));
                     }
                     None => {}
                 }

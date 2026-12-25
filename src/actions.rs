@@ -83,7 +83,7 @@ impl Shortcut {
             s.push_str("Ctrl+");
         }
         if self.shift {
-            s.push_str("Skift+");
+            s.push_str(tr("Skift+"));
         }
         s.push_str(if self.key == "Delete" { "Del" } else { self.key });
         s
@@ -304,6 +304,7 @@ pub struct Menu {
     pub items: &'static [Item],
 }
 
+use crate::i18n::tr;
 use Item::{Cmd as C, Label, Line, Templates};
 
 pub const MENUS: &[Menu] = &[

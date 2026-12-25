@@ -1,7 +1,8 @@
 //! Provets del av Academy-fönstret: val, pågående prov och historik. All logik ligger i
 //! `crate::exam`; här visas bara tillståndet.
 
-use crate::i18n::{tr, trf};
+use crate::gui::localized;
+use crate::i18n::{tr, trf, trl};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText};
@@ -129,7 +130,7 @@ impl ExamUi {
         ui.horizontal_wrapped(|ui| {
             for k in FaultKind::ALL {
                 let mut on = self.config.topics.contains(&k);
-                if ui.checkbox(&mut on, k.label()).changed() {
+                if ui.checkbox(&mut on, tr(k.label())).changed() {
                     if on {
                         self.config.topics.push(k);
                     } else {
@@ -159,7 +160,11 @@ impl ExamUi {
                     .map(|d| d.as_nanos() as u64)
                     .unwrap_or(now);
                 match Exam::generate(self.config.clone(), seed) {
-                    Ok(e) => {
+                    Ok(mut e) => {
+                        for q in &mut e.questions {
+                            q.scenario.base = localized(std::mem::take(&mut q.scenario.base));
+                            q.scenario.broken = localized(std::mem::take(&mut q.scenario.broken));
+                        }
                         self.error = None;
                         self.before = Some(topo.clone());
                         action = e
@@ -175,7 +180,7 @@ impl ExamUi {
             }
         });
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).color(Color32::LIGHT_RED));
+            ui.label(RichText::new(trl(e)).color(Color32::LIGHT_RED));
         }
         history(ui, progress);
         action
@@ -218,7 +223,7 @@ impl ExamUi {
                     )))
                     .color(color),
                 );
-                ui.weak(&q.scenario.solution);
+                ui.weak(trl(&q.scenario.solution));
             }
             let mut leave = false;
             ui.horizontal(|ui| {
@@ -265,7 +270,7 @@ impl ExamUi {
         let mut changed = false;
         if e.is_shown() {
             if let Some(q) = e.current() {
-                ui.label(RichText::new(q.scenario.mission()).strong().size(15.0));
+                ui.label(RichText::new(trl(&q.scenario.mission())).strong().size(15.0));
                 ui.label(trf(format!("Svårighet: {}/3.", q.scenario.fault.difficulty())));
                 ui.label(tr("Rätta felet i ritningen. Uppdraget rättas av sig självt."));
             }
@@ -332,12 +337,12 @@ fn history(ui: &mut egui::Ui, progress: &Progress) {
         ui.end_row();
         for r in progress.exams.iter().rev() {
             ui.label(exam::local_time(r.started))
-                .on_hover_text(r.topics.join(", "));
-            ui.label(format!("{} av {}", r.score(), r.max()));
+                .on_hover_text(trl(&r.topics.join(", ")));
+            ui.label(trf(format!("{} av {}", r.score(), r.max())));
             ui.label(format!("{} %", r.percent()));
-            ui.label(format!("{} av {}", r.solved(), r.tasks.len()));
+            ui.label(trf(format!("{} av {}", r.solved(), r.tasks.len())));
             ui.label(trf(format!("{} av {} min", exam::clock(r.secs), r.minutes)));
-            ui.label(if r.aborted() { "avbrutet" } else { "" });
+            ui.label(if r.aborted() { tr("avbrutet") } else { "" });
             ui.end_row();
         }
     });

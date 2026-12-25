@@ -2,7 +2,7 @@
 //! byggda nätets tillstånd per länk.
 
 use super::*;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
 use crate::wan::{self, PolicyRule, Uplink, Wan};
 
@@ -10,7 +10,7 @@ fn text(ui: &mut egui::Ui, value: &mut String, hint: &str) {
     ui.add(
         egui::TextEdit::singleline(value)
             .desired_width(145.0)
-            .hint_text(hint),
+            .hint_text(trl(hint).into_owned()),
     );
 }
 
@@ -132,12 +132,12 @@ fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
                 text(ui, &mut r.dst, "alla");
                 ui.end_row();
                 ui.label(tr("Protokoll"));
-                let shown = if r.proto.is_empty() { "alla" } else { &r.proto };
+                let shown = if r.proto.is_empty() { tr("alla") } else { &r.proto };
                 egui::ComboBox::from_id_salt(("policy_proto", id, nr))
                     .selected_text(shown.to_string())
                     .width(90.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.proto, String::new(), "alla");
+                        ui.selectable_value(&mut r.proto, String::new(), tr("alla"));
                         for p in ["tcp", "udp", "icmp"] {
                             ui.selectable_value(&mut r.proto, p.to_string(), p);
                         }

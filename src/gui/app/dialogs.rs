@@ -267,8 +267,8 @@ impl App {
                 Help::Keys => {
                     egui::Grid::new("keys_grid").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                         for (k, d) in crate::actions::key_help() {
-                            ui.label(RichText::new(k).monospace());
-                            ui.label(d);
+                            ui.label(RichText::new(trl(&k)).monospace());
+                            ui.label(trl(&d));
                             ui.end_row();
                         }
                     });
@@ -378,7 +378,11 @@ impl App {
                             ui.add(egui::DragValue::new(&mut p.count).range(1..=1000));
                             ui.end_row();
                             ui.label(tr("Storlek"));
-                            ui.add(egui::DragValue::new(&mut p.size).range(0..=65000).suffix(" byte"));
+                            ui.add(
+                                egui::DragValue::new(&mut p.size)
+                                    .range(0..=65000)
+                                    .suffix(tr(" byte")),
+                            );
                             ui.end_row();
                         });
                     ui.checkbox(&mut p.nofrag, tr("Fragmentera inte (-M do)"));
@@ -533,7 +537,7 @@ impl App {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .default_width(600.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new(p.summary()).strong());
+                ui.label(RichText::new(trl(&p.summary())).strong());
                 ui.label(if self.backend == Backend::DryRun {
                     tr("Torrkörning. Datorns nätverk påverkas inte.")
                 } else if update {
@@ -553,9 +557,9 @@ impl App {
                             for r in risks {
                                 ui.horizontal_wrapped(|ui| {
                                     risk_badge(ui, r.level);
-                                    let l = ui.label(&r.text);
+                                    let l = ui.label(trl(&r.text));
                                     if let Some(res) = &r.resource {
-                                        l.on_hover_text(res.label());
+                                        l.on_hover_text(trl(&res.label()));
                                     }
                                 });
                             }
@@ -575,7 +579,7 @@ impl App {
                                 .default_open(open)
                                 .show(ui, |ui| {
                                     for c in list {
-                                        ui.label(c.res.label()).on_hover_text(&c.detail);
+                                        ui.label(trl(&c.res.label())).on_hover_text(trl(&c.detail));
                                     }
                                 });
                         }
@@ -650,7 +654,7 @@ impl App {
                         ui.label(RichText::new(trf(format!("Steg {}: {}", x.pos.step + 1, x.step_title))).strong());
                         ui.label(RichText::new(format!("$ {}", plan::cmd_line(&x.argv))).monospace());
                         let e = x.stderr.trim();
-                        ui.label(RichText::new(if e.is_empty() { tr("(inget felmeddelande)") } else { e }).color(Color32::from_rgb(220, 90, 90)));
+                        ui.label(RichText::new(if e.is_empty() { tr("(inget felmeddelande)").into() } else { trl(e) }).color(Color32::from_rgb(220, 90, 90)));
                     }
                     ui.add_space(6.0);
                     if kept {
@@ -670,7 +674,7 @@ impl App {
                     } else {
                         ui.label(RichText::new(tr("Något gick inte att ångra och ligger kvar. Riv nätet för att städa.")).color(amber(dark)));
                         for x in &r.rollback_failed {
-                            ui.label(RichText::new(format!("{} ({})", plan::cmd_line(&x.argv), x.stderr.trim())).small().monospace());
+                            ui.label(RichText::new(format!("{} ({})", plan::cmd_line(&x.argv), trl(x.stderr.trim()))).small().monospace());
                         }
                     }
                     if !created.is_empty() {
@@ -678,7 +682,7 @@ impl App {
                             .default_open(kept)
                             .show(ui, |ui| {
                                 for c in &created {
-                                    ui.label(c.label());
+                                    ui.label(trl(&c.label()));
                                 }
                             });
                     }
@@ -758,7 +762,7 @@ impl App {
                 ));
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for k in &d.skipped {
-                        ui.label(format!("\u{2022} {}", k.reason));
+                        ui.label(format!("\u{2022} {}", trl(&k.reason)));
                     }
                 });
                 ui.add_space(6.0);

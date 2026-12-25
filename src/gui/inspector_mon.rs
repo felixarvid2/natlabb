@@ -2,7 +2,7 @@
 //! för tidsservern och tidssynken (`crate::ntp`).
 
 use super::*;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::{monitor, ntp, syslog};
 
 /// En redigerbar lista med en rad per värde. `add` är knappens text.
@@ -10,7 +10,11 @@ fn list_edit(ui: &mut egui::Ui, list: &mut Vec<String>, hint: &str, add: &str) {
     let mut del = None;
     for (i, v) in list.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(v).desired_width(150.0).hint_text(hint));
+            ui.add(
+                egui::TextEdit::singleline(v)
+                    .desired_width(150.0)
+                    .hint_text(trl(hint).into_owned()),
+            );
             if ui.small_button("×").on_hover_text(tr("Ta bort raden")).clicked() {
                 del = Some(i);
             }
@@ -204,7 +208,7 @@ pub(super) fn monitor_live(
             .ifaces
             .iter()
             .filter(|i| i.name != "lo")
-            .map(|i| format!("{} {}", i.name, if i.up { "uppe" } else { "nere" }))
+            .map(|i| format!("{} {}", i.name, if i.up { tr("uppe") } else { tr("nere") }))
             .collect();
         ui.label(format!("{}: {}", t.address, ifaces.join(", ")));
     }
@@ -246,7 +250,7 @@ pub(in crate::gui) fn client_section(
             ui.add(
                 egui::TextEdit::singleline(&mut n.ns.syslog_server)
                     .desired_width(150.0)
-                    .hint_text("loggserverns adress"),
+                    .hint_text(tr("loggserverns adress")),
             );
             ui.checkbox(&mut n.ns.syslog_tcp, tr("Skicka med TCP"));
         });

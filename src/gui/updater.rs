@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::deps::Packages;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use crate::update::{self, Release};
 
 #[derive(Default)]
@@ -335,6 +335,7 @@ impl App {
                         .as_ref()
                         .map(|v| v.installing_text())
                         .unwrap_or_else(|| tr("Installerar uppdateringen…").into());
+                    let text = trl(&text).into_owned();
                     ui.add(egui::Label::new(text.as_str()).truncate())
                         .on_hover_text(text);
                 }
@@ -343,7 +344,7 @@ impl App {
                         .upd
                         .verified
                         .as_ref()
-                        .map(|v| format!(" {}.", v.installed_text()))
+                        .map(|v| format!(" {}.", trl(&v.installed_text())))
                         .unwrap_or_default();
                     let text = trf(format!(
                         "Uppdaterad till {v}.{from} Starta om Nätlabb för att använda den nya versionen."
@@ -358,7 +359,7 @@ impl App {
                     }
                 }
                 Phase::Failed(m) => {
-                    ui.colored_label(egui::Color32::from_rgb(230, 110, 100), m.replace('\n', "  "));
+                    ui.colored_label(egui::Color32::from_rgb(230, 110, 100), trl(m).replace('\n', "  "));
                     if ui.button(tr("Stäng")).clicked() {
                         close = true;
                     }
@@ -372,12 +373,12 @@ impl App {
                         )));
                         act = buttons(ui, can_install(r), true);
                         if let Some(help) = Packages::detect().update_help() {
-                            ui.add(egui::Label::new(egui::RichText::new(help).weak()).truncate())
-                                .on_hover_text(help);
+                            ui.add(egui::Label::new(egui::RichText::new(trl(&help)).weak()).truncate())
+                                .on_hover_text(trl(&help));
                         } else if update::installed_from_package()
                             && let Some(why) = r.install_blocker()
                         {
-                            ui.weak(why)
+                            ui.weak(trl(&why))
                                 .on_hover_text(tr("Öppna releasen och installera paketet för hand."));
                         }
                     }
@@ -428,7 +429,7 @@ impl App {
                                 update::CURRENT
                             )));
                             if let Some(help) = Packages::detect().update_help() {
-                                ui.label(help);
+                                ui.label(trl(&help));
                             }
                             ui.horizontal(|ui| act = buttons(ui, can_install(r), false));
                         }

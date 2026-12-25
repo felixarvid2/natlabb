@@ -5,7 +5,7 @@
 //! gränssnittet blockerar aldrig.
 
 use crate::deps::Packages;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -433,7 +433,7 @@ impl AzureWindow {
         }
         if let Some(e) = &self.error {
             ui.add_space(6.0);
-            ui.colored_label(Color32::from_rgb(235, 90, 90), e);
+            ui.colored_label(Color32::from_rgb(235, 90, 90), trl(e));
         }
         ui.add_space(6.0);
         egui::CollapsingHeader::new(tr("Hur fungerar det?")).default_open(false).show(ui, |ui| {
@@ -574,7 +574,7 @@ impl AzureWindow {
                         let problem = vm.problem();
                         let add = ui.add_enabled(vm.is_linux(), egui::Button::new(tr("Lägg till")));
                         let add = match &problem {
-                            Some(p) => add.on_hover_text(p).on_disabled_hover_text(p),
+                            Some(p) => add.on_hover_text(trl(&p)).on_disabled_hover_text(trl(&p)),
                             None => add.on_hover_text(tr(
                                 "Lägger VM:en i ritningen, så att du kan dra en kabel till den",
                             )),
@@ -597,7 +597,10 @@ impl AzureWindow {
             });
         for vm in &vms {
             if let Some(p) = vm.problem() {
-                ui.colored_label(Color32::from_rgb(235, 190, 80), format!("{}: {p}", vm.name));
+                ui.colored_label(
+                    Color32::from_rgb(235, 190, 80),
+                    format!("{}: {}", vm.name, trl(&p)),
+                );
             }
         }
         if let Some(k) = self.confirm_stop.clone()

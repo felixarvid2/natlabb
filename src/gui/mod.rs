@@ -22,7 +22,8 @@ mod troubleshoot_win;
 mod tutorial;
 mod welcome;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trl};
+use crate::model::Topology;
 use std::path::PathBuf;
 
 pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
@@ -40,4 +41,14 @@ pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, file)))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// En mall eller ett uppdrag som läggs i ritningen: namnet och anteckningarna
+/// skrivs på det valda språket, och är sedan användarens egna.
+pub(crate) fn localized(mut t: Topology) -> Topology {
+    if crate::i18n::english() {
+        t.name = trl(&t.name).into_owned();
+        t.notes = trl(&t.notes).into_owned();
+    }
+    t
 }

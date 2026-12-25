@@ -10,8 +10,9 @@ fn level_combo(
     salt: impl std::hash::Hash + std::fmt::Debug,
     value: &mut String,
     width: f32,
-    both: &str,
+    both: &'static str,
 ) {
+    let both = tr(both);
     let shown = if value.is_empty() { both } else { value.as_str() };
     egui::ComboBox::from_id_salt(salt)
         .selected_text(shown.to_string())
@@ -27,7 +28,7 @@ fn text(ui: &mut egui::Ui, value: &mut String, hint: &str) -> egui::Response {
     ui.add(
         egui::TextEdit::singleline(value)
             .desired_width(145.0)
-            .hint_text(hint),
+            .hint_text(trl(hint).into_owned()),
     )
 }
 
@@ -68,7 +69,7 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                 egui::TextEdit::singleline(&mut i.password)
                     .desired_width(145.0)
                     .password(true)
-                    .hint_text("(inget)"),
+                    .hint_text(tr("(inget)")),
             )
             .on_hover_text(tr("MD5 för hello och LSP:er. Alla routrar ska ha samma."));
             ui.end_row();

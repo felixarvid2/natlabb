@@ -1,6 +1,6 @@
 //! Nederkanten: konsol, logg, trafikfångst och problem.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use std::collections::VecDeque;
 
 use eframe::egui::{self, Color32, Key, Modifiers, RichText, TextStyle};
@@ -504,19 +504,19 @@ fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
                     LogStatus::Running => "..",
                     LogStatus::Ok => tr("OK"),
                     LogStatus::Failed => tr("FEL"),
-                    LogStatus::Ignored => "(ignorerat)",
+                    LogStatus::Ignored => tr("(ignorerat)"),
                     LogStatus::Info => "-",
                 };
-                s.push_str(&format!("{mark} {}\n", e.line));
+                s.push_str(&format!("{mark} {}\n", trl(&e.line)));
                 if !e.output.trim().is_empty() {
                     for l in e.output.lines() {
-                        s.push_str(&format!("    {l}\n"));
+                        s.push_str(&format!("    {}\n", trl(l)));
                     }
                 }
             }
             ui.ctx().copy_text(s);
         }
-        ui.weak(format!("{} poster", st.log.len()));
+        ui.weak(trf(format!("{} poster", st.log.len())));
     });
     if st.log.is_empty() {
         ui.weak(tr(
@@ -545,10 +545,10 @@ fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
                     LogStatus::Running => ("..", ui.visuals().text_color()),
                     LogStatus::Ok => (tr("OK"), green),
                     LogStatus::Failed => (tr("FEL"), red),
-                    LogStatus::Ignored => ("(ignorerat)", ui.visuals().weak_text_color()),
+                    LogStatus::Ignored => (tr("(ignorerat)"), ui.visuals().weak_text_color()),
                     LogStatus::Info => ("-", ui.visuals().text_color()),
                 };
-                let text = RichText::new(format!("{mark} {}", e.line))
+                let text = RichText::new(format!("{mark} {}", trl(&e.line)))
                     .monospace()
                     .color(color);
                 if e.output.trim().is_empty() {
@@ -560,7 +560,7 @@ fn log_tab(ui: &mut egui::Ui, st: &mut BottomState) {
                         .show(ui, |ui| {
                             for l in e.output.lines() {
                                 ui.add(
-                                    egui::Label::new(RichText::new(l).monospace().weak())
+                                    egui::Label::new(RichText::new(trl(l)).monospace().weak())
                                         .wrap_mode(egui::TextWrapMode::Extend),
                                 );
                             }
@@ -648,7 +648,7 @@ fn capture_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<Bottom
         );
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && filter_err.is_none();
         if text_kind {
-            ui.checkbox(&mut c.show_mac, "-e (visa MAC)");
+            ui.checkbox(&mut c.show_mac, tr("-e (visa MAC)"));
         }
         if !text_kind {
             if c.job.is_some() && ui.button(tr("Stoppa")).clicked() {
@@ -750,7 +750,7 @@ fn problems_tab(ui: &mut egui::Ui, cx: &BottomCtx<'_>, actions: &mut Vec<BottomA
                 let clickable = p.node.is_some() || p.link.is_some();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon).color(color));
-                    let resp = ui.selectable_label(false, &p.message);
+                    let resp = ui.selectable_label(false, trl(&p.message));
                     let show = clickable
                         && ui
                             .small_button(tr("Visa"))
@@ -789,13 +789,13 @@ fn script_tab(ui: &mut egui::Ui, st: &mut BottomState, actions: &mut Vec<BottomA
             }
             None => {}
             Some(Some(0)) => {
-                ui.label("klart (kod 0)");
+                ui.label(tr("klart (kod 0)"));
             }
             Some(Some(c)) => {
                 ui.label(trf(format!("avslutades med kod {c}")));
             }
             Some(None) => {
-                ui.label("avbrutet");
+                ui.label(tr("avbrutet"));
             }
         }
         ui.add_enabled_ui(st.script_running, |ui| {

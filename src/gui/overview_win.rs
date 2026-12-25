@@ -6,7 +6,7 @@
 //! `overview::summary`) och, om det finns, `OverviewStats`. Den kör inget
 //! själv utan returnerar en `OverviewAction` som appen utför.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Painter, Pos2, RichText, Sense, Shape, Stroke,
     StrokeKind, Ui, vec2,
@@ -469,7 +469,7 @@ impl OverviewPanel {
                 .selected_text(trf(format!("Tema: {}", self.theme.label())))
                 .show_ui(ui, |ui| {
                     for t in Theme::ALL {
-                        ui.selectable_value(&mut self.theme, t, t.label());
+                        ui.selectable_value(&mut self.theme, t, tr(t.label()));
                     }
                 });
             if self.theme != before {
@@ -509,7 +509,7 @@ impl OverviewPanel {
                 (summary.vlans.len(), tr("VLAN"), None),
             ];
             // Rutan för containrar visas bara när labbet har några.
-            for (n, label, color) in tiles.into_iter().filter(|t| t.1 != "Containrar" || t.0 > 0) {
+            for (n, label, color) in tiles.into_iter().filter(|t| t.1 != tr("Containrar") || t.0 > 0) {
                 egui::Frame::NONE
                     .fill(ui.visuals().faint_bg_color)
                     .corner_radius(6)
@@ -536,12 +536,12 @@ impl OverviewPanel {
             ui.label(trf(format!(
                 "{} gränssnitt {}",
                 summary.ifaces_up,
-                if built { "uppe" } else { "uppe i ritningen" }
+                if built { tr("uppe") } else { tr("uppe i ritningen") }
             )));
             ui.add_space(8.0);
             let down = summary.ifaces_down.len();
             dot(ui, if down > 0 { th.bad() } else { th.ok() });
-            ui.label(RichText::new(format!("{down} nere")).color(if down > 0 {
+            ui.label(RichText::new(trf(format!("{down} nere"))).color(if down > 0 {
                 th.bad()
             } else {
                 ui.visuals().text_color()
@@ -569,7 +569,7 @@ impl OverviewPanel {
                         ui.allocate_ui_with_layout(
                             vec2(150.0, 18.0),
                             egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| ui.label(kind.label()),
+                            |ui| ui.label(tr(kind.label())),
                         );
                         let (r, painter) =
                             ui.allocate_painter(vec2(120.0 * *n as f32 / max + 2.0, 12.0), Sense::hover());
@@ -608,7 +608,7 @@ impl OverviewPanel {
                     for v in &summary.vlans {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(trf(format!("VLAN {}", v.vid))).strong());
-                            ui.label(RichText::new(format!("{} portar", v.ports)).weak());
+                            ui.label(RichText::new(trf(format!("{} portar", v.ports))).weak());
                             if !v.subnets.is_empty() {
                                 ui.label(RichText::new(v.subnets.join(", ")).monospace());
                             }
@@ -673,7 +673,7 @@ impl OverviewPanel {
                                 _ => OverviewAction::SelectNode(p.node),
                             });
                         }
-                        ui.label(&p.text);
+                        ui.label(trl(&p.text));
                     });
                 }
             });

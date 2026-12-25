@@ -1,6 +1,6 @@
 //! Välkomstfönstret som visas första gången (och från Hjälp-menyn).
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trl};
 use eframe::egui::{self, Align2, FontId, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use super::design;
@@ -142,13 +142,13 @@ fn system_check(ui: &mut Ui, missing: &[&Tool], has_kvm: bool, action: &mut Opti
         let mut packages = Vec::new();
         for t in missing {
             let tag = if t.manual {
-                "valfritt, se Azure i verktygsraden"
+                tr("valfritt, se Azure i verktygsraden")
             } else if t.required {
-                "obligatoriskt"
+                tr("obligatoriskt")
             } else {
-                "valfritt"
+                tr("valfritt")
             };
-            ui.label(format!("{} ({tag}) – {}", t.cmd, t.why));
+            ui.label(format!("{} ({tag}) – {}", t.cmd, trl(&t.why)));
             if !t.manual && !t.package.is_empty() && !packages.iter().any(|p| p == t.package) {
                 packages.push(t.package.to_owned());
             }
@@ -201,9 +201,9 @@ pub fn show(ctx: &egui::Context, missing: &[&Tool], has_kvm: bool, theme: Theme)
                     }
                     ui.add_space(6.0);
                     for t in templates::all() {
-                        let r = ui.add(egui::Button::new(RichText::new(t.title).strong())
+                        let r = ui.add(egui::Button::new(RichText::new(tr(t.title)).strong())
                             .min_size(vec2(ui.available_width(), 32.0)));
-                        ui.weak(t.description);
+                        ui.weak(tr(t.description));
                         ui.add_space(5.0);
                         if r.clicked() {
                             action = Some(WelcomeAction::OpenTemplate(t.id.to_string()));
