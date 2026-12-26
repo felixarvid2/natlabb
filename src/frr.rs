@@ -908,16 +908,20 @@ manager() {
     "$bin/mgmtd" -d -i "$d/mgmtd.pid" --vty_socket "$d" -P 0 --log "file:$d/mgmtd.log" </dev/null >>"$d/error.log" 2>&1
 }
 # nhrpd i FRR 8 svarar kärnan med adressen 0.0.0.0 när den frågar efter en
-# granne den saknar adress till. Då når noden aldrig den grannen igen. Lägg in
-# den registrerade adressen i stället, så länge nodens nhrpd kör.
+# granne den saknar adress till, och i FRR 10 svarar den inte alls. Då når
+# noden aldrig den grannen igen. Lägg in den registrerade adressen i stället,
+# så länge nodens nhrpd kör.
 mend() {
     trap "" HUP
     n=0
     until [ -s "$d/nhrpd.pid" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
     pid=$(cat "$d/nhrpd.pid")
     while kill -0 "$pid" 2>/dev/null; do
-        ip -4 neigh show | while read -r addr _ dev _ nbma _; do
-            [ "$nbma" = 0.0.0.0 ] || continue
+        ip -4 neigh show | while read -r addr _ dev state nbma _; do
+            case "$state $nbma" in
+                "lladdr 0.0.0.0"|INCOMPLETE*|FAILED*) ;;
+                *) continue ;;
+            esac
             VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip nhrp cache" | while read -r i _ proto real _; do
                 if [ "$proto $i" = "$addr $dev" ]; then
                     ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
