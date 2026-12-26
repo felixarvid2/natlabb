@@ -35,7 +35,7 @@ use crate::templates;
 #[derive(Clone, Debug, PartialEq)]
 pub enum AcademyAction {
     LoadLesson(Topology, String),
-    StartScenario(Scenario),
+    StartScenario(Box<Scenario>),
     CheckNow,
     /// Ett annat levande mål (`academy::live_check`); svaret ges till `set_check_result`.
     RunLiveCheck(academy::Goal),
@@ -497,7 +497,7 @@ impl AcademyWindow {
                     self.free_msg = None;
                     let s = localized_scenario(s);
                     self.begin_scenario(FREE, &s);
-                    action = Some(AcademyAction::StartScenario(s));
+                    action = Some(AcademyAction::StartScenario(Box::new(s)));
                 }
                 Err(e) => self.free_msg = Some(e.to_string()),
             }
@@ -579,7 +579,7 @@ impl AcademyWindow {
                 {
                     let s = localized_scenario(s.clone());
                     self.begin_scenario(&lesson.id, &s);
-                    action = Some(AcademyAction::StartScenario(s));
+                    action = Some(AcademyAction::StartScenario(Box::new(s)));
                 }
             } else if !lesson
                 .tasks

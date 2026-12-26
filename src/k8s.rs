@@ -362,7 +362,7 @@ pub fn overlays(t: &Topology) -> Vec<(NodeId, NodeId, String)> {
         for (i, a) in ids.iter().enumerate() {
             for b in &ids[i + 1..] {
                 if ids.len() <= MESH_MAX || hub == Some(*a) || hub == Some(*b) {
-                    out.push((*a, *b, "VXLAN (poddar)".to_string()));
+                    out.push((*a, *b, "VXLAN (flannel)".to_string()));
                 }
             }
         }
