@@ -425,3 +425,72 @@ fn vagsparningen_foljer_port_och_sager_annars_vad_som_kan_galla() {
         "{tr:?}"
     );
 }
+
+fn test_lists(_: &crate::model::Node, name: &str) -> Option<Vec<routemap::Condition>> {
+    let row = |permit: bool, src: &str| routemap::Condition {
+        permit,
+        src: src.into(),
+        ..Default::default()
+    };
+    (name == "TEST_LISTA").then(|| vec![row(false, "10.1.0.5"), row(true, "10.1.0.0/24")])
+}
+
+#[test]
+fn route_map_blir_ip_rule_och_nft() {
+    routemap::set_access_lists(test_lists);
+    let mut n = crate::model::Topology::default();
+    let id = n.add_node(crate::model::NodeKind::Router, [0.0, 0.0]);
+    let node = n.node_mut(id).unwrap();
+    node.ns.route_maps = vec![routemap::RouteMap {
+        name: "M".into(),
+        clauses: vec![
+            routemap::Clause {
+                seq: 10,
+                match_address: vec!["TEST_LISTA".into()],
+                next_hop: "10.2.0.2".into(),
+                ..Default::default()
+            },
+            routemap::Clause {
+                seq: 20,
+                default_next_hop: "10.3.0.2".into(),
+                ..Default::default()
+            },
+        ],
+    }];
+    node.ns.ip_policy = vec![routemap::IfPolicy {
+        iface: "eth0".into(),
+        map: "M".into(),
+    }];
+    let node = n.node(id).unwrap().clone();
+    let cmds = plan_argv(&node, &|_| Vec::new());
+    let text: Vec<String> = cmds.iter().map(|c| c.join(" ")).collect();
+    let text = text.join("\n");
+    // `deny` i listan hoppar förbi klausulen.
+    assert!(
+        text.contains("priority 1000 from 10.1.0.5 iif eth0 goto 1002"),
+        "{text}"
+    );
+    assert!(
+        text.contains("priority 1001 from 10.1.0.0/24 iif eth0 table "),
+        "{text}"
+    );
+    assert!(
+        text.contains("priority 1002 iif eth0 table main suppress_prefixlength 0"),
+        "{text}"
+    );
+    for c in &cmds {
+        let mut in_ns: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+        in_ns.extend(c.clone());
+        crate::allow::check(&in_ns).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+    }
+    let nft = policy::nft_script(&node);
+    assert!(nft.contains("return"), "{nft}");
+    assert!(
+        nft.contains("jump klausul1") && nft.contains("comment \"rm M 10\""),
+        "{nft}"
+    );
+    let rows = policy::parse_map_counters(
+        "  meta nfproto ipv4 counter packets 3 bytes 180 accept comment \"rm M 10\"\n",
+    );
+    assert_eq!(rows, [("M".to_string(), 10, 3, 180)]);
+}

@@ -950,6 +950,7 @@ fn vlan_cands(t: &Topology) -> Vec<Cand> {
                 .unwrap_or(s.vid + 1);
             let mut b = t.clone();
             end_mut(&mut b, e).vlans[k] = SubIface {
+                down: false,
                 vid: wrong,
                 addrs: s.addrs.clone(),
                 mtu: s.mtu,

@@ -1318,11 +1318,17 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   per gränssnitt och riktning på routrar. Den nekar med ICMP som en router. Träffräknare. Vägspårning, paketflöde och feltest
   säger vilken rad som stoppade paketet. Kommandoraden: `access-list`, `ip access-list`, `ip access-group`, radnummer och
   `show access-lists`. `ip nat inside source list` följer listan. Cisco-importen tar med listorna. Mall och riktigt test.
-- [ ] (claimed: claude) Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
+- [x] Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
   Reglerna finns redan (`src/wan.rs`). Nytt: källport, portintervall, DSCP, regler som säger "vanlig routing" eller "kasta",
   spårning av nästa hopp och träffräknare. Kommandoraden: `route-map` med `match ip address` och `set ip next-hop`,
   `ip policy route-map` och `show route-map`, namn på VLAN, `interface vlan` på en switch (samma `namn-l3` som importen gör),
   `standby`/`vrrp`, `ip domain-lookup`, `show cdp`/`show clock`/`show users` och annat som i dag svarar "Stöds inte".
+  Klart: reglerna har källport, portintervall, DSCP, undantag/kasta, namn, av/på, spårning av nästa hopp och räknare
+  (mall `policyrouting`). Kommandoraden har `route-map`, `ip policy`, `show route-map`/`show ip policy`, VLAN-namn,
+  `interface vlan` på en switch (routern `namn-l3`), `standby`/`vrrp`, `ip domain-name`, `speed` och flera `show`.
+  Gränser: `match ip address` sparar bara listans namn tills åtkomstlistorna kopplas in i `wan::routemap::access_list`
+  (tills dess används en sådan klausul inte); `match length`, `duplex`, `bandwidth`, `clock set`, `ip address dhcp`,
+  `router isis`/`eigrp` och `address-family` stöds inte. Riktiga tester `real_policy` och `real_ios` körda i VM.
 - [ ] (claimed: claude) GRE och DMVPN.
   GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
   ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.

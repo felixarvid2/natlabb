@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, config, show};
+use super::{Env, Mode, Reply, config, routemap, show, switching};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -20,8 +20,10 @@ pub mod mode {
     pub const DHCP: u16 = 256;
     pub const VRF: u16 = 512;
     pub const LINE: u16 = 1024;
+    pub const RMAP: u16 = 2048;
+    pub const SVI: u16 = 4096;
     pub const EXEC: u16 = USER | PRIV;
-    pub const SUB: u16 = IF | VLAN | OSPF | BGP | RIP | DHCP | VRF | LINE;
+    pub const SUB: u16 = IF | VLAN | OSPF | BGP | RIP | DHCP | VRF | LINE | RMAP | SVI;
 }
 use mode::*;
 
@@ -117,7 +119,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show interfaces", "Alla gränssnitt med räknare", show::interfaces),
     cmd(EXEC, Any, "show interfaces <if>", "Ett gränssnitt med räknare", show::interfaces),
     cmd(EXEC, Switch, "show interfaces trunk", "Trunkportarna och deras VLAN", show::trunks),
-    cmd(EXEC, Router, "show ip route [vrf <name>]", "Routingtabellen", show::ip_route),
+    cmd(EXEC, Any, "show ip route [vrf <name>]", "Routingtabellen (på en switch: dess routers)", show::ip_route),
     cmd(EXEC, Router, "show ipv6 route", "Routingtabellen för IPv6", show::ipv6_route),
     cmd(EXEC, Router, "show arp", "ARP-tabellen", show::arp),
     cmd(EXEC, Router, "show ip arp", "ARP-tabellen", show::arp),
@@ -133,18 +135,39 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
     cmd(EXEC, Router, "show access-lists", "Brandväggens regler", show::access_lists),
     cmd(EXEC, Router, "show ip access-lists", "Brandväggens regler", show::access_lists),
-    cmd(EXEC, Router, "show standby [brief]", "VRRP-grupperna (virtuell gateway)", show::vrrp),
-    cmd(EXEC, Router, "show vrrp [brief]", "VRRP-grupperna", show::vrrp),
+    cmd(EXEC, Any, "show standby [brief]", "VRRP-grupperna (virtuell gateway)", show::vrrp),
+    cmd(EXEC, Any, "show vrrp [brief]", "VRRP-grupperna", show::vrrp),
     cmd(EXEC, Router, "show ip dhcp binding", "Utdelade DHCP-adresser", show::dhcp_bindings),
     cmd(EXEC, Router, "show ip dhcp pool", "DHCP-poolerna", show::dhcp_pools),
     cmd(EXEC, Switch, "show ip dhcp snooping", "DHCP snooping och betrodda portar", show::snooping),
     cmd(EXEC, Switch, "show monitor session", "Portspeglingen", show::monitor),
     cmd(EXEC, Router, "show vrf", "VRF:erna och deras gränssnitt", show::vrfs),
+    cmd(EXEC, Any, "show route-map [<name>]", "route-maps för policyrouting och BGP, med träffar", routemap::show_route_map),
+    cmd(EXEC, Any, "show ip policy", "Gränssnitten med ip policy", routemap::show_ip_policy),
+    cmd(EXEC, Any, "show clock", "Datorns klocka", switching::clock),
+    cmd(EXEC, Any, "show users", "Vem som är inloggad", switching::users),
+    cmd(EXEC, Any, "show lldp", "Är LLDP på?", switching::lldp_status),
+    cmd(EXEC, Any, "show cdp neighbors", "Grannar (LLDP, annars ritningens kablar)", switching::cdp),
+    cmd(EXEC, Any, "show interfaces description", "Portarnas läge och texter", switching::descriptions),
+    cmd(EXEC, Switch, "show interfaces switchport", "Portarnas VLAN-läge i ritningen", switching::switchport),
+    cmd(EXEC, Switch, "show port-security", "Portar med port security", switching::port_security_table),
 
     // Globalt.
     set(CONFIG, Any, "hostname <name>", "Byt namn på enheten", config::hostname),
     cmd(CONFIG, Any, "interface <if>", "Ställ in ett gränssnitt", config::interface),
     cmd(CONFIG, Switch, "vlan <num>", "VLAN (finns när en port använder det)", config::vlan),
+    cmd(CONFIG, Switch, "interface vlan <num>", "SVI: switchens adress i ett VLAN", switching::interface_vlan),
+    set(CONFIG, Switch, "no interface vlan <num>", "Ta bort ett SVI", switching::no_interface_vlan),
+    set(CONFIG, Switch, "ip routing", "Ruttning mellan SVI:erna", switching::switch_routing),
+    set(CONFIG, Switch, "no ip routing", "Ingen ruttning mellan SVI:erna", switching::no_switch_routing),
+    set(CONFIG, Switch, "ip default-gateway <ip>", "Switchens standardgateway", switching::switch_gateway),
+    set(CONFIG, Switch, "no ip default-gateway", "Ta bort standardgatewayen", switching::no_switch_gateway),
+    set(CONFIG, Any, "route-map <name> [{permit|deny}] [<num>]", "Rad i en route-map (permit 10)", routemap::route_map),
+    set(CONFIG, Any, "no route-map <name> [{permit|deny}] [<num>]", "Ta bort en rad eller hela route-mapen", routemap::no_route_map),
+    set(CONFIG, Router, "ip domain-name <name>", "Sökdomänen för namnuppslag", switching::domain_name),
+    set(CONFIG, Router, "no ip domain-name", "Ingen sökdomän", switching::no_domain_name),
+    cmd(CONFIG, Any, "ip domain-lookup", "Ingen verkan", switching::domain_lookup),
+    cmd(CONFIG, Any, "no ip domain-lookup", "Ingen verkan", switching::domain_lookup),
     set(CONFIG, Router, "ip route <ip> <ip> <ip>", "Statisk rutt via nästa hopp", config::ip_route),
     set(CONFIG, Router, "ip route <ip> <ip> <if>", "Statisk rutt ut genom ett gränssnitt", config::ip_route),
     set(CONFIG, Router, "no ip route <ip> <ip>", "Ta bort rutter till nätet", config::no_ip_route),
@@ -239,6 +262,55 @@ pub static COMMANDS: &[Cmd] = &[
     set(IF, Switch, "no ip dhcp snooping trust", "Obetrodd port", config::no_trust),
     set(IF, Switch, "ip dhcp snooping limit rate <num>", "Paket per sekund (gäller hela switchen)", config::rate_limit),
 
+    set(IF, Router, "ip policy route-map <name>", "Policybaserad routing för det som kommer in", routemap::ip_policy),
+    set(IF, Router, "no ip policy route-map <name>", "Ta bort ip policy", routemap::no_ip_policy),
+    set(IF, Any, "speed <num>", "Kabelns bandbredd i Mbit/s", switching::speed),
+    set(IF, Any, "speed auto", "Ingen begränsning", switching::speed),
+    set(IF, Any, "no speed", "Ingen begränsning", switching::no_speed),
+
+    // SVI.
+    set(SVI, Switch, "ip address <ip> <ip> [secondary]", "SVI:ts adress", switching::svi_address),
+    set(SVI, Switch, "no ip address", "Ta bort IPv4-adresserna", switching::no_svi_address),
+    set(SVI, Switch, "ip helper-address <ip>", "Skicka DHCP vidare till servern", switching::svi_helper),
+    set(SVI, Switch, "no ip helper-address <ip>", "Sluta skicka DHCP vidare", switching::no_svi_helper),
+    set(SVI, Switch, "shutdown", "Stäng av SVI:t", switching::svi_shutdown),
+    set(SVI, Switch, "no shutdown", "Slå på SVI:t", switching::svi_no_shutdown),
+    set(SVI, Switch, "ip policy route-map <name>", "Policybaserad routing för det som kommer in", routemap::ip_policy),
+    set(SVI, Switch, "no ip policy route-map <name>", "Ta bort ip policy", routemap::no_ip_policy),
+
+    // VRRP (standby).
+    set(IF | SVI, Any, "standby <num> ip <ip>", "Virtuell adress (VRRP)", switching::standby_ip),
+    set(IF | SVI, Any, "standby <num> priority <num>", "Högst prioritet tar adressen", switching::standby_priority),
+    set(IF | SVI, Any, "standby <num> preempt", "Ta tillbaka rollen", switching::standby_preempt),
+    set(IF | SVI, Any, "no standby <num> preempt", "Ta inte tillbaka rollen", switching::no_standby_preempt),
+    set(IF | SVI, Any, "standby <num> timers <num> <num>", "Sekunder mellan annonseringarna (det första talet)", switching::standby_timers),
+    set(IF | SVI, Any, "standby <num> track <if>", "Lämna rollen om gränssnittet går ner", switching::standby_track),
+    set(IF | SVI, Any, "no standby <num>", "Ta bort gruppen", switching::no_standby),
+    set(IF | SVI, Any, "vrrp <num> ip <ip>", "Virtuell adress", switching::standby_ip),
+    set(IF | SVI, Any, "vrrp <num> priority <num>", "Högst prioritet tar adressen", switching::standby_priority),
+    set(IF | SVI, Any, "vrrp <num> preempt", "Ta tillbaka rollen", switching::standby_preempt),
+    set(IF | SVI, Any, "no vrrp <num> preempt", "Ta inte tillbaka rollen", switching::no_standby_preempt),
+    set(IF | SVI, Any, "vrrp <num> timers advertise <num>", "Sekunder mellan annonseringarna", switching::standby_timers),
+    set(IF | SVI, Any, "no vrrp <num>", "Ta bort gruppen", switching::no_standby),
+
+    // route-map.
+    set(RMAP, Any, "match ip address <line>", "Träffa det åtkomstlistan släpper igenom", routemap::match_address),
+    set(RMAP, Any, "no match ip address", "Träffa allt", routemap::no_match_address),
+    set(RMAP, Any, "match ip dscp <line>", "Träffa DSCP (tal eller ef, af21, cs3)", routemap::match_dscp),
+    set(RMAP, Any, "match dscp <line>", "Träffa DSCP", routemap::match_dscp),
+    set(RMAP, Any, "no match ip dscp", "Alla DSCP", routemap::no_match_dscp),
+    set(RMAP, Any, "no match dscp", "Alla DSCP", routemap::no_match_dscp),
+    set(RMAP, Any, "set ip next-hop <ip>", "Skicka dit, före routingtabellen", routemap::set_next_hop),
+    set(RMAP, Any, "no set ip next-hop", "Inget nästa hopp", routemap::no_set_next_hop),
+    set(RMAP, Any, "set ip default next-hop <ip>", "Skicka dit när bara standardrutten passar", routemap::set_default_next_hop),
+    set(RMAP, Any, "no set ip default next-hop", "Inget standardhopp", routemap::no_set_default_next_hop),
+    set(RMAP, Any, "set interface <name>", "Null0: kasta paketet", routemap::set_interface),
+    set(RMAP, Any, "no set interface", "Kasta inte", routemap::no_set_interface),
+
+    // VLAN.
+    set(VLAN, Switch, "name <name>", "VLAN:ets namn", switching::vlan_name),
+    set(VLAN, Switch, "no name", "Inget namn", switching::no_vlan_name),
+
     // OSPF.
     set(OSPF, Router, "network <ip> <ip> area <host>", "Gränssnitten i nätet deltar", config::ospf_network),
     set(OSPF, Router, "no network <ip> <ip> area <host>", "Gränssnitten i nätet deltar inte", config::no_ospf_network),
@@ -304,6 +376,11 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
         "interfaces" => "Gränssnitt",
         "switchport" => "Portens roll i switchen",
         "router" => "Dynamisk routing",
+        "route-map" => "Policybaserad routing",
+        "match" => "Vad raden träffar",
+        "set" => "Vad raden gör",
+        "standby" => "VRRP (virtuell gateway)",
+        "vrrp" => "VRRP (virtuell gateway)",
         "spanning-tree" => "Spanning tree",
         "monitor" => "Portspegling",
         "vrf" => "Skilda routingtabeller",
@@ -315,7 +392,7 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
 
 /// Kända kommandon som inte finns i Nätlabb, och varför.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("name", "Nätlabb har ingen VLAN-databas, så VLAN har inga namn."),
+    ("match length", "Paketlängden går inte att välja väg efter här."),
     (
         "access-list",
         "Nätlabbs brandvägg håller reda på förbindelser och går inte att översätta troget; ändra reglerna i inspektorn.",
@@ -335,30 +412,24 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("erase", ""),
     ("debug", ""),
     ("undebug", ""),
-    ("duplex", ""),
-    ("speed", "Bandbredd ställs in på kabeln."),
-    ("bandwidth", "Bandbredd ställs in på kabeln."),
-    ("standby", "VRRP ställs in i inspektorn."),
-    ("vrrp", "VRRP ställs in i inspektorn."),
+    ("duplex", "Kablarna är alltid full duplex."),
+    (
+        "bandwidth",
+        "Den styr bara mått i Cisco; verklig bandbredd sätts med speed eller på kabeln.",
+    ),
     ("router eigrp", ""),
     ("router isis", ""),
     ("address-family", ""),
-    ("route-map", ""),
     ("rd", ""),
-    ("ip domain-name", ""),
-    ("ip domain-lookup", ""),
-    ("no ip domain-lookup", ""),
-    ("clock", ""),
-    ("show cdp", ""),
-    ("show lldp", ""),
+    (
+        "clock",
+        "Klockan är datorns och ändras inte härifrån; show clock visar den.",
+    ),
     ("show flash", ""),
     (
         "show startup-config",
         "Labbfilen är det som sparas, med write memory.",
     ),
-    ("show clock", ""),
-    ("show users", ""),
-    ("show port-security", "Se porten i inspektorn."),
     ("copy", "Bara copy running-config startup-config."),
 ];
 
@@ -394,6 +465,8 @@ fn mode_names(bits: u16) -> String {
         (DHCP, "dhcp-config"),
         (VRF, "config-vrf"),
         (LINE, "config-line"),
+        (RMAP, "config-route-map"),
+        (SVI, "config-if (vlan)"),
     ]
     .iter()
     .filter(|(b, _)| bits & b != 0)

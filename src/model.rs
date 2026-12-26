@@ -1583,6 +1583,14 @@ pub struct NsConfig {
     /// Regler för policybaserad routing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy: Vec<crate::wan::PolicyRule>,
+    /// route-map för policybaserad routing (`ip policy`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_maps: Vec<crate::wan::routemap::RouteMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_policy: Vec<crate::wan::routemap::IfPolicy>,
+    /// `ip domain-name`: sökdomänen i nodens `resolv.conf`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain_name: String,
     /// Bryggans namn i en `Host`. Tom = `br0`.
     #[serde(default)]
     pub bridge: String,
@@ -1814,6 +1822,9 @@ impl Default for NsConfig {
             vrfs: Vec::new(),
             wan: None,
             policy: Vec::new(),
+            route_maps: Vec::new(),
+            ip_policy: Vec::new(),
+            domain_name: String::new(),
             pppoe: None,
             pppoe_server: None,
             ap: None,
@@ -2097,8 +2108,30 @@ impl Default for Vxlan {
     }
 }
 
+/// VLAN-namnen sparas som en lista: heltalsnycklar i ett JSON-objekt går inte
+/// att läsa tillbaka genom en märkt uppräkning.
+mod vlan_pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(m: &BTreeMap<u16, String>, s: S) -> Result<S::Ok, S::Error> {
+        m.iter().collect::<Vec<_>>().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u16, String>, D::Error> {
+        Ok(Vec::<(u16, String)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct SwitchConfig {
+    /// VLAN-namn (`vlan 10` / `name Kontor`).
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        with = "vlan_pairs"
+    )]
+    pub vlan_names: std::collections::BTreeMap<u16, String>,
     /// Spanning tree på Linuxbryggan eller i Open vSwitch.
     #[serde(default)]
     pub stp: bool,
@@ -2487,6 +2520,9 @@ pub fn mac_normalized(s: &str) -> Option<String> {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct SubIface {
     pub vid: u16,
+    /// Avstängt (`shutdown` på ett SVI).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub down: bool,
     #[serde(default)]
     pub addrs: Vec<String>,
     #[serde(default)]

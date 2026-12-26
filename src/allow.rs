@@ -945,22 +945,34 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
     let bad = || "den här formen av ip rule är inte tillåten".to_string();
     let number = |v: &str, range: std::ops::Range<u32>| v.parse::<u32>().is_ok_and(|n| range.contains(&n));
     let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_TABLES;
+    let routemap =
+        crate::wan::routemap::PRIO_ROUTEMAP..crate::wan::routemap::PRIO_ROUTEMAP + crate::wan::MAX_TABLES;
     let marks = crate::wan::policy::DSCP_MARK..crate::wan::policy::DSCP_MARK + 64;
     let ports = |v: &str| {
         let (a, b) = v.split_once('-').unwrap_or((v, v));
         number(a, 1..65536) && number(b, 1..65536) && a.parse::<u32>().ok() <= b.parse::<u32>().ok()
     };
     let uplink = crate::wan::UPLINK_TABLE..crate::wan::UPLINK_TABLE + crate::wan::MAX_UPLINKS as u32;
+    // `nop` är ankaret efter route-mapens hopp.
+    let (rest, nop) = match rest.split_last() {
+        Some((&"nop", head)) => (head, true),
+        _ => (rest, false),
+    };
     if rest.len() % 2 != 0 {
         return Err(bad());
     }
-    let (mut prio, mut table) = (false, false);
+    let (mut prio, mut table) = (false, nop);
     for pair in rest.chunks(2) {
         let (key, value) = (pair[0], pair[1]);
         let ok = match key {
             "priority" => {
-                prio = number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
+                prio = number(value, routemap.clone())
+                    || number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
                 prio
+            }
+            "goto" => {
+                table = number(value, routemap.clone());
+                table
             }
             "from" | "to" => {
                 let (ip, len) = value.split_once('/').map_or((value, None), |(i, l)| (i, Some(l)));
@@ -2721,6 +2733,7 @@ enum Script {
     ServiceStop,
     DnsSetup,
     DnsResolv,
+    DnsSearch,
     PostgresSetup,
     PostgresStart,
     PostgresStop,
@@ -2846,6 +2859,12 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::DnsResolv,
+        );
+        add(
+            ["sh", "-c", crate::dns::search_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::DnsSearch,
         );
         add(
             ["sh", "-c", crate::postgres::setup_script()]
@@ -3492,6 +3511,19 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 if a.parse::<std::net::IpAddr>().is_err() {
                     return Err(format!("\"{}\" är ingen namnserveradress", short(a)));
                 }
+            }
+            Ok(())
+        }
+        Script::DnsSearch => {
+            let [n, node, domain] = rest else {
+                return Err("sökdomänsskriptet tar ett skriptnamn, en nod och en domän".into());
+            };
+            if n != crate::dns::SEARCH_NAME || node == "." || node == ".." {
+                return Err("sökdomänsskriptet har fel argument".into());
+            }
+            need_name("Namnrymden", node)?;
+            if !crate::dns::domain_ok(domain) {
+                return Err(format!("\"{}\" är inget domännamn", short(domain)));
             }
             Ok(())
         }

@@ -113,26 +113,51 @@ pub fn nft_script(n: &Node) -> String {
             let mark = DSCP_MARK + u32::from(b.rule.dscp.unwrap_or(0));
             s.push_str(&format!(
                 "    {} meta mark set {mark} accept\n",
-                matches(b.rule, b.v6)
+                matches(&b.rule, b.v6)
             ));
         }
         s.push_str("  }\n");
     }
     // En router räknar det den skickar vidare, en dator det den själv skickar.
     let hook = if n.ns.forwarding { "forward" } else { "output" };
-    s.push_str(&format!(
-        "  chain regler {{\n    type filter hook {hook} priority -5; policy accept;\n"
-    ));
-    for b in &rules {
+    let line = |b: &Built<'_>| {
+        if b.skip_to().is_some() {
+            return format!("    {} return\n", matches(&b.rule, b.v6));
+        }
         let verdict = match b.rule.action {
             RuleAction::Drop => "drop",
             _ => "accept",
         };
-        s.push_str(&format!(
-            "    {} counter {verdict} comment \"regel {}\"\n",
-            matches(b.rule, b.v6),
-            b.nr + 1
-        ));
+        let comment = match &b.map {
+            Some(e) => format!("rm {} {}", e.map, e.seq),
+            None => format!("regel {}", b.label()),
+        };
+        format!(
+            "    {} counter {verdict} comment \"{comment}\"\n",
+            matches(&b.rule, b.v6)
+        )
+    };
+    // En kedja per klausul, så att en `deny` i en lista går vidare till nästa.
+    let mut chains: Vec<String> = Vec::new();
+    for b in rules.iter() {
+        if let Some(e) = &b.map {
+            if chains.len() <= e.chain {
+                chains.resize(e.chain + 1, String::new());
+            }
+            chains[e.chain].push_str(&line(b));
+        }
+    }
+    for (i, body) in chains.iter().enumerate() {
+        s.push_str(&format!("  chain klausul{i} {{\n{body}  }}\n"));
+    }
+    s.push_str(&format!(
+        "  chain regler {{\n    type filter hook {hook} priority -5; policy accept;\n"
+    ));
+    for i in 0..chains.len() {
+        s.push_str(&format!("    jump klausul{i}\n"));
+    }
+    for b in rules.iter().filter(|b| b.map.is_none()) {
+        s.push_str(&line(b));
     }
     s.push_str("  }\n}\n");
     s
@@ -153,6 +178,37 @@ pub fn nft_argv(n: &Node) -> Option<(Vec<String>, bool)> {
 /// argv som läser räknarna.
 pub fn counters_argv(node: &str) -> Vec<String> {
     words(&["ip", "netns", "exec", node, "nft", "list", "table", "inet", TABLE])
+}
+
+/// Träffar per klausul: (route-map, sekvensnummer, paket, byte).
+pub fn parse_map_counters(out: &str) -> Vec<(String, u16, u64, u64)> {
+    let mut rows: Vec<(String, u16, u64, u64)> = Vec::new();
+    for line in out.lines() {
+        let Some((map, seq)) = line
+            .split("comment \"rm ")
+            .nth(1)
+            .and_then(|r| r.split('"').next()?.split_once(' '))
+            .and_then(|(m, s)| Some((m.to_string(), s.parse().ok()?)))
+        else {
+            continue;
+        };
+        let word = |key: &str| {
+            line.split(key)
+                .nth(1)
+                .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
+        };
+        let (Some(packets), Some(bytes)) = (word("packets "), word("bytes ")) else {
+            continue;
+        };
+        match rows.iter_mut().find(|r| r.0 == map && r.1 == seq) {
+            Some(r) => {
+                r.2 += packets;
+                r.3 += bytes;
+            }
+            None => rows.push((map, seq, packets, bytes)),
+        }
+    }
+    rows
 }
 
 /// Träffar per regel: (regelns nummer från 1, paket, byte).
@@ -248,13 +304,24 @@ pub struct Packet<'a> {
     pub reply: bool,
 }
 
+/// Regeln som gäller för ett paket.
+#[derive(Debug, PartialEq)]
+pub struct Hit {
+    /// Numret, eller `route-map NAMN 10`.
+    pub label: String,
+    pub action: RuleAction,
+    pub via: Option<IpAddr>,
+    pub table: u32,
+    /// Går före en mer specifik rutt (`set ip next-hop`).
+    pub overrides: bool,
+}
+
 /// Vad reglerna säger om ett paket.
 #[derive(Debug, Default, PartialEq)]
 pub struct Decision {
-    /// Regeln som gäller: nummer från 1, vad den gör och nästa hopp.
-    pub rule: Option<(usize, RuleAction, Option<IpAddr>, u32)>,
+    pub rule: Option<Hit>,
     /// Regler före den som gäller, om paketet har en viss port eller DSCP.
-    pub could: Vec<usize>,
+    pub could: Vec<String>,
 }
 
 /// Träffar värdet intervallet? `None` = paketets värde är okänt.
@@ -268,9 +335,11 @@ fn port_fits(first: u16, last: u16, value: Option<u16>) -> Option<bool> {
 /// Den första regeln som träffar paketet.
 pub fn decide(n: &Node, p: &Packet<'_>) -> Decision {
     let mut out = Decision::default();
+    let mut skip_to = 0;
     for b in built_rules(n) {
-        let r = b.rule;
-        if b.v6 != p.dst.is_ipv6() || (!r.iif.trim().is_empty() && r.iif.trim() != p.iif) {
+        let r = &b.rule;
+        if b.prio < skip_to || b.v6 != p.dst.is_ipv6() || (!r.iif.trim().is_empty() && r.iif.trim() != p.iif)
+        {
             continue;
         }
         let inside = |s: &str, ip: Option<IpAddr>| match prefix(s) {
@@ -299,12 +368,22 @@ pub fn decide(n: &Node, p: &Packet<'_>) -> Decision {
             continue;
         }
         if !same || fits.contains(&None) || r.dscp.is_some() {
-            if !out.could.contains(&(b.nr + 1)) {
-                out.could.push(b.nr + 1);
+            if !out.could.contains(&b.label()) {
+                out.could.push(b.label());
             }
             continue;
         }
-        out.rule = Some((b.nr + 1, r.action, b.via.parse().ok(), b.table));
+        if let Some(to) = b.skip_to() {
+            skip_to = to;
+            continue;
+        }
+        out.rule = Some(Hit {
+            label: b.label(),
+            action: r.action,
+            via: b.via.parse().ok(),
+            table: b.table,
+            overrides: b.overrides(),
+        });
         break;
     }
     out
@@ -348,7 +427,7 @@ pub(super) fn problems(
         .collect();
     for (i, r) in n.ns.policy.iter().take(MAX_RULES).enumerate() {
         let nr = i + 1;
-        let families: Vec<bool> = built.iter().filter(|b| b.nr == i).map(|b| b.v6).collect();
+        let families: Vec<bool> = built.iter().filter(|b| b.nr == Some(i)).map(|b| b.v6).collect();
         if families.is_empty() {
             continue;
         }
@@ -359,7 +438,7 @@ pub(super) fn problems(
                 && covers(a, r)
                 && families
                     .iter()
-                    .all(|f| built.iter().any(|b| b.nr == *j && b.v6 == *f))
+                    .all(|f| built.iter().any(|b| b.nr == Some(*j) && b.v6 == *f))
         });
         if let Some((j, _)) = shadow {
             push(

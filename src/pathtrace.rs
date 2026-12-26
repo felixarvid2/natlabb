@@ -577,6 +577,9 @@ fn set_device(
         vrf_routes: None,
         wan: None,
         policy: None,
+        route_maps: None,
+        ip_policy: None,
+        domain_name: None,
         isis: None,
         evpn: None,
         bfd: None,
@@ -759,6 +762,7 @@ fn edit_stp(device: &str) -> Edit {
         qinq: None,
         priority: None,
         forward_delay: None,
+        vlan_names: None,
     }
 }
 
@@ -2561,7 +2565,7 @@ impl<'a> Ctx<'a> {
             if let Some((d, _)) = &decision
                 && !d.could.is_empty()
             {
-                let numbers: Vec<String> = d.could.iter().map(usize::to_string).collect();
+                let numbers = &d.could;
                 w.findings.push(finding(
                     Certainty::Hypothesis,
                     Problem::Other,
@@ -2575,9 +2579,11 @@ impl<'a> Ctx<'a> {
                 ));
             }
             if let Some((d, forwarding)) = &decision
-                && let Some((nr, crate::wan::RuleAction::Drop, ..)) = d.rule
+                && let Some(hit) = &d.rule
+                && hit.action == crate::wan::RuleAction::Drop
                 && *forwarding != in_name.is_empty()
             {
+                let nr = &hit.label;
                 let message = format!("{} kastar paketet: policyregel {nr} säger kasta.", self.name(cur));
                 w.findings.push(verified(Problem::Firewall, Some(cur), message));
                 w.hops.push(Hop {
@@ -2594,10 +2600,10 @@ impl<'a> Ctx<'a> {
                 return w;
             }
             let ruled = decision
-                .filter(|_| best.is_none_or(|r| r.len == 0))
                 .and_then(|(d, _)| d.rule)
-                .and_then(|(_, _, via, table)| {
-                    let via = via?;
+                .filter(|h| h.overrides || best.is_none_or(|r| r.len == 0))
+                .and_then(|h| {
+                    let (via, table) = (h.via?, h.table);
                     let egress = self
                         .node_ifs(cur)
                         .into_iter()
@@ -6235,12 +6241,14 @@ mod tests {
         end_mut(&mut t, lr, r).name = "eth0".into();
         end_mut(&mut t, lr, r).vlans = vec![
             SubIface {
+                down: false,
                 vid: 10,
                 addrs: vec!["10.0.10.1/24".into()],
                 mtu: None,
                 vrf: String::new(),
             },
             SubIface {
+                down: false,
                 vid: 20,
                 addrs: vec!["10.0.20.1/24".into()],
                 mtu: None,

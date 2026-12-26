@@ -465,6 +465,27 @@ fn addresses(o: &mut String, t: &Topology) {
         &[tr("Switch"), tr("Spanning tree"), tr("Bryggprioritet")],
         &trees,
     );
+    let names: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.switch
+                .vlan_names
+                .iter()
+                .map(|(id, name)| vec![n.name.clone(), id.to_string(), name.clone()])
+        })
+        .collect();
+    table(&mut b, &[tr("Switch"), "VLAN", tr("Namn")], &names);
+    let maps: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.ns.ip_policy
+                .iter()
+                .map(|p| vec![n.name.clone(), p.iface.clone(), p.map.clone()])
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("In på"), "route-map"], &maps);
     let lldp: Vec<Vec<String>> = t
         .nodes
         .iter()

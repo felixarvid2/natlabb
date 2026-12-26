@@ -2044,6 +2044,7 @@ fn nordvik() -> Topology {
     end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20, 110, 120]);
     set(&mut t, l, r, "trunk", None);
     let sub = |vid: u16, addr: &str, mtu: Option<u32>| SubIface {
+        down: false,
         vid,
         addrs: vec![addr.into()],
         mtu,
@@ -2120,6 +2121,7 @@ fn lab_dhcp() -> Topology {
     end(&mut t, lr, sw).vlan = VlanMode::Trunk(vec![10, 20]);
     set(&mut t, lr, r, "eth0", None);
     let sub = |vid: u16, addr: &str| SubIface {
+        down: false,
         vid,
         addrs: vec![addr.into()],
         mtu: None,

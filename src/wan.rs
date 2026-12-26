@@ -23,6 +23,7 @@
 //!     log         bytena
 //! ```
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ use crate::frr::iface_name_ok;
 use crate::model::{Node, NodeId, Topology};
 
 pub mod policy;
+pub mod routemap;
 
 pub const RUN_DIR: &str = "/run/natlabb/wan";
 pub const WATCH_NAME: &str = "natlabb-wan-watch";
@@ -232,7 +234,10 @@ impl Default for PolicyRule {
 
 /// Har noden internetlänkar eller regler?
 pub fn enabled(n: &Node) -> bool {
-    n.creates_netns() && (n.ns.wan.as_ref().is_some_and(|w| !w.uplinks.is_empty()) || !n.ns.policy.is_empty())
+    n.creates_netns()
+        && (n.ns.wan.as_ref().is_some_and(|w| !w.uplinks.is_empty())
+            || !n.ns.policy.is_empty()
+            || !n.ns.ip_policy.is_empty())
 }
 
 /// Internetlänkarna som går att bygga (namn och gateway giltiga).
@@ -291,9 +296,13 @@ fn within(net: (IpAddr, u8), ip: IpAddr) -> bool {
 
 /// En regel för en adressfamilj, färdig att bygga.
 pub struct Built<'a> {
-    pub rule: &'a PolicyRule,
-    /// Regelns plats i listan, från 0.
-    pub nr: usize,
+    pub rule: Cow<'a, PolicyRule>,
+    /// Regelns plats i listan, från 0 (`None` för en route-map).
+    pub nr: Option<usize>,
+    /// Route-mapens rad.
+    pub map: Option<routemap::Entry>,
+    /// Prioriteten i `ip rule`.
+    pub prio: u32,
     /// Tabellen (2000 och uppåt).
     pub table: u32,
     pub v6: bool,
@@ -303,11 +312,73 @@ pub struct Built<'a> {
     pub uplink: Option<&'a Uplink>,
 }
 
+impl Built<'_> {
+    /// Vad regeln heter i utskrifter: `3` eller `route-map NAMN 10`.
+    pub fn label(&self) -> String {
+        match &self.map {
+            Some(e) => format!("route-map {} {}", e.map, e.seq),
+            None => (self.nr.unwrap_or(0) + 1).to_string(),
+        }
+    }
+
+    /// Går nästa hopp före en mer specifik rutt?
+    pub fn overrides(&self) -> bool {
+        matches!(&self.map, Some(e) if e.kind == routemap::Kind::NextHop)
+    }
+
+    /// Prioriteten raden hoppar till (en `deny` i en åtkomstlista).
+    pub fn skip_to(&self) -> Option<u32> {
+        match self.map.as_ref()?.kind {
+            routemap::Kind::Skip(to) => Some(to),
+            _ => None,
+        }
+    }
+}
+
+/// Route-mapens rader som byggda regler.
+fn built_maps<'a>(n: &Node) -> Vec<Built<'a>> {
+    routemap::expand(n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let action = match e.kind {
+                routemap::Kind::NextHop | routemap::Kind::DefaultHop => RuleAction::Nexthop,
+                routemap::Kind::Drop => RuleAction::Drop,
+                _ => RuleAction::Ordinary,
+            };
+            let rule = PolicyRule {
+                src: e.cond.src.clone(),
+                dst: e.cond.dst.clone(),
+                proto: e.cond.proto.clone(),
+                sport: e.cond.sport.0,
+                sport_to: e.cond.sport.1,
+                port: e.cond.dport.0,
+                port_to: e.cond.dport.1,
+                dscp: e.dscp,
+                iif: e.iface.clone(),
+                via: e.via.clone(),
+                action,
+                ..PolicyRule::default()
+            };
+            Built {
+                rule: Cow::Owned(rule),
+                nr: None,
+                prio: e.prio,
+                table: POLICY_TABLE + (MAX_RULES + i) as u32,
+                v6: false,
+                via: e.via.clone(),
+                uplink: None,
+                map: Some(e),
+            }
+        })
+        .collect()
+}
+
 /// Reglerna som går att bygga. En regel utan adresser i källa och mål (och mot
 /// en länk eller utan nästa hopp) gäller båda familjerna.
 pub fn built_rules(n: &Node) -> Vec<Built<'_>> {
     let links = uplinks(n);
-    let mut out = Vec::new();
+    let mut out = built_maps(n);
     for (i, r) in n.ns.policy.iter().take(MAX_RULES).enumerate() {
         if !r.enabled || rule_error(r).is_some() {
             continue;
@@ -336,8 +407,10 @@ pub fn built_rules(n: &Node) -> Vec<Built<'_>> {
             };
             if let Some(via) = via {
                 out.push(Built {
-                    rule: r,
-                    nr: i,
+                    rule: Cow::Borrowed(r),
+                    nr: Some(i),
+                    map: None,
+                    prio: PRIO_POLICY + i as u32,
                     table: POLICY_TABLE + i as u32,
                     v6: six,
                     via,
@@ -509,7 +582,7 @@ pub fn plan_argv(n: &Node, addrs: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<Strin
     let links = uplinks(n);
     let rules: Vec<Built<'_>> = built_rules(n)
         .into_iter()
-        .filter(|b| (six_on || !b.v6) && b.rule.action != RuleAction::Drop)
+        .filter(|b| (six_on || !b.v6) && (b.rule.action != RuleAction::Drop || b.map.is_some()))
         .collect();
     let families: Vec<bool> = [false, true]
         .into_iter()
@@ -611,7 +684,7 @@ pub fn plan_argv(n: &Node, addrs: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<Strin
             RuleAction::Nexthop => b.table.to_string(),
             _ => "main".into(),
         };
-        let prio = (PRIO_POLICY + b.table - POLICY_TABLE).to_string();
+        let prio = b.prio.to_string();
         if b.rule.action == RuleAction::Nexthop {
             let mut route = ip(b.v6, &["route", "add", "default", "via", &b.via]);
             if let Some(u) = b.uplink {
@@ -621,9 +694,27 @@ pub fn plan_argv(n: &Node, addrs: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<Strin
             out.push(route);
         }
         let mut rule = ip(b.v6, &["rule", "add", "priority", &prio]);
-        rule.extend(policy::selector(b.rule, b.v6));
-        rule.extend(words(&["table", &table]));
+        rule.extend(policy::selector(&b.rule, b.v6));
+        // `set ip default next-hop`: rutterna i huvudtabellen går före.
+        if b.map
+            .as_ref()
+            .is_some_and(|e| e.kind == routemap::Kind::DefaultHop)
+        {
+            let mut main = rule.clone();
+            main.extend(words(&["table", "main", "suppress_prefixlength", "0"]));
+            out.push(main);
+        }
+        match b.skip_to() {
+            Some(to) => rule.extend(words(&["goto", &to.to_string()])),
+            None => rule.extend(words(&["table", &table])),
+        }
         out.push(rule);
+    }
+    // Hoppen behöver något att landa på efter den sista klausulen.
+    if let Some(end) = rules.iter().filter_map(Built::skip_to).max()
+        && !rules.iter().any(|b| b.prio >= end && b.map.is_some())
+    {
+        out.push(ip(false, &["rule", "add", "priority", &end.to_string(), "nop"]));
     }
     for &six in &families {
         out.extend(default_route(n, six));
@@ -1068,7 +1159,10 @@ pub fn parse_status(out: &str) -> Status {
 pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
     let mut out = Vec::new();
     for n in &t.nodes {
-        let has = n.ns.wan.is_some() || !n.ns.policy.is_empty();
+        let has = n.ns.wan.is_some()
+            || !n.ns.policy.is_empty()
+            || !n.ns.route_maps.is_empty()
+            || !n.ns.ip_policy.is_empty();
         if !has {
             continue;
         }
@@ -1237,6 +1331,7 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
             }
         }
         policy::problems(n, &ifaces, &mut push);
+        routemap::problems(n, &ifaces, &mut push);
     }
     out
 }

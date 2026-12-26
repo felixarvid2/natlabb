@@ -13,10 +13,12 @@ mod common;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use common::*;
 use natlabb::ios::{self, Context, Reply, Session};
 use natlabb::model::{NodeId, NodeKind, SubIface, Topology, VlanMode};
+use natlabb::wan::routemap::{Condition, set_access_lists};
 
 struct Net {
     t: Topology,
@@ -36,6 +38,7 @@ fn lab() -> Net {
             addrs: vec![format!("10.77.{vid}.1/24")],
             mtu: None,
             vrf: String::new(),
+            down: false,
         });
     }
     for (name, port, vid) in [("iospc10", "iosp-a", 10), ("iospc20", "iosp-b", 20)] {
@@ -204,4 +207,157 @@ fn show_och_konfiguration_mot_ett_byggt_nat() {
     assert!(row(&out, "VLAN0020").contains("iosp-b"), "{out}");
     let o = ping_ok("iospc20", "10.77.20.1");
     assert!(o.ok, "{}\n{out}", o.text());
+}
+
+/// Väntar tills `done`, högst 90 sekunder.
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(90), "{what} hände aldrig");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Åtkomstlistorna i det här testet, tills de riktiga finns.
+fn lists(_: &natlabb::model::Node, name: &str) -> Option<Vec<Condition>> {
+    (name == "PC10").then(|| {
+        vec![Condition {
+            src: "10.78.10.0/24".into(),
+            dst: "10.99.0.1/32".into(),
+            ..Condition::default()
+        }]
+    })
+}
+
+/// Ping-förfrågningarna till 10.99.0.1 som nått `router`.
+fn pings(router: &str) -> u64 {
+    ns(router, &["nft", "list", "table", "inet", "rakna"])
+        .stdout
+        .split("packets ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("ingen räknare på {router}"))
+}
+
+/// Pingar 10.99.0.1 från `pc` och ger vilken router som fick förfrågan.
+fn via(pc: &str) -> &'static str {
+    let before = (pings("iosva"), pings("iosvb"));
+    let o = ping_ok(pc, "10.99.0.1");
+    assert!(o.ok, "{pc}: {}", o.text());
+    match (pings("iosva") > before.0, pings("iosvb") > before.1) {
+        (true, false) => "a",
+        (false, true) => "b",
+        other => panic!("{pc}: {other:?}"),
+    }
+}
+
+/// `interface vlan`, `route-map` och `standby` skrivna på en switch utan
+/// router i ritningen, byggda som skillnad.
+///
+/// ```text
+///   iosvpc1 (VLAN 10) \
+///   iosvpc2 (VLAN 20)  -- iossv -- iossv-l3 (skapas av interface vlan)
+///   iosva   (VLAN 30) /
+///   iosvb   (VLAN 40)
+/// ```
+#[test]
+fn svi_route_map_och_standby_pa_en_switch() {
+    if !real("svi_route_map_och_standby_pa_en_switch") {
+        return;
+    }
+    if !have_8021q() {
+        eprintln!("SKIPPAR ios: kärnan saknar VLAN-undergränssnitt (modulen 8021q)");
+        return;
+    }
+    if !run(&["nft", "--version"]).ok || !run(&["keepalived", "--version"]).ok {
+        eprintln!("SKIPPAR ios: nft eller keepalived saknas");
+        return;
+    }
+    set_access_lists(lists);
+
+    let mut base = Topology::default();
+    let sw = node(&mut base, NodeKind::Switch, "iossv");
+    for (name, kind, vid, host) in [
+        ("iosvpc1", NodeKind::Pc, 10, 10),
+        ("iosvpc2", NodeKind::Pc, 20, 10),
+        ("iosva", NodeKind::Router, 30, 2),
+        ("iosvb", NodeKind::Router, 40, 2),
+    ] {
+        let id = node(&mut base, kind, name);
+        let addr = format!("10.78.{vid}.{host}/24");
+        let port = format!("{name}-p");
+        let l = cable(&mut base, (id, "eth0", Some(&addr)), (sw, &port, None));
+        end(&mut base, l, sw).vlan = VlanMode::Access(vid);
+        if kind == NodeKind::Router {
+            end(&mut base, l, id).addrs.push("10.99.0.1/32".into());
+        }
+        base.node_mut(id).unwrap().ns.gateway = format!("10.78.{vid}.1");
+    }
+    let mut lab = Lab::new();
+    lab.apply(&base);
+    for r in ["iosva", "iosvb"] {
+        let table = "table inet rakna { chain in { type filter hook input priority 0; \
+                     ip daddr 10.99.0.1 icmp type echo-request counter; }; }";
+        assert!(ns(r, &["nft", table]).ok);
+    }
+
+    // Allt skrivet på switchen.
+    let mut t = base.clone();
+    let out = cli(
+        &mut t,
+        &base,
+        sw,
+        "enable\nconf t\nvlan 10\nname Kontor\nexit\n\
+         interface vlan 10\nip address 10.78.10.1 255.255.255.0\nstandby 1 ip 10.78.10.254\nstandby 1 priority 120\n\
+         interface vlan 20\nip address 10.78.20.1 255.255.255.0\n\
+         interface vlan 30\nip address 10.78.30.1 255.255.255.0\n\
+         interface vlan 40\nip address 10.78.40.1 255.255.255.0\n\
+         exit\nip default-gateway 10.78.30.2\n\
+         route-map VALJ permit 10\nmatch ip address PC10\nset ip next-hop 10.78.40.2\n\
+         interface vlan 10\nip policy route-map VALJ\n\
+         interface vlan 20\nip policy route-map VALJ\nend",
+    );
+    assert!(out.contains("iossv-l3"), "{out}");
+    // Klienten på VLAN 10 använder den virtuella adressen.
+    let pc1 = t.nodes.iter().find(|n| n.name == "iosvpc1").unwrap().id;
+    t.node_mut(pc1).unwrap().ns.gateway = "10.78.10.254".into();
+    let plan = natlabb::plan::diff_plan(&base, &t, &lab.opts);
+    for c in plan.cmds() {
+        natlabb::allow::check(&c.argv).unwrap_or_else(|e| panic!("nekas: {:?}: {e}", c.argv));
+    }
+    lab.apply_diff(&base, &t);
+    wait("den virtuella adressen svarar", || {
+        ping_ok("iosvpc1", "10.78.10.254").ok
+    });
+    wait("servern svarar", || ping_ok("iosvpc2", "10.99.0.1").ok);
+
+    // Listan träffar pc1 (nät 10.78.10.0/24) men inte pc2.
+    assert_eq!(via("iosvpc1"), "b");
+    assert_eq!(via("iosvpc2"), "a");
+
+    let out = cli(
+        &mut t.clone(),
+        &t,
+        sw,
+        "enable\nshow vlan brief\nshow ip interface brief\nshow ip route\nshow route-map\nshow ip policy\nshow standby brief",
+    );
+    assert!(row(&out, "Kontor").contains("iosvpc1-p"), "{out}");
+    assert!(row(&out, "Vlan10 ").contains("10.78.10.1"), "{out}");
+    assert!(row(&out, "0.0.0.0/0").contains("10.78.30.2"), "{out}");
+    let counted = row(&out, "VALJ 10: ");
+    assert!(!counted.contains("VALJ 10: 0,"), "{out}");
+    assert!(out.contains("Vlan20"), "{out}");
+    assert!(out.to_lowercase().contains("master"), "{out}");
+
+    // `no ip policy` på VLAN 10: pc1 går som alla andra igen.
+    let mut after = t.clone();
+    cli(
+        &mut after,
+        &t,
+        sw,
+        "enable\nconf t\ninterface vlan 10\nno ip policy route-map VALJ\nend",
+    );
+    lab.apply_diff(&t, &after);
+    wait("servern svarar", || ping_ok("iosvpc1", "10.99.0.1").ok);
+    assert_eq!(via("iosvpc1"), "a");
 }

@@ -6,6 +6,7 @@ use std::net::IpAddr;
 
 use serde_json::Value;
 
+use super::switching::vlan_name_of;
 use super::{Env, Output, Reply, Show, ifname, running_config};
 use crate::bond::BondMode;
 use crate::i18n::{tr, trf, trl};
@@ -21,6 +22,8 @@ const NOT_BUILT: &str = "% Nätet är inte byggt. Bygg det först; show running-
 struct Live {
     t: Topology,
     n: Node,
+    /// Noden är en switchs router: `eth0.10` visas som `Vlan10`.
+    svi: bool,
 }
 
 impl Live {
@@ -47,7 +50,9 @@ impl Live {
     }
 
     fn display(&self, kernel: &str) -> String {
-        if self.n.kind.is_switch() {
+        if self.svi {
+            vlan_name_of(kernel)
+        } else if self.n.kind.is_switch() {
             self.ports()
                 .into_iter()
                 .find(|p| p.0 == kernel)
@@ -84,6 +89,20 @@ fn live(e: &Env) -> Result<Live, String> {
     Ok(Live {
         t: built.clone(),
         n: n.clone(),
+        svi: false,
+    })
+}
+
+/// En switchs router i det byggda nätet.
+fn live_l3(e: &Env) -> Result<Live, String> {
+    let built = e.ctx.built.ok_or(NOT_BUILT)?;
+    let n = crate::l3switch::router_of(built, e.s.node)
+        .and_then(|r| built.node(r))
+        .ok_or("% Switchen har ingen routing i det byggda nätet (interface vlan N, bygg sedan).")?;
+    Ok(Live {
+        t: built.clone(),
+        n: n.clone(),
+        svi: true,
     })
 }
 
@@ -176,9 +195,44 @@ fn uses_dhcp(l: &Live, name: &str) -> bool {
         .any(|(m, _)| m.iface.name == name && m.iface.dhcp)
 }
 
+/// Raderna i `show ip interface brief` för en switchs SVI:er.
+fn svi_rows(l: &Live, links: &[inspect::LinkInfo], v6: bool) -> Vec<String> {
+    links
+        .iter()
+        .filter(|x| x.name == "eth0" || x.name.starts_with("eth0."))
+        .filter(|x| x.name != "eth0" || !x.addrs.is_empty())
+        .map(|x| {
+            let addr = x
+                .addrs
+                .iter()
+                .find(|a| a.contains(':') == v6 && !a.starts_with("fe80"));
+            let shown = addr.map_or("unassigned", |a| {
+                if v6 { a } else { a.split('/').next().unwrap_or(a) }
+            });
+            format!(
+                "{:<24} {:<20} {:<3} {:<7} {:<22} {}",
+                l.display(&x.name),
+                shown,
+                "YES",
+                if addr.is_some() { "manual" } else { "unset" },
+                if x.admin_up { "up" } else { "administratively down" },
+                if x.oper_up { "up" } else { "down" },
+            )
+        })
+        .collect()
+}
+
 fn brief(e: &mut Env, v6: bool) -> R {
     let l = live(e)?;
-    show(vec![l.links_argv()], move |out| {
+    // En switch med SVI:er visar också sin routers adresser.
+    let l3 = if l.n.kind.is_switch() {
+        live_l3(e).ok()
+    } else {
+        None
+    };
+    let mut reads = vec![l.links_argv()];
+    reads.extend(l3.iter().map(Live::links_argv));
+    show(reads, move |out| {
         let links = inspect::parse_links(get(out, 0)?).map_err(|e| format!("% {e}"))?;
         let mut rows = vec![format!(
             "{:<24} {:<20} {:<3} {:<7} {:<22} {}",
@@ -214,6 +268,10 @@ fn brief(e: &mut Env, v6: bool) -> R {
                     if x.oper_up { "up" } else { "down" },
                 ));
             }
+        }
+        if let Some(r) = &l3 {
+            let routed = inspect::parse_links(get(out, 1)?).map_err(|e| format!("% {e}"))?;
+            rows.extend(svi_rows(r, &routed, v6));
         }
         Ok(rows.join("\n"))
     })
@@ -278,7 +336,11 @@ fn distance(source: &str, proto: &str) -> (&'static str, u32) {
 }
 
 fn routes(e: &mut Env, v6: bool, vrf_name: Option<String>) -> R {
-    let l = live(e)?;
+    let l = if e.node().kind.is_switch() {
+        live_l3(e)?
+    } else {
+        live(e)?
+    };
     let ns = l.ns().map(String::from);
     if let Some(v) = &vrf_name
         && !vrf::defined(&l.n, v)
@@ -582,6 +644,7 @@ fn port_vlans(l: &Live, out: &[Output]) -> Result<Vec<(String, PortVlans)>, Stri
 
 pub(super) fn vlans(e: &mut Env, _: &[String]) -> R {
     let l = live(e)?;
+    let names = e.node().switch.vlan_names.clone();
     show(vec![vlan_argv(&l.n)], move |out| {
         let ports = port_vlans(&l, out)?;
         let mut vlans: BTreeMap<u16, Vec<&str>> = BTreeMap::from([(1, Vec::new())]);
@@ -596,12 +659,15 @@ pub(super) fn vlans(e: &mut Env, _: &[String]) -> R {
                 vlans.entry(v.untagged.unwrap_or(1)).or_default().push(name);
             }
         }
+        for id in names.keys() {
+            vlans.entry(*id).or_default();
+        }
         let mut rows = vec![format!("{:<6} {:<10} {}", "VLAN", "Name", "Ports")];
         for (id, members) in vlans {
-            let name = if id == 1 {
-                "default".to_string()
-            } else {
-                format!("VLAN{id:04}")
+            let name = match names.get(&id) {
+                Some(n) => n.clone(),
+                None if id == 1 => "default".to_string(),
+                None => format!("VLAN{id:04}"),
             };
             rows.push(format!("{id:<6} {name:<10} {}", members.join(", ")));
         }
@@ -887,7 +953,11 @@ pub(super) fn access_lists(e: &mut Env, _: &[String]) -> R {
 }
 
 pub(super) fn vrrp(e: &mut Env, _: &[String]) -> R {
-    let l = live(e)?;
+    let l = if e.node().kind.is_switch() {
+        live_l3(e)?
+    } else {
+        live(e)?
+    };
     if l.n.ns.vrrp.is_empty() {
         return text("Inga VRRP-grupper.");
     }

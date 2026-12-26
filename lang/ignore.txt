@@ -348,3 +348,6 @@ Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARN
     {} counter {verdict} comment "regel {}"\n
 regel {} {}
 Policy based routing rules (ip rule), tried in order: choose the next hop for some traffic, exempt it or drop it. Next hop rules only apply to traffic without a more specific route. Hit counters show per rule. The template policyrouting shows it. Replaces the list
+vlan {vid}
+eth0.{vid}
+Pairs of VLAN id and name, e.g. 10 and Kontor: names of VLANs (no spaces, at most 32 characters). Replaces all

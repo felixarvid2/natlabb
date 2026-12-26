@@ -122,6 +122,43 @@ pub(super) fn mirror_fields(
     }
 }
 
+/// VLAN-namnen (`vlan N` och `name X` i kommandoraden).
+pub(super) fn vlan_name_fields(ui: &mut egui::Ui, n: &mut Node) {
+    ui.add_space(6.0);
+    ui.label(tr("VLAN-namn"));
+    let mut gone = None;
+    for (id, name) in &mut n.switch.vlan_names {
+        ui.horizontal(|ui| {
+            ui.label(format!("VLAN {id}"));
+            if ui
+                .add(egui::TextEdit::singleline(name).desired_width(90.0))
+                .changed()
+            {
+                name.retain(|c| !c.is_whitespace() && c != '"');
+                *name = name.chars().take(32).collect();
+            }
+            if ui.button(tr("Ta bort")).clicked() {
+                gone = Some(*id);
+            }
+        });
+    }
+    if let Some(id) = gone {
+        n.switch.vlan_names.remove(&id);
+    }
+    let key = ui.scope_id().with("nytt_vlan_namn");
+    let mut next: u16 = ui.data(|d| d.get_temp(key)).unwrap_or(10);
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut next).range(1..=4094).prefix("VLAN "));
+        if ui.button(tr("+ Namn")).clicked() {
+            n.switch
+                .vlan_names
+                .entry(next)
+                .or_insert_with(|| format!("VLAN{next:04}"));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(key, next));
+}
+
 /// DHCP snooping och ARP-inspektion på en switch, med bindningarna och de
 /// kastade paketen i ett byggt nät.
 pub(super) fn snooping_fields(

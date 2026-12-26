@@ -3852,6 +3852,7 @@ mod tests {
         use crate::model::SubIface;
         let (mut t, r, l) = router_with_trunk();
         let sub = |vid, a: &str| SubIface {
+            down: false,
             vid,
             addrs: vec![a.into()],
             mtu: None,
