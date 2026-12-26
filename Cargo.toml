@@ -30,5 +30,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls", "pla
 toml = "1.2.3"
 regex = "1.13.2"
 yaml-rust2 = { version = "0.13", default-features = false }
+# Klustrens hemlighet (HMAC). Finns redan i trädet genom ureq (rustls).
+ring = "0.17"
 
 [dev-dependencies]

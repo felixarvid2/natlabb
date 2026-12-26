@@ -2875,6 +2875,11 @@ enum Script {
     CtPull,
     CtAttach,
     CtRm,
+    K8sImages,
+    K8sApply,
+    K8sImport,
+    K8sForget,
+    K8sClean,
     PsGuard,
     PsStop,
     MlagWatch,
@@ -2913,6 +2918,23 @@ fn scripts() -> &'static [(String, Script)] {
                 .to_vec(),
             Script::ServiceSetup,
         );
+        add(
+            crate::k8s::images_argv(crate::model::Engine::Docker, "k", 0, &[]),
+            Script::K8sImages,
+        );
+        add(
+            crate::k8s::apply_argv(crate::model::Engine::Docker, "c", 1, "{}"),
+            Script::K8sApply,
+        );
+        add(
+            crate::k8s::import_argv(crate::model::Engine::Docker, "c"),
+            Script::K8sImport,
+        );
+        add(
+            crate::k8s::forget_argv(crate::model::Engine::Docker, "c", &[]),
+            Script::K8sForget,
+        );
+        add(crate::k8s::clean_argv("c"), Script::K8sClean);
         add(
             ["sh", "-c", crate::services::stop_script()]
                 .map(String::from)
@@ -3316,7 +3338,8 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
             };
             // Vaktens argument är hela kommandon (skripten har radbrytningar); de
             // kontrolleras ett och ett.
-            if *kind != Script::FaultGuard {
+            // Manifestet är ett långt argument; `k8s::manifest_ok` kontrollerar det.
+            if !matches!(*kind, Script::FaultGuard | Script::K8sApply) {
                 plain_all(rest)?;
             }
             script_args(ctx, *kind, rest)
@@ -4615,6 +4638,56 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("inkopplingsskriptet tar motor, namnrymd och containernamn".into()),
         },
+        Script::K8sImages => match rest {
+            [n, e, dir, need, images @ ..]
+                if n == crate::k8s::IMAGES_NAME && crate::k8s::image_dir_ok(dir) && !images.is_empty() =>
+            {
+                need_engine(e)?;
+                need_num("Utrymmet", need)?;
+                images.iter().try_for_each(|i| need_image(i))
+            }
+            _ => Err("avbildsskriptet för Kubernetes tar motor, katalog, MB och avbilder".into()),
+        },
+        Script::K8sApply => match rest {
+            [n, e, name, dir, nodes, manifest]
+                if n == crate::k8s::APPLY_NAME && *dir == crate::k8s::data_dir(name) =>
+            {
+                need_engine(e)?;
+                need_container("Containern", name)?;
+                need_num("Antalet noder", nodes)?;
+                if crate::k8s::manifest_ok(manifest) {
+                    Ok(())
+                } else {
+                    Err("manifestet är inte ett som Nätlabb skriver".into())
+                }
+            }
+            _ => Err("appskriptet tar motor, container, katalog, antal noder och manifest".into()),
+        },
+        Script::K8sImport => match rest {
+            [n, e, name] if n == crate::k8s::IMPORT_NAME => {
+                need_engine(e)?;
+                need_container("Containern", name)
+            }
+            _ => Err("inläsningsskriptet tar motor och containernamn".into()),
+        },
+        Script::K8sForget => match rest {
+            [n, e, server, nodes @ ..]
+                if n == crate::k8s::FORGET_NAME
+                    && !nodes.is_empty()
+                    && nodes.iter().all(|x| crate::k8s::valid_name(x)) =>
+            {
+                need_engine(e)?;
+                need_container("Containern", server)
+            }
+            _ => Err("glömskriptet tar motor, server och nodnamn".into()),
+        },
+        Script::K8sClean => match rest {
+            [n, dir] if n == crate::k8s::CLEAN_NAME && crate::k8s::data_dir_ok(dir) => Ok(()),
+            [n, dir, new] if n == crate::k8s::CLEAN_NAME && new == "ny" && crate::k8s::data_dir_ok(dir) => {
+                Ok(())
+            }
+            _ => Err("städskriptet tar en nods datakatalog".into()),
+        },
         Script::CtRm => match rest {
             [n, e, name] if n == crate::container::RM_NAME => {
                 need_engine(e)?;
@@ -4702,8 +4775,21 @@ fn engine(ctx: Ctx, prog: &str, args: &[String]) -> R {
     if ctx.in_ns {
         return Err(format!("{prog} körs inte inuti en namnrymd"));
     }
+    // En Kubernetes-nod: enda stället `--privileged` tillåts, bara i den exakta
+    // formen `k8s::RunSpec` skriver (med den fasta k3s-avbilden).
+    if args.first().is_some_and(|a| a == "run") && args.iter().any(|a| a == crate::k8s::BOOT_NAME) {
+        let mut argv = vec![prog.to_string()];
+        argv.extend(args.iter().cloned());
+        return match crate::k8s::RunSpec::parse(&argv) {
+            Some(_) => Ok(()),
+            None => Err(format!("{prog} run för en Kubernetes-nod har inte Nätlabbs form")),
+        };
+    }
     plain_all(args)?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if crate::k8s::read_kubectl_ok(&a) {
+        return Ok(());
+    }
     match a.as_slice() {
         ["info"] | ["version"] => Ok(()),
         ["ps", "-a", "--format", "json"] => Ok(()),

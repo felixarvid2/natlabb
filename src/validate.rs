@@ -137,6 +137,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     crate::qinq::check(t, &mut out);
     crate::mstp::check(t, &mut out);
     check_nodes(t, &mut out);
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    out.extend(
+        crate::k8s::problems(t, &meminfo)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node,
+                link: None,
+            }),
+    );
     check_dhcp(t, &mut out);
     check_ra(t, &mut out);
     check_dhcp_client(t, crate::dhcp::installed_client(), &mut out);

@@ -1751,6 +1751,7 @@ dependencies = [
  "eframe",
  "libc",
  "regex",
+ "ring",
  "serde",
  "serde_json",
  "shell-words",

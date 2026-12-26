@@ -627,6 +627,8 @@ fn set_device(
         command: None,
         container_name: None,
         existing: None,
+        kubernetes: None,
+        k8s_cluster: None,
         service_engine: None,
         service_port: None,
         service_page: None,
@@ -4313,6 +4315,21 @@ pub fn resolve_target_live(
 
 /// Följer vägen från `from` till `to` (nodnamn eller adress).
 pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> Result<Trace> {
+    // `adress:port` till en NodePort: vägen till noden, och sedan tjänsten.
+    if let Some(k) = crate::k8s::flow::nodeport(t, to)
+        && let Some((ip, _)) = to.trim().rsplit_once(':')
+        && let Some((app, port)) = k.app
+    {
+        let mut trace = trace_with(t, from, ip, live, false)?;
+        let name = crate::k8s::cluster(t, &k.cluster).apps[app].name.clone();
+        if let Some(h) = trace.hops.last_mut() {
+            h.note = format!(
+                "{}; NodePort {port}: tjänsten {name} skickar vidare till en podd, över VXLAN om den ligger på en annan nod",
+                h.note
+            );
+        }
+        return Ok(trace);
+    }
     trace_with(t, from, to, live, false)
 }
 

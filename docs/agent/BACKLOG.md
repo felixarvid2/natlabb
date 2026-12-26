@@ -1353,8 +1353,13 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   MOS är en uppskattning, förlust och svarstid mäts tur och retur, webb mot en egen tjänst hämtar bara startsidan,
   VM:ar är bara mål för webb och DNS, kommandoraden går inte med flera datorer (fönstret gör det, oprovat).
   `tests/real_trafik.rs` går på 6.8 och 7.0.
-- [ ] (claimed: claude) Kubernetes-kluster (k3s).
+- [x] Kubernetes-kluster (k3s).
   Noder som containrar med k3s i Docker eller Podman, inkopplade i ritningens nät: en eller flera servernoder och agenter. Bygger
   utan internet i labbet: avbilderna hämtas på datorn när användaren väljer det. Appar ur en lista eller en egen avbild, med antal
   repliker och port. Liveinfo med noder, poddar och tjänster, poddnätet synligt på ritytan, paketflöde genom VXLAN
   mellan noderna, `kubectl` i en konsol, mall `kubernetes` och riktigt test.
+  Klart: Kubernetes-nod (k3s v1.33.6 i privilegierad container, godkänns i bygget), en server och agenter, appar,
+  avbilder utan internet i labbet, fönster och ritytan, paketflöde genom VXLAN och NodePort, mall, CLI och MCP.
+  Begränsningar: en server per kluster, ingen egen YAML, Ingress eller lagring, bara samma dator i delade labb,
+  inget eget nodfel i feltestet (dra ur kabeln). Riktigt test (tests/real_kubernetes.rs) gick igenom med Podman
+  på kärna 6.8 och 7.0; Docker och flytten av poddar vid nodfel är inte provade.

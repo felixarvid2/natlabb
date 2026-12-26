@@ -200,6 +200,7 @@ pub fn preview_with(
                 .or_else(|| crate::pppoe::start_line(&c.argv))
                 .or_else(|| crate::nat64::start_line(&c.argv))
                 .or_else(|| crate::wifi::start_line(&c.argv))
+                .or_else(|| crate::k8s::start_line(&c.argv))
         })
         .collect();
 
@@ -264,6 +265,13 @@ pub fn preview_with(
     let mut risks = Vec::new();
     node_risks(desired, host, &mut risks);
     command_risks(&commands, &created, &created_names, &mut risks);
+    if commands.iter().any(|c| crate::k8s::is_privileged_run(&c.argv)) {
+        risks.push(Risk {
+            level: RiskLevel::Danger,
+            text: crate::k8s::PRIVILEGED_WARNING.into(),
+            resource: None,
+        });
+    }
     ownership_risks(&commands, &creates, &deletes, &changes, owners, live, &mut risks);
     if deletes.len() >= LARGE_DELETE {
         risks.push(Risk {
@@ -337,6 +345,7 @@ fn node_risks(t: &Topology, host: &dyn Host, out: &mut Vec<Risk>) {
                 ),
                 resource: Some(Resource::new(ResKind::Container, n.container_name(), None)),
             }),
+            NodeKind::Container if crate::k8s::of(n).is_some() => {}
             NodeKind::Container => out.push(Risk {
                 level: RiskLevel::Info,
                 text: format!(
@@ -672,7 +681,16 @@ mod tests {
                 .nodes
                 .iter()
                 .any(|n| (n.kind == NodeKind::Host && n.ns.in_root) || n.kind == NodeKind::External);
-            if !has_root {
+            // Kubernetes-noderna körs privilegierade, och det är den enda faran där.
+            if t.nodes.iter().any(|n| crate::k8s::of(n).is_some()) {
+                let serious: Vec<&str> = p
+                    .risks
+                    .iter()
+                    .filter(|r| r.level != RiskLevel::Info)
+                    .map(|r| r.text.as_str())
+                    .collect();
+                assert_eq!(serious, [crate::k8s::PRIVILEGED_WARNING], "{}", tpl.id);
+            } else if !has_root {
                 assert!(
                     p.risks.iter().all(|r| r.level == RiskLevel::Info),
                     "{}: {:?}",

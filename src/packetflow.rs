@@ -335,6 +335,7 @@ impl Step {
             _ if self.headers.vxlan.is_some() => "VXLAN",
             _ if self.headers.arp.is_some() && self.is_nd() => "ND",
             _ if self.headers.arp.is_some() => "ARP",
+            _ if self.headers.ip.as_ref().is_some_and(|ip| ip.proto == 6) => "TCP",
             _ => "ICMP",
         }
     }
@@ -1968,6 +1969,9 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
     let Some(src) = t.node(from) else {
         bail!("Avsändaren finns inte.");
     };
+    if let Some(target) = crate::k8s::flow::target(t, from, to) {
+        return crate::k8s::flow::simulate(t, from, &target, live);
+    }
     let fwd = pathtrace::trace(t, from, to, live)?;
     let mut sim = Sim {
         t,

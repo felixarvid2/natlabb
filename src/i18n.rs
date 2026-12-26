@@ -120,8 +120,21 @@ macro_rules! catalog {
 }
 
 catalog![
-    "fonster", "larande", "natet", "tjanster", "styrning", "hjalp", "gui", "ord-a", "ord-b", "ord-c", "acl",
-    "policy", "trafik", "gre"
+    "fonster",
+    "larande",
+    "natet",
+    "tjanster",
+    "styrning",
+    "hjalp",
+    "gui",
+    "ord-a",
+    "ord-b",
+    "ord-c",
+    "acl",
+    "policy",
+    "trafik",
+    "gre",
+    "kubernetes"
 ];
 
 fn files() -> Vec<(String, String)> {

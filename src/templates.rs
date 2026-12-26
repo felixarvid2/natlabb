@@ -61,6 +61,12 @@ pub fn all() -> Vec<Template> {
             build: containrar,
         },
         Template {
+            id: "kubernetes",
+            title: "Kubernetes-kluster med k3s",
+            description: "En server och två agenter på en switch, en router och en klient som når en webbapp i klustret (Docker eller Podman).",
+            build: kubernetes,
+        },
+        Template {
             id: "webbserver",
             title: "Webbserver på en switch",
             description: "En dator med webbserver och en klient på samma switch, nät 10.30.0.0/24.",
@@ -1544,6 +1550,48 @@ fn containrar() -> Topology {
     t
 }
 
+fn kubernetes() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [380.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [380.0, 80.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [620.0, 80.0]);
+    let k1 = t.add_appliance(Appliance::Kubernetes, [180.0, 380.0]);
+    let k2 = t.add_appliance(Appliance::Kubernetes, [380.0, 380.0]);
+    let k3 = t.add_appliance(Appliance::Kubernetes, [580.0, 380.0]);
+    let lr = t.add_link(sw, r1);
+    set(&mut t, lr, sw, "v-r1", None);
+    set(&mut t, lr, r1, "eth0", Some("10.60.0.1/24"));
+    let lp = t.add_link(r1, pc);
+    set(&mut t, lp, r1, "eth1", Some("10.60.1.1/24"));
+    set(&mut t, lp, pc, "eth0", Some("10.60.1.10/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "10.60.1.1".into();
+    for (n, addr) in [
+        (k1, "10.60.0.11/24"),
+        (k2, "10.60.0.12/24"),
+        (k3, "10.60.0.13/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        t.node_mut(n).unwrap().ns.gateway = "10.60.0.1".into();
+    }
+    crate::k8s::cluster_mut(&mut t, crate::k8s::DEFAULT_CLUSTER).apps = vec![crate::k8s::App {
+        name: "web".into(),
+        image: "nginx:alpine".into(),
+        replicas: 2,
+        port: 80,
+        expose: crate::k8s::Expose::NodePort,
+        node_port: 30080,
+    }];
+    t.name = "Kubernetes-kluster med k3s".into();
+    t.notes = "k8s1 är server, k8s2 och k8s3 är agenter. Webbappen web kör i två repliker och nås från pc1 med \
+               curl http://10.60.0.11:30080/ när klustret är redo. Noderna kör med full tillgång till datorn. \
+               Kräver Docker eller Podman; avbilderna hämtas första gången."
+        .into();
+    t
+}
+
 fn webbserver() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
@@ -2718,6 +2766,7 @@ mod tests {
                 "dhcp",
                 "nordvik",
                 "containrar",
+                "kubernetes",
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
@@ -2779,6 +2828,8 @@ mod tests {
                 .filter(|p| !p.message.contains("är inte installerat"))
                 // Detsamma för en kärna som saknar modulen eller IPv6.
                 .filter(|p| !p.message.contains("Kärnan saknar"))
+                // Och för en dator med lite ledigt minne.
+                .filter(|p| !p.message.contains("MB minne, men bara"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }

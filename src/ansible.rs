@@ -794,6 +794,9 @@ pub fn export(t: &Topology) -> Bundle {
             ));
         }
     }
+    for n in work.nodes.iter().filter(|n| crate::k8s::of(n).is_some()) {
+        skipped.push(format!("{}: Kubernetes-klustret (k3s) sätts inte upp", n.name));
+    }
     for n in &mut work.nodes {
         if n.ns.routing.mpls.take().is_some() {
             skipped.push(format!(

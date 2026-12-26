@@ -294,6 +294,10 @@ pub fn export(t: &Topology) -> Export {
     let mut shifted: BTreeSet<NodeId> = BTreeSet::new();
     for n in &t.nodes {
         let kind = match n.kind {
+            NodeKind::Container if n.container.k8s.is_some() => {
+                skipped.push(format!("{}: Kubernetes-noder finns inte i containerlab", n.name));
+                continue;
+            }
             NodeKind::Pc | NodeKind::Router => "linux",
             NodeKind::Container if !n.container.existing && container::valid_image(&n.container.image) => {
                 "linux"
