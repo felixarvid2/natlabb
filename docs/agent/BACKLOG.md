@@ -1340,10 +1340,15 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
   (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.
   Mall `segmentrouting` och riktigt test. SRv6 bara om FRR i Ubuntu 24.04 klarar det.
-- [ ] (claimed: claude) Trafikgenerator.
+- [x] Trafikgenerator.
   Webbtrafik, samtal, nedladdningar, DNS och säkerhetskopiering samtidigt mellan labbets egna enheter, med profiler (kontor,
   skola, hemma, eget), start och stopp, taktgräns och mätvärden per ström: takt, svarstid, förlust, jitter och
   samtalskvalitet (MOS). Mätarna visar vad QoS gör. Bara vanliga uttag mot labbets enheter. Riktigt test.
+  Klart: `src/trafik.rs` + `src/trafik/`, fönstret Trafik, `natlabb trafik`, MCP (start, stopp, läsning), mallen
+  `trafik`. `natlabb trafik-svar`/`trafik-klient` körs som nobody i namnrymderna med JSON på stdin. Begränsningar:
+  MOS är en uppskattning, förlust och svarstid mäts tur och retur, webb mot en egen tjänst hämtar bara startsidan,
+  VM:ar är bara mål för webb och DNS, kommandoraden går inte med flera datorer (fönstret gör det, oprovat).
+  `tests/real_trafik.rs` går på 6.8 och 7.0.
 - [ ] (claimed: claude) Kubernetes-kluster (k3s).
   Noder som containrar med k3s i Docker eller Podman, inkopplade i ritningens nät: en eller flera servernoder och agenter. Bygger
   utan internet i labbet: avbilderna hämtas på datorn när användaren väljer det. Appar ur en lista eller en egen avbild, med antal

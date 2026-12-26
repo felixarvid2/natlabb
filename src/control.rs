@@ -669,6 +669,20 @@ pub enum Request {
         #[serde(default)]
         options: crate::speedtest::Options,
     },
+    /// Starta trafikgeneratorn i det byggda nätet. Med `profile` (kontor, skola, hemma) väljs
+    /// strömmarna om och sparas i ritningen; utan körs ritningens. Svarar när den har startat.
+    TrafficStart {
+        #[serde(default)]
+        profile: Option<crate::trafik::Profile>,
+        #[serde(default)]
+        intensity: Option<crate::trafik::Intensity>,
+        #[serde(default)]
+        seconds: Option<u32>,
+    },
+    /// Stoppa trafiken.
+    TrafficStop,
+    /// Mätvärdena per ström (`data` = `{running, report}`).
+    TrafficStatus,
     /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
     Multicast {
         from: String,

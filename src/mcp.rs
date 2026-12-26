@@ -101,6 +101,8 @@ fn request_timeout(req: &Request) -> Duration {
         // Två körningar på upp till en minut var.
         Request::Speedtest { .. } => 300,
         Request::Multicast { .. } => 120,
+        // Användaren ska hinna godkänna starten.
+        Request::TrafficStart { .. } => 300,
         // Användaren ska hinna läsa och godkänna.
         Request::Edit { .. } | Request::ProposeEdits { .. } => 300,
         _ => 60,
@@ -681,6 +683,28 @@ fn tool_list() -> Vec<Value> {
             &["from", "to"],
         ),
         tool(
+            "natlabb_traffic_start",
+            "Start the traffic generator in the built network: many simultaneous streams (web, calls, video, downloads, DNS, backups) between the lab's own devices, to show what QoS, cable properties and routing do. With profile (kontor=office, skola=school, hemma=home) sources and targets are picked from the drawing and saved in it; without, the drawing's traffic.streams run. Returns at once; read the values with natlabb_traffic_status. A firewall in the drawing may block ports 47020-47999; it is not opened for you.",
+            json!({
+                "profile": {"type": "string", "enum": ["kontor", "skola", "hemma", "eget"]},
+                "intensity": {"type": "string", "enum": ["lag", "normal", "hog"], "description": "low, normal, high"},
+                "seconds": {"type": "integer", "minimum": 3, "maximum": 3600, "description": "Default 60; the traffic stops by itself"}
+            }),
+            &[],
+        ),
+        tool(
+            "natlabb_traffic_stop",
+            "Stop the traffic generator.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "natlabb_traffic_status",
+            "Read the traffic generator's values per stream: rate, response time (median and 95th percentile), loss, jitter and, for calls, an estimated MOS and R factor (simplified E-model).",
+            json!({}),
+            &[],
+        ),
+        tool(
             "natlabb_start_vm",
             "Start a VM device (downloads its image first if needed; can take a while).",
             json!({"device": {"type": "string", "description": "Name of a Vm device"}}),
@@ -992,6 +1016,26 @@ fn to_request(name: &str, args: &Value) -> Result<Request, String> {
                 options,
             }
         }
+        "natlabb_traffic_start" => {
+            let get = |k: &str| args.get(k).filter(|v| !v.is_null()).cloned();
+            let bad = |e: serde_json::Error| format!("Ogiltiga inställningar: {e}");
+            Request::TrafficStart {
+                profile: get("profile")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(bad)?,
+                intensity: get("intensity")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(bad)?,
+                seconds: get("seconds")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(bad)?,
+            }
+        }
+        "natlabb_traffic_stop" => Request::TrafficStop,
+        "natlabb_traffic_status" => Request::TrafficStatus,
         "natlabb_start_vm" => Request::StartVm { device: s("device")? },
         "natlabb_export" => Request::Export {
             format: serde_json::from_value(json!(s("format")?))
@@ -1286,6 +1330,9 @@ mod tests {
                 "natlabb_diagnose",
                 "natlabb_speedtest",
                 "natlabb_multicast",
+                "natlabb_traffic_start",
+                "natlabb_traffic_stop",
+                "natlabb_traffic_status",
                 "natlabb_start_vm",
                 "natlabb_azure_status",
                 "natlabb_azure_list_vms",

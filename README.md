@@ -117,6 +117,19 @@ Köerna byggs med HTB och `fq_codel`, och `flower`-filter väljer klass. Har kab
 
 Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skillnaden.
 
+## Trafikgenerator
+
+**Trafik** (i menyn under **Mät hastighet**, eller Ctrl+K) får ett byggt labb att bete sig som ett nät med folk i: webbhämtningar, samtal, video, nedladdningar, DNS-frågor och säkerhetskopiering samtidigt. Det är ett mät- och undervisningsverktyg, inte ett belastningsverktyg: bara vanliga TCP- och UDP-uttag, mål väljs bland ritningens enheter (aldrig en fri adress), högst 24 strömmar, 200 Mbit/s per ström och 500 Mbit/s sammanlagt.
+
+- **Profil** (Kontor, Skola, Hemma, Eget) och **intensitet** (låg, normal, hög) väljer själva källor och mål i ritningen. Strömmarna sparas i labbfilen och går att ändra.
+- **Slag:** *webb* (korta HTTP-hämtningar, mot enhetens webbtjänst om den har en), *samtal* (UDP åt båda hållen, 20 ms-paket, G.711, DSCP EF), *video* (UDP eller TCP, AF41), *nedladdning* och *säkerhetskopia* (lång TCP, säkerhetskopian CS1), *DNS* (frågor till labbets DNS-server) och *eget* (protokoll, port, takt, paketstorlek, DSCP).
+- **Mätvärden** per ström varje sekund: takt, svarstid (median och 95:e percentilen), förlust, jitter (RFC 3550) och för samtal R-värde och MOS. Dessa två är en **uppskattning** med en förenklad E-modell. Svarstiden mäts tur och retur.
+- **Jämför** sparar mätningen. Nästa mätning visar den gamla bredvid, så att du ser vad en ändring av QoS, kabeln eller rutterna gör.
+
+Portarna är 47020-47024 (och 47030 för egna strömmar); en brandvägg i ritningen öppnas inte åt dig. Varje enhet som skickar eller tar emot får en process (`natlabb trafik-klient`, `natlabb trafik-svar`) i sin namnrymd som körs som användaren nobody, slutar efter tiden och försvinner när nätet rivs eller programmet stängs. Containrar går att skicka från och till; virtuella maskiner kan bara ta emot webb och DNS.
+
+På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1692,7 +1705,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 33 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 36 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 

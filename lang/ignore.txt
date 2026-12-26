@@ -351,3 +351,6 @@ Policy based routing rules (ip rule), tried in order: choose the next hop for so
 vlan {vid}
 eth0.{vid}
 Pairs of VLAN id and name, e.g. 10 and Kontor: names of VLANs (no spaces, at most 32 characters). Replaces all
+## Trafikgeneratorns protokoll och den interna prefixmatchningen.
+NLT1 SKICKA {}
+Trafik, {}:

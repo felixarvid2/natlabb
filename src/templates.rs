@@ -229,6 +229,12 @@ pub fn all() -> Vec<Template> {
             build: qos_telefoni,
         },
         Template {
+            id: "trafik",
+            title: "Trafik: kontor över en smal WAN-länk",
+            description: "Samtal, webb, nedladdning och säkerhetskopiering samtidigt över 2 Mbit/s, med QoS på routrarna.",
+            build: trafik,
+        },
+        Template {
             id: "tradlost",
             title: "Trådlöst nät",
             description: "En accesspunkt med WPA2 och två trådlösa datorer som får adress med DHCP.",
@@ -431,6 +437,125 @@ fn qos_telefoni() -> Topology {
             },
         ],
     });
+    t
+}
+
+/// Ett filialkontor och huvudkontoret med 2 Mbit/s emellan, trafikgeneratorns
+/// strömmar och QoS på båda routrarnas sida av WAN-länken.
+fn trafik() -> Topology {
+    use crate::trafik::{Kind, Profile, Stream, Traffic};
+    let mut t = Topology {
+        name: "Trafik: kontor över en smal WAN-länk".into(),
+        notes: "WAN-länken mellan r-filial och r-huvud klarar 2 Mbit/s. Bygg nätet, öppna \
+                Trafik och starta: nedladdningen och säkerhetskopian fyller länken, men samtalet \
+                från telefon går före och får bra MOS. Tryck Jämför, ta bort QoS under båda \
+                routrarnas gränssnitt mot varandra, bygg igen och starta igen."
+            .into(),
+        ..Topology::default()
+    };
+    let phone = node(&mut t, NodeKind::Pc, "telefon", [60.0, 100.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "dator1", [60.0, 220.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "dator2", [60.0, 340.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw-filial", [200.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r-filial", [330.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r-huvud", [480.0, 220.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw-huvud", [620.0, 220.0]);
+    let server = node(&mut t, NodeKind::Pc, "server", [760.0, 140.0]);
+    let pbx = node(&mut t, NodeKind::Pc, "vaxel", [760.0, 300.0]);
+    for (n, sw, port, addr, gw) in [
+        (phone, sw1, "v-telefon", "10.2.0.10/24", "10.2.0.1"),
+        (pc1, sw1, "v-dator1", "10.2.0.11/24", "10.2.0.1"),
+        (pc2, sw1, "v-dator2", "10.2.0.12/24", "10.2.0.1"),
+        (server, sw2, "v-server", "10.1.0.10/24", "10.1.0.1"),
+        (pbx, sw2, "v-vaxel", "10.1.0.20/24", "10.1.0.1"),
+    ] {
+        let l = t.add_link(n, sw);
+        set(&mut t, l, n, "eth0", Some(addr));
+        set(&mut t, l, sw, port, None);
+        t.node_mut(n).unwrap().ns.gateway = gw.into();
+    }
+    for (r, sw, port, addr) in [
+        (r1, sw1, "v-filial", "10.2.0.1/24"),
+        (r2, sw2, "v-huvud", "10.1.0.1/24"),
+    ] {
+        let l = t.add_link(r, sw);
+        set(&mut t, l, r, "eth0", Some(addr));
+        set(&mut t, l, sw, port, None);
+    }
+    let wan = t.add_link(r1, r2);
+    set(&mut t, wan, r1, "eth1", Some("10.0.0.1/30"));
+    set(&mut t, wan, r2, "eth1", Some("10.0.0.2/30"));
+    t.link_mut(wan).unwrap().netem = Some(crate::netem::Netem {
+        rate_kbit: 2_000,
+        ..Default::default()
+    });
+    t.node_mut(r1).unwrap().ns.gateway = "10.0.0.2".into();
+    t.node_mut(r2).unwrap().ns.routes = vec![Route {
+        dest: "10.2.0.0/24".into(),
+        via: "10.0.0.1".into(),
+        ..Route::default()
+    }];
+    t.node_mut(server).unwrap().ns.services = vec![
+        Service {
+            kind: ServiceKind::Web,
+            engine: ServiceEngine::Nginx,
+            ..Service::default()
+        },
+        Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Dnsmasq,
+            zones: vec![Zone {
+                name: "foretag.lab".into(),
+                records: vec![DnsRecord {
+                    kind: DnsRecordKind::A,
+                    name: "intra".into(),
+                    value: "10.1.0.10".into(),
+                    priority: 0,
+                }],
+                ..Zone::default()
+            }],
+            ..Service::default()
+        },
+    ];
+    let class = |name: &str, dscp: Option<u8>, min_kbit: u32, priority: u8| QosClass {
+        name: name.into(),
+        min_kbit,
+        priority,
+        matches: dscp
+            .map(|d| QosMatch {
+                dscp: Some(d),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    for r in [r1, r2] {
+        end(&mut t, wan, r).qos = Some(Qos {
+            rate_kbit: 0,
+            classes: vec![
+                class("samtal", Some(46), 500, 0),
+                class("video", Some(34), 800, 2),
+                class("kopia", Some(8), 0, 7),
+                class("övrigt", None, 0, 4),
+            ],
+        });
+    }
+    let stream = |name: &str, kind, from, to, kbit| Stream {
+        kbit,
+        ..Stream::new(name, kind, from, to)
+    };
+    t.traffic = Traffic {
+        profile: Profile::Kontor,
+        streams: vec![
+            stream("samtal 1", Kind::Samtal, phone, pbx, 0),
+            stream("webb 1", Kind::Webb, pc1, server, 0),
+            stream("nedladdning 1", Kind::Nedladdning, pc1, server, 0),
+            stream("säkerhetskopia 1", Kind::Sakerhetskopia, pc2, server, 0),
+            stream("DNS 1", Kind::Dns, pc2, server, 0),
+        ],
+        ..Default::default()
+    };
     t
 }
 
@@ -2474,6 +2599,7 @@ mod tests {
                 "vrrp",
                 "bgp",
                 "qos",
+                "trafik",
                 "tradlost",
                 "pppoe",
                 "qinq",

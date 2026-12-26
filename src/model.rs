@@ -133,6 +133,9 @@ pub struct Topology {
     /// Den här datorns adress mot de andra datorerna.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub local_address: String,
+    /// Trafikgeneratorns strömmar, se `crate::trafik`.
+    #[serde(default, skip_serializing_if = "crate::trafik::Traffic::is_empty")]
+    pub traffic: crate::trafik::Traffic,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -152,6 +155,7 @@ impl Default for Topology {
             next_id: 1,
             machines: Vec::new(),
             local_address: String::new(),
+            traffic: Default::default(),
             here: None,
         }
     }
