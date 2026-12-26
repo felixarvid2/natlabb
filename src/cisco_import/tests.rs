@@ -90,14 +90,27 @@ fn router_pa_en_pinne() {
     for want in [
         "SNMP-community",
         "lösenord eller hash",
-        "ip access-group INKOMMANDE in",
-        "access-list 1 permit",
-        "deny   ip any any",
         "spanning-tree portfast",
         "interface Vlan1",
     ] {
         assert!(report.contains(want), "{want} saknas:\n{report}");
     }
+    // Access-listorna och bindningen följer med i stället för att stå i rapporten.
+    for gone in ["access-group", "access-list 1", "deny   ip any any"] {
+        assert!(!report.contains(gone), "{gone} finns:\n{report}");
+    }
+    let lists: Vec<(&str, usize)> =
+        r.ns.acls
+            .iter()
+            .map(|a| (a.name.as_str(), a.entries.len()))
+            .collect();
+    assert_eq!(lists, [("1", 1), ("INKOMMANDE", 2)], "{report}");
+    assert_eq!(r.ns.nat_list, "1");
+    assert_eq!(r.ns.acl_bind.len(), 1, "{:?}", r.ns.acl_bind);
+    assert_eq!(
+        (r.ns.acl_bind[0].out, r.ns.acl_bind[0].acl.as_str()),
+        (false, "INKOMMANDE")
+    );
     assert!(!report.contains("duplex auto"), "{report}");
 }
 

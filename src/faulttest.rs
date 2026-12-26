@@ -1746,8 +1746,9 @@ pub fn run(
     // Ett par kräver att minst ett håll når fram.
     for x in &missing {
         if !targets.iter().any(|y| y.from == x.to && y.to == x.from) {
+            let why = crate::pathtrace::acl_reason(t, &x.from, &x.address).unwrap_or_default();
             bail!(
-                "{} når inte {} ({}) redan före felet. Inget har ändrats.",
+                "{} når inte {} ({}) redan före felet. Inget har ändrats. {why}",
                 x.from,
                 x.to,
                 x.address
@@ -1870,11 +1871,12 @@ pub fn run(
         takeover: probe::took_over(&before, &during),
         notes: missing
             .iter()
-            .map(|x| {
-                format!(
+            .map(|x| match crate::pathtrace::acl_reason(t, &x.from, &x.address) {
+                Some(why) => format!("{} till {} ({}) mättes inte: {why}", x.from, x.to, x.address),
+                None => format!(
                     "{} till {} ({}) mättes inte: den når inte fram ens före felet (NAT eller brandvägg).",
                     x.from, x.to, x.address
-                )
+                ),
             })
             .chain(skipped)
             .collect(),

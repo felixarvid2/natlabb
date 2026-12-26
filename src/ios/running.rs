@@ -172,6 +172,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
             out.push(format!(" ip helper-address {}", relay.server));
         }
         ospf_lines(n, &port.name, out);
+        super::acl::group_lines(n, &port.name, out);
         out.push("!".into());
         for sub in &primary.vlans {
             let name = format!("{}.{}", port.name, sub.vid);
@@ -187,6 +188,7 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
                 out.push(format!(" ip helper-address {}", relay.server));
             }
             ospf_lines(n, &name, out);
+            super::acl::group_lines(n, &name, out);
             out.push("!".into());
         }
     }
@@ -389,9 +391,17 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
     if n.ns.routes.iter().any(|r| !r.vrf.is_empty()) {
         out.push("! statiska rutter i VRF ställs in i inspektorn.".into());
     }
+    super::acl::config_lines(n, out);
     if !n.ns.nat_iface.is_empty() {
         let wan = name_of(t, n.id, &n.ns.nat_iface);
-        out.push(format!("ip nat inside source list 1 interface {wan} overload"));
+        let list = if n.ns.nat_list.is_empty() {
+            "1"
+        } else {
+            &n.ns.nat_list
+        };
+        out.push(format!(
+            "ip nat inside source list {list} interface {wan} overload"
+        ));
         for f in &n.ns.forwards {
             let internal = if f.internal == 0 { f.external } else { f.internal };
             out.push(format!(

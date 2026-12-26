@@ -15,6 +15,7 @@ use crate::control::{self, Edit};
 use crate::i18n::{tr, trf, trl};
 use crate::model::{Node, NodeId, NodeKind, Topology};
 
+mod acl;
 mod config;
 pub mod ifname;
 mod running;
@@ -121,6 +122,8 @@ pub enum Mode {
     Dhcp(String),
     Vrf(String),
     Line,
+    /// En access-listas namn, och om den är extended.
+    Acl(String, bool),
 }
 
 impl Mode {
@@ -137,6 +140,7 @@ impl Mode {
             Mode::Dhcp(_) => mode::DHCP,
             Mode::Vrf(_) => mode::VRF,
             Mode::Line => mode::LINE,
+            Mode::Acl(..) => mode::ACL,
         }
     }
 
@@ -157,6 +161,8 @@ impl Mode {
             Mode::Dhcp(_) => "(dhcp-config)#",
             Mode::Vrf(_) => "(config-vrf)#",
             Mode::Line => "(config-line)#",
+            Mode::Acl(_, false) => "(config-std-nacl)#",
+            Mode::Acl(_, true) => "(config-ext-nacl)#",
         }
     }
 }

@@ -3060,6 +3060,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     for p in crate::firewall::problems(n) {
         warning(out, Some(id), None, p);
     }
+    // Access-listorna.
+    for p in crate::acl::problems(t, n) {
+        warning(out, Some(id), None, p);
+    }
     let wan = n.ns.nat_iface.trim();
     if !wan.is_empty()
         && (!ifnames.is_empty() || !subnames.is_empty())

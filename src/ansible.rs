@@ -394,11 +394,12 @@ fn net_script(t: &Topology, n: &Node, nft: bool) -> String {
 }
 
 /// nft-filen. Varje tabell töms först, så att filen kan läsas in igen.
-fn nft_file(n: &Node) -> String {
+fn nft_file(t: &Topology, n: &Node) -> String {
     let mut body = nat::script(n);
     for part in [nat::script6(n), firewall::script(n), firewall::script6(n)] {
         body.push_str(&part);
     }
+    body.push_str(&crate::acl::script(t, n));
     if body.trim().is_empty() {
         return String::new();
     }
@@ -431,7 +432,7 @@ fn nft_file(n: &Node) -> String {
 
 fn network(t: &Topology, n: &Node, secrets: &[(String, String)], p: &mut Play, skipped: &mut Vec<String>) {
     let ifaces = node_ifaces(t, n);
-    let nft = nft_file(n);
+    let nft = nft_file(t, n);
     let script = net_script(t, n, !nft.is_empty());
     p.packages.insert("iproute2".into());
     if !nft.is_empty() {

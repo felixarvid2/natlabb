@@ -1700,6 +1700,29 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Brandvägg och NAT", c));
 
+    // Access-listorna i sin egen tabell, och på en orörd nod även NAT-listan.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let changed = sel.acl.contains(&n.id) && !sel.node(n.id);
+        if !(sel.node(n.id) || changed) {
+            continue;
+        }
+        let mut script = crate::acl::script(t, n);
+        if changed {
+            if script.is_empty() {
+                script = crate::acl::delete_script();
+            }
+            let nat = crate::nat::table_script(n);
+            if !nat.is_empty() {
+                c.push(in_ns(Some(&n.name), &["nft", &nat]));
+            }
+        }
+        if !script.is_empty() {
+            c.push(in_ns(Some(&n.name), &["nft", &script]));
+        }
+    }
+    steps.extend(step("Access-listor", c));
+
     // NAT64: efter adresserna, så att poolens och prefixets rutter går att lägga.
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
@@ -2602,6 +2625,8 @@ struct Sel {
     vrrp: HashSet<NodeId>,
     /// Orörda noder vars PPPoE ska startas om.
     pppoe: HashSet<NodeId>,
+    /// Orörda noder vars access-listor eller NAT-lista ska läsas in igen.
+    acl: HashSet<NodeId>,
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
     /// gång)?
     wifi: bool,
@@ -2626,6 +2651,7 @@ impl Sel {
             span: None,
             vrrp: HashSet::new(),
             pppoe: HashSet::new(),
+            acl: HashSet::new(),
             wifi: true,
         }
     }
@@ -2668,6 +2694,7 @@ impl Sel {
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
             pppoe: nodes(&self.pppoe),
+            acl: nodes(&self.acl),
             snoop: chosen(&self.snoop),
             span: chosen(&self.span),
             dot1x: self.dot1x && any_here(&|n| dot1x::involved(t, n)),
@@ -2701,6 +2728,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
+    let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
@@ -2765,6 +2793,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.pppoe != n.ns.pppoe || o.ns.pppoe_server != n.ns.pppoe_server {
                     pppoe_changed.insert(o.id);
                 }
+                // Access-listorna läses in för sig, inte noden.
+                o2.ns.acls = n.ns.acls.clone();
+                o2.ns.acl_bind = n.ns.acl_bind.clone();
+                o2.ns.nat_list = n.ns.nat_list.clone();
                 // Open vSwitch i användarläge: `fail_mode` sätts när bryggan
                 // skapas (ett byte senare tömmer alla flöden).
                 let secure_changed = opts.ovs_userspace
@@ -3132,6 +3164,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // Listorna, eller adresserna de räknar med, har ändrats på en orörd nod.
+    for n in new.nodes.iter().filter(|n| !dn.contains(&n.id)) {
+        if let Some(o) = old.node(n.id)
+            && (crate::acl::script(old, o) != crate::acl::script(new, n)
+                || (o.ns.nat_list.is_empty() != n.ns.nat_list.is_empty())
+                || (!n.ns.nat_list.is_empty() && crate::nat::table(o) != crate::nat::table(n)))
+        {
+            acl_changed.insert(n.id);
+        }
+    }
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3151,6 +3194,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            acl: acl_changed.clone(),
             wifi: wifi_changed,
         },
     );
@@ -3212,6 +3256,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            acl: acl_changed.clone(),
             wifi: wifi_changed,
         },
     );
@@ -3253,6 +3298,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored),
             vrrp: vrrp_changed,
             pppoe: pppoe_changed,
+            acl: acl_changed,
             wifi: wifi_changed,
         },
     )
@@ -5545,6 +5591,34 @@ mod tests {
             || x.contains("ip_forward")));
         let plan = diff_plan(&old, &new, &PlanOptions::default());
         assert!(plan.cmds().take(2).all(|c| c.ignore_error));
+    }
+
+    #[test]
+    fn access_listor_andras_utan_att_noden_byggs_om() {
+        let old = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "acl")
+            .unwrap()
+            .build)();
+        let r = old.nodes.iter().find(|n| n.name == "r1").unwrap().id;
+        let mut new = old.clone();
+        new.node_mut(r).unwrap().ns.acls[0].entries[0].dst_port = None;
+        let v = dp(&old, &new);
+        assert!(v.iter().any(|c| c.contains("table ip natlabb_acl")));
+        assert!(
+            !v.iter()
+                .any(|c| c.contains("netns del") || c.contains("netns add") || c.contains("link del"))
+        );
+        // Bindningarna bort: tabellen tas bort.
+        new.node_mut(r).unwrap().ns.acl_bind.clear();
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|c| c.contains("delete table ip natlabb_acl") && !c.contains("chain")),
+            "{v:?}"
+        );
+        // Oförändrat: inget om listorna.
+        assert!(!dp(&old, &old).iter().any(|c| c.contains("natlabb_acl")));
     }
 
     #[test]

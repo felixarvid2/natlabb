@@ -336,9 +336,18 @@ pub(super) fn no_vrf_definition(e: &mut Env, w: &[String]) -> R {
 
 pub(super) fn nat_overload(e: &mut Env, w: &[String]) -> R {
     let iface = ifname::resolve(e.ctx.topo, e.s.node, &w[w.len() - 2])?;
+    let list = &w[w.len() - 4];
+    let note = if crate::acl::find(e.node(), list).is_some_and(crate::acl::Acl::has_rules) {
+        String::new()
+    } else {
+        format!("Access-listan {list} har inga regler än, så all trafik ut genom {iface} NAT:as.")
+    };
     edits(
-        vec![json!({"op": "set_device", "name": e.node().name, "nat_iface": iface})],
-        format!("Obs: Nätlabb NAT:ar all trafik som går ut genom {iface}; listan används inte."),
+        vec![
+            json!({"op": "set_device", "name": e.node().name, "nat_iface": iface}),
+            json!({"op": "set_nat_list", "device": e.node().name, "acl": list}),
+        ],
+        note,
     )
 }
 
@@ -346,7 +355,13 @@ pub(super) fn no_nat_overload(e: &mut Env, _: &[String]) -> R {
     if e.node().ns.nat_iface.is_empty() {
         return Err("% NAT är inte på.".into());
     }
-    set_device(e, "nat_iface", json!(""))
+    edits(
+        vec![
+            json!({"op": "set_device", "name": e.node().name, "nat_iface": ""}),
+            json!({"op": "set_nat_list", "device": e.node().name, "acl": ""}),
+        ],
+        "",
+    )
 }
 
 /// Portvidarebefordringarna som `set_device forward_ports` skriver dem.

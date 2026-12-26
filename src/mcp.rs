@@ -40,7 +40,7 @@ Linux router: set_device nat_iface (the WAN interface, e.g. eth1; empty clears i
 Firewall: set_device firewall_zones (strings 'name:interfaces:policy', e.g. 'inside:eth0:neka'; interfaces comma-separated, policy tillåt, neka or avvisa) and firewall_rules (strings 'in:out:protocol:port:action[:logga]', e.g. 'inside:outside:tcp:443:tillåt:logga'; protocol alla/tcp/udp/icmp, port 0 = all ports, logga logs the packet); both replace their list, an empty list clears it. The template brandvagg has a firewall between an inside network and a DMZ, with a web server in the DMZ and a client.
 Bonding: with two or more cables between the same two devices, set_bond makes them one bond (LACP or active-backup); addresses and VLAN then belong to the bond interface (bond<id> in a namespace, nlbond<id>a/b on a switch), and new cables between the pair join it.
 Two switches (MLAG): set_mlag bonds all cables from one device (computer, router, switch) to two switches; the two switches need a cable directly between them. LACP needs switches without STP, 802.1X or port security on those ports; with an OvsSwitch the device must be a computer or router. If the cable between the two switches is lost, the switch with the highest id shuts its ports towards the device until it is back. The template mlag shows it.
-LLDP: set_device lldp=true on each device (also switches). On the built network `show lldp neighbors` (command line) and the device panel list the neighbors and compare them with the cables: missing, unexpected, wrong port. Linux bridges do not forward LLDP, so a switch must run it to be seen.\nMSTP: set_switch mstp={region, revision, instances:[{id, vlans, priority}]} on each Linux Switch gives different VLANs different paths (template \"mstp\"); the live panel and `show spanning-tree mst` show role and state per port and instance.\nQinQ (802.1ad): set_switch qinq=true makes a provider switch: its access ports are customer ports that add an outer S-VLAN tag (the access VLAN) and keep the customer tags; trunks between provider switches list the S-VLANs and should have MTU 1504. Not with RSTP, MLAG or DHCP snooping. Template \"qinq\".
+LLDP: set_device lldp=true on each device (also switches). On the built network `show lldp neighbors` (command line) and the device panel list the neighbors and compare them with the cables: missing, unexpected, wrong port. Linux bridges do not forward LLDP, so a switch must run it to be seen.\nACL (stateless access lists, not the zone firewall): set_acl {device, name, extended, entries:[\"permit tcp 10.0.0.0 0.0.0.255 host 10.0.1.10 eq 80\", \"deny ip any any log\"]} replaces a list (empty entries removes it), set_access_group {device, iface, direction:in|out, acl} applies it (empty acl removes), set_nat_list {device, acl} limits source NAT to what the list permits. Every list ends with an invisible deny any, replies must be permitted too (established or echo-reply), and `show access-lists` on the command line shows the matches (template \"acl\").\nMSTP: set_switch mstp={region, revision, instances:[{id, vlans, priority}]} on each Linux Switch gives different VLANs different paths (template \"mstp\"); the live panel and `show spanning-tree mst` show role and state per port and instance.\nQinQ (802.1ad): set_switch qinq=true makes a provider switch: its access ports are customer ports that add an outer S-VLAN tag (the access VLAN) and keep the customer tags; trunks between provider switches list the S-VLANs and should have MTU 1504. Not with RSTP, MLAG or DHCP snooping. Template \"qinq\".
 Spanning tree: set_switch turns STP on or off per switch (rstp: rapid spanning tree, on Switch and OvsSwitch; a Linux Switch runs it in a small Natlabb service and recovers from a cable failure in a few seconds) with bridge priority (lowest becomes root) and forward delay; set_interface has stp_cost and stp_priority. A loop without STP is warned about, fails in natlabb_ping, and is throttled to 1 Mbit/s when built.\nCables: set_cable gives a cable delay_ms, jitter_ms, loss_percent and rate_kbit (netem), the same in both directions, to make load balancing, VPN and troubleshooting more realistic.
 Port mirroring (SPAN): set_device mirrors on a switch (Switch or OvsSwitch) copies the traffic of source ports (in, out or both) to a target port that by default carries only the copies. A bond is mirrored as one port. The target must go to a device that listens, never to another switch. An IDS in mode ids whose service_ids_iface is cabled to a target port listens there (promiscuous; give that interface no address); an IPS cannot. The template span shows this.
 DHCP snooping and ARP inspection: set_device snooping=true on a switch (Switch or OvsSwitch). DHCP server messages from untrusted ports are dropped, and ARP from an untrusted port only passes when the sender matches a binding learned from DHCP (MAC, IP, port) or a static address in the drawing behind that port. Trust the ports towards the DHCP server, relay and uplink (snooping_trusted). IPv4 only. An address set by hand on a running device that is not in the drawing is blocked. natlabb_mac_table on the switch also returns the binding table.
@@ -238,6 +238,22 @@ fn edit_schema() -> Value {
                 "device": name, "iface": {"type": "string"},
                 "vlan": {"type": "integer", "minimum": 0, "maximum": 4094, "description": "0 = none"}
             }), &["device", "iface", "vlan"]),
+            op("set_acl", "Create or replace an access list (ACL, stateless like on a router), or remove it (omit entries). One line per rule, the same words as on the command line: \"[seq] permit|deny ...\" or \"[seq] remark text\". Standard: \"permit 10.0.0.0 0.0.0.255\", \"deny host 10.0.0.5\", \"permit any\". Extended: \"permit tcp any host 10.0.2.10 eq 80 443\", \"permit tcp host 10.0.2.10 any established\", \"permit icmp any any echo\", \"deny ip any any log\". There is an implicit deny any at the end. Numbers 1-99 and 1300-1999 are standard, 100-199 and 2000-2699 extended.", json!({
+                "device": name,
+                "name": {"type": "string", "description": "number or name"},
+                "extended": {"type": "boolean", "description": "needed when a named list is new"},
+                "entries": {"type": "array", "items": {"type": "string"}, "description": "replaces all rules; omit to remove the list"}
+            }), &["device", "name"]),
+            op("set_access_group", "Put an access list on a router interface (ip access-group). One list per interface and direction; an empty acl removes it. A missing or empty list filters nothing.", json!({
+                "device": name,
+                "iface": {"type": "string", "description": "e.g. eth0 or eth0.10"},
+                "direction": {"type": "string", "enum": ["in", "out"]},
+                "acl": {"type": "string"}
+            }), &["device", "iface", "direction", "acl"]),
+            op("set_nat_list", "ip nat inside source list: only sources the access list permits are translated by NAT (nat_iface). Empty acl = translate everything.", json!({
+                "device": name,
+                "acl": {"type": "string"}
+            }), &["device", "acl"]),
             op("set_dhcp", "Replace the DHCP server pools and/or the relay of a device. Omitted fields are left alone.", json!({
                 "device": name,
                 "servers": {"type": "array", "items": {"type": "object", "properties": {
@@ -1293,7 +1309,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 19);
+        assert_eq!(ops.len(), 22);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -1493,6 +1509,9 @@ mod tests {
                    "firewall_zones": ["inside:eth0:neka"],
                    "firewall_rules": ["inside:outside:tcp:443:tillåt:logga"]}),
             json!({"op": "auto_address"}),
+            json!({"op": "set_acl", "device": "r1", "name": "101", "entries": ["10 permit ip any any"]}),
+            json!({"op": "set_access_group", "device": "r1", "iface": "eth0", "direction": "in", "acl": "101"}),
+            json!({"op": "set_nat_list", "device": "r1", "acl": "1"}),
             json!({"op": "set_static_routes", "device": "r1", "routes": [{"dest": "10.0.0.0/8", "via": "10.0.0.1"}]}),
             json!({"op": "set_sub_interface", "device": "r1", "iface": "eth0", "vid": 10, "addrs": ["10.0.10.1/24"]}),
             json!({"op": "set_native_vlan", "device": "sw1", "iface": "v-r1", "vlan": 99}),

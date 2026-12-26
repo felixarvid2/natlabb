@@ -246,6 +246,12 @@ pub fn all() -> Vec<Template> {
             description: "Tre switchar i en ring där VLAN 10 och VLAN 20 går olika vägar.",
             build: mstp,
         },
+        Template {
+            id: "acl",
+            title: "Access-listor: bara webben släpps fram",
+            description: "Ett kontor, ett gästnät och en webbserver bakom en router med tillståndslösa access-listor.",
+            build: acl,
+        },
     ]
 }
 
@@ -1426,6 +1432,72 @@ fn brandvagg() -> Topology {
     t
 }
 
+/// Webbservern nås bara på port 80 och 443 från kontoret. Listan ut mot
+/// servern släpper in anropen, och listan in från servern släpper bara svaren
+/// (`established`).
+fn acl() -> Topology {
+    let mut t = Topology::default();
+    let r = node(&mut t, NodeKind::Router, "r1", [400.0, 220.0]);
+    let office = node(&mut t, NodeKind::Pc, "kontor", [120.0, 120.0]);
+    let guest = node(&mut t, NodeKind::Pc, "gast", [120.0, 340.0]);
+    let web = t.add_appliance(Appliance::Webbserver, [680.0, 220.0]);
+    t.node_mut(web).unwrap().name = "web1".into();
+    for (n, iface, net) in [
+        (office, "eth0", "10.60.1"),
+        (web, "eth1", "10.60.2"),
+        (guest, "eth2", "10.60.3"),
+    ] {
+        let l = t.add_link(r, n);
+        set(&mut t, l, r, iface, Some(&format!("{net}.1/24")));
+        set(&mut t, l, n, "eth0", Some(&format!("{net}.10/24")));
+        t.node_mut(n).unwrap().ns.gateway = format!("{net}.1");
+    }
+    let list = |name: &str, lines: &[&str]| {
+        let mut a = crate::acl::Acl {
+            name: name.into(),
+            extended: true,
+            entries: Vec::new(),
+        };
+        for line in lines {
+            let e = crate::acl::parse_entry(line, true).unwrap();
+            a.insert(e).unwrap();
+        }
+        a
+    };
+    let n = t.node_mut(r).unwrap();
+    n.ns.acls = vec![
+        list(
+            "TO-WEB",
+            &["permit tcp 10.60.1.0 0.0.0.255 host 10.60.2.10 eq 80 443"],
+        ),
+        list(
+            "FROM-WEB",
+            &["permit tcp host 10.60.2.10 10.60.1.0 0.0.0.255 established"],
+        ),
+    ];
+    n.ns.acl_bind = vec![
+        crate::acl::AclBind {
+            iface: "eth1".into(),
+            out: true,
+            acl: "TO-WEB".into(),
+        },
+        crate::acl::AclBind {
+            iface: "eth1".into(),
+            out: false,
+            acl: "FROM-WEB".into(),
+        },
+    ];
+    t.name = "Access-listor: bara webben släpps fram".into();
+    t.notes = "r1 har två access-listor mot webbservern web1 (10.60.2.10). TO-WEB ut på eth1 \
+               släpper bara TCP 80 och 443 från kontoret (10.60.1.0/24). FROM-WEB in på eth1 släpper \
+               bara svaren (established): listorna har inget minne, så utan den raden kommer inget \
+               tillbaka, och servern kan inte börja en egen anslutning. Prova curl http://10.60.2.10/ \
+               från kontor och gast, och ping: den stoppas av det dolda deny any sist. Visa räknarna \
+               med show access-lists i kommandoraden för r1."
+        .into();
+    t
+}
+
 /// En övervakning som frågar en router och en dator bakom den.
 fn overvakning() -> Topology {
     let mut t = Topology::default();
@@ -2340,7 +2412,8 @@ mod tests {
                 "tradlost",
                 "pppoe",
                 "qinq",
-                "mstp"
+                "mstp",
+                "acl"
             ]
         );
     }

@@ -11,6 +11,8 @@ use crate::azure::{self, Account, AzVm};
 use crate::balance;
 use crate::mstp::{Instance, Mstp};
 
+#[path = "inspector_acl.rs"]
+mod acl_ui;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
@@ -1024,6 +1026,7 @@ fn node_view(
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
+            acl_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
             wifi::settings(ui, n, id);
             nat64_ui::settings(ui, n, id);
@@ -1223,6 +1226,7 @@ fn node_view(
     wifi::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
+    acl_ui::live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info, actions);
     live::lldp_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);
