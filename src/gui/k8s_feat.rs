@@ -111,6 +111,7 @@ impl App {
         egui::Window::new("Kubernetes")
             .open(&mut open)
             .default_width(560.0)
+            .default_pos(egui::pos2(240.0, 100.0))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
                     if clusters.is_empty() {
