@@ -557,3 +557,13 @@ fn route_map_blir_ip_rule_och_nft() {
     );
     assert_eq!(rows, [("M".to_string(), 10, 3, 180)]);
 }
+
+/// Skalet har bara globala variabler: listan över reglernas nästa hopp får
+/// bara skrivas när argumenten läses, aldrig när en länk växlar.
+#[test]
+fn vaktens_lista_skrivs_bara_i_borjan() {
+    let s = watch_script();
+    let (start, rest) = s.split_once("parse() {").unwrap();
+    assert!(start.contains("hops=\"\""));
+    assert!(!rest.contains("hops=\""), "hops skrivs över");
+}

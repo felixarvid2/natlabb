@@ -797,7 +797,7 @@ route() {
         eval "s=\$s${v}_$i"
         [ "$s" = up ] && any=1
     done
-    hops=""
+    paths=""
     count=0
     i=0
     for u in "$@"; do
@@ -813,12 +813,12 @@ route() {
         if [ "$count" = 1 ]; then
             first="via $via dev $ifc"
         fi
-        hops="$hops nexthop via $via dev $ifc weight $weight"
+        paths="$paths nexthop via $via dev $ifc weight $weight"
         [ "$mode" = failover ] && break
     done
     [ "$count" -gt 0 ] || return 0
     if [ "$count" -gt 1 ]; then
-        ip -$v route replace default proto static $hops
+        ip -$v route replace default proto static $paths
     else
         ip -$v route replace default $first proto static
     fi
