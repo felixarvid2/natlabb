@@ -1329,13 +1329,17 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: reglerna har källport, portintervall, DSCP, undantag/kasta, namn, av/på, spårning av nästa hopp och räknare
   (mall `policyrouting`). Kommandoraden har `route-map`, `ip policy`, `show route-map`/`show ip policy`, VLAN-namn,
   `interface vlan` på en switch (routern `namn-l3`), `standby`/`vrrp`, `ip domain-name`, `speed` och flera `show`.
-  Gränser: `match ip address` sparar bara listans namn tills åtkomstlistorna kopplas in i `wan::routemap::access_list`
-  (tills dess används en sådan klausul inte); `match length`, `duplex`, `bandwidth`, `clock set`, `ip address dhcp`,
+  `match ip address` läser access-listorna. Gränser: `match length`, `duplex`, `bandwidth`, `clock set`, `ip address dhcp`,
   `router isis`/`eigrp` och `address-family` stöds inte. Riktiga tester `real_policy` och `real_ios` körda i VM.
-- [ ] (claimed: claude) GRE och DMVPN.
+- [x] GRE och DMVPN.
   GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
   ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.
   Liveinfo, vägspårning, paketflödets inkapsling, kommandoraden, mallarna `gre` och `dmvpn` och riktigt test som visar genvägen.
+  Klart: `ns.gre` och `ns.dmvpn` (`src/gre.rs`, `src/dmvpn.rs`) med OSPF, statiska rutter och BGP genom tunneln, IPsec i
+  transportläge, vägspårning, paketflöde, liveinfo, kommandorad, mallarna `gre` och `dmvpn`. Riktiga test `real_gre` och
+  `real_dmvpn` gick på kärna 6.8 och 7.0 (FRR 8.4.4, OSPF; BGP och statiska rutter är inte riktigt provade). Gränser: ett nav per nät, bara IPv4 utan VRF; NHRP-lösenord kräver
+  FRR 10 (inte provat mot FRR 10); IPsec med fälla mot vem som helst, inte vici/`tunnel protection`, och inte ihop med
+  GRE-tunnlar eller IPsec-gateway på samma router; ingen Cisco-import av tunnlar; ingen GRE-keepalive.
 - [ ] (claimed: claude) Segment Routing (SR-MPLS).
   OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
   (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.

@@ -75,6 +75,13 @@ fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
         if let Some(a) = &mut n.ns.ap {
             f(&mut a.password);
         }
+        for g in &mut n.ns.gre {
+            f(&mut g.psk);
+        }
+        if let Some(d) = &mut n.ns.dmvpn {
+            f(&mut d.password);
+            f(&mut d.psk);
+        }
         f(&mut n.vm.password);
     }
     for l in &mut t.links {
@@ -230,6 +237,8 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             dot1x_secret,
             pppoe,
             pppoe_server,
+            gre,
+            dmvpn,
             ap,
             ..
         } => {
@@ -280,6 +289,15 @@ fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor
             }
             if let (Some(a), Some(o)) = (ap, &n.ns.ap) {
                 back(&mut a.password, Some(&o.password));
+            }
+            if let Some(d) = dmvpn {
+                let old = n.ns.dmvpn.as_ref();
+                back(&mut d.password, old.map(|o| o.password.as_str()));
+                back(&mut d.psk, old.map(|o| o.psk.as_str()));
+            }
+            for g in gre.iter_mut().flatten() {
+                let old = n.ns.gre.iter().find(|o| o.name == g.name);
+                back(&mut g.psk, old.map(|o| o.psk.as_str()));
             }
             for r in service_ids_rules.iter_mut().flatten() {
                 let old = services
@@ -381,6 +399,8 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
             vrf_routing,
             pppoe,
             pppoe_server,
+            gre,
+            dmvpn,
             ap,
             isis,
             mpls,
@@ -406,6 +426,19 @@ pub fn keep_passwords(t: &Topology, edits: &mut [Edit]) {
         {
             if let Some(o) = old_accounts.clone().find(|o| o.name == a.name.trim()) {
                 a.password = o.password.clone();
+            }
+        }
+        if let (Some(d), Some(o)) = (dmvpn.as_mut(), &n.ns.dmvpn) {
+            if d.ipsec && d.psk.is_empty() {
+                d.psk = o.psk.clone();
+            }
+            if d.password.is_empty() {
+                d.password = o.password.clone();
+            }
+        }
+        for g in gre.iter_mut().flatten().filter(|g| g.ipsec && g.psk.is_empty()) {
+            if let Some(o) = n.ns.gre.iter().find(|o| o.name == g.name.trim()) {
+                g.psk = o.psk.clone();
             }
         }
         if let Some(c) = ap.as_mut().filter(|c| c.password.is_empty())
@@ -528,6 +561,13 @@ pub(crate) mod tests {
         let mut ap = crate::wifi::ApConfig::default();
         plant(&mut ap.password);
         t.node_mut(web).unwrap().ns.ap = Some(ap);
+        let mut tunnel = crate::gre::Gre::default();
+        plant(&mut tunnel.psk);
+        t.node_mut(gw).unwrap().ns.gre = vec![tunnel];
+        let mut dmvpn = crate::dmvpn::Dmvpn::default();
+        plant(&mut dmvpn.password);
+        plant(&mut dmvpn.psk);
+        t.node_mut(gw).unwrap().ns.dmvpn = Some(dmvpn);
         let mut dial = crate::pppoe::PppoeClient::default();
         plant(&mut dial.password);
         let mut account = crate::pppoe::PppoeAccount::default();
@@ -584,8 +624,11 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 15] = [
+        const MASKED: [(&str, &str); 18] = [
             ("ApConfig", "password"),
+            ("Dmvpn", "password"),
+            ("Dmvpn", "psk"),
+            ("Gre", "psk"),
             ("PppoeAccount", "password"),
             ("PppoeClient", "password"),
             ("WifiLogin", "password"),
@@ -739,6 +782,12 @@ pub(crate) mod tests {
             }
             if let Some(c) = &m.ns.ap {
                 e["ap"] = serde_json::to_value(c).unwrap();
+            }
+            if let Some(d) = &m.ns.dmvpn {
+                e["dmvpn"] = serde_json::to_value(d).unwrap();
+            }
+            if !m.ns.gre.is_empty() {
+                e["gre"] = serde_json::to_value(&m.ns.gre).unwrap();
             }
             if let Some(d) = &m.switch.dot1x {
                 e["dot1x_secret"] = d.secret.clone().into();

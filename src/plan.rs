@@ -12,6 +12,7 @@ use crate::bondwatch;
 use crate::container;
 use crate::dhclient;
 use crate::dhcp;
+use crate::dmvpn;
 use crate::dns;
 use crate::dnssec;
 use crate::dot1x;
@@ -19,6 +20,7 @@ use crate::evpn;
 use crate::evpn_gw;
 use crate::fileserver;
 use crate::frr;
+use crate::gre;
 use crate::ids;
 use crate::ipsec;
 use crate::ldap;
@@ -1557,6 +1559,37 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         );
     }
     steps.extend(step(QOS_STEP, c));
+
+    // GRE-tunnlarna efter adresserna på kablarna och före rutterna, som kan
+    // gå genom dem. Med IPsec startas en `charon` i namnrymden.
+    let mut c = Vec::new();
+    let mut modules: Vec<&str> = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
+        let dmvpn = dmvpn::plan_argv(t, n);
+        let mut tunnels = gre::plan_argv(t, n);
+        if tunnels.is_empty() && dmvpn.is_empty() {
+            continue;
+        }
+        let mut need = vec!["ip_gre"];
+        if !dmvpn.is_empty() {
+            need.extend(["nfnetlink_log", "nft_log"]);
+        }
+        for m in need {
+            if !modules.contains(&m) {
+                modules.push(m);
+                c.push(ign(cmd(&["modprobe", m])));
+            }
+        }
+        tunnels.extend(dmvpn);
+        for a in tunnels {
+            c.push(in_ns_v(n.netns(), a));
+        }
+        if let Some((setup, start)) = gre::ipsec_argv(t, n, ipsec::charon_path()) {
+            c.push(cmd_v(setup));
+            c.push(in_ns_v(n.netns(), start));
+        }
+    }
+    steps.extend(step("Tunnlar", c));
 
     // Routing
     let mut c = Vec::new();
@@ -3484,6 +3517,22 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(a)));
     }
     steps.extend(step("DHCP", c));
+
+    // Tunnlarnas `charon` stoppas före tjänsterna (som tar bort katalogen).
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id) && dirty(n.id)) {
+        let stop = gre::teardown_argv(n);
+        if stop.is_empty() {
+            continue;
+        }
+        c.extend(stop.into_iter().map(|a| ign(cmd_v(a))));
+        if !has_services(n) {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Tunnlar", c));
 
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.

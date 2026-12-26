@@ -188,6 +188,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         link: None,
     }));
     out.extend(
+        crate::gre::problems(t)
+            .into_iter()
+            .chain(crate::dmvpn::problems(t))
+            .map(|(node, message, error)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
+    out.extend(
         crate::wan::problems(t)
             .into_iter()
             .map(|(error, node, message)| Problem {

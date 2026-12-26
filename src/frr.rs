@@ -49,8 +49,8 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 10] = [
-    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd",
+pub const DAEMONS: [&str; 11] = [
+    "zebra", "nhrpd", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd",
 ];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
@@ -325,9 +325,9 @@ pub fn area_of(s: &str) -> Option<Ipv4Addr> {
     s.parse().ok()
 }
 
-/// Kör noden någon routingdemon?
+/// Kör noden någon routingdemon (även `nhrpd` för DMVPN)?
 pub fn enabled(n: &Node) -> bool {
-    n.creates_netns() && !n.ns.routing.is_empty()
+    n.creates_netns() && (!n.ns.routing.is_empty() || n.ns.dmvpn.is_some())
 }
 
 /// Nodens gränssnitt (även VLAN-undergränssnitt) med sina adresser.
@@ -343,6 +343,7 @@ pub fn interfaces(t: &Topology, n: &Node) -> Vec<(String, Vec<String>)> {
             out.push((sub.name(&p.ifname), sub.addrs.clone()));
         }
     }
+    out.extend(crate::gre::tunnel_ifaces(n));
     out
 }
 
@@ -413,7 +414,7 @@ pub fn iface_name_ok(s: &str) -> bool {
 }
 
 /// Nodens namn utan tecken som FRR inte tar som `hostname`.
-fn host_name(name: &str) -> String {
+pub(crate) fn host_name(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect()
@@ -467,6 +468,9 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
             continue;
         }
         out.push_str(&format!("interface {name}\n ip ospf area {area}\n"));
+        if let Some(kind) = crate::gre::ospf_network(n, name) {
+            out.push_str(&format!(" ip ospf network {kind}\n"));
+        }
         if i.cost > 0 {
             out.push_str(&format!(" ip ospf cost {}\n", i.cost));
         }
@@ -755,6 +759,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     );
     zebra.push_str(&crate::evpn_gw::zebra_conf(t, n));
     let mut out = vec![("zebra", zebra)];
+    if let Some(conf) = crate::dmvpn::nhrpd_conf(t, n) {
+        out.push(("nhrpd", conf));
+    }
     if let Some(conf) = crate::bfd::conf(n) {
         out.push(("bfdd", conf));
     }
@@ -877,6 +884,10 @@ for x in "$@"; do
         exit 0
     fi
 done
+# nhrpd före FRR 10 kan inte kontrollera något lösenord.
+if [ -f "$d/nhrpd.conf" ] && ! grep -q "nhrp authentication" "$bin/nhrpd"; then
+    sed -i "/nhrp authentication/d" "$d/nhrpd.conf"
+fi
 # Egen mountnamnrymd: det demonerna skriver i /run/frr och /var/tmp/frr
 # hamnar i nodens katalog och inte hos värdens FRR.
 exec unshare -m --propagation private sh -c '
@@ -887,12 +898,32 @@ shift 2
 for dir in /run/frr /var/tmp/frr; do
     if [ -d "$dir" ]; then mount --bind "$d/state" "$dir"; fi
 done
+# nhrpd lyssnar på charons vici. Datorns egen ska det inte nå.
+if [ -S /run/charon.vici ]; then mount --bind /dev/null /run/charon.vici; fi
 # Från FRR 10 går vissa inställningar genom mgmtd, som läser demonernas filer
 # ur /etc/frr (här nodens katalog).
 manager() {
     if pkill -0 -F "$d/mgmtd.pid" mgmtd 2>/dev/null; then return; fi
     mount --bind "$d" /etc/frr
     "$bin/mgmtd" -d -i "$d/mgmtd.pid" --vty_socket "$d" -P 0 --log "file:$d/mgmtd.log" </dev/null >>"$d/error.log" 2>&1
+}
+# nhrpd i FRR 8 svarar kärnan med adressen 0.0.0.0 när den frågar efter en
+# granne den saknar adress till. Då når noden aldrig den grannen igen. Lägg in
+# den registrerade adressen i stället, så länge nodens nhrpd kör.
+mend() {
+    trap "" HUP
+    pid=$(cat "$d/nhrpd.pid")
+    while kill -0 "$pid" 2>/dev/null; do
+        ip -4 neigh show | while read -r addr _ dev _ nbma _; do
+            [ "$nbma" = 0.0.0.0 ] || continue
+            VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip nhrp cache" | while read -r i _ proto real _; do
+                if [ "$proto $i" = "$addr $dev" ]; then
+                    ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
+                fi
+            done
+        done
+        sleep 2
+    done
 }
 for x in "$@"; do
     conf="-f $d/$x.conf"
@@ -905,6 +936,7 @@ for x in "$@"; do
         manager
     fi
     "$bin/$x" -d $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
+    if [ "$x" = nhrpd ]; then mend </dev/null >/dev/null 2>&1 & fi
 done
 ' frr "$d" "$bin" "$@"
 "#
@@ -996,7 +1028,8 @@ pub fn setup_argv(t: &Topology, n: &Node) -> Vec<String> {
         .flat_map(|b| &b.neighbors)
         .any(|x| !x.password.is_empty())
         || n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty())
-        || n.ns.routing.mpls.as_ref().is_some_and(|m| !m.password.is_empty());
+        || n.ns.routing.mpls.as_ref().is_some_and(|m| !m.password.is_empty())
+        || n.ns.dmvpn.as_ref().is_some_and(|d| !d.password.is_empty());
     let script_name = if secret { SECRET_SETUP_NAME } else { SETUP_NAME };
     let mut a = script_argv(setup_script(), script_name, &n.name);
     for (daemon, conf) in files {

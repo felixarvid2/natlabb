@@ -46,6 +46,7 @@ use crate::vpn;
 
 mod anycast;
 mod ppp;
+pub(crate) mod tunnel;
 pub use ppp::session_addresses;
 
 /// Hur säkert ett fynd är.
@@ -134,6 +135,17 @@ pub enum TunnelAction {
     Encap,
     /// Gatewayn packar upp paketet ur tunneln.
     Decap,
+    /// En router i underlaget skickar det inkapslade paketet vidare.
+    Transit,
+}
+
+/// GRE-tunnelns egenskaper, när tunneln inte är en VPN-motor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GreInfo {
+    /// GRE-nyckeln, 0 = ingen.
+    pub key: u32,
+    /// Krypterad med IPsec (ESP i transportläge)?
+    pub ipsec: bool,
 }
 
 /// VPN-tunneln som ett hopp använder, så att paketflödet kan visa
@@ -150,6 +162,8 @@ pub struct Tunnel {
     /// Porten motorn lyssnar på.
     pub port: u16,
     pub action: TunnelAction,
+    /// GRE i stället för en VPN-motor (då gäller varken `engine` eller `port`).
+    pub gre: Option<GreInfo>,
 }
 
 /// Ett steg på vägen.
@@ -669,6 +683,8 @@ fn set_device(
         vrrp: None,
         pppoe: None,
         pppoe_server: None,
+        gre: None,
+        dmvpn: None,
         ap: None,
         bgp: None,
         bgp_asn: None,
@@ -924,6 +940,10 @@ struct Ctx<'a> {
     ppp_fail: HashMap<NodeId, Finding>,
     /// Leverantörer som nekat en inloggning.
     ppp_refused: HashMap<NodeId, Finding>,
+    /// GRE-tunnlarnas gränssnitt (index i `ifs`).
+    tunnels: HashMap<usize, tunnel::TunIf>,
+    /// Över 0 medan underlaget under en tunnel spåras.
+    depth: std::cell::Cell<u8>,
 }
 
 impl<'a> Ctx<'a> {
@@ -953,11 +973,14 @@ impl<'a> Ctx<'a> {
             ppp_peer: HashMap::new(),
             ppp_fail: HashMap::new(),
             ppp_refused: HashMap::new(),
+            tunnels: HashMap::new(),
+            depth: std::cell::Cell::new(0),
         };
         let live_vips = c.apply_live();
         c.assume_pppoe();
         c.assume_dhcp();
         c.assume_auto6();
+        c.assume_tunnels();
         c.assume_anycast();
         c.elect_vrrp(&live_vips);
         c.assume_routing();
@@ -1564,6 +1587,11 @@ impl<'a> Ctx<'a> {
                         learned: None,
                         vrf,
                     });
+                    continue;
+                }
+                // NHRP:s värdrutter är bara grannlistan i DMVPN; nätet på
+                // tunneln bär dem.
+                if r.proto == "nhrp" && via.is_none() {
                     continue;
                 }
                 let egress = match via {
@@ -2327,6 +2355,8 @@ impl<'a> Ctx<'a> {
         // En portvidarebefordran skriver bara om målet en gång.
         let mut translated = false;
         let mut ttl = 32;
+        // Avkapslingen som nästa hopp ska göra, efter en tunnel.
+        let mut unpack: Option<Tunnel> = None;
         loop {
             ttl -= 1;
             let nm = self.name(cur);
@@ -2569,7 +2599,9 @@ impl<'a> Ctx<'a> {
                 .last()
                 .and_then(|h| h.tunnel.as_ref())
                 .is_some_and(|t| t.action == TunnelAction::Encap);
-            let decap = if encapsulated {
+            let decap = if let Some(t) = unpack.take() {
+                Some(t)
+            } else if encapsulated {
                 prev.and_then(|p| self.vpn_from(cur, p, &in_name))
                     .map(|v| Tunnel {
                         engine: v.engine,
@@ -2578,6 +2610,7 @@ impl<'a> Ctx<'a> {
                         remote: v.remote,
                         port: v.port,
                         action: TunnelAction::Decap,
+                        gre: None,
                     })
             } else {
                 None
@@ -2720,6 +2753,7 @@ impl<'a> Ctx<'a> {
                 remote: v.remote,
                 port: v.port,
                 action: TunnelAction::Encap,
+                gre: None,
             });
             if w.src_ip.is_none() && cur == start {
                 w.src_ip = self.ifs[e]
@@ -2854,6 +2888,47 @@ impl<'a> Ctx<'a> {
                 });
                 w.stopped = Some(cur);
                 return w;
+            }
+            if self.tunnels.contains_key(&e) {
+                let hop = Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: ename.clone(),
+                    links: vec![],
+                    note: String::new(),
+                    nat: nat.clone(),
+                    firewall: fw.clone(),
+                    tunnel: None,
+                };
+                let label = if nat_note.is_empty() {
+                    rt.label.clone()
+                } else {
+                    format!("{} ({nat_note})", rt.label)
+                };
+                match self.tunnel_hop(
+                    &mut w,
+                    cur,
+                    (e, rt.via.unwrap_or(dst)),
+                    hop,
+                    &label,
+                    decap.clone(),
+                ) {
+                    tunnel::Through::Stop => return w,
+                    tunnel::Through::Go {
+                        node,
+                        in_iface,
+                        vrf,
+                        prev: last,
+                        decap,
+                    } => {
+                        prev = Some(last);
+                        cur = node;
+                        in_name = in_iface;
+                        w.vrf = vrf;
+                        unpack = Some(decap);
+                        continue;
+                    }
+                }
             }
             let nh = rt.via.unwrap_or_else(|| lsp.as_ref().map_or(dst, |l| l.target));
             let Some(&seg) = self.seg_of.get(&self.ifs[e].key()) else {

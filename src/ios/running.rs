@@ -451,6 +451,7 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
     dhcp(t, n, out);
     interfaces(t, n, out);
     route_maps(n, out);
+    super::tunnel::running(n, out);
     routing(t, n, out);
     if !n.ns.gateway.is_empty() {
         out.push(format!("ip route 0.0.0.0 0.0.0.0 {}", n.ns.gateway));

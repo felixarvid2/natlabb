@@ -1267,6 +1267,31 @@ Vägspårningen och paketflödet följer sessionen och säger varför den inte k
 
 Gränser: bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
 
+## GRE-tunnlar
+
+En GRE-tunnel kopplar ihop två routrar genom ett nät som inte känner till det de har bakom sig. I ruttens ögon är tunneln en kabel: den får en egen inre adress, och statiska rutter, OSPF (som punkt-till-punkt) och BGP kan gå i den. Lägg till den under **Tunnlar (GRE)** i routerns panel (namn, källa, den andra sidans adress i underlaget, inre adress, nyckel och MTU), med `set_device gre` i styrningen eller i kommandoraden:
+
+```
+interface Tunnel0
+ ip address 10.255.0.1 255.255.255.252
+ tunnel source Gi0/0
+ tunnel destination 203.0.113.2
+ tunnel key 42
+ tunnel protection ipsec shared-key en-lang-nyckel
+```
+
+Tunneln får MTU 1476 (1472 med nyckel, 1400 med IPsec) och MSS kläms på TCP genom den. **Kryptera med IPsec** krypterar GRE-paketen mellan de två adresserna (strongSwan i transportläge); en nod kan inte samtidigt ha en IPsec-gateway. Spårningen och paketflödet visar det yttre och det inre huvudet, och säger till om vägen till tunnelns andra ände går genom tunneln själv (rekursiv routing, så att tunneln går upp och ner). Mallen **GRE-tunnel mellan två kontor** visar allt. Kräver kärnmodulen `ip_gre`.
+
+Gränser: ingen VRF för tunneln, bara IPv4, och Cisco-importen hoppar över tunnelgränssnitt.
+
+## DMVPN
+
+DMVPN (fas 3) binder ihop många kontor utan att varje par behöver en egen tunnel: ett nav och kontor med ett multipunktsgränssnitt (mGRE) och FRR:s `nhrpd`. Kontoren registrerar sig hos navet. De första paketen mellan två kontor går genom navet, som säger till om en kortare väg (`ip nhrp redirect`), och sedan går trafiken direkt (`ip nhrp shortcut`). Ett nytt kontor läggs till utan att navet eller de andra ändras.
+
+Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamma nätet, källa, navets adresser hos kontoren, nät-id, nyckel, NHRP-lösenord, giltighet och IPsec), med `set_device dmvpn` eller i kommandoraden (`interface Tunnel0`, `tunnel mode gre multipoint`, `ip nhrp ...`, `show ip nhrp`, `show dmvpn`). Kör OSPF på `dmvpn0` (punkt-till-multipunkt) eller statiska rutter via navet. Spårningen säger att första paketet går via navet och sedan direkt, och att nya genvägar inte kan bildas när navet är nere (de som finns lever tills giltigheten gått ut). Mallen **DMVPN med ett nav och tre kontor** visar allt. Kräver paketet `frr` och kärnmodulerna `ip_gre`, `nfnetlink_log` och `nft_log`.
+
+Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
+
 ## NAT64 och DNS64
 
 Datorer med bara IPv6 kan nå servrar med bara IPv4. Det kräver paketet `tayga` (översättningen sker i vanlig användarrymd genom ett TUN-gränssnitt, utan egna kärnmoduler) och `bind9` för DNS64.
@@ -1756,6 +1781,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip interface brief` | >, # | båda | Gränssnitt, adresser och läge |
 | `show ipv6 interface brief` | >, # | båda | Gränssnitt och IPv6-adresser |
 | `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
+| `show dmvpn` | >, # | router | DMVPN-grannarna |
+| `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
+| `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
 | `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |
 | `show ip route [vrf <name>]` | >, # | båda | Routingtabellen (på en switch: dess routers) |
@@ -1844,6 +1872,22 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no {permit\|deny\|remark} <line>` | config-nacl | båda | Ta bort raden med det innehållet |
 | `ip access-group <name> {in\|out}` | config-if, config-if (vlan) | båda | Lägg en access-lista på gränssnittet |
 | `no ip access-group <name> {in\|out}` | config-if, config-if (vlan) | båda | Ta bort access-listan |
+| `no interface <name>` | config | router | Ta bort en tunnel |
+| `tunnel source <name>` | config-if | router | Tunnelns egen ände: port eller adress |
+| `tunnel destination <ip>` | config-if | router | Den andra sidans adress i underlaget |
+| `tunnel mode gre ip` | config-if | router | GRE punkt till punkt |
+| `tunnel mode gre multipoint` | config-if | router | mGRE för DMVPN |
+| `ip nhrp network-id <num>` | config-if | router | NHRP:s nät-id, samma i hela nätet |
+| `ip nhrp holdtime <num>` | config-if | router | Hur länge en registrering gäller |
+| `ip nhrp authentication <name>` | config-if | router | NHRP-lösenord, högst 8 tecken |
+| `ip nhrp redirect` | config-if | router | Navet: säg till om genvägar |
+| `ip nhrp shortcut` | config-if | router | Kontor: använd genvägar |
+| `ip nhrp nhs <ip> nbma <ip>` | config-if | router | Kontor: navets inre adress och adress i underlaget |
+| `tunnel key <num>` | config-if | router | GRE-nyckel, samma i båda ändar |
+| `no tunnel key` | config-if | router | Ingen GRE-nyckel |
+| `ip mtu <num>` | config-if | router | Tunnelns MTU |
+| `tunnel protection ipsec shared-key <name>` | config-if | router | Kryptera tunneln med IPsec |
+| `no tunnel protection` | config-if | router | Ingen kryptering |
 | `ip nat inside source list <name> interface <if> overload` | config | router | NAT ut genom gränssnittet |
 | `no ip nat inside source list <name> interface <if> overload` | config | router | Stäng av NAT |
 | `ip nat inside source static {tcp\|udp} <ip> <num> interface <if> <num>` | config | router | Portvidarebefordran in |

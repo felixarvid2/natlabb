@@ -139,6 +139,8 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("VRRP", !ns.vrrp.is_empty()),
         ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
         ("trådlös accesspunkt", ns.ap.is_some()),
+        ("GRE-tunnlar", !ns.gre.is_empty()),
+        ("DMVPN", ns.dmvpn.is_some()),
         (
             "internetlänkar och regler",
             ns.wan.is_some() || !ns.policy.is_empty() || !ns.ip_policy.is_empty(),

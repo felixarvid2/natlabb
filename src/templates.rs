@@ -217,6 +217,18 @@ pub fn all() -> Vec<Template> {
             build: vrrp,
         },
         Template {
+            id: "gre",
+            title: "GRE-tunnel mellan två kontor",
+            description: "Två kontorsroutrar och en leverantör mellan dem. En GRE-tunnel bär OSPF mellan kontorens nät. Kräver paketet frr.",
+            build: gre,
+        },
+        Template {
+            id: "dmvpn",
+            title: "DMVPN med ett nav och tre kontor",
+            description: "Ett nav och tre kontor bakom en leverantör. Kontoren registrerar sig hos navet och skickar sedan direkt till varandra. OSPF går i tunneln. Kräver paketet frr.",
+            build: dmvpn,
+        },
+        Template {
             id: "bgp",
             title: "BGP mellan två AS",
             description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
@@ -856,6 +868,141 @@ fn ospf() -> Topology {
                vänta några sekunder och kör ping 10.2.0.10 från pc1. Stäng sedan av eth1 på r1 \
                (eller ta bort kabeln mellan r1 och r2) och se i r1:s routingtabell och OSPF-grannar \
                att trafiken går via r3. Nät, Feltest mäter avbrottet. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Två kontor bakom var sin router, en leverantör mellan dem som inte känner
+/// till kontorens nät, och en GRE-tunnel med OSPF inuti.
+fn gre() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [80.0, 320.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [220.0, 200.0]);
+    let isp = node(&mut t, NodeKind::Router, "isp", [400.0, 90.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [580.0, 200.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [720.0, 320.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth1", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth1", "10.2.0.1/24"),
+        (r1, "eth0", "198.51.100.2/30", isp, "eth0", "198.51.100.1/30"),
+        (r2, "eth0", "203.0.113.2/30", isp, "eth1", "203.0.113.1/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    t.node_mut(isp).unwrap().ns.forwarding = true;
+    for (i, (id, via, remote, inner)) in [
+        (r1, "198.51.100.1", "203.0.113.2", "10.255.0.1/30"),
+        (r2, "203.0.113.1", "198.51.100.2", "10.255.0.2/30"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.gateway = via.into();
+        n.ns.gre = vec![crate::gre::Gre {
+            name: "tunnel0".into(),
+            local: "eth0".into(),
+            remote: remote.into(),
+            address: inner.into(),
+            key: 42,
+            ..Default::default()
+        }];
+        let mut o = crate::frr::defaults(&t, t.node(id).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        // OSPF går bara i tunneln: LAN:et annonseras utan grannar, och
+        // nätet mot leverantören hålls utanför.
+        o.ifaces.retain(|x| x.iface != "eth0");
+        for x in o.ifaces.iter_mut().filter(|x| x.iface == "eth1") {
+            x.passive = true;
+        }
+        t.node_mut(id).unwrap().ns.routing.ospf = Some(o);
+    }
+    t.name = "GRE-tunnel mellan två kontor".into();
+    t.notes = "r1 och r2 har en GRE-tunnel (tunnel0) genom isp, som inte känner till kontorens nät. \
+               OSPF går i tunneln. Starta nätet, vänta några sekunder, kör ping 10.2.0.10 från pc1 \
+               och spåra vägen: isp syns inte, men fånga på isp och se IP-protokoll 47 (GRE). Kryptera \
+               tunneln med IPsec i panelen på båda routrarna. Lägg in r2:s underlagsadress i OSPF eller \
+               en rutt till den genom tunneln och se varningen om rekursiv routing. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Ett nav och tre kontor, var och en bakom en leverantör som inte känner till
+/// kontorens nät, med mGRE, NHRP och OSPF i tunneln.
+fn dmvpn() -> Topology {
+    let mut t = Topology::default();
+    let isp = node(&mut t, NodeKind::Router, "isp", [400.0, 240.0]);
+    let sites = [
+        ("nav", [400.0, 80.0], [560.0, 80.0]),
+        ("k1", [180.0, 340.0], [80.0, 440.0]),
+        ("k2", [400.0, 390.0], [400.0, 490.0]),
+        ("k3", [620.0, 340.0], [720.0, 440.0]),
+    ];
+    for (i, (name, pos, pc_pos)) in sites.into_iter().enumerate() {
+        let r = node(&mut t, NodeKind::Router, name, pos);
+        let pc = node(&mut t, NodeKind::Pc, &format!("pc{i}"), pc_pos);
+        let wan = t.add_link(r, isp);
+        set(
+            &mut t,
+            wan,
+            r,
+            "eth0",
+            Some(&format!("198.51.100.{}/30", i * 4 + 2)),
+        );
+        set(
+            &mut t,
+            wan,
+            isp,
+            &format!("eth{i}"),
+            Some(&format!("198.51.100.{}/30", i * 4 + 1)),
+        );
+        let lan = t.add_link(pc, r);
+        set(&mut t, lan, pc, "eth0", Some(&format!("10.{i}.0.10/24")));
+        set(&mut t, lan, r, "eth1", Some(&format!("10.{i}.0.1/24")));
+        t.node_mut(pc).unwrap().ns.gateway = format!("10.{i}.0.1");
+        let n = t.node_mut(r).unwrap();
+        n.ns.forwarding = true;
+        n.ns.gateway = format!("198.51.100.{}", i * 4 + 1);
+        let hub = i == 0;
+        n.ns.dmvpn = Some(crate::dmvpn::Dmvpn {
+            role: if hub {
+                crate::dmvpn::Role::Hub
+            } else {
+                crate::dmvpn::Role::Spoke
+            },
+            tunnel: "dmvpn0".into(),
+            address: format!("10.255.0.{}/24", i + 1),
+            local: "eth0".into(),
+            hub_underlay: if hub { String::new() } else { "198.51.100.2".into() },
+            hub_address: if hub { String::new() } else { "10.255.0.1".into() },
+            key: 1,
+            holdtime: 120,
+            ..Default::default()
+        });
+        let mut o = crate::frr::defaults(&t, t.node(r).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        // OSPF går bara i tunneln: LAN:et annonseras utan grannar.
+        o.ifaces.retain(|x| x.iface != "eth0");
+        for x in o.ifaces.iter_mut().filter(|x| x.iface == "eth1") {
+            x.passive = true;
+        }
+        t.node_mut(r).unwrap().ns.routing.ospf = Some(o);
+    }
+    t.node_mut(isp).unwrap().ns.forwarding = true;
+    t.name = "DMVPN med ett nav och tre kontor".into();
+    t.notes = "nav, k1, k2 och k3 är med i samma DMVPN-nät (dmvpn0). Starta nätet och vänta tills \
+               OSPF hittat grannarna. Spåra vägen från pc1 till 10.2.0.10: första gången går paketet \
+               genom nav, andra gången direkt till k2. Titta på show ip nhrp på k1, stäng av navet \
+               och se att genvägen lever kvar. Kryptera med IPsec i panelen på alla fyra. Kräver \
+               paketet frr."
         .into();
     t
 }
@@ -2597,6 +2744,8 @@ mod tests {
                 "spineleaf-gateway",
                 "nat64",
                 "vrrp",
+                "gre",
+                "dmvpn",
                 "bgp",
                 "qos",
                 "trafik",

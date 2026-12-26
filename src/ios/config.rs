@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde_json::{Value, json};
 
-use super::{Env, Mode, PoolDraft, Reply, ifname};
+use super::{Env, Mode, PoolDraft, Reply, ifname, tunnel};
 use crate::control::{self, Edit};
 use crate::frr::{self, BgpNeighbor, OspfIface, RipIface};
 use crate::i18n::trl;
@@ -159,6 +159,9 @@ pub(super) fn interface(e: &mut Env, w: &[String]) -> R {
         && v.parse::<u16>().is_ok()
     {
         return super::switching::interface_vlan(e, &[v.to_string()]);
+    }
+    if let Some(name) = tunnel::name_of(last(w)) {
+        return tunnel::enter(e, name);
     }
     let name = ifname::resolve(e.ctx.topo, e.s.node, last(w))?;
     let Some((parent, vid)) = name.split_once('.') else {
@@ -657,6 +660,9 @@ fn set_sub(e: &Env, parent: &str, vid: u16, field: &str, value: Value) -> Value 
 }
 
 fn addresses(e: &Env) -> Result<Vec<String>, String> {
+    if let Some(list) = tunnel::addresses(e) {
+        return Ok(list);
+    }
     Ok(match sub_of(e)? {
         Some((_, sub)) => sub.addrs,
         None => iface_of(e, &current(e)?)?.addrs,
@@ -664,6 +670,11 @@ fn addresses(e: &Env) -> Result<Vec<String>, String> {
 }
 
 fn put_addresses(e: &Env, addrs: Vec<String>) -> R {
+    if tunnel::current(e).is_some() {
+        // En tunnel har en adress: den första.
+        let first = addrs.into_iter().next().unwrap_or_default();
+        return tunnel::change(e, |g| g.address = first);
+    }
     match sub_of(e)? {
         Some((parent, sub)) => one(set_sub(e, &parent, sub.vid, "addrs", json!(addrs))),
         None => set_interface(e, "addrs", json!(addrs)),

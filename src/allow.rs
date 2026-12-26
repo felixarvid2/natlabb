@@ -512,8 +512,12 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "sysctl" => sysctl(ctx, args),
         // Bara MPLS-modulerna, som inte laddas av sig själva.
         "modprobe" => match args {
-            [m] if crate::mpls::MODULES.contains(&m.as_str()) => Ok(()),
-            _ => Err("modprobe får bara ladda MPLS-modulerna".into()),
+            [m] if crate::mpls::MODULES.contains(&m.as_str())
+                || ["ip_gre", "nfnetlink_log", "nft_log"].contains(&m.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("modprobe får bara ladda MPLS-modulerna, GRE och NFLOG".into()),
         },
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
@@ -725,6 +729,7 @@ const LINK_TYPES: &[&str] = &[
     "vrf",
     "bridge_slave",
     "bond_slave",
+    "gre",
 ];
 
 fn ip(ctx: Ctx, args: &[String]) -> R {
@@ -857,6 +862,9 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
             if rest.iter().any(|a| a == "vrf") {
                 return ip_vrf_add(ctx, rest);
             }
+            if rest.iter().any(|a| a == "gre") {
+                return ip_gre_add(ctx, rest);
+            }
             Ok(())
         }
         "del" | "delete" => {
@@ -892,6 +900,57 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
             }
         }
         other => Err(format!("ip link {} är inte tillåtet", short(other))),
+    }
+}
+
+/// En GRE-tunnel skapas bara i en namnrymd, i de former planen skriver:
+/// punkt till punkt (GRE) eller flera motparter på ett gränssnitt (DMVPN).
+fn ip_gre_add(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    need_ns(ctx, "en GRE-tunnel")?;
+    let (name, rest) = match a.as_slice() {
+        [
+            "name",
+            name,
+            "type",
+            "gre",
+            "local",
+            local,
+            "remote",
+            remote,
+            "ttl",
+            ttl,
+            rest @ ..,
+        ] => {
+            for ip in [local, remote] {
+                if ip.parse::<std::net::Ipv4Addr>().is_err() {
+                    return Err("GRE-tunnelns ändar ska vara IPv4-adresser".into());
+                }
+            }
+            (name, (*ttl, rest))
+        }
+        ["name", name, "type", "gre", "dev", dev, "ttl", ttl, rest @ ..] => {
+            need_name("Gränssnittet", dev)?;
+            (name, (*ttl, rest))
+        }
+        _ => {
+            return Err(
+                "en GRE-tunnel skapas som `ip link add name NAMN type gre local A remote B ttl T [key N]`"
+                    .into(),
+            );
+        }
+    };
+    if !crate::gre::name_ok(name) {
+        return Err(format!("GRE-tunneln får inte heta {}", short(name)));
+    }
+    let (ttl, rest) = rest;
+    if ttl.parse::<u8>().is_err() {
+        return Err("GRE-tunnelns TTL ska vara 0 till 255".into());
+    }
+    match rest {
+        [] => Ok(()),
+        ["key", key] if key.parse::<u32>().is_ok() => Ok(()),
+        _ => Err("GRE-tunneln tar bara en nyckel efter TTL".into()),
     }
 }
 
@@ -3124,6 +3183,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::mpls::show_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
+            (crate::dmvpn::nhrp_script(), Script::FrrShow),
+            (crate::dmvpn::dmvpn_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -6496,6 +6557,23 @@ mod tests {
             bad[n - 3] = "/run/natlabb/dhcp/x.pid".into();
             assert!(check(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn gre_tunnlar() {
+        ok("ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64");
+        ok("ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64 key 42");
+        ok("ip netns exec r1 ip link add name dmvpn0 type gre dev eth0 ttl 64 key 42");
+        ok("modprobe ip_gre");
+        // Bara i en namnrymd, med adresser och kända ord.
+        deny("ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64");
+        deny("ip netns exec r1 ip link add name gre0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64");
+        deny("ip netns exec r1 ip link add name tunnel0 type gre local r2 remote 10.0.1.1 ttl 64");
+        deny("ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 999");
+        deny(
+            "ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64 nopmtudisc",
+        );
+        deny("modprobe ipip");
     }
 
     #[test]

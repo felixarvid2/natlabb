@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, acl, config, routemap, show, switching};
+use super::{Env, Mode, Reply, acl, config, routemap, show, switching, tunnel};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -118,6 +118,9 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show ip interface brief", "Gränssnitt, adresser och läge", show::ip_brief),
     cmd(EXEC, Any, "show ipv6 interface brief", "Gränssnitt och IPv6-adresser", show::ipv6_brief),
     cmd(EXEC, Any, "show interfaces", "Alla gränssnitt med räknare", show::interfaces),
+    cmd(EXEC, Router, "show dmvpn", "DMVPN-grannarna", tunnel::show_dmvpn),
+    cmd(EXEC, Router, "show ip nhrp", "NHRP-cachen och genvägarna", tunnel::show_nhrp),
+    cmd(EXEC, Router, "show interfaces tunnel", "Tunnlarna med räknare", tunnel::show),
     cmd(EXEC, Any, "show interfaces <if>", "Ett gränssnitt med räknare", show::interfaces),
     cmd(EXEC, Switch, "show interfaces trunk", "Trunkportarna och deras VLAN", show::trunks),
     cmd(EXEC, Any, "show ip route [vrf <name>]", "Routingtabellen (på en switch: dess routers)", show::ip_route),
@@ -208,6 +211,22 @@ pub static COMMANDS: &[Cmd] = &[
     set(ACL, Any, "no {permit|deny|remark} <line>", "Ta bort raden med det innehållet", acl::no_entry),
     set(IF | SVI, Any, "ip access-group <name> {in|out}", "Lägg en access-lista på gränssnittet", acl::group),
     set(IF | SVI, Any, "no ip access-group <name> {in|out}", "Ta bort access-listan", acl::no_group),
+    set(CONFIG, Router, "no interface <name>", "Ta bort en tunnel", tunnel::remove),
+    set(IF, Router, "tunnel source <name>", "Tunnelns egen ände: port eller adress", tunnel::source),
+    set(IF, Router, "tunnel destination <ip>", "Den andra sidans adress i underlaget", tunnel::destination),
+    set(IF, Router, "tunnel mode gre ip", "GRE punkt till punkt", tunnel::mode_gre),
+    set(IF, Router, "tunnel mode gre multipoint", "mGRE för DMVPN", tunnel::mode_multipoint),
+    set(IF, Router, "ip nhrp network-id <num>", "NHRP:s nät-id, samma i hela nätet", tunnel::network_id),
+    set(IF, Router, "ip nhrp holdtime <num>", "Hur länge en registrering gäller", tunnel::holdtime),
+    set(IF, Router, "ip nhrp authentication <name>", "NHRP-lösenord, högst 8 tecken", tunnel::authentication),
+    set(IF, Router, "ip nhrp redirect", "Navet: säg till om genvägar", tunnel::redirect),
+    set(IF, Router, "ip nhrp shortcut", "Kontor: använd genvägar", tunnel::shortcut),
+    set(IF, Router, "ip nhrp nhs <ip> nbma <ip>", "Kontor: navets inre adress och adress i underlaget", tunnel::nhs),
+    set(IF, Router, "tunnel key <num>", "GRE-nyckel, samma i båda ändar", tunnel::key),
+    set(IF, Router, "no tunnel key", "Ingen GRE-nyckel", tunnel::no_key),
+    set(IF, Router, "ip mtu <num>", "Tunnelns MTU", tunnel::mtu),
+    set(IF, Router, "tunnel protection ipsec shared-key <name>", "Kryptera tunneln med IPsec", tunnel::protection),
+    set(IF, Router, "no tunnel protection", "Ingen kryptering", tunnel::no_protection),
     set(CONFIG, Router, "ip nat inside source list <name> interface <if> overload", "NAT ut genom gränssnittet", config::nat_overload),
     set(CONFIG, Router, "no ip nat inside source list <name> interface <if> overload", "Stäng av NAT", config::no_nat_overload),
     set(CONFIG, Router, "ip nat inside source static {tcp|udp} <ip> <num> interface <if> <num>", "Portvidarebefordran in", config::nat_static),
