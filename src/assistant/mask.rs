@@ -40,6 +40,9 @@ fn each_secret(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
 
 /// Fälten som är lösenord och nycklar (inte fri text).
 fn each_password(t: &mut Topology, f: &mut dyn FnMut(&mut String)) {
+    for c in &mut t.clusters {
+        f(&mut c.token);
+    }
     for n in &mut t.nodes {
         for s in &mut n.ns.services {
             for v in [
@@ -210,6 +213,17 @@ fn put_back(field: &mut String, stored: Option<&str>, known: &[String], redactor
 fn restore_one(t: &Topology, e: &mut Edit, known: &[String], redactor: &Redactor) {
     let back = |f: &mut String, s: Option<&str>| put_back(f, s, known, redactor);
     match e {
+        Edit::SetCluster {
+            cluster,
+            token: Some(token),
+            ..
+        } => back(
+            token,
+            t.clusters
+                .iter()
+                .find(|c| &c.name == cluster)
+                .map(|c| c.token.as_str()),
+        ),
         Edit::SetDevice {
             name,
             nft,
@@ -482,6 +496,7 @@ pub(crate) mod tests {
         };
         let sw = t.add_node(NodeKind::Switch, [0.0, 0.0]);
         plant(&mut t.notes);
+        plant(&mut crate::k8s::cluster_mut(&mut t, "kluster").token);
         let db = t.add_appliance(Appliance::Databasserver, [100.0, 0.0]);
         let web = t.add_appliance(Appliance::Webbserver, [200.0, 0.0]);
         let gw = t.add_appliance(Appliance::Vpn, [300.0, 0.0]);
@@ -584,7 +599,8 @@ pub(crate) mod tests {
     /// här som öppet.
     #[test]
     fn inga_nya_falt_glomda() {
-        const MASKED: [(&str, &str); 15] = [
+        const MASKED: [(&str, &str); 16] = [
+            ("Cluster", "token"),
             ("ApConfig", "password"),
             ("PppoeAccount", "password"),
             ("PppoeClient", "password"),
@@ -766,6 +782,12 @@ pub(crate) mod tests {
                 );
             }
         }
+        edits.push(
+            serde_json::from_value(
+                serde_json::json!({"op": "set_cluster", "cluster": "kluster", "token": HIDDEN}),
+            )
+            .unwrap(),
+        );
         assert!(serde_json::to_string(&edits).unwrap().contains(HIDDEN));
         restore(&t, &mut edits, &r).unwrap();
         let out = serde_json::to_string(&edits).unwrap();

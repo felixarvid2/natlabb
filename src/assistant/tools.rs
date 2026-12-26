@@ -153,6 +153,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "natlabb_azure_disconnect" => format!("Kopplar från {dev} i Azure"),
         "natlabb_azure_power" => format!("Startar eller stänger av VM:en bakom {dev}"),
         "natlabb_list_containers" => "Listar containrar".into(),
+        "natlabb_kubernetes" => "Läser Kubernetes".into(),
         "natlabb_export" => format!("Exporterar ritningen ({})", s("format")),
         "natlabb_import_cisco" => "Importerar Cisco-konfiguration".into(),
         "natlabb_snapshot_save" => format!("Sparar ögonblicksbilden {}", s("name")),

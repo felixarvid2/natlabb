@@ -122,6 +122,8 @@ jobs:
           sudo modprobe pppoe || true
           sudo modprobe -a mpls_router mpls_iptunnel || true
           sudo modprobe mac80211_hwsim radios=0 || true
+          # Kubernetes (k3s): överlagringen, brandväggsreglerna och flannels VXLAN.
+          sudo modprobe -a overlay br_netfilter vxlan nf_conntrack || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show
       # Bygg som runner-användaren (cargo och rustup finns bara i dess miljö) och kör själva

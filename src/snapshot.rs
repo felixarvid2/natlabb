@@ -569,7 +569,50 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
         }
         st.nodes.insert(n.name.clone(), s);
     }
+    k8s_state(t, run, &mut st);
     found.then_some(st)
+}
+
+/// Kubernetes-noderna: om de är redo och hur många poddar av varje app som kör
+/// på dem. Poddarnas namn och adresser byts vid varje omstart och tas inte med.
+fn k8s_state(t: &Topology, run: &Runner, st: &mut NetState) {
+    let as_output = |argv: Vec<String>| match run(&argv) {
+        Ok(stdout) => crate::exec::Output {
+            code: Some(0),
+            stdout,
+            stderr: String::new(),
+        },
+        Err(e) => crate::exec::Output {
+            code: None,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+    };
+    for cluster in crate::k8s::cluster_names(t) {
+        let Ok(status) = crate::k8s::read_status(t, &cluster, &as_output) else {
+            continue;
+        };
+        for n in crate::k8s::members(t, &cluster) {
+            let name = crate::k8s::node_name(&n.name);
+            let Some(s) = st.nodes.get_mut(&n.name) else {
+                continue;
+            };
+            let ready = status.nodes.iter().any(|x| x.name == name && x.ready);
+            s.services.insert("Kubernetes-nod redo".into(), ready);
+            let mut apps: BTreeMap<&str, usize> = BTreeMap::new();
+            for p in status
+                .pods
+                .iter()
+                .filter(|p| p.node == name && p.namespace == "default" && p.status == "Running")
+            {
+                *apps.entry(&p.app).or_default() += 1;
+            }
+            for (app, count) in apps {
+                s.services
+                    .insert(format!("Kubernetes-appen {app}: {count} poddar"), true);
+            }
+        }
+    }
 }
 
 /// Gränssnitten (och VLAN-undergränssnitten) som ritningen ger en enhet.

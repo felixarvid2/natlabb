@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 
 use crate::gui::overview_win::{self, Theme};
-use crate::model::{Appliance, LinkId, NodeId, NodeKind, Topology};
+use crate::model::{Appliance, LinkId, Node, NodeId, NodeKind, Topology};
 use crate::overview::{Group, GroupKind};
 use crate::status::StatusMap;
 use crate::validate::{Problem, Severity};
@@ -54,6 +54,8 @@ pub struct CanvasState {
     pub hide_hints: bool,
     /// Andra datorer som inte går att nå just nu (se `crate::machines`).
     pub unreachable: std::collections::HashSet<u32>,
+    /// Antal poddar per Kubernetes-nod i det byggda nätet.
+    pub k8s_pods: std::collections::HashMap<NodeId, usize>,
 }
 
 impl Default for CanvasState {
@@ -70,6 +72,7 @@ impl Default for CanvasState {
             show_vlans: false,
             hide_hints: false,
             unreachable: Default::default(),
+            k8s_pods: Default::default(),
         }
     }
 }
@@ -1050,6 +1053,8 @@ pub fn show(
         }
     }
 
+    k8s_overlay(&painter, topo, state, &xf, accent);
+
     // Enheter.
     let backdrop = theme.canvas_bg();
     let name_col = if theme.is_dark() {
@@ -1591,6 +1596,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: NodeKind, color: Color32)
 pub fn paint_appliance_icon(painter: &Painter, rect: Rect, appliance: Appliance, color: Color32) {
     match appliance {
         Appliance::None => paint_icon(painter, rect, NodeKind::Pc, color),
+        Appliance::Kubernetes => {
+            // En container med ett sjukantigt hjul.
+            paint_icon(painter, rect, NodeKind::Container, color);
+            let s = rect.width().min(rect.height());
+            let c = rect.center() + vec2(s * 0.18, s * 0.18);
+            let st = Stroke::new((s * 0.035).max(1.0), color);
+            let at = |i: usize, r: f32| {
+                let a = i as f32 / 7.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                c + vec2(a.cos(), a.sin()) * r
+            };
+            painter.add(Shape::closed_line((0..7).map(|i| at(i, s * 0.13)).collect(), st));
+            for i in 0..7 {
+                painter.line_segment([c, at(i, s * 0.09)], st);
+            }
+        }
         Appliance::Webbserver => {
             paint_icon(painter, rect, NodeKind::Pc, color);
             let s = rect.width().min(rect.height());
@@ -2184,6 +2204,67 @@ pub fn scroll_to_node(state: &mut CanvasState, topo: &Topology, id: NodeId, view
     let inner = Rect::from_min_size(pos2(0.0, 0.0), view.size()).shrink(60.0);
     if !inner.contains(on_screen.to_pos2()) {
         state.offset = view.size() / 2.0 - w.to_vec2() * state.zoom;
+    }
+}
+
+/// En ram runt varje Kubernetes-kluster med antalet poddar på noderna, och när
+/// en nod är markerad de VXLAN-tunnlar som bär poddnätet mellan dem.
+fn k8s_overlay(painter: &Painter, topo: &Topology, state: &CanvasState, xf: &Xf, col: Color32) {
+    let z = state.zoom;
+    let font = FontId::proportional((12.0 * z).clamp(9.0, 16.0));
+    for name in crate::k8s::cluster_names(topo) {
+        let nodes: Vec<&Node> = crate::k8s::members(topo, &name).collect();
+        let Some(frame) = nodes
+            .iter()
+            .map(|n| {
+                let r = xf.node_rect(n.pos);
+                Rect::from_min_max(r.min - vec2(16.0, 24.0) * z, r.max + vec2(16.0, 46.0) * z)
+            })
+            .reduce(|a, b| a.union(b))
+        else {
+            continue;
+        };
+        painter.rect_filled(frame, CornerRadius::same(10), col.gamma_multiply(0.06));
+        painter.rect_stroke(
+            frame,
+            CornerRadius::same(10),
+            Stroke::new(1.5, col.gamma_multiply(0.6)),
+            StrokeKind::Middle,
+        );
+        painter.text(
+            frame.min + vec2(8.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            format!("Kubernetes: {name}"),
+            font.clone(),
+            col,
+        );
+        for n in &nodes {
+            if let Some(pods) = state.k8s_pods.get(&n.id) {
+                let r = xf.node_rect(n.pos);
+                painter.text(
+                    pos2(r.center().x, r.max.y + 30.0 * z),
+                    egui::Align2::CENTER_CENTER,
+                    crate::i18n::trf(format!("{pods} poddar")),
+                    font.clone(),
+                    col,
+                );
+            }
+        }
+        if nodes.iter().any(|n| state.selection == Selection::Node(n.id)) {
+            for (i, a) in nodes.iter().enumerate() {
+                for b in &nodes[i + 1..] {
+                    let (p, q) = (xf.node_rect(a.pos).center(), xf.node_rect(b.pos).center());
+                    painter.extend(Shape::dashed_line(&[p, q], Stroke::new(2.0, col), 6.0, 5.0));
+                    painter.text(
+                        p + (q - p) * 0.5,
+                        egui::Align2::CENTER_CENTER,
+                        "VXLAN UDP 8472",
+                        font.clone(),
+                        col,
+                    );
+                }
+            }
+        }
     }
 }
 

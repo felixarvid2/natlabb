@@ -248,6 +248,18 @@ pub enum Edit {
         /// Sekunder, 4-30. 0 = standard (15).
         forward_delay: Option<u8>,
     },
+    /// Ändra ett Kubernetes-klusters inställningar (fält som är `None` lämnas).
+    SetCluster {
+        cluster: String,
+        version: Option<String>,
+        pod_cidr: Option<String>,
+        service_cidr: Option<String>,
+        token: Option<String>,
+        /// Sekunder innan poddar flyttas från en nod som slutat svara (0 = 300).
+        failover_seconds: Option<u32>,
+        /// Apparna; ersätter listan.
+        apps: Option<Vec<crate::k8s::App>>,
+    },
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
         name: String,
@@ -344,6 +356,10 @@ pub enum Edit {
         container_name: Option<String>,
         /// Bara för Container: en container som redan finns och som bara kopplas in.
         existing: Option<bool>,
+        /// Bara för Container: Kubernetes-nod, `"server"`, `"agent"` eller `"off"`.
+        kubernetes: Option<String>,
+        /// Bara för en Kubernetes-nod: klustrets namn (tomt = `kluster`).
+        k8s_cluster: Option<String>,
         /// Bara för en nod med namnrymd: motorn för nodens första tjänst
         /// (Nginx, Apache, Bind9 eller Dnsmasq). Skapar tjänsten om den saknas,
         /// och sätter tjänsteslaget efter motorn.
@@ -672,6 +688,11 @@ pub enum Request {
         #[serde(default)]
         engine: Option<Engine>,
     },
+    /// Noder, poddar och tjänster i det byggda Kubernetes-klustren (`data`).
+    Kubernetes {
+        #[serde(default)]
+        cluster: Option<String>,
+    },
     /// Spara ritningen (och det byggda nätets läge) som en ögonblicksbild.
     SnapshotSave { name: String },
     /// Ögonblicksbilderna bredvid labbfilen (`data` = lista med `name`, `time` och `live`).
@@ -797,6 +818,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let n = t.node(id).unwrap();
             Ok(format!("La till {} \"{}\".", n.kind.label(), n.name))
+        }
+        Edit::SetCluster {
+            cluster,
+            version,
+            pod_cidr,
+            service_cidr,
+            token,
+            failover_seconds,
+            apps,
+        } => {
+            if !crate::k8s::valid_name(cluster) {
+                bail!("Klusternamnet får bara ha små bokstäver, siffror och -.");
+            }
+            if let Some(v) = version
+                && !v.is_empty()
+                && !crate::k8s::VERSIONS.iter().any(|x| x.name == v)
+            {
+                bail!("Okänd version \"{v}\".");
+            }
+            if let Some(t) = token
+                && !t.is_empty()
+                && !crate::k8s::token_ok(t)
+            {
+                bail!("Token får bara ha bokstäver, siffror och _ . : -.");
+            }
+            if let Some(a) = apps
+                && let Some(bad) = a.iter().find(|a| !crate::k8s::app_ok(a))
+            {
+                bail!(
+                    "Appen \"{}\" är ogiltig (namn, avbild, repliker, port eller NodePort).",
+                    bad.name
+                );
+            }
+            let c = crate::k8s::cluster_mut(t, cluster);
+            if let Some(v) = version {
+                c.version = v.clone();
+            }
+            if let Some(v) = pod_cidr {
+                c.pod_cidr = v.trim().to_string();
+            }
+            if let Some(v) = service_cidr {
+                c.service_cidr = v.trim().to_string();
+            }
+            if let Some(v) = token {
+                c.token = v.clone();
+            }
+            if let Some(v) = failover_seconds {
+                c.failover_seconds = *v;
+            }
+            if let Some(a) = apps {
+                c.apps = a.clone();
+            }
+            Ok(format!("Ändrade Kubernetes-klustret \"{cluster}\"."))
         }
         Edit::RemoveDevice { name } => {
             let id = find_node(t, name)?;
@@ -1612,6 +1686,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             command,
             container_name,
             existing,
+            kubernetes,
+            k8s_cluster,
             service_engine,
             service_port,
             service_page,
@@ -2995,6 +3071,45 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             if let Some(c) = container_name {
                 n.container.name = c.trim().to_string();
                 parts.push(format!("containernamn \"{}\"", c.trim()));
+            }
+            if let Some(role) = kubernetes {
+                if n.kind != NodeKind::Container {
+                    bail!("kubernetes gäller bara en container.");
+                }
+                let cluster = n.container.k8s.take().map(|k| k.cluster).unwrap_or_default();
+                let role = match role.as_str() {
+                    "off" => None,
+                    "server" => Some(crate::k8s::Role::Server),
+                    "agent" => Some(crate::k8s::Role::Agent),
+                    other => bail!("kubernetes ska vara server, agent eller off (fick \"{other}\")."),
+                };
+                match role {
+                    Some(role) => {
+                        n.container.k8s = Some(crate::k8s::K8sNode { cluster, role });
+                        n.container.image = crate::k8s::VERSIONS[0].k3s.into();
+                        n.appliance = crate::model::Appliance::Kubernetes;
+                        parts.push(format!(
+                            "Kubernetes-nod ({}). {}",
+                            role.name(),
+                            crate::k8s::PRIVILEGED_WARNING
+                        ));
+                    }
+                    None => {
+                        n.appliance = crate::model::Appliance::None;
+                        parts.push("inte längre Kubernetes-nod".into());
+                    }
+                }
+            }
+            if let Some(c) = k8s_cluster {
+                let Some(k) = n.container.k8s.as_mut() else {
+                    bail!("k8s_cluster gäller bara en Kubernetes-nod.");
+                };
+                let c = c.trim();
+                if !c.is_empty() && !crate::k8s::valid_name(c) {
+                    bail!("Klusternamnet får bara ha små bokstäver, siffror och -.");
+                }
+                k.cluster = c.to_string();
+                parts.push(format!("Kubernetes-kluster \"{c}\""));
             }
             if let Some(x) = existing {
                 n.container.existing = *x;

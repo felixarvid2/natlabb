@@ -422,6 +422,7 @@ impl App {
                                                     command: Vec::new(),
                                                     name: c.name.clone(),
                                                     existing: true,
+                                                    k8s: None,
                                                 });
                                             }
                                             ui.end_row();
@@ -450,6 +451,7 @@ impl App {
                                             command: Vec::new(),
                                             name: String::new(),
                                             existing: false,
+                                            k8s: None,
                                         });
                                     }
                                     ui.end_row();
@@ -558,6 +560,7 @@ mod tests {
             command: Vec::new(),
             name: "demo-web".into(),
             existing: true,
+            k8s: None,
         };
         t.save(&std::path::PathBuf::from(out).join("ct.json")).unwrap();
     }

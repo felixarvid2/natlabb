@@ -1661,7 +1661,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 33 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 34 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1897,6 +1897,20 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - **Root.** Containerkommandona körs som root genom hjälpprocessen, så att labbet och listan i gränssnittet ser samma containrar (Podman har en egen samling per användare).
 - **Terminal.** `natlabb container list` visar containrarna och vilka som Nätlabb skapat, och MCP-verktyget `natlabb_list_containers` gör samma sak för en AI.
 - Docker eller Podman måste vara installerade (`docker.io` eller `podman`); annars varnar kontrollen.
+
+## Kubernetes (k3s)
+
+En **Kubernetes-nod** (paletten) är en container som kör k3s: en nod per enhet, kopplad i nätet som en dator. Välj **Server** eller **Agent** och klustrets namn i panelen, ge varje nod en fast IPv4-adress och en gateway, och bygg. Noderna startar i bygget, sedan ansluter de och apparna startas i bakgrunden (någon eller några minuter). Mallen **Kubernetes-kluster med k3s** har en server, två agenter, en router och en klient som når en webbapp på port 30080.
+
+**Full tillgång till datorn.** Noderna körs med `--privileged`, vilket i praktiken ger dem root på datorn. Det gäller bara den fastlåsta avbilden `rancher/k3s` i en fast form (inga egna volymer eller kommandon), och bygget visar en fara som måste godkännas, även för ändringar från en AI. En snävare uppsättning rättigheter (`--cap-add SYS_ADMIN` med flera och utan seccomp) prövades men kom inte förbi `/dev/kmsg` och hade i praktiken gett samma tillgång. Kubelet vill skriva globala inställningar (`vm.overcommit_memory`, `kernel.panic` med flera): i containern är `/proc/sys/kernel` och `/proc/sys/vm` skrivskyddade och de värdena ersatta, så datorns inställningar ändras inte.
+
+- **Appar.** Namn, avbild, repliker, port och eventuellt NodePort. Nätlabb skriver manifestet själv; egen YAML går inte. Att lägga till, skala eller ta bort en app startar inte om klustret.
+- **Avbilder.** Saknade avbilder hämtas på datorn när nätet byggs (med ditt godkännande), sparas i `/var/lib/natlabb/k8s/avbilder` och läggs in i noderna. Själva labbet behöver inget internet. Poddar kan därför bara använda avbilder som står bland apparna.
+- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`.
+- **Fel.** Dra ur en nods kabel (eller kör ett feltest på den): efter någon minut är noden `NotReady`, och poddarna flyttas efter 300 sekunder (**Flytta poddar efter** ändrar det).
+- **Behov.** Räkna med 1 GB minne för servern och 0,5 GB per agent (uppmätt i tomgång: ungefär 450 MB för servern och 130 till 190 MB per agent), och 250 till 300 MB disk per nod. Kärnan behöver `overlay`, `br_netfilter`, `vxlan`, `nf_conntrack` och iptables eller nftables.
+
+**Det här går inte:** bara en server per kluster (ingen etcd-replikering), bara versionen i listan, inga egna manifest, ingen Ingress, LoadBalancer eller lagring (traefik, servicelb, local-storage och metrics-server är avstängda), noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
 
 ## Ett labb över flera datorer
 

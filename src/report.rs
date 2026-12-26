@@ -61,6 +61,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     dhcp(&mut o, t);
     firewalls(&mut o, t);
     services(&mut o, t);
+    kubernetes(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
     o
@@ -1576,6 +1577,61 @@ fn services(o: &mut String, t: &Topology) {
         &rows,
     );
     section(o, tr("Tjänster"), b);
+}
+
+/// Klustren: noderna och apparna. Token tas inte med.
+fn kubernetes(o: &mut String, t: &Topology) {
+    let mut b = String::new();
+    for name in crate::k8s::cluster_names(t) {
+        let c = crate::k8s::cluster(t, &name);
+        let nodes: Vec<Vec<String>> = crate::k8s::members(t, &name)
+            .map(|n| {
+                vec![
+                    name.clone(),
+                    n.name.clone(),
+                    crate::k8s::of(n).map_or("", |k| k.role.name()).to_string(),
+                    crate::k8s::node_addr(t, n).map_or(String::new(), |a| a.1.to_string()),
+                    n.container.engine.label().to_string(),
+                ]
+            })
+            .collect();
+        table(
+            &mut b,
+            &[tr("Kluster"), tr("Enhet"), tr("Roll"), tr("Adress"), tr("Motor")],
+            &nodes,
+        );
+        let _ = writeln!(
+            b,
+            "<p>{}</p>",
+            esc(&trf(format!(
+                "Poddnät {}, tjänstenät {}. Noderna kör med full tillgång till datorn.",
+                c.pod_cidr(),
+                c.service_cidr()
+            )))
+        );
+        let apps: Vec<Vec<String>> = c
+            .apps
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                vec![
+                    a.name.clone(),
+                    a.image.clone(),
+                    a.replicas.to_string(),
+                    a.port.to_string(),
+                    crate::k8s::node_port(&c, i).map_or(String::new(), |p| p.to_string()),
+                ]
+            })
+            .collect();
+        table(
+            &mut b,
+            &[tr("App"), tr("Avbild"), tr("Repliker"), tr("Port"), "NodePort"],
+            &apps,
+        );
+    }
+    if !b.is_empty() {
+        section(o, "Kubernetes", b);
+    }
 }
 
 /// Modellens hemligheter (samma lista som för AI:n) och egen text som inte

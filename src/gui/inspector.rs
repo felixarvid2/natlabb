@@ -61,6 +61,8 @@ pub struct InspectorInfo<'a> {
     pub reads: &'a HashMap<String, ReadOut>,
     /// Labbets nyckel, som namnger sparade data utan `data_id`.
     pub data_lab: &'a str,
+    /// Kubernetes-klustrens status i det byggda nätet.
+    pub k8s: &'a HashMap<String, Result<crate::k8s::Status, String>>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -163,6 +165,8 @@ pub enum InspectorAction {
         every_ms: u64,
     },
     /// Öppna kabeln eller gränssnittet i Wireshark.
+    /// Öppnar fönstret Kubernetes.
+    OpenKubernetes,
     OpenWireshark {
         link: LinkId,
         node: Option<NodeId>,
@@ -173,6 +177,9 @@ pub enum InspectorAction {
         node: Option<NodeId>,
     },
 }
+
+#[path = "inspector_k8s.rs"]
+mod k8s_section;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -191,6 +198,7 @@ pub fn show(
             match selection {
                 Selection::Node(id) if topo.node(id).is_some() => {
                     node_view(ui, topo, id, info, &mut actions);
+                    k8s_section::section(ui, topo, id, info, &mut actions);
                 }
                 Selection::Link(id) if topo.link(id).is_some() => {
                     link_view(ui, topo, id, info, &mut actions);
@@ -853,7 +861,7 @@ fn node_view(
             );
         }
 
-        if kind == NodeKind::Container {
+        if kind == NodeKind::Container && n.container.k8s.is_none() {
             live::container_section(ui, n, id, info, actions);
         }
 
@@ -2846,6 +2854,7 @@ mod tests {
                         manual: true,
                     },
                     reads: &reads,
+                    k8s: &Default::default(),
                     data_lab: "lab",
                 };
                 let texts = drawn(&mut |ui| {

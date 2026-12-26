@@ -50,6 +50,7 @@ pub mod ipsec;
 pub mod ipsec_cert;
 pub mod isis;
 pub mod journal;
+pub mod k8s;
 pub mod layout;
 pub mod ldap;
 pub mod lldp;

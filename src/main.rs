@@ -89,6 +89,17 @@ enum Command {
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
     },
+    /// Läser ett byggt Kubernetes-kluster, t.ex. `natlabb kubectl FIL k3s -- get pods -A`.
+    /// Bara läsande kommandon; ändra klustret i serverns konsol. Kräver root.
+    Kubectl {
+        /// Labbfilen.
+        file: PathBuf,
+        /// Klustrets namn (oftast `k3s`).
+        cluster: String,
+        /// Argumenten till kubectl, efter `--`.
+        #[arg(last = true, required = true)]
+        args: Vec<String>,
+    },
     /// Filer och brev som filservrar och e-postservrar har sparat (kräver root).
     Data {
         #[command(subcommand)]
@@ -904,6 +915,24 @@ mod natlabb_cli {
         )
     }
 
+    fn kubectl(file: &std::path::Path, cluster: &str, args: Vec<String>) -> anyhow::Result<()> {
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb kubectl FIL KLUSTER -- get pods");
+        }
+        let t = Topology::load(file)?;
+        let Some(server) = natlabb::k8s::server(&t, cluster) else {
+            bail!("Klustret {cluster} har ingen server.");
+        };
+        let argv = natlabb::k8s::kubectl_argv(server.container.engine, server.container_name(), &args);
+        if natlabb::allow::check(&argv).is_err() {
+            bail!(
+                "Bara läsande kubectl (get, describe, logs, top, explain) går härifrån. Ändra klustret i serverns konsol."
+            );
+        }
+        print!("{}", local_run(&argv)?);
+        Ok(())
+    }
+
     fn container(cmd: ContainerCmd) -> anyhow::Result<()> {
         use natlabb::model::Engine;
         match cmd {
@@ -1332,6 +1361,7 @@ mod natlabb_cli {
             Command::Azure { cmd } => azure(cmd),
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
+            Command::Kubectl { file, cluster, args } => kubectl(&file, &cluster, args),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),

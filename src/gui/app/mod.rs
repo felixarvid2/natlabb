@@ -40,6 +40,8 @@ mod container_feat;
 mod direct;
 #[path = "../features.rs"]
 mod features;
+#[path = "../k8s_feat.rs"]
+mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
 mod kommandorad_feat;
 #[path = "../live_feat.rs"]
@@ -155,6 +157,7 @@ impl eframe::App for App {
                     let data_lab = self.journal_key();
                     let info = InspectorInfo {
                         data_lab: &data_lab,
+                        k8s: &self.k8s.status,
                         applied: self.applied.is_some(),
                         status: &self.status,
                         stp: &self.stp,
@@ -223,6 +226,7 @@ impl eframe::App for App {
                     flow: self.pf.cursor.as_ref(),
                     groups,
                 };
+                self.canvas.k8s_pods = self.k8s.pods(&self.topo);
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
             });
 
@@ -263,6 +267,8 @@ impl eframe::App for App {
         self.az_help_window(&ctx);
         self.az_window(&ctx);
         self.ct_windows(&ctx);
+        self.k8s_tick(&ctx);
+        self.k8s_window(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);

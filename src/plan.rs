@@ -21,6 +21,7 @@ use crate::fileserver;
 use crate::frr;
 use crate::ids;
 use crate::ipsec;
+use crate::k8s;
 use crate::ldap;
 use crate::lldp;
 use crate::mail;
@@ -718,7 +719,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t
         .nodes
         .iter()
-        .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id))
+        .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id) && k8s::of(n).is_none())
     {
         c.push(cmd_v(container::pull_argv(
             n.container.engine,
@@ -727,6 +728,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.push(cmd_v(container::run_argv(n, opts.mark.as_deref())));
     }
     steps.extend(step("Containrar", c));
+    steps.extend(step("Kubernetes-noder", k8s_up(t, opts, sel)));
 
     // Namnrymder
     let mut c = Vec::new();
@@ -2049,6 +2051,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggsändare", c));
+    steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
     Plan {
         steps,
@@ -2057,6 +2060,75 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 }
 
 /// Speglingen på de switchar `sel` pekar ut, och lyssnarportarna bakom den.
+/// Kubernetes-noderna: avbilderna hämtas och sparas, och noderna startas.
+fn k8s_up(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for name in k8s::cluster_names(t) {
+        let nodes: Vec<&Node> = k8s::members(t, &name).filter(|n| sel.node(n.id)).collect();
+        let Some(first) = nodes.first() else { continue };
+        let cluster = k8s::cluster(t, &name);
+        let Some(version) = cluster.version() else {
+            continue;
+        };
+        let engine = first.container.engine;
+        let images = k8s::cluster_images(&cluster);
+        for image in std::iter::once(version.k3s).chain(images.iter().map(String::as_str)) {
+            c.push(cmd_v(container::pull_argv(engine, image)));
+        }
+        c.push(cmd_v(k8s::images_argv(
+            engine,
+            &name,
+            k8s::need_mb(t, &name),
+            &images,
+        )));
+        for n in nodes {
+            if let Some(spec) = k8s::run_spec(t, n, opts.mark.as_deref()) {
+                c.push(cmd_v(k8s::fresh_argv(&spec.name)));
+                c.push(cmd_v(spec.argv()));
+            }
+        }
+    }
+    c
+}
+
+/// Klustrens appar. Vid en ändring läses nya avbilder in i de noder som redan
+/// kör, och manifestet skrivs om.
+fn k8s_apps(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for name in k8s::cluster_names(t) {
+        let Some(server) = k8s::server(t, &name) else {
+            continue;
+        };
+        let changed = sel.apps.contains(&name);
+        if !sel.node(server.id) && !changed {
+            continue;
+        }
+        let cluster = k8s::cluster(t, &name);
+        let engine = server.container.engine;
+        let kept: Vec<&Node> = k8s::members(t, &name)
+            .filter(|n| !sel.node(n.id) && t.is_here(n.id))
+            .collect();
+        if changed && !kept.is_empty() {
+            let images = k8s::cluster_images(&cluster);
+            for image in &images {
+                c.push(cmd_v(container::pull_argv(engine, image)));
+            }
+            c.push(cmd_v(k8s::images_argv(engine, &name, 0, &images)));
+            c.extend(
+                kept.iter()
+                    .map(|n| cmd_v(k8s::import_argv(engine, n.container_name()))),
+            );
+        }
+        c.push(cmd_v(k8s::apply_argv(
+            engine,
+            server.container_name(),
+            k8s::members(t, &name).count(),
+            &k8s::manifest(&cluster),
+        )));
+    }
+    c
+}
+
 fn span_up(t: &Topology, sel: &Sel) -> Vec<Cmd> {
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.mirrors(n.id)) {
@@ -2594,6 +2666,8 @@ struct Sel {
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
     mlag: bool,
+    /// Kubernetes-kluster vars appar ska skrivas om (noderna kör vidare).
+    apps: HashSet<String>,
     /// Switchar vars DHCP snooping byggs om (`None` = alla).
     snoop: Option<HashSet<NodeId>>,
     /// Switchar vars portspegling byggs om (`None` = alla).
@@ -2627,6 +2701,7 @@ impl Sel {
             vrrp: HashSet::new(),
             pppoe: HashSet::new(),
             wifi: true,
+            apps: HashSet::new(),
         }
     }
     /// Urvalet inskränkt till noderna på datorn delplanen gäller och kablarna
@@ -2667,6 +2742,7 @@ impl Sel {
             lldp: nodes(&self.lldp),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
+            apps: self.apps.clone(),
             pppoe: nodes(&self.pppoe),
             snoop: chosen(&self.snoop),
             span: chosen(&self.span),
@@ -2786,6 +2862,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dn.insert(n.id);
         }
     }
+    let (apps_changed, forget) = k8s_diff(old, new, &mut dn);
     // Regler och länktabeller försvinner med gränssnitten: en nod med dem
     // byggs om när någon av dess kablar ändras.
     for n in new
@@ -3152,6 +3229,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             wifi: wifi_changed,
+            apps: HashSet::new(),
         },
     );
     // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
@@ -3213,6 +3291,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
             wifi: wifi_changed,
+            apps: apps_changed,
         },
     );
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
@@ -3254,6 +3333,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             vrrp: vrrp_changed,
             pppoe: pppoe_changed,
             wifi: wifi_changed,
+            apps: k8s::cluster_names(old).into_iter().collect(),
         },
     )
     .steps;
@@ -3263,6 +3343,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
     let mut steps = down.steps;
+    steps.extend(step("Kubernetes: glöm noder", forget));
     steps.extend(up.steps);
     steps.extend(step("ARP-tabeller", stale_neighbours));
     // Före rivningen: saknas något har ingenting ändrats.
@@ -3274,6 +3355,47 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     p.steps.extend(step(NETEM_STEP, changes));
     p.steps.extend(step(QOS_STEP, queues));
     p
+}
+
+/// Kubernetes vid en ändring. Noder vars start ändrats läggs i `dn`, och byggs
+/// servern om byggs hela klustret om. Ger klustren vars appar ska skrivas om och
+/// kommandona som glömmer borttagna eller ombyggda agenter.
+fn k8s_diff(old: &Topology, new: &Topology, dn: &mut HashSet<NodeId>) -> (HashSet<String>, Vec<Cmd>) {
+    let (old_t, new_t) = (bond::logical(old), bond::logical(new));
+    let mut apps = HashSet::new();
+    let mut forget = Vec::new();
+    for name in k8s::cluster_names(&new_t) {
+        for n in k8s::members(&new_t, &name) {
+            let before = old_t.node(n.id).and_then(|o| k8s::run_spec(&old_t, o, None));
+            if before != k8s::run_spec(&new_t, n, None) {
+                dn.insert(n.id);
+            }
+        }
+        let Some(server) = k8s::server(&new_t, &name) else {
+            continue;
+        };
+        if dn.contains(&server.id) {
+            dn.extend(k8s::members(&new_t, &name).map(|n| n.id));
+            continue;
+        }
+        let (a, b) = (k8s::cluster(&old_t, &name), k8s::cluster(&new_t, &name));
+        let gone: Vec<String> = k8s::members(&old_t, &name)
+            .filter(|n| dn.contains(&n.id) || new_t.node(n.id).is_none_or(|x| k8s::of(x) != k8s::of(n)))
+            .map(|n| k8s::node_name(&n.name))
+            .collect();
+        let added = k8s::members(&new_t, &name).any(|n| dn.contains(&n.id));
+        if !gone.is_empty() {
+            forget.push(ign(cmd_v(k8s::forget_argv(
+                server.container.engine,
+                server.container_name(),
+                &gone,
+            ))));
+        }
+        if added || !gone.is_empty() || k8s::manifest(&a) != k8s::manifest(&b) {
+            apps.insert(name);
+        }
+    }
+    (apps, forget)
 }
 
 /// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.
@@ -3754,6 +3876,13 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         .map(|n| ign(cmd_v(container::rm_argv(n.container.engine, n.container_name()))))
         .collect();
     steps.extend(step("Containrar", c));
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| k8s::of(n).is_some() && dirty(n.id))
+        .map(|n| ign(cmd_v(k8s::clean_argv(n.container_name()))))
+        .collect();
+    steps.extend(step("Kubernetes-data", c));
 
     // Bondet tas bort före sina kablar. I en namnrymd som tas bort försvinner
     // det av sig självt; en containers namnrymd lever kvar.
@@ -3986,6 +4115,19 @@ const SECRET_SCRIPTS: [&str; 14] = [
 /// Byter ut argumenten efter katalogen för skripten i `SECRET_SCRIPTS`, så att
 /// hemligheterna inte syns i förhandsgranskningen eller loggen.
 fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
+    if argv.iter().any(|a| a.starts_with("--token=")) {
+        return argv
+            .iter()
+            .map(|a| {
+                if a.starts_with("--token=") {
+                    "--token=<dolt>".to_string()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+    }
     let name = argv
         .windows(2)
         .position(|w| w[0] != "-c" && SECRET_SCRIPTS.contains(&w[1].as_str()));
