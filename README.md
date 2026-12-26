@@ -1191,9 +1191,16 @@ En router (eller en dator eller värd med egen namnrymd) kan ha flera internetl�
 
 **Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). Har länken en IPv6-gateway provas IPv6 för sig (eget provmål), och de två familjerna byter länk oberoende av varandra; en länk måste alltid ha en IPv4-gateway, och en länklokal IPv6-gateway kräver ett eget provmål. Vid lastdelning väljs länk efter adresser och portar (`fib_multipath_hash_policy=1`). Ange ingen vanlig gateway eller WAN-NAT samtidigt.
 
-**Regler** väljer nästa hopp efter källa, mål, protokoll, port och inkommande gränssnitt, mot en internetlänk eller en egen adress. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0` så att vanliga rutter fortfarande gäller. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
+**Regler** provas uppifrån och väljer efter källa, mål, protokoll, mål- och källport (även intervall), DSCP och inkommande gränssnitt. En regel kan ha ett namn, stängas av, och göra ett av tre: skicka till **nästa hopp** (en internetlänk eller en egen adress), **vanlig routing** (ett undantag: inga senare regler gäller) eller **kasta**. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0`, så nästa hopp och undantag gäller bara trafik som saknar en mer specifik rutt. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
 
-**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och regler utan port och protokoll; den räknar inte på hälsokontrollen. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
+- **Spåra** (bara en egen adress): routern pingar nästa hopp och låter regeln vila medan det inte svarar. En senare regel får då träffa.
+- **Träffar**: varje regel har en räknare (nft-tabellen `natlabb_policy`) som syns i inspektorn och i ögonblicksbilder. En router räknar det den skickar vidare, en dator det den själv skickar.
+- **Kasta** görs i samma tabell, så den gäller oavsett rutt. Gäller regelns trafik en förbindelse som redan går genom en internetlänk, ligger den kvar tills den börjar om.
+- **DSCP**: `ip rule` i IPv4 kan inte välja på DSCP, så paketen märks först med `meta mark` 4000 + värdet.
+
+Mallen **Policybaserad routing på kontoret** har en snabb och en långsam länk: webben går den snabba, säkerhetskopiorna den långsamma och telnet kastas. Riktigt test i `tests/real_policy.rs`.
+
+**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och reglerna; den räknar inte på hälsokontrollen. Skriv trafiken efter målet (`server tcp/80`) för att pröva regler med protokoll och port; utan den nämner spårningen vilka regler som kan gälla. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
 
 ## Trådlöst nät
 
@@ -1551,6 +1558,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | spineleaf-gateway | Samma med en distribuerad gateway i varje leaf, se [Distribuerad gateway](#distribuerad-gateway). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
+| policyrouting | Kontoret med en snabb och en långsam länk: policyregler väljer efter port och DSCP och kastar telnet |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 | l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
@@ -1876,7 +1884,7 @@ sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
 sudo natlabb port-reset FIL SWITCH PORT  # återställer en port security-port
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
-natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser
+natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser ("server tcp/80" för policyregler)
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den

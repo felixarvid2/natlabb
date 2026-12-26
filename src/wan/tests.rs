@@ -245,3 +245,183 @@ fn ipv6_provas_for_sig_och_lastdelningen_ser_portarna() {
     router_mut(&mut t).ns.wan.as_mut().unwrap().uplinks[0].check6 = String::new();
     assert!(problems(&t).iter().any(|p| p.0 && p.2.contains("länklokal")));
 }
+
+/// Regel `i` i mallens router får de nya fälten.
+fn with_rules(rules: Vec<PolicyRule>) -> Topology {
+    let mut t = template();
+    router_mut(&mut t).ns.policy = rules;
+    t
+}
+
+fn rule(uplink: &str) -> PolicyRule {
+    PolicyRule {
+        src: "192.168.10.0/24".into(),
+        uplink: uplink.into(),
+        ..PolicyRule::default()
+    }
+}
+
+#[test]
+fn nya_falt_ger_selektorer_rakare_marken_och_kast() {
+    let t = with_rules(vec![
+        PolicyRule {
+            proto: "tcp".into(),
+            sport: 1000,
+            sport_to: 2000,
+            port: 80,
+            port_to: 90,
+            ..rule("eth2")
+        },
+        PolicyRule {
+            dscp: Some(46),
+            ..rule("eth2")
+        },
+        PolicyRule {
+            action: RuleAction::Ordinary,
+            dst: "198.51.100.0/24".into(),
+            ..rule("")
+        },
+        PolicyRule {
+            action: RuleAction::Drop,
+            proto: "udp".into(),
+            port: 53,
+            ..rule("")
+        },
+        PolicyRule {
+            enabled: false,
+            dscp: Some(8),
+            ..rule("eth2")
+        },
+    ]);
+    let plan = build_plan(&t, &PlanOptions::default());
+    for c in plan.cmds() {
+        assert!(crate::allow::check(&c.argv).is_ok(), "nekas: {:?}", c.argv);
+    }
+    let cmds = lines(&plan);
+    let has = |s: &str| assert!(cmds.iter().any(|c| c.contains(s)), "saknar {s}: {cmds:#?}");
+    has("ip rule add priority 2000 from 192.168.10.0/24 ipproto tcp sport 1000-2000 dport 80-90 table 2000");
+    has("ip rule add priority 2001 from 192.168.10.0/24 fwmark 4046 table 2001");
+    has("ip rule add priority 2002 from 192.168.10.0/24 to 198.51.100.0/24 table main");
+    has("ip saddr 192.168.10.0/24 ip dscp 46 meta mark set 4046 accept");
+    has("meta l4proto tcp th sport 1000-2000 th dport 80-90 counter accept comment \"regel 1\"");
+    has("meta l4proto udp th dport 53 counter drop comment \"regel 4\"");
+    has("hook forward priority -5");
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| c.contains("priority 2003 ") || c.contains("4008") || c.contains("regel 5"))
+    );
+}
+
+#[test]
+fn sparade_nasta_hopp_provas_av_vakten_aven_utan_lankar() {
+    let mut t = with_rules(vec![PolicyRule {
+        via: "203.0.113.5".into(),
+        track: true,
+        ..rule("")
+    }]);
+    router_mut(&mut t).ns.wan = None;
+    let n = router(&t);
+    let argv = watch_argv(n);
+    assert_eq!(argv.last().unwrap(), "hop,203.0.113.5,2000");
+    let mut full: Vec<String> = ["ip", "netns", "exec", "r1"].map(String::from).to_vec();
+    full.extend(argv);
+    assert!(crate::allow::check(&full).is_ok());
+    for bad in ["hop,203.0.113.5,3001", "hop,$(reboot),2000", "hop,203.0.113.5,"] {
+        let mut a = full.clone();
+        *a.last_mut().unwrap() = bad.into();
+        assert!(crate::allow::check(&a).is_err(), "borde nekas: {bad}");
+    }
+    let s = parse_status("eth1 up -\nregel 2000:2002 down\n--- logg ---\n");
+    assert_eq!(s.uplinks.len(), 1);
+    assert_eq!(s.rules, vec![(2000, false), (2002, false)]);
+}
+
+#[test]
+fn raknarna_tolkas_och_summeras_per_regel() {
+    let out = "meta nfproto ipv4 counter packets 3 bytes 180 accept comment \"regel 1\"\n\
+               meta nfproto ipv6 counter packets 2 bytes 100 accept comment \"regel 1\"\n\
+               ip dscp ef counter packets 0 bytes 0 drop comment \"regel 3\"\n";
+    assert_eq!(policy::parse_counters(out), vec![(1, 5, 280), (3, 0, 0)]);
+}
+
+#[test]
+fn skuggade_regler_och_orimliga_nasta_hopp_sags() {
+    let t = with_rules(vec![
+        PolicyRule {
+            via: "203.0.113.1".into(),
+            ..rule("")
+        },
+        PolicyRule {
+            action: RuleAction::Drop,
+            proto: "tcp".into(),
+            port: 23,
+            ..rule("")
+        },
+        PolicyRule {
+            via: "203.0.113.2".into(),
+            ..rule("")
+        },
+        PolicyRule {
+            via: "10.9.9.9".into(),
+            src: "10.1.0.0/16".into(),
+            ..rule("")
+        },
+    ]);
+    let all = problems(&t);
+    let has = |error: bool, s: &str| {
+        assert!(
+            all.iter().any(|p| p.0 == error && p.2.contains(s)),
+            "{s}: {all:?}"
+        );
+    };
+    has(false, "Regel 2 i `r1` används aldrig: regel 1");
+    has(true, "routerns egen adress");
+    has(false, "10.9.9.9 ligger inte på något anslutet nät");
+    assert!(
+        !all.iter().any(|p| p.2.contains("Regel 4 i `r1` används aldrig")),
+        "{all:?}"
+    );
+    // En spårad regel får ha en reserv efter sig.
+    let mut t = t;
+    router_mut(&mut t).ns.policy[0].track = true;
+    assert!(
+        !problems(&t)
+            .iter()
+            .any(|p| p.2.contains("Regel 3 i `r1` används aldrig"))
+    );
+}
+
+#[test]
+fn vagsparningen_foljer_port_och_sager_annars_vad_som_kan_galla() {
+    let t = template();
+    let id = |name: &str| t.nodes.iter().find(|n| n.name == name).unwrap().id;
+    let via = |to: &str| {
+        let tr = crate::pathtrace::trace(&t, id("pc1"), to, None).unwrap();
+        let nodes: Vec<_> = tr.hops.iter().map(|h| h.node).collect();
+        let notes: Vec<String> = tr.findings.iter().map(|f| f.message.clone()).collect();
+        (nodes, notes)
+    };
+    let (nodes, notes) = via("198.51.100.10 tcp/8080");
+    assert!(nodes.contains(&id("isp2")), "{notes:?}");
+    assert!(!notes.iter().any(|m| m.contains("kan gälla")), "{notes:?}");
+    let (nodes, notes) = via("198.51.100.10 tcp/80");
+    assert!(
+        nodes.contains(&id("isp1")) && !nodes.contains(&id("isp2")),
+        "{notes:?}"
+    );
+    let (_, notes) = via("198.51.100.10");
+    assert!(
+        notes.iter().any(|m| m.contains("Policyregel 1 i r1 kan gälla")),
+        "{notes:?}"
+    );
+    let mut t2 = t.clone();
+    let r = &mut router_mut(&mut t2).ns.policy[0];
+    r.action = RuleAction::Drop;
+    r.uplink.clear();
+    let tr = crate::pathtrace::trace(&t2, id("pc1"), "server tcp/8080", None).unwrap();
+    assert!(
+        matches!(tr.outcome, crate::pathtrace::Outcome::Stopped { at } if at == id("r1")),
+        "{tr:?}"
+    );
+}

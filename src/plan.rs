@@ -1636,6 +1636,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         for a in wan::plan_argv(n, &addrs) {
             c.push(in_ns_v(n.netns(), a));
         }
+        if let Some((a, needed)) = wan::policy::nft_argv(n) {
+            let cmd = in_ns_v(n.netns(), a);
+            // Utan DSCP och kastregler är tabellen bara räknare.
+            c.push(if needed { cmd } else { ign(cmd) });
+        }
         let watch = wan::watch_argv(n);
         if !watch.is_empty() {
             c.push(in_ns_v(n.netns(), watch));

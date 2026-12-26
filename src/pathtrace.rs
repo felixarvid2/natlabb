@@ -898,6 +898,8 @@ struct VpnLink {
 
 struct Ctx<'a> {
     t: &'a Topology,
+    /// Protokollet och porten, för policyreglerna.
+    flow: Option<crate::wan::policy::Flow>,
     live: Option<&'a LiveState>,
     ifs: Vec<If3>,
     segs: Vec<L2Segment>,
@@ -934,6 +936,7 @@ impl<'a> Ctx<'a> {
         vpns.extend(ipsec_links(t, &ifs));
         let mut c = Ctx {
             t,
+            flow: None,
             live,
             ifs,
             segs,
@@ -2543,13 +2546,58 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .filter(|r| r.vrf == table && contains(r.net, r.len, target))
                 .max_by_key(|r| (r.len, r.connected));
-            // En regel går före standardrutten, men inte före andra rutter.
-            let ruled = self
-                .t
-                .node(cur)
-                .filter(|_| w.vrf.is_empty() && best.is_none_or(|r| r.len == 0))
-                .and_then(|n| crate::wan::matching(n, w.src_now, dst, &in_name))
-                .and_then(|(via, table)| {
+            // En regel går före standardrutten, men inte före andra rutter. En
+            // kastregel gäller oavsett rutt.
+            let decision = self.t.node(cur).filter(|_| w.vrf.is_empty()).map(|n| {
+                let p = crate::wan::policy::Packet {
+                    src: w.src_now,
+                    dst,
+                    iif: &in_name,
+                    flow: self.flow,
+                    reply: ret,
+                };
+                (crate::wan::policy::decide(n, &p), n.ns.forwarding)
+            });
+            if let Some((d, _)) = &decision
+                && !d.could.is_empty()
+            {
+                let numbers: Vec<String> = d.could.iter().map(usize::to_string).collect();
+                w.findings.push(finding(
+                    Certainty::Hypothesis,
+                    Problem::Other,
+                    Some(cur),
+                    format!(
+                        "Policyregel {} i {} kan gälla i stället, beroende på port eller DSCP. Ange trafiken \
+                         efter målet, t.ex. `tcp/80`.",
+                        numbers.join(", "),
+                        self.name(cur)
+                    ),
+                ));
+            }
+            if let Some((d, forwarding)) = &decision
+                && let Some((nr, crate::wan::RuleAction::Drop, ..)) = d.rule
+                && *forwarding != in_name.is_empty()
+            {
+                let message = format!("{} kastar paketet: policyregel {nr} säger kasta.", self.name(cur));
+                w.findings.push(verified(Problem::Firewall, Some(cur), message));
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: format!("regel {nr}: kasta"),
+                    nat: nat.clone(),
+                    firewall: fw.clone(),
+                    tunnel: decap.clone(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            let ruled = decision
+                .filter(|_| best.is_none_or(|r| r.len == 0))
+                .and_then(|(d, _)| d.rule)
+                .and_then(|(_, _, via, table)| {
+                    let via = via?;
                     let egress = self
                         .node_ifs(cur)
                         .into_iter()
@@ -4090,6 +4138,8 @@ fn trace_with(
     live: Option<&LiveState>,
     established: bool,
 ) -> Result<Trace> {
+    // `mål tcp/80` säger vilken trafik som spåras.
+    let (to, flow) = crate::wan::policy::split_flow(to);
     // Varje bond är en enda kabel.
     let logical = crate::bond::logical(t);
     let t: &Topology = &logical;
@@ -4105,7 +4155,8 @@ fn trace_with(
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let mut dst: IpAddr = to_ip.parse()?;
     let mut to_ip = to_ip;
-    let ctx = Ctx::new(t, live);
+    let mut ctx = Ctx::new(t, live);
+    ctx.flow = flow;
     // En dator med bara IPv6 når en server med bara IPv4 på namn: DNS64 ger
     // adressen i NAT64-prefixet.
     if to.trim().parse::<IpAddr>().is_err()

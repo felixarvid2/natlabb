@@ -343,3 +343,8 @@ table inet nordvik {\n  chain forward {\n    type filter hook forward priority 0
 --- logg ---
 --- logg ---
 Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.
+## Policyroutingens nft-skript (src/wan/policy.rs) och vaktens rader.
+  chain regler {{\n    type filter hook {hook} priority -5; policy accept;\n
+    {} counter {verdict} comment "regel {}"\n
+regel {} {}
+Policy based routing rules (ip rule), tried in order: choose the next hop for some traffic, exempt it or drop it. Next hop rules only apply to traffic without a more specific route. Hit counters show per rule. The template policyrouting shows it. Replaces the list

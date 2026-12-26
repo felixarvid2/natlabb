@@ -944,7 +944,12 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
     need_ns(ctx, "ip rule")?;
     let bad = || "den här formen av ip rule är inte tillåten".to_string();
     let number = |v: &str, range: std::ops::Range<u32>| v.parse::<u32>().is_ok_and(|n| range.contains(&n));
-    let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_RULES as u32;
+    let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_TABLES;
+    let marks = crate::wan::policy::DSCP_MARK..crate::wan::policy::DSCP_MARK + 64;
+    let ports = |v: &str| {
+        let (a, b) = v.split_once('-').unwrap_or((v, v));
+        number(a, 1..65536) && number(b, 1..65536) && a.parse::<u32>().ok() <= b.parse::<u32>().ok()
+    };
     let uplink = crate::wan::UPLINK_TABLE..crate::wan::UPLINK_TABLE + crate::wan::MAX_UPLINKS as u32;
     if rest.len() % 2 != 0 {
         return Err(bad());
@@ -962,9 +967,9 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
                 ip.parse::<std::net::IpAddr>().is_ok() && len.is_none_or(|l| number(l, 0..129))
             }
             "iif" => crate::frr::iface_name_ok(value),
-            "fwmark" => number(value, uplink.clone()),
+            "fwmark" => number(value, uplink.clone()) || number(value, marks.clone()),
             "ipproto" => matches!(value, "tcp" | "udp" | "icmp" | "ipv6-icmp"),
-            "dport" => number(value, 1..65536),
+            "sport" | "dport" => ports(value),
             "table" => {
                 table = value == "main" || number(value, policy.clone()) || number(value, uplink.clone());
                 table
