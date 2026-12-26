@@ -1327,10 +1327,14 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
   ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.
   Liveinfo, vägspårning, paketflödets inkapsling, kommandoraden, mallarna `gre` och `dmvpn` och riktigt test som visar genvägen.
-- [ ] (claimed: claude) Segment Routing (SR-MPLS).
+- [x] Segment Routing (SR-MPLS).
   OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
   (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.
   Mall `segmentrouting` och riktigt test. SRv6 bara om FRR i Ubuntu 24.04 klarar det.
+  Klart: `src/sr.rs`, valet LDP eller Segment Routing i MPLS (OSPF eller IS-IS), SR-policyer med `pathd` för VPN-rutter,
+  statiska nät och binding-SID, etikettstacken i vägspårning och paketflöde, liveinfo, kommandoraden och mallen
+  `segmentrouting`. Gränser: ingen TI-LFA (FRR räknar ut reservvägen men kärnan använder den inte, mätt i VM), ingen
+  SRv6 (`isisd` i FRR 8.4 saknar det), bara IPv4. Riktigt test `tests/real_sr.rs` kört i VM.
 - [ ] (claimed: claude) Trafikgenerator.
   Webbtrafik, samtal, nedladdningar, DNS och säkerhetskopiering samtidigt mellan labbets egna enheter, med profiler (kontor,
   skola, hemma, eget), start och stopp, taktgräns och mätvärden per ström: takt, svarstid, förlust, jitter och

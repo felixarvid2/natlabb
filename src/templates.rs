@@ -193,6 +193,12 @@ pub fn all() -> Vec<Template> {
             build: l3vpn,
         },
         Template {
+            id: "segmentrouting",
+            title: "Segment Routing med L3VPN",
+            description: "Operatörsnät med två vägar och OSPF med Segment Routing i stället för LDP. En SR-policy skickar den ena kunden den längre vägen. Kräver paketet frr.",
+            build: segment_routing,
+        },
+        Template {
             id: "spineleaf-gateway",
             title: "EVPN med distribuerad gateway",
             description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
@@ -785,6 +791,119 @@ fn l3vpn() -> Topology {
                PE-routrarna och samma adresser (10.1.1.0/24 och 10.1.2.0/24). Starta nätet, vänta tills LDP- \
                och VPN-rutterna syns och kör ping 10.1.2.10 från roda1: paketet når roda2, inte bla2. \
                Paketflödet visar etiketterna. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Operatörsnät med en kort väg (p1) och en lång (p2 och p3) mellan pe1 och
+/// pe2, Segment Routing, L3VPN för roda och bla, och en SR-policy i var
+/// riktning som skickar bla den långa vägen.
+fn segment_routing() -> Topology {
+    let mut t = Topology::default();
+    let pe1 = node(&mut t, NodeKind::Router, "pe1", [220.0, 220.0]);
+    let p1 = node(&mut t, NodeKind::Router, "p1", [400.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Router, "p2", [320.0, 340.0]);
+    let p3 = node(&mut t, NodeKind::Router, "p3", [480.0, 340.0]);
+    let pe2 = node(&mut t, NodeKind::Router, "pe2", [580.0, 220.0]);
+    for (k, (a, ia, b, ib)) in [
+        (pe1, "eth0", p1, "eth0"),
+        (p1, "eth1", pe2, "eth0"),
+        (pe1, "eth3", p2, "eth0"),
+        (p2, "eth1", p3, "eth0"),
+        (p3, "eth1", pe2, "eth3"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(&format!("10.0.{}.1/30", k + 1)));
+        set(&mut t, l, b, ib, Some(&format!("10.0.{}.2/30", k + 1)));
+        // Plats för flera etiketter utan att kundens paket på 1500 byte delas.
+        end(&mut t, l, a).mtu = Some(1516);
+        end(&mut t, l, b).mtu = Some(1516);
+    }
+    let customers = [
+        ("roda1", pe1, "eth1", "roda", 1, [60.0, 120.0]),
+        ("bla1", pe1, "eth2", "bla", 1, [60.0, 340.0]),
+        ("roda2", pe2, "eth1", "roda", 2, [740.0, 120.0]),
+        ("bla2", pe2, "eth2", "bla", 2, [740.0, 340.0]),
+    ];
+    for (name, pe, port, vrf, site, pos) in customers {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(pc, pe);
+        set(&mut t, l, pc, "eth0", Some(&format!("10.1.{site}.10/24")));
+        set(&mut t, l, pe, port, Some(&format!("10.1.{site}.1/24")));
+        end(&mut t, l, pe).vrf = vrf.into();
+        t.node_mut(pc).unwrap().ns.gateway = format!("10.1.{site}.1");
+    }
+    let core: [(NodeId, u8, &[&str]); 5] = [
+        (pe1, 1, &["eth0", "eth3"]),
+        (p1, 2, &["eth0", "eth1"]),
+        (p2, 3, &["eth0", "eth1"]),
+        (p3, 4, &["eth0", "eth1"]),
+        (pe2, 5, &["eth0", "eth3"]),
+    ];
+    for (id, index, ifaces) in core {
+        let peer = match id {
+            x if x == pe1 => Some(("10.255.0.5", "pe2", ["p2", "p3", "pe2"])),
+            x if x == pe2 => Some(("10.255.0.1", "pe1", ["p3", "p2", "pe1"])),
+            _ => None,
+        };
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        if peer.is_some() {
+            crate::vrf::set_names(n, &["roda".into(), "bla".into()]);
+        }
+        n.ns.routing.ospf = Some(crate::frr::Ospf {
+            ifaces: ifaces
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: (*i).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            hello: 1,
+            ..Default::default()
+        });
+        let vpn = |vrf: &str, nr: u8| crate::mpls::L3Vrf {
+            vrf: vrf.into(),
+            rd: format!("65000:{nr}"),
+            ..Default::default()
+        };
+        let policies = peer.map_or_else(Vec::new, |(_, end, path)| {
+            vec![crate::sr::SrPolicy {
+                name: "bakvagen".into(),
+                endpoint: end.into(),
+                color: 1,
+                segments: path.map(String::from).to_vec(),
+                vrfs: vec!["bla".into()],
+                bsid: 5000,
+                ..Default::default()
+            }]
+        });
+        n.ns.routing.mpls = Some(crate::mpls::Mpls {
+            loopback: format!("10.255.0.{index}"),
+            ifaces: ifaces.iter().map(|i| (*i).into()).collect(),
+            peers: peer.iter().map(|p| p.0.to_string()).collect(),
+            vrfs: match peer {
+                Some(_) => vec![vpn("roda", 1), vpn("bla", 2)],
+                None => Vec::new(),
+            },
+            sr: Some(crate::sr::Sr {
+                index: index.into(),
+                policies,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    t.name = "Segment Routing med L3VPN".into();
+    t.notes = "pe1, p1, p2, p3 och pe2 är operatörens nät med OSPF och Segment Routing: etiketterna är 16000 \
+               plus routerns index (p3 = 16004, pe2 = 16005). Kunderna roda och bla har var sin VRF. roda går \
+               den kortaste vägen genom p1. bla går den längre vägen genom p2 och p3, för SR-policyn bakvagen \
+               i pe1 och pe2 gäller bla:s VPN-rutter. Starta nätet, vänta en halv minut och kör traceroute \
+               10.1.2.10 från roda1 och bla1, eller titta i Paketflöde på etikettstacken. Se policyn och \
+               nod-SID:en i pe1:s inspektor. Kräver paketet frr."
         .into();
     t
 }
@@ -2332,6 +2451,7 @@ mod tests {
                 "multicast",
                 "spineleaf",
                 "l3vpn",
+                "segmentrouting",
                 "spineleaf-gateway",
                 "nat64",
                 "vrrp",

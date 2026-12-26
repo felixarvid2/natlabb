@@ -293,6 +293,9 @@ fn routing(t: &Topology, n: &Node, out: &mut Vec<String>) {
         if o.default_originate {
             out.push(" default-information originate".into());
         }
+        if crate::sr::of(n).is_some() {
+            out.push(" segment-routing mpls".into());
+        }
         out.push("!".into());
     }
     if let Some(b) = &n.ns.routing.bgp {

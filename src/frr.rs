@@ -49,8 +49,8 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 10] = [
-    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd",
+pub const DAEMONS: [&str; 12] = [
+    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd", "pathd", "staticd",
 ];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
@@ -498,6 +498,14 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
     if !vrf.is_empty() && crate::mpls::exports(n, vrf) {
         out.push_str(" redistribute bgp\n");
     }
+    if vrf.is_empty() {
+        let area = o.ifaces.iter().find_map(|i| area_of(&i.area));
+        out.push_str(&crate::sr::ospf_lines(
+            t,
+            n,
+            area.unwrap_or(Ipv4Addr::UNSPECIFIED),
+        ));
+    }
     out.push_str("exit\n");
     out
 }
@@ -775,7 +783,7 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if instances.iter().any(|i| i.2.is_some()) {
         out.push(("bgpd", bgpd_conf(t, n)));
-    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n).or_else(|| crate::mpls::bgpd_conf(n)) {
+    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n).or_else(|| crate::mpls::bgpd_conf(t, n)) {
         out.push(("bgpd", conf));
     }
     if let Some(r) = &n.ns.routing.rip {
@@ -795,6 +803,12 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if let Some(conf) = crate::mpls::ldpd_conf(t, n) {
         out.push(("ldpd", conf));
+    }
+    if let Some(conf) = crate::sr::pathd_conf(t, n) {
+        out.push(("pathd", conf));
+    }
+    if let Some(conf) = crate::sr::staticd_conf(t, n) {
+        out.push(("staticd", conf));
     }
     out
 }
@@ -859,17 +873,17 @@ if [ ! -x "$bin/zebra" ]; then
     echo "Nätlabb: FRR är inte installerat, ingen dynamisk routing startas" | tee -a "$d/error.log" >&2
     exit 0
 fi
-# Saknas pimd startas resten ändå.
-if [ ! -x "$bin/pimd" ]; then
-    for x in "$@"; do
-        shift
-        if [ "$x" = pimd ]; then
-            echo "Nätlabb: pimd saknas, ingen PIM startas" | tee -a "$d/error.log" >&2
-        else
-            set -- "$@" "$x"
-        fi
-    done
-fi
+# Saknas pimd eller pathd startas resten ändå.
+for x in "$@"; do
+    shift
+    if [ "$x" = pimd ] && [ ! -x "$bin/pimd" ]; then
+        echo "Nätlabb: pimd saknas, ingen PIM startas" | tee -a "$d/error.log" >&2
+    elif [ "$x" = pathd ] && [ ! -x "$bin/pathd" ]; then
+        echo "Nätlabb: pathd saknas, ingen SR-policy startas" | tee -a "$d/error.log" >&2
+    else
+        set -- "$@" "$x"
+    fi
+done
 # Saknas en demon startas inte heller de andra.
 for x in "$@"; do
     if [ ! -x "$bin/$x" ]; then
@@ -894,6 +908,40 @@ manager() {
     mount --bind "$d" /etc/frr
     "$bin/mgmtd" -d -i "$d/mgmtd.pid" --vty_socket "$d" -P 0 --log "file:$d/mgmtd.log" </dev/null >>"$d/error.log" 2>&1
 }
+# FRR 8.4 uppdaterar inte en SR-policy när vägen till dess första segment byts,
+# och en färgad BGP-rutt kan bli kvar som oåtkomlig. Ändras IGP:ns etiketter
+# och står de sedan stilla läggs policyerna om.
+srwatch() {
+    applied=
+    prev=
+    while sleep 2; do
+        pkill -0 -F "$d/pathd.pid" pathd 2>/dev/null || exit 0
+        now=$(ip -f mpls route show proto ospf; ip -f mpls route show proto isis)
+        if [ -n "$now" ] && [ "$now" != "$applied" ] && [ "$now" = "$prev" ]; then
+            grep "^  policy color " "$d/pathd.conf" | while read -r _ _ color _ end; do
+                vtysh --vty_socket "$d" -c "configure terminal" -c segment-routing \
+                    -c traffic-eng -c "no policy color $color endpoint $end" || true
+            done
+            sleep 1
+            # En rad i taget: FRR 10:s pathd kraschar om en ny policy och dess
+            # namn kommer i samma ändring, som med `vtysh -f`.
+            set -- -c "configure terminal"
+            while IFS= read -r line; do
+                set -- "$@" -c "$line"
+            done < "$d/pathd.conf"
+            vtysh --vty_socket "$d" "$@" || true
+            # FRR 10 låter en redan installerad färgad BGP-rutt gå förbi
+            # policyn. Sessionerna startas om så att den läggs in på nytt.
+            if [ -x "$bin/mgmtd" ] && grep -q "set sr-te color" "$d/bgpd.conf" 2>/dev/null; then
+                # Först när nätet har hunnit lägga sig: tidigare hjälper det inte.
+                sleep 15
+                vtysh --vty_socket "$d" -c "clear bgp *" || true
+            fi
+            applied=$now
+        fi
+        prev=$now
+    done
+}
 for x in "$@"; do
     conf="-f $d/$x.conf"
     if ! "$bin/$x" --help 2>&1 | grep -q -e --config_file; then
@@ -905,6 +953,12 @@ for x in "$@"; do
         manager
     fi
     "$bin/$x" -d $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
+    if [ "$x" = pathd ]; then
+        [ -f "$d/srwatch.pid" ] && pkill -F "$d/srwatch.pid" sh 2>/dev/null
+        # exec, så att inget skalet sparar håller anroparens rör öppna.
+        (exec </dev/null >/dev/null 2>&1; srwatch) &
+        echo $! > "$d/srwatch.pid"
+    fi
 done
 ' frr "$d" "$bin" "$@"
 "#
@@ -931,6 +985,11 @@ stop() {
         sleep 0.1
     done
 }
+# Vakten som lägger om SR-policyerna går före pathd.
+if [ -f "$d/srwatch.pid" ]; then
+    pkill -F "$d/srwatch.pid" sh || true
+    rm -f "$d/srwatch.pid"
+fi
 for f in "$d"/*.pid; do
     x="${f##*/}"
     x="${x%.pid}"
@@ -1363,6 +1422,7 @@ fn protocols(daemons: &[&str]) -> String {
             "ripd" => Some("RIP"),
             "ripngd" => Some("RIPng"),
             "isisd" => Some("IS-IS"),
+            "pathd" => Some("SR-TE"),
             _ => None,
         })
         .collect::<Vec<_>>()

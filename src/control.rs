@@ -2281,6 +2281,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 {
                     bail!("mpls.vrfs behöver rd (och rt) skrivna som 65000:1.");
                 }
+                if let Some(sr) = &m.sr
+                    && sr.policies.iter().any(|p| !crate::sr::name_ok(&p.name))
+                {
+                    bail!("mpls.sr.policies behöver namn med bokstäver, siffror, - eller _.");
+                }
             }
             if let Some(b) = bfd {
                 if !t.node(id).unwrap().creates_netns() {

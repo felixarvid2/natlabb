@@ -503,10 +503,21 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             }
         }
         if !s.missing
-            && crate::frr::runs(t, n, "ldpd")
-            && let Ok(out) = run(&crate::mpls::show_argv(&n.name))
+            && let Some(argv) = if crate::frr::runs(t, n, "ldpd") {
+                Some(crate::mpls::show_argv(&n.name))
+            } else {
+                crate::sr::of(n).map(|_| crate::sr::show_argv(&n.name))
+            }
+            && let Ok(out) = run(&argv)
         {
             let m = crate::mpls::parse_show(&out);
+            s.mpls.extend(m.policies.iter().map(|p| {
+                let state = if p.active { "uppe" } else { "nere" };
+                format!(
+                    "SR-policy {} mot {} färg {}: {state}",
+                    p.name, p.endpoint, p.color
+                )
+            }));
             s.mpls.extend(
                 m.neighbors
                     .iter()

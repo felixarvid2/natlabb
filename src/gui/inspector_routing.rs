@@ -641,7 +641,7 @@ pub(super) fn live_section(
     type Show = fn(&mut egui::Ui, NodeId, &str);
     // (påslaget, namn, rubrik, demon, kommando, tabell)
     type Protocol = (bool, &'static str, &'static str, &'static str, Vec<String>, Show);
-    let protocols: [Protocol; 10] = [
+    let protocols: [Protocol; 11] = [
         (
             frr::runs(topo, n, "ldpd"),
             tr("MPLS"),
@@ -649,6 +649,15 @@ pub(super) fn live_section(
             "ldpd",
             crate::mpls::show_argv(&n.name),
             super::mpls_ui::live,
+        ),
+        (
+            crate::sr::of(n).is_some() && frr::enabled(n),
+            tr("Segment Routing"),
+            tr("Segment Routing: policyer, nod-SID och LFIB"),
+            "sr",
+            crate::sr::show_argv(&n.name),
+            // Visas med ritningen, se nedan.
+            |_, _, _| {},
         ),
         (
             frr::runs(topo, n, "bfdd"),
@@ -752,6 +761,11 @@ pub(super) fn live_section(
                     // BGP-tabellen visar även ritningens lösenord och regler.
                     Some(o) if o.error.is_none() && daemon == "bgpd" => {
                         bgp_peers(ui, id, &o.text, n);
+                    }
+                    Some(o) if o.error.is_none() && daemon == "sr" => {
+                        let mut state = crate::mpls::parse_show(&o.text);
+                        crate::sr::explain(topo, n, &mut state);
+                        super::mpls_ui::state_tables(ui, id, state);
                     }
                     Some(o) if o.error.is_none() => show(ui, id, &o.text),
                     Some(_) => {
