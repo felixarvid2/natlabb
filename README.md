@@ -1036,6 +1036,27 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Access-listor (ACL)
+
+Tillståndslösa listor på routrar, som på riktig utrustning. De är inte brandväggen: ett paket prövas för sig, så svaren måste också tillåtas (`established` för TCP, `echo-reply` för ping). En lista har ett nummer (1-99 och 1300-1999 standard, 100-199 och 2000-2699 extended) eller ett namn. Raderna prövas i tur och ordning, den första som matchar avgör, och sist finns ett dolt `deny any`. En lista utan rader, eller ett gränssnitt som pekar på en lista som inte finns, släpper igenom allt.
+
+```
+ip access-list extended TILL-WEBB
+ permit tcp 10.60.1.0 0.0.0.255 host 10.60.2.10 eq 80 443
+ deny ip any any log
+interface eth1
+ ip access-group TILL-WEBB out
+```
+
+- Wildcard-mask (även osammanhängande), `host`, `any`, protokoll, portar (`eq`, `neq`, `gt`, `lt`, `range`) för avsändare och mål, `established`, ICMP-typ, `dscp`, `log` och `remark`. Radnummer, `no <nummer>` och `ip access-list resequence`.
+- `in` prövas före NAT och routing, även för paket till routern själv. `out` prövas på vidarebefordrade paket efter källNAT, inte på dem routern själv skickar.
+- Ett nekat paket besvaras med ICMP "administratively prohibited".
+- `show access-lists` och `show ip access-lists` visar träffarna, `clear access-list counters` nollställer dem. Inspektorn redigerar listorna med samma radsyntax.
+- `ip nat inside source list X` översätter bara det listan X tillåter.
+- Vägspårningen, paketflödet och feltestet säger vilken lista och rad som stoppade paketet, också på vägen tillbaka. Cisco-importen tar med listorna. Mallen "Access-listor: bara webben släpps fram" visar ett exempel.
+
+Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Begränsningar: bara IPv4 (`ipv6 access-list` finns inte); om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
 En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`, för IPv6 även `ospf6d` och `ripngd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
@@ -1683,7 +1704,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 - `show` läser det **byggda** nätet. Är inget byggt säger kommandot det; `show running-config` kommer ur ritningen och fungerar ändå. Lösenord visas som `[dold]`. `ping` och `traceroute` körs från enheten (inte från en switch, som saknar adress).
 - `configure` ändrar **ritningen**, med samma kontroller som inspektorn. I fönstret är en konfigurationssession ett ångra-steg (Ctrl+Z), och i läget Bygg direkt byggs ändringen. I skalet sparas filen vid `write memory`; med `--bygg` byggs skillnaden också i nätet. Skalet utgår från att det byggda nätet (om enheten finns) stämmer med filen när det startar. `--yes` godkänner riskfyllda ändringar utan fråga. `--lasning` öppnar kommandoraden för bara läsning.
 - Gränssnitten heter som i Nätlabb (`eth0`, `v-pc1`) men går också att skriva `Gi0/0`, `Fa0/0` eller `e0/0`: `ethN` är `Gi0/N`, övriga portar får de lägsta lediga numren i namnordning. Bond heter `Po1`, `Po2`.
-- Det som inte finns svarar `Stöds inte i Nätlabb`. Bland annat access-listor (Nätlabbs brandvägg håller reda på förbindelser, så en access-lista går inte att översätta troget; `show access-lists` visar brandväggens regler), VLAN-namn, `description`, SVI:er på switchar, `standby`/`vrrp`, VPN och lösenord för kommandoraden. `ip nat inside source list` NAT:ar all trafik ut genom gränssnittet, oavsett listan. Ett spanning tree gäller hela switchen.
+- Det som inte finns svarar `Stöds inte i Nätlabb`. Bland annat VLAN-namn, `description`, SVI:er på switchar, `standby`/`vrrp`, VPN och lösenord för kommandoraden. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
 
 <!-- kommandon: genereras ur src/ios/table.rs; testet ios::tests::readme_tabellen_ar_aktuell kontrollerar -->
 | Kommando | Läge | Enhet | Vad det gör |
@@ -1723,8 +1744,10 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
-| `show access-lists` | >, # | router | Brandväggens regler |
-| `show ip access-lists` | >, # | router | Brandväggens regler |
+| `show access-lists [<name>]` | >, # | router | Access-listorna med träffar |
+| `show ip access-lists [<name>]` | >, # | router | Access-listorna med träffar |
+| `show ip interface [<if>]` | >, # | router | Gränssnitt med access-listor |
+| `clear access-list counters` | # | router | Nollställ träffräknarna |
 | `show standby [brief]` | >, # | router | VRRP-grupperna (virtuell gateway) |
 | `show vrrp [brief]` | >, # | router | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
@@ -1759,6 +1782,19 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip vrf <name>` | config | router | Skapa en VRF |
 | `no vrf definition <name>` | config | router | Ta bort en VRF |
 | `no ip vrf <name>` | config | router | Ta bort en VRF |
+| `access-list <num> {permit\|deny\|remark} <line>` | config | router | En rad i en numrerad access-lista |
+| `no access-list <num>` | config | router | Ta bort en numrerad access-lista |
+| `ip access-list {standard\|extended} <name>` | config | router | Gå in i en namngiven access-lista |
+| `no ip access-list {standard\|extended} <name>` | config | router | Ta bort en access-lista |
+| `ip access-list resequence <name> <num> <num>` | config | router | Numrera om raderna |
+| `permit <line>` | config-nacl | router | Tillåt det som matchar |
+| `deny <line>` | config-nacl | router | Neka det som matchar |
+| `remark <line>` | config-nacl | router | En anmärkning i listan |
+| `<num> {permit\|deny\|remark} <line>` | config-nacl | router | En rad med radnummer |
+| `no <num>` | config-nacl | router | Ta bort en rad |
+| `no {permit\|deny\|remark} <line>` | config-nacl | router | Ta bort raden med det innehållet |
+| `ip access-group <name> {in\|out}` | config-if | router | Lägg en access-lista på gränssnittet |
+| `no ip access-group <name> {in\|out}` | config-if | router | Ta bort access-listan |
 | `ip nat inside source list <name> interface <if> overload` | config | router | NAT ut genom gränssnittet |
 | `no ip nat inside source list <name> interface <if> overload` | config | router | Stäng av NAT |
 | `ip nat inside source static {tcp\|udp} <ip> <num> interface <if> <num>` | config | router | Portvidarebefordran in |

@@ -1601,6 +1601,16 @@ pub struct NsConfig {
     /// `crate::firewall`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub firewall_rules: Vec<FirewallRule>,
+    /// Access-listor, se `crate::acl`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acls: Vec<crate::acl::Acl>,
+    /// Vilken lista som ligger på vilket gränssnitt, in eller ut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acl_bind: Vec<crate::acl::AclBind>,
+    /// Listan som säger vilka källor NAT översätter
+    /// (`ip nat inside source list`). Tom = alla.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nat_list: String,
     /// KällNAT (masquerade) ut genom det här gränssnittet, t.ex. `eth1`.
     /// Tomt = ingen NAT. Se `crate::nat`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1795,6 +1805,9 @@ impl Default for NsConfig {
             nft: String::new(),
             firewall_zones: Vec::new(),
             firewall_rules: Vec::new(),
+            acls: Vec::new(),
+            acl_bind: Vec::new(),
+            nat_list: String::new(),
             nat_iface: String::new(),
             forwards: Vec::new(),
             firewall: false,

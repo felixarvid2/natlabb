@@ -1081,6 +1081,10 @@ impl<'a> Builder<'a> {
 
     /// Byter Ciscos gränssnittsnamn mot Nätlabbs i en rad.
     fn translate(&self, dev: usize, node: NodeId, text: &str) -> String {
+        // Ett listnamn som `Vlan10` är inget gränssnitt.
+        if text.starts_with("ip access-") {
+            return text.to_string();
+        }
         let words: Vec<String> = text
             .split_whitespace()
             .map(|w| {

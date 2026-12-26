@@ -159,7 +159,7 @@ fn forkortningar_fel_och_markor() {
     assert!(c.run("show cdp neighbors").contains("Stöds inte"));
     assert!(c.run("reload").contains("Stöds inte"));
     c.ok("conf t");
-    assert!(c.run("access-list 1 permit any").contains("Stöds inte"));
+    assert!(c.run("crypto isakmp policy 1").contains("Stöds inte"));
     assert!(c.run("username a password b").contains("Stöds inte"));
     assert_eq!(c.run("! en kommentar"), "");
 }
@@ -509,6 +509,7 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::BGP, Mode::Bgp(65001)),
                 (table::mode::RIP, Mode::Rip),
                 (table::mode::DHCP, Mode::Dhcp("eth1".into())),
+                (table::mode::ACL, Mode::Acl("101".into(), true)),
             ]
             .into_iter()
             .find(|(bit, _)| cmd.modes & bit != 0)
@@ -621,4 +622,58 @@ fn brygga_utan_vlan_filter_har_portarna_i_vlan_1() {
     c.ok("en");
     let out = c.run("show vlan brief");
     assert!(out.contains("v-pc1") && out.contains("v-r1"), "{out}");
+}
+
+#[test]
+fn access_listor() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\naccess-list 1 permit 10.0.0.0 0.0.0.255\naccess-list 1 deny any log");
+    c.ok("ip access-list extended WEBB\nremark webben\npermit tcp any host 10.0.1.10 eq www 443\n30 deny ip any any\n15 permit icmp any any echo");
+    assert_eq!(c.s.prompt(&c.t), "r1(config-ext-nacl)#");
+    c.ok("no 30\nno permit icmp any any echo\nexit");
+    assert!(c.run("ip access-list standard WEBB").contains("andra sorten"));
+    assert!(c.run("access-list 500 permit any").contains("listnummer"));
+    assert!(c.run("access-list 101 permit tcp any").contains('%'));
+    c.ok("ip access-list resequence WEBB 100 5\ninterface gi0/0\nip access-group WEBB in\nip access-group 1 out\nno ip access-group 1 out\nexit\nip nat inside source list 1 interface gi0/1 overload\nend");
+    let r = c.t.node(id(&c.t, "r1")).unwrap();
+    let webb = crate::acl::find(r, "WEBB").unwrap();
+    assert_eq!(
+        webb.entries.iter().map(|e| e.line(true)).collect::<Vec<_>>(),
+        ["100 remark webben", "105 permit tcp any host 10.0.1.10 eq 80 443",]
+    );
+    assert_eq!(r.ns.acl_bind.len(), 1);
+    assert_eq!(r.ns.nat_list, "1");
+    let config = running_config(&c.t, r.id);
+    for want in [
+        "access-list 1 permit 10.0.0.0 0.0.0.255",
+        "access-list 1 deny any log",
+        "ip access-list extended WEBB",
+        " 105 permit tcp any host 10.0.1.10 eq 80 443",
+        " ip access-group WEBB in",
+        "ip nat inside source list 1 interface Gi0/1 overload",
+    ] {
+        assert!(config.contains(want), "{want} saknas:\n{config}");
+    }
+    let shown = c.run("show ip interface gi0/0");
+    assert!(
+        shown.contains("Inbound  access list is WEBB") && shown.contains("Outgoing access list is not set"),
+        "{shown}"
+    );
+    // Räknarna kommer ur det byggda nätet.
+    c.built = Some(c.t.clone());
+    c.answer =
+        |_| Ok("table ip natlabb_acl {\n\tcounter c.WEBB.105 {\n\t\tpackets 7 bytes 1\n\t}\n}\n".into());
+    let shown = c.run("show access-lists");
+    assert!(
+        shown.contains("Standard IP access list 1") && shown.contains("eq 80 443 (7 matches)"),
+        "{shown}"
+    );
+    assert_eq!(c.run("show ip access-lists 1").lines().count(), 3);
+    assert_eq!(c.run("clear access-list counters"), "");
+    let reset = c.reads.last().unwrap();
+    assert_eq!(
+        reset.join(" "),
+        "ip netns exec r1 nft reset counters table ip natlabb_acl"
+    );
+    crate::allow::check(reset).unwrap();
 }

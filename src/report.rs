@@ -60,6 +60,7 @@ pub fn html(t: &Topology, created: &str) -> String {
     routing(&mut o, t);
     dhcp(&mut o, t);
     firewalls(&mut o, t);
+    access_lists(&mut o, t);
     services(&mut o, t);
     diagnosis(&mut o, t);
     o.push_str("</body>\n</html>\n");
@@ -1394,6 +1395,38 @@ fn firewalls(o: &mut String, t: &Topology) {
         }
     }
     section(o, tr("Brandväggsregler"), b);
+}
+
+/// Access-listorna och var de ligger. Anmärkningarna är fri text och utelämnas.
+fn access_lists(o: &mut String, t: &Topology) {
+    let mut b = String::new();
+    for n in &t.nodes {
+        if n.ns.acls.is_empty() {
+            continue;
+        }
+        let _ = writeln!(b, "<h3>{}</h3>", esc(&n.name));
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for a in n.ns.acls.iter().filter(|a| crate::acl::name_ok(&a.name)) {
+            let mut on: Vec<String> =
+                n.ns.acl_bind
+                    .iter()
+                    .filter(|x| x.acl == a.name)
+                    .map(|x| format!("{} {}", name(&x.iface).unwrap_or_default(), x.direction()))
+                    .collect();
+            if n.ns.nat_list == a.name {
+                on.push("NAT".into());
+            }
+            for e in a
+                .entries
+                .iter()
+                .filter(|e| e.action != crate::acl::Action::Remark)
+            {
+                rows.push(vec![a.name.clone(), e.line(a.extended), on.join(", ")]);
+            }
+        }
+        table(&mut b, &[tr("Lista"), tr("Rad"), tr("Ligger på")], &rows);
+    }
+    section(o, tr("Access-listor"), b);
 }
 
 /// Uppgifterna om en tjänst som får visas, per slag.

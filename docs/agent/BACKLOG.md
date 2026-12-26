@@ -1312,12 +1312,15 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 "Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
 Ny text översätts till engelska i samma ändring (`lang/en/`).
 
-- [ ] (claimed: claude) Access-listor (ACL).
+- [x] Access-listor (ACL).
   Numrerade och namngivna, standard och extended, tillståndslösa som på riktig utrustning: wildcard-mask, `host`, `any`,
   protokoll, portar (`eq`, `range`, `gt`, `lt`), `established`, ICMP-typ, `log`, anmärkning och det dolda `deny any` sist. En lista
   per gränssnitt och riktning på routrar. Den nekar med ICMP som en router. Träffräknare. Vägspårning, paketflöde och feltest
   säger vilken rad som stoppade paketet. Kommandoraden: `access-list`, `ip access-list`, `ip access-group`, radnummer och
   `show access-lists`. `ip nat inside source list` följer listan. Cisco-importen tar med listorna. Mall och riktigt test.
+  Klart: `src/acl.rs` (nft-tabellen `natlabb_acl`), kommandoraden (`src/ios/acl.rs`), inspektorn, kontrollen, skillnadsbygge,
+  vägspårning/paketflöde/feltest, Cisco-import, MCP, rapport, mall `acl`, `tests/real_acl.rs` (körd i VM). Gränser: bara IPv4
+  (ingen `ipv6 access-list`), tyst kast utan ICMP för `out` när NAT-adressen inte är känd, NAT-listan bara för WAN-gränssnittet.
 - [ ] (claimed: claude) Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
   Reglerna finns redan (`src/wan.rs`). Nytt: källport, portintervall, DSCP, regler som säger "vanlig routing" eller "kasta",
   spårning av nästa hopp och träffräknare. Kommandoraden: `route-map` med `match ip address` och `set ip next-hop`,

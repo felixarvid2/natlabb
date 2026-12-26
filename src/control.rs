@@ -547,6 +547,32 @@ pub enum Edit {
     },
     /// DHCP-servrarna och DHCP-reläet i en nod. Det som är `None` lämnas; ett
     /// relä utan gränssnitt tas bort.
+    /// Skriv om en access-lista (en rad per regel, som i kommandoraden), eller
+    /// ta bort den (`entries` saknas). Se `crate::acl`.
+    SetAcl {
+        device: String,
+        /// Nummer (1-199, 1300-2699) eller namn.
+        name: String,
+        /// Extended eller standard. Numret avgör; för ett namn behövs det.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extended: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entries: Option<Vec<String>>,
+    },
+    /// `ip access-group`: listan på ett gränssnitt i riktningen `in` eller
+    /// `out`. Tom `acl` tar bort den.
+    SetAccessGroup {
+        device: String,
+        iface: String,
+        direction: String,
+        acl: String,
+    },
+    /// `ip nat inside source list`: listan som säger vad NAT översätter.
+    /// Tom = allt.
+    SetNatList {
+        device: String,
+        acl: String,
+    },
     SetDhcp {
         device: String,
         servers: Option<Vec<crate::model::DhcpServer>>,
@@ -1124,6 +1150,99 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let ep = if is_a { &mut l.a } else { &mut l.b };
             ep.iface.native_vlan = (*vlan > 0).then_some(*vlan);
             Ok(format!("Otaggat VLAN på {device} {iface}: {vlan}."))
+        }
+        Edit::SetAcl {
+            device,
+            name,
+            extended,
+            entries,
+        } => {
+            let id = find_ns_node(t, device)?;
+            let name = name.trim();
+            if !crate::acl::name_ok(name) {
+                bail!("\"{name}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
+            }
+            let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+            let at = n.ns.acls.iter().position(|a| a.name == name);
+            let Some(lines) = entries else {
+                let Some(at) = at else {
+                    bail!("Det finns ingen access-lista som heter {name}.");
+                };
+                n.ns.acls.remove(at);
+                return Ok(format!("access-listan {name} borttagen"));
+            };
+            let numbered = crate::acl::number_kind(name)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let extended = match (numbered, extended, at) {
+                (Some(k), Some(e), _) if k != *e => {
+                    bail!("Listnumret {name} är för en annan sorts lista (standard eller extended).")
+                }
+                (Some(k), _, _) => k,
+                (None, Some(e), _) => *e,
+                (None, None, Some(at)) => n.ns.acls[at].extended,
+                (None, None, None) => bail!("Säg om access-listan {name} är standard eller extended."),
+            };
+            let mut list = crate::acl::Acl {
+                name: name.to_string(),
+                extended,
+                entries: Vec::new(),
+            };
+            for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+                let entry =
+                    crate::acl::parse_entry(line, extended).map_err(|e| anyhow!("{}: {e}", line.trim()))?;
+                list.insert(entry).map_err(anyhow::Error::msg)?;
+            }
+            let rows = list.entries.len();
+            match at {
+                Some(at) => n.ns.acls[at] = list,
+                None => n.ns.acls.push(list),
+            }
+            Ok(format!("access-listan {name} har {rows} rader"))
+        }
+        Edit::SetAccessGroup {
+            device,
+            iface,
+            direction,
+            acl,
+        } => {
+            let id = find_ns_node(t, device)?;
+            let out = match direction.as_str() {
+                "in" => false,
+                "out" => true,
+                _ => bail!("Riktningen är in eller out."),
+            };
+            let (iface, acl) = (iface.trim(), acl.trim());
+            if !crate::nat::iface_ok(iface) {
+                bail!("Gränssnittsnamnet \"{iface}\" är ogiltigt.");
+            }
+            if !acl.is_empty() && !crate::acl::name_ok(acl) {
+                bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
+            }
+            let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+            n.ns.acl_bind.retain(|b| !(b.iface == iface && b.out == out));
+            if acl.is_empty() {
+                return Ok(format!("access-listan {direction} på {iface} borttagen"));
+            }
+            n.ns.acl_bind.push(crate::acl::AclBind {
+                iface: iface.to_string(),
+                out,
+                acl: acl.to_string(),
+            });
+            Ok(format!("access-listan {acl} {direction} på {iface}"))
+        }
+        Edit::SetNatList { device, acl } => {
+            let id = find_ns_node(t, device)?;
+            let acl = acl.trim();
+            if !acl.is_empty() && !crate::acl::name_ok(acl) {
+                bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
+            }
+            let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+            n.ns.nat_list = acl.to_string();
+            Ok(match acl {
+                "" => "NAT översätter allt".into(),
+                _ => format!("NAT översätter det access-listan {acl} tillåter"),
+            })
         }
         Edit::SetDhcp {
             device,

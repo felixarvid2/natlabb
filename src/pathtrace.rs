@@ -2223,6 +2223,56 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// Access-listan på `iface` i riktningen, när den stoppar pingen: (listan,
+    /// raden). IPv4 och tillståndslöst, så svaren prövas också.
+    fn acl_stops(
+        &self,
+        n: NodeId,
+        iface: &str,
+        out: bool,
+        src: IpAddr,
+        dst: IpAddr,
+        reply: bool,
+    ) -> Option<String> {
+        let (IpAddr::V4(src), IpAddr::V4(dst)) = (src, dst) else {
+            return None;
+        };
+        let list = crate::acl::bound(self.t.node(n)?, iface, out)?;
+        let packet = crate::acl::Packet::icmp(src, dst, if reply { 0 } else { 8 });
+        let hit = list.check(&packet);
+        (!hit.permit).then(|| crate::acl::blocked(list, iface, out, hit))
+    }
+
+    /// Listan ut på `iface` för svaret som just översatts tillbaka från NAT.
+    fn acl_reply_out(
+        &self,
+        router: NodeId,
+        iface: &str,
+        src: IpAddr,
+        dst: IpAddr,
+    ) -> Option<(String, Finding)> {
+        let what = self.acl_stops(router, iface, true, src, dst, true)?;
+        let mut f = self.acl_denied(router, &what, src, dst, true);
+        f.message = format!("Svarsvägen: {}", f.message);
+        Some((what, f))
+    }
+
+    /// Fyndet om listan som stoppar paketet.
+    fn acl_denied(&self, n: NodeId, what: &str, src: IpAddr, dst: IpAddr, reply: bool) -> Finding {
+        let nm = self.name(n);
+        let advice = if reply {
+            "Access-listor är tillståndslösa: tillåt svaren också (permit icmp med echo-reply, eller established för TCP)."
+        } else {
+            "Lägg till en permit-rad före den som stoppar, eller flytta listan."
+        };
+        verified(
+            Problem::Firewall,
+            Some(n),
+            format!("{nm}: {what} stoppar {src} -> {dst}."),
+        )
+        .with(vec![format!("{nm}: {what}")], advice, vec![])
+    }
+
     /// VRF:en ett paket från noden själv slås upp i: den med den mest
     /// specifika rutten, den vanliga tabellen först.
     fn start_vrf(&self, n: NodeId, dst: IpAddr) -> String {
@@ -2348,6 +2398,25 @@ impl<'a> Ctx<'a> {
             if let Some(vrf) = popped {
                 w.vrf = vrf;
                 lsp = None;
+            }
+            // Access-listan in prövas före NAT, också för paket till routern.
+            if cur != start
+                && let Some(src) = w.src_now
+                && let Some(what) = self.acl_stops(cur, &in_name, false, src, dst, ret)
+            {
+                w.findings.push(self.acl_denied(cur, &what, src, dst, ret));
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: what,
+                    nat: None,
+                    firewall: None,
+                    tunnel: None,
+                });
+                w.stopped = Some(cur);
+                return w;
             }
             if (cur == start && self.owns(cur, dst)) || self.owns_in(cur, dst, &w.vrf) {
                 // Ett svar (`ret`) går till den som frågade och vidarebefordras
@@ -2655,7 +2724,25 @@ impl<'a> Ctx<'a> {
             // KällNAT (masquerade) ut genom WAN: källadressen blir WAN-adressen.
             if let Some(wan_ip) = self.masquerade(cur, e, v6) {
                 let old = w.src_now.unwrap_or(wan_ip);
-                if old != wan_ip {
+                // `ip nat inside source list` översätter bara det listan tillåter.
+                let unlisted = self.t.node(cur).filter(|x| {
+                    let (IpAddr::V4(src), IpAddr::V4(to)) = (old, dst) else {
+                        return false;
+                    };
+                    crate::nat::wan_iface(x) == Some(ename.as_str())
+                        && !crate::acl::nat_permits(x, &crate::acl::Packet::icmp(src, to, 8))
+                });
+                if let Some(x) = unlisted.filter(|_| old != wan_ip) {
+                    let text = format!(
+                        "ingen källNAT: access-listan {} släpper inte {old}",
+                        x.ns.nat_list
+                    );
+                    nat_note = if nat_note.is_empty() {
+                        text
+                    } else {
+                        format!("{nat_note}, {text}")
+                    };
+                } else if old != wan_ip {
                     let text = format!("källNAT {old} -> {wan_ip}");
                     nat_note = if nat_note.is_empty() {
                         text
@@ -2668,6 +2755,31 @@ impl<'a> Ctx<'a> {
                     });
                     w.src_now = Some(wan_ip);
                 }
+            }
+            // Access-listan ut prövas efter routing och käll-NAT, inte för
+            // routerns egna paket.
+            if cur != start
+                && let Some(src) = w.src_now
+                && let Some(what) = self.acl_stops(cur, &ename, true, src, dst, ret)
+            {
+                w.findings.push(self.acl_denied(cur, &what, src, dst, ret));
+                let note = if nat_note.is_empty() {
+                    what
+                } else {
+                    format!("{nat_note}, {what}")
+                };
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note,
+                    nat: nat.clone(),
+                    firewall: fw.clone(),
+                    tunnel: decap.clone(),
+                });
+                w.stopped = Some(cur);
+                return w;
             }
             if let Some(f) = self.down_finding(e) {
                 w.findings.push(f);
@@ -4075,6 +4187,30 @@ pub fn trace(t: &Topology, from: NodeId, to: &str, live: Option<&LiveState>) -> 
     trace_with(t, from, to, live, false)
 }
 
+/// Varför en access-lista stoppar pingen från enheten `from` till `address`,
+/// om det är en lista som gör det. Feltestet säger det.
+pub fn acl_reason(t: &Topology, from: &str, address: &str) -> Option<String> {
+    let id = t.nodes.iter().find(|n| n.name == from)?.id;
+    trace(t, id, address, None)
+        .ok()?
+        .findings
+        .into_iter()
+        .find(|f| f.problem == Problem::Firewall && f.message.contains("access-listan "))
+        .map(|f| f.message)
+}
+
+/// Access-listan ut för ett svar som översätts tillbaka från NAT i `router`
+/// och går ut på `iface`: (listan och raden, fyndet).
+pub fn reply_blocked_after_nat(
+    t: &Topology,
+    router: NodeId,
+    iface: &str,
+    src: IpAddr,
+    dst: IpAddr,
+) -> Option<(String, Finding)> {
+    Ctx::new(t, None).acl_reply_out(router, iface, src, dst)
+}
+
 /// Som [`trace`], men paketet är svaret på en förbindelse som redan finns.
 /// Brandväggens `forward`-regler släpper igenom etablerade förbindelser
 /// (`ct state established`), så de prövas inte på vägen tillbaka. Svarspaketet
@@ -4139,6 +4275,18 @@ fn trace_with(
         }
         if let Some(at) = back.stopped {
             outcome = Outcome::Stopped { at };
+        }
+        // Ett NAT:at svar stannar i spårningen vid NAT-routern. Där översätts
+        // det tillbaka och går ut där paketet kom in: pröva den listan också.
+        if back.stopped.is_none()
+            && let Some(orig) = walk.src_ip
+            && let Some(h) = hops
+                .iter()
+                .find(|h| h.nat.as_ref().is_some_and(|n| n.src.is_some()) && back.reached == Some(h.node))
+            && let Some((_, f)) = ctx.acl_reply_out(h.node, &h.in_iface, dst, orig)
+        {
+            findings.push(f);
+            outcome = Outcome::Stopped { at: h.node };
         }
         // Efter NAT64 går svaret till routern, som översätter tillbaka och
         // skickar det med IPv6 till den som frågade.
@@ -6667,5 +6815,109 @@ mod tests {
         let second = t.links[1].id;
         t.link_mut(second).unwrap().a.iface.up = false;
         assert!(!ok(&t));
+    }
+
+    /// pc1 - r1 - pc2 med `lines` som lista 101 på r1.
+    fn with_acl(lines: &[&str], iface: &str, out: bool) -> Topology {
+        let mut t = routed();
+        let r = id(&t, "r1");
+        let mut list = crate::acl::Acl {
+            name: "101".into(),
+            extended: true,
+            entries: Vec::new(),
+        };
+        for l in lines {
+            list.insert(crate::acl::parse_entry(l, true).unwrap()).unwrap();
+        }
+        let n = t.node_mut(r).unwrap();
+        n.ns.acls = vec![list];
+        n.ns.acl_bind = vec![crate::acl::AclBind {
+            iface: iface.into(),
+            out,
+            acl: "101".into(),
+        }];
+        t
+    }
+
+    #[test]
+    fn access_listan_och_raden_namnges_at_bada_hallen() {
+        // Fram: listan in på r1:s sida mot pc1.
+        let base = routed();
+        let r = id(&base, "r1");
+        let ifaces = crate::frr::interfaces(&base, base.node(r).unwrap());
+        let (to_pc1, to_pc2) = (ifaces[0].0.clone(), ifaces[1].0.clone());
+        let t = with_acl(&["permit tcp any any eq 80"], &to_pc1, false);
+        let to = "10.0.2.10";
+        let tr = trace(&t, id(&t, "pc1"), to, None).unwrap();
+        assert!(matches!(tr.outcome, Outcome::Stopped { at } if at == r), "{tr:?}");
+        let f = find(&tr, Problem::Firewall);
+        assert!(
+            f.message.contains("access-listan 101 in på") && f.message.contains("det dolda deny any"),
+            "{}",
+            f.message
+        );
+        // Svaret: pingen får gå in, men inte svaret.
+        let t = with_acl(&["permit icmp any any echo", "deny icmp any any"], &to_pc2, false);
+        let tr = trace(&t, id(&t, "pc1"), to, None).unwrap();
+        let f = find(&tr, Problem::Firewall);
+        assert!(
+            f.message.starts_with("Svarsvägen: ") && f.message.contains("rad 20 (deny icmp any any)"),
+            "{}",
+            f.message
+        );
+        // Ut efter routingen, och allt tillåtet går fram.
+        let t = with_acl(&["deny icmp any any"], &to_pc2, true);
+        let tr = trace(&t, id(&t, "pc1"), to, None).unwrap();
+        assert!(find(&tr, Problem::Firewall).message.contains("101 out på"));
+        let t = with_acl(&["permit ip any any"], &to_pc2, true);
+        let tr = trace(&t, id(&t, "pc1"), to, None).unwrap();
+        assert_eq!(tr.outcome, Outcome::Reached, "{tr:?}");
+    }
+
+    #[test]
+    fn nat_listan_och_svaret_ut_efter_nat() {
+        let mut t = nat_net();
+        let r = id(&t, "r1");
+        let lan = crate::frr::interfaces(&t, t.node(r).unwrap())[0].0.clone();
+        t.node_mut(r).unwrap().ns.firewall = false;
+        let list = |name: &str, extended, line: &str| {
+            let mut a = crate::acl::Acl {
+                name: name.into(),
+                extended,
+                entries: Vec::new(),
+            };
+            a.insert(crate::acl::parse_entry(line, extended).unwrap())
+                .unwrap();
+            a
+        };
+        let pc = id(&t, "pc1");
+        let n = t.node_mut(r).unwrap();
+        n.ns.acls = vec![list("1", false, "permit host 10.91.9.9")];
+        n.ns.nat_list = "1".into();
+        let tr = trace(&t, pc, "203.0.113.10", None).unwrap();
+        assert!(
+            tr.hops
+                .iter()
+                .any(|h| h.note.contains("access-listan 1 släpper inte")),
+            "{tr:?}"
+        );
+        assert!(tr.hops.iter().all(|h| h.nat.is_none()), "{tr:?}");
+        // Översatt igen: svaret stoppas av listan ut mot LAN, efter av-NAT.
+        let n = t.node_mut(r).unwrap();
+        n.ns.acls = vec![list("110", true, "deny icmp any host 10.91.1.10")];
+        n.ns.nat_list.clear();
+        n.ns.acl_bind = vec![crate::acl::AclBind {
+            iface: lan,
+            out: true,
+            acl: "110".into(),
+        }];
+        let tr = trace(&t, pc, "203.0.113.10", None).unwrap();
+        let f = find(&tr, Problem::Firewall);
+        assert!(
+            f.message.starts_with("Svarsvägen: ") && f.message.contains("rad 10"),
+            "{}",
+            f.message
+        );
+        assert!(matches!(tr.outcome, Outcome::Stopped { at } if at == r), "{tr:?}");
     }
 }

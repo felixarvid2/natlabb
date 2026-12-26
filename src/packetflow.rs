@@ -2026,7 +2026,7 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                     // privata adressen när det når WAN-adressen.
                     if let Some(router) = masq
                         && bt.hops.last().is_some_and(|h| h.node == router)
-                        && let Ok(more) = pathtrace::trace(t, router, &orig_src.to_string(), live)
+                        && let Ok(more) = pathtrace::trace_reply(t, router, &orig_src.to_string(), live)
                         && more.hops.len() > 1
                         && let Some(first) = more.hops.first()
                         && let Some(last) = bt.hops.last_mut()
@@ -2039,6 +2039,24 @@ pub fn simulate_ping(t: &Topology, from: NodeId, to: &str, live: Option<&LiveSta
                             ..pathtrace::Nat::default()
                         });
                         bt.hops.extend(more.hops.into_iter().skip(1));
+                    }
+                    // Access-listan ut där svaret lämnar NAT-routern.
+                    let in_iface = fwd
+                        .hops
+                        .iter()
+                        .find(|h| Some(h.node) == masq)
+                        .map(|h| h.in_iface.clone());
+                    if let (Some(router), Some(iface)) = (masq, in_iface)
+                        && let Some((what, f)) =
+                            pathtrace::reply_blocked_after_nat(t, router, &iface, rep.src, orig_src)
+                        && let Some(at) = bt.hops.iter().position(|h| h.node == router)
+                    {
+                        bt.hops.truncate(at + 1);
+                        let hop = &mut bt.hops[at];
+                        (hop.out_iface, hop.note) = (String::new(), what);
+                        hop.links.clear();
+                        bt.findings.insert(0, f.clone());
+                        findings.push(f);
                     }
                     // DNAT utan maskering (IPv6): conntrack skriver tillbaka
                     // den adress som frågan gick till på svarets källa.
@@ -3027,6 +3045,45 @@ mod tests {
                 && s.text.contains("brandväggsregel 2 nekar")),
             "{:?}",
             g.steps.iter().map(|s| &s.text).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn access_listan_stoppar_svaret_och_namnges() {
+        let (mut t, pc, r, _srv, _l1, _l2) = nat_net();
+        let lan = crate::frr::interfaces(&t, t.node(r).unwrap())[0].0.clone();
+        let rn = t.node_mut(r).unwrap();
+        rn.ns.firewall = false;
+        let mut list = crate::acl::Acl {
+            name: "WEBB".into(),
+            extended: true,
+            entries: Vec::new(),
+        };
+        list.insert(crate::acl::parse_entry("permit tcp any any", true).unwrap())
+            .unwrap();
+        rn.ns.acls = vec![list];
+        rn.ns.acl_bind = vec![crate::acl::AclBind {
+            iface: lan.clone(),
+            out: false,
+            acl: "WEBB".into(),
+        }];
+        let text = |g: &Flow| match &drop_step(g).kind {
+            StepKind::Drop { reason } => reason.clone(),
+            _ => panic!("ett Drop-steg"),
+        };
+        let g = simulate_ping(&t, pc, "srv1", None).unwrap();
+        assert!(
+            !g.delivered && text(&g).contains("access-listan WEBB in på"),
+            "{}",
+            text(&g)
+        );
+        // Ut på LAN: svaret stoppas efter av-NAT.
+        t.node_mut(r).unwrap().ns.acl_bind[0].out = true;
+        let g = simulate_ping(&t, pc, "srv1", None).unwrap();
+        assert!(
+            !g.delivered && text(&g).contains("access-listan WEBB out på"),
+            "{}",
+            text(&g)
         );
     }
 

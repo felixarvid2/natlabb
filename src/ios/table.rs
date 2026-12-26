@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, config, show};
+use super::{Env, Mode, Reply, acl, config, show};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -20,8 +20,9 @@ pub mod mode {
     pub const DHCP: u16 = 256;
     pub const VRF: u16 = 512;
     pub const LINE: u16 = 1024;
+    pub const ACL: u16 = 2048;
     pub const EXEC: u16 = USER | PRIV;
-    pub const SUB: u16 = IF | VLAN | OSPF | BGP | RIP | DHCP | VRF | LINE;
+    pub const SUB: u16 = IF | VLAN | OSPF | BGP | RIP | DHCP | VRF | LINE | ACL;
 }
 use mode::*;
 
@@ -131,8 +132,10 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
     cmd(EXEC, Any, "show etherchannel summary", "Bond och deras kablar", show::etherchannel),
     cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
-    cmd(EXEC, Router, "show access-lists", "Brandväggens regler", show::access_lists),
-    cmd(EXEC, Router, "show ip access-lists", "Brandväggens regler", show::access_lists),
+    cmd(EXEC, Router, "show access-lists [<name>]", "Access-listorna med träffar", acl::show_lists),
+    cmd(EXEC, Router, "show ip access-lists [<name>]", "Access-listorna med träffar", acl::show_lists),
+    cmd(EXEC, Router, "show ip interface [<if>]", "Gränssnitt med access-listor", acl::ip_interface),
+    set(PRIV, Router, "clear access-list counters", "Nollställ träffräknarna", acl::clear),
     cmd(EXEC, Router, "show standby [brief]", "VRRP-grupperna (virtuell gateway)", show::vrrp),
     cmd(EXEC, Router, "show vrrp [brief]", "VRRP-grupperna", show::vrrp),
     cmd(EXEC, Router, "show ip dhcp binding", "Utdelade DHCP-adresser", show::dhcp_bindings),
@@ -169,6 +172,19 @@ pub static COMMANDS: &[Cmd] = &[
     set(CONFIG, Router, "ip vrf <name>", "Skapa en VRF", config::vrf_definition),
     set(CONFIG, Router, "no vrf definition <name>", "Ta bort en VRF", config::no_vrf_definition),
     set(CONFIG, Router, "no ip vrf <name>", "Ta bort en VRF", config::no_vrf_definition),
+    set(CONFIG, Router, "access-list <num> {permit|deny|remark} <line>", "En rad i en numrerad access-lista", acl::numbered),
+    set(CONFIG, Router, "no access-list <num>", "Ta bort en numrerad access-lista", acl::no_numbered),
+    set(CONFIG, Router, "ip access-list {standard|extended} <name>", "Gå in i en namngiven access-lista", acl::named),
+    set(CONFIG, Router, "no ip access-list {standard|extended} <name>", "Ta bort en access-lista", acl::no_named),
+    set(CONFIG, Router, "ip access-list resequence <name> <num> <num>", "Numrera om raderna", acl::resequence),
+    set(ACL, Router, "permit <line>", "Tillåt det som matchar", acl::entry),
+    set(ACL, Router, "deny <line>", "Neka det som matchar", acl::entry),
+    set(ACL, Router, "remark <line>", "En anmärkning i listan", acl::entry),
+    set(ACL, Router, "<num> {permit|deny|remark} <line>", "En rad med radnummer", acl::entry),
+    set(ACL, Router, "no <num>", "Ta bort en rad", acl::no_seq),
+    set(ACL, Router, "no {permit|deny|remark} <line>", "Ta bort raden med det innehållet", acl::no_entry),
+    set(IF, Router, "ip access-group <name> {in|out}", "Lägg en access-lista på gränssnittet", acl::group),
+    set(IF, Router, "no ip access-group <name> {in|out}", "Ta bort access-listan", acl::no_group),
     set(CONFIG, Router, "ip nat inside source list <name> interface <if> overload", "NAT ut genom gränssnittet", config::nat_overload),
     set(CONFIG, Router, "no ip nat inside source list <name> interface <if> overload", "Stäng av NAT", config::no_nat_overload),
     set(CONFIG, Router, "ip nat inside source static {tcp|udp} <ip> <num> interface <if> <num>", "Portvidarebefordran in", config::nat_static),
@@ -316,12 +332,6 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
 /// Kända kommandon som inte finns i Nätlabb, och varför.
 const UNSUPPORTED: &[(&str, &str)] = &[
     ("name", "Nätlabb har ingen VLAN-databas, så VLAN har inga namn."),
-    (
-        "access-list",
-        "Nätlabbs brandvägg håller reda på förbindelser och går inte att översätta troget; ändra reglerna i inspektorn.",
-    ),
-    ("ip access-list", "Ändra brandväggens regler i inspektorn."),
-    ("ip access-group", "Ändra brandväggens regler i inspektorn."),
     ("ip address dhcp", "Välj DHCP på gränssnittet i inspektorn."),
     ("enable secret", "Kommandoraden har inga lösenord."),
     ("enable password", "Kommandoraden har inga lösenord."),
@@ -394,6 +404,7 @@ fn mode_names(bits: u16) -> String {
         (DHCP, "dhcp-config"),
         (VRF, "config-vrf"),
         (LINE, "config-line"),
+        (ACL, "config-nacl"),
     ]
     .iter()
     .filter(|(b, _)| bits & b != 0)

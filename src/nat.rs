@@ -155,12 +155,43 @@ pub fn table(n: &Node) -> String {
         s.push_str("  }\n");
     }
 
+    // `ip nat inside source list`: bara det listan tillåter översätts.
+    let list = crate::acl::nat_list(n);
+    if let Some(a) = list {
+        s.push_str("  chain natlist {\n");
+        for e in a
+            .entries
+            .iter()
+            .filter(|e| e.action != crate::acl::Action::Remark)
+        {
+            let mut parts = crate::acl::matches_nft(e, a.extended, true);
+            let permit = e.action == crate::acl::Action::Permit;
+            parts.push(if permit { "masquerade" } else { "return" }.into());
+            s.push_str(&format!("    {}\n", parts.join(" ")));
+        }
+        s.push_str("  }\n");
+    }
     s.push_str("  chain postrouting {\n");
     s.push_str("    type nat hook postrouting priority 100; policy accept;\n");
-    s.push_str(&format!("    oifname \"{wan}\" masquerade\n"));
+    let then = if list.is_some() {
+        "jump natlist"
+    } else {
+        "masquerade"
+    };
+    s.push_str(&format!("    oifname \"{wan}\" {then}\n"));
     s.push_str("  }\n");
     s.push_str("}\n");
     s
+}
+
+/// Nätlabbs egen IPv4-tabell, att läsa in igen när bara NAT-listan ändrats.
+/// Nodens egen `nft`-text körs inte om (den kan dubblera sina regler).
+pub fn table_script(n: &Node) -> String {
+    let t = table(n);
+    if t.is_empty() {
+        return String::new();
+    }
+    format!("add table ip {TABLE}\nflush table ip {TABLE}\n{t}")
 }
 
 /// WAN-gränssnittet, om det är ett välformat namn.
