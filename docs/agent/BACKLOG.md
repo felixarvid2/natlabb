@@ -1306,3 +1306,37 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [x] Engelska som andra språk.
   Byggs sist. Val under Visa, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
   En text utan översättning visas på svenska, och ett test hittar dem.
+
+## Access-listor, tunnlar, Segment Routing, trafik och Kubernetes (från användaren, december 2026)
+
+"Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
+Ny text översätts till engelska i samma ändring (`lang/en/`).
+
+- [ ] (claimed: claude) Access-listor (ACL).
+  Numrerade och namngivna, standard och extended, tillståndslösa som på riktig utrustning: wildcard-mask, `host`, `any`,
+  protokoll, portar (`eq`, `range`, `gt`, `lt`), `established`, ICMP-typ, `log`, anmärkning och det dolda `deny any` sist. En lista
+  per gränssnitt och riktning på routrar. Den nekar med ICMP som en router. Träffräknare. Vägspårning, paketflöde och feltest
+  säger vilken rad som stoppade paketet. Kommandoraden: `access-list`, `ip access-list`, `ip access-group`, radnummer och
+  `show access-lists`. `ip nat inside source list` följer listan. Cisco-importen tar med listorna. Mall och riktigt test.
+- [ ] (claimed: claude) Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
+  Reglerna finns redan (`src/wan.rs`). Nytt: källport, portintervall, DSCP, regler som säger "vanlig routing" eller "kasta",
+  spårning av nästa hopp och träffräknare. Kommandoraden: `route-map` med `match ip address` och `set ip next-hop`,
+  `ip policy route-map` och `show route-map`, namn på VLAN, `interface vlan` på en switch (samma `namn-l3` som importen gör),
+  `standby`/`vrrp`, `ip domain-lookup`, `show cdp`/`show clock`/`show users` och annat som i dag svarar "Stöds inte".
+- [ ] (claimed: claude) GRE och DMVPN.
+  GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
+  ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.
+  Liveinfo, vägspårning, paketflödets inkapsling, kommandoraden, mallarna `gre` och `dmvpn` och riktigt test som visar genvägen.
+- [ ] (claimed: claude) Segment Routing (SR-MPLS).
+  OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
+  (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.
+  Mall `segmentrouting` och riktigt test. SRv6 bara om FRR i Ubuntu 24.04 klarar det.
+- [ ] (claimed: claude) Trafikgenerator.
+  Webbtrafik, samtal, nedladdningar, DNS och säkerhetskopiering samtidigt mellan labbets egna enheter, med profiler (kontor,
+  skola, hemma, eget), start och stopp, taktgräns och mätvärden per ström: takt, svarstid, förlust, jitter och
+  samtalskvalitet (MOS). Mätarna visar vad QoS gör. Bara vanliga uttag mot labbets enheter. Riktigt test.
+- [ ] (claimed: claude) Kubernetes-kluster (k3s).
+  Noder som containrar med k3s i Docker eller Podman, inkopplade i ritningens nät: en eller flera servernoder och agenter. Bygger
+  utan internet i labbet: avbilderna hämtas på datorn när användaren väljer det. Appar ur en lista eller en egen avbild, med antal
+  repliker och port. Liveinfo med noder, poddar och tjänster, poddnätet synligt på ritytan, paketflöde genom VXLAN
+  mellan noderna, `kubectl` i en konsol, mall `kubernetes` och riktigt test.
