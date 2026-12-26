@@ -729,10 +729,9 @@ pub fn apply(t: &Topology, edits: &[Edit], note: &str) -> Result<(Topology, Stri
 /// Raden som den får visas: lösenord döljs.
 pub fn masked(line: &str) -> String {
     let mut words: Vec<&str> = line.split(' ').collect();
-    if let Some(i) = words
-        .iter()
-        .position(|w| (w.len() >= 4 && "password".starts_with(w)) || *w == "shared-key")
-        && i + 1 < words.len()
+    if let Some(i) = words.iter().position(|w| {
+        (w.len() >= 4 && "password".starts_with(w)) || *w == "shared-key" || *w == "authentication"
+    }) && i + 1 < words.len()
     {
         words.truncate(i + 1);
         words.push(tr("[dold]"));

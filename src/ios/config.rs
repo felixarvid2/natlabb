@@ -30,7 +30,7 @@ fn edit(v: Value) -> Result<Edit, String> {
     }
 }
 
-fn edits(list: Vec<Value>, note: impl Into<String>) -> R {
+pub(super) fn edits(list: Vec<Value>, note: impl Into<String>) -> R {
     Ok(Reply::Edits {
         edits: list.into_iter().map(edit).collect::<Result<_, _>>()?,
         note: note.into(),

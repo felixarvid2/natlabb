@@ -12,6 +12,7 @@ use crate::bondwatch;
 use crate::container;
 use crate::dhclient;
 use crate::dhcp;
+use crate::dmvpn;
 use crate::dns;
 use crate::dnssec;
 use crate::dot1x;
@@ -1559,14 +1560,24 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     // GRE-tunnlarna efter adresserna på kablarna och före rutterna, som kan
     // gå genom dem. Med IPsec startas en `charon` i namnrymden.
     let mut c = Vec::new();
+    let mut modules: Vec<&str> = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
-        let tunnels = gre::plan_argv(t, n);
-        if tunnels.is_empty() {
+        let dmvpn = dmvpn::plan_argv(t, n);
+        let mut tunnels = gre::plan_argv(t, n);
+        if tunnels.is_empty() && dmvpn.is_empty() {
             continue;
         }
-        if c.is_empty() {
-            c.push(ign(cmd(&["modprobe", "ip_gre"])));
+        let mut need = vec!["ip_gre"];
+        if !dmvpn.is_empty() {
+            need.extend(["nfnetlink_log", "nft_log"]);
         }
+        for m in need {
+            if !modules.contains(&m) {
+                modules.push(m);
+                c.push(ign(cmd(&["modprobe", m])));
+            }
+        }
+        tunnels.extend(dmvpn);
         for a in tunnels {
             c.push(in_ns_v(n.netns(), a));
         }

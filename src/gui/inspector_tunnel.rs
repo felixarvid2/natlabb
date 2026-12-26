@@ -1,6 +1,7 @@
 //! Tunnlar i egenskapspanelen: GRE-tunnlarna och vad de gör i det byggda nätet.
 
 use super::*;
+use crate::dmvpn::{self, Dmvpn, Role};
 use crate::gre::{self, Gre};
 use crate::i18n::{tr, trf};
 use crate::model::Node;
@@ -18,7 +19,13 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, secr
 
 /// Sektionen för en nod. `ifaces` är nodens gränssnitt.
 pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
-    if !gre::capable(n) || !(n.kind == NodeKind::Router || !n.ns.gre.is_empty()) {
+    if !gre::capable(n) {
+        return;
+    }
+    if n.kind == NodeKind::Router || n.ns.dmvpn.is_some() {
+        dmvpn_settings(ui, n, id, ifaces);
+    }
+    if !(n.kind == NodeKind::Router || !n.ns.gre.is_empty()) {
         return;
     }
     heading(ui, tr("Tunnlar (GRE)"));
@@ -73,6 +80,83 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
     }
 }
 
+/// DMVPN-sektionen för en nod.
+fn dmvpn_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
+    heading(ui, "DMVPN");
+    let mut on = n.ns.dmvpn.is_some();
+    if ui
+        .checkbox(&mut on, tr("Med i ett DMVPN-nät"))
+        .on_hover_text(tr(
+            "Ett nav och flera kontor med mGRE och NHRP. Kontoren hittar varandra direkt.",
+        ))
+        .changed()
+    {
+        n.ns.dmvpn = on.then(|| Dmvpn {
+            tunnel: "dmvpn0".into(),
+            local: ifaces.first().cloned().unwrap_or_else(|| "eth0".into()),
+            key: 1,
+            ..Dmvpn::default()
+        });
+        n.ns.forwarding |= on;
+    }
+    let Some(d) = &mut n.ns.dmvpn else { return };
+    egui::Grid::new(("dmvpn_grid", id))
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(tr("Roll"));
+            egui::ComboBox::from_id_salt(("dmvpn_role", id))
+                .selected_text(tr(d.role.label()))
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for r in [Role::Hub, Role::Spoke] {
+                        ui.selectable_value(&mut d.role, r, tr(r.label()));
+                    }
+                });
+            ui.end_row();
+            text_row(ui, tr("Namn"), &mut d.tunnel, "dmvpn0", false);
+            ui.label(tr("Källa"));
+            dev_combo(ui, ("dmvpn_src", id), &mut d.local, ifaces, 90.0);
+            ui.end_row();
+            text_row(ui, tr("Inre adress"), &mut d.address, "10.255.0.2/24", false);
+            if d.role == Role::Spoke {
+                text_row(
+                    ui,
+                    tr("Navet (underlag)"),
+                    &mut d.hub_underlay,
+                    "203.0.113.2",
+                    false,
+                );
+                text_row(ui, tr("Navet (inre)"), &mut d.hub_address, "10.255.0.1", false);
+            }
+            ui.label(tr("Nät-id"));
+            ui.add(egui::DragValue::new(&mut d.network_id).speed(1.0))
+                .on_hover_text(tr("0 = 1. Samma i hela nätet."));
+            ui.end_row();
+            ui.label(tr("Nyckel"));
+            ui.add(egui::DragValue::new(&mut d.key).speed(1.0))
+                .on_hover_text(tr("GRE-nyckel, 0 = ingen. Samma i hela nätet."));
+            ui.end_row();
+            text_row(ui, tr("NHRP-lösenord"), &mut d.password, "", true);
+            ui.label(tr("Giltighet (s)"));
+            ui.add(egui::DragValue::new(&mut d.holdtime).range(0..=65535))
+                .on_hover_text(tr("Hur länge en registrering och en genväg gäller. 0 = 600."));
+            ui.end_row();
+        });
+    if !dmvpn::password_ok(&d.password) {
+        ui.colored_label(yellow(ui), tr("Högst 8 tecken."));
+    }
+    ui.checkbox(&mut d.ipsec, tr("Kryptera med IPsec"));
+    if d.ipsec {
+        egui::Grid::new(("dmvpn_psk", id)).num_columns(2).show(ui, |ui| {
+            text_row(ui, tr("Nyckel (PSK)"), &mut d.psk, "", true);
+        });
+        if !crate::ipsec::psk_ok(&d.psk) {
+            ui.colored_label(yellow(ui), tr("Ange 8-64 tecken, samma i båda ändar."));
+        }
+    }
+}
+
 /// Visar avläsningen `key` (argv körs vid behov), eller varför den inte finns.
 fn read(
     ui: &mut egui::Ui,
@@ -114,6 +198,33 @@ pub(super) fn live_section(
     actions: &mut Vec<InspectorAction>,
 ) {
     let Some(n) = topo.node(id) else { return };
+    if info.applied && dmvpn::built(topo, n).is_some() {
+        egui::CollapsingHeader::new(RichText::new(tr("DMVPN-status")).strong())
+            .id_salt(("dmvpn_live", id))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(RichText::new(tr("NHRP-cache och genvägar")).strong());
+                read(
+                    ui,
+                    info,
+                    actions,
+                    format!("nhrp:{id:?}"),
+                    dmvpn::nhrp_argv(&n.name),
+                    "nhrpd svarade inte med något.",
+                );
+                if gre::uses_ipsec(n) {
+                    ui.label(RichText::new(tr("IPsec (SA)")).strong());
+                    read(
+                        ui,
+                        info,
+                        actions,
+                        format!("dmvpn-sas:{id:?}"),
+                        gre::sas_argv(&n.name),
+                        "Ingen SA än: den förhandlas när trafik går i tunneln.",
+                    );
+                }
+            });
+    }
     if gre::built(topo, n).is_empty() {
         return;
     }

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::addressing::L2Segment;
-use crate::gre;
+use crate::{dmvpn, gre};
 
 /// Sätts i `vid` på tunnlarnas gränssnitt, så att deras nycklar inte krockar
 /// med kablarnas (och ligger under PPPoE:s).
@@ -20,6 +20,8 @@ pub(super) struct TunIf {
     pub ipsec: bool,
     /// Varför tunneln inte når fram, när den andra änden inte passar.
     broken: Option<String>,
+    /// DMVPN: navet. Den andra änden väljs då av nästa hopp.
+    hub: Option<NodeId>,
 }
 
 /// Vart paketet går efter en tunnel.
@@ -81,6 +83,7 @@ impl Ctx<'_> {
                     key: b.key,
                     ipsec: b.ipsec,
                     broken: None,
+                    hub: None,
                 },
             );
             idx.push((i, *node, b.clone()));
@@ -114,17 +117,101 @@ impl Ctx<'_> {
             if let (Some(why), Some(x)) = (&broken, self.tunnels.get_mut(i)) {
                 x.broken = Some(why.clone());
             }
-            let seg = self.segs.len();
-            for e in &ends {
-                self.seg_of.insert(*e, seg);
-            }
-            self.segs.push(L2Segment {
-                vni: None,
-                ends,
-                subnet: None,
-                subnet6: None,
-            });
+            self.add_segment(ends);
         }
+        self.assume_dmvpn();
+    }
+
+    /// Lägger in DMVPN-nätens gränssnitt: navet och dess kontor i samma nät.
+    fn assume_dmvpn(&mut self) {
+        let t = self.t;
+        let all: Vec<(NodeId, dmvpn::Built)> = t
+            .nodes
+            .iter()
+            .filter_map(|n| dmvpn::built(t, n).map(|b| (n.id, b)))
+            .collect();
+        let mut idx: Vec<(usize, NodeId, dmvpn::Built)> = Vec::new();
+        for (node, b) in all {
+            let Some((link, under)) = self.underlay_if(node, &b.iface) else {
+                continue;
+            };
+            let under = &self.ifs[under];
+            let (up, mut live_down) = (under.up && under.live_down.is_none(), None);
+            if let Some(ns) = self.live_ns(node)
+                && !ns.links.iter().any(|l| l.name == b.tunnel && l.admin_up)
+            {
+                live_down = Some(format!("{}: finns inte eller är nere i kärnan", b.tunnel));
+            }
+            let i = self.ifs.len();
+            self.ifs.push(If3 {
+                node,
+                link,
+                vid: Some(TUNNEL_VID + i as u16),
+                name: b.tunnel.clone(),
+                vrf: String::new(),
+                parent: b.tunnel.clone(),
+                addrs: vec![(IpAddr::V4(b.address.0), b.address.1)],
+                up,
+                live_down,
+                dhcp: false,
+                auto6: Auto6::Off,
+                assumed: false,
+                gw: None,
+            });
+            idx.push((i, node, b));
+        }
+        let hubs: Vec<(usize, NodeId, dmvpn::Built)> = idx
+            .iter()
+            .filter(|x| x.2.role == dmvpn::Role::Hub)
+            .cloned()
+            .collect();
+        let mut placed = BTreeSet::new();
+        for (h, hub, center) in &hubs {
+            let mut ends = vec![self.ifs[*h].key()];
+            placed.insert(*h);
+            self.tunnels.insert(*h, multi(center, *hub, None));
+            for (i, _, b) in &idx {
+                if b.role != dmvpn::Role::Spoke || b.hub_underlay != Some(center.local) {
+                    continue;
+                }
+                let broken = if b.key != center.key || b.network_id != center.network_id {
+                    Some("nät-id eller GRE-nyckel är inte samma som i navet".to_string())
+                } else if b.ipsec != center.ipsec || (b.ipsec && b.psk != center.psk) {
+                    Some("IPsec-inställningarna är olika".to_string())
+                } else {
+                    None
+                };
+                if broken.is_none() {
+                    ends.push(self.ifs[*i].key());
+                }
+                placed.insert(*i);
+                self.tunnels.insert(*i, multi(b, *hub, broken));
+            }
+            self.add_segment(ends);
+        }
+        for (i, _, b) in &idx {
+            if placed.contains(i) {
+                continue;
+            }
+            let hub = self.ifs[*i].node;
+            let why = "inget nav med den adressen finns i ritningen".to_string();
+            self.tunnels.insert(*i, multi(b, hub, Some(why)));
+            let key = self.ifs[*i].key();
+            self.add_segment(vec![key]);
+        }
+    }
+
+    fn add_segment(&mut self, ends: Vec<(NodeId, LinkId, Option<u16>)>) {
+        let seg = self.segs.len();
+        for e in &ends {
+            self.seg_of.insert(*e, seg);
+        }
+        self.segs.push(L2Segment {
+            vni: None,
+            ends,
+            subnet: None,
+            subnet6: None,
+        });
     }
 
     /// Underlagets gränssnitt (index och kabel) i noden.
@@ -134,17 +221,18 @@ impl Ctx<'_> {
             .map(|i| (self.ifs[i].link, i))
     }
 
-    /// Paketet går ut genom tunneln `e`: följ underlaget till den andra änden.
+    /// Paketet går ut genom tunneln `e` mot `nexthop`: följ underlaget till den
+    /// andra änden.
     pub(super) fn tunnel_hop(
         &self,
         w: &mut Walk,
         cur: NodeId,
-        e: usize,
+        (e, nexthop): (usize, IpAddr),
         hop: Hop,
         label: &str,
         decap: Option<Tunnel>,
     ) -> Through {
-        let tun = self.tunnels[&e].clone();
+        let mut tun = self.tunnels[&e].clone();
         let name = self.ifs[e].name.clone();
         let nm = self.name(cur);
         let stop = |w: &mut Walk, mut hop: Hop, note: String, f: Finding| {
@@ -186,6 +274,53 @@ impl Ctx<'_> {
             );
             return stop(w, hop, format!("{label}, tunneln {name} är nere"), f);
         }
+        // DMVPN: nästa hopp avgör vilken medlem paketet går till.
+        let mut via_hub = String::new();
+        if let Some(hub) = tun.hub {
+            let member = self.tunnels.iter().find(|(i, x)| {
+                x.hub == Some(hub)
+                    && x.broken.is_none()
+                    && self.ifs[**i].node != cur
+                    && self.ifs[**i].addrs.iter().any(|a| a.0 == nexthop)
+            });
+            let Some((&there, x)) = member else {
+                let f = verified(
+                    Problem::VpnDown,
+                    Some(cur),
+                    format!("Tunneln {name} i {nm}: ingen i DMVPN-nätet har adressen {nexthop}."),
+                );
+                return stop(w, hop, format!("{label}, ingen har {nexthop}"), f);
+            };
+            tun.remote = x.local;
+            // Mellan två kontor behövs navet för att hitta den andra.
+            if cur != hub && self.ifs[there].node != hub {
+                let center = self
+                    .tunnels
+                    .iter()
+                    .find(|(i, x)| x.hub == Some(hub) && self.ifs[**i].node == hub);
+                let hn = self.name(hub);
+                let down = center.is_none_or(|(&c, x)| {
+                    self.down_finding(c).is_some() || {
+                        self.depth.set(1);
+                        let r = self.walk(cur, x.local.into(), Some(hub), true, Some(String::new()));
+                        self.depth.set(0);
+                        r.reached != Some(hub)
+                    }
+                });
+                if down {
+                    let f = verified(
+                        Problem::VpnDown,
+                        Some(cur),
+                        format!(
+                            "Tunneln {name} i {nm}: navet {hn} nås inte, så en ny genväg kan inte bildas. \
+                             En genväg som redan finns lever tills giltigheten gått ut."
+                        ),
+                    );
+                    return stop(w, hop, format!("{label}, navet {hn} nås inte"), f);
+                }
+                via_hub = format!("; första paketet går via navet {hn}, sedan direkt");
+            }
+        }
         let peer = gre::owner_of(self.t, tun.remote);
         self.depth.set(1);
         let under = self.walk(cur, tun.remote.into(), peer, true, Some(String::new()));
@@ -214,7 +349,11 @@ impl Ctx<'_> {
         let there = self
             .tunnels
             .iter()
-            .find(|(i, x)| self.ifs[**i].node == peer && x.local == tun.remote && x.remote == tun.local)
+            .find(|(i, x)| {
+                self.ifs[**i].node == peer
+                    && x.local == tun.remote
+                    && (x.hub.is_some() || x.remote == tun.local)
+            })
             .map(|(i, _)| *i);
         let Some(there) = there else {
             let f = verified(
@@ -250,7 +389,7 @@ impl Ctx<'_> {
         for (i, h) in inner.iter().enumerate() {
             let note = if i == 0 {
                 format!(
-                    "{label}, in i {name} (GRE{} till {}: {} -> {}; underlaget: {})",
+                    "{label}, in i {name} (GRE{} till {}: {} -> {}; underlaget: {}){via_hub}",
                     if tun.ipsec { " med IPsec" } else { "" },
                     self.name(peer),
                     tun.local,
@@ -297,6 +436,17 @@ impl Ctx<'_> {
             prev,
             decap: header(TunnelAction::Decap, tun.remote, tun.local),
         }
+    }
+}
+
+fn multi(b: &dmvpn::Built, hub: NodeId, broken: Option<String>) -> TunIf {
+    TunIf {
+        local: b.local,
+        remote: Ipv4Addr::UNSPECIFIED,
+        key: b.key,
+        ipsec: b.ipsec,
+        broken,
+        hub: Some(hub),
     }
 }
 
@@ -370,6 +520,43 @@ pub(crate) mod tests {
         let tr = trace(&t, from, "10.2.0.10", None).unwrap();
         assert!(
             tr.findings.iter().any(|f| f.message.contains("nycklarna")),
+            "{:?}",
+            tr.findings
+        );
+    }
+
+    #[test]
+    fn kontor_till_kontor_gar_direkt_och_navet_behovs() {
+        let (mut t, [hub, a, b]) = crate::dmvpn::tests::lab();
+        // Ett nät bakom varje kontor och rutter till dem genom tunneln.
+        for (r, n, other, via) in [(a, 1, 2, "10.255.0.3"), (b, 2, 1, "10.255.0.2")] {
+            let pc = t.add_node(crate::model::NodeKind::Pc, [0.0, 0.0]);
+            t.add_link(r, pc);
+            let l = t.links_of(pc).next().map(|l| l.id).unwrap();
+            let l = t.link_mut(l).unwrap();
+            l.a.iface.addrs = vec![format!("10.{n}.0.1/24")];
+            l.b.iface.addrs = vec![format!("10.{n}.0.10/24")];
+            t.node_mut(pc).unwrap().ns.gateway = format!("10.{n}.0.1");
+            t.node_mut(r).unwrap().ns.routes.push(Route {
+                dest: format!("10.{other}.0.0/24"),
+                via: via.into(),
+                ..Route::default()
+            });
+        }
+        let from = t.nodes.iter().find(|n| n.name.starts_with("pc")).unwrap().id;
+        let tr = trace(&t, from, "10.2.0.10", None).unwrap();
+        assert!(matches!(tr.outcome, Outcome::Reached), "{tr:#?}");
+        assert!(
+            tr.hops
+                .iter()
+                .any(|h| h.note.contains("första paketet går via navet")),
+            "{tr:#?}"
+        );
+        // Utan navet kan ingen ny genväg bildas.
+        t.node_mut(hub).unwrap().ns.dmvpn = None;
+        let tr = trace(&t, from, "10.2.0.10", None).unwrap();
+        assert!(
+            tr.findings.iter().any(|f| f.message.contains("nav")),
             "{:?}",
             tr.findings
         );

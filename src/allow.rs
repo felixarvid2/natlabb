@@ -500,8 +500,12 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "sysctl" => sysctl(ctx, args),
         // Bara MPLS-modulerna, som inte laddas av sig själva.
         "modprobe" => match args {
-            [m] if crate::mpls::MODULES.contains(&m.as_str()) || m == "ip_gre" => Ok(()),
-            _ => Err("modprobe får bara ladda MPLS-modulerna och GRE".into()),
+            [m] if crate::mpls::MODULES.contains(&m.as_str())
+                || ["ip_gre", "nfnetlink_log", "nft_log"].contains(&m.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("modprobe får bara ladda MPLS-modulerna, GRE och NFLOG".into()),
         },
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
@@ -3143,6 +3147,8 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::mpls::show_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
+            (crate::dmvpn::nhrp_script(), Script::FrrShow),
+            (crate::dmvpn::dmvpn_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),

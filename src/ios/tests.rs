@@ -649,3 +649,25 @@ fn tunnelgranssnitt_stalls_in_och_visas() {
     c.ok("end\nconfigure terminal\nno interface tunnel0");
     assert!(c.t.node(r1).unwrap().ns.gre.is_empty());
 }
+
+#[test]
+fn multipunktstunnel_blir_dmvpn() {
+    let mut c = Cli::new("r1");
+    c.ok("enable\nconfigure terminal\ninterface Tunnel0\nip address 10.255.0.2 255.255.255.0");
+    c.ok("tunnel source Gi0/0\ntunnel mode gre multipoint\nip nhrp network-id 5");
+    c.ok("ip nhrp authentication hemlig\nip nhrp nhs 10.255.0.1 nbma 192.0.2.1\ntunnel key 7");
+    let r1 = id(&c.t, "r1");
+    let n = c.t.node(r1).unwrap();
+    assert!(n.ns.gre.is_empty());
+    let d = n.ns.dmvpn.clone().unwrap();
+    assert_eq!(
+        (d.tunnel.as_str(), d.network_id, d.key, d.hub_underlay.as_str()),
+        ("tunnel0", 5, 7, "192.0.2.1")
+    );
+    assert_eq!(d.role, crate::dmvpn::Role::Spoke);
+    let text = running_config(&c.t, r1);
+    assert!(text.contains(" ip nhrp nhs 10.255.0.1 nbma 192.0.2.1"), "{text}");
+    assert!(!text.contains("authentication hemlig"), "{text}");
+    c.ok("ip nhrp redirect\nend\nconfigure terminal\nno interface tunnel0");
+    assert!(c.t.node(r1).unwrap().ns.dmvpn.is_none());
+}

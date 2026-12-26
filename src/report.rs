@@ -656,6 +656,20 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
 fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in &t.nodes {
+        if let Some(d) = &n.ns.dmvpn {
+            rows.push(vec![
+                n.name.clone(),
+                name(&d.tunnel).unwrap_or_default(),
+                name(&d.local).unwrap_or_default(),
+                addr(&d.hub_underlay).unwrap_or_default(),
+                addr(&d.address).unwrap_or_default(),
+                format!(
+                    "DMVPN {}{}",
+                    tr(d.role.label()),
+                    if d.ipsec { " + IPsec" } else { "" }
+                ),
+            ]);
+        }
         for g in &n.ns.gre {
             rows.push(vec![
                 n.name.clone(),
@@ -1908,6 +1922,13 @@ mod tests {
             plant(&mut tunnel.psk, secret());
             let n = t.node_mut(r).unwrap();
             n.ns.gre = vec![tunnel];
+            let mut dmvpn = crate::dmvpn::Dmvpn {
+                tunnel: "dmvpn0".into(),
+                ..Default::default()
+            };
+            plant(&mut dmvpn.password, secret());
+            plant(&mut dmvpn.psk, secret());
+            n.ns.dmvpn = Some(dmvpn);
             n.ns.pppoe = Some(c);
             n.ns.ap = Some(ap);
             n.ns.pppoe_server = Some(crate::pppoe::PppoeServer {

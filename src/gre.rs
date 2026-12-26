@@ -199,11 +199,16 @@ pub fn tunnel_ifaces(n: &Node) -> Vec<(String, Vec<String>)> {
         .iter()
         .filter(|g| name_ok(g.name.trim()) && parse_cidr(&g.address).is_some())
         .map(|g| (g.name.trim().to_string(), vec![g.address.trim().to_string()]))
+        .chain(crate::dmvpn::tunnel_iface(n))
         .collect()
 }
 
 /// Nätverksarten (`ip ospf network`) för gränssnittet, om det är en tunnel.
 pub fn ospf_network(n: &Node, iface: &str) -> Option<&'static str> {
+    // Ett nav har många grannar på samma gränssnitt.
+    if n.ns.dmvpn.as_ref().is_some_and(|d| d.tunnel.trim() == iface) {
+        return Some("point-to-multipoint");
+    }
     n.ns.gre
         .iter()
         .any(|g| g.name.trim() == iface)
@@ -332,6 +337,12 @@ pub fn swanctl_conf(t: &Topology, n: &Node) -> String {
         conns.push_str(&transport_conn(&g.name, g.local, Some(g.remote)));
         secrets.push_str(&secret(&g.name, Some((g.local, g.remote)), &g.psk));
     }
+    // DMVPN förhandlar med vem som helst: kontoren hittar varandra först
+    // när trafiken går.
+    if let Some(d) = crate::dmvpn::built(t, n).filter(|d| d.ipsec) {
+        conns.push_str(&transport_conn("dmvpn", d.local, None));
+        secrets.push_str(&secret("dmvpn", None, &d.psk));
+    }
     if conns.is_empty() {
         return String::new();
     }
@@ -369,7 +380,12 @@ pub fn ipsec_argv(t: &Topology, n: &Node, charon: Option<&str>) -> Option<(Vec<S
 
 /// Krypterar någon av nodens tunnlar?
 pub fn uses_ipsec(n: &Node) -> bool {
-    capable(n) && n.ns.gre.iter().any(|g| g.ipsec)
+    capable(n) && (n.ns.gre.iter().any(|g| g.ipsec) || n.ns.dmvpn.as_ref().is_some_and(|d| d.ipsec))
+}
+
+/// Har noden GRE-tunnlar?
+pub fn uses_gre(n: &Node) -> bool {
+    capable(n) && !n.ns.gre.is_empty()
 }
 
 /// Kommandona som stoppar nodens tunnel-`charon` (tunnlarna försvinner med
@@ -437,6 +453,7 @@ pub fn overlays(t: &Topology) -> Vec<(NodeId, NodeId, String)> {
             out.push((n.id, peer, label.to_string()));
         }
     }
+    out.extend(crate::dmvpn::overlays(t));
     out
 }
 

@@ -1323,10 +1323,15 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   spårning av nästa hopp och träffräknare. Kommandoraden: `route-map` med `match ip address` och `set ip next-hop`,
   `ip policy route-map` och `show route-map`, namn på VLAN, `interface vlan` på en switch (samma `namn-l3` som importen gör),
   `standby`/`vrrp`, `ip domain-lookup`, `show cdp`/`show clock`/`show users` och annat som i dag svarar "Stöds inte".
-- [ ] (claimed: claude) GRE och DMVPN.
+- [x] GRE och DMVPN.
   GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
   ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.
   Liveinfo, vägspårning, paketflödets inkapsling, kommandoraden, mallarna `gre` och `dmvpn` och riktigt test som visar genvägen.
+  Klart: `ns.gre` och `ns.dmvpn` (`src/gre.rs`, `src/dmvpn.rs`) med OSPF, statiska rutter och BGP genom tunneln, IPsec i
+  transportläge, vägspårning, paketflöde, liveinfo, kommandorad, mallarna `gre` och `dmvpn`. Riktiga test `real_gre` och
+  `real_dmvpn` gick på kärna 6.8 och 7.0 (FRR 8.4.4, OSPF; BGP och statiska rutter är inte riktigt provade). Gränser: ett nav per nät, bara IPv4 utan VRF; NHRP-lösenord kräver
+  FRR 10 (inte provat mot FRR 10); IPsec med fälla mot vem som helst, inte vici/`tunnel protection`, och inte ihop med
+  GRE-tunnlar eller IPsec-gateway på samma router; ingen Cisco-import av tunnlar; ingen GRE-keepalive.
 - [ ] (claimed: claude) Segment Routing (SR-MPLS).
   OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
   (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.

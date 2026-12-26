@@ -28,6 +28,7 @@ pub mod deps;
 pub mod dhclient;
 pub mod dhcp;
 pub mod discover;
+pub mod dmvpn;
 pub mod dns;
 pub mod dnssec;
 pub mod dot1x;

@@ -681,6 +681,7 @@ fn set_device(
         pppoe: None,
         pppoe_server: None,
         gre: None,
+        dmvpn: None,
         ap: None,
         bgp: None,
         bgp_asn: None,
@@ -1579,6 +1580,11 @@ impl<'a> Ctx<'a> {
                         learned: None,
                         vrf,
                     });
+                    continue;
+                }
+                // NHRP:s värdrutter är bara grannlistan i DMVPN; nätet på
+                // tunneln bär dem.
+                if r.proto == "nhrp" && via.is_none() {
                     continue;
                 }
                 let egress = match via {
@@ -2733,7 +2739,14 @@ impl<'a> Ctx<'a> {
                 } else {
                     format!("{} ({nat_note})", rt.label)
                 };
-                match self.tunnel_hop(&mut w, cur, e, hop, &label, decap.clone()) {
+                match self.tunnel_hop(
+                    &mut w,
+                    cur,
+                    (e, rt.via.unwrap_or(dst)),
+                    hop,
+                    &label,
+                    decap.clone(),
+                ) {
                     tunnel::Through::Stop => return w,
                     tunnel::Through::Go {
                         node,
