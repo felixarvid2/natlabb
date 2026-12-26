@@ -995,6 +995,12 @@ pub fn script(t: &Topology, n: &Node) -> String {
             post,
             "    oifname \"{ifname}\" meta mark & {FORWARDED:#x} != 0x0 jump out{i}"
         );
+        // Biten får inte följa med in i en tunnel: det yttre paketet är routerns eget.
+        let _ = writeln!(
+            post,
+            "    oifname \"{ifname}\" meta mark set meta mark & {:#x}",
+            !FORWARDED
+        );
         match source_nat(t, n, ifname) {
             None => {
                 chains.push_str(&chain(&format!("pre{i}"), a, Kind::Predict, None));

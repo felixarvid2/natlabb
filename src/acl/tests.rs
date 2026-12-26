@@ -192,6 +192,7 @@ fn nft_for_in_och_ut() {
         "oifname \"eth1\" meta mark set meta mark | 0x40000000",
         "oifname \"eth1\" jump pre0",
         "oifname \"eth1\" meta mark & 0x40000000 != 0x0 jump out0",
+        "oifname \"eth1\" meta mark set meta mark & 0xbfffffff",
         "counter name \"c.101.deny\" drop",
         "ip saddr 10.0.1.0/24 tcp dport { 80 } return",
     ] {
