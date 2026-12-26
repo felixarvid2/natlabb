@@ -49,11 +49,12 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 /// Det leverantören ser på kabeln mot r1 medan pc1 pingar pc2.
+/// Tre ping ger sex paket. Färre räcker inte: två kan vara OSPF:s hälsningar.
 fn on_the_wire(filter: &str) -> String {
     let dump = listening(
         Command::new("ip")
             .args([
-                "netns", "exec", "greisp", "timeout", "30", "tcpdump", "-l", "-n", "-i", "eth0", "-c", "2",
+                "netns", "exec", "greisp", "timeout", "30", "tcpdump", "-l", "-n", "-i", "eth0", "-c", "6",
             ])
             .arg(filter)
             .stdout(Stdio::piped())

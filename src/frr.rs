@@ -912,6 +912,8 @@ manager() {
 # den registrerade adressen i stället, så länge nodens nhrpd kör.
 mend() {
     trap "" HUP
+    n=0
+    until [ -s "$d/nhrpd.pid" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
     pid=$(cat "$d/nhrpd.pid")
     while kill -0 "$pid" 2>/dev/null; do
         ip -4 neigh show | while read -r addr _ dev _ nbma _; do
@@ -925,6 +927,8 @@ mend() {
         sleep 2
     done
 }
+# En gammal pid-fil får inte lura vakten.
+rm -f "$d/nhrpd.pid"
 for x in "$@"; do
     conf="-f $d/$x.conf"
     if ! "$bin/$x" --help 2>&1 | grep -q -e --config_file; then
@@ -936,7 +940,8 @@ for x in "$@"; do
         manager
     fi
     "$bin/$x" -d $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
-    if [ "$x" = nhrpd ]; then mend </dev/null >/dev/null 2>&1 & fi
+    # `exec`: annars håller sh kvar bygget genom sin kopia av utdatan.
+    if [ "$x" = nhrpd ]; then (exec </dev/null >/dev/null 2>&1; mend) & fi
 done
 ' frr "$d" "$bin" "$@"
 "#
