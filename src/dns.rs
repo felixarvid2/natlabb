@@ -236,6 +236,32 @@ pub fn resolv_argv(node: &str, servers: &[String]) -> Option<Vec<String>> {
     Some(v)
 }
 
+/// Namnet skriptet för sökdomänen får som `$0`.
+pub const SEARCH_NAME: &str = "natlabb-resolv-search";
+
+/// Lägger `search DOMÄN` sist i den `resolv.conf` som [`resolv_script`] skrev.
+pub fn search_script() -> &'static str {
+    r#"#!/bin/sh
+# Nätlabb: lägger sökdomänen i en nods egen resolv.conf.
+set -e
+case "$1" in
+  ""|.|..|*[!A-Za-z0-9_.@:-]*) echo "ogiltigt namn" >&2; exit 1 ;;
+esac
+printf 'search %s\n' "$2" >> "/etc/netns/$1/resolv.conf"
+"#
+}
+
+/// argv för `ip domain-name`. Utan namnservrar finns det ingen egen
+/// `resolv.conf` att skriva i.
+pub fn search_argv(node: &str, servers: &[String], domain: &str) -> Option<Vec<String>> {
+    resolv_argv(node, servers)?;
+    domain_ok(domain).then(|| {
+        ["sh", "-c", search_script(), SEARCH_NAME, node, domain]
+            .map(String::from)
+            .to_vec()
+    })
+}
+
 /// argv som tar bort nodens egen `resolv.conf` (ignorera fel).
 pub fn resolv_rm_argv(node: &str) -> Vec<String> {
     ["rm", "-f", &resolv_path(node)].map(String::from).to_vec()

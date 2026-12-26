@@ -141,7 +141,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("trådlös accesspunkt", ns.ap.is_some()),
         (
             "internetlänkar och regler",
-            ns.wan.is_some() || !ns.policy.is_empty(),
+            ns.wan.is_some() || !ns.policy.is_empty() || !ns.ip_policy.is_empty(),
         ),
         (
             "brandvägg och NAT",
@@ -893,6 +893,7 @@ fn apply_node(
             } => match iface_of(t, ends, id, &parent) {
                 Some(i) => {
                     i.vlans.push(SubIface {
+                        down: false,
                         vid,
                         addrs: Vec::new(),
                         mtu: None,

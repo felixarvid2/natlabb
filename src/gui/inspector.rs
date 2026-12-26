@@ -1160,6 +1160,7 @@ fn node_view(
                 info,
                 actions,
             );
+            super::inspector_switch::vlan_name_fields(ui, n);
             super::inspector_switch::snooping_fields(ui, n, &switch_ports, &snoop_suggestion, info, actions);
             mcast_ui::switch_fields(ui, n, &switch_ports, info, actions);
             ui.add_space(6.0);

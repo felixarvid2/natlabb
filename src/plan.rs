@@ -782,6 +782,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         if let Some(a) = dns::resolv_argv(&n.name, &n.ns.nameservers) {
             c.push(cmd_v(a));
         }
+        if let Some(a) = dns::search_argv(&n.name, &n.ns.nameservers, &n.ns.domain_name) {
+            c.push(cmd_v(a));
+        }
     }
     steps.extend(step("DNS", c));
 
@@ -1290,7 +1293,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         c.push(cmd);
                     }
                 }
-                if k.cfg.up {
+                if k.cfg.up && !sub.down {
                     c.push(in_ns(ns, &["ip", "link", "set", &sn, "up"]));
                 }
             }
@@ -1635,6 +1638,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         };
         for a in wan::plan_argv(n, &addrs) {
             c.push(in_ns_v(n.netns(), a));
+        }
+        if let Some((a, needed)) = wan::policy::nft_argv(n) {
+            let cmd = in_ns_v(n.netns(), a);
+            // Utan DSCP och kastregler är tabellen bara räknare.
+            c.push(if needed { cmd } else { ign(cmd) });
         }
         let watch = wan::watch_argv(n);
         if !watch.is_empty() {
@@ -4933,12 +4941,14 @@ mod tests {
         lk.b.iface.name = "trunk".into();
         lk.b.iface.vlans = vec![
             SubIface {
+                down: false,
                 vid: 10,
                 addrs: vec!["192.168.1.1/26".into()],
                 mtu: None,
                 vrf: String::new(),
             },
             SubIface {
+                down: false,
                 vid: 110,
                 addrs: vec![],
                 mtu: Some(1450),

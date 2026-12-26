@@ -156,7 +156,7 @@ fn forkortningar_fel_och_markor() {
     assert!(c.run("show ip").contains("Ofullständigt"));
     assert!(c.run("show i").contains("Tvetydigt"), "{}", c.run("show i"));
     assert!(c.run("show vlan brief").contains("bara på en switch"));
-    assert!(c.run("show cdp neighbors").contains("Stöds inte"));
+    assert!(c.run("show flash").contains("Stöds inte"));
     assert!(c.run("reload").contains("Stöds inte"));
     c.ok("conf t");
     assert!(c.run("crypto isakmp policy 1").contains("Stöds inte"));
@@ -327,10 +327,11 @@ fn undergranssnitt_vrf_nat_och_dhcp() {
 fn switchportar_spanning_tree_och_spegling() {
     let mut c = Cli::new("sw1");
     c.ok("en\nconf t");
-    assert!(c.run("vlan 10").contains("VLAN-databas"));
+    assert!(c.run("vlan 10").contains("sparas med switchen"));
     let v = c.s.prompt(&c.t);
     assert_eq!(v, "sw1(config-vlan)#");
-    assert!(c.run("name kontor").contains("Stöds inte"));
+    c.ok("name kontor");
+    assert_eq!(c.node("sw1").switch.vlan_names[&10], "kontor");
     // Portnumren: v-pc1, v-pc2, v-r1.
     c.ok("int gi0/0\nswitchport mode access\nswitchport access vlan 10\nint gi0/1\nswitchport access vlan 20\nint gi0/2\nswitchport mode trunk");
     assert_eq!(c.iface("sw1", "v-pc1").vlan, VlanMode::Access(10));
@@ -510,9 +511,16 @@ fn varje_kommando_i_tabellen_gar_att_kora() {
                 (table::mode::RIP, Mode::Rip),
                 (table::mode::DHCP, Mode::Dhcp("eth1".into())),
                 (table::mode::ACL, Mode::Acl("101".into(), true)),
+                (table::mode::VLAN, Mode::Vlan(10)),
+                (table::mode::RMAP, Mode::RouteMap("m".into(), 10)),
+                (table::mode::SVI, Mode::Svi(10)),
             ]
             .into_iter()
-            .find(|(bit, _)| cmd.modes & bit != 0)
+            .find(|(bit, _)| {
+                // Ett gränssnittskommando på en switch prövas på ett SVI.
+                cmd.modes & bit != 0
+                    && !(node == "sw1" && *bit == table::mode::IF && cmd.modes & table::mode::SVI != 0)
+            })
             .unwrap()
             .1;
             for elems in expand(cmd.syntax) {
@@ -676,4 +684,125 @@ fn access_listor() {
         "ip netns exec r1 nft reset counters table ip natlabb_acl"
     );
     crate::allow::check(reset).unwrap();
+}
+
+#[test]
+fn svi_pa_en_switch_blir_en_router_bredvid() {
+    let mut c = Cli::new("sw1");
+    c.ok("en\nconf t");
+    assert!(c.run("ip default-gateway 10.0.0.1").contains("interface vlan"));
+    let out = c.run("interface vlan 10");
+    assert!(out.contains("sw1-l3"), "{out}");
+    assert_eq!(c.s.prompt(&c.t), "sw1(config-if)#");
+    c.ok("ip address 10.10.0.1 255.255.255.0\nip helper-address 10.0.0.11\nstandby 1 priority 110");
+    c.ok("standby 1 ip 10.10.0.254\nstandby 1 preempt\nexit\ninterface vlan20\nip address 10.20.0.1 255.255.255.0\nshutdown");
+    let router = c.node("sw1-l3").clone();
+    assert!(router.ns.forwarding);
+    assert_eq!(router.ns.dhcp_relay.as_ref().unwrap().ifaces, ["eth0.10"]);
+    let v = &router.ns.vrrp[0];
+    assert_eq!(
+        (v.iface.as_str(), v.address.as_str(), v.priority, v.nopreempt),
+        ("eth0.10", "10.10.0.254/24", 110, false)
+    );
+    let sw = id(&c.t, "sw1");
+    let svis = crate::l3switch::svis(&c.t, sw);
+    assert_eq!(svis.len(), 2);
+    assert!(svis[1].down && !svis[0].down);
+    let text = c.run("do show running-config");
+    for want in [
+        "ip routing",
+        "interface Vlan10",
+        " ip address 10.10.0.1 255.255.255.0",
+        " ip helper-address 10.0.0.11",
+        " shutdown",
+        "! VRRP 1 på Vlan10: 10.10.0.254/24, prioritet 110",
+    ] {
+        assert!(text.contains(want), "{want} saknas i\n{text}");
+    }
+    // `no interface vlan` tar bort, och den sista tar med sig routern.
+    c.ok("no interface vlan 10\nno interface vlan 20");
+    assert!(c.t.nodes.iter().all(|n| n.name != "sw1-l3"), "{:?}", c.t.nodes);
+    assert!(c.run("no interface vlan 20").contains("finns inget"));
+}
+
+#[test]
+fn route_map_pa_ett_granssnitt_blir_regler() {
+    let mut c = Cli::new("r1");
+    c.ok("en\nconf t\nroute-map WEBB permit 10\nmatch ip dscp ef 8\nset ip next-hop 10.0.1.10");
+    assert_eq!(c.s.prompt(&c.t), "r1(config-route-map)#");
+    c.ok("route-map WEBB deny 20\nmatch ip address 101\nexit");
+    let out = c.run("interface gi0/0");
+    assert_eq!(out, "");
+    c.ok("ip policy route-map WEBB\nexit");
+    let n = c.node("r1").clone();
+    assert_eq!(n.ns.ip_policy[0].iface, "eth0");
+    assert_eq!(n.ns.route_maps[0].clauses[0].match_dscp, [46, 8]);
+    assert!(n.ns.route_maps[0].clauses[1].deny);
+    let text = c.run("do show running-config");
+    for want in [
+        "route-map WEBB permit 10",
+        " match ip dscp 46 8",
+        " set ip next-hop 10.0.1.10",
+        "route-map WEBB deny 20",
+        " match ip address 101",
+        " ip policy route-map WEBB",
+    ] {
+        assert!(text.contains(want), "{want} saknas i\n{text}");
+    }
+    assert!(c.run("do show ip policy").contains("WEBB"));
+    c.built = None;
+    let shown = c.run("do show route-map");
+    assert!(shown.contains("route-map WEBB permit 10"), "{shown}");
+    c.ok("no route-map WEBB deny 20\nno route-map WEBB");
+    assert!(c.node("r1").ns.route_maps.is_empty());
+}
+
+#[test]
+fn smakommandon_svarar_ur_ritningen() {
+    let mut c = Cli::new("r1");
+    c.ok("en");
+    c.built = None;
+    let cdp = c.run("show cdp neighbors");
+    assert!(cdp.contains("ritningens kablar") && cdp.contains("sw1"), "{cdp}");
+    assert!(c.run("show clock").contains("UTC"));
+    assert!(c.run("show interfaces description").contains("Gi0/0"));
+    c.ok("conf t\nip domain-name kontor.lab\nno ip domain-lookup\nint gi0/0\nspeed 10");
+    assert_eq!(c.node("r1").ns.domain_name, "kontor.lab");
+    let l = c.t.links_of(id(&c.t, "r1")).next().unwrap();
+    assert_eq!(l.netem.unwrap().rate_kbit, 10_000);
+    assert!(c.run("duplex full").contains("full duplex"));
+}
+
+/// En access-lista skriven på en switch ligger på dess `interface vlan`.
+#[test]
+fn access_listor_pa_en_switch() {
+    let mut c = Cli::new("sw1");
+    c.ok("en\nconf t");
+    assert!(c.run("access-list 10 permit any").contains("interface vlan"));
+    c.ok("interface vlan 10\nip address 10.10.0.1 255.255.255.0\nexit");
+    c.ok("ip access-list extended WEBB\npermit tcp any any eq 80\nexit\ninterface vlan 10\nip access-group WEBB in");
+    let n = c.node("sw1-l3");
+    assert_eq!(n.ns.acls[0].name, "WEBB");
+    assert_eq!(n.ns.acl_bind[0].iface, "eth0.10");
+    let text = c.run("do show running-config");
+    assert!(
+        text.contains("ip access-list extended WEBB") && text.contains(" ip access-group WEBB in"),
+        "{text}"
+    );
+    let shown = c.run("do show ip interface vlan10");
+    assert!(
+        shown.contains("Vlan10 is up") && shown.contains("Inbound  access list is WEBB"),
+        "{shown}"
+    );
+    // En route-map använder samma lista, så den räknas som använd.
+    c.ok("no ip access-group WEBB in\nroute-map M permit 10\nmatch ip address WEBB\nset ip next-hop 10.10.0.2\ninterface vlan 10\nip policy route-map M");
+    let n = c.node("sw1-l3").clone();
+    let e = crate::wan::routemap::expand(&n);
+    assert_eq!((e.len(), e[0].cond.dport), (1, (80, 80)));
+    let p = crate::validate::validate(&c.t);
+    assert!(
+        !p.iter().any(|p| p.message.contains("WEBB")),
+        "{:?}",
+        p.iter().map(|p| &p.message).collect::<Vec<_>>()
+    );
 }

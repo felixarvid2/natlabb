@@ -3,10 +3,11 @@
 
 use serde_json::{Value, json};
 
+use super::switching::{routed, target, vlan_name_of};
 use super::{Env, Mode, Reply, Show, ifname, show};
 use crate::acl::{self, Acl, Action};
 use crate::control::Edit;
-use crate::i18n::{tr, trf, trl};
+use crate::i18n::{tr, trl};
 use crate::model::Node;
 
 type R = Result<Reply, String>;
@@ -38,7 +39,7 @@ fn list_or_new(e: &Env, name: &str, extended: bool) -> Result<Acl, String> {
             "% \"{name}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .)."
         ));
     }
-    Ok(match acl::find(e.node(), name) {
+    Ok(match acl::find(&routed(e)?, name) {
         Some(a) if a.extended == extended => a.clone(),
         Some(_) => return Err(format!("% Access-listan {name} är av den andra sorten.")),
         None => Acl {
@@ -53,7 +54,7 @@ fn list_or_new(e: &Env, name: &str, extended: bool) -> Result<Acl, String> {
 fn save(e: &Env, a: &Acl, note: impl Into<String>) -> R {
     let lines: Vec<String> = a.entries.iter().map(|x| x.line(a.extended)).collect();
     edit(
-        json!({"op": "set_acl", "device": e.node().name, "name": a.name, "extended": a.extended, "entries": lines}),
+        json!({"op": "set_acl", "device": routed(e)?.name, "name": a.name, "extended": a.extended, "entries": lines}),
         note,
     )
 }
@@ -89,11 +90,11 @@ pub(super) fn numbered(e: &mut Env, w: &[String]) -> R {
 }
 
 fn remove_list(e: &Env, name: &str) -> R {
-    if acl::find(e.node(), name).is_none() {
+    if acl::find(&routed(e)?, name).is_none() {
         return Err(format!("% Det finns ingen access-lista som heter {name}."));
     }
     edit(
-        json!({"op": "set_acl", "device": e.node().name, "name": name}),
+        json!({"op": "set_acl", "device": routed(e)?.name, "name": name}),
         "",
     )
 }
@@ -113,7 +114,7 @@ pub(super) fn named(e: &mut Env, w: &[String]) -> R {
         return Err(format!("% Listnumret {name} är för den andra sortens lista."));
     }
     let list = list_or_new(e, &name, extended)?;
-    let exists = acl::find(e.node(), &name).is_some();
+    let exists = acl::find(&routed(e)?, &name).is_some();
     e.s.mode = Mode::Acl(name, extended);
     if exists { text("") } else { save(e, &list, "") }
 }
@@ -168,7 +169,7 @@ pub(super) fn no_entry(e: &mut Env, w: &[String]) -> R {
 pub(super) fn resequence(e: &mut Env, w: &[String]) -> R {
     let n = w.len();
     let name = &w[n - 3];
-    let mut a = acl::find(e.node(), name)
+    let mut a = acl::find(&routed(e)?, name)
         .cloned()
         .ok_or_else(|| format!("% Det finns ingen access-lista som heter {name}."))?;
     let num = |s: &str| s.parse::<u32>().map_err(|_| format!("% {s} är för stort."));
@@ -176,16 +177,10 @@ pub(super) fn resequence(e: &mut Env, w: &[String]) -> R {
     save(e, &a, "")
 }
 
-fn interface(e: &Env) -> Result<String, String> {
-    match &e.s.mode {
-        Mode::If(name) => Ok(name.clone()),
-        _ => Err("% Inte i ett gränssnitt.".into()),
-    }
-}
-
 fn set_group(e: &Env, direction: &str, name: &str, note: String) -> R {
+    let (n, iface) = target(e)?;
     edit(
-        json!({"op": "set_access_group", "device": e.node().name, "iface": interface(e)?, "direction": direction, "acl": name}),
+        json!({"op": "set_access_group", "device": n.name, "iface": iface, "direction": direction, "acl": name}),
         note,
     )
 }
@@ -193,7 +188,7 @@ fn set_group(e: &Env, direction: &str, name: &str, note: String) -> R {
 /// `ip access-group NAMN {in|out}`
 pub(super) fn group(e: &mut Env, w: &[String]) -> R {
     let (name, direction) = (w[2].clone(), w[3].clone());
-    let note = if acl::find(e.node(), &name).is_some_and(Acl::has_rules) {
+    let note = if acl::find(&target(e)?.0, &name).is_some_and(Acl::has_rules) {
         String::new()
     } else {
         format!("Access-listan {name} har inga regler än, så allt släpps igenom.")
@@ -203,10 +198,9 @@ pub(super) fn group(e: &mut Env, w: &[String]) -> R {
 
 pub(super) fn no_group(e: &mut Env, w: &[String]) -> R {
     let (name, direction) = (&w[3], &w[4]);
-    let iface = interface(e)?;
+    let (n, iface) = target(e)?;
     let out = direction == "out";
-    if !e
-        .node()
+    if !n
         .ns
         .acl_bind
         .iter()
@@ -226,8 +220,9 @@ pub(super) fn show_lists(e: &mut Env, w: &[String]) -> R {
         .last()
         .filter(|x| !matches!(x.as_str(), "access-lists"))
         .cloned();
-    let built = e.ctx.built.and_then(|t| t.node(e.s.node)).cloned();
-    let node = built.clone().unwrap_or_else(|| e.node().clone());
+    let drawn = routed(e)?;
+    let built = e.ctx.built.and_then(|t| t.node(drawn.id)).cloned();
+    let node = built.clone().unwrap_or(drawn);
     if node.ns.acls.is_empty() && only.is_none() {
         let has_firewall = !node.ns.firewall_rules.is_empty() || !node.ns.firewall_zones.is_empty();
         return if has_firewall {
@@ -289,11 +284,21 @@ fn group_status(n: &Node, iface: &str) -> [String; 2] {
     ]
 }
 
-/// `show ip interface [GRÄNSSNITT]`: läge, adresser och access-listor.
+/// `show ip interface [GRÄNSSNITT]`: läge, adresser och access-listor. På en
+/// switch är det dess `VlanN`.
 pub(super) fn ip_interface(e: &mut Env, w: &[String]) -> R {
     let t = e.ctx.topo;
-    let n = e.node();
+    let n = &routed(e)?;
+    let switch = e.node().kind.is_switch();
+    let svis = crate::l3switch::svis(t, e.s.node);
     let only = match w.get(3) {
+        Some(input) if switch => {
+            let vid = input.to_ascii_lowercase().replacen("vlan", "", 1);
+            let svi = svis.iter().find(|s| s.vid.to_string() == vid.trim());
+            Some(crate::l3switch::iface_name(
+                svi.ok_or_else(|| format!("% Switchen har inget {input}."))?.vid,
+            ))
+        }
         Some(input) => Some(ifname::resolve(t, n.id, input)?),
         None => None,
     };
@@ -303,15 +308,26 @@ pub(super) fn ip_interface(e: &mut Env, w: &[String]) -> R {
         if only.as_ref().is_some_and(|o| *o != name) {
             continue;
         }
+        let svi = svis.iter().find(|s| crate::l3switch::iface_name(s.vid) == name);
+        if switch && svi.is_none() {
+            continue;
+        }
         let base = name.split('.').next().unwrap_or_default();
-        let up = ports.iter().find(|p| p.name == base).is_none_or(|p| {
-            t.link(p.link)
-                .and_then(|l| l.ends_for(n.id))
-                .is_some_and(|(m, _)| m.iface.up)
-        });
+        let up = match svi {
+            Some(s) => !s.down,
+            None => ports.iter().find(|p| p.name == base).is_none_or(|p| {
+                t.link(p.link)
+                    .and_then(|l| l.ends_for(n.id))
+                    .is_some_and(|(m, _)| m.iface.up)
+            }),
+        };
         rows.push(format!(
             "{} is {}",
-            ifname::display(t, n.id, &name),
+            if switch {
+                vlan_name_of(&name)
+            } else {
+                ifname::display(t, n.id, &name)
+            },
             if up { "up" } else { "administratively down" }
         ));
         for a in &addrs {
@@ -320,17 +336,18 @@ pub(super) fn ip_interface(e: &mut Env, w: &[String]) -> R {
         rows.extend(group_status(n, &name));
     }
     if rows.is_empty() {
-        return text(trf("Enheten har inga gränssnitt.".to_string()));
+        return text("Enheten har inga gränssnitt.");
     }
     Ok(Reply::Text(rows.join("\n")))
 }
 
 /// `clear access-list counters`
 pub(super) fn clear(e: &mut Env, _: &[String]) -> R {
+    let id = routed(e)?.id;
     let built = e
         .ctx
         .built
-        .and_then(|t| t.node(e.s.node))
+        .and_then(|t| t.node(id))
         .ok_or("% Nätet är inte byggt.")?;
     let ns = built.netns().ok_or("% Enheten har inga räknare.")?;
     if acl::script(e.ctx.built.ok_or("% Nätet är inte byggt.")?, built).is_empty() {

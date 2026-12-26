@@ -1212,9 +1212,18 @@ En router (eller en dator eller värd med egen namnrymd) kan ha flera internetl�
 
 **Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). Har länken en IPv6-gateway provas IPv6 för sig (eget provmål), och de två familjerna byter länk oberoende av varandra; en länk måste alltid ha en IPv4-gateway, och en länklokal IPv6-gateway kräver ett eget provmål. Vid lastdelning väljs länk efter adresser och portar (`fib_multipath_hash_policy=1`). Ange ingen vanlig gateway eller WAN-NAT samtidigt.
 
-**Regler** väljer nästa hopp efter källa, mål, protokoll, port och inkommande gränssnitt, mot en internetlänk eller en egen adress. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0` så att vanliga rutter fortfarande gäller. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
+Samma sak går att skriva i kommandoraden med `route-map` och `ip policy` (se avsnittet om den).
 
-**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och regler utan port och protokoll; den räknar inte på hälsokontrollen. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
+**Regler** provas uppifrån och väljer efter källa, mål, protokoll, mål- och källport (även intervall), DSCP och inkommande gränssnitt. En regel kan ha ett namn, stängas av, och göra ett av tre: skicka till **nästa hopp** (en internetlänk eller en egen adress), **vanlig routing** (ett undantag: inga senare regler gäller) eller **kasta**. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0`, så nästa hopp och undantag gäller bara trafik som saknar en mer specifik rutt. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
+
+- **Spåra** (bara en egen adress): routern pingar nästa hopp och låter regeln vila medan det inte svarar. En senare regel får då träffa.
+- **Träffar**: varje regel har en räknare (nft-tabellen `natlabb_policy`) som syns i inspektorn och i ögonblicksbilder. En router räknar det den skickar vidare, en dator det den själv skickar.
+- **Kasta** görs i samma tabell, så den gäller oavsett rutt. Gäller regelns trafik en förbindelse som redan går genom en internetlänk, ligger den kvar tills den börjar om.
+- **DSCP**: `ip rule` i IPv4 kan inte välja på DSCP, så paketen märks först med `meta mark` 4000 + värdet.
+
+Mallen **Policybaserad routing på kontoret** har en snabb och en långsam länk: webben går den snabba, säkerhetskopiorna den långsamma och telnet kastas. Riktigt test i `tests/real_policy.rs`.
+
+**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och reglerna; den räknar inte på hälsokontrollen. Skriv trafiken efter målet (`server tcp/80`) för att pröva regler med protokoll och port; utan den nämner spårningen vilka regler som kan gälla. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
 
 ## Trådlöst nät
 
@@ -1498,13 +1507,13 @@ natlabb import-cisco R1.cfg SW1.cfg -o lab.json   # skriver inte över; rapporte
 
 AI-verktyget `natlabb_import_cisco` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
 
-**Det här tas med:** gränssnitt och beskrivningar, VLAN, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+**Det här tas med:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
 
 **Så blir enheterna:** en switch som routar (L3-switch) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Cisconamnet står i portens beskrivning.
 
 **Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
 
-**Gränser:** bara IPv4-delen av BGP, inga ACL:er, route-maps eller zonbrandväggar, inga VRF:er utöver det kommandoraden själv förstår och inga VLAN-namn. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+**Gränser:** bara IPv4-delen av BGP, inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går (BGP:s `set` hoppas över) och inga VRF:er utöver det kommandoraden själv förstår. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
 ## Felsökningsuppdrag
 
@@ -1572,6 +1581,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | spineleaf-gateway | Samma med en distribuerad gateway i varje leaf, se [Distribuerad gateway](#distribuerad-gateway). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
+| policyrouting | Kontoret med en snabb och en långsam länk: policyregler väljer efter port och DSCP och kastar telnet |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 | l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
@@ -1699,12 +1709,17 @@ sudo natlabb kommandorad lab.json r1            # skriv kommandon; Tab, ? och pi
 sudo natlabb kommandorad lab.json r1 < kommandon.txt
 ```
 
-Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#`) och underlägena för gränssnitt, undergränssnitt, VLAN, `router ospf|bgp|rip`, DHCP-pool, VRF och linje. `enable`, `disable`, `configure terminal`, `exit`, `end`, `do` och `no` fungerar, entydiga förkortningar likaså (`sh ip int br`), `?` hjälper var som helst på raden och Tab skriver ut ordet. `| include`, `| exclude`, `| begin` och `| section` filtrerar. Ett helt block går att klistra in; fel rapporteras med radnummer.
+Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#`) och underlägena för gränssnitt, undergränssnitt, VLAN, SVI, route-map, `router ospf|bgp|rip`, DHCP-pool, VRF och linje. `enable`, `disable`, `configure terminal`, `exit`, `end`, `do` och `no` fungerar, entydiga förkortningar likaså (`sh ip int br`), `?` hjälper var som helst på raden och Tab skriver ut ordet. `| include`, `| exclude`, `| begin` och `| section` filtrerar. Ett helt block går att klistra in; fel rapporteras med radnummer.
 
 - `show` läser det **byggda** nätet. Är inget byggt säger kommandot det; `show running-config` kommer ur ritningen och fungerar ändå. Lösenord visas som `[dold]`. `ping` och `traceroute` körs från enheten (inte från en switch, som saknar adress).
 - `configure` ändrar **ritningen**, med samma kontroller som inspektorn. I fönstret är en konfigurationssession ett ångra-steg (Ctrl+Z), och i läget Bygg direkt byggs ändringen. I skalet sparas filen vid `write memory`; med `--bygg` byggs skillnaden också i nätet. Skalet utgår från att det byggda nätet (om enheten finns) stämmer med filen när det startar. `--yes` godkänner riskfyllda ändringar utan fråga. `--lasning` öppnar kommandoraden för bara läsning.
 - Gränssnitten heter som i Nätlabb (`eth0`, `v-pc1`) men går också att skriva `Gi0/0`, `Fa0/0` eller `e0/0`: `ethN` är `Gi0/N`, övriga portar får de lägsta lediga numren i namnordning. Bond heter `Po1`, `Po2`.
-- Det som inte finns svarar `Stöds inte i Nätlabb`. Bland annat VLAN-namn, `description`, SVI:er på switchar, `standby`/`vrrp`, VPN och lösenord för kommandoraden. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
+- **SVI (`interface vlan N`)**: en switch har ingen egen routing. Den ligger i routern `switchnamn-l3` med en trunk emellan, precis som en importerad L3-switch; båda skapas när de saknas, och `no interface vlan N` tar bort (den sista tar med sig routern). `ip address`, `ip helper-address`, `shutdown` (inte VLAN 1), `ip routing`, `ip default-gateway`, `ip policy route-map`, `ip access-group` och `standby`/`vrrp` går på switchen. `show ip interface brief` och `show ip route` visar routerns gränssnitt som `VlanN`.
+- **VLAN-namn**: `vlan 10` och `name Kontor`. Namnen syns i `show vlan brief`, inspektorn, verktygstipset på ritningen och rapporten.
+- **Policybaserad routing**: `route-map NAMN permit|deny SEQ` med `match ip address`, `match ip dscp`, `set ip next-hop`, `set ip default next-hop` och `set interface Null0`, och `ip policy route-map NAMN` på gränssnittet. `set ip next-hop` går före routingtabellen; `default next-hop` bara när bara standardrutten passar; `deny`, eller en rad utan `set`, ger vanlig routing. Raderna blir `ip rule` från prioritet 1000 och träffarna visas i `show route-map`. `match ip address` tar en eller flera [access-listor](#access-listor-acl). Saknas listan, eller använder den något som inte går att välja väg efter (`established`, ICMP-typ, DSCP, andra protokoll än tcp, udp och icmp, eller en gles mask), används klausulen inte och valideringen säger varför. `match length` stöds inte. BGP:s route-maps (från reglerna i inspektorn) är något annat och listas för sig.
+- **standby/vrrp** blir VRRP (som vid import): `ip`, `priority`, `preempt`, `timers` och `track`. Grupp 0 finns inte. I `show running-config` står de som kommentarer.
+- **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` säger att det inte finns några inloggade. `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
+- Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord för kommandoraden. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
 
 <!-- kommandon: genereras ur src/ios/table.rs; testet ios::tests::readme_tabellen_ar_aktuell kontrollerar -->
 | Kommando | Läge | Enhet | Vad det gör |
@@ -1730,7 +1745,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
 | `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |
-| `show ip route [vrf <name>]` | >, # | router | Routingtabellen |
+| `show ip route [vrf <name>]` | >, # | båda | Routingtabellen (på en switch: dess routers) |
 | `show ipv6 route` | >, # | router | Routingtabellen för IPv6 |
 | `show arp` | >, # | router | ARP-tabellen |
 | `show ip arp` | >, # | router | ARP-tabellen |
@@ -1744,20 +1759,41 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
-| `show access-lists [<name>]` | >, # | router | Access-listorna med träffar |
-| `show ip access-lists [<name>]` | >, # | router | Access-listorna med träffar |
-| `show ip interface [<if>]` | >, # | router | Gränssnitt med access-listor |
-| `clear access-list counters` | # | router | Nollställ träffräknarna |
-| `show standby [brief]` | >, # | router | VRRP-grupperna (virtuell gateway) |
-| `show vrrp [brief]` | >, # | router | VRRP-grupperna |
+| `show access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
+| `show ip access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
+| `show ip interface [<if>]` | >, # | båda | Gränssnitt med access-listor |
+| `clear access-list counters` | # | båda | Nollställ träffräknarna |
+| `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
+| `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
 | `show monitor session` | >, # | switch | Portspeglingen |
 | `show vrf` | >, # | router | VRF:erna och deras gränssnitt |
+| `show route-map [<name>]` | >, # | båda | route-maps för policyrouting och BGP, med träffar |
+| `show ip policy` | >, # | båda | Gränssnitten med ip policy |
+| `show clock` | >, # | båda | Datorns klocka |
+| `show users` | >, # | båda | Vem som är inloggad |
+| `show lldp` | >, # | båda | Är LLDP på? |
+| `show cdp neighbors` | >, # | båda | Grannar (LLDP, annars ritningens kablar) |
+| `show interfaces description` | >, # | båda | Portarnas läge och texter |
+| `show interfaces switchport` | >, # | switch | Portarnas VLAN-läge i ritningen |
+| `show port-security` | >, # | switch | Portar med port security |
 | `hostname <name>` | config | båda | Byt namn på enheten |
 | `interface <if>` | config | båda | Ställ in ett gränssnitt |
 | `vlan <num>` | config | switch | VLAN (finns när en port använder det) |
+| `interface vlan <num>` | config | switch | SVI: switchens adress i ett VLAN |
+| `no interface vlan <num>` | config | switch | Ta bort ett SVI |
+| `ip routing` | config | switch | Ruttning mellan SVI:erna |
+| `no ip routing` | config | switch | Ingen ruttning mellan SVI:erna |
+| `ip default-gateway <ip>` | config | switch | Switchens standardgateway |
+| `no ip default-gateway` | config | switch | Ta bort standardgatewayen |
+| `route-map <name> [{permit\|deny}] [<num>]` | config | båda | Rad i en route-map (permit 10) |
+| `no route-map <name> [{permit\|deny}] [<num>]` | config | båda | Ta bort en rad eller hela route-mapen |
+| `ip domain-name <name>` | config | router | Sökdomänen för namnuppslag |
+| `no ip domain-name` | config | router | Ingen sökdomän |
+| `ip domain-lookup` | config | båda | Ingen verkan |
+| `no ip domain-lookup` | config | båda | Ingen verkan |
 | `ip route <ip> <ip> <ip>` | config | router | Statisk rutt via nästa hopp |
 | `ip route <ip> <ip> <if>` | config | router | Statisk rutt ut genom ett gränssnitt |
 | `no ip route <ip> <ip>` | config | router | Ta bort rutter till nätet |
@@ -1782,19 +1818,19 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip vrf <name>` | config | router | Skapa en VRF |
 | `no vrf definition <name>` | config | router | Ta bort en VRF |
 | `no ip vrf <name>` | config | router | Ta bort en VRF |
-| `access-list <num> {permit\|deny\|remark} <line>` | config | router | En rad i en numrerad access-lista |
-| `no access-list <num>` | config | router | Ta bort en numrerad access-lista |
-| `ip access-list {standard\|extended} <name>` | config | router | Gå in i en namngiven access-lista |
-| `no ip access-list {standard\|extended} <name>` | config | router | Ta bort en access-lista |
-| `ip access-list resequence <name> <num> <num>` | config | router | Numrera om raderna |
-| `permit <line>` | config-nacl | router | Tillåt det som matchar |
-| `deny <line>` | config-nacl | router | Neka det som matchar |
-| `remark <line>` | config-nacl | router | En anmärkning i listan |
-| `<num> {permit\|deny\|remark} <line>` | config-nacl | router | En rad med radnummer |
-| `no <num>` | config-nacl | router | Ta bort en rad |
-| `no {permit\|deny\|remark} <line>` | config-nacl | router | Ta bort raden med det innehållet |
-| `ip access-group <name> {in\|out}` | config-if | router | Lägg en access-lista på gränssnittet |
-| `no ip access-group <name> {in\|out}` | config-if | router | Ta bort access-listan |
+| `access-list <num> {permit\|deny\|remark} <line>` | config | båda | En rad i en numrerad access-lista |
+| `no access-list <num>` | config | båda | Ta bort en numrerad access-lista |
+| `ip access-list {standard\|extended} <name>` | config | båda | Gå in i en namngiven access-lista |
+| `no ip access-list {standard\|extended} <name>` | config | båda | Ta bort en access-lista |
+| `ip access-list resequence <name> <num> <num>` | config | båda | Numrera om raderna |
+| `permit <line>` | config-nacl | båda | Tillåt det som matchar |
+| `deny <line>` | config-nacl | båda | Neka det som matchar |
+| `remark <line>` | config-nacl | båda | En anmärkning i listan |
+| `<num> {permit\|deny\|remark} <line>` | config-nacl | båda | En rad med radnummer |
+| `no <num>` | config-nacl | båda | Ta bort en rad |
+| `no {permit\|deny\|remark} <line>` | config-nacl | båda | Ta bort raden med det innehållet |
+| `ip access-group <name> {in\|out}` | config-if, config-if (vlan) | båda | Lägg en access-lista på gränssnittet |
+| `no ip access-group <name> {in\|out}` | config-if, config-if (vlan) | båda | Ta bort access-listan |
 | `ip nat inside source list <name> interface <if> overload` | config | router | NAT ut genom gränssnittet |
 | `no ip nat inside source list <name> interface <if> overload` | config | router | Stäng av NAT |
 | `ip nat inside source static {tcp\|udp} <ip> <num> interface <if> <num>` | config | router | Portvidarebefordran in |
@@ -1862,6 +1898,46 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip dhcp snooping trust` | config-if | switch | Betrodd port |
 | `no ip dhcp snooping trust` | config-if | switch | Obetrodd port |
 | `ip dhcp snooping limit rate <num>` | config-if | switch | Paket per sekund (gäller hela switchen) |
+| `ip policy route-map <name>` | config-if | router | Policybaserad routing för det som kommer in |
+| `no ip policy route-map <name>` | config-if | router | Ta bort ip policy |
+| `speed <num>` | config-if | båda | Kabelns bandbredd i Mbit/s |
+| `speed auto` | config-if | båda | Ingen begränsning |
+| `no speed` | config-if | båda | Ingen begränsning |
+| `ip address <ip> <ip> [secondary]` | config-if (vlan) | switch | SVI:ts adress |
+| `no ip address` | config-if (vlan) | switch | Ta bort IPv4-adresserna |
+| `ip helper-address <ip>` | config-if (vlan) | switch | Skicka DHCP vidare till servern |
+| `no ip helper-address <ip>` | config-if (vlan) | switch | Sluta skicka DHCP vidare |
+| `shutdown` | config-if (vlan) | switch | Stäng av SVI:t |
+| `no shutdown` | config-if (vlan) | switch | Slå på SVI:t |
+| `ip policy route-map <name>` | config-if (vlan) | switch | Policybaserad routing för det som kommer in |
+| `no ip policy route-map <name>` | config-if (vlan) | switch | Ta bort ip policy |
+| `standby <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress (VRRP) |
+| `standby <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet tar adressen |
+| `standby <num> preempt` | config-if, config-if (vlan) | båda | Ta tillbaka rollen |
+| `no standby <num> preempt` | config-if, config-if (vlan) | båda | Ta inte tillbaka rollen |
+| `standby <num> timers <num> <num>` | config-if, config-if (vlan) | båda | Sekunder mellan annonseringarna (det första talet) |
+| `standby <num> track <if>` | config-if, config-if (vlan) | båda | Lämna rollen om gränssnittet går ner |
+| `no standby <num>` | config-if, config-if (vlan) | båda | Ta bort gruppen |
+| `vrrp <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress |
+| `vrrp <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet tar adressen |
+| `vrrp <num> preempt` | config-if, config-if (vlan) | båda | Ta tillbaka rollen |
+| `no vrrp <num> preempt` | config-if, config-if (vlan) | båda | Ta inte tillbaka rollen |
+| `vrrp <num> timers advertise <num>` | config-if, config-if (vlan) | båda | Sekunder mellan annonseringarna |
+| `no vrrp <num>` | config-if, config-if (vlan) | båda | Ta bort gruppen |
+| `match ip address <line>` | config-route-map | båda | Träffa det access-listan släpper igenom |
+| `no match ip address` | config-route-map | båda | Träffa allt |
+| `match ip dscp <line>` | config-route-map | båda | Träffa DSCP (tal eller ef, af21, cs3) |
+| `match dscp <line>` | config-route-map | båda | Träffa DSCP |
+| `no match ip dscp` | config-route-map | båda | Alla DSCP |
+| `no match dscp` | config-route-map | båda | Alla DSCP |
+| `set ip next-hop <ip>` | config-route-map | båda | Skicka dit, före routingtabellen |
+| `no set ip next-hop` | config-route-map | båda | Inget nästa hopp |
+| `set ip default next-hop <ip>` | config-route-map | båda | Skicka dit när bara standardrutten passar |
+| `no set ip default next-hop` | config-route-map | båda | Inget standardhopp |
+| `set interface <name>` | config-route-map | båda | Null0: kasta paketet |
+| `no set interface` | config-route-map | båda | Kasta inte |
+| `name <name>` | config-vlan | switch | VLAN:ets namn |
+| `no name` | config-vlan | switch | Inget namn |
 | `network <ip> <ip> area <host>` | router ospf | router | Gränssnitten i nätet deltar |
 | `no network <ip> <ip> area <host>` | router ospf | router | Gränssnitten i nätet deltar inte |
 | `router-id <ip>` | router ospf | router | Router-id |
@@ -1912,7 +1988,7 @@ sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
 sudo natlabb port-reset FIL SWITCH PORT  # återställer en port security-port
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
-natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser
+natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser ("server tcp/80" för policyregler)
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den

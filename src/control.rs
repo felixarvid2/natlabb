@@ -232,8 +232,25 @@ pub enum Edit {
         qos: Option<crate::qos::Qos>,
     },
     /// Spanning tree på en switch (fält som är `None` lämnas).
+    /// `interface vlan N` på en switch: skapar routern `<namn>-l3` och
+    /// trunken när de saknas.
+    SetSvi {
+        device: String,
+        vlan: u16,
+        /// Adresserna (`10.0.0.1/24`). Ersätter de som finns.
+        #[serde(default)]
+        addrs: Option<Vec<String>>,
+        /// `shutdown`.
+        #[serde(default)]
+        down: Option<bool>,
+        #[serde(default)]
+        remove: bool,
+    },
     SetSwitch {
         name: String,
+        /// VLAN-namn. Ersätter alla.
+        #[serde(default)]
+        vlan_names: Option<Vec<(u16, String)>>,
         stp: Option<bool>,
         rstp: Option<bool>,
         /// MSTP med region och instanser (slår på RSTP). Utan region och
@@ -271,6 +288,15 @@ pub enum Edit {
         bfd: Option<crate::bfd::Bfd>,
         /// Regler för policybaserad routing. Ersätter listan.
         policy: Option<Vec<crate::wan::PolicyRule>>,
+        /// route-map för policybaserad routing. Ersätter listan.
+        #[serde(default)]
+        route_maps: Option<Vec<crate::wan::routemap::RouteMap>>,
+        /// `ip policy route-map` per gränssnitt. Ersätter listan.
+        #[serde(default)]
+        ip_policy: Option<Vec<crate::wan::routemap::IfPolicy>>,
+        /// `ip domain-name`: sökdomänen i `resolv.conf` (tom tar bort den).
+        #[serde(default)]
+        domain_name: Option<String>,
         /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
         /// gränssnitt deltar alla).
         isis: Option<IsisSet>,
@@ -802,6 +828,13 @@ pub struct Response {
 
 /// Gör en ändring i ritningen. Returnerar en kort beskrivning på svenska.
 /// Ren funktion, så den går att testa utan GUI.
+/// Ett VLAN-namn: 1-32 tecken utan mellanslag och citattecken.
+pub(crate) fn vlan_name_ok(s: &str) -> bool {
+    (1..=32).contains(&s.chars().count())
+        && s.chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && c != '"')
+}
+
 pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
     use anyhow::{anyhow, bail};
     match e {
@@ -985,6 +1018,48 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
+        Edit::SetSvi {
+            device,
+            vlan,
+            addrs,
+            down,
+            remove,
+        } => {
+            let id = find_node(t, device)?;
+            if !(1..=4094).contains(vlan) {
+                bail!("VLAN-id {vlan} är ogiltigt (1-4094).");
+            }
+            if !t.node(id).is_some_and(|n| n.kind.is_switch()) {
+                bail!("{device} är inte en switch.");
+            }
+            if *remove {
+                crate::l3switch::remove(t, id, *vlan).map_err(|e| anyhow!(e))?;
+                return Ok(format!("Tog bort interface vlan {vlan} på {device}."));
+            }
+            for a in addrs.iter().flatten() {
+                check_cidr(a)?;
+            }
+            if *down == Some(true) && *vlan == 1 {
+                bail!("interface vlan 1 går inte att stänga av: VLAN 1 går otaggat på kabeln till routern.");
+            }
+            let router = crate::l3switch::ensure(t, id, *vlan).map_err(|e| anyhow!(e))?;
+            let link = crate::l3switch::trunk(t, id).ok_or_else(|| anyhow!("Trunken saknas."))?;
+            let l = t.link_mut(link).unwrap();
+            let end = if l.a.node == router { &mut l.a } else { &mut l.b };
+            if *vlan == 1 {
+                if let Some(a) = addrs {
+                    end.iface.addrs = a.clone();
+                }
+            } else if let Some(sub) = end.iface.vlans.iter_mut().find(|v| v.vid == *vlan) {
+                if let Some(a) = addrs {
+                    sub.addrs = a.clone();
+                }
+                if let Some(d) = down {
+                    sub.down = *d;
+                }
+            }
+            Ok(format!("Ändrade interface vlan {vlan} på {device}."))
+        }
         Edit::SetSwitch {
             name,
             stp,
@@ -993,11 +1068,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             qinq,
             priority,
             forward_delay,
+            vlan_names,
         } => {
             let id = find_node(t, name)?;
             let n = t.node_mut(id).unwrap();
             if !n.kind.is_switch() {
                 bail!("{name} är inte en switch.");
+            }
+            if let Some(names) = vlan_names {
+                if let Some((v, x)) = names
+                    .iter()
+                    .find(|(v, x)| !(1..=4094).contains(v) || !vlan_name_ok(x))
+                {
+                    bail!("VLAN {v}: namnet \"{x}\" går inte att använda (1-32 tecken utan mellanslag).");
+                }
+                n.switch.vlan_names = names.iter().cloned().collect();
             }
             if priority.is_some_and(|p| p % crate::stp::PRIORITY_STEP != 0 || p > crate::stp::PRIORITY_MAX) {
                 bail!("Bryggprioriteten måste vara 0-61440 i steg om 4096.");
@@ -1697,6 +1782,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrf_routes,
             wan,
             policy,
+            route_maps,
+            ip_policy,
+            domain_name,
             isis,
             evpn,
             bfd,
@@ -3400,6 +3488,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.wan = Some(w.clone());
                     parts.push(format!("{} internetlänkar", w.uplinks.len()));
                 }
+            }
+            if let Some(list) = route_maps {
+                if let Some(m) = list.iter().find(|m| !crate::wan::routemap::name_ok(&m.name)) {
+                    bail!("route-map-namnet \"{}\" går inte att använda.", m.name);
+                }
+                n.ns.route_maps = list.clone();
+                parts.push(format!("{} route-maps", list.len()));
+            }
+            if let Some(list) = ip_policy {
+                n.ns.forwarding |= !list.is_empty();
+                n.ns.ip_policy = list.clone();
+                parts.push("ip policy inställt".into());
+            }
+            if let Some(d) = domain_name {
+                let d = d.trim();
+                if !d.is_empty() && !crate::dns::domain_ok(d) {
+                    bail!("\"{d}\" är inget domännamn.");
+                }
+                n.ns.domain_name = d.to_string();
+                parts.push("sökdomänen ändrad".into());
             }
             if let Some(list) = policy {
                 n.ns.forwarding |= !list.is_empty();

@@ -169,6 +169,12 @@ pub fn all() -> Vec<Template> {
             build: two_isps,
         },
         Template {
+            id: "policyrouting",
+            title: "Policybaserad routing på kontoret",
+            description: "Webben går den snabba internetlänken och säkerhetskopiorna den långsamma, telnet kastas.",
+            build: policy_office,
+        },
+        Template {
             id: "isis",
             title: "IS-IS med två areor",
             description: "Tre routrar med IS-IS: nivå 1 och 2, och en router som bara får en standardrutt. Kräver paketet frr.",
@@ -543,6 +549,62 @@ fn spanning_tree() -> Topology {
         set(&mut t, l, sw, port, None);
         set(&mut t, l, pc, "eth0", Some(addr));
     }
+    t
+}
+
+/// Kontoret med en snabb och en långsam internetlänk, byggt på
+/// [`two_isps`]: reglerna väljer länk efter port och DSCP.
+fn policy_office() -> Topology {
+    use crate::wan::{PolicyRule, RuleAction};
+    let mut t = two_isps();
+    for n in &mut t.nodes {
+        if n.name == "pc2" {
+            n.name = "backup".into();
+        }
+    }
+    let r1 = t.nodes.iter().find(|n| n.name == "r1").map(|n| n.id).unwrap();
+    for l in &mut t.links {
+        if (l.a.node == r1 && l.a.iface.name == "eth2") || (l.b.node == r1 && l.b.iface.name == "eth2") {
+            l.netem = Some(crate::netem::Netem {
+                delay_ms: 40,
+                rate_kbit: 4000,
+                ..Default::default()
+            });
+        }
+    }
+    let rule = |name: &str, port: u16, uplink: &str| PolicyRule {
+        name: name.into(),
+        src: "192.168.10.0/24".into(),
+        proto: "tcp".into(),
+        port,
+        uplink: uplink.into(),
+        ..Default::default()
+    };
+    let n = t.node_mut(r1).unwrap();
+    n.ns.policy = vec![
+        rule("web", 80, "eth1"),
+        rule("https", 443, "eth1"),
+        rule("backup", 873, "eth2"),
+        PolicyRule {
+            name: "bulk".into(),
+            src: "192.168.10.0/24".into(),
+            dscp: Some(8),
+            uplink: "eth2".into(),
+            ..Default::default()
+        },
+        PolicyRule {
+            port_to: 0,
+            action: RuleAction::Drop,
+            uplink: String::new(),
+            ..rule("telnet", 23, "")
+        },
+    ];
+    t.name = "Policybaserad routing på kontoret".into();
+    t.notes = "r1 har en snabb internetlänk (eth1) och en långsam (eth2). Reglerna skickar webben den \
+               snabba vägen och säkerhetskopiorna (rsync, port 873, eller DSCP CS1) den långsamma, och \
+               kastar telnet. Starta nätet och markera r1 för att se hur många paket varje regel träffat, \
+               eller spåra vägen från backup till \"198.51.100.10 tcp/873\"."
+        .into();
     t
 }
 
@@ -2054,6 +2116,7 @@ fn nordvik() -> Topology {
     end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20, 110, 120]);
     set(&mut t, l, r, "trunk", None);
     let sub = |vid: u16, addr: &str, mtu: Option<u32>| SubIface {
+        down: false,
         vid,
         addrs: vec![addr.into()],
         mtu,
@@ -2130,6 +2193,7 @@ fn lab_dhcp() -> Topology {
     end(&mut t, lr, sw).vlan = VlanMode::Trunk(vec![10, 20]);
     set(&mut t, lr, r, "eth0", None);
     let sub = |vid: u16, addr: &str| SubIface {
+        down: false,
         vid,
         addrs: vec![addr.into()],
         mtu: None,
@@ -2400,6 +2464,7 @@ mod tests {
                 "dualstack",
                 "ospf",
                 "tvaisp",
+                "policyrouting",
                 "isis",
                 "multicast",
                 "spineleaf",

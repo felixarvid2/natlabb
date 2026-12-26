@@ -34,7 +34,13 @@ pub fn problems(t: &Topology, n: &Node) -> Vec<String> {
                 a.name
             ));
         }
-        let used = ns.nat_list == a.name || ns.acl_bind.iter().any(|b| b.acl == a.name);
+        let used = ns.nat_list == a.name
+            || ns.acl_bind.iter().any(|b| b.acl == a.name)
+            || ns
+                .route_maps
+                .iter()
+                .flat_map(|m| &m.clauses)
+                .any(|c| c.match_address.contains(&a.name));
         if !used {
             out.push(format!(
                 "Access-listan {} i `{name}` används inte: lägg den på ett gränssnitt (ip access-group).",

@@ -759,9 +759,12 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("router advertisements", !n.ns.ra.is_empty()),
         (
             "internetlänkar och regler",
-            n.ns.wan.is_some() || !n.ns.policy.is_empty(),
+            n.ns.wan.is_some() || !n.ns.policy.is_empty() || !n.ns.ip_policy.is_empty(),
         ),
-        ("namnservrar", !n.ns.nameservers.is_empty()),
+        (
+            "namnservrar",
+            !n.ns.nameservers.is_empty() || !n.ns.domain_name.is_empty(),
+        ),
         ("VXLAN", !n.ns.vxlans.is_empty()),
     ]
     .into_iter()

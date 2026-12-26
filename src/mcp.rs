@@ -218,8 +218,16 @@ fn edit_schema() -> Value {
                 }, "additionalProperties": false},
                 "qinq": {"type": "boolean", "description": "Provider switch with QinQ (802.1ad): access ports become customer ports that add an outer S-VLAN tag (the port's access VLAN) and keep the customer's own tags; trunks carry the outer tag"},
                 "priority": {"type": "integer", "minimum": 0, "maximum": 61440, "description": "Bridge priority, step 4096; lowest becomes root"},
-                "forward_delay": {"type": "integer", "minimum": 0, "maximum": 30, "description": "Seconds (4-30, 0 = default 15)"}
+                "forward_delay": {"type": "integer", "minimum": 0, "maximum": 30, "description": "Seconds (4-30, 0 = default 15)"},
+                "vlan_names": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 1, "maximum": 4094}, {"type": "string"}], "minItems": 2, "maxItems": 2}, "description": "Pairs of VLAN id and name, e.g. 10 and Kontor: names of VLANs (no spaces, at most 32 characters). Replaces all"}
             }), &["name"]),
+            op("set_svi", "interface vlan N on a switch: the switch routes in a router called <name>-l3 with a trunk, both created when missing (as the Cisco importer builds an L3 switch). Omitted fields are left alone.", json!({
+                "device": name,
+                "vlan": {"type": "integer", "minimum": 1, "maximum": 4094},
+                "addrs": {"type": "array", "items": {"type": "string", "description": "e.g. 10.10.0.1/24"}},
+                "down": {"type": "boolean", "description": "shutdown (not for VLAN 1)"},
+                "remove": {"type": "boolean"}
+            }), &["device", "vlan"]),
             op("set_static_routes", "Replace all static routes (outside VRFs) of a device. The default route is set_device gateway.", json!({
                 "device": name,
                 "routes": {"type": "array", "items": {"type": "object", "properties": {
@@ -441,7 +449,10 @@ fn edit_schema() -> Value {
                 "vrf_routing": {"type": "array", "items": {"type": "object", "properties": {"vrf": {"type": "string"}, "ospf": {"type": "object", "description": "like ospf_*: {\"router_id\", \"ifaces\": [{\"iface\", \"area\"}], \"default_originate\", \"hello\"}"}, "bgp": {"type": "object", "description": "like bgp_*: {\"asn\", \"router_id\", \"neighbors\": [...], \"networks\": [...], \"redistribute_connected\", \"redistribute_ospf\"}"}}, "required": ["vrf"], "additionalProperties": false}, "description": "OSPF and BGP per VRF (FRR router ospf vrf X); replaces the list"},
                 "vrf_routes": {"type": "array", "items": {"type": "object", "properties": {"dest": {"type": "string"}, "via": {"type": "string"}, "dev": {"type": "string"}, "vrf": {"type": "string"}}, "required": ["dest", "vrf"], "additionalProperties": false}, "description": "Static routes inside VRFs; replaces those, routes in the main table are kept"},
                 "wan": {"type": "object", "properties": {"uplinks": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string", "description": "interface towards the provider"}, "gateway": {"type": "string", "description": "the provider's IPv4 address"}, "gateway6": {"type": "string"}, "weight": {"type": "integer", "minimum": 0, "maximum": 100, "description": "share when balancing, 0 = 1"}, "check": {"type": "string", "description": "IPv4 address beyond the provider pinged through this link; empty = the gateway"}, "check6": {"type": "string", "description": "same for IPv6, probed separately; empty = gateway6"}}, "required": ["iface", "gateway"], "additionalProperties": false}}, "balance": {"type": "boolean", "description": "share the load instead of failover"}, "interval": {"type": "integer", "description": "seconds between checks, 0 = 2"}, "fail": {"type": "integer", "description": "missed replies before down, 0 = 3"}, "recover": {"type": "integer", "description": "replies before up again, 0 = 3"}, "nat": {"type": "boolean", "description": "masquerade out of the uplinks, default true"}}, "additionalProperties": false, "description": "Two or more internet uplinks, the preferred first, with health checks that switch the default route. Replaces; an empty uplinks list removes. Do not also set gateway or nat_iface"},
-                "policy": {"type": "array", "items": {"type": "object", "properties": {"src": {"type": "string", "description": "address or prefix, empty = any"}, "dst": {"type": "string"}, "proto": {"type": "string", "enum": ["", "tcp", "udp", "icmp"]}, "port": {"type": "integer", "description": "destination port, needs tcp or udp"}, "iif": {"type": "string", "description": "incoming interface"}, "uplink": {"type": "string", "description": "interface of an uplink in wan"}, "via": {"type": "string", "description": "or a next hop address"}}, "additionalProperties": false}, "description": "Policy based routing rules (ip rule): choose the next hop for some traffic. Replaces the list"},
+                "policy": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "src": {"type": "string", "description": "address or prefix, empty = any"}, "dst": {"type": "string"}, "proto": {"type": "string", "enum": ["", "tcp", "udp", "icmp"]}, "port": {"type": "integer", "description": "destination port, needs tcp or udp"}, "port_to": {"type": "integer", "description": "last destination port of a range, 0 = only port"}, "sport": {"type": "integer", "description": "source port"}, "sport_to": {"type": "integer"}, "dscp": {"type": "integer", "minimum": 0, "maximum": 63}, "iif": {"type": "string", "description": "incoming interface"}, "uplink": {"type": "string", "description": "interface of an uplink in wan"}, "via": {"type": "string", "description": "or a next hop address"}, "action": {"type": "string", "enum": ["nexthop", "ordinary", "drop"], "description": "nexthop (default, needs uplink or via), ordinary routing (exception: no later rule applies) or drop"}, "track": {"type": "boolean", "description": "ping the via address; the rule steps aside while it does not answer"}, "enabled": {"type": "boolean", "description": "default true"}}, "additionalProperties": false}, "description": "Policy based routing rules (ip rule), tried in order: choose the next hop for some traffic, exempt it or drop it. Next hop rules only apply to traffic without a more specific route. Hit counters show per rule. The template policyrouting shows it. Replaces the list"},
+                "route_maps": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "clauses": {"type": "array", "items": {"type": "object", "properties": {"seq": {"type": "integer"}, "deny": {"type": "boolean"}, "match_address": {"type": "array", "items": {"type": "string"}, "description": "access list names; no access list exists yet means the clause is not used"}, "match_dscp": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 63}}, "next_hop": {"type": "string"}, "default_next_hop": {"type": "string"}, "null0": {"type": "boolean", "description": "drop"}}, "required": ["seq"], "additionalProperties": false}}}, "required": ["name"], "additionalProperties": false}, "description": "route-maps for policy based routing (not the BGP ones). Replaces the list"},
+                "ip_policy": {"type": "array", "items": {"type": "object", "properties": {"iface": {"type": "string"}, "map": {"type": "string"}}, "required": ["iface", "map"], "additionalProperties": false}, "description": "ip policy route-map per incoming interface. Replaces the list"},
+                "domain_name": {"type": "string", "description": "search domain in resolv.conf, used with nameservers; empty removes it"},
                 "mpls": {"type": "object", "properties": {"loopback": {"type": "string", "description": "router id like 10.255.0.1; empty turns MPLS off"}, "ifaces": {"type": "array", "items": {"type": "string"}, "description": "interfaces towards other MPLS routers, running LDP (they also need ospf or isis)"}, "password": {"type": "string", "description": "secret MD5 password for LDP and BGP, the same on all routers; omit to keep the old one"}, "asn": {"type": "integer", "description": "iBGP AS between PEs, 0 = 65000"}, "peers": {"type": "array", "items": {"type": "string"}, "description": "loopbacks of the other PE routers (empty on a P router)"}, "vrfs": {"type": "array", "items": {"type": "object", "properties": {"vrf": {"type": "string"}, "rd": {"type": "string", "description": "like 65000:1"}, "import": {"type": "array", "items": {"type": "string"}, "description": "route targets, empty = rd"}, "export": {"type": "array", "items": {"type": "string"}}}, "required": ["vrf", "rd"], "additionalProperties": false}, "description": "customer VRFs on a PE (create them with vrfs and set_interface vrf)"}}, "additionalProperties": false, "description": "MPLS with LDP and L3VPN (VPNv4 between PEs). Replaces. Not together with bgp or evpn on the same router; customer side uses static routes, connected networks or OSPF in the VRF"},
                 "bfd": {"type": "object", "properties": {"interval": {"type": "integer", "description": "milliseconds between packets, 0 = 300"}, "multiplier": {"type": "integer", "description": "missed packets before down, 0 = 3"}}, "additionalProperties": false, "description": "BFD timers of the router. BFD itself is turned on per ospf_ifaces/isis iface or bgp neighbor with bfd: true; it detects a lost path in under a second even when the interface stays up"},
                 "nat64": {"anyOf": [{"type": "boolean"}, {"type": "object", "properties": {"prefix": {"type": "string", "description": "IPv6 /96, empty = fd64:ff9b::/96"}, "pool": {"type": "string", "description": "IPv4 pool, empty = 192.168.255.0/24"}}, "additionalProperties": false}], "description": "NAT64 with tayga on a router: IPv6-only hosts reach IPv4 servers. Router needs ipv6: true. false turns it off"},
@@ -591,7 +602,7 @@ fn tool_list() -> Vec<Value> {
             "Follow a packet hop by hop from a device to another device or an IPv4 address, using the drawing and (if built) the real state. Returns the path, where it stops and why, with findings marked verified or hypothesis and suggested fixes. Read-only.",
             json!({
                 "from": {"type": "string", "description": "Source device name"},
-                "to": {"type": "string", "description": "Destination device name or IPv4 address"}
+                "to": {"type": "string", "description": "Destination device name or IPv4 address, optionally followed by the traffic for policy rules, e.g. \"server tcp/80\""}
             }),
             &["from", "to"],
         ),
@@ -1309,7 +1320,7 @@ mod tests {
         let ops = edit["inputSchema"]["properties"]["edits"]["items"]["oneOf"]
             .as_array()
             .unwrap();
-        assert_eq!(ops.len(), 22);
+        assert_eq!(ops.len(), 23);
         let kinds = ops[0]["properties"]["kind"]["enum"].as_array().unwrap();
         assert!(kinds.iter().any(|k| k == "Azure"));
         let sd = ops
@@ -1377,6 +1388,9 @@ mod tests {
             "vrf_routes",
             "wan",
             "policy",
+            "route_maps",
+            "ip_policy",
+            "domain_name",
             "isis",
             "pim",
             "multicast",

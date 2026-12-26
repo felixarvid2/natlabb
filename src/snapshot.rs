@@ -107,6 +107,9 @@ pub struct NodeState {
     /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uplinks: BTreeMap<String, bool>,
+    /// Policyreglernas träffar i paket, `"regel 1"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub policy: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -559,6 +562,18 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                     s.uplinks.insert(format!("{} (IPv6)", u.iface), up6);
                 }
                 s.uplinks.insert(u.iface, u.up);
+            }
+            for (table, up) in crate::wan::parse_status(&out).rules {
+                let nr = table - crate::wan::POLICY_TABLE + 1;
+                s.uplinks.insert(format!("regel {nr}"), up);
+            }
+        }
+        if !s.missing
+            && crate::wan::policy::nft_argv(n).is_some()
+            && let Ok(out) = run(&crate::wan::policy::counters_argv(&n.name))
+        {
+            for (nr, packets, _) in crate::wan::policy::parse_counters(&out) {
+                s.policy.insert(format!("regel {nr}"), packets);
             }
         }
         if !s.missing {
@@ -1208,6 +1223,17 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for (iface, up) in &x.uplinks {
             match y.uplinks.get(iface) {
+                Some(new) if new != up && iface.starts_with("regel ") => d.add(
+                    name,
+                    format!(
+                        "nästa hopp för {iface} {}",
+                        if *new {
+                            "svarar igen"
+                        } else {
+                            "svarar inte längre"
+                        }
+                    ),
+                ),
                 Some(new) if new != up => d.add(
                     name,
                     format!(
@@ -1219,6 +1245,16 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
                         }
                     ),
                 ),
+                _ => {}
+            }
+        }
+        // Räknarna växer jämt; det som säger något är en regel som börjat
+        // eller slutat träffa.
+        for (rule, packets) in &x.policy {
+            match y.policy.get(rule) {
+                Some(new) if (*new == 0) != (*packets == 0) => {
+                    d.add(name, format!("policyns {rule}: {packets} träffar blev {new}"))
+                }
                 _ => {}
             }
         }

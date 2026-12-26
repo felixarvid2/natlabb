@@ -466,6 +466,27 @@ fn addresses(o: &mut String, t: &Topology) {
         &[tr("Switch"), tr("Spanning tree"), tr("Bryggprioritet")],
         &trees,
     );
+    let names: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.switch
+                .vlan_names
+                .iter()
+                .map(|(id, name)| vec![n.name.clone(), id.to_string(), name.clone()])
+        })
+        .collect();
+    table(&mut b, &[tr("Switch"), "VLAN", tr("Namn")], &names);
+    let maps: Vec<Vec<String>> = t
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.ns.ip_policy
+                .iter()
+                .map(|p| vec![n.name.clone(), p.iface.clone(), p.map.clone()])
+        })
+        .collect();
+    table(&mut b, &[tr("Enhet"), tr("In på"), "route-map"], &maps);
     let lldp: Vec<Vec<String>> = t
         .nodes
         .iter()
@@ -948,20 +969,49 @@ fn uplinks(t: &Topology) -> Vec<Vec<String>> {
 fn policy(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for n in t.nodes.iter().filter(|n| n.is_l3()) {
-        for r in &n.ns.policy {
+        for (i, r) in n.ns.policy.iter().enumerate() {
             let any = |v: Option<String>| v.unwrap_or_else(|| tr("alla").into());
-            let port = match (r.proto.as_str(), r.port) {
-                ("", _) => tr("alla").into(),
-                (p, 0) => name(p).unwrap_or_default(),
-                (p, port) => format!("{}/{port}", name(p).unwrap_or_default()),
+            let range = |first: u16, last: u16| match (first, last) {
+                (0, _) => None,
+                (f, l) if l == 0 || l == f => Some(f.to_string()),
+                (f, l) => Some(format!("{f}-{l}")),
             };
+            let mut traffic = match name(&r.proto) {
+                None => tr("alla").to_string(),
+                Some(p) => range(r.port, r.port_to).map_or_else(|| p.clone(), |x| format!("{p}/{x}")),
+            };
+            if let Some(x) = range(r.sport, r.sport_to) {
+                traffic.push_str(&trf(format!(", källport {x}")));
+            }
+            if let Some(d) = r.dscp {
+                traffic.push_str(&format!(", DSCP {d}"));
+            }
+            let mut action = match r.action {
+                crate::wan::RuleAction::Nexthop => {
+                    name(&r.uplink).or_else(|| addr(&r.via)).unwrap_or_default()
+                }
+                a => tr(a.label()).to_string(),
+            };
+            if r.track {
+                action.push_str(&trf(", spårad".to_string()));
+            }
+            if !r.enabled {
+                action.push_str(&trf(", avstängd".to_string()));
+            }
+            let title: String = r
+                .name
+                .chars()
+                .filter(|c| c.is_alphanumeric() || " ._-".contains(*c))
+                .take(60)
+                .collect();
             rows.push(vec![
                 n.name.clone(),
+                format!("{} {title}", i + 1).trim().to_string(),
                 any(addr(&r.src)),
                 any(addr(&r.dst)),
-                port,
+                traffic,
                 any(name(&r.iif)),
-                name(&r.uplink).or_else(|| addr(&r.via)).unwrap_or_default(),
+                action,
             ]);
         }
     }
@@ -1204,6 +1254,7 @@ fn routing(o: &mut String, t: &Topology) {
         &mut b,
         &[
             tr("Enhet"),
+            tr("Regel"),
             tr("Källa"),
             tr("Mål"),
             tr("Protokoll"),

@@ -577,6 +577,9 @@ fn set_device(
         vrf_routes: None,
         wan: None,
         policy: None,
+        route_maps: None,
+        ip_policy: None,
+        domain_name: None,
         isis: None,
         evpn: None,
         bfd: None,
@@ -759,6 +762,7 @@ fn edit_stp(device: &str) -> Edit {
         qinq: None,
         priority: None,
         forward_delay: None,
+        vlan_names: None,
     }
 }
 
@@ -898,6 +902,8 @@ struct VpnLink {
 
 struct Ctx<'a> {
     t: &'a Topology,
+    /// Protokollet och porten, för policyreglerna.
+    flow: Option<crate::wan::policy::Flow>,
     live: Option<&'a LiveState>,
     ifs: Vec<If3>,
     segs: Vec<L2Segment>,
@@ -934,6 +940,7 @@ impl<'a> Ctx<'a> {
         vpns.extend(ipsec_links(t, &ifs));
         let mut c = Ctx {
             t,
+            flow: None,
             live,
             ifs,
             segs,
@@ -2612,13 +2619,60 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .filter(|r| r.vrf == table && contains(r.net, r.len, target))
                 .max_by_key(|r| (r.len, r.connected));
-            // En regel går före standardrutten, men inte före andra rutter.
-            let ruled = self
-                .t
-                .node(cur)
-                .filter(|_| w.vrf.is_empty() && best.is_none_or(|r| r.len == 0))
-                .and_then(|n| crate::wan::matching(n, w.src_now, dst, &in_name))
-                .and_then(|(via, table)| {
+            // En regel går före standardrutten, men inte före andra rutter. En
+            // kastregel gäller oavsett rutt.
+            let decision = self.t.node(cur).filter(|_| w.vrf.is_empty()).map(|n| {
+                let p = crate::wan::policy::Packet {
+                    src: w.src_now,
+                    dst,
+                    iif: &in_name,
+                    flow: self.flow,
+                    reply: ret,
+                };
+                (crate::wan::policy::decide(n, &p), n.ns.forwarding)
+            });
+            if let Some((d, _)) = &decision
+                && !d.could.is_empty()
+            {
+                let numbers = &d.could;
+                w.findings.push(finding(
+                    Certainty::Hypothesis,
+                    Problem::Other,
+                    Some(cur),
+                    format!(
+                        "Policyregel {} i {} kan gälla i stället, beroende på port eller DSCP. Ange trafiken \
+                         efter målet, t.ex. `tcp/80`.",
+                        numbers.join(", "),
+                        self.name(cur)
+                    ),
+                ));
+            }
+            if let Some((d, forwarding)) = &decision
+                && let Some(hit) = &d.rule
+                && hit.action == crate::wan::RuleAction::Drop
+                && *forwarding != in_name.is_empty()
+            {
+                let nr = &hit.label;
+                let message = format!("{} kastar paketet: policyregel {nr} säger kasta.", self.name(cur));
+                w.findings.push(verified(Problem::Firewall, Some(cur), message));
+                w.hops.push(Hop {
+                    node: cur,
+                    in_iface: in_name.clone(),
+                    out_iface: String::new(),
+                    links: vec![],
+                    note: format!("regel {nr}: kasta"),
+                    nat: nat.clone(),
+                    firewall: fw.clone(),
+                    tunnel: decap.clone(),
+                });
+                w.stopped = Some(cur);
+                return w;
+            }
+            let ruled = decision
+                .and_then(|(d, _)| d.rule)
+                .filter(|h| h.overrides || best.is_none_or(|r| r.len == 0))
+                .and_then(|h| {
+                    let (via, table) = (h.via?, h.table);
                     let egress = self
                         .node_ifs(cur)
                         .into_iter()
@@ -4226,6 +4280,8 @@ fn trace_with(
     live: Option<&LiveState>,
     established: bool,
 ) -> Result<Trace> {
+    // `mål tcp/80` säger vilken trafik som spåras.
+    let (to, flow) = crate::wan::policy::split_flow(to);
     // Varje bond är en enda kabel.
     let logical = crate::bond::logical(t);
     let t: &Topology = &logical;
@@ -4241,7 +4297,8 @@ fn trace_with(
     let (to_ip, to_node) = resolve_target_live(t, to, live)?;
     let mut dst: IpAddr = to_ip.parse()?;
     let mut to_ip = to_ip;
-    let ctx = Ctx::new(t, live);
+    let mut ctx = Ctx::new(t, live);
+    ctx.flow = flow;
     // En dator med bara IPv6 når en server med bara IPv4 på namn: DNS64 ger
     // adressen i NAT64-prefixet.
     if to.trim().parse::<IpAddr>().is_err()
@@ -6332,12 +6389,14 @@ mod tests {
         end_mut(&mut t, lr, r).name = "eth0".into();
         end_mut(&mut t, lr, r).vlans = vec![
             SubIface {
+                down: false,
                 vid: 10,
                 addrs: vec!["10.0.10.1/24".into()],
                 mtu: None,
                 vrf: String::new(),
             },
             SubIface {
+                down: false,
                 vid: 20,
                 addrs: vec!["10.0.20.1/24".into()],
                 mtu: None,

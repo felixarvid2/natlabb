@@ -1321,11 +1321,17 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: `src/acl.rs` (nft-tabellen `natlabb_acl`), kommandoraden (`src/ios/acl.rs`), inspektorn, kontrollen, skillnadsbygge,
   vägspårning/paketflöde/feltest, Cisco-import, MCP, rapport, mall `acl`, `tests/real_acl.rs` (körd i VM). Gränser: bara IPv4
   (ingen `ipv6 access-list`), tyst kast utan ICMP för `out` när NAT-adressen inte är känd, NAT-listan bara för WAN-gränssnittet.
-- [ ] (claimed: claude) Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
+- [x] Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
   Reglerna finns redan (`src/wan.rs`). Nytt: källport, portintervall, DSCP, regler som säger "vanlig routing" eller "kasta",
   spårning av nästa hopp och träffräknare. Kommandoraden: `route-map` med `match ip address` och `set ip next-hop`,
   `ip policy route-map` och `show route-map`, namn på VLAN, `interface vlan` på en switch (samma `namn-l3` som importen gör),
   `standby`/`vrrp`, `ip domain-lookup`, `show cdp`/`show clock`/`show users` och annat som i dag svarar "Stöds inte".
+  Klart: reglerna har källport, portintervall, DSCP, undantag/kasta, namn, av/på, spårning av nästa hopp och räknare
+  (mall `policyrouting`). Kommandoraden har `route-map`, `ip policy`, `show route-map`/`show ip policy`, VLAN-namn,
+  `interface vlan` på en switch (routern `namn-l3`), `standby`/`vrrp`, `ip domain-name`, `speed` och flera `show`.
+  Gränser: `match ip address` sparar bara listans namn tills åtkomstlistorna kopplas in i `wan::routemap::access_list`
+  (tills dess används en sådan klausul inte); `match length`, `duplex`, `bandwidth`, `clock set`, `ip address dhcp`,
+  `router isis`/`eigrp` och `address-family` stöds inte. Riktiga tester `real_policy` och `real_ios` körda i VM.
 - [ ] (claimed: claude) GRE och DMVPN.
   GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
   ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.

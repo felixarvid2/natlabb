@@ -971,6 +971,7 @@ impl<'a> Builder<'a> {
         for ns in spaces {
             for v in ns.ifs.iter().filter(|i| kind_is(i, "vlan")) {
                 let sub = SubIface {
+                    down: false,
                     vid: v.vlan_id.unwrap_or(0),
                     addrs: v.addrs.clone(),
                     mtu: (v.mtu != 1500).then_some(v.mtu),
@@ -1475,6 +1476,7 @@ info: Using default fan map value (33)"#;
         assert_eq!(
             r.vlans[0],
             SubIface {
+                down: false,
                 vid: 10,
                 addrs: vec!["192.168.1.1/26".into()],
                 mtu: Some(1450),

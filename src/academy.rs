@@ -2107,12 +2107,14 @@ fn set_router_subifs(t: &mut Topology) {
     if let Some(i) = iface_mut(t, "r", "eth0") {
         i.vlans = vec![
             SubIface {
+                down: false,
                 vid: 10,
                 addrs: vec!["192.168.10.1/24".into()],
                 mtu: None,
                 vrf: String::new(),
             },
             SubIface {
+                down: false,
                 vid: 20,
                 addrs: vec!["192.168.20.1/24".into()],
                 mtu: None,

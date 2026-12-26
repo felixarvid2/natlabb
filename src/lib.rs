@@ -51,6 +51,7 @@ pub mod ipsec;
 pub mod ipsec_cert;
 pub mod isis;
 pub mod journal;
+pub mod l3switch;
 pub mod layout;
 pub mod ldap;
 pub mod lldp;

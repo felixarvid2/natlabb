@@ -1506,8 +1506,16 @@ pub fn show(
             Selection::Link(id) => link_problems(live, id),
             Selection::None => Vec::new(),
         };
-        if !probs.is_empty() {
+        let vlans = match hit_test(topo, &xf, h) {
+            Selection::Node(id) => topo.node(id).map(|n| &n.switch.vlan_names),
+            _ => None,
+        }
+        .filter(|v| !v.is_empty());
+        if !probs.is_empty() || vlans.is_some() {
             response.clone().on_hover_ui_at_pointer(|ui| {
+                for (id, name) in vlans.into_iter().flatten() {
+                    ui.label(format!("VLAN {id}: {name}"));
+                }
                 for p in probs {
                     ui.colored_label(sev_color(p.severity), trl(&p.message));
                 }

@@ -11,7 +11,8 @@ use super::{Import, Report};
 use crate::bond::{self, BondMode};
 use crate::control;
 use crate::ios::{Context, Mode, Reply, Session, vlan_list};
-use crate::model::{LinkId, MAX_IFNAME, NodeId, NodeKind, Topology, VlanMode};
+use crate::l3switch::fit;
+use crate::model::{LinkId, MAX_IFNAME, NodeId, NodeKind, Topology};
 use crate::vrrp::VrrpInstance;
 use crate::{layout, validate};
 
@@ -194,14 +195,6 @@ fn clean_name(s: &str) -> String {
         .collect();
     let out = out.trim_matches('-').to_string();
     if out.is_empty() { "enhet".into() } else { out }
-}
-
-/// `text` avkortad så att `text` + `tail` ryms i ett gränssnittsnamn.
-fn fit(text: &str, tail: &str) -> String {
-    let keep = MAX_IFNAME.saturating_sub(tail.len());
-    let mut s: String = text.chars().take(keep).collect();
-    s.push_str(tail);
-    s.chars().take(MAX_IFNAME).collect()
 }
 
 /// Kort namn på en switchport: `gigabitethernet0/1` blir `g0-1`.
@@ -1016,6 +1009,12 @@ impl<'a> Builder<'a> {
         for dev in 0..self.devs.len() {
             let d = &self.devs[dev];
             if d.router.is_none() {
+                // Nätlabbs egen L3-switch: SVI:erna står i routerns utskrift,
+                // när den är med.
+                let router = fit(&d.src.name, "-l3");
+                if d.src.natlabb && self.devs.iter().any(|x| x.src.name == router) {
+                    continue;
+                }
                 let lost: Vec<(usize, String)> = d
                     .ifs
                     .iter()
@@ -1047,10 +1046,7 @@ impl<'a> Builder<'a> {
             let Some(id) = self.cable((sw, port), (r, "eth0".into())) else {
                 continue;
             };
-            if let Some(l) = self.t.link_mut(id) {
-                l.a.iface.native_vlan = vids.contains(&1).then_some(1);
-                l.a.iface.vlan = VlanMode::Trunk(vids);
-            }
+            crate::l3switch::set_trunk(&mut self.t, id, sw, vids);
         }
     }
 
@@ -1261,7 +1257,17 @@ impl<'a> Builder<'a> {
             for at in ifs {
                 self.interface(dev, node, at, &mut s);
             }
+            // En switchutskrifts routing står också i dess routers.
+            let companions = natlabb && is_switch;
             for b in globals.iter().filter(|b| !vrf(&b.head.text)) {
+                let head = &b.head.text;
+                if companions
+                    && ["ip routing", "no ip routing", "ip default-gateway", "route-map "]
+                        .iter()
+                        .any(|p| head.starts_with(p))
+                {
+                    continue;
+                }
                 let here = if sw.is_some() && r.is_some() {
                     switch_only(&b.head.text) == is_switch
                 } else {
