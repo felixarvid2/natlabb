@@ -188,7 +188,7 @@ pub fn listen_argv(ns: &str) -> Vec<String> {
     in_ns(ns, &["ss", "-Hltn", "sport", "=", &format!(":{PORT}")])
 }
 
-fn addr_argv(ns: &str) -> Vec<String> {
+pub(crate) fn addr_argv(ns: &str) -> Vec<String> {
     in_ns(ns, &["ip", "-j", "addr", "show"])
 }
 
@@ -440,7 +440,7 @@ fn path_links(t: &Topology, from: NodeId, to: NodeId, addr: IpAddr) -> Vec<LinkI
 }
 
 /// Adresserna (med prefixlängd) på gränssnitten utom loopback, IPv4 först.
-fn parse_addrs(json: &str) -> Vec<(IpAddr, u8)> {
+pub(crate) fn parse_addrs(json: &str) -> Vec<(IpAddr, u8)> {
     let v: Value = serde_json::from_str(json).unwrap_or_default();
     let mut out: Vec<(IpAddr, u8)> = v
         .as_array()
@@ -469,7 +469,7 @@ fn same_net(a: IpAddr, b: IpAddr, len: u8) -> bool {
 }
 
 /// Målets adress: helst i samma nät som någon av källans, annars den första.
-fn pick_addr(from: &[(IpAddr, u8)], to: &[(IpAddr, u8)]) -> Option<IpAddr> {
+pub(crate) fn pick_addr(from: &[(IpAddr, u8)], to: &[(IpAddr, u8)]) -> Option<IpAddr> {
     to.iter()
         .find(|(ip, len)| from.iter().any(|(f, _)| same_net(*ip, *f, *len)))
         .or_else(|| {

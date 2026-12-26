@@ -465,6 +465,18 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
             };
         }
+        // Trafikgeneratorn i en nods namnrymd: inga argument, inställningarna
+        // tolkas strikt ur stdin av programmet, som lämnar root.
+        if let [_, c, rest @ ..] = argv
+            && (c == crate::trafik::SERVER_COMMAND || c == crate::trafik::CLIENT_COMMAND)
+        {
+            need_ns(ctx, "trafikgeneratorn")?;
+            return if rest.is_empty() {
+                Ok(())
+            } else {
+                Err("trafikgeneratorn tar inga argument".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),

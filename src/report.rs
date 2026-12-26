@@ -786,6 +786,28 @@ fn multicast(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per ström i trafikgeneratorn.
+fn traffic(t: &Topology) -> Vec<Vec<String>> {
+    let name = |id| t.node(id).map_or_else(|| "?".to_string(), |n| n.name.clone());
+    t.traffic
+        .streams
+        .iter()
+        .map(|s| {
+            let mut text = tr(s.kind.label()).to_string();
+            if !s.enabled {
+                text = trf(format!("{text} (avstängd)"));
+            }
+            vec![
+                s.name.clone(),
+                text,
+                name(s.from),
+                name(s.to),
+                crate::trafik::run::rate(f64::from(s.wanted_kbit())),
+            ]
+        })
+        .collect()
+}
+
 /// En rad per router med EVPN.
 fn evpn(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1149,6 +1171,11 @@ fn routing(o: &mut String, t: &Topology) {
         &vrfs(t),
     );
     table(&mut b, &[tr("Enhet"), tr("Multicast")], &multicast(t));
+    table(
+        &mut b,
+        &[tr("Ström"), tr("Slag"), tr("Från"), tr("Till"), tr("Takt")],
+        &traffic(t),
+    );
     table(
         &mut b,
         &[

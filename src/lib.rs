@@ -99,6 +99,7 @@ pub mod stream;
 pub mod svcdata;
 pub mod syslog;
 pub mod templates;
+pub mod trafik;
 pub mod update;
 pub mod uppdrag;
 pub mod validate;

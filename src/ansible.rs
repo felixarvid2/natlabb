@@ -775,6 +775,9 @@ pub fn export(t: &Topology) -> Bundle {
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
     let mut secrets: Vec<(String, String)> = Vec::new();
+    if !t.traffic.is_empty() {
+        skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
+    }
     // Playbooken sätter inte upp EVPN (bryggorna och VXLAN): det tas bort och
     // sägs.
     for n in &mut work.nodes {

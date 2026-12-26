@@ -98,6 +98,10 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
     check_qos(t, &mut out);
+    // Trafikgeneratorn bygger inget: fel i strömmarna hindrar inte bygget.
+    for message in crate::trafik::problems(t) {
+        warning(&mut out, None, None, message);
+    }
     for (node, severity, message) in crate::span::problems(t)
         .into_iter()
         .chain(crate::snoop::problems(t))

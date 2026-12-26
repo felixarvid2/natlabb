@@ -50,6 +50,8 @@ mod mcast_win;
 mod speedtest_feat;
 #[path = "../trace_feat.rs"]
 mod trace_feat;
+#[path = "../trafik_feat.rs"]
+mod trafik_feat;
 #[path = "../updater.rs"]
 mod updater;
 
@@ -258,6 +260,7 @@ impl eframe::App for App {
         self.exam_guard();
         self.trace_windows(&ctx);
         self.speedtest_windows(&ctx);
+        self.traffic_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);

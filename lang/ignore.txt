@@ -343,3 +343,6 @@ table inet nordvik {\n  chain forward {\n    type filter hook forward priority 0
 --- logg ---
 --- logg ---
 Validate the drawing. Returns problems (FEL or ERROR = must fix, VARNING or WARNING = advice), in the language the program is set to.
+## Trafikgeneratorns protokoll och den interna prefixmatchningen.
+NLT1 SKICKA {}
+Trafik, {}:

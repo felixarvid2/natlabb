@@ -1290,6 +1290,13 @@ impl App {
             }
             Request::Speedtest { from, to, options } => self.speedtest_request(from, to, options, p),
             Request::Multicast { from, to, options } => self.multicast_request(from, to, options, p),
+            Request::TrafficStart {
+                profile,
+                intensity,
+                seconds,
+            } => self.traffic_start_request(profile, intensity, seconds, p),
+            Request::TrafficStop => self.traffic_stop_request(p),
+            Request::TrafficStatus => self.traffic_status_request(p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, tr("Nätet är inte byggt än.")));

@@ -253,6 +253,9 @@ fn exec_lines(t: &Topology, n: &Node, rename: &dyn Fn(&str) -> String) -> Vec<St
 /// Ritningen som en containerlab-fil.
 pub fn export(t: &Topology) -> Export {
     let mut skipped = Vec::new();
+    if !t.traffic.is_empty() {
+        skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
+    }
     // containerlab-filen sätter inte upp VRF: det tas bort och sägs.
     let mut t = t.clone();
     let ids: Vec<_> = t.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
