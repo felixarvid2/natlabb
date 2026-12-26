@@ -622,3 +622,30 @@ fn brygga_utan_vlan_filter_har_portarna_i_vlan_1() {
     let out = c.run("show vlan brief");
     assert!(out.contains("v-pc1") && out.contains("v-r1"), "{out}");
 }
+
+#[test]
+fn tunnelgranssnitt_stalls_in_och_visas() {
+    let mut c = Cli::new("r1");
+    c.ok("enable\nconfigure terminal\ninterface Tunnel0");
+    c.ok("ip address 10.255.0.1 255.255.255.252\ntunnel source Gi0/0\ntunnel destination 10.0.1.10");
+    c.ok("tunnel key 42\nip mtu 1400\ntunnel protection ipsec shared-key hemlig-nyckel");
+    let r1 = id(&c.t, "r1");
+    let g = c.t.node(r1).unwrap().ns.gre[0].clone();
+    assert_eq!(
+        (g.name.as_str(), g.local.as_str(), g.remote.as_str()),
+        ("tunnel0", "eth0", "10.0.1.10")
+    );
+    assert_eq!(
+        (g.address.as_str(), g.key, g.mtu, g.ipsec),
+        ("10.255.0.1/30", 42, 1400, true)
+    );
+    let text = running_config(&c.t, r1);
+    assert!(
+        text.contains("interface Tunnel0\n ip address 10.255.0.1 255.255.255.252"),
+        "{text}"
+    );
+    assert!(!text.contains("hemlig-nyckel"), "{text}");
+    assert!(!masked("tunnel protection ipsec shared-key hemlig-nyckel").contains("hemlig"));
+    c.ok("end\nconfigure terminal\nno interface tunnel0");
+    assert!(c.t.node(r1).unwrap().ns.gre.is_empty());
+}

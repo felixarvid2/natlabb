@@ -481,6 +481,8 @@ pub enum Edit {
         pppoe: Option<crate::pppoe::PppoeClient>,
         /// PPPoE-leverantör. Tomt `iface` = av.
         pppoe_server: Option<crate::pppoe::PppoeServer>,
+        /// GRE-tunnlar. Ersätter listan; tom lista = inga.
+        gre: Option<Vec<crate::gre::Gre>>,
         /// Trådlös accesspunkt på en värd. Tomt `ssid` = av.
         ap: Option<crate::wifi::ApConfig>,
         /// BGP (FRR) på eller av. Något av de andra `bgp_`-fälten slår också
@@ -1666,6 +1668,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrrp,
             pppoe,
             pppoe_server,
+            gre,
             ap,
             bgp,
             bgp_asn,
@@ -2170,6 +2173,20 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 && (!crate::mail::account_ok(c.username.trim()) || !crate::pppoe::password_ok(&c.password))
             {
                 bail!("PPPoE-uppringningens användarnamn eller lösenord går inte att använda.");
+            }
+            if let Some(list) = gre.as_ref().filter(|l| !l.is_empty()) {
+                if !crate::gre::capable(t.node(id).unwrap()) {
+                    bail!(
+                        "Tunnlar gäller en router, värd eller dator med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if let Some(g) = list.iter().find(|g| !crate::gre::name_ok(g.name.trim())) {
+                    bail!("Tunnelnamnet \"{}\" går inte att använda.", g.name.trim());
+                }
+                if list.iter().any(|g| g.ipsec && !crate::ipsec::psk_ok(&g.psk)) {
+                    bail!("IPsec kräver en förhandsdelad nyckel med 8-64 tecken (a-z, 0-9, . _ -).");
+                }
             }
             if let Some(a) = ap.as_ref().filter(|a| !a.ssid.trim().is_empty()) {
                 if kind != NodeKind::Host || !t.node(id).unwrap().creates_netns() {
@@ -3071,6 +3088,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                         "PPPoE-uppringning"
                     } else {
                         "PPPoE-uppringning av"
+                    }
+                    .into(),
+                );
+            }
+            if let Some(list) = gre {
+                n.ns.gre = list.clone();
+                n.ns.forwarding |= !n.ns.gre.is_empty();
+                parts.push(
+                    if n.ns.gre.is_empty() {
+                        "tunnlar av"
+                    } else {
+                        "GRE-tunnlar"
                     }
                     .into(),
                 );

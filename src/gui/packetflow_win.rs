@@ -789,6 +789,8 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
     if let Some(v) = &h.vpn {
         egui::CollapsingHeader::new(title(if v.is_esp() {
             tr("ESP (IPsec)")
+        } else if v.gre.is_some() {
+            tr("GRE")
         } else {
             tr("UDP + VPN")
         }))
@@ -796,9 +798,24 @@ fn headers_ui(ui: &mut egui::Ui, h: &Headers, id: &str, inner: bool) {
         .default_open(true)
         .show(ui, |ui| {
             egui::Grid::new((id, "vpng")).num_columns(2).show(ui, |ui| {
-                row(ui, tr("Motor"), tr(v.engine.label()));
+                if let Some(g) = v.gre {
+                    if g.key != 0 {
+                        row(ui, tr("GRE-nyckel"), &g.key.to_string());
+                    }
+                    if !g.ipsec {
+                        row(ui, tr("Innehåll"), tr("det vanliga IP-paketet, okrypterat"));
+                        return;
+                    }
+                } else {
+                    row(ui, tr("Motor"), tr(v.engine.label()));
+                }
                 if v.is_esp() {
-                    row(ui, tr("Innehåll"), tr("krypterat (ESP i tunnelläge)"));
+                    let what = if v.gre.is_some() {
+                        "krypterat (ESP i transportläge, GRE inuti)"
+                    } else {
+                        "krypterat (ESP i tunnelläge)"
+                    };
+                    row(ui, tr("Innehåll"), tr(what));
                 } else {
                     row(ui, tr("UDP källport"), &v.udp_src.to_string());
                     row(ui, tr("UDP målport"), &v.udp_dst.to_string());

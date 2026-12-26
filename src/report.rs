@@ -652,6 +652,24 @@ fn pppoe(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// Tunnlarna: ändar, inre adress och kryptering (nyckeln visas aldrig).
+fn tunnel_rows(t: &Topology) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for n in &t.nodes {
+        for g in &n.ns.gre {
+            rows.push(vec![
+                n.name.clone(),
+                name(&g.name).unwrap_or_default(),
+                name(&g.local).unwrap_or_default(),
+                addr(&g.remote).unwrap_or_default(),
+                addr(&g.address).unwrap_or_default(),
+                if g.ipsec { "GRE + IPsec" } else { "GRE" }.into(),
+            ]);
+        }
+    }
+    rows
+}
+
 /// NAT64: prefixet och poolen per router.
 fn nat64(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1111,6 +1129,18 @@ fn routing(o: &mut String, t: &Topology) {
             tr("Adresser"),
         ],
         &pppoe(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Tunnel"),
+            tr("Källa"),
+            tr("Till (underlag)"),
+            tr("Inre adress"),
+            tr("Inkapsling"),
+        ],
+        &tunnel_rows(t),
     );
     table(
         &mut b,
@@ -1871,7 +1901,13 @@ mod tests {
             plant(&mut a.password, secret());
             let mut ap = crate::wifi::ApConfig::default();
             plant(&mut ap.password, secret());
+            let mut tunnel = crate::gre::Gre {
+                name: "tunnel0".into(),
+                ..Default::default()
+            };
+            plant(&mut tunnel.psk, secret());
             let n = t.node_mut(r).unwrap();
+            n.ns.gre = vec![tunnel];
             n.ns.pppoe = Some(c);
             n.ns.ap = Some(ap);
             n.ns.pppoe_server = Some(crate::pppoe::PppoeServer {

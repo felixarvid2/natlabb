@@ -1,0 +1,148 @@
+//! Tunnlar i egenskapspanelen: GRE-tunnlarna och vad de gör i det byggda nätet.
+
+use super::*;
+use crate::gre::{self, Gre};
+use crate::i18n::{tr, trf};
+use crate::model::Node;
+
+fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, secret: bool) {
+    ui.label(label);
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .password(secret)
+            .desired_width(145.0)
+            .hint_text(hint),
+    );
+    ui.end_row();
+}
+
+/// Sektionen för en nod. `ifaces` är nodens gränssnitt.
+pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
+    if !gre::capable(n) || !(n.kind == NodeKind::Router || !n.ns.gre.is_empty()) {
+        return;
+    }
+    heading(ui, tr("Tunnlar (GRE)"));
+    let mut remove = None;
+    for (nr, g) in n.ns.gre.iter_mut().enumerate() {
+        egui::Grid::new(("gre_grid", id, nr))
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                text_row(ui, tr("Namn"), &mut g.name, "tunnel0", false);
+                ui.label(tr("Källa"));
+                dev_combo(ui, ("gre_src", id, nr), &mut g.local, ifaces, 90.0);
+                ui.end_row();
+                text_row(ui, tr("Till (underlag)"), &mut g.remote, "203.0.113.2", false);
+                text_row(ui, tr("Inre adress"), &mut g.address, "10.255.0.1/30", false);
+                ui.label(tr("Nyckel"));
+                ui.add(egui::DragValue::new(&mut g.key).speed(1.0))
+                    .on_hover_text(tr("0 = ingen nyckel. Samma i båda ändar."));
+                ui.end_row();
+                ui.label("MTU");
+                ui.add(egui::DragValue::new(&mut g.mtu).range(0..=9000))
+                    .on_hover_text(trf(format!("0 = {}", gre::mtu(g))));
+                ui.end_row();
+            });
+        ui.checkbox(&mut g.ipsec, tr("Kryptera med IPsec"));
+        if g.ipsec {
+            egui::Grid::new(("gre_psk", id, nr))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    text_row(ui, tr("Nyckel (PSK)"), &mut g.psk, "", true);
+                });
+            if !crate::ipsec::psk_ok(&g.psk) {
+                ui.colored_label(yellow(ui), tr("Ange 8-64 tecken, samma i båda ändar."));
+            }
+        }
+        if ui.small_button(tr("Ta bort tunneln")).clicked() {
+            remove = Some(nr);
+        }
+        ui.add_space(4.0);
+    }
+    if let Some(i) = remove {
+        n.ns.gre.remove(i);
+    }
+    if ui.button(tr("+ Lägg till tunnel")).clicked() {
+        let name = gre::free_name(n);
+        n.ns.gre.push(Gre {
+            name,
+            local: ifaces.first().cloned().unwrap_or_else(|| "eth0".into()),
+            ..Gre::default()
+        });
+        n.ns.forwarding = true;
+    }
+}
+
+/// Visar avläsningen `key` (argv körs vid behov), eller varför den inte finns.
+fn read(
+    ui: &mut egui::Ui,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+    key: String,
+    argv: Vec<String>,
+    empty: &'static str,
+) {
+    actions.push(InspectorAction::Read {
+        key: key.clone(),
+        argv,
+        every_ms: 2_000,
+    });
+    match info.reads.get(&key) {
+        Some(o) if o.error.is_none() => {
+            let text = crate::ipsec::clean_output(&o.text);
+            if text.is_empty() {
+                ui.weak(tr(empty));
+            } else {
+                ui.label(RichText::new(text).monospace().size(11.0));
+            }
+        }
+        Some(_) => {
+            ui.colored_label(yellow(ui), tr("Tillståndet gick inte att läsa."));
+        }
+        None => {
+            ui.weak(tr("Läser av..."));
+        }
+    }
+}
+
+/// Tunnlarnas läge i det byggda nätet.
+pub(super) fn live_section(
+    ui: &mut egui::Ui,
+    topo: &Topology,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    let Some(n) = topo.node(id) else { return };
+    if gre::built(topo, n).is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new(tr("Tunnelstatus")).strong())
+        .id_salt(("gre_live", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            if !info.applied {
+                ui.weak(tr("Bygg nätet för att se tunnlarna."));
+                return;
+            }
+            read(
+                ui,
+                info,
+                actions,
+                format!("gre:{id:?}"),
+                gre::show_argv(&n.name),
+                "Inga tunnlar finns i kärnan.",
+            );
+            if gre::uses_ipsec(n) {
+                ui.label(RichText::new(tr("IPsec (SA)")).strong());
+                read(
+                    ui,
+                    info,
+                    actions,
+                    format!("gre-sas:{id:?}"),
+                    gre::sas_argv(&n.name),
+                    "Ingen SA än: den förhandlas när trafik går i tunneln.",
+                );
+            }
+        });
+}

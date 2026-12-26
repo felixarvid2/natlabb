@@ -22,6 +22,7 @@ mod show;
 pub mod table;
 #[cfg(test)]
 mod tests;
+mod tunnel;
 
 pub(crate) use config::vlan_list;
 pub use running::running_config;
@@ -730,7 +731,7 @@ pub fn masked(line: &str) -> String {
     let mut words: Vec<&str> = line.split(' ').collect();
     if let Some(i) = words
         .iter()
-        .position(|w| w.len() >= 4 && "password".starts_with(w))
+        .position(|w| (w.len() >= 4 && "password".starts_with(w)) || *w == "shared-key")
         && i + 1 < words.len()
     {
         words.truncate(i + 1);

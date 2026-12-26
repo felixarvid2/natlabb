@@ -343,6 +343,7 @@ pub fn interfaces(t: &Topology, n: &Node) -> Vec<(String, Vec<String>)> {
             out.push((sub.name(&p.ifname), sub.addrs.clone()));
         }
     }
+    out.extend(crate::gre::tunnel_ifaces(n));
     out
 }
 
@@ -467,6 +468,9 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
             continue;
         }
         out.push_str(&format!("interface {name}\n ip ospf area {area}\n"));
+        if let Some(kind) = crate::gre::ospf_network(n, name) {
+            out.push_str(&format!(" ip ospf network {kind}\n"));
+        }
         if i.cost > 0 {
             out.push_str(&format!(" ip ospf cost {}\n", i.cost));
         }

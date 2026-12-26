@@ -30,6 +30,8 @@ mod pppoe;
 mod qos_ui;
 #[path = "inspector_routing.rs"]
 mod routing;
+#[path = "inspector_tunnel.rs"]
+mod tunnel;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
 #[path = "inspector_wan.rs"]
@@ -1025,6 +1027,7 @@ fn node_view(
             vrrp::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
+            tunnel::settings(ui, n, id, &ospf_ifaces);
             wifi::settings(ui, n, id);
             nat64_ui::settings(ui, n, id);
 
@@ -1219,6 +1222,7 @@ fn node_view(
     vrrp::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
+    tunnel::live_section(ui, topo, id, info, actions);
     nat64_ui::live_section(ui, topo, id, info, actions);
     wifi::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);

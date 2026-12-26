@@ -762,6 +762,7 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ),
         ("namnservrar", !n.ns.nameservers.is_empty()),
         ("VXLAN", !n.ns.vxlans.is_empty()),
+        ("GRE-tunnlar", !n.ns.gre.is_empty()),
     ]
     .into_iter()
     .filter_map(|(what, has)| has.then_some(what))

@@ -965,11 +965,17 @@ pub fn show(
         }
     }
 
-    // VXLAN-tunnlar under enheterna.
+    // Tunnlar (VXLAN och GRE) under enheterna.
     let (vx_pairs, vx_rest) = vxlan_pairs(topo);
+    let overlays: Vec<(NodeId, NodeId, String)> = vx_pairs
+        .iter()
+        .map(|&(a, b, vni)| (a, b, trf(format!("VXLAN {vni}"))))
+        .chain(crate::gre::overlays(topo))
+        .collect();
     let mut vx_labels: Vec<(Pos2, String)> = Vec::new();
-    for (i, &(na, nb, vni)) in vx_pairs.iter().enumerate() {
-        let before = vx_pairs[..i]
+    for (i, (na, nb, label)) in overlays.iter().enumerate() {
+        let (na, nb) = (*na, *nb);
+        let before = overlays[..i]
             .iter()
             .filter(|&&(a, b, _)| (a == na && b == nb) || (a == nb && b == na))
             .count();
@@ -1018,7 +1024,7 @@ pub fn show(
                 period - applied_anim.rem_euclid(period)
             },
         ));
-        vx_labels.push((poly.at(poly.len() / 2.0).0, trf(format!("VXLAN {vni}"))));
+        vx_labels.push((poly.at(poly.len() / 2.0).0, label.clone()));
     }
 
     // Vägen från Felsök nätet: gröna kablar fram till stoppet, rött där det tar slut.

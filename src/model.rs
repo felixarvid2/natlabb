@@ -1667,6 +1667,9 @@ pub struct NsConfig {
     /// PPPoE-leverantör, se `crate::pppoe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pppoe_server: Option<crate::pppoe::PppoeServer>,
+    /// GRE-tunnlar, se `crate::gre`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gre: Vec<crate::gre::Gre>,
     /// Trådlös accesspunkt (på en värd), se `crate::wifi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ap: Option<crate::wifi::ApConfig>,
@@ -1816,6 +1819,7 @@ impl Default for NsConfig {
             policy: Vec::new(),
             pppoe: None,
             pppoe_server: None,
+            gre: Vec::new(),
             ap: None,
         }
     }

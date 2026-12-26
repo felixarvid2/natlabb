@@ -27,7 +27,7 @@ use crate::inspect::LiveState;
 use crate::model::{
     Endpoint, FirewallAction, Iface, LinkId, NodeId, NodeKind, ServiceEngine, Topology, VlanMode, Vxlan,
 };
-use crate::pathtrace::{self, Finding, Hop, Outcome, Problem, Trace, TunnelAction};
+use crate::pathtrace::{self, Finding, GreInfo, Hop, Outcome, Problem, Trace, TunnelAction};
 
 pub const BROADCAST_MAC: &str = "ff:ff:ff:ff:ff:ff";
 pub const ETH_IPV4: u16 = 0x0800;
@@ -169,6 +169,8 @@ pub struct VpnHdr {
     pub engine: ServiceEngine,
     pub udp_src: u16,
     pub udp_dst: u16,
+    /// GRE (IP-protokoll 47, eller ESP med IPsec) i stället för en VPN-motor.
+    pub gre: Option<GreInfo>,
 }
 
 impl VpnHdr {
@@ -177,6 +179,9 @@ impl VpnHdr {
         self.engine == ServiceEngine::Strongswan
     }
 }
+
+/// IP-protokollet för GRE.
+const PROTO_GRE: u8 = 47;
 
 /// IP-protokollet för det yttre paketet: ESP för IPsec, annars UDP.
 fn outer_proto(e: ServiceEngine) -> u8 {
@@ -198,6 +203,9 @@ fn tunnel_name(e: ServiceEngine) -> String {
 /// Hur det yttre paketet beskrivs på kabeln: "UDP från A:p till B:q" eller
 /// "ESP (IP-protokoll 50) från A till B".
 fn outer_text(t: &pathtrace::Tunnel, src_port: u16) -> String {
+    if let Some(g) = t.gre {
+        return gre_text(g, t.local, t.remote);
+    }
     if t.engine == ServiceEngine::Strongswan {
         format!(
             "ESP, IP-protokoll {PROTO_ESP}, från {} till {}",
@@ -205,6 +213,28 @@ fn outer_text(t: &pathtrace::Tunnel, src_port: u16) -> String {
         )
     } else {
         format!("UDP från {}:{src_port} till {}:{}", t.local, t.remote, t.port)
+    }
+}
+
+/// Det yttre paketet för en GRE-tunnel.
+fn gre_text(g: GreInfo, local: Ipv4Addr, remote: Ipv4Addr) -> String {
+    let key = if g.key != 0 {
+        format!(" med nyckel {}", g.key)
+    } else {
+        String::new()
+    };
+    if g.ipsec {
+        format!("ESP, IP-protokoll {PROTO_ESP}, från {local} till {remote}, med GRE{key} inuti")
+    } else {
+        format!("GRE, IP-protokoll {PROTO_GRE}{key}, från {local} till {remote}")
+    }
+}
+
+/// Protokollnumret i det yttre paketet.
+fn outer_of(e: ServiceEngine, gre: Option<GreInfo>) -> u8 {
+    match gre {
+        Some(g) if !g.ipsec => PROTO_GRE,
+        _ => outer_proto(e),
     }
 }
 
@@ -223,16 +253,17 @@ fn vpn_headers(t: &pathtrace::Tunnel, macs: (String, String), inner: Headers) ->
             src: t.local.into(),
             dst: t.remote.into(),
             ttl: START_TTL,
-            proto: outer_proto(t.engine),
+            proto: outer_of(t.engine, t.gre),
         }),
         vpn: Some(VpnHdr {
             engine: t.engine,
-            udp_src: if t.engine == ServiceEngine::Strongswan {
+            udp_src: if t.engine == ServiceEngine::Strongswan || t.gre.is_some() {
                 0
             } else {
                 49152
             },
             udp_dst: t.port,
+            gre: t.gre,
         }),
         inner: Some(Box::new(inner)),
         ..Headers::default()
@@ -490,6 +521,7 @@ struct VpnTunnel {
     port: u16,
     /// Den här sidans UDP-källport.
     src_port: u16,
+    gre: Option<GreInfo>,
 }
 
 /// Ramen som just nu skickas.
@@ -563,12 +595,13 @@ impl Frame {
                     src: v.local.into(),
                     dst: v.remote.into(),
                     ttl: START_TTL,
-                    proto: outer_proto(v.engine),
+                    proto: outer_of(v.engine, v.gre),
                 }),
                 vpn: Some(VpnHdr {
                     engine: v.engine,
                     udp_src: v.src_port,
                     udp_dst: v.port,
+                    gre: v.gre,
                 }),
                 inner: Some(Box::new(self.payload_headers())),
                 ..Headers::default()
@@ -1401,6 +1434,8 @@ impl<'a> Sim<'a> {
     fn run_path(&mut self, tr: &Trace, pkt: &mut Pkt) -> PathEnd {
         let findings = &tr.findings;
         let hops = &tr.hops;
+        // GRE-tunneln paketet är inkapslat i, över underlagets hopp.
+        let mut outer: Option<VpnTunnel> = None;
         for (i, hop) in hops.iter().enumerate() {
             let cur = hop.node;
             let cname = self.name(cur);
@@ -1417,13 +1452,16 @@ impl<'a> Sim<'a> {
                     .map(|(p, i)| self.mac_of(p, &i))
                     .unwrap_or_else(|| fake_mac(cur, &hop.in_iface));
                 let dst = self.mac_of(cur, &hop.in_iface);
+                outer = None;
                 let h = vpn_headers(t, (src, dst), self.icmp_headers(pkt, None));
-                self.push(Step::new(
-                    StepKind::VpnDecap,
-                    Location::Node(cur),
-                    Layer::L3,
-                    h,
-                    format!(
+                let text = match t.gre {
+                    Some(g) => format!(
+                        "{cname} packar upp GRE-paketet ({}) och släpper in det vanliga IP-paketet ur \
+                         tunneln {}.",
+                        gre_text(g, t.local, t.remote),
+                        t.iface
+                    ),
+                    None => format!(
                         "{cname} packar upp {}paketet ({}) och släpper in det vanliga \
                          IP-paketet. Kabeln ser bara ett {}-paket.",
                         tunnel_name(t.engine),
@@ -1434,6 +1472,13 @@ impl<'a> Sim<'a> {
                             "UDP"
                         },
                     ),
+                };
+                self.push(Step::new(
+                    StepKind::VpnDecap,
+                    Location::Node(cur),
+                    Layer::L3,
+                    h,
+                    text,
                 ));
             }
             // NAT skriver om adressen innan ramen går vidare.
@@ -1642,8 +1687,14 @@ impl<'a> Sim<'a> {
             if i == 0 {
                 pkt.src = if pkt.req { my_ip } else { pkt.src };
             }
-            // Routern minskar TTL.
-            if i > 0 {
+            // Routern minskar TTL. I underlaget minskar bara det yttre
+            // paketets TTL.
+            if i > 0
+                && hop
+                    .tunnel
+                    .as_ref()
+                    .is_none_or(|t| t.action != TunnelAction::Transit)
+            {
                 pkt.ttl = pkt.ttl.saturating_sub(1);
                 if pkt.ttl == 0 {
                     let h = self.icmp_headers(pkt, None);
@@ -1769,44 +1820,62 @@ impl<'a> Sim<'a> {
                 ctag: None,
                 payload: Payload::Icmp { ip, icmp },
                 encap: None,
-                vpn: None,
+                vpn: outer.clone(),
             };
-            // Går ramen ut genom en VPN-tunnel? Då kapslas den in i ett
-            // UDP-paket till den andra gatewayn innan den lämnar kabeln.
+            // Går ramen ut genom en tunnel? Då kapslas den in i ett nytt paket
+            // till den andra änden innan den lämnar kabeln.
             if let Some(t) = &hop.tunnel
                 && t.action == TunnelAction::Encap
             {
-                fr.vpn = Some(VpnTunnel {
+                let src_port = if t.engine == ServiceEngine::Strongswan || t.gre.is_some() {
+                    0
+                } else {
+                    49152
+                };
+                let wrap = VpnTunnel {
                     engine: t.engine,
                     local: t.local,
                     remote: t.remote,
                     port: t.port,
-                    src_port: if t.engine == ServiceEngine::Strongswan {
-                        0
-                    } else {
-                        49152
-                    },
-                });
+                    src_port,
+                    gre: t.gre,
+                };
+                fr.vpn = Some(wrap.clone());
+                if t.gre.is_some() {
+                    outer = Some(wrap);
+                }
                 let h = fr.wire_headers(Some((me.mac.clone(), nx.mac.clone())));
+                let text = match t.gre {
+                    Some(g) if g.ipsec => format!(
+                        "{cname} kapslar in paketet i GRE ({}) och krypterar det med IPsec. Kabeln ser \
+                         bara ett ESP-paket ({}).",
+                        t.iface,
+                        gre_text(g, t.local, t.remote)
+                    ),
+                    Some(g) => format!(
+                        "{cname} kapslar in paketet i GRE ({}): ett nytt IP-huvud ({}) runt det \
+                         vanliga paketet, som underlaget skickar vidare.",
+                        t.iface,
+                        gre_text(g, t.local, t.remote)
+                    ),
+                    None if t.engine == ServiceEngine::Strongswan => format!(
+                        "{cname} krypterar och kapslar in ramen i IPsec ({}). Kabeln ser bara \
+                         ett ESP-paket, inte det vanliga IP-paketet.",
+                        outer_text(t, 0),
+                    ),
+                    None => format!(
+                        "{cname} kapslar in ramen i {} ({}). Kabeln ser bara ett vanligt \
+                         UDP-paket.",
+                        t.engine.label(),
+                        outer_text(t, 49152),
+                    ),
+                };
                 self.push(Step::new(
                     StepKind::VpnEncap,
                     Location::Node(cur),
                     Layer::L3,
                     h,
-                    if t.engine == ServiceEngine::Strongswan {
-                        format!(
-                            "{cname} krypterar och kapslar in ramen i IPsec ({}). Kabeln ser bara \
-                             ett ESP-paket, inte det vanliga IP-paketet.",
-                            outer_text(t, 0),
-                        )
-                    } else {
-                        format!(
-                            "{cname} kapslar in ramen i {} ({}). Kabeln ser bara ett vanligt \
-                             UDP-paket.",
-                            t.engine.label(),
-                            outer_text(t, 49152),
-                        )
-                    },
+                    text,
                 ));
             }
             let stop = self.stop_for(tr, hop, &segs, end_node);
@@ -3529,5 +3598,27 @@ mod tests {
             .unwrap();
         assert_eq!(wire.headers.ip.as_ref().map(|i| i.proto), Some(PROTO_ESP));
         assert!(wire.headers.vpn.as_ref().is_some_and(|v| v.is_esp()));
+    }
+
+    #[test]
+    fn gre_visar_yttre_och_inre_huvud_over_underlaget() {
+        let (t, ..) = crate::pathtrace::tunnel::tests::lab_with_routes();
+        let from = t.nodes.iter().find(|n| n.name.starts_with("pc")).unwrap().id;
+        let f = simulate_ping(&t, from, "10.2.0.10", None).unwrap();
+        assert!(f.delivered, "{:#?}", f.steps);
+        let outer: Vec<&Step> = f
+            .steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Frame && s.headers.vpn.is_some())
+            .collect();
+        // Två kablar i underlaget, fram och tillbaka.
+        assert!(outer.len() >= 4, "{outer:#?}");
+        for s in outer {
+            assert_eq!(s.headers.ip.as_ref().unwrap().proto, 47);
+            let inner = s.headers.inner.as_ref().unwrap().ip.as_ref().unwrap();
+            assert_eq!(inner.ttl, 63);
+        }
+        assert_eq!(f.count(|k| *k == StepKind::VpnEncap), 2);
+        assert_eq!(f.count(|k| *k == StepKind::VpnDecap), 2);
     }
 }

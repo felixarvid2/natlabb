@@ -4,7 +4,7 @@
 //! Syntaxen är ord för ord: `<...>` är ett värde, `{a|b}` ett av orden och
 //! `[...]` kan utelämnas.
 
-use super::{Env, Mode, Reply, config, show};
+use super::{Env, Mode, Reply, config, show, tunnel};
 use crate::model::NodeKind;
 
 /// Lägena som bitar.
@@ -115,6 +115,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show ip interface brief", "Gränssnitt, adresser och läge", show::ip_brief),
     cmd(EXEC, Any, "show ipv6 interface brief", "Gränssnitt och IPv6-adresser", show::ipv6_brief),
     cmd(EXEC, Any, "show interfaces", "Alla gränssnitt med räknare", show::interfaces),
+    cmd(EXEC, Router, "show interfaces tunnel", "Tunnlarna med räknare", tunnel::show),
     cmd(EXEC, Any, "show interfaces <if>", "Ett gränssnitt med räknare", show::interfaces),
     cmd(EXEC, Switch, "show interfaces trunk", "Trunkportarna och deras VLAN", show::trunks),
     cmd(EXEC, Router, "show ip route [vrf <name>]", "Routingtabellen", show::ip_route),
@@ -169,6 +170,15 @@ pub static COMMANDS: &[Cmd] = &[
     set(CONFIG, Router, "ip vrf <name>", "Skapa en VRF", config::vrf_definition),
     set(CONFIG, Router, "no vrf definition <name>", "Ta bort en VRF", config::no_vrf_definition),
     set(CONFIG, Router, "no ip vrf <name>", "Ta bort en VRF", config::no_vrf_definition),
+    set(CONFIG, Router, "no interface <name>", "Ta bort en tunnel", tunnel::remove),
+    set(IF, Router, "tunnel source <name>", "Tunnelns egen ände: port eller adress", tunnel::source),
+    set(IF, Router, "tunnel destination <ip>", "Den andra sidans adress i underlaget", tunnel::destination),
+    set(IF, Router, "tunnel mode gre ip", "GRE punkt till punkt", tunnel::mode_gre),
+    set(IF, Router, "tunnel key <num>", "GRE-nyckel, samma i båda ändar", tunnel::key),
+    set(IF, Router, "no tunnel key", "Ingen GRE-nyckel", tunnel::no_key),
+    set(IF, Router, "ip mtu <num>", "Tunnelns MTU", tunnel::mtu),
+    set(IF, Router, "tunnel protection ipsec shared-key <name>", "Kryptera tunneln med IPsec", tunnel::protection),
+    set(IF, Router, "no tunnel protection", "Ingen kryptering", tunnel::no_protection),
     set(CONFIG, Router, "ip nat inside source list <name> interface <if> overload", "NAT ut genom gränssnittet", config::nat_overload),
     set(CONFIG, Router, "no ip nat inside source list <name> interface <if> overload", "Stäng av NAT", config::no_nat_overload),
     set(CONFIG, Router, "ip nat inside source static {tcp|udp} <ip> <num> interface <if> <num>", "Portvidarebefordran in", config::nat_static),

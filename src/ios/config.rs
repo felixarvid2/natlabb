@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde_json::{Value, json};
 
-use super::{Env, Mode, PoolDraft, Reply, ifname};
+use super::{Env, Mode, PoolDraft, Reply, ifname, tunnel};
 use crate::control::{self, Edit};
 use crate::frr::{self, BgpNeighbor, OspfIface, RipIface};
 use crate::i18n::trl;
@@ -13,7 +13,7 @@ use crate::model::{DhcpServer, Iface, Mirror, MirrorDirection, MirrorSource, Rou
 
 type R = Result<Reply, String>;
 
-fn text(s: impl Into<String>) -> R {
+pub(super) fn text(s: impl Into<String>) -> R {
     Ok(Reply::Text(trl(&s.into()).into_owned()))
 }
 
@@ -37,16 +37,16 @@ fn edits(list: Vec<Value>, note: impl Into<String>) -> R {
     })
 }
 
-fn one(v: Value) -> R {
+pub(super) fn one(v: Value) -> R {
     edits(vec![v], "")
 }
 
 /// Sista ordet.
-fn last(w: &[String]) -> &str {
+pub(super) fn last(w: &[String]) -> &str {
     w.last().map_or("", String::as_str)
 }
 
-fn num<T: std::str::FromStr>(s: &str) -> Result<T, String> {
+pub(super) fn num<T: std::str::FromStr>(s: &str) -> Result<T, String> {
     s.parse().map_err(|_| format!("% {s} är för stort."))
 }
 
@@ -152,6 +152,9 @@ pub(super) fn hostname(e: &mut Env, w: &[String]) -> R {
 }
 
 pub(super) fn interface(e: &mut Env, w: &[String]) -> R {
+    if let Some(name) = tunnel::name_of(last(w)) {
+        return tunnel::enter(e, name);
+    }
     let name = ifname::resolve(e.ctx.topo, e.s.node, last(w))?;
     let Some((parent, vid)) = name.split_once('.') else {
         e.s.mode = Mode::If(name);
@@ -634,6 +637,9 @@ fn set_sub(e: &Env, parent: &str, vid: u16, field: &str, value: Value) -> Value 
 }
 
 fn addresses(e: &Env) -> Result<Vec<String>, String> {
+    if let Some(list) = tunnel::addresses(e) {
+        return Ok(list);
+    }
     Ok(match sub_of(e)? {
         Some((_, sub)) => sub.addrs,
         None => iface_of(e, &current(e)?)?.addrs,
@@ -641,6 +647,11 @@ fn addresses(e: &Env) -> Result<Vec<String>, String> {
 }
 
 fn put_addresses(e: &Env, addrs: Vec<String>) -> R {
+    if tunnel::current(e).is_some() {
+        // En tunnel har en adress: den första.
+        let first = addrs.into_iter().next().unwrap_or_default();
+        return tunnel::change(e, |g| g.address = first);
+    }
     match sub_of(e)? {
         Some((parent, sub)) => one(set_sub(e, &parent, sub.vid, "addrs", json!(addrs))),
         None => set_interface(e, "addrs", json!(addrs)),
