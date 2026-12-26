@@ -355,6 +355,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         .into_iter()
         .map(|(a, b, vni)| (a, b, format!("VXLAN {vni}")))
         .chain(crate::gre::overlays(t))
+        .chain(crate::k8s::overlays(t))
         .collect();
     let has_tunnel = !tun.is_empty() || t.nodes.iter().any(|n| n.kind == NodeKind::Azure);
     let has_down = t.links.iter().any(|l| !l.a.iface.up || !l.b.iface.up);

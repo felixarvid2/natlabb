@@ -202,7 +202,6 @@ pub fn show(
             match selection {
                 Selection::Node(id) if topo.node(id).is_some() => {
                     node_view(ui, topo, id, info, &mut actions);
-                    k8s_section::section(ui, topo, id, info, &mut actions);
                 }
                 Selection::Link(id) if topo.link(id).is_some() => {
                     link_view(ui, topo, id, info, &mut actions);
@@ -864,7 +863,9 @@ fn node_view(
                 trf(format!("Namnet är längre än {MAX_IFNAME} tecken.")),
             );
         }
-
+    }
+    k8s_section::section(ui, topo, id, info, actions);
+    if let Some(n) = topo.node_mut(id) {
         if kind == NodeKind::Container && n.container.k8s.is_none() {
             live::container_section(ui, n, id, info, actions);
         }

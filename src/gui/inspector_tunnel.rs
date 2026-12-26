@@ -42,11 +42,11 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
                 text_row(ui, tr("Till (underlag)"), &mut g.remote, "203.0.113.2", false);
                 text_row(ui, tr("Inre adress"), &mut g.address, "10.255.0.1/30", false);
                 ui.label(tr("Nyckel"));
-                ui.add(egui::DragValue::new(&mut g.key).speed(1.0))
+                ui.add(routing::auto(&mut g.key, u32::MAX, "ingen").speed(1.0))
                     .on_hover_text(tr("0 = ingen nyckel. Samma i båda ändar."));
                 ui.end_row();
                 ui.label("MTU");
-                ui.add(egui::DragValue::new(&mut g.mtu).range(0..=9000))
+                ui.add(routing::auto(&mut g.mtu, 9000, "standard"))
                     .on_hover_text(trf(format!("0 = {}", gre::mtu(g))));
                 ui.end_row();
             });
@@ -130,16 +130,16 @@ fn dmvpn_settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]
                 text_row(ui, tr("Navet (inre)"), &mut d.hub_address, "10.255.0.1", false);
             }
             ui.label(tr("Nät-id"));
-            ui.add(egui::DragValue::new(&mut d.network_id).speed(1.0))
+            ui.add(routing::auto(&mut d.network_id, u32::MAX, "standard").speed(1.0))
                 .on_hover_text(tr("0 = 1. Samma i hela nätet."));
             ui.end_row();
             ui.label(tr("Nyckel"));
-            ui.add(egui::DragValue::new(&mut d.key).speed(1.0))
+            ui.add(routing::auto(&mut d.key, u32::MAX, "ingen").speed(1.0))
                 .on_hover_text(tr("GRE-nyckel, 0 = ingen. Samma i hela nätet."));
             ui.end_row();
             text_row(ui, tr("NHRP-lösenord"), &mut d.password, "", true);
             ui.label(tr("Giltighet (s)"));
-            ui.add(egui::DragValue::new(&mut d.holdtime).range(0..=65535))
+            ui.add(routing::auto(&mut d.holdtime, 65535, "standard"))
                 .on_hover_text(tr("Hur länge en registrering och en genväg gäller. 0 = 600."));
             ui.end_row();
         });

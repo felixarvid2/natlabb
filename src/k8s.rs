@@ -22,7 +22,7 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::model::{Engine, Node, NodeKind, Topology};
+use crate::model::{Engine, Node, NodeId, NodeKind, Topology};
 
 /// Roten för nodernas data och de sparade avbilderna.
 pub const ROOT: &str = "/var/lib/natlabb/k8s";
@@ -346,6 +346,28 @@ pub fn members<'a>(t: &'a Topology, cluster: &'a str) -> impl Iterator<Item = &'
     t.nodes
         .iter()
         .filter(move |n| of(n).is_some_and(|k| k.cluster_name() == cluster))
+}
+
+/// Fler noder än så ritas bara med tunnlarna till servern, annars täcker
+/// linjerna ritningen.
+const MESH_MAX: usize = 5;
+
+/// Tunnlarna att rita: flannel skickar poddtrafiken i VXLAN direkt mellan
+/// varje par av noder.
+pub fn overlays(t: &Topology) -> Vec<(NodeId, NodeId, String)> {
+    let mut out = Vec::new();
+    for name in cluster_names(t) {
+        let ids: Vec<NodeId> = members(t, &name).map(|n| n.id).collect();
+        let hub = server(t, &name).map(|n| n.id);
+        for (i, a) in ids.iter().enumerate() {
+            for b in &ids[i + 1..] {
+                if ids.len() <= MESH_MAX || hub == Some(*a) || hub == Some(*b) {
+                    out.push((*a, *b, "VXLAN (poddar)".to_string()));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Klustrets servernod.

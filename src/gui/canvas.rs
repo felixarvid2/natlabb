@@ -974,6 +974,7 @@ pub fn show(
         .iter()
         .map(|&(a, b, vni)| (a, b, trf(format!("VXLAN {vni}"))))
         .chain(crate::gre::overlays(topo))
+        .chain(crate::k8s::overlays(topo))
         .collect();
     let mut vx_labels: Vec<(Pos2, String)> = Vec::new();
     for (i, (na, nb, label)) in overlays.iter().enumerate() {
@@ -2262,21 +2263,6 @@ fn k8s_overlay(painter: &Painter, topo: &Topology, state: &CanvasState, xf: &Xf,
                     font.clone(),
                     col,
                 );
-            }
-        }
-        if nodes.iter().any(|n| state.selection == Selection::Node(n.id)) {
-            for (i, a) in nodes.iter().enumerate() {
-                for b in &nodes[i + 1..] {
-                    let (p, q) = (xf.node_rect(a.pos).center(), xf.node_rect(b.pos).center());
-                    painter.extend(Shape::dashed_line(&[p, q], Stroke::new(2.0, col), 6.0, 5.0));
-                    painter.text(
-                        p + (q - p) * 0.5,
-                        egui::Align2::CENTER_CENTER,
-                        "VXLAN UDP 8472",
-                        font.clone(),
-                        col,
-                    );
-                }
             }
         }
     }

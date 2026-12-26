@@ -385,3 +385,15 @@ fn hemligheten_gar_inte_att_gissa() {
     assert_ne!(a, derived_token("dator-a", "annat"));
     assert!(token_ok(&a) && !a.contains("dator") && a.len() == 40, "{a}");
 }
+
+#[test]
+fn poddnatet_ritas_mellan_alla_noder() {
+    let mut t = lab();
+    assert_eq!(overlays(&t).len(), 1);
+    for i in 0..5 {
+        t.add_appliance(Appliance::Kubernetes, [i as f32 * 100.0, 300.0]);
+    }
+    // Sju noder: bara tunnlarna till servern.
+    assert_eq!(overlays(&t).len(), 6);
+    assert!(overlays(&Topology::default()).is_empty());
+}
