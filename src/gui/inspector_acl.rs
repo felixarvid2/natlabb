@@ -3,14 +3,53 @@
 //! byggda nätet.
 
 use super::*;
-use crate::acl::{self, Acl, AclBind, Action};
+use crate::acl::{self, Acl, AclBind, AclEntry, Action};
 use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
 
 /// Bredden på panelens textrutor.
 const WIDTH: f32 = 145.0;
+/// En rad är ofta lång: fältet är brett och bryter raden, så att allt syns.
+const ROW_WIDTH: f32 = 215.0;
 
 /// Text som ännu inte är tillagd, i egui:s minne.
+/// Ett fält för en hel rad i listan, som bryts över flera rader när den inte ryms.
+fn row_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &str) -> egui::Response {
+    let resp = ui.add(
+        egui::TextEdit::multiline(text)
+            .id(id.with("te"))
+            .hint_text(hint)
+            .desired_rows(1)
+            .desired_width(ROW_WIDTH),
+    );
+    if text.contains('\n') {
+        *text = text.replace('\n', " ");
+    }
+    resp
+}
+
+/// Raden `e` som text. `Some` = en giltig ändring. Det skrivna, och raden det
+/// utgår från, ligger kvar under `id` medan texten är ogiltig.
+fn row_edit(ui: &mut egui::Ui, id: egui::Id, e: &AclEntry, extended: bool) -> Option<AclEntry> {
+    let model = e.body(extended);
+    let (mut text, last): (String, String) = ui
+        .data_mut(|d| d.get_temp(id))
+        .unwrap_or((model.clone(), model.clone()));
+    if last != model {
+        // Ändrad utifrån (ångra, kommandoraden): börja om från modellen.
+        text = model.clone();
+    }
+    let changed = row_field(ui, id, &mut text, "permit any").changed();
+    let new = acl::parse_entry(&text, extended)
+        .ok()
+        .filter(|x| changed && x.seq == 0)
+        .map(|x| AclEntry { seq: e.seq, ..x })
+        .filter(|x| x != e);
+    let last = new.as_ref().map_or(model, |x| x.body(extended));
+    ui.data_mut(|d| d.insert_temp(id, (text, last)));
+    new
+}
+
 fn draft(ui: &mut egui::Ui, id: egui::Id, hint: &str) -> String {
     let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     ui.add(
@@ -75,13 +114,7 @@ fn list_editor(ui: &mut egui::Ui, id: NodeId, list: &mut Acl) -> bool {
         let key = egui::Id::unique(("acl_row", id, &list.name, e.seq));
         ui.horizontal(|ui| {
             ui.label(RichText::new(e.seq.to_string()).weak().small());
-            let seq = e.seq;
-            let parse = |s: &str| {
-                let mut new = acl::parse_entry(s, extended).ok().filter(|x| x.seq == 0)?;
-                new.seq = seq;
-                Some(new)
-            };
-            let new = buf_edit(ui, key, e, |e| e.body(extended), parse, "permit any", WIDTH);
+            let new = row_edit(ui, key, e, extended);
             if let Some(new) = new {
                 *e = new;
             }
@@ -105,7 +138,9 @@ fn list_editor(ui: &mut egui::Ui, id: NodeId, list: &mut Acl) -> bool {
     } else {
         "permit 10.0.0.0 0.0.0.255"
     };
-    let text = draft(ui, key, hint);
+    let mut text: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+    row_field(ui, key, &mut text, hint);
+    ui.data_mut(|d| d.insert_temp(key, text.clone()));
     let parsed = (!text.trim().is_empty()).then(|| acl::parse_entry(&text, extended));
     ui.horizontal(|ui| {
         let add = ui

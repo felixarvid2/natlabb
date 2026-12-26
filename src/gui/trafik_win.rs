@@ -172,6 +172,9 @@ impl TrafikWindow {
                 {
                     actions.push(TrafikAction::Start { seconds });
                 }
+                if !built {
+                    ui.label(RichText::new(tr("Bygg nätet först.")).weak());
+                }
             }
             if ui
                 .add_enabled(self.report.is_some(), egui::Button::new(tr("Jämför")))
@@ -201,6 +204,12 @@ impl TrafikWindow {
             .num_columns(6)
             .spacing([6.0, 4.0])
             .show(ui, |ui| {
+                if !topo.traffic.streams.is_empty() {
+                    for head in ["Namn", "Sort", "Från", "Till"] {
+                        ui.label(RichText::new(tr(head)).weak().small());
+                    }
+                    ui.end_row();
+                }
                 for (i, s) in topo.traffic.streams.iter_mut().enumerate() {
                     ui.checkbox(&mut s.enabled, &s.name);
                     egui::ComboBox::from_id_salt(("tf_kind", i))
