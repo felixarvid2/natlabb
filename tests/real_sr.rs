@@ -287,6 +287,18 @@ fn segment_routing_med_ospf() {
     wait_for("bla tillbaka på kortaste vägen", || {
         route("srpe1", &["vrf", "bla"]).contains("encap mpls  16005/") && ping("srbla1", "10.1.2.10")
     });
+    // Tappar pe1 båda vägarna en stund kommer rutten tillbaka när länkarna gör det.
+    let links = |state: &str| {
+        for i in ["eth0", "eth3"] {
+            assert!(ns("srpe1", &["ip", "link", "set", i, state]).ok);
+        }
+    };
+    links("down");
+    std::thread::sleep(Duration::from_secs(8));
+    links("up");
+    wait_for("bla tillbaka efter avbrottet", || {
+        route("srpe1", &["vrf", "bla"]).contains("encap mpls  16005/") && ping("srbla1", "10.1.2.10")
+    });
     let live = natlabb::inspect::collect(&broken, &check);
     let pe = &live.mpls["srpe1"];
     assert!(

@@ -123,8 +123,9 @@ jobs:
           sudo modprobe -a mpls_router mpls_iptunnel || true
           sudo modprobe mac80211_hwsim radios=0 || true
           sudo modprobe -a ip_gre nfnetlink_log nft_log || true
-          # Kubernetes (k3s): överlagringen, brandväggsreglerna och flannels VXLAN.
-          sudo modprobe -a overlay br_netfilter vxlan nf_conntrack || true
+          # Kubernetes (k3s): överlagringen, brandväggsreglerna och flannels VXLAN. Ladda inte br_netfilter här:
+          # då filtrerar Dockers brandvägg (FORWARD DROP) labbens bryggor. Bygget laddar den själv och skyddar dem.
+          sudo modprobe -a overlay vxlan nf_conntrack || true
           sudo systemctl start openvswitch-switch || sudo /usr/share/openvswitch/scripts/ovs-ctl start || true
           sudo ovs-vsctl show
       # Bygg som runner-användaren (cargo och rustup finns bara i dess miljö) och kör själva

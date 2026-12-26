@@ -952,9 +952,12 @@ mend() {
 srwatch() {
     applied=
     prev=
+    ticks=0
     while sleep 2; do
         pkill -0 -F "$d/pathd.pid" pathd 2>/dev/null || exit 0
         now=$(ip -f mpls route show proto ospf; ip -f mpls route show proto isis)
+        # Även ett avbrott som slutar med samma etiketter räknas.
+        if [ "$now" != "$prev" ]; then applied=; fi
         if [ -n "$now" ] && [ "$now" != "$applied" ] && [ "$now" = "$prev" ]; then
             grep "^  policy color " "$d/pathd.conf" | while read -r _ _ color _ end; do
                 vtysh --vty_socket "$d" -c "configure terminal" -c segment-routing \
@@ -976,6 +979,22 @@ srwatch() {
                 vtysh --vty_socket "$d" -c "clear bgp *" || true
             fi
             applied=$now
+            ticks=0
+        elif [ "$now" = "$applied" ] && [ "$ticks" -lt 30 ]; then
+            # Är policyn nere följer inte den färgade rutten med när vägen ändras:
+            # zebra låter den stå som inaktiv, eller som inlagd fast kärnan har
+            # tagit bort den. Då startas sessionerna också om.
+            ticks=$((ticks + 1))
+            if [ $((ticks % 5)) = 0 ] && grep -q "set sr-te color" "$d/bgpd.conf" 2>/dev/null; then
+                state=
+                if [ "$ticks" = 5 ]; then
+                    state=$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show sr-te policy detail")
+                fi
+                state="$state $(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip route vrf all bgp")"
+                case "$state" in
+                    *"Status: Inactive"*|*" inactive"*) vtysh --vty_socket "$d" -c "clear bgp *" || true ;;
+                esac
+            fi
         fi
         prev=$now
     done

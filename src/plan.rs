@@ -4046,11 +4046,11 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 ovs_port(&mut c, b, &pb.ifname);
                 if gone(a) || gone(b) {
                     // Kärnan städar en borttagen namnrymd i efterhand. Änden i datorns
-                    // namnrymd tas därför bort här, annars kan namnet vara upptaget när
-                    // kabeln byggs om direkt.
-                    for p in [&pa, &pb] {
-                        if p.ns.is_none() {
-                            c.push(ign(cmd(&["ip", "link", "del", &p.ifname])));
+                    // namnrymd eller hos en orörd granne tas därför bort här, annars kan
+                    // namnet vara upptaget när kabeln byggs om direkt.
+                    for (e, p) in [(a, &pa), (b, &pb)] {
+                        if p.ns.is_none() || !gone(e) {
+                            c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                         }
                     }
                 } else {
@@ -5670,7 +5670,8 @@ mod tests {
             "{v:#?}"
         );
         assert!(
-            !v.iter().any(|l| l.contains("frr/r2") || l.contains("ip route")),
+            !v.iter().any(|l| l.contains("frr/r2")
+                || (l.contains("ip route") && !l.contains("natlabb-frr-start"))),
             "{v:#?}"
         );
         // Slås OSPF av stoppas demonerna och startas inte igen.
@@ -5834,6 +5835,24 @@ mod tests {
         assert!(del > pos(&v, "ip netns del dt-a"));
         assert!(del < pos(&v, "ip link add name v-dt-a type veth peer name eth0 netns dt-a"));
         assert_eq!(v.last().unwrap(), "ip netns exec dt-b ip neigh flush all");
+    }
+
+    #[test]
+    fn ombyggd_router_tar_bort_kabeln_hos_den_ororda_grannen() {
+        let mut old = Topology::default();
+        let r = old.add_node(NodeKind::Router, [0.0, 0.0]);
+        let pc = old.add_node(NodeKind::Pc, [0.0, 0.0]);
+        old.node_mut(r).unwrap().name = "r1".into();
+        old.node_mut(pc).unwrap().name = "pc1".into();
+        old.add_link(pc, r);
+        let mut new = old.clone();
+        new.node_mut(r).unwrap().ns.forwarding ^= true;
+        let v = dp(&old, &new);
+        let del = pos(&v, "ip netns exec pc1 ip link del eth0");
+        assert!(del < pos(&v, "ip link add name eth0 netns pc1"), "{v:#?}");
+        // Rivs båda försvinner kabeln med dem.
+        let v = lines(&teardown_plan(&old));
+        assert!(!v.iter().any(|c| c.contains("ip link del eth0")), "{v:#?}");
     }
 
     #[test]
