@@ -668,6 +668,13 @@ pub fn collect(t: &Topology, run: &Runner) -> LiveState {
                 .unwrap_or_default();
             live.mpls.insert(n.name.clone(), state);
         }
+        if crate::sr::of(n).is_some() && crate::frr::enabled(n) {
+            let mut state = run(&crate::sr::show_argv(&n.name))
+                .map(|o| crate::mpls::parse_show(&o))
+                .unwrap_or_default();
+            crate::sr::explain(t, n, &mut state);
+            live.mpls.insert(n.name.clone(), state);
+        }
         if crate::frr::runs(t, n, "bfdd") {
             let sessions = run(&crate::bfd::show_argv(&n.name))
                 .map(|o| crate::bfd::parse_show(&o))

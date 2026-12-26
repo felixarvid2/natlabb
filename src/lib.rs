@@ -97,6 +97,7 @@ pub mod snapshot;
 pub mod snoop;
 pub mod span;
 pub mod speedtest;
+pub mod sr;
 pub mod stats;
 pub mod status;
 pub mod stp;

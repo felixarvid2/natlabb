@@ -6,6 +6,7 @@
 - **Trafikgenerator:** webbsurfning, samtal, video, nedladdningar, DNS-frågor och säkerhetskopiering samtidigt mellan labbets enheter. Takt, svarstid, förlust, jitter och uppskattad samtalskvalitet (MOS) per ström, och en jämförelse före och efter en ändring. Ny mall: `trafik`. `natlabb trafik`.
 - **GRE-tunnlar** mellan routrar, med OSPF eller statiska rutter genom tunneln och IPsec som val. Ny mall: `gre`.
 - **DMVPN (fas 3):** ett nav och flera kontor som hittar varandra direkt. Panelen och `show dmvpn` visar genvägarna. Ny mall: `dmvpn`.
+- **Segment Routing (SR-MPLS):** OSPF eller IS-IS delar ut etiketterna i stället för LDP, och L3VPN fungerar ovanpå. En SR-policy skickar en kund, ett nät eller en etikett en egen väg genom nätet. Paketflödet visar etikettstacken hopp för hopp. Ny mall: `segmentrouting`.
 - **Access-listor (ACL)** på routrar och på switchar med `interface vlan`: numrerade och namngivna, standard och extended, in och ut, med träffräknare. Samma rader som i Cisco, i panelen och i kommandoraden. NAT kan begränsas med en lista, och listorna följer med vid import från Cisco. Ny mall: `acl`.
 - **Policybaserad routing** väljer även på källport, portintervall och DSCP, kan göra undantag eller kasta, spårar nästa hopp och räknar träffar. Ny mall: `policyrouting`.
 - **Fler Cisco-kommandon:** `route-map` och `ip policy`, namn på VLAN, `interface vlan` på en switch, `standby` och `vrrp`, `interface TunnelN`, `speed` och fler `show`-kommandon.

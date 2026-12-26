@@ -60,7 +60,12 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
             ui.add(super::routing::auto(&mut m.asn, u32::MAX, "65000"));
             ui.end_row();
         });
-    ui.weak(tr("Gränssnitt mot kärnnätet (LDP)"));
+    super::sr_ui::settings(ui, m, id);
+    ui.weak(tr(if m.sr.is_some() {
+        "Gränssnitt mot kärnnätet"
+    } else {
+        "Gränssnitt mot kärnnätet (LDP)"
+    }));
     let mut names = ifaces.to_vec();
     names.extend(m.ifaces.iter().filter(|i| !ifaces.contains(i)).cloned());
     ui.horizontal_wrapped(|ui| {
@@ -122,8 +127,13 @@ pub(super) fn settings(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[St
 
 /// LDP-grannar, LFIB och VPN-rutter.
 pub(super) fn live(ui: &mut egui::Ui, id: NodeId, text: &str) {
-    let state = mpls::parse_show(text);
-    if state.neighbors.is_empty() {
+    state_tables(ui, id, mpls::parse_show(text));
+}
+
+/// Tabellerna för ett tolkat läge, också med Segment Routing.
+pub(super) fn state_tables(ui: &mut egui::Ui, id: NodeId, state: mpls::Live) {
+    super::sr_ui::live(ui, id, &state);
+    if state.sids.is_empty() && state.neighbors.is_empty() {
         ui.weak(tr("Inga LDP-grannar än. Det kan ta upp till en minut."));
     } else {
         let rows = state

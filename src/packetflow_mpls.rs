@@ -4,7 +4,8 @@
 //! kablarna två etiketter (den yttre för vägen till den andra PE:n, den inre
 //! för kundens VRF), och det läggs in steg där de sätts på och tas bort. LDP
 //! delar ut numren först när nätet är byggt, så simuleringen skriver vad
-//! etiketten är till för. En fångst visar numren.
+//! etiketten är till för. En fångst visar numren. Med Segment Routing står
+//! numren i vägen (`etiketter [16003, VPN]`), för de följer av ritningen.
 
 use crate::model::{NodeId, Topology};
 use crate::mpls::{INGRESS_NOTE, TRANSIT_NOTE};
@@ -21,11 +22,13 @@ pub(crate) fn annotate(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first:
     let name = |n: NodeId| t.node(n).map_or_else(String::new, |n| n.name.clone());
     let mut from = first;
     let mut inside = false;
+    // Sista stapeln hade en VPN-etikett (inte en statisk rutt genom en SR-policy).
+    let mut had_vpn = true;
     for (i, hop) in hops.iter().enumerate() {
         let ingress = hop.note.starts_with(INGRESS_NOTE);
         let transit = hop.note.starts_with(TRANSIT_NOTE);
         if !(ingress || transit) {
-            if inside {
+            if inside && had_vpn {
                 // Den andra PE:n.
                 let text = format!(
                     "{} tar bort VPN-etiketten, som pekar ut kundens VRF, och slår upp målet där.",
@@ -45,9 +48,18 @@ pub(crate) fn annotate(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first:
             continue;
         }
         inside = true;
+        let sr = sr_labels(&hop.note);
+        had_vpn = sr.as_ref().is_none_or(|l| l.last().is_some_and(|x| x == "VPN"));
         // Näst sista routern tar bort den yttre etiketten.
         let last = !hops.get(i + 1).is_some_and(|h| h.note.starts_with(TRANSIT_NOTE));
-        let labels: &[&str] = if last { &[VPN] } else { &[TRANSPORT, VPN] };
+        let labels: Vec<String> = match &sr {
+            Some(l) => l
+                .iter()
+                .map(|x| if x == "VPN" { VPN.to_string() } else { x.clone() })
+                .collect(),
+            None if last => vec![VPN.into()],
+            None => vec![TRANSPORT.into(), VPN.into()],
+        };
         let on_wire = |s: &Step| {
             matches!(s.at, Location::Link { link, from_node, .. } if from_node == hop.node && hop.links.contains(&link))
                 && s.headers.ip.is_some()
@@ -63,7 +75,7 @@ pub(crate) fn annotate(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first:
             sw_wire(s) || !matches!(s.kind, StepKind::Route | StepKind::Deliver)
         }) {
             if sw_wire(s) {
-                label(&mut s.headers, labels);
+                label(&mut s.headers, &labels);
             }
         }
         if transit {
@@ -77,6 +89,16 @@ pub(crate) fn annotate(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first:
             }
         }
         let n = name(hop.node);
+        if let Some(l) = &sr {
+            let text = sr_text(&n, ingress, l);
+            let headers = steps[at].headers.clone();
+            steps.insert(
+                at,
+                Step::new(StepKind::Mpls, Location::Node(hop.node), Layer::L3, headers, text),
+            );
+            from = at + 1;
+            continue;
+        }
         let text = match (ingress, last) {
             (true, false) => format!(
                 "{n} hittar målet i VRF:en hos en annan PE och lägger på två etiketter: den yttre för vägen dit, den inre säger vilken VRF."
@@ -98,10 +120,34 @@ pub(crate) fn annotate(t: &Topology, hops: &[Hop], steps: &mut Vec<Step>, first:
     }
 }
 
-fn label(h: &mut Headers, labels: &[&str]) {
-    h.mpls = labels.iter().map(|l| l.to_string()).collect();
-    if let Some(e) = &mut h.eth {
+fn label(h: &mut Headers, labels: &[String]) {
+    h.mpls = labels.to_vec();
+    if let Some(e) = &mut h.eth
+        && !labels.is_empty()
+    {
         e.ethertype = ETH_MPLS;
+    }
+}
+
+/// Stapeln i ett hopps text, `None` med LDP.
+fn sr_labels(note: &str) -> Option<Vec<String>> {
+    let inner = note.split_once(" etiketter [")?.1.split_once(']')?.0;
+    Some(
+        inner
+            .split(", ")
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
+fn sr_text(node: &str, ingress: bool, labels: &[String]) -> String {
+    let stack = labels.join(", ");
+    match (ingress, labels.is_empty()) {
+        (true, false) => format!("{node} lägger på etikettstacken {stack}, ytterst först."),
+        (true, true) => format!("{node} skickar utan etikett: målet är granne."),
+        (false, false) => format!("{node} skickar vidare med etikettstacken {stack}."),
+        (false, true) => format!("{node} tar bort den sista etiketten (näst sista routern)."),
     }
 }
 

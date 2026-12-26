@@ -32,6 +32,8 @@ mod pppoe;
 mod qos_ui;
 #[path = "inspector_routing.rs"]
 mod routing;
+#[path = "inspector_sr.rs"]
+mod sr_ui;
 #[path = "inspector_tunnel.rs"]
 mod tunnel;
 #[path = "inspector_vrrp.rs"]

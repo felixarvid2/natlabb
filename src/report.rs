@@ -938,6 +938,7 @@ fn isis(t: &Topology) -> Vec<Vec<String>> {
 
 /// En rad per MPLS-router.
 fn mpls(t: &Topology) -> Vec<Vec<String>> {
+    let indices = crate::sr::indices(t);
     t.nodes
         .iter()
         .filter_map(|n| {
@@ -962,7 +963,37 @@ fn mpls(t: &Topology) -> Vec<Vec<String>> {
                     .join(", "),
                 vrfs.join(", "),
                 tr(if m.password.is_empty() { "nej" } else { "ja" }).into(),
+                match &m.sr {
+                    None => "LDP".to_string(),
+                    Some(s) => {
+                        let (a, b) = s.srgb();
+                        let index = indices.get(&n.id).copied().unwrap_or_default();
+                        format!("SR {index} ({a}-{b})")
+                    }
+                },
             ])
+        })
+        .collect()
+}
+
+/// En rad per kandidatväg i en SR-policy.
+fn sr_policies(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter_map(|n| Some((n, crate::sr::of(n)?)))
+        .flat_map(|(n, sr)| {
+            sr.policies.iter().filter_map(move |p| {
+                let segments: Vec<String> = p.segments.iter().filter_map(|x| name(x)).collect();
+                let used: Vec<String> = p.vrfs.iter().chain(&p.prefixes).filter_map(|x| name(x)).collect();
+                Some(vec![
+                    n.name.clone(),
+                    name(&p.name)?,
+                    name(&p.endpoint).unwrap_or_default(),
+                    p.color.to_string(),
+                    segments.join(", "),
+                    used.join(", "),
+                ])
+            })
         })
         .collect()
 }
@@ -1308,8 +1339,21 @@ fn routing(o: &mut String, t: &Topology) {
             tr("PE-grannar"),
             tr("VRF (RD)"),
             tr("Lösenord"),
+            tr("Etiketter"),
         ],
         &mpls(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("SR-policy"),
+            tr("Mål"),
+            tr("Färg"),
+            tr("Segment"),
+            tr("Används av"),
+        ],
+        &sr_policies(t),
     );
     table(
         &mut b,

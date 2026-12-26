@@ -276,6 +276,7 @@ pub fn conf(t: &Topology, n: &Node) -> Option<String> {
             }
         }
     }
+    out.push_str(&crate::sr::isis_lines(t, n));
     out.push_str("exit\n");
     Some(out)
 }

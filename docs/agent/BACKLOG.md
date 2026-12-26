@@ -1338,12 +1338,16 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   Klart: `ns.gre` och `ns.dmvpn` (`src/gre.rs`, `src/dmvpn.rs`) med OSPF, statiska rutter och BGP genom tunneln, IPsec i
   transportläge, vägspårning, paketflöde, liveinfo, kommandorad, mallarna `gre` och `dmvpn`. Riktiga test `real_gre` och
   `real_dmvpn` gick på kärna 6.8 och 7.0 (FRR 8.4.4, OSPF; BGP och statiska rutter är inte riktigt provade). Gränser: ett nav per nät, bara IPv4 utan VRF; NHRP-lösenord kräver
-  FRR 10 (inte provat mot FRR 10); IPsec med fälla mot vem som helst, inte vici/`tunnel protection`, och inte ihop med
+  FRR 10 (provat mot 10.7.1 på 7.0, OSPF); IPsec med fälla mot vem som helst, inte vici/`tunnel protection`, och inte ihop med
   GRE-tunnlar eller IPsec-gateway på samma router; ingen Cisco-import av tunnlar; ingen GRE-keepalive.
-- [ ] (claimed: claude) Segment Routing (SR-MPLS).
+- [x] Segment Routing (SR-MPLS).
   OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
   (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.
   Mall `segmentrouting` och riktigt test. SRv6 bara om FRR i Ubuntu 24.04 klarar det.
+  Klart: `src/sr.rs`, valet LDP eller Segment Routing i MPLS (OSPF eller IS-IS), SR-policyer med `pathd` för VPN-rutter,
+  statiska nät och binding-SID, etikettstacken i vägspårning och paketflöde, liveinfo, kommandoraden och mallen
+  `segmentrouting`. Gränser: ingen TI-LFA (FRR räknar ut reservvägen men kärnan använder den inte, mätt i VM), ingen
+  SRv6 (`isisd` i FRR 8.4 saknar det), bara IPv4. Riktigt test `tests/real_sr.rs` kört i VM.
 - [x] Trafikgenerator.
   Webbtrafik, samtal, nedladdningar, DNS och säkerhetskopiering samtidigt mellan labbets egna enheter, med profiler (kontor,
   skola, hemma, eget), start och stopp, taktgräns och mätvärden per ström: takt, svarstid, förlust, jitter och

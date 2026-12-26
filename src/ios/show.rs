@@ -16,6 +16,9 @@ use crate::{bond, dhcp, firewall, frr, nat, snoop, stp, vrf, vrrp};
 
 type R = Result<Reply, String>;
 
+#[path = "show_sr.rs"]
+pub(super) mod sr;
+
 const NOT_BUILT: &str = "% Nätet är inte byggt. Bygg det först; show running-config fungerar ändå.";
 
 /// Det byggda nätet och enheten i det.

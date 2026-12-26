@@ -2637,13 +2637,25 @@ impl<'a> Ctx<'a> {
                 w.nat64 = Some(cur);
                 translating = true;
             }
+            if let Some(l) = &mut lsp {
+                crate::sr::advance(self.t, cur, l);
+            }
             let (rts, bad) = self.routes(cur);
             let local = rts
                 .iter()
                 .any(|r| r.vrf == w.vrf && r.len > 0 && contains(r.net, r.len, dst));
-            let entered = lsp.is_none() && !local;
+            let entered = lsp.is_none();
             if entered {
-                lsp = crate::mpls::vpn_route(self.t, cur, &w.vrf, dst);
+                // Ett nät i en SR-policy går före routingtabellen.
+                if w.vrf.is_empty() {
+                    lsp = crate::sr::prefix_lsp(self.t, cur, dst);
+                }
+                if lsp.is_none() && !local {
+                    lsp = crate::mpls::vpn_route(self.t, cur, &w.vrf, dst);
+                }
+                if let Some(l) = &mut lsp {
+                    crate::sr::advance(self.t, cur, l);
+                }
             }
             // Med etiketter slås vägen till den andra PE:n upp, inte målet.
             let (table, target) = match &lsp {
@@ -3065,7 +3077,7 @@ impl<'a> Ctx<'a> {
                         notes.push(nat_note.clone());
                     }
                     let label = match &lsp {
-                        Some(l) => l.note(self.t, entered, &rt.label),
+                        Some(l) => l.note(self.t, entered, &rt.label, &crate::sr::wire_labels(l, o.node)),
                         None => rt.label.clone(),
                     };
                     if notes.is_empty() {

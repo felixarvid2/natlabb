@@ -132,6 +132,9 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Any, "show lldp neighbors", "Grannar som LLDP har hört", show::lldp),
     cmd(EXEC, Switch, "show spanning-tree mst", "MSTP: roll och läge per instans", show::mst),
     cmd(EXEC, Switch, "show spanning-tree", "Rotbrygga och portarnas läge", show::spanning_tree),
+    cmd(EXEC, Router, "show segment-routing mpls", "Nod-SID med etikett och väg", show::sr::segment_routing),
+    cmd(EXEC, Router, "show segment-routing traffic-eng policy", "SR-policyer och deras läge", show::sr::policies),
+    cmd(EXEC, Router, "show mpls forwarding-table", "Etiketterna i LFIB", show::sr::forwarding_table),
     cmd(EXEC, Router, "show ip ospf neighbor", "OSPF-grannarna", show::ospf_neighbors),
     cmd(EXEC, Router, "show ip bgp summary", "BGP-sessionerna", show::bgp_summary),
     cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
@@ -367,6 +370,9 @@ pub static COMMANDS: &[Cmd] = &[
     set(BGP, Router, "redistribute {connected|ospf}", "Annonsera anslutna nät eller OSPF:s", config::redistribute),
     set(BGP, Router, "no redistribute {connected|ospf}", "Sluta annonsera dem", config::no_redistribute),
 
+    set(OSPF, Router, "segment-routing mpls", "Segment Routing i stället för LDP", config::sr::segment_routing),
+    set(OSPF, Router, "no segment-routing mpls", "LDP delar ut etiketterna igen", config::sr::no_segment_routing),
+
     // RIP.
     set(RIP, Router, "network <ip>", "Gränssnitten i nätet deltar", config::rip_network),
     set(RIP, Router, "no network <ip>", "Gränssnitten i nätet deltar inte", config::no_rip_network),
@@ -416,6 +422,7 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
         "set" => "Vad raden gör",
         "standby" => "VRRP (virtuell gateway)",
         "vrrp" => "VRRP (virtuell gateway)",
+        "segment-routing" => "Segment Routing",
         "spanning-tree" => "Spanning tree",
         "monitor" => "Portspegling",
         "vrf" => "Skilda routingtabeller",
