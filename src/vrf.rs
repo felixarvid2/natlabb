@@ -164,6 +164,11 @@ pub fn ifaces(t: &Topology, n: &Node) -> Vec<(String, String, Vec<String>)> {
             out.push((sub.name(&p.ifname), sub.vrf.clone(), sub.addrs.clone()));
         }
     }
+    out.extend(
+        crate::gre::tunnel_ifaces(n)
+            .into_iter()
+            .map(|(name, addrs)| (name, String::new(), addrs)),
+    );
     out
 }
 

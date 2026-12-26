@@ -61,6 +61,12 @@ pub fn all() -> Vec<Template> {
             build: containrar,
         },
         Template {
+            id: "kubernetes",
+            title: "Kubernetes-kluster med k3s",
+            description: "En server och två agenter på en switch, en router och en klient som når en webbapp i klustret (Docker eller Podman).",
+            build: kubernetes,
+        },
+        Template {
             id: "webbserver",
             title: "Webbserver på en switch",
             description: "En dator med webbserver och en klient på samma switch, nät 10.30.0.0/24.",
@@ -169,6 +175,12 @@ pub fn all() -> Vec<Template> {
             build: two_isps,
         },
         Template {
+            id: "policyrouting",
+            title: "Policybaserad routing på kontoret",
+            description: "Webben går den snabba internetlänken och säkerhetskopiorna den långsamma, telnet kastas.",
+            build: policy_office,
+        },
+        Template {
             id: "isis",
             title: "IS-IS med två areor",
             description: "Tre routrar med IS-IS: nivå 1 och 2, och en router som bara får en standardrutt. Kräver paketet frr.",
@@ -193,6 +205,12 @@ pub fn all() -> Vec<Template> {
             build: l3vpn,
         },
         Template {
+            id: "segmentrouting",
+            title: "Segment Routing med L3VPN",
+            description: "Operatörsnät med två vägar och OSPF med Segment Routing i stället för LDP. En SR-policy skickar den ena kunden den längre vägen. Kräver paketet frr.",
+            build: segment_routing,
+        },
+        Template {
             id: "spineleaf-gateway",
             title: "EVPN med distribuerad gateway",
             description: "Som spine och leaf, men varje leaf är gateway: samma adress och MAC överallt, routing mellan L2-näten utan central router. Kräver paketet frr.",
@@ -211,6 +229,18 @@ pub fn all() -> Vec<Template> {
             build: vrrp,
         },
         Template {
+            id: "gre",
+            title: "GRE-tunnel mellan två kontor",
+            description: "Två kontorsroutrar och en leverantör mellan dem. En GRE-tunnel bär OSPF mellan kontorens nät. Kräver paketet frr.",
+            build: gre,
+        },
+        Template {
+            id: "dmvpn",
+            title: "DMVPN med ett nav och tre kontor",
+            description: "Ett nav och tre kontor bakom en leverantör. Kontoren registrerar sig hos navet och skickar sedan direkt till varandra. OSPF går i tunneln. Kräver paketet frr.",
+            build: dmvpn,
+        },
+        Template {
             id: "bgp",
             title: "BGP mellan två AS",
             description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
@@ -221,6 +251,12 @@ pub fn all() -> Vec<Template> {
             title: "QoS: telefoni före nedladdning",
             description: "En router med QoS på en kabel på 10 Mbit/s: samtalen går före när en dator laddar ner.",
             build: qos_telefoni,
+        },
+        Template {
+            id: "trafik",
+            title: "Trafik: kontor över en smal WAN-länk",
+            description: "Samtal, webb, nedladdning och säkerhetskopiering samtidigt över 2 Mbit/s, med QoS på routrarna.",
+            build: trafik,
         },
         Template {
             id: "tradlost",
@@ -245,6 +281,12 @@ pub fn all() -> Vec<Template> {
             title: "MSTP: två VLAN på var sin väg",
             description: "Tre switchar i en ring där VLAN 10 och VLAN 20 går olika vägar.",
             build: mstp,
+        },
+        Template {
+            id: "acl",
+            title: "Access-listor: bara webben släpps fram",
+            description: "Ett kontor, ett gästnät och en webbserver bakom en router med tillståndslösa access-listor.",
+            build: acl,
         },
     ]
 }
@@ -422,6 +464,125 @@ fn qos_telefoni() -> Topology {
     t
 }
 
+/// Ett filialkontor och huvudkontoret med 2 Mbit/s emellan, trafikgeneratorns
+/// strömmar och QoS på båda routrarnas sida av WAN-länken.
+fn trafik() -> Topology {
+    use crate::trafik::{Kind, Profile, Stream, Traffic};
+    let mut t = Topology {
+        name: "Trafik: kontor över en smal WAN-länk".into(),
+        notes: "WAN-länken mellan r-filial och r-huvud klarar 2 Mbit/s. Bygg nätet, öppna \
+                Trafik och starta: nedladdningen och säkerhetskopian fyller länken, men samtalet \
+                från telefon går före och får bra MOS. Tryck Jämför, ta bort QoS under båda \
+                routrarnas gränssnitt mot varandra, bygg igen och starta igen."
+            .into(),
+        ..Topology::default()
+    };
+    let phone = node(&mut t, NodeKind::Pc, "telefon", [60.0, 100.0]);
+    let pc1 = node(&mut t, NodeKind::Pc, "dator1", [60.0, 220.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "dator2", [60.0, 340.0]);
+    let sw1 = node(&mut t, NodeKind::Switch, "sw-filial", [200.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r-filial", [330.0, 220.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r-huvud", [480.0, 220.0]);
+    let sw2 = node(&mut t, NodeKind::Switch, "sw-huvud", [620.0, 220.0]);
+    let server = node(&mut t, NodeKind::Pc, "server", [760.0, 140.0]);
+    let pbx = node(&mut t, NodeKind::Pc, "vaxel", [760.0, 300.0]);
+    for (n, sw, port, addr, gw) in [
+        (phone, sw1, "v-telefon", "10.2.0.10/24", "10.2.0.1"),
+        (pc1, sw1, "v-dator1", "10.2.0.11/24", "10.2.0.1"),
+        (pc2, sw1, "v-dator2", "10.2.0.12/24", "10.2.0.1"),
+        (server, sw2, "v-server", "10.1.0.10/24", "10.1.0.1"),
+        (pbx, sw2, "v-vaxel", "10.1.0.20/24", "10.1.0.1"),
+    ] {
+        let l = t.add_link(n, sw);
+        set(&mut t, l, n, "eth0", Some(addr));
+        set(&mut t, l, sw, port, None);
+        t.node_mut(n).unwrap().ns.gateway = gw.into();
+    }
+    for (r, sw, port, addr) in [
+        (r1, sw1, "v-filial", "10.2.0.1/24"),
+        (r2, sw2, "v-huvud", "10.1.0.1/24"),
+    ] {
+        let l = t.add_link(r, sw);
+        set(&mut t, l, r, "eth0", Some(addr));
+        set(&mut t, l, sw, port, None);
+    }
+    let wan = t.add_link(r1, r2);
+    set(&mut t, wan, r1, "eth1", Some("10.0.0.1/30"));
+    set(&mut t, wan, r2, "eth1", Some("10.0.0.2/30"));
+    t.link_mut(wan).unwrap().netem = Some(crate::netem::Netem {
+        rate_kbit: 2_000,
+        ..Default::default()
+    });
+    t.node_mut(r1).unwrap().ns.gateway = "10.0.0.2".into();
+    t.node_mut(r2).unwrap().ns.routes = vec![Route {
+        dest: "10.2.0.0/24".into(),
+        via: "10.0.0.1".into(),
+        ..Route::default()
+    }];
+    t.node_mut(server).unwrap().ns.services = vec![
+        Service {
+            kind: ServiceKind::Web,
+            engine: ServiceEngine::Nginx,
+            ..Service::default()
+        },
+        Service {
+            kind: ServiceKind::Dns,
+            engine: ServiceEngine::Dnsmasq,
+            zones: vec![Zone {
+                name: "foretag.lab".into(),
+                records: vec![DnsRecord {
+                    kind: DnsRecordKind::A,
+                    name: "intra".into(),
+                    value: "10.1.0.10".into(),
+                    priority: 0,
+                }],
+                ..Zone::default()
+            }],
+            ..Service::default()
+        },
+    ];
+    let class = |name: &str, dscp: Option<u8>, min_kbit: u32, priority: u8| QosClass {
+        name: name.into(),
+        min_kbit,
+        priority,
+        matches: dscp
+            .map(|d| QosMatch {
+                dscp: Some(d),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    for r in [r1, r2] {
+        end(&mut t, wan, r).qos = Some(Qos {
+            rate_kbit: 0,
+            classes: vec![
+                class("samtal", Some(46), 500, 0),
+                class("video", Some(34), 800, 2),
+                class("kopia", Some(8), 0, 7),
+                class("övrigt", None, 0, 4),
+            ],
+        });
+    }
+    let stream = |name: &str, kind, from, to, kbit| Stream {
+        kbit,
+        ..Stream::new(name, kind, from, to)
+    };
+    t.traffic = Traffic {
+        profile: Profile::Kontor,
+        streams: vec![
+            stream("samtal 1", Kind::Samtal, phone, pbx, 0),
+            stream("webb 1", Kind::Webb, pc1, server, 0),
+            stream("nedladdning 1", Kind::Nedladdning, pc1, server, 0),
+            stream("säkerhetskopia 1", Kind::Sakerhetskopia, pc2, server, 0),
+            stream("DNS 1", Kind::Dns, pc2, server, 0),
+        ],
+        ..Default::default()
+    };
+    t
+}
+
 /// Två switchar med LACP emellan, en dator på ena sidan och en server med två
 /// kablar (aktiv/reserv) på den andra.
 fn lankaggregering() -> Topology {
@@ -537,6 +698,62 @@ fn spanning_tree() -> Topology {
         set(&mut t, l, sw, port, None);
         set(&mut t, l, pc, "eth0", Some(addr));
     }
+    t
+}
+
+/// Kontoret med en snabb och en långsam internetlänk, byggt på
+/// [`two_isps`]: reglerna väljer länk efter port och DSCP.
+fn policy_office() -> Topology {
+    use crate::wan::{PolicyRule, RuleAction};
+    let mut t = two_isps();
+    for n in &mut t.nodes {
+        if n.name == "pc2" {
+            n.name = "backup".into();
+        }
+    }
+    let r1 = t.nodes.iter().find(|n| n.name == "r1").map(|n| n.id).unwrap();
+    for l in &mut t.links {
+        if (l.a.node == r1 && l.a.iface.name == "eth2") || (l.b.node == r1 && l.b.iface.name == "eth2") {
+            l.netem = Some(crate::netem::Netem {
+                delay_ms: 40,
+                rate_kbit: 4000,
+                ..Default::default()
+            });
+        }
+    }
+    let rule = |name: &str, port: u16, uplink: &str| PolicyRule {
+        name: name.into(),
+        src: "192.168.10.0/24".into(),
+        proto: "tcp".into(),
+        port,
+        uplink: uplink.into(),
+        ..Default::default()
+    };
+    let n = t.node_mut(r1).unwrap();
+    n.ns.policy = vec![
+        rule("web", 80, "eth1"),
+        rule("https", 443, "eth1"),
+        rule("backup", 873, "eth2"),
+        PolicyRule {
+            name: "bulk".into(),
+            src: "192.168.10.0/24".into(),
+            dscp: Some(8),
+            uplink: "eth2".into(),
+            ..Default::default()
+        },
+        PolicyRule {
+            port_to: 0,
+            action: RuleAction::Drop,
+            uplink: String::new(),
+            ..rule("telnet", 23, "")
+        },
+    ];
+    t.name = "Policybaserad routing på kontoret".into();
+    t.notes = "r1 har en snabb internetlänk (eth1) och en långsam (eth2). Reglerna skickar webben den \
+               snabba vägen och säkerhetskopiorna (rsync, port 873, eller DSCP CS1) den långsamma, och \
+               kastar telnet. Starta nätet och markera r1 för att se hur många paket varje regel träffat, \
+               eller spåra vägen från backup till \"198.51.100.10 tcp/873\"."
+        .into();
     t
 }
 
@@ -667,6 +884,141 @@ fn ospf() -> Topology {
     t
 }
 
+/// Två kontor bakom var sin router, en leverantör mellan dem som inte känner
+/// till kontorens nät, och en GRE-tunnel med OSPF inuti.
+fn gre() -> Topology {
+    let mut t = Topology::default();
+    let pc1 = node(&mut t, NodeKind::Pc, "pc1", [80.0, 320.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [220.0, 200.0]);
+    let isp = node(&mut t, NodeKind::Router, "isp", [400.0, 90.0]);
+    let r2 = node(&mut t, NodeKind::Router, "r2", [580.0, 200.0]);
+    let pc2 = node(&mut t, NodeKind::Pc, "pc2", [720.0, 320.0]);
+    let cables = [
+        (pc1, "eth0", "10.1.0.10/24", r1, "eth1", "10.1.0.1/24"),
+        (pc2, "eth0", "10.2.0.10/24", r2, "eth1", "10.2.0.1/24"),
+        (r1, "eth0", "198.51.100.2/30", isp, "eth0", "198.51.100.1/30"),
+        (r2, "eth0", "203.0.113.2/30", isp, "eth1", "203.0.113.1/30"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    t.node_mut(pc1).unwrap().ns.gateway = "10.1.0.1".into();
+    t.node_mut(pc2).unwrap().ns.gateway = "10.2.0.1".into();
+    t.node_mut(isp).unwrap().ns.forwarding = true;
+    for (i, (id, via, remote, inner)) in [
+        (r1, "198.51.100.1", "203.0.113.2", "10.255.0.1/30"),
+        (r2, "203.0.113.1", "198.51.100.2", "10.255.0.2/30"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.gateway = via.into();
+        n.ns.gre = vec![crate::gre::Gre {
+            name: "tunnel0".into(),
+            local: "eth0".into(),
+            remote: remote.into(),
+            address: inner.into(),
+            key: 42,
+            ..Default::default()
+        }];
+        let mut o = crate::frr::defaults(&t, t.node(id).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        // OSPF går bara i tunneln: LAN:et annonseras utan grannar, och
+        // nätet mot leverantören hålls utanför.
+        o.ifaces.retain(|x| x.iface != "eth0");
+        for x in o.ifaces.iter_mut().filter(|x| x.iface == "eth1") {
+            x.passive = true;
+        }
+        t.node_mut(id).unwrap().ns.routing.ospf = Some(o);
+    }
+    t.name = "GRE-tunnel mellan två kontor".into();
+    t.notes = "r1 och r2 har en GRE-tunnel (tunnel0) genom isp, som inte känner till kontorens nät. \
+               OSPF går i tunneln. Starta nätet, vänta några sekunder, kör ping 10.2.0.10 från pc1 \
+               och spåra vägen: isp syns inte, men fånga på isp och se IP-protokoll 47 (GRE). Kryptera \
+               tunneln med IPsec i panelen på båda routrarna. Lägg in r2:s underlagsadress i OSPF eller \
+               en rutt till den genom tunneln och se varningen om rekursiv routing. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Ett nav och tre kontor, var och en bakom en leverantör som inte känner till
+/// kontorens nät, med mGRE, NHRP och OSPF i tunneln.
+fn dmvpn() -> Topology {
+    let mut t = Topology::default();
+    let isp = node(&mut t, NodeKind::Router, "isp", [400.0, 240.0]);
+    let sites = [
+        ("nav", [400.0, 80.0], [560.0, 80.0]),
+        ("k1", [180.0, 340.0], [80.0, 440.0]),
+        ("k2", [400.0, 390.0], [400.0, 490.0]),
+        ("k3", [620.0, 340.0], [720.0, 440.0]),
+    ];
+    for (i, (name, pos, pc_pos)) in sites.into_iter().enumerate() {
+        let r = node(&mut t, NodeKind::Router, name, pos);
+        let pc = node(&mut t, NodeKind::Pc, &format!("pc{i}"), pc_pos);
+        let wan = t.add_link(r, isp);
+        set(
+            &mut t,
+            wan,
+            r,
+            "eth0",
+            Some(&format!("198.51.100.{}/30", i * 4 + 2)),
+        );
+        set(
+            &mut t,
+            wan,
+            isp,
+            &format!("eth{i}"),
+            Some(&format!("198.51.100.{}/30", i * 4 + 1)),
+        );
+        let lan = t.add_link(pc, r);
+        set(&mut t, lan, pc, "eth0", Some(&format!("10.{i}.0.10/24")));
+        set(&mut t, lan, r, "eth1", Some(&format!("10.{i}.0.1/24")));
+        t.node_mut(pc).unwrap().ns.gateway = format!("10.{i}.0.1");
+        let n = t.node_mut(r).unwrap();
+        n.ns.forwarding = true;
+        n.ns.gateway = format!("198.51.100.{}", i * 4 + 1);
+        let hub = i == 0;
+        n.ns.dmvpn = Some(crate::dmvpn::Dmvpn {
+            role: if hub {
+                crate::dmvpn::Role::Hub
+            } else {
+                crate::dmvpn::Role::Spoke
+            },
+            tunnel: "dmvpn0".into(),
+            address: format!("10.255.0.{}/24", i + 1),
+            local: "eth0".into(),
+            hub_underlay: if hub { String::new() } else { "198.51.100.2".into() },
+            hub_address: if hub { String::new() } else { "10.255.0.1".into() },
+            key: 1,
+            holdtime: 120,
+            ..Default::default()
+        });
+        let mut o = crate::frr::defaults(&t, t.node(r).unwrap());
+        o.router_id = format!("{0}.{0}.{0}.{0}", i + 1);
+        o.hello = 2;
+        // OSPF går bara i tunneln: LAN:et annonseras utan grannar.
+        o.ifaces.retain(|x| x.iface != "eth0");
+        for x in o.ifaces.iter_mut().filter(|x| x.iface == "eth1") {
+            x.passive = true;
+        }
+        t.node_mut(r).unwrap().ns.routing.ospf = Some(o);
+    }
+    t.node_mut(isp).unwrap().ns.forwarding = true;
+    t.name = "DMVPN med ett nav och tre kontor".into();
+    t.notes = "nav, k1, k2 och k3 är med i samma DMVPN-nät (dmvpn0). Starta nätet och vänta tills \
+               OSPF hittat grannarna. Spåra vägen från pc1 till 10.2.0.10: första gången går paketet \
+               genom nav, andra gången direkt till k2. Titta på show ip nhrp på k1, stäng av navet \
+               och se att genvägen lever kvar. Kryptera med IPsec i panelen på alla fyra. Kräver \
+               paketet frr."
+        .into();
+    t
+}
+
 /// IS-IS med två areor: r1 och r2 på båda nivåerna, och r3 bara på nivå 1
 /// i r1:s area, som får en standardrutt dit.
 fn isis() -> Topology {
@@ -785,6 +1137,119 @@ fn l3vpn() -> Topology {
                PE-routrarna och samma adresser (10.1.1.0/24 och 10.1.2.0/24). Starta nätet, vänta tills LDP- \
                och VPN-rutterna syns och kör ping 10.1.2.10 från roda1: paketet når roda2, inte bla2. \
                Paketflödet visar etiketterna. Kräver paketet frr."
+        .into();
+    t
+}
+
+/// Operatörsnät med en kort väg (p1) och en lång (p2 och p3) mellan pe1 och
+/// pe2, Segment Routing, L3VPN för roda och bla, och en SR-policy i var
+/// riktning som skickar bla den långa vägen.
+fn segment_routing() -> Topology {
+    let mut t = Topology::default();
+    let pe1 = node(&mut t, NodeKind::Router, "pe1", [220.0, 220.0]);
+    let p1 = node(&mut t, NodeKind::Router, "p1", [400.0, 140.0]);
+    let p2 = node(&mut t, NodeKind::Router, "p2", [320.0, 340.0]);
+    let p3 = node(&mut t, NodeKind::Router, "p3", [480.0, 340.0]);
+    let pe2 = node(&mut t, NodeKind::Router, "pe2", [580.0, 220.0]);
+    for (k, (a, ia, b, ib)) in [
+        (pe1, "eth0", p1, "eth0"),
+        (p1, "eth1", pe2, "eth0"),
+        (pe1, "eth3", p2, "eth0"),
+        (p2, "eth1", p3, "eth0"),
+        (p3, "eth1", pe2, "eth3"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(&format!("10.0.{}.1/30", k + 1)));
+        set(&mut t, l, b, ib, Some(&format!("10.0.{}.2/30", k + 1)));
+        // Plats för flera etiketter utan att kundens paket på 1500 byte delas.
+        end(&mut t, l, a).mtu = Some(1516);
+        end(&mut t, l, b).mtu = Some(1516);
+    }
+    let customers = [
+        ("roda1", pe1, "eth1", "roda", 1, [60.0, 120.0]),
+        ("bla1", pe1, "eth2", "bla", 1, [60.0, 340.0]),
+        ("roda2", pe2, "eth1", "roda", 2, [740.0, 120.0]),
+        ("bla2", pe2, "eth2", "bla", 2, [740.0, 340.0]),
+    ];
+    for (name, pe, port, vrf, site, pos) in customers {
+        let pc = node(&mut t, NodeKind::Pc, name, pos);
+        let l = t.add_link(pc, pe);
+        set(&mut t, l, pc, "eth0", Some(&format!("10.1.{site}.10/24")));
+        set(&mut t, l, pe, port, Some(&format!("10.1.{site}.1/24")));
+        end(&mut t, l, pe).vrf = vrf.into();
+        t.node_mut(pc).unwrap().ns.gateway = format!("10.1.{site}.1");
+    }
+    let core: [(NodeId, u8, &[&str]); 5] = [
+        (pe1, 1, &["eth0", "eth3"]),
+        (p1, 2, &["eth0", "eth1"]),
+        (p2, 3, &["eth0", "eth1"]),
+        (p3, 4, &["eth0", "eth1"]),
+        (pe2, 5, &["eth0", "eth3"]),
+    ];
+    for (id, index, ifaces) in core {
+        let peer = match id {
+            x if x == pe1 => Some(("10.255.0.5", "pe2", ["p2", "p3", "pe2"])),
+            x if x == pe2 => Some(("10.255.0.1", "pe1", ["p3", "p2", "pe1"])),
+            _ => None,
+        };
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        if peer.is_some() {
+            crate::vrf::set_names(n, &["roda".into(), "bla".into()]);
+        }
+        n.ns.routing.ospf = Some(crate::frr::Ospf {
+            ifaces: ifaces
+                .iter()
+                .map(|i| crate::frr::OspfIface {
+                    iface: (*i).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            hello: 1,
+            ..Default::default()
+        });
+        let vpn = |vrf: &str, nr: u8| crate::mpls::L3Vrf {
+            vrf: vrf.into(),
+            rd: format!("65000:{nr}"),
+            ..Default::default()
+        };
+        let policies = peer.map_or_else(Vec::new, |(_, end, path)| {
+            vec![crate::sr::SrPolicy {
+                name: "bakvagen".into(),
+                endpoint: end.into(),
+                color: 1,
+                segments: path.map(String::from).to_vec(),
+                vrfs: vec!["bla".into()],
+                bsid: 5000,
+                ..Default::default()
+            }]
+        });
+        n.ns.routing.mpls = Some(crate::mpls::Mpls {
+            loopback: format!("10.255.0.{index}"),
+            ifaces: ifaces.iter().map(|i| (*i).into()).collect(),
+            peers: peer.iter().map(|p| p.0.to_string()).collect(),
+            vrfs: match peer {
+                Some(_) => vec![vpn("roda", 1), vpn("bla", 2)],
+                None => Vec::new(),
+            },
+            sr: Some(crate::sr::Sr {
+                index: index.into(),
+                policies,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    t.name = "Segment Routing med L3VPN".into();
+    t.notes = "pe1, p1, p2, p3 och pe2 är operatörens nät med OSPF och Segment Routing: etiketterna är 16000 \
+               plus routerns index (p3 = 16004, pe2 = 16005). Kunderna roda och bla har var sin VRF. roda går \
+               den kortaste vägen genom p1. bla går den längre vägen genom p2 och p3, för SR-policyn bakvagen \
+               i pe1 och pe2 gäller bla:s VPN-rutter. Starta nätet, vänta en halv minut och kör traceroute \
+               10.1.2.10 från roda1 och bla1, eller titta i Paketflöde på etikettstacken. Se policyn och \
+               nod-SID:en i pe1:s inspektor. Kräver paketet frr."
         .into();
     t
 }
@@ -1204,6 +1669,48 @@ fn containrar() -> Topology {
     t
 }
 
+fn kubernetes() -> Topology {
+    let mut t = Topology::default();
+    let sw = node(&mut t, NodeKind::Switch, "br0", [380.0, 220.0]);
+    let r1 = node(&mut t, NodeKind::Router, "r1", [380.0, 80.0]);
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [620.0, 80.0]);
+    let k1 = t.add_appliance(Appliance::Kubernetes, [180.0, 380.0]);
+    let k2 = t.add_appliance(Appliance::Kubernetes, [380.0, 380.0]);
+    let k3 = t.add_appliance(Appliance::Kubernetes, [580.0, 380.0]);
+    let lr = t.add_link(sw, r1);
+    set(&mut t, lr, sw, "v-r1", None);
+    set(&mut t, lr, r1, "eth0", Some("10.60.0.1/24"));
+    let lp = t.add_link(r1, pc);
+    set(&mut t, lp, r1, "eth1", Some("10.60.1.1/24"));
+    set(&mut t, lp, pc, "eth0", Some("10.60.1.10/24"));
+    t.node_mut(pc).unwrap().ns.gateway = "10.60.1.1".into();
+    for (n, addr) in [
+        (k1, "10.60.0.11/24"),
+        (k2, "10.60.0.12/24"),
+        (k3, "10.60.0.13/24"),
+    ] {
+        let l = t.add_link(sw, n);
+        let peer = t.node(n).unwrap().name.clone();
+        set(&mut t, l, sw, &format!("v-{peer}"), None);
+        set(&mut t, l, n, "eth0", Some(addr));
+        t.node_mut(n).unwrap().ns.gateway = "10.60.0.1".into();
+    }
+    crate::k8s::cluster_mut(&mut t, crate::k8s::DEFAULT_CLUSTER).apps = vec![crate::k8s::App {
+        name: "web".into(),
+        image: "nginx:alpine".into(),
+        replicas: 2,
+        port: 80,
+        expose: crate::k8s::Expose::NodePort,
+        node_port: 30080,
+    }];
+    t.name = "Kubernetes-kluster med k3s".into();
+    t.notes = "k8s1 är server, k8s2 och k8s3 är agenter. Webbappen web kör i två repliker och nås från pc1 med \
+               curl http://10.60.0.11:30080/ när klustret är redo. Noderna kör med full tillgång till datorn. \
+               Kräver Docker eller Podman; avbilderna hämtas första gången."
+        .into();
+    t
+}
+
 fn webbserver() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 140.0]);
@@ -1422,6 +1929,72 @@ fn brandvagg() -> Topology {
                nätet och hämta sidan från pc1 med curl http://10.71.0.10/. DMZ får bara svara \
                på trafik som klienterna har börjat. Ändra zoner och regler i inspektorn för fw1, \
                eller med natlabb_edit set_device firewall_zones och firewall_rules."
+        .into();
+    t
+}
+
+/// Webbservern nås bara på port 80 och 443 från kontoret. Listan ut mot
+/// servern släpper in anropen, och listan in från servern släpper bara svaren
+/// (`established`).
+fn acl() -> Topology {
+    let mut t = Topology::default();
+    let r = node(&mut t, NodeKind::Router, "r1", [400.0, 220.0]);
+    let office = node(&mut t, NodeKind::Pc, "kontor", [120.0, 120.0]);
+    let guest = node(&mut t, NodeKind::Pc, "gast", [120.0, 340.0]);
+    let web = t.add_appliance(Appliance::Webbserver, [680.0, 220.0]);
+    t.node_mut(web).unwrap().name = "web1".into();
+    for (n, iface, net) in [
+        (office, "eth0", "10.60.1"),
+        (web, "eth1", "10.60.2"),
+        (guest, "eth2", "10.60.3"),
+    ] {
+        let l = t.add_link(r, n);
+        set(&mut t, l, r, iface, Some(&format!("{net}.1/24")));
+        set(&mut t, l, n, "eth0", Some(&format!("{net}.10/24")));
+        t.node_mut(n).unwrap().ns.gateway = format!("{net}.1");
+    }
+    let list = |name: &str, lines: &[&str]| {
+        let mut a = crate::acl::Acl {
+            name: name.into(),
+            extended: true,
+            entries: Vec::new(),
+        };
+        for line in lines {
+            let e = crate::acl::parse_entry(line, true).unwrap();
+            a.insert(e).unwrap();
+        }
+        a
+    };
+    let n = t.node_mut(r).unwrap();
+    n.ns.acls = vec![
+        list(
+            "TO-WEB",
+            &["permit tcp 10.60.1.0 0.0.0.255 host 10.60.2.10 eq 80 443"],
+        ),
+        list(
+            "FROM-WEB",
+            &["permit tcp host 10.60.2.10 10.60.1.0 0.0.0.255 established"],
+        ),
+    ];
+    n.ns.acl_bind = vec![
+        crate::acl::AclBind {
+            iface: "eth1".into(),
+            out: true,
+            acl: "TO-WEB".into(),
+        },
+        crate::acl::AclBind {
+            iface: "eth1".into(),
+            out: false,
+            acl: "FROM-WEB".into(),
+        },
+    ];
+    t.name = "Access-listor: bara webben släpps fram".into();
+    t.notes = "r1 har två access-listor mot webbservern web1 (10.60.2.10). TO-WEB ut på eth1 \
+               släpper bara TCP 80 och 443 från kontoret (10.60.1.0/24). FROM-WEB in på eth1 släpper \
+               bara svaren (established): listorna har inget minne, så utan den raden kommer inget \
+               tillbaka, och servern kan inte börja en egen anslutning. Prova curl http://10.60.2.10/ \
+               från kontor och gast, och ping: den stoppas av det dolda deny any sist. Visa räknarna \
+               med show access-lists i kommandoraden för r1."
         .into();
     t
 }
@@ -1982,6 +2555,7 @@ fn nordvik() -> Topology {
     end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20, 110, 120]);
     set(&mut t, l, r, "trunk", None);
     let sub = |vid: u16, addr: &str, mtu: Option<u32>| SubIface {
+        down: false,
         vid,
         addrs: vec![addr.into()],
         mtu,
@@ -2058,6 +2632,7 @@ fn lab_dhcp() -> Topology {
     end(&mut t, lr, sw).vlan = VlanMode::Trunk(vec![10, 20]);
     set(&mut t, lr, r, "eth0", None);
     let sub = |vid: u16, addr: &str| SubIface {
+        down: false,
         vid,
         addrs: vec![addr.into()],
         mtu: None,
@@ -2310,6 +2885,7 @@ mod tests {
                 "dhcp",
                 "nordvik",
                 "containrar",
+                "kubernetes",
                 "webbserver",
                 "lastbalanserare",
                 "proxyserver",
@@ -2328,19 +2904,25 @@ mod tests {
                 "dualstack",
                 "ospf",
                 "tvaisp",
+                "policyrouting",
                 "isis",
                 "multicast",
                 "spineleaf",
                 "l3vpn",
+                "segmentrouting",
                 "spineleaf-gateway",
                 "nat64",
                 "vrrp",
+                "gre",
+                "dmvpn",
                 "bgp",
                 "qos",
+                "trafik",
                 "tradlost",
                 "pppoe",
                 "qinq",
-                "mstp"
+                "mstp",
+                "acl"
             ]
         );
     }
@@ -2366,6 +2948,8 @@ mod tests {
                 .filter(|p| !p.message.contains("är inte installerat"))
                 // Detsamma för en kärna som saknar modulen eller IPv6.
                 .filter(|p| !p.message.contains("Kärnan saknar"))
+                // Och för en dator med lite ledigt minne.
+                .filter(|p| !p.message.contains("MB minne, men bara"))
                 .collect();
             assert!(ps.is_empty(), "{}: {ps:?}", tpl.id);
         }

@@ -1151,6 +1151,7 @@ impl App {
             Request::AzureStatus => Some(tr("Azure-status").to_string()),
             Request::AzureListVms { .. } => Some(tr("Azure-VM:ar").to_string()),
             Request::ListContainers { .. } => Some(tr("containrar").to_string()),
+            Request::Kubernetes { .. } => Some("Kubernetes".to_string()),
             _ => None,
         };
         if let Some(r) = read {
@@ -1290,6 +1291,13 @@ impl App {
             }
             Request::Speedtest { from, to, options } => self.speedtest_request(from, to, options, p),
             Request::Multicast { from, to, options } => self.multicast_request(from, to, options, p),
+            Request::TrafficStart {
+                profile,
+                intensity,
+                seconds,
+            } => self.traffic_start_request(profile, intensity, seconds, p),
+            Request::TrafficStop => self.traffic_stop_request(p),
+            Request::TrafficStatus => self.traffic_status_request(p),
             Request::ResetPort { device, iface } => {
                 let Some(applied) = &self.applied else {
                     return p.reply(resp(false, tr("Nätet är inte byggt än.")));
@@ -1399,6 +1407,7 @@ impl App {
             Request::AzureConnect { device } => self.az_request(&device, "connect", p),
             Request::AzureDisconnect { device } => self.az_request(&device, "disconnect", p),
             Request::ListContainers { engine } => self.ct_ai_list(engine, p),
+            Request::Kubernetes { cluster } => self.k8s_ai_status(cluster, p),
             Request::AzureStartVm { device } => self.az_request(&device, "start", p),
             Request::AzureStopVm { device } => self.az_request(&device, "stop", p),
             Request::StartVm { device } => {

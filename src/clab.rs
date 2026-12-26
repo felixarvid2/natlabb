@@ -139,9 +139,11 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("VRRP", !ns.vrrp.is_empty()),
         ("PPPoE", ns.pppoe.is_some() || ns.pppoe_server.is_some()),
         ("trådlös accesspunkt", ns.ap.is_some()),
+        ("GRE-tunnlar", !ns.gre.is_empty()),
+        ("DMVPN", ns.dmvpn.is_some()),
         (
             "internetlänkar och regler",
-            ns.wan.is_some() || !ns.policy.is_empty(),
+            ns.wan.is_some() || !ns.policy.is_empty() || !ns.ip_policy.is_empty(),
         ),
         (
             "brandvägg och NAT",
@@ -149,6 +151,10 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
                 || !ns.nat_iface.is_empty()
                 || !ns.firewall_rules.is_empty()
                 || !ns.firewall_zones.is_empty(),
+        ),
+        (
+            "access-listor",
+            !ns.acls.is_empty() || !ns.acl_bind.is_empty() || !ns.nat_list.is_empty(),
         ),
         ("DHCP", !ns.dhcp_servers.is_empty() || ns.dhcp_relay.is_some()),
         ("router advertisements", !ns.ra.is_empty()),
@@ -253,6 +259,9 @@ fn exec_lines(t: &Topology, n: &Node, rename: &dyn Fn(&str) -> String) -> Vec<St
 /// Ritningen som en containerlab-fil.
 pub fn export(t: &Topology) -> Export {
     let mut skipped = Vec::new();
+    if !t.traffic.is_empty() {
+        skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
+    }
     // containerlab-filen sätter inte upp VRF: det tas bort och sägs.
     let mut t = t.clone();
     let ids: Vec<_> = t.nodes.iter().map(|n| (n.id, n.name.clone())).collect();
@@ -285,6 +294,10 @@ pub fn export(t: &Topology) -> Export {
     let mut shifted: BTreeSet<NodeId> = BTreeSet::new();
     for n in &t.nodes {
         let kind = match n.kind {
+            NodeKind::Container if n.container.k8s.is_some() => {
+                skipped.push(format!("{}: Kubernetes-noder finns inte i containerlab", n.name));
+                continue;
+            }
             NodeKind::Pc | NodeKind::Router => "linux",
             NodeKind::Container if !n.container.existing && container::valid_image(&n.container.image) => {
                 "linux"
@@ -889,6 +902,7 @@ fn apply_node(
             } => match iface_of(t, ends, id, &parent) {
                 Some(i) => {
                     i.vlans.push(SubIface {
+                        down: false,
                         vid,
                         addrs: Vec::new(),
                         mtu: None,

@@ -12,6 +12,7 @@ use crate::bondwatch;
 use crate::container;
 use crate::dhclient;
 use crate::dhcp;
+use crate::dmvpn;
 use crate::dns;
 use crate::dnssec;
 use crate::dot1x;
@@ -19,8 +20,10 @@ use crate::evpn;
 use crate::evpn_gw;
 use crate::fileserver;
 use crate::frr;
+use crate::gre;
 use crate::ids;
 use crate::ipsec;
+use crate::k8s;
 use crate::ldap;
 use crate::lldp;
 use crate::mail;
@@ -718,7 +721,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     for n in t
         .nodes
         .iter()
-        .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id))
+        .filter(|n| n.attaches_netns() && !n.container.existing && sel.node(n.id) && k8s::of(n).is_none())
     {
         c.push(cmd_v(container::pull_argv(
             n.container.engine,
@@ -727,6 +730,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         c.push(cmd_v(container::run_argv(n, opts.mark.as_deref())));
     }
     steps.extend(step("Containrar", c));
+    steps.extend(step("Kubernetes-noder", k8s_up(t, opts, sel)));
 
     // Namnrymder
     let mut c = Vec::new();
@@ -780,6 +784,9 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| n.creates_netns() && sel.node(n.id)) {
         if let Some(a) = dns::resolv_argv(&n.name, &n.ns.nameservers) {
+            c.push(cmd_v(a));
+        }
+        if let Some(a) = dns::search_argv(&n.name, &n.ns.nameservers, &n.ns.domain_name) {
             c.push(cmd_v(a));
         }
     }
@@ -1290,7 +1297,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
                         c.push(cmd);
                     }
                 }
-                if k.cfg.up {
+                if k.cfg.up && !sub.down {
                     c.push(in_ns(ns, &["ip", "link", "set", &sn, "up"]));
                 }
             }
@@ -1555,6 +1562,37 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step(QOS_STEP, c));
 
+    // GRE-tunnlarna efter adresserna på kablarna och före rutterna, som kan
+    // gå genom dem. Med IPsec startas en `charon` i namnrymden.
+    let mut c = Vec::new();
+    let mut modules: Vec<&str> = Vec::new();
+    for n in t.nodes.iter().filter(|n| sel.node(n.id)) {
+        let dmvpn = dmvpn::plan_argv(t, n);
+        let mut tunnels = gre::plan_argv(t, n);
+        if tunnels.is_empty() && dmvpn.is_empty() {
+            continue;
+        }
+        let mut need = vec!["ip_gre"];
+        if !dmvpn.is_empty() {
+            need.extend(["nfnetlink_log", "nft_log"]);
+        }
+        for m in need {
+            if !modules.contains(&m) {
+                modules.push(m);
+                c.push(ign(cmd(&["modprobe", m])));
+            }
+        }
+        tunnels.extend(dmvpn);
+        for a in tunnels {
+            c.push(in_ns_v(n.netns(), a));
+        }
+        if let Some((setup, start)) = gre::ipsec_argv(t, n, ipsec::charon_path()) {
+            c.push(cmd_v(setup));
+            c.push(in_ns_v(n.netns(), start));
+        }
+    }
+    steps.extend(step("Tunnlar", c));
+
     // Routing
     let mut c = Vec::new();
     for n in t
@@ -1636,6 +1674,11 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         for a in wan::plan_argv(n, &addrs) {
             c.push(in_ns_v(n.netns(), a));
         }
+        if let Some((a, needed)) = wan::policy::nft_argv(n) {
+            let cmd = in_ns_v(n.netns(), a);
+            // Utan DSCP och kastregler är tabellen bara räknare.
+            c.push(if needed { cmd } else { ign(cmd) });
+        }
         let watch = wan::watch_argv(n);
         if !watch.is_empty() {
             c.push(in_ns_v(n.netns(), watch));
@@ -1699,6 +1742,29 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Brandvägg och NAT", c));
+
+    // Access-listorna i sin egen tabell, och på en orörd nod även NAT-listan.
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| n.creates_netns()) {
+        let changed = sel.acl.contains(&n.id) && !sel.node(n.id);
+        if !(sel.node(n.id) || changed) {
+            continue;
+        }
+        let mut script = crate::acl::script(t, n);
+        if changed {
+            if script.is_empty() {
+                script = crate::acl::delete_script();
+            }
+            let nat = crate::nat::table_script(n);
+            if !nat.is_empty() {
+                c.push(in_ns(Some(&n.name), &["nft", &nat]));
+            }
+        }
+        if !script.is_empty() {
+            c.push(in_ns(Some(&n.name), &["nft", &script]));
+        }
+    }
+    steps.extend(step("Access-listor", c));
 
     // NAT64: efter adresserna, så att poolens och prefixets rutter går att lägga.
     let mut c = Vec::new();
@@ -2049,6 +2115,7 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
         }
     }
     steps.extend(step("Loggsändare", c));
+    steps.extend(step("Kubernetes-appar", k8s_apps(t, sel)));
 
     Plan {
         steps,
@@ -2057,6 +2124,75 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
 }
 
 /// Speglingen på de switchar `sel` pekar ut, och lyssnarportarna bakom den.
+/// Kubernetes-noderna: avbilderna hämtas och sparas, och noderna startas.
+fn k8s_up(t: &Topology, opts: &PlanOptions, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for name in k8s::cluster_names(t) {
+        let nodes: Vec<&Node> = k8s::members(t, &name).filter(|n| sel.node(n.id)).collect();
+        let Some(first) = nodes.first() else { continue };
+        let cluster = k8s::cluster(t, &name);
+        let Some(version) = cluster.version() else {
+            continue;
+        };
+        let engine = first.container.engine;
+        let images = k8s::cluster_images(&cluster);
+        for image in std::iter::once(version.k3s).chain(images.iter().map(String::as_str)) {
+            c.push(cmd_v(container::pull_argv(engine, image)));
+        }
+        c.push(cmd_v(k8s::images_argv(
+            engine,
+            &name,
+            k8s::need_mb(t, &name),
+            &images,
+        )));
+        for n in nodes {
+            if let Some(spec) = k8s::run_spec(t, n, opts.mark.as_deref()) {
+                c.push(cmd_v(k8s::fresh_argv(&spec.name)));
+                c.push(cmd_v(spec.argv()));
+            }
+        }
+    }
+    c
+}
+
+/// Klustrens appar. Vid en ändring läses nya avbilder in i de noder som redan
+/// kör, och manifestet skrivs om.
+fn k8s_apps(t: &Topology, sel: &Sel) -> Vec<Cmd> {
+    let mut c = Vec::new();
+    for name in k8s::cluster_names(t) {
+        let Some(server) = k8s::server(t, &name) else {
+            continue;
+        };
+        let changed = sel.apps.contains(&name);
+        if !sel.node(server.id) && !changed {
+            continue;
+        }
+        let cluster = k8s::cluster(t, &name);
+        let engine = server.container.engine;
+        let kept: Vec<&Node> = k8s::members(t, &name)
+            .filter(|n| !sel.node(n.id) && t.is_here(n.id))
+            .collect();
+        if changed && !kept.is_empty() {
+            let images = k8s::cluster_images(&cluster);
+            for image in &images {
+                c.push(cmd_v(container::pull_argv(engine, image)));
+            }
+            c.push(cmd_v(k8s::images_argv(engine, &name, 0, &images)));
+            c.extend(
+                kept.iter()
+                    .map(|n| cmd_v(k8s::import_argv(engine, n.container_name()))),
+            );
+        }
+        c.push(cmd_v(k8s::apply_argv(
+            engine,
+            server.container_name(),
+            k8s::members(t, &name).count(),
+            &k8s::manifest(&cluster),
+        )));
+    }
+    c
+}
+
 fn span_up(t: &Topology, sel: &Sel) -> Vec<Cmd> {
     let mut c = Vec::new();
     for n in t.nodes.iter().filter(|n| sel.mirrors(n.id)) {
@@ -2594,6 +2730,8 @@ struct Sel {
     dot1x: bool,
     /// Byggs MLAG-filtren och vakterna om?
     mlag: bool,
+    /// Kubernetes-kluster vars appar ska skrivas om (noderna kör vidare).
+    apps: HashSet<String>,
     /// Switchar vars DHCP snooping byggs om (`None` = alla).
     snoop: Option<HashSet<NodeId>>,
     /// Switchar vars portspegling byggs om (`None` = alla).
@@ -2602,6 +2740,8 @@ struct Sel {
     vrrp: HashSet<NodeId>,
     /// Orörda noder vars PPPoE ska startas om.
     pppoe: HashSet<NodeId>,
+    /// Orörda noder vars access-listor eller NAT-lista ska läsas in igen.
+    acl: HashSet<NodeId>,
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
     /// gång)?
     wifi: bool,
@@ -2626,7 +2766,9 @@ impl Sel {
             span: None,
             vrrp: HashSet::new(),
             pppoe: HashSet::new(),
+            acl: HashSet::new(),
             wifi: true,
+            apps: HashSet::new(),
         }
     }
     /// Urvalet inskränkt till noderna på datorn delplanen gäller och kablarna
@@ -2667,7 +2809,9 @@ impl Sel {
             lldp: nodes(&self.lldp),
             rstp: nodes(&self.rstp),
             vrrp: nodes(&self.vrrp),
+            apps: self.apps.clone(),
             pppoe: nodes(&self.pppoe),
+            acl: nodes(&self.acl),
             snoop: chosen(&self.snoop),
             span: chosen(&self.span),
             dot1x: self.dot1x && any_here(&|n| dot1x::involved(t, n)),
@@ -2701,6 +2845,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
+    let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
     for o in &old.nodes {
         match new.node(o.id) {
@@ -2765,6 +2910,10 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 if o.ns.pppoe != n.ns.pppoe || o.ns.pppoe_server != n.ns.pppoe_server {
                     pppoe_changed.insert(o.id);
                 }
+                // Access-listorna läses in för sig, inte noden.
+                o2.ns.acls = n.ns.acls.clone();
+                o2.ns.acl_bind = n.ns.acl_bind.clone();
+                o2.ns.nat_list = n.ns.nat_list.clone();
                 // Open vSwitch i användarläge: `fail_mode` sätts när bryggan
                 // skapas (ett byte senare tömmer alla flöden).
                 let secure_changed = opts.ovs_userspace
@@ -2786,6 +2935,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             dn.insert(n.id);
         }
     }
+    let (apps_changed, forget) = k8s_diff(old, new, &mut dn);
     // Regler och länktabeller försvinner med gränssnitten: en nod med dem
     // byggs om när någon av dess kablar ändras.
     for n in new
@@ -3132,6 +3282,17 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // Listorna, eller adresserna de räknar med, har ändrats på en orörd nod.
+    for n in new.nodes.iter().filter(|n| !dn.contains(&n.id)) {
+        if let Some(o) = old.node(n.id)
+            && (crate::acl::script(old, o) != crate::acl::script(new, n)
+                || (o.ns.nat_list.is_empty() != n.ns.nat_list.is_empty())
+                || (!n.ns.nat_list.is_empty() && crate::nat::table(o) != crate::nat::table(n)))
+        {
+            acl_changed.insert(n.id);
+        }
+    }
+
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3151,7 +3312,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            acl: acl_changed.clone(),
             wifi: wifi_changed,
+            apps: HashSet::new(),
         },
     );
     // Spärren tas inte bort för en switch som fortsätter ha 802.1X-portar:
@@ -3212,7 +3375,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored.clone()),
             vrrp: vrrp_changed.clone(),
             pppoe: pppoe_changed.clone(),
+            acl: acl_changed.clone(),
             wifi: wifi_changed,
+            apps: apps_changed,
         },
     );
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
@@ -3253,7 +3418,9 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             span: Some(mirrored),
             vrrp: vrrp_changed,
             pppoe: pppoe_changed,
+            acl: acl_changed,
             wifi: wifi_changed,
+            apps: k8s::cluster_names(old).into_iter().collect(),
         },
     )
     .steps;
@@ -3263,6 +3430,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
     let mut steps = down.steps;
+    steps.extend(step("Kubernetes: glöm noder", forget));
     steps.extend(up.steps);
     steps.extend(step("ARP-tabeller", stale_neighbours));
     // Före rivningen: saknas något har ingenting ändrats.
@@ -3274,6 +3442,47 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     p.steps.extend(step(NETEM_STEP, changes));
     p.steps.extend(step(QOS_STEP, queues));
     p
+}
+
+/// Kubernetes vid en ändring. Noder vars start ändrats läggs i `dn`, och byggs
+/// servern om byggs hela klustret om. Ger klustren vars appar ska skrivas om och
+/// kommandona som glömmer borttagna eller ombyggda agenter.
+fn k8s_diff(old: &Topology, new: &Topology, dn: &mut HashSet<NodeId>) -> (HashSet<String>, Vec<Cmd>) {
+    let (old_t, new_t) = (bond::logical(old), bond::logical(new));
+    let mut apps = HashSet::new();
+    let mut forget = Vec::new();
+    for name in k8s::cluster_names(&new_t) {
+        for n in k8s::members(&new_t, &name) {
+            let before = old_t.node(n.id).and_then(|o| k8s::run_spec(&old_t, o, None));
+            if before != k8s::run_spec(&new_t, n, None) {
+                dn.insert(n.id);
+            }
+        }
+        let Some(server) = k8s::server(&new_t, &name) else {
+            continue;
+        };
+        if dn.contains(&server.id) {
+            dn.extend(k8s::members(&new_t, &name).map(|n| n.id));
+            continue;
+        }
+        let (a, b) = (k8s::cluster(&old_t, &name), k8s::cluster(&new_t, &name));
+        let gone: Vec<String> = k8s::members(&old_t, &name)
+            .filter(|n| dn.contains(&n.id) || new_t.node(n.id).is_none_or(|x| k8s::of(x) != k8s::of(n)))
+            .map(|n| k8s::node_name(&n.name))
+            .collect();
+        let added = k8s::members(&new_t, &name).any(|n| dn.contains(&n.id));
+        if !gone.is_empty() {
+            forget.push(ign(cmd_v(k8s::forget_argv(
+                server.container.engine,
+                server.container_name(),
+                &gone,
+            ))));
+        }
+        if added || !gone.is_empty() || k8s::manifest(&a) != k8s::manifest(&b) {
+            apps.insert(name);
+        }
+    }
+    (apps, forget)
 }
 
 /// Kommandona som river allt `build_plan` skapade. Alla har `ignore_error`.
@@ -3430,6 +3639,22 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd_v(a)));
     }
     steps.extend(step("DHCP", c));
+
+    // Tunnlarnas `charon` stoppas före tjänsterna (som tar bort katalogen).
+    let mut c = Vec::new();
+    for n in t.nodes.iter().filter(|n| t.is_here(n.id) && dirty(n.id)) {
+        let stop = gre::teardown_argv(n);
+        if stop.is_empty() {
+            continue;
+        }
+        c.extend(stop.into_iter().map(|a| ign(cmd_v(a))));
+        if !has_services(n) {
+            c.push(ign(cmd(&["rm", "-rf", &services::node_dir(&n.name)])));
+            c.push(ign(cmd(&["rmdir", services::RUN_DIR])));
+            c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
+        }
+    }
+    steps.extend(step("Tunnlar", c));
 
     // Tjänsterna stoppas före namnrymderna (annars lever processerna kvar i
     // dem), och deras filer tas bort.
@@ -3754,6 +3979,13 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         .map(|n| ign(cmd_v(container::rm_argv(n.container.engine, n.container_name()))))
         .collect();
     steps.extend(step("Containrar", c));
+    let c = t
+        .nodes
+        .iter()
+        .filter(|n| k8s::of(n).is_some() && dirty(n.id))
+        .map(|n| ign(cmd_v(k8s::clean_argv(n.container_name()))))
+        .collect();
+    steps.extend(step("Kubernetes-data", c));
 
     // Bondet tas bort före sina kablar. I en namnrymd som tas bort försvinner
     // det av sig självt; en containers namnrymd lever kvar.
@@ -3814,11 +4046,11 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
                 ovs_port(&mut c, b, &pb.ifname);
                 if gone(a) || gone(b) {
                     // Kärnan städar en borttagen namnrymd i efterhand. Änden i datorns
-                    // namnrymd tas därför bort här, annars kan namnet vara upptaget när
-                    // kabeln byggs om direkt.
-                    for p in [&pa, &pb] {
-                        if p.ns.is_none() {
-                            c.push(ign(cmd(&["ip", "link", "del", &p.ifname])));
+                    // namnrymd eller hos en orörd granne tas därför bort här, annars kan
+                    // namnet vara upptaget när kabeln byggs om direkt.
+                    for (e, p) in [(a, &pa), (b, &pb)] {
+                        if p.ns.is_none() || !gone(e) {
+                            c.push(ign(in_ns(p.ns.as_deref(), &["ip", "link", "del", &p.ifname])));
                         }
                     }
                 } else {
@@ -3986,6 +4218,19 @@ const SECRET_SCRIPTS: [&str; 14] = [
 /// Byter ut argumenten efter katalogen för skripten i `SECRET_SCRIPTS`, så att
 /// hemligheterna inte syns i förhandsgranskningen eller loggen.
 fn masked(argv: &[String]) -> std::borrow::Cow<'_, [String]> {
+    if argv.iter().any(|a| a.starts_with("--token=")) {
+        return argv
+            .iter()
+            .map(|a| {
+                if a.starts_with("--token=") {
+                    "--token=<dolt>".to_string()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+    }
     let name = argv
         .windows(2)
         .position(|w| w[0] != "-c" && SECRET_SCRIPTS.contains(&w[1].as_str()));
@@ -4887,12 +5132,14 @@ mod tests {
         lk.b.iface.name = "trunk".into();
         lk.b.iface.vlans = vec![
             SubIface {
+                down: false,
                 vid: 10,
                 addrs: vec!["192.168.1.1/26".into()],
                 mtu: None,
                 vrf: String::new(),
             },
             SubIface {
+                down: false,
                 vid: 110,
                 addrs: vec![],
                 mtu: Some(1450),
@@ -5423,7 +5670,8 @@ mod tests {
             "{v:#?}"
         );
         assert!(
-            !v.iter().any(|l| l.contains("frr/r2") || l.contains("ip route")),
+            !v.iter().any(|l| l.contains("frr/r2")
+                || (l.contains("ip route") && !l.contains("natlabb-frr-start"))),
             "{v:#?}"
         );
         // Slås OSPF av stoppas demonerna och startas inte igen.
@@ -5548,6 +5796,34 @@ mod tests {
     }
 
     #[test]
+    fn access_listor_andras_utan_att_noden_byggs_om() {
+        let old = (crate::templates::all()
+            .into_iter()
+            .find(|t| t.id == "acl")
+            .unwrap()
+            .build)();
+        let r = old.nodes.iter().find(|n| n.name == "r1").unwrap().id;
+        let mut new = old.clone();
+        new.node_mut(r).unwrap().ns.acls[0].entries[0].dst_port = None;
+        let v = dp(&old, &new);
+        assert!(v.iter().any(|c| c.contains("table ip natlabb_acl")));
+        assert!(
+            !v.iter()
+                .any(|c| c.contains("netns del") || c.contains("netns add") || c.contains("link del"))
+        );
+        // Bindningarna bort: tabellen tas bort.
+        new.node_mut(r).unwrap().ns.acl_bind.clear();
+        let v = dp(&old, &new);
+        assert!(
+            v.iter()
+                .any(|c| c.contains("delete table ip natlabb_acl") && !c.contains("chain")),
+            "{v:?}"
+        );
+        // Oförändrat: inget om listorna.
+        assert!(!dp(&old, &old).iter().any(|c| c.contains("natlabb_acl")));
+    }
+
+    #[test]
     fn ombyggd_dator_tar_bort_kabeln_innan_den_skapas_igen() {
         // Kärnan städar en borttagen namnrymd i efterhand; kabelns namn i datorns
         // namnrymd får inte vara upptaget när kabeln byggs om.
@@ -5559,6 +5835,24 @@ mod tests {
         assert!(del > pos(&v, "ip netns del dt-a"));
         assert!(del < pos(&v, "ip link add name v-dt-a type veth peer name eth0 netns dt-a"));
         assert_eq!(v.last().unwrap(), "ip netns exec dt-b ip neigh flush all");
+    }
+
+    #[test]
+    fn ombyggd_router_tar_bort_kabeln_hos_den_ororda_grannen() {
+        let mut old = Topology::default();
+        let r = old.add_node(NodeKind::Router, [0.0, 0.0]);
+        let pc = old.add_node(NodeKind::Pc, [0.0, 0.0]);
+        old.node_mut(r).unwrap().name = "r1".into();
+        old.node_mut(pc).unwrap().name = "pc1".into();
+        old.add_link(pc, r);
+        let mut new = old.clone();
+        new.node_mut(r).unwrap().ns.forwarding ^= true;
+        let v = dp(&old, &new);
+        let del = pos(&v, "ip netns exec pc1 ip link del eth0");
+        assert!(del < pos(&v, "ip link add name eth0 netns pc1"), "{v:#?}");
+        // Rivs båda försvinner kabeln med dem.
+        let v = lines(&teardown_plan(&old));
+        assert!(!v.iter().any(|c| c.contains("ip link del eth0")), "{v:#?}");
     }
 
     #[test]

@@ -256,6 +256,7 @@ pub fn run_argv(n: &Node, mark: Option<&str>) -> Vec<String> {
 pub fn timeout_secs(argv: &[String]) -> Option<u64> {
     match argv {
         [sh, c, _, name, ..] if sh == "sh" && c == "-c" && name == PULL_NAME => Some(600),
+        [sh, c, _, name, ..] if sh == "sh" && c == "-c" => crate::k8s::timeout_secs(name),
         [e, run, ..] if run == "run" && Engine::from_program(e).is_some() => Some(120),
         _ => None,
     }

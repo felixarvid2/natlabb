@@ -90,14 +90,27 @@ fn router_pa_en_pinne() {
     for want in [
         "SNMP-community",
         "lösenord eller hash",
-        "ip access-group INKOMMANDE in",
-        "access-list 1 permit",
-        "deny   ip any any",
         "spanning-tree portfast",
         "interface Vlan1",
     ] {
         assert!(report.contains(want), "{want} saknas:\n{report}");
     }
+    // Access-listorna och bindningen följer med i stället för att stå i rapporten.
+    for gone in ["access-group", "access-list 1", "deny   ip any any"] {
+        assert!(!report.contains(gone), "{gone} finns:\n{report}");
+    }
+    let lists: Vec<(&str, usize)> =
+        r.ns.acls
+            .iter()
+            .map(|a| (a.name.as_str(), a.entries.len()))
+            .collect();
+    assert_eq!(lists, [("1", 1), ("INKOMMANDE", 2)], "{report}");
+    assert_eq!(r.ns.nat_list, "1");
+    assert_eq!(r.ns.acl_bind.len(), 1, "{:?}", r.ns.acl_bind);
+    assert_eq!(
+        (r.ns.acl_bind[0].out, r.ns.acl_bind[0].acl.as_str()),
+        (false, "INKOMMANDE")
+    );
     assert!(!report.contains("duplex auto"), "{report}");
 }
 
@@ -367,4 +380,49 @@ fn picture(t: &Topology) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+#[test]
+fn utskriften_av_en_l3_switch_med_route_map_gar_att_lasa_in() {
+    let mut t = crate::model::Topology::default();
+    let sw = t.add_node(crate::model::NodeKind::Switch, [0.0, 200.0]);
+    let pc = t.add_node(crate::model::NodeKind::Pc, [200.0, 200.0]);
+    t.add_link(pc, sw);
+    let mut s = crate::ios::Session::new(sw);
+    for line in [
+        "enable",
+        "conf t",
+        "vlan 10",
+        "name Kontor",
+        "interface vlan 10",
+        "ip address 10.10.0.1 255.255.255.0",
+        "route-map R permit 10",
+        "set ip next-hop 10.10.0.5",
+        "interface vlan 10",
+        "ip policy route-map R",
+    ] {
+        let ctx = crate::ios::Context {
+            topo: &t,
+            built: None,
+        };
+        if let crate::ios::Reply::Edits { edits, .. } = s.execute(ctx, line).unwrap() {
+            t = crate::ios::apply(&t, &edits, "").unwrap().0;
+        }
+    }
+    let config: String = t
+        .nodes
+        .iter()
+        .filter(|n| crate::ios::has_cli(n.kind))
+        .map(|n| crate::ios::running_config(&t, n.id) + "\n")
+        .collect();
+    let back = import(&[("nat".into(), config.clone())]).unwrap();
+    assert_eq!(picture(&back.topo), picture(&t), "{config}\n{:?}", back.report);
+    let node =
+        |t: &crate::model::Topology, name: &str| t.nodes.iter().find(|n| n.name == name).cloned().unwrap();
+    let router = format!("{}-l3", node(&t, &t.node(sw).unwrap().name).name);
+    let (a, b) = (node(&t, &router), node(&back.topo, &router));
+    assert_eq!(a.ns.route_maps, b.ns.route_maps, "{config}\n{:?}", back.report);
+    assert_eq!(a.ns.ip_policy, b.ns.ip_policy, "{config}\n{:?}", back.report);
+    let name = &t.node(sw).unwrap().name;
+    assert_eq!(node(&back.topo, name).switch.vlan_names[&10], "Kontor");
 }

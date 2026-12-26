@@ -394,11 +394,12 @@ fn net_script(t: &Topology, n: &Node, nft: bool) -> String {
 }
 
 /// nft-filen. Varje tabell töms först, så att filen kan läsas in igen.
-fn nft_file(n: &Node) -> String {
+fn nft_file(t: &Topology, n: &Node) -> String {
     let mut body = nat::script(n);
     for part in [nat::script6(n), firewall::script(n), firewall::script6(n)] {
         body.push_str(&part);
     }
+    body.push_str(&crate::acl::script(t, n));
     if body.trim().is_empty() {
         return String::new();
     }
@@ -431,7 +432,7 @@ fn nft_file(n: &Node) -> String {
 
 fn network(t: &Topology, n: &Node, secrets: &[(String, String)], p: &mut Play, skipped: &mut Vec<String>) {
     let ifaces = node_ifaces(t, n);
-    let nft = nft_file(n);
+    let nft = nft_file(t, n);
     let script = net_script(t, n, !nft.is_empty());
     p.packages.insert("iproute2".into());
     if !nft.is_empty() {
@@ -758,10 +759,15 @@ fn left_behind(t: &Topology, n: &Node) -> Vec<&'static str> {
         ("router advertisements", !n.ns.ra.is_empty()),
         (
             "internetlänkar och regler",
-            n.ns.wan.is_some() || !n.ns.policy.is_empty(),
+            n.ns.wan.is_some() || !n.ns.policy.is_empty() || !n.ns.ip_policy.is_empty(),
         ),
-        ("namnservrar", !n.ns.nameservers.is_empty()),
+        (
+            "namnservrar",
+            !n.ns.nameservers.is_empty() || !n.ns.domain_name.is_empty(),
+        ),
         ("VXLAN", !n.ns.vxlans.is_empty()),
+        ("GRE-tunnlar", !n.ns.gre.is_empty()),
+        ("DMVPN", n.ns.dmvpn.is_some()),
     ]
     .into_iter()
     .filter_map(|(what, has)| has.then_some(what))
@@ -775,6 +781,9 @@ pub fn export(t: &Topology) -> Bundle {
     // Hemliga fält som hamnar i konfigurationen byts mot märken först.
     let mut work = t.clone();
     let mut secrets: Vec<(String, String)> = Vec::new();
+    if !t.traffic.is_empty() {
+        skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
+    }
     // Playbooken sätter inte upp EVPN (bryggorna och VXLAN): det tas bort och
     // sägs.
     for n in &mut work.nodes {
@@ -784,6 +793,9 @@ pub fn export(t: &Topology) -> Bundle {
                 n.name
             ));
         }
+    }
+    for n in work.nodes.iter().filter(|n| crate::k8s::of(n).is_some()) {
+        skipped.push(format!("{}: Kubernetes-klustret (k3s) sätts inte upp", n.name));
     }
     for n in &mut work.nodes {
         if n.ns.routing.mpls.take().is_some() {

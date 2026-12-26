@@ -87,12 +87,14 @@ fn router_on_a_stick_with_vlan_subinterfaces() {
     end(&mut t, l, sw).vlan = VlanMode::Trunk(vec![10, 20]);
     end(&mut t, l, r).vlans = vec![
         SubIface {
+            down: false,
             vid: 10,
             addrs: vec!["10.64.10.1/24".into()],
             mtu: None,
             vrf: String::new(),
         },
         SubIface {
+            down: false,
             vid: 20,
             addrs: vec!["10.64.20.1/24".into()],
             mtu: None,

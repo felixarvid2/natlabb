@@ -298,7 +298,10 @@ impl TroubleshootWindow {
                                     egui::TextEdit::singleline(&mut self.to)
                                         .hint_text(tr("enhet eller IP-adress, t.ex. 10.0.2.10"))
                                         .desired_width(220.0),
-                                );
+                                )
+                                .on_hover_text(tr(
+                                    "Skriv trafiken efter målet, t.ex. server tcp/80, så prövas policyreglerna för den.",
+                                ));
                                 egui::ComboBox::from_id_salt("ts_to").selected_text(tr("Välj enhet")).show_ui(ui, |ui| {
                                     for (_, name) in &nodes {
                                         if ui.selectable_label(self.to == *name, name).clicked() {

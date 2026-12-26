@@ -465,6 +465,18 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
                 Err("mcast tar recv eller send med grupp, adress, takt och tid inom gränserna".into())
             };
         }
+        // Trafikgeneratorn i en nods namnrymd: inga argument, inställningarna
+        // tolkas strikt ur stdin av programmet, som lämnar root.
+        if let [_, c, rest @ ..] = argv
+            && (c == crate::trafik::SERVER_COMMAND || c == crate::trafik::CLIENT_COMMAND)
+        {
+            need_ns(ctx, "trafikgeneratorn")?;
+            return if rest.is_empty() {
+                Ok(())
+            } else {
+                Err("trafikgeneratorn tar inga argument".into())
+            };
+        }
         let ok = !ctx.in_ns
             && match argv.get(1) {
                 Some(c) if c == crate::rstpd::COMMAND => crate::rstpd::args_ok(&argv[2..]),
@@ -500,8 +512,12 @@ fn run(ctx: Ctx, argv: &[String]) -> R {
         "sysctl" => sysctl(ctx, args),
         // Bara MPLS-modulerna, som inte laddas av sig själva.
         "modprobe" => match args {
-            [m] if crate::mpls::MODULES.contains(&m.as_str()) => Ok(()),
-            _ => Err("modprobe får bara ladda MPLS-modulerna".into()),
+            [m] if crate::mpls::MODULES.contains(&m.as_str())
+                || ["ip_gre", "nfnetlink_log", "nft_log"].contains(&m.as_str()) =>
+            {
+                Ok(())
+            }
+            _ => Err("modprobe får bara ladda MPLS-modulerna, GRE och NFLOG".into()),
         },
         "nft" => nft(ctx, args),
         "conntrack" => conntrack(ctx, args),
@@ -713,6 +729,7 @@ const LINK_TYPES: &[&str] = &[
     "vrf",
     "bridge_slave",
     "bond_slave",
+    "gre",
 ];
 
 fn ip(ctx: Ctx, args: &[String]) -> R {
@@ -845,6 +862,9 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
             if rest.iter().any(|a| a == "vrf") {
                 return ip_vrf_add(ctx, rest);
             }
+            if rest.iter().any(|a| a == "gre") {
+                return ip_gre_add(ctx, rest);
+            }
             Ok(())
         }
         "del" | "delete" => {
@@ -880,6 +900,57 @@ fn ip_link(ctx: Ctx, args: &[String]) -> R {
             }
         }
         other => Err(format!("ip link {} är inte tillåtet", short(other))),
+    }
+}
+
+/// En GRE-tunnel skapas bara i en namnrymd, i de former planen skriver:
+/// punkt till punkt (GRE) eller flera motparter på ett gränssnitt (DMVPN).
+fn ip_gre_add(ctx: Ctx, args: &[String]) -> R {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    need_ns(ctx, "en GRE-tunnel")?;
+    let (name, rest) = match a.as_slice() {
+        [
+            "name",
+            name,
+            "type",
+            "gre",
+            "local",
+            local,
+            "remote",
+            remote,
+            "ttl",
+            ttl,
+            rest @ ..,
+        ] => {
+            for ip in [local, remote] {
+                if ip.parse::<std::net::Ipv4Addr>().is_err() {
+                    return Err("GRE-tunnelns ändar ska vara IPv4-adresser".into());
+                }
+            }
+            (name, (*ttl, rest))
+        }
+        ["name", name, "type", "gre", "dev", dev, "ttl", ttl, rest @ ..] => {
+            need_name("Gränssnittet", dev)?;
+            (name, (*ttl, rest))
+        }
+        _ => {
+            return Err(
+                "en GRE-tunnel skapas som `ip link add name NAMN type gre local A remote B ttl T [key N]`"
+                    .into(),
+            );
+        }
+    };
+    if !crate::gre::name_ok(name) {
+        return Err(format!("GRE-tunneln får inte heta {}", short(name)));
+    }
+    let (ttl, rest) = rest;
+    if ttl.parse::<u8>().is_err() {
+        return Err("GRE-tunnelns TTL ska vara 0 till 255".into());
+    }
+    match rest {
+        [] => Ok(()),
+        ["key", key] if key.parse::<u32>().is_ok() => Ok(()),
+        _ => Err("GRE-tunneln tar bara en nyckel efter TTL".into()),
     }
 }
 
@@ -944,27 +1015,44 @@ fn ip_rule(ctx: Ctx, args: &[String]) -> R {
     need_ns(ctx, "ip rule")?;
     let bad = || "den här formen av ip rule är inte tillåten".to_string();
     let number = |v: &str, range: std::ops::Range<u32>| v.parse::<u32>().is_ok_and(|n| range.contains(&n));
-    let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_RULES as u32;
+    let policy = crate::wan::POLICY_TABLE..crate::wan::POLICY_TABLE + crate::wan::MAX_TABLES;
+    let routemap =
+        crate::wan::routemap::PRIO_ROUTEMAP..crate::wan::routemap::PRIO_ROUTEMAP + crate::wan::MAX_TABLES;
+    let marks = crate::wan::policy::DSCP_MARK..crate::wan::policy::DSCP_MARK + 64;
+    let ports = |v: &str| {
+        let (a, b) = v.split_once('-').unwrap_or((v, v));
+        number(a, 1..65536) && number(b, 1..65536) && a.parse::<u32>().ok() <= b.parse::<u32>().ok()
+    };
     let uplink = crate::wan::UPLINK_TABLE..crate::wan::UPLINK_TABLE + crate::wan::MAX_UPLINKS as u32;
+    // `nop` är ankaret efter route-mapens hopp.
+    let (rest, nop) = match rest.split_last() {
+        Some((&"nop", head)) => (head, true),
+        _ => (rest, false),
+    };
     if rest.len() % 2 != 0 {
         return Err(bad());
     }
-    let (mut prio, mut table) = (false, false);
+    let (mut prio, mut table) = (false, nop);
     for pair in rest.chunks(2) {
         let (key, value) = (pair[0], pair[1]);
         let ok = match key {
             "priority" => {
-                prio = number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
+                prio = number(value, routemap.clone())
+                    || number(value, crate::wan::PRIO_MAIN..crate::wan::PRIO_SOURCE + 100);
                 prio
+            }
+            "goto" => {
+                table = number(value, routemap.clone());
+                table
             }
             "from" | "to" => {
                 let (ip, len) = value.split_once('/').map_or((value, None), |(i, l)| (i, Some(l)));
                 ip.parse::<std::net::IpAddr>().is_ok() && len.is_none_or(|l| number(l, 0..129))
             }
             "iif" => crate::frr::iface_name_ok(value),
-            "fwmark" => number(value, uplink.clone()),
+            "fwmark" => number(value, uplink.clone()) || number(value, marks.clone()),
             "ipproto" => matches!(value, "tcp" | "udp" | "icmp" | "ipv6-icmp"),
-            "dport" => number(value, 1..65536),
+            "sport" | "dport" => ports(value),
             "table" => {
                 table = value == "main" || number(value, policy.clone()) || number(value, uplink.clone());
                 table
@@ -2716,6 +2804,7 @@ enum Script {
     ServiceStop,
     DnsSetup,
     DnsResolv,
+    DnsSearch,
     PostgresSetup,
     PostgresStart,
     PostgresStop,
@@ -2786,6 +2875,11 @@ enum Script {
     CtPull,
     CtAttach,
     CtRm,
+    K8sImages,
+    K8sApply,
+    K8sImport,
+    K8sForget,
+    K8sClean,
     PsGuard,
     PsStop,
     MlagWatch,
@@ -2825,6 +2919,23 @@ fn scripts() -> &'static [(String, Script)] {
             Script::ServiceSetup,
         );
         add(
+            crate::k8s::images_argv(crate::model::Engine::Docker, "k", 0, &[]),
+            Script::K8sImages,
+        );
+        add(
+            crate::k8s::apply_argv(crate::model::Engine::Docker, "c", 1, "{}"),
+            Script::K8sApply,
+        );
+        add(
+            crate::k8s::import_argv(crate::model::Engine::Docker, "c"),
+            Script::K8sImport,
+        );
+        add(
+            crate::k8s::forget_argv(crate::model::Engine::Docker, "c", &[]),
+            Script::K8sForget,
+        );
+        add(crate::k8s::clean_argv("c"), Script::K8sClean);
+        add(
             ["sh", "-c", crate::services::stop_script()]
                 .map(String::from)
                 .to_vec(),
@@ -2841,6 +2952,12 @@ fn scripts() -> &'static [(String, Script)] {
                 .map(String::from)
                 .to_vec(),
             Script::DnsResolv,
+        );
+        add(
+            ["sh", "-c", crate::dns::search_script()]
+                .map(String::from)
+                .to_vec(),
+            Script::DnsSearch,
         );
         add(
             ["sh", "-c", crate::postgres::setup_script()]
@@ -3086,8 +3203,11 @@ fn scripts() -> &'static [(String, Script)] {
             (crate::isis::neighbors_script(), Script::FrrShow),
             (crate::bfd::show_script(), Script::FrrShow),
             (crate::mpls::show_script(), Script::FrrShow),
+            (crate::sr::show_script(), Script::FrrShow),
             (crate::evpn::show_script(), Script::FrrShow),
             (crate::pim::show_script(), Script::FrrShow),
+            (crate::dmvpn::nhrp_script(), Script::FrrShow),
+            (crate::dmvpn::dmvpn_script(), Script::FrrShow),
             (crate::vrrp::setup_script(), Script::VrrpSetup),
             (crate::vrrp::start_script(), Script::VrrpStart),
             (crate::vrrp::stop_script(), Script::VrrpStop),
@@ -3219,7 +3339,8 @@ fn shell(ctx: Ctx, prog: &str, args: &[String]) -> R {
             };
             // Vaktens argument är hela kommandon (skripten har radbrytningar); de
             // kontrolleras ett och ett.
-            if *kind != Script::FaultGuard {
+            // Manifestet är ett långt argument; `k8s::manifest_ok` kontrollerar det.
+            if !matches!(*kind, Script::FaultGuard | Script::K8sApply) {
                 plain_all(rest)?;
             }
             script_args(ctx, *kind, rest)
@@ -3487,6 +3608,19 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
                 if a.parse::<std::net::IpAddr>().is_err() {
                     return Err(format!("\"{}\" är ingen namnserveradress", short(a)));
                 }
+            }
+            Ok(())
+        }
+        Script::DnsSearch => {
+            let [n, node, domain] = rest else {
+                return Err("sökdomänsskriptet tar ett skriptnamn, en nod och en domän".into());
+            };
+            if n != crate::dns::SEARCH_NAME || node == "." || node == ".." {
+                return Err("sökdomänsskriptet har fel argument".into());
+            }
+            need_name("Namnrymden", node)?;
+            if !crate::dns::domain_ok(domain) {
+                return Err(format!("\"{}\" är inget domännamn", short(domain)));
             }
             Ok(())
         }
@@ -4505,6 +4639,56 @@ fn script_args(ctx: Ctx, kind: Script, rest: &[String]) -> R {
             }
             _ => Err("inkopplingsskriptet tar motor, namnrymd och containernamn".into()),
         },
+        Script::K8sImages => match rest {
+            [n, e, dir, need, images @ ..]
+                if n == crate::k8s::IMAGES_NAME && crate::k8s::image_dir_ok(dir) && !images.is_empty() =>
+            {
+                need_engine(e)?;
+                need_num("Utrymmet", need)?;
+                images.iter().try_for_each(|i| need_image(i))
+            }
+            _ => Err("avbildsskriptet för Kubernetes tar motor, katalog, MB och avbilder".into()),
+        },
+        Script::K8sApply => match rest {
+            [n, e, name, dir, nodes, manifest]
+                if n == crate::k8s::APPLY_NAME && *dir == crate::k8s::data_dir(name) =>
+            {
+                need_engine(e)?;
+                need_container("Containern", name)?;
+                need_num("Antalet noder", nodes)?;
+                if crate::k8s::manifest_ok(manifest) {
+                    Ok(())
+                } else {
+                    Err("manifestet är inte ett som Nätlabb skriver".into())
+                }
+            }
+            _ => Err("appskriptet tar motor, container, katalog, antal noder och manifest".into()),
+        },
+        Script::K8sImport => match rest {
+            [n, e, name] if n == crate::k8s::IMPORT_NAME => {
+                need_engine(e)?;
+                need_container("Containern", name)
+            }
+            _ => Err("inläsningsskriptet tar motor och containernamn".into()),
+        },
+        Script::K8sForget => match rest {
+            [n, e, server, nodes @ ..]
+                if n == crate::k8s::FORGET_NAME
+                    && !nodes.is_empty()
+                    && nodes.iter().all(|x| crate::k8s::valid_name(x)) =>
+            {
+                need_engine(e)?;
+                need_container("Containern", server)
+            }
+            _ => Err("glömskriptet tar motor, server och nodnamn".into()),
+        },
+        Script::K8sClean => match rest {
+            [n, dir] if n == crate::k8s::CLEAN_NAME && crate::k8s::data_dir_ok(dir) => Ok(()),
+            [n, dir, new] if n == crate::k8s::CLEAN_NAME && new == "ny" && crate::k8s::data_dir_ok(dir) => {
+                Ok(())
+            }
+            _ => Err("städskriptet tar en nods datakatalog".into()),
+        },
         Script::CtRm => match rest {
             [n, e, name] if n == crate::container::RM_NAME => {
                 need_engine(e)?;
@@ -4592,8 +4776,21 @@ fn engine(ctx: Ctx, prog: &str, args: &[String]) -> R {
     if ctx.in_ns {
         return Err(format!("{prog} körs inte inuti en namnrymd"));
     }
+    // En Kubernetes-nod: enda stället `--privileged` tillåts, bara i den exakta
+    // formen `k8s::RunSpec` skriver (med den fasta k3s-avbilden).
+    if args.first().is_some_and(|a| a == "run") && args.iter().any(|a| a == crate::k8s::BOOT_NAME) {
+        let mut argv = vec![prog.to_string()];
+        argv.extend(args.iter().cloned());
+        return match crate::k8s::RunSpec::parse(&argv) {
+            Some(_) => Ok(()),
+            None => Err(format!("{prog} run för en Kubernetes-nod har inte Nätlabbs form")),
+        };
+    }
     plain_all(args)?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if crate::k8s::read_kubectl_ok(&a) {
+        return Ok(());
+    }
     match a.as_slice() {
         ["info"] | ["version"] => Ok(()),
         ["ps", "-a", "--format", "json"] => Ok(()),
@@ -5371,6 +5568,12 @@ mod tests {
                 crate::frr::ripng_status_argv("r1"),
                 crate::bfd::show_argv("r1"),
                 crate::mpls::show_argv("r1"),
+                crate::sr::show_argv("r1"),
+                sh(setup, &["natlabb-frr", dir, "pathd", "aGVq", "staticd", "aGVq"]),
+                s(sh(
+                    start,
+                    &["natlabb-frr-start", dir, "zebra", "pathd", "staticd"],
+                )),
                 sh(setup, &["natlabb-frr", dir, "ldpd", "aGVq"]),
                 sh(setup, &["natlabb-frr", dir, "bfdd", "aGVq"]),
                 sh(setup, &["natlabb-frr", dir, "ospf6d", "aGVq", "ripngd", "aGVq"]),
@@ -5393,6 +5596,9 @@ mod tests {
             sh(crate::frr::neighbors_script(), &["natlabb-frr-show", "/run/frr"]),
             sh(crate::bfd::show_script(), &["natlabb-frr-show", "/etc"]),
             sh(crate::mpls::show_script(), &["natlabb-frr-show", "/etc"]),
+            sh(crate::sr::show_script(), &["natlabb-frr-show", "/etc"]),
+            sh(setup, &["natlabb-frr", dir, "pathd;id", "aGVq"]),
+            s(sh(start, &["natlabb-frr-start", dir, "zebra", "pathd2"])),
             sh(
                 crate::bfd::show_script(),
                 &["natlabb-frr-show", dir, "/etc/shadow"],
@@ -6447,6 +6653,23 @@ mod tests {
             bad[n - 3] = "/run/natlabb/dhcp/x.pid".into();
             assert!(check(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn gre_tunnlar() {
+        ok("ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64");
+        ok("ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64 key 42");
+        ok("ip netns exec r1 ip link add name dmvpn0 type gre dev eth0 ttl 64 key 42");
+        ok("modprobe ip_gre");
+        // Bara i en namnrymd, med adresser och kända ord.
+        deny("ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64");
+        deny("ip netns exec r1 ip link add name gre0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64");
+        deny("ip netns exec r1 ip link add name tunnel0 type gre local r2 remote 10.0.1.1 ttl 64");
+        deny("ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 999");
+        deny(
+            "ip netns exec r1 ip link add name tunnel0 type gre local 10.0.0.1 remote 10.0.1.1 ttl 64 nopmtudisc",
+        );
+        deny("modprobe ipip");
     }
 
     #[test]

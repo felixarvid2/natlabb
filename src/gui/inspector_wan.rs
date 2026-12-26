@@ -4,7 +4,7 @@
 use super::*;
 use crate::i18n::{tr, trf, trl};
 use crate::model::Node;
-use crate::wan::{self, PolicyRule, Uplink, Wan};
+use crate::wan::{self, PolicyRule, RuleAction, Uplink, Wan};
 
 fn text(ui: &mut egui::Ui, value: &mut String, hint: &str) {
     ui.add(
@@ -116,15 +116,46 @@ fn links(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     }
 }
 
+/// Vanliga DSCP-värden i listan.
+const DSCP: [(u8, &str); 8] = [
+    (0, "be (0)"),
+    (8, "cs1 (8)"),
+    (10, "af11 (10)"),
+    (18, "af21 (18)"),
+    (26, "af31 (26)"),
+    (34, "af41 (34)"),
+    (40, "cs5 (40)"),
+    (46, "ef (46)"),
+];
+
+/// Första och sista porten i ett intervall.
+fn ports(ui: &mut egui::Ui, first: &mut u16, last: &mut u16) {
+    ui.horizontal(|ui| {
+        ui.add(super::routing::auto(first, 65535, "alla"));
+        if *first == 0 {
+            *last = 0;
+        } else {
+            ui.label(tr("till"));
+            ui.add(super::routing::auto(last, 65535, "-"));
+        }
+    });
+}
+
 fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     let links: Vec<String> = wan::uplinks(n).iter().map(|u| u.iface.clone()).collect();
     let mut remove = None;
+    let mut up = None;
     for (nr, r) in n.ns.policy.iter_mut().enumerate() {
         ui.label(RichText::new(trf(format!("Regel {}", nr + 1))).strong());
+        ui.checkbox(&mut r.enabled, tr("På"))
+            .on_hover_text(tr("Avstängda regler byggs inte."));
         egui::Grid::new(("policy", id, nr))
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
+                ui.label(tr("Namn"));
+                text(ui, &mut r.name, "(valfritt)");
+                ui.end_row();
                 ui.label(tr("Källa"));
                 text(ui, &mut r.src, "alla");
                 ui.end_row();
@@ -144,15 +175,52 @@ fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
                     });
                 ui.end_row();
                 if matches!(r.proto.as_str(), "tcp" | "udp") {
-                    ui.label(tr("Port"));
-                    ui.add(super::routing::auto(&mut r.port, 65535, "alla"));
+                    ui.label(tr("Målport"));
+                    ports(ui, &mut r.port, &mut r.port_to);
+                    ui.end_row();
+                    ui.label(tr("Källport"));
+                    ports(ui, &mut r.sport, &mut r.sport_to);
                     ui.end_row();
                 } else {
-                    r.port = 0;
+                    (r.port, r.port_to, r.sport, r.sport_to) = (0, 0, 0, 0);
                 }
+                ui.label("DSCP");
+                let shown = match r.dscp {
+                    None => tr("alla").to_string(),
+                    Some(d) => DSCP
+                        .iter()
+                        .find(|x| x.0 == d)
+                        .map_or_else(|| d.to_string(), |x| x.1.to_string()),
+                };
+                egui::ComboBox::from_id_salt(("policy_dscp", id, nr))
+                    .selected_text(shown)
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.dscp, None, tr("alla"));
+                        for (d, label) in DSCP {
+                            ui.selectable_value(&mut r.dscp, Some(d), label);
+                        }
+                    });
+                ui.end_row();
                 ui.label(tr("In på"));
                 dev_combo(ui, ("policy_iif", id, nr), &mut r.iif, ifaces, 90.0);
                 ui.end_row();
+                ui.label(tr("Gör"));
+                egui::ComboBox::from_id_salt(("policy_action", id, nr))
+                    .selected_text(tr(r.action.label()))
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        for a in RuleAction::ALL {
+                            ui.selectable_value(&mut r.action, a, tr(a.label()));
+                        }
+                    });
+                ui.end_row();
+                if r.action != RuleAction::Nexthop {
+                    r.uplink.clear();
+                    r.via.clear();
+                    r.track = false;
+                    return;
+                }
                 ui.label(tr("Ut genom länk"));
                 dev_combo(ui, ("policy_link", id, nr), &mut r.uplink, &links, 90.0);
                 ui.end_row();
@@ -160,13 +228,32 @@ fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
                     ui.label(tr("Eller nästa hopp"));
                     text(ui, &mut r.via, "10.0.0.1");
                     ui.end_row();
+                    ui.label(tr("Spåra"));
+                    ui.checkbox(&mut r.track, "").on_hover_text(tr(
+                        "Prova nästa hopp. Svarar det inte vilar regeln tills det svarar igen.",
+                    ));
+                    ui.end_row();
                 } else {
                     r.via.clear();
+                    r.track = false;
                 }
             });
-        if ui.small_button(tr("Ta bort regeln")).clicked() {
-            remove = Some(nr);
-        }
+        ui.horizontal(|ui| {
+            if nr > 0
+                && ui
+                    .small_button(tr("Upp"))
+                    .on_hover_text(tr("Reglerna provas uppifrån."))
+                    .clicked()
+            {
+                up = Some(nr);
+            }
+            if ui.small_button(tr("Ta bort regeln")).clicked() {
+                remove = Some(nr);
+            }
+        });
+    }
+    if let Some(i) = up {
+        n.ns.policy.swap(i, i - 1);
     }
     if let Some(i) = remove {
         n.ns.policy.remove(i);
@@ -181,6 +268,59 @@ fn rules(ui: &mut egui::Ui, n: &mut Node, id: NodeId, ifaces: &[String]) {
     }
 }
 
+/// Träffarna per regel, och om spårade nästa hopp svarar.
+fn live_rules(
+    ui: &mut egui::Ui,
+    n: &Node,
+    id: NodeId,
+    info: &InspectorInfo<'_>,
+    actions: &mut Vec<InspectorAction>,
+) {
+    if wan::policy::nft_argv(n).is_none() {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new(tr("Reglernas träffar")).strong())
+        .id_salt(("policy_live", id))
+        .default_open(true)
+        .show(ui, |ui| {
+            if !info.applied {
+                ui.weak(tr("Bygg nätet för att se träffarna."));
+                return;
+            }
+            let key = format!("policy-hits:{id:?}");
+            actions.push(InspectorAction::Read {
+                key: key.clone(),
+                argv: wan::policy::counters_argv(&n.name),
+                every_ms: 2_000,
+            });
+            let Some(o) = info.reads.get(&key) else {
+                ui.weak(tr("Läser av..."));
+                return;
+            };
+            if o.error.is_some() {
+                ui.colored_label(yellow(ui), tr("Tillståndet gick inte att läsa."));
+                return;
+            }
+            let resting: Vec<u32> = info
+                .reads
+                .get(&format!("wan-status:{id:?}"))
+                .map(|o| wan::parse_status(&o.text).rules)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| !r.1)
+                .map(|r| r.0)
+                .collect();
+            for (nr, packets, _) in wan::policy::parse_counters(&o.text) {
+                let rule = n.ns.policy.get(nr - 1);
+                let name = rule.map(|r| r.name.as_str()).unwrap_or_default();
+                ui.label(trf(format!("Regel {nr} {name}: {packets} paket")));
+                if resting.contains(&(wan::POLICY_TABLE + nr as u32 - 1)) {
+                    ui.colored_label(yellow(ui), tr("vilar: nästa hopp svarar inte"));
+                }
+            }
+        });
+}
+
 /// Tillståndet i det byggda nätet.
 pub(super) fn live_section(
     ui: &mut egui::Ui,
@@ -190,6 +330,7 @@ pub(super) fn live_section(
     actions: &mut Vec<InspectorAction>,
 ) {
     let Some(n) = topo.node(id) else { return };
+    live_rules(ui, n, id, info, actions);
     if wan::watch_argv(n).is_empty() {
         return;
     }

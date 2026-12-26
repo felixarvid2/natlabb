@@ -92,12 +92,15 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         | Request::AzureStatus
         | Request::AzureListVms { .. }
         | Request::ListContainers { .. }
+        | Request::Kubernetes { .. }
         // Sparar en fil bredvid labbet; nätet och ritningen rörs inte.
         | Request::Export { .. }
         | Request::SnapshotSave { .. }
         | Request::SnapshotList
         | Request::ListMachines
-        | Request::SnapshotDiff { .. } => return Gate::Pass,
+        | Request::SnapshotDiff { .. }
+        | Request::TrafficStatus
+        | Request::TrafficStop => return Gate::Pass,
         Request::Edit { .. } | Request::ProposeEdits { .. } => match mode {
             EditMode::Direct => Gate::Apply,
             // Bara läsa nekas nedan.
@@ -120,6 +123,10 @@ pub fn gate(request: &Request, mode: EditMode, exam: bool, no_ask: bool) -> Gate
         Request::SnapshotRestore { name } => {
             confirm(trf(format!("Återställa ritningen till ögonblicksbilden \"{name}\"?")))
         }
+        Request::TrafficStart { .. } if !no_ask => {
+            confirm(tr("Starta trafikgeneratorn i det byggda nätet?").into())
+        }
+        Request::TrafficStart { .. } => return Gate::Pass,
         // Testet fyller labbets kablar med trafik.
         Request::Speedtest { from, to, .. } if !no_ask => {
             confirm(trf(format!("Mäta hastigheten från {from} till {to}?")))

@@ -40,6 +40,8 @@ mod container_feat;
 mod direct;
 #[path = "../features.rs"]
 mod features;
+#[path = "../k8s_feat.rs"]
+mod k8s_feat;
 #[path = "../kommandorad_feat.rs"]
 mod kommandorad_feat;
 #[path = "../live_feat.rs"]
@@ -50,6 +52,8 @@ mod mcast_win;
 mod speedtest_feat;
 #[path = "../trace_feat.rs"]
 mod trace_feat;
+#[path = "../trafik_feat.rs"]
+mod trafik_feat;
 #[path = "../updater.rs"]
 mod updater;
 
@@ -155,6 +159,7 @@ impl eframe::App for App {
                     let data_lab = self.journal_key();
                     let info = InspectorInfo {
                         data_lab: &data_lab,
+                        k8s: &self.k8s.status,
                         applied: self.applied.is_some(),
                         status: &self.status,
                         stp: &self.stp,
@@ -223,6 +228,7 @@ impl eframe::App for App {
                     flow: self.pf.cursor.as_ref(),
                     groups,
                 };
+                self.canvas.k8s_pods = self.k8s.pods(&self.topo);
                 canvas_actions = canvas::show(ui, &mut self.topo, &mut self.canvas, &live);
             });
 
@@ -258,11 +264,14 @@ impl eframe::App for App {
         self.exam_guard();
         self.trace_windows(&ctx);
         self.speedtest_windows(&ctx);
+        self.traffic_windows(&ctx);
         self.kommandorad_windows(&ctx);
         self.multicast_windows(&ctx);
         self.az_help_window(&ctx);
         self.az_window(&ctx);
         self.ct_windows(&ctx);
+        self.k8s_tick(&ctx);
+        self.k8s_window(&ctx);
         self.feat_windows(&ctx);
         self.packetflow_windows(&ctx);
         self.faulttest_windows(&ctx);

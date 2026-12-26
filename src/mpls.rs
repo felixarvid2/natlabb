@@ -56,6 +56,9 @@ pub struct Mpls {
     /// Kundernas VRF:er (tomt i en P-router).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vrfs: Vec<L3Vrf>,
+    /// Segment Routing i stället för LDP (utelämnat = LDP). Se `crate::sr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sr: Option<crate::sr::Sr>,
 }
 
 /// En kunds VPN i en PE.
@@ -169,6 +172,10 @@ pub struct Lsp {
     pub vrf: String,
     /// En adress i PE:n på kärnnätet: vägen dit bär etiketten.
     pub target: IpAddr,
+    /// Segment Routing: segmenten som återstår (tomt med LDP).
+    pub stack: Vec<crate::sr::Segment>,
+    /// SR-policyn vägen följer (tomt utan).
+    pub policy: String,
 }
 
 /// Hur hoppets text börjar i vägen när paketet får etiketter.
@@ -177,12 +184,29 @@ pub const INGRESS_NOTE: &str = "MPLS in till ";
 pub const TRANSIT_NOTE: &str = "MPLS mot ";
 
 impl Lsp {
-    pub fn note(&self, t: &Topology, ingress: bool, route: &str) -> String {
+    /// `labels` är etiketterna på kabeln i SR (se [`crate::sr::wire_labels`]).
+    pub fn note(&self, t: &Topology, ingress: bool, route: &str, labels: &[String]) -> String {
         let pe = t.node(self.egress).map_or("?", |n| n.name.as_str());
-        if ingress {
-            format!("{INGRESS_NOTE}{pe} (VRF {}) via {route}", self.vrf)
+        // Utan stapel (LDP) delar nätet ut numren först när det körs.
+        let labels = if self.stack.is_empty() {
+            String::new()
         } else {
-            format!("{TRANSIT_NOTE}{pe} via {route}")
+            format!(" etiketter [{}]", labels.join(", "))
+        };
+        if !ingress {
+            format!("{TRANSIT_NOTE}{pe}{labels} via {route}")
+        } else if self.policy.is_empty() {
+            format!("{INGRESS_NOTE}{pe} (VRF {}){labels} via {route}", self.vrf)
+        } else if self.vrf.is_empty() {
+            format!(
+                "{INGRESS_NOTE}{pe} (SR-policy {}){labels} via {route}",
+                self.policy
+            )
+        } else {
+            format!(
+                "{INGRESS_NOTE}{pe} (VRF {}, SR-policy {}){labels} via {route}",
+                self.vrf, self.policy
+            )
         }
     }
 }
@@ -240,10 +264,13 @@ pub fn vpn_route(t: &Topology, pe: NodeId, vrf: &str, dst: IpAddr) -> Option<Lsp
                     .map(|r| r.dest.clone());
             for len in connected.chain(routed).filter_map(|a| covers(&a, dst)) {
                 if best.as_ref().is_none_or(|b| len > b.0) {
+                    let (stack, policy) = crate::sr::stack(t, n, o.id, vrf);
                     let lsp = Lsp {
                         egress: o.id,
                         vrf: v.vrf.clone(),
                         target,
+                        stack,
+                        policy,
                     };
                     best = Some((len, lsp));
                 }
@@ -304,7 +331,7 @@ fn host_name(n: &Node) -> String {
 pub fn ldpd_conf(t: &Topology, n: &Node) -> Option<String> {
     let (m, lo) = usable(n)?;
     let ifaces = core_ifaces(t, n);
-    if ifaces.is_empty() {
+    if ifaces.is_empty() || m.sr.is_some() {
         return None;
     }
     let name = host_name(n);
@@ -332,7 +359,7 @@ pub fn ldpd_conf(t: &Topology, n: &Node) -> Option<String> {
 
 /// `bgpd.conf` för en PE: VPNv4 mot de andra PE-routrarna och en instans per
 /// VRF. `None` för en P-router.
-pub fn bgpd_conf(n: &Node) -> Option<String> {
+pub fn bgpd_conf(t: &Topology, n: &Node) -> Option<String> {
     let (m, lo) = usable(n)?;
     let vrfs = l3vrfs(n, m);
     let peers: BTreeSet<Ipv4Addr> = m
@@ -345,6 +372,22 @@ pub fn bgpd_conf(n: &Node) -> Option<String> {
         return None;
     }
     let (name, asn) = (host_name(n), asn(m));
+    let imports: Vec<(String, Vec<String>)> = vrfs
+        .iter()
+        .map(|(v, rd)| {
+            let mut ok: Vec<String> = v
+                .import
+                .iter()
+                .map(|x| x.trim().to_string())
+                .filter(|x| rd_ok(x))
+                .collect();
+            if ok.is_empty() {
+                ok.push(rd.to_string());
+            }
+            (v.vrf.clone(), ok)
+        })
+        .collect();
+    let color = crate::sr::bgp_color(t, n, &imports);
     let mut out = format!(
         "! Nätlabb: BGP VPNv4 på {name}.\nhostname {name}\nrouter bgp {asn}\n bgp router-id {lo}\n \
          no bgp default ipv4-unicast\n"
@@ -362,6 +405,12 @@ pub fn bgpd_conf(n: &Node) -> Option<String> {
         out.push_str(&format!(
             "  neighbor {p} activate\n  neighbor {p} send-community extended\n"
         ));
+        if color.peers.contains(p) {
+            out.push_str(&format!(
+                "  neighbor {p} route-map {} in\n",
+                crate::sr::BgpColor::map(*p)
+            ));
+        }
     }
     out.push_str(" exit-address-family\nexit\n");
     for (v, rd) in &vrfs {
@@ -399,6 +448,7 @@ pub fn bgpd_conf(n: &Node) -> Option<String> {
              route-map {KERNEL_MAP} permit 20\nexit\n"
         ));
     }
+    out.push_str(&color.global);
     Some(out)
 }
 
@@ -475,6 +525,12 @@ pub struct Live {
     pub neighbors: Vec<LdpNeighbor>,
     pub lfib: Vec<Label>,
     pub routes: Vec<VpnRoute>,
+    /// Segment Routing: policyerna.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<crate::sr::PolicyState>,
+    /// Segment Routing: routrarnas nod-SID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sids: Vec<crate::sr::Sid>,
 }
 
 /// Det första JSON-objektet i texten.
@@ -491,10 +547,14 @@ fn object(text: &str) -> serde_json::Value {
 
 /// Tolkar utskriften av [`show_script`].
 pub fn parse_show(out: &str) -> Live {
+    let (out, policy) = out.split_once("--- policy ---").unwrap_or((out, ""));
     let (ldp, rest) = out.split_once("--- lfib ---").unwrap_or((out, ""));
     let (lfib, vpn) = rest.split_once("--- vpn ---").unwrap_or((rest, ""));
     let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
-    let mut live = Live::default();
+    let mut live = Live {
+        policies: crate::sr::parse_policies(policy),
+        ..Live::default()
+    };
     for x in object(ldp)["neighbors"].as_array().into_iter().flatten() {
         live.neighbors.push(LdpNeighbor {
             router_id: text(x, "neighborId"),
@@ -628,6 +688,13 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
                     true,
                     format!("MPLS i `{name}`: det finns inget gränssnitt {i} utanför VRF:erna."),
                 );
+            } else if !underlay.contains(i) && m.sr.is_some() {
+                push(
+                    false,
+                    format!(
+                        "MPLS i `{name}` använder {i}, men varken OSPF eller IS-IS gör det: Segment Routing får ingen väg till grannen."
+                    ),
+                );
             } else if !underlay.contains(i) {
                 push(
                     false,
@@ -695,6 +762,7 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
             }
         }
     }
+    out.extend(crate::sr::problems(t));
     out
 }
 

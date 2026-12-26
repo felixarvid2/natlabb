@@ -1306,3 +1306,64 @@ ett riktigt test. Gamla labbfiler laddas och byggs som förut.
 - [x] Engelska som andra språk.
   Byggs sist. Val under Visa, följer systemets språk första gången. Text i programmet, valideringen, CLI och mallarna.
   En text utan översättning visas på svenska, och ett test hittar dem.
+
+## Access-listor, tunnlar, Segment Routing, trafik och Kubernetes (från användaren, december 2026)
+
+"Gemensamt för uppgifterna nedan" i avsnitten ovan gäller här också. Gamla labbfiler laddas och byggs som förut.
+Ny text översätts till engelska i samma ändring (`lang/en/`).
+
+- [x] Access-listor (ACL).
+  Numrerade och namngivna, standard och extended, tillståndslösa som på riktig utrustning: wildcard-mask, `host`, `any`,
+  protokoll, portar (`eq`, `range`, `gt`, `lt`), `established`, ICMP-typ, `log`, anmärkning och det dolda `deny any` sist. En lista
+  per gränssnitt och riktning på routrar. Den nekar med ICMP som en router. Träffräknare. Vägspårning, paketflöde och feltest
+  säger vilken rad som stoppade paketet. Kommandoraden: `access-list`, `ip access-list`, `ip access-group`, radnummer och
+  `show access-lists`. `ip nat inside source list` följer listan. Cisco-importen tar med listorna. Mall och riktigt test.
+  Klart: `src/acl.rs` (nft-tabellen `natlabb_acl`), kommandoraden (`src/ios/acl.rs`), inspektorn, kontrollen, skillnadsbygge,
+  vägspårning/paketflöde/feltest, Cisco-import, MCP, rapport, mall `acl`, `tests/real_acl.rs` (körd i VM). Gränser: bara IPv4
+  (ingen `ipv6 access-list`), tyst kast utan ICMP för `out` när NAT-adressen inte är känd, NAT-listan bara för WAN-gränssnittet.
+- [x] Policybaserad routing: mer att välja på, och riktigare Cisco-kommandon.
+  Reglerna finns redan (`src/wan.rs`). Nytt: källport, portintervall, DSCP, regler som säger "vanlig routing" eller "kasta",
+  spårning av nästa hopp och träffräknare. Kommandoraden: `route-map` med `match ip address` och `set ip next-hop`,
+  `ip policy route-map` och `show route-map`, namn på VLAN, `interface vlan` på en switch (samma `namn-l3` som importen gör),
+  `standby`/`vrrp`, `ip domain-lookup`, `show cdp`/`show clock`/`show users` och annat som i dag svarar "Stöds inte".
+  Klart: reglerna har källport, portintervall, DSCP, undantag/kasta, namn, av/på, spårning av nästa hopp och räknare
+  (mall `policyrouting`). Kommandoraden har `route-map`, `ip policy`, `show route-map`/`show ip policy`, VLAN-namn,
+  `interface vlan` på en switch (routern `namn-l3`), `standby`/`vrrp`, `ip domain-name`, `speed` och flera `show`.
+  `match ip address` läser access-listorna. Gränser: `match length`, `duplex`, `bandwidth`, `clock set`, `ip address dhcp`,
+  `router isis`/`eigrp` och `address-family` stöds inte. Riktiga tester `real_policy` och `real_ios` körda i VM.
+- [x] GRE och DMVPN.
+  GRE mellan två routrar (nyckel, MTU, keepalive genom routingen) med OSPF eller statiska rutter genom tunneln, och DMVPN fas 3:
+  ett nav och flera kontor med mGRE och FRR:s `nhrpd`, där två kontor hittar varandra direkt. Kryptering med IPsec som val.
+  Liveinfo, vägspårning, paketflödets inkapsling, kommandoraden, mallarna `gre` och `dmvpn` och riktigt test som visar genvägen.
+  Klart: `ns.gre` och `ns.dmvpn` (`src/gre.rs`, `src/dmvpn.rs`) med OSPF, statiska rutter och BGP genom tunneln, IPsec i
+  transportläge, vägspårning, paketflöde, liveinfo, kommandorad, mallarna `gre` och `dmvpn`. Riktiga test `real_gre` och
+  `real_dmvpn` gick på kärna 6.8 och 7.0 (FRR 8.4.4, OSPF; BGP och statiska rutter är inte riktigt provade). Gränser: ett nav per nät, bara IPv4 utan VRF; NHRP-lösenord kräver
+  FRR 10 (provat mot 10.7.1 på 7.0, OSPF); IPsec med fälla mot vem som helst, inte vici/`tunnel protection`, och inte ihop med
+  GRE-tunnlar eller IPsec-gateway på samma router; ingen Cisco-import av tunnlar; ingen GRE-keepalive.
+- [x] Segment Routing (SR-MPLS).
+  OSPF och IS-IS delar ut etiketter med SRGB och nod-SID i stället för LDP. L3VPN fungerar över det. En egen väg genom nätet
+  (segmentlista) per mål. Snabb omväg (TI-LFA) om FRR klarar det. Paketflödet visar etikettstacken, liveinfon SID och väg.
+  Mall `segmentrouting` och riktigt test. SRv6 bara om FRR i Ubuntu 24.04 klarar det.
+  Klart: `src/sr.rs`, valet LDP eller Segment Routing i MPLS (OSPF eller IS-IS), SR-policyer med `pathd` för VPN-rutter,
+  statiska nät och binding-SID, etikettstacken i vägspårning och paketflöde, liveinfo, kommandoraden och mallen
+  `segmentrouting`. Gränser: ingen TI-LFA (FRR räknar ut reservvägen men kärnan använder den inte, mätt i VM), ingen
+  SRv6 (`isisd` i FRR 8.4 saknar det), bara IPv4. Riktigt test `tests/real_sr.rs` kört i VM.
+- [x] Trafikgenerator.
+  Webbtrafik, samtal, nedladdningar, DNS och säkerhetskopiering samtidigt mellan labbets egna enheter, med profiler (kontor,
+  skola, hemma, eget), start och stopp, taktgräns och mätvärden per ström: takt, svarstid, förlust, jitter och
+  samtalskvalitet (MOS). Mätarna visar vad QoS gör. Bara vanliga uttag mot labbets enheter. Riktigt test.
+  Klart: `src/trafik.rs` + `src/trafik/`, fönstret Trafik, `natlabb trafik`, MCP (start, stopp, läsning), mallen
+  `trafik`. `natlabb trafik-svar`/`trafik-klient` körs som nobody i namnrymderna med JSON på stdin. Begränsningar:
+  MOS är en uppskattning, förlust och svarstid mäts tur och retur, webb mot en egen tjänst hämtar bara startsidan,
+  VM:ar är bara mål för webb och DNS, kommandoraden går inte med flera datorer (fönstret gör det, oprovat).
+  `tests/real_trafik.rs` går på 6.8 och 7.0.
+- [x] Kubernetes-kluster (k3s).
+  Noder som containrar med k3s i Docker eller Podman, inkopplade i ritningens nät: en eller flera servernoder och agenter. Bygger
+  utan internet i labbet: avbilderna hämtas på datorn när användaren väljer det. Appar ur en lista eller en egen avbild, med antal
+  repliker och port. Liveinfo med noder, poddar och tjänster, poddnätet synligt på ritytan, paketflöde genom VXLAN
+  mellan noderna, `kubectl` i en konsol, mall `kubernetes` och riktigt test.
+  Klart: Kubernetes-nod (k3s v1.33.6 i privilegierad container, godkänns i bygget), en server och agenter, appar,
+  avbilder utan internet i labbet, fönster och ritytan, paketflöde genom VXLAN och NodePort, mall, CLI och MCP.
+  Begränsningar: en server per kluster, ingen egen YAML, Ingress eller lagring, bara samma dator i delade labb,
+  inget eget nodfel i feltestet (dra ur kabeln). Riktigt test (tests/real_kubernetes.rs) gick igenom med Podman
+  på kärna 6.8 och 7.0; Docker och flytten av poddar vid nodfel är inte provade.

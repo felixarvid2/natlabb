@@ -15,13 +15,17 @@ use crate::control::{self, Edit};
 use crate::i18n::{tr, trf, trl};
 use crate::model::{Node, NodeId, NodeKind, Topology};
 
+mod acl;
 mod config;
 pub mod ifname;
+mod routemap;
 mod running;
 mod show;
+mod switching;
 pub mod table;
 #[cfg(test)]
 mod tests;
+mod tunnel;
 
 pub(crate) use config::vlan_list;
 pub use running::running_config;
@@ -114,6 +118,10 @@ pub enum Mode {
     /// Ett gränssnitt, med Nätlabbs namn (`eth0`, `eth0.10`, `bond3`).
     If(String),
     Vlan(u16),
+    /// `interface vlan N` på en switch.
+    Svi(u16),
+    /// En rad i en route-map: (namn, sekvensnummer).
+    RouteMap(String, u16),
     Ospf,
     Bgp(u32),
     Rip,
@@ -121,6 +129,8 @@ pub enum Mode {
     Dhcp(String),
     Vrf(String),
     Line,
+    /// En access-listas namn, och om den är extended.
+    Acl(String, bool),
 }
 
 impl Mode {
@@ -131,12 +141,15 @@ impl Mode {
             Mode::Config => mode::CONFIG,
             Mode::If(_) => mode::IF,
             Mode::Vlan(_) => mode::VLAN,
+            Mode::Svi(_) => mode::SVI,
+            Mode::RouteMap(..) => mode::RMAP,
             Mode::Ospf => mode::OSPF,
             Mode::Bgp(_) => mode::BGP,
             Mode::Rip => mode::RIP,
             Mode::Dhcp(_) => mode::DHCP,
             Mode::Vrf(_) => mode::VRF,
             Mode::Line => mode::LINE,
+            Mode::Acl(..) => mode::ACL,
         }
     }
 
@@ -153,10 +166,14 @@ impl Mode {
             Mode::If(n) if n.contains('.') => "(config-subif)#",
             Mode::If(_) => "(config-if)#",
             Mode::Vlan(_) => "(config-vlan)#",
+            Mode::Svi(_) => "(config-if)#",
+            Mode::RouteMap(..) => "(config-route-map)#",
             Mode::Ospf | Mode::Bgp(_) | Mode::Rip => "(config-router)#",
             Mode::Dhcp(_) => "(dhcp-config)#",
             Mode::Vrf(_) => "(config-vrf)#",
             Mode::Line => "(config-line)#",
+            Mode::Acl(_, false) => "(config-std-nacl)#",
+            Mode::Acl(_, true) => "(config-ext-nacl)#",
         }
     }
 }
@@ -183,6 +200,8 @@ pub struct Session {
     pub(crate) excluded: BTreeSet<(Ipv4Addr, Ipv4Addr)>,
     /// Portspeglingar som saknar källa eller mål.
     pub(crate) mirrors: BTreeMap<u32, crate::model::Mirror>,
+    /// VRRP-grupper (nod, gränssnitt, nummer) som saknar adress än.
+    pub(crate) standby: BTreeMap<(String, String, u8), crate::vrrp::VrrpInstance>,
 }
 
 /// Det en kommandofunktion arbetar med.
@@ -488,6 +507,7 @@ impl Session {
             drafts: BTreeMap::new(),
             excluded: BTreeSet::new(),
             mirrors: BTreeMap::new(),
+            standby: BTreeMap::new(),
         }
     }
 
@@ -728,10 +748,9 @@ pub fn apply(t: &Topology, edits: &[Edit], note: &str) -> Result<(Topology, Stri
 /// Raden som den får visas: lösenord döljs.
 pub fn masked(line: &str) -> String {
     let mut words: Vec<&str> = line.split(' ').collect();
-    if let Some(i) = words
-        .iter()
-        .position(|w| w.len() >= 4 && "password".starts_with(w))
-        && i + 1 < words.len()
+    if let Some(i) = words.iter().position(|w| {
+        (w.len() >= 4 && "password".starts_with(w)) || *w == "shared-key" || *w == "authentication"
+    }) && i + 1 < words.len()
     {
         words.truncate(i + 1);
         words.push(tr("[dold]"));

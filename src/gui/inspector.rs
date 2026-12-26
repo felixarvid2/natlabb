@@ -11,6 +11,8 @@ use crate::azure::{self, Account, AzVm};
 use crate::balance;
 use crate::mstp::{Instance, Mstp};
 
+#[path = "inspector_acl.rs"]
+mod acl_ui;
 #[path = "inspector_live.rs"]
 mod live;
 use crate::bond::{self, BondMode};
@@ -30,6 +32,10 @@ mod pppoe;
 mod qos_ui;
 #[path = "inspector_routing.rs"]
 mod routing;
+#[path = "inspector_sr.rs"]
+mod sr_ui;
+#[path = "inspector_tunnel.rs"]
+mod tunnel;
 #[path = "inspector_vrrp.rs"]
 mod vrrp;
 #[path = "inspector_wan.rs"]
@@ -61,6 +67,8 @@ pub struct InspectorInfo<'a> {
     pub reads: &'a HashMap<String, ReadOut>,
     /// Labbets nyckel, som namnger sparade data utan `data_id`.
     pub data_lab: &'a str,
+    /// Kubernetes-klustrens status i det byggda nätet.
+    pub k8s: &'a HashMap<String, Result<crate::k8s::Status, String>>,
 }
 
 /// Läget för VM:ar och nedladdningar.
@@ -163,6 +171,8 @@ pub enum InspectorAction {
         every_ms: u64,
     },
     /// Öppna kabeln eller gränssnittet i Wireshark.
+    /// Öppnar fönstret Kubernetes.
+    OpenKubernetes,
     OpenWireshark {
         link: LinkId,
         node: Option<NodeId>,
@@ -173,6 +183,9 @@ pub enum InspectorAction {
         node: Option<NodeId>,
     },
 }
+
+#[path = "inspector_k8s.rs"]
+mod k8s_section;
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -852,8 +865,10 @@ fn node_view(
                 trf(format!("Namnet är längre än {MAX_IFNAME} tecken.")),
             );
         }
-
-        if kind == NodeKind::Container {
+    }
+    k8s_section::section(ui, topo, id, info, actions);
+    if let Some(n) = topo.node_mut(id) {
+        if kind == NodeKind::Container && n.container.k8s.is_none() {
             live::container_section(ui, n, id, info, actions);
         }
 
@@ -1024,7 +1039,9 @@ fn node_view(
             );
             vrrp::settings(ui, n, id, &ospf_ifaces);
             wan_ui::settings(ui, n, id, &ospf_ifaces);
+            acl_ui::settings(ui, n, id, &ospf_ifaces);
             pppoe::settings(ui, n, id, &ospf_ifaces);
+            tunnel::settings(ui, n, id, &ospf_ifaces);
             wifi::settings(ui, n, id);
             nat64_ui::settings(ui, n, id);
 
@@ -1157,6 +1174,7 @@ fn node_view(
                 info,
                 actions,
             );
+            super::inspector_switch::vlan_name_fields(ui, n);
             super::inspector_switch::snooping_fields(ui, n, &switch_ports, &snoop_suggestion, info, actions);
             mcast_ui::switch_fields(ui, n, &switch_ports, info, actions);
             ui.add_space(6.0);
@@ -1219,10 +1237,12 @@ fn node_view(
     vrrp::live_section(ui, topo, id, info, actions);
     wan_ui::live_section(ui, topo, id, info, actions);
     pppoe::live_section(ui, topo, id, info, actions);
+    tunnel::live_section(ui, topo, id, info, actions);
     nat64_ui::live_section(ui, topo, id, info, actions);
     wifi::live_section(ui, topo, id, info, actions);
     live::nat_section(ui, topo, id, info, actions);
     live::firewall_live_section(ui, topo, id, info, actions);
+    acl_ui::live_section(ui, topo, id, info, actions);
     live::stp_section(ui, topo, id, info, actions);
     live::lldp_section(ui, topo, id, info, actions);
     live::mac_section(ui, topo, id, info, actions);
@@ -2846,6 +2866,7 @@ mod tests {
                         manual: true,
                     },
                     reads: &reads,
+                    k8s: &Default::default(),
                     data_lab: "lab",
                 };
                 let texts = drawn(&mut |ui| {

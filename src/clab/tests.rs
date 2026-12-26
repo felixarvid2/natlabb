@@ -54,12 +54,14 @@ fn drawing() -> Topology {
     let l = t.link_mut(l).unwrap();
     l.a.iface.vlans = vec![
         SubIface {
+            down: false,
             vid: 10,
             addrs: vec!["10.0.10.1/24".into()],
             mtu: Some(1300),
             vrf: String::new(),
         },
         SubIface {
+            down: false,
             vid: 20,
             addrs: vec!["10.0.20.1/24".into(), "fd00:20::1/64".into()],
             mtu: None,

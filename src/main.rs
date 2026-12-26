@@ -89,6 +89,17 @@ enum Command {
         #[arg(long = "ut", short = 'o', value_name = "UTFIL")]
         out: Option<PathBuf>,
     },
+    /// Läser ett byggt Kubernetes-kluster, t.ex. `natlabb kubectl FIL k3s -- get pods -A`.
+    /// Bara läsande kommandon; ändra klustret i serverns konsol. Kräver root.
+    Kubectl {
+        /// Labbfilen.
+        file: PathBuf,
+        /// Klustrets namn (oftast `k3s`).
+        cluster: String,
+        /// Argumenten till kubectl, efter `--`.
+        #[arg(last = true, required = true)]
+        args: Vec<String>,
+    },
     /// Filer och brev som filservrar och e-postservrar har sparat (kräver root).
     Data {
         #[command(subcommand)]
@@ -388,6 +399,31 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Trafikgeneratorn: webb, samtal, video, nedladdningar, DNS och säkerhetskopiering
+    /// samtidigt mellan enheterna i det byggda nätet, med takt, svarstid, förlust,
+    /// jitter och samtalskvalitet per ström (kräver root).
+    Trafik {
+        file: PathBuf,
+        /// kontor, skola, hemma eller eget (filens strömmar). Utan: det som sparats i filen,
+        /// annars kontor.
+        #[arg(long = "profil", value_parser = ["kontor", "skola", "hemma", "eget"])]
+        profile: Option<String>,
+        /// lag, normal eller hog.
+        #[arg(long = "intensitet", value_parser = ["lag", "normal", "hog"])]
+        intensity: Option<String>,
+        /// Sekunder (3-3600).
+        #[arg(long = "tid", default_value_t = 30)]
+        seconds: u32,
+        /// Skriv resultatet som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Intern: trafikgeneratorns mottagare i en enhets namnrymd.
+    #[command(hide = true, name = "trafik-svar")]
+    TrafikSvar,
+    /// Intern: trafikgeneratorns klient i en enhets namnrymd.
+    #[command(hide = true, name = "trafik-klient")]
+    TrafikKlient,
     /// Intern: skapar eller tar bort ett simulerat radiokort.
     #[command(hide = true, name = "wifi-radio")]
     WifiRadio { args: Vec<String> },
@@ -904,6 +940,24 @@ mod natlabb_cli {
         )
     }
 
+    fn kubectl(file: &std::path::Path, cluster: &str, args: Vec<String>) -> anyhow::Result<()> {
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb kubectl FIL KLUSTER -- get pods");
+        }
+        let t = Topology::load(file)?;
+        let Some(server) = natlabb::k8s::server(&t, cluster) else {
+            bail!("Klustret {cluster} har ingen server.");
+        };
+        let argv = natlabb::k8s::kubectl_argv(server.container.engine, server.container_name(), &args);
+        if natlabb::allow::check(&argv).is_err() {
+            bail!(
+                "Bara läsande kubectl (get, describe, logs, top, explain) går härifrån. Ändra klustret i serverns konsol."
+            );
+        }
+        print!("{}", local_run(&argv)?);
+        Ok(())
+    }
+
     fn container(cmd: ContainerCmd) -> anyhow::Result<()> {
         use natlabb::model::Engine;
         match cmd {
@@ -1332,6 +1386,7 @@ mod natlabb_cli {
             Command::Azure { cmd } => azure(cmd),
             Command::Container { cmd } => container(cmd),
             Command::Data { cmd } => data(cmd),
+            Command::Kubectl { file, cluster, args } => kubectl(&file, &cluster, args),
             Command::Routes { file, device } => routes(&file, &device),
             Command::Mac { file, switch } => mac(&file, &switch),
             Command::PortReset { file, switch, iface } => port_reset(&file, &switch, &iface),
@@ -1613,6 +1668,15 @@ mod natlabb_cli {
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::TrafikSvar => natlabb::trafik::agent::server_main(),
+            Command::TrafikKlient => natlabb::trafik::agent::client_main(),
+            Command::Trafik {
+                file,
+                profile,
+                intensity,
+                seconds,
+                json,
+            } => trafik(&file, profile.as_deref(), intensity.as_deref(), seconds, json),
             Command::Multicast {
                 file,
                 from,
@@ -1659,6 +1723,82 @@ mod natlabb_cli {
 
     extern "C" fn interrupted(_: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn trafik(
+        file: &std::path::Path,
+        profile: Option<&str>,
+        intensity: Option<&str>,
+        seconds: u32,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        use natlabb::trafik::{self, Intensity, Profile, profile::generate, run};
+        let t = load_checked(file)?;
+        only_here(&t, "Trafikgeneratorn")?;
+        let mut traffic = t.traffic.clone();
+        if let Some(i) = intensity {
+            traffic.intensity = match i {
+                "lag" => Intensity::Lag,
+                "hog" => Intensity::Hog,
+                _ => Intensity::Normal,
+            };
+        }
+        // Utan strömmar i filen och utan val: kontor.
+        let chosen = profile.and_then(|p| Profile::ALL.into_iter().find(|x| x.id() == p));
+        let chosen = chosen.or_else(|| traffic.streams.is_empty().then_some(Profile::Kontor));
+        match chosen {
+            Some(Profile::Eget) => traffic.profile = Profile::Eget,
+            Some(p) => {
+                traffic.profile = p;
+                traffic.streams = generate(&t, p, traffic.intensity).map_err(anyhow::Error::msg)?;
+            }
+            None => {}
+        }
+        for p in trafik::problems(&{
+            let mut c = t.clone();
+            c.traffic = traffic.clone();
+            c
+        }) {
+            say_err!("{}", trl(&p));
+        }
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb trafik FIL --profil kontor");
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: hanteraren sätter bara en atomär flagga.
+            unsafe {
+                libc::signal(signal, interrupted as *const () as libc::sighandler_t);
+            }
+        }
+        let r = run::run(
+            &natlabb::speedtest::run_local,
+            &run::run_lines_local,
+            &t,
+            &traffic,
+            seconds,
+            &INTERRUPTED,
+            &mut |r| {
+                if !json && r.seconds % 5 == 0 {
+                    say_err!(
+                        "{}",
+                        trf(format!(
+                            "{} s: {} mäts",
+                            r.seconds,
+                            run::rate(r.streams.iter().map(|s| s.now_kbit).sum())
+                        ))
+                    );
+                }
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        } else {
+            for line in r.lines() {
+                println!("{}", trl(&line));
+            }
+        }
+        Ok(())
     }
 
     fn faulttest(

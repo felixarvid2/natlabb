@@ -53,6 +53,7 @@ impl App {
         if self.applied.is_none() || self.running.is_some() {
             return;
         }
+        self.traffic.stop();
         if self.exec_alive() {
             self.teardown_now();
         } else {
@@ -64,6 +65,7 @@ impl App {
     /// Byggtillståndet hör till körsättet. En simulering får varken riva
     /// datorns nät eller bli utgångspunkt för nästa riktiga ändringsplan.
     pub(super) fn change_backend(&mut self, next: Backend) {
+        self.traffic.stop();
         self.kill_jobs();
         self.exec = None;
         if next == Backend::DryRun {

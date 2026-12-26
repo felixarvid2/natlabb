@@ -1,8 +1,10 @@
 //! Policybaserad routing och två (eller flera) internetleverantörer.
 //!
 //! - **Regler** ([`PolicyRule`]) väljer nästa hopp efter källa, mål, protokoll,
-//!   port och inkommande gränssnitt: `ip rule` pekar på en egen tabell
-//!   (2000 och uppåt) med en standardrutt.
+//!   portar, DSCP och inkommande gränssnitt: `ip rule` pekar på en egen tabell
+//!   (2000 och uppåt) med en standardrutt. En regel kan också säga "vanlig
+//!   routing" eller "kasta". Räknare, DSCP-märkning och kastreglerna finns i
+//!   [`policy`], som också följer en regels nästa hopp.
 //! - **Internetlänkar** ([`Wan`]) har en tabell var (3000 och uppåt). Ett fast
 //!   skript i routerns namnrymd pingar ett mål genom varje länk (IPv4 och IPv6
 //!   var för sig) och väljer
@@ -21,12 +23,16 @@
 //!     log         bytena
 //! ```
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::frr::iface_name_ok;
 use crate::model::{Node, NodeId, Topology};
+
+pub mod policy;
+pub mod routemap;
 
 pub const RUN_DIR: &str = "/run/natlabb/wan";
 pub const WATCH_NAME: &str = "natlabb-wan-watch";
@@ -40,6 +46,8 @@ pub const UPLINK_TABLE: u32 = 3000;
 /// Högsta antalet länkar respektive regler.
 pub const MAX_UPLINKS: usize = 8;
 pub const MAX_RULES: usize = 64;
+/// Antalet regeltabeller: reglerna och det route-maps blir.
+pub const MAX_TABLES: u32 = 256;
 
 /// Prioriteterna i `ip rule`.
 pub const PRIO_MAIN: u32 = 1900;
@@ -126,9 +134,41 @@ impl Default for Wan {
     }
 }
 
+/// Vad en regel gör med trafiken den träffar.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleAction {
+    /// Skicka till nästa hopp (länken eller adressen).
+    #[default]
+    Nexthop,
+    /// Undantag: vanlig routing, inga senare regler.
+    Ordinary,
+    /// Kasta paketen.
+    Drop,
+}
+
+impl RuleAction {
+    pub const ALL: [RuleAction; 3] = [RuleAction::Nexthop, RuleAction::Ordinary, RuleAction::Drop];
+
+    fn is_default(&self) -> bool {
+        *self == RuleAction::Nexthop
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RuleAction::Nexthop => "nästa hopp",
+            RuleAction::Ordinary => "vanlig routing",
+            RuleAction::Drop => "kasta",
+        }
+    }
+}
+
 /// En regel som väljer nästa hopp för viss trafik. Tomma fält matchar allt.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PolicyRule {
+    /// Eget namn på regeln.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Källnät, t.ex. `10.1.0.0/24` eller en adress.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub src: String,
@@ -140,6 +180,17 @@ pub struct PolicyRule {
     /// Målporten för tcp och udp (0 = alla).
     #[serde(default, skip_serializing_if = "is_zero16")]
     pub port: u16,
+    /// Sista målporten i ett intervall (0 = bara `port`).
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub port_to: u16,
+    /// Källporten för tcp och udp (0 = alla).
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub sport: u16,
+    #[serde(default, skip_serializing_if = "is_zero16")]
+    pub sport_to: u16,
+    /// DSCP-värdet (0-63) paketet ska ha.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dscp: Option<u8>,
     /// Gränssnittet paketet kom in på.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub iif: String,
@@ -149,11 +200,44 @@ pub struct PolicyRule {
     /// Eller en egen nästa hopp-adress.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub via: String,
+    #[serde(default, skip_serializing_if = "RuleAction::is_default")]
+    pub action: RuleAction,
+    /// Prova nästa hopp-adressen och låt regeln vila när den inte svarar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub track: bool,
+    /// Avstängda regler byggs inte.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub enabled: bool,
+}
+
+impl Default for PolicyRule {
+    fn default() -> Self {
+        PolicyRule {
+            name: String::new(),
+            src: String::new(),
+            dst: String::new(),
+            proto: String::new(),
+            port: 0,
+            port_to: 0,
+            sport: 0,
+            sport_to: 0,
+            dscp: None,
+            iif: String::new(),
+            uplink: String::new(),
+            via: String::new(),
+            action: RuleAction::Nexthop,
+            track: false,
+            enabled: true,
+        }
+    }
 }
 
 /// Har noden internetlänkar eller regler?
 pub fn enabled(n: &Node) -> bool {
-    n.creates_netns() && (n.ns.wan.as_ref().is_some_and(|w| !w.uplinks.is_empty()) || !n.ns.policy.is_empty())
+    n.creates_netns()
+        && (n.ns.wan.as_ref().is_some_and(|w| !w.uplinks.is_empty())
+            || !n.ns.policy.is_empty()
+            || !n.ns.ip_policy.is_empty())
 }
 
 /// Internetlänkarna som går att bygga (namn och gateway giltiga).
@@ -212,22 +296,91 @@ fn within(net: (IpAddr, u8), ip: IpAddr) -> bool {
 
 /// En regel för en adressfamilj, färdig att bygga.
 pub struct Built<'a> {
-    pub rule: &'a PolicyRule,
+    pub rule: Cow<'a, PolicyRule>,
+    /// Regelns plats i listan, från 0 (`None` för en route-map).
+    pub nr: Option<usize>,
+    /// Route-mapens rad.
+    pub map: Option<routemap::Entry>,
+    /// Prioriteten i `ip rule`.
+    pub prio: u32,
     /// Tabellen (2000 och uppåt).
     pub table: u32,
     pub v6: bool,
+    /// Nästa hopp; tomt för "vanlig routing" och "kasta".
     pub via: String,
     /// Länken, när regeln pekar på en.
     pub uplink: Option<&'a Uplink>,
 }
 
-/// Reglerna som går att bygga. En regel mot en länk utan adresser i källa och
-/// mål gäller båda familjerna som länken har.
+impl Built<'_> {
+    /// Vad regeln heter i utskrifter: `3` eller `route-map NAMN 10`.
+    pub fn label(&self) -> String {
+        match &self.map {
+            Some(e) => format!("route-map {} {}", e.map, e.seq),
+            None => (self.nr.unwrap_or(0) + 1).to_string(),
+        }
+    }
+
+    /// Går nästa hopp före en mer specifik rutt?
+    pub fn overrides(&self) -> bool {
+        matches!(&self.map, Some(e) if e.kind == routemap::Kind::NextHop)
+    }
+
+    /// Prioriteten raden hoppar till (en `deny` i en åtkomstlista).
+    pub fn skip_to(&self) -> Option<u32> {
+        match self.map.as_ref()?.kind {
+            routemap::Kind::Skip(to) => Some(to),
+            _ => None,
+        }
+    }
+}
+
+/// Route-mapens rader som byggda regler.
+fn built_maps<'a>(n: &Node) -> Vec<Built<'a>> {
+    routemap::expand(n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let action = match e.kind {
+                routemap::Kind::NextHop | routemap::Kind::DefaultHop => RuleAction::Nexthop,
+                routemap::Kind::Drop => RuleAction::Drop,
+                _ => RuleAction::Ordinary,
+            };
+            let rule = PolicyRule {
+                src: e.cond.src.clone(),
+                dst: e.cond.dst.clone(),
+                proto: e.cond.proto.clone(),
+                sport: e.cond.sport.0,
+                sport_to: e.cond.sport.1,
+                port: e.cond.dport.0,
+                port_to: e.cond.dport.1,
+                dscp: e.dscp,
+                iif: e.iface.clone(),
+                via: e.via.clone(),
+                action,
+                ..PolicyRule::default()
+            };
+            Built {
+                rule: Cow::Owned(rule),
+                nr: None,
+                prio: e.prio,
+                table: POLICY_TABLE + (MAX_RULES + i) as u32,
+                v6: false,
+                via: e.via.clone(),
+                uplink: None,
+                map: Some(e),
+            }
+        })
+        .collect()
+}
+
+/// Reglerna som går att bygga. En regel utan adresser i källa och mål (och mot
+/// en länk eller utan nästa hopp) gäller båda familjerna.
 pub fn built_rules(n: &Node) -> Vec<Built<'_>> {
     let links = uplinks(n);
-    let mut out = Vec::new();
+    let mut out = built_maps(n);
     for (i, r) in n.ns.policy.iter().take(MAX_RULES).enumerate() {
-        if rule_error(r).is_some() {
+        if !r.enabled || rule_error(r).is_some() {
             continue;
         }
         let (Some(src), Some(dst)) = (prefix(&r.src), prefix(&r.dst)) else {
@@ -240,6 +393,7 @@ pub fn built_rules(n: &Node) -> Vec<Built<'_>> {
                 continue;
             }
             let via = match link {
+                _ if r.action != RuleAction::Nexthop => Some(String::new()),
                 Some(u) if six => v6(&u.gateway6).map(|a| a.to_string()),
                 Some(u) => v4(&u.gateway).map(|a| a.to_string()),
                 None if r.uplink.trim().is_empty() => r
@@ -253,11 +407,14 @@ pub fn built_rules(n: &Node) -> Vec<Built<'_>> {
             };
             if let Some(via) = via {
                 out.push(Built {
-                    rule: r,
+                    rule: Cow::Borrowed(r),
+                    nr: Some(i),
+                    map: None,
+                    prio: PRIO_POLICY + i as u32,
                     table: POLICY_TABLE + i as u32,
                     v6: six,
                     via,
-                    uplink: link,
+                    uplink: link.filter(|_| r.action == RuleAction::Nexthop),
                 });
             }
         }
@@ -279,11 +436,25 @@ fn rule_error(r: &PolicyRule) -> Option<String> {
     if !matches!(r.proto.as_str(), "" | "tcp" | "udp" | "icmp") {
         return Some("protokollet ska vara tcp, udp, icmp eller tomt".into());
     }
-    if r.port != 0 && !matches!(r.proto.as_str(), "tcp" | "udp") {
+    if (r.port != 0 || r.sport != 0) && !matches!(r.proto.as_str(), "tcp" | "udp") {
         return Some("en port kräver protokollet tcp eller udp".into());
+    }
+    for (first, last) in [(r.port, r.port_to), (r.sport, r.sport_to)] {
+        if last != 0 && (first == 0 || last < first) {
+            return Some("ett portintervall går från en lägre port till en högre".into());
+        }
+    }
+    if r.dscp.is_some_and(|d| d > 63) {
+        return Some("DSCP är ett tal från 0 till 63".into());
     }
     if !r.iif.trim().is_empty() && !iface_name_ok(r.iif.trim()) {
         return Some("det inkommande gränssnittet har ett ogiltigt namn".into());
+    }
+    if r.action != RuleAction::Nexthop {
+        return None;
+    }
+    if r.track && !r.uplink.trim().is_empty() {
+        return Some("länkarna provas redan, spårning gäller en egen nästa hopp-adress".into());
     }
     match (r.uplink.trim().is_empty(), r.via.trim().is_empty()) {
         (true, true) => Some("välj en internetlänk eller en nästa hopp-adress".into()),
@@ -293,24 +464,6 @@ fn rule_error(r: &PolicyRule) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// Regeln (utan port och protokoll, som vägspårningen inte har) som gäller för
-/// ett paket, och dess nästa hopp.
-pub fn matching(n: &Node, src: Option<IpAddr>, dst: IpAddr, iif: &str) -> Option<(IpAddr, u32)> {
-    built_rules(n)
-        .into_iter()
-        .filter(|b| b.v6 == dst.is_ipv6() && b.rule.port == 0 && matches!(b.rule.proto.as_str(), "" | "icmp"))
-        .filter(|b| b.rule.iif.trim().is_empty() || b.rule.iif.trim() == iif)
-        .filter(|b| match prefix(&b.rule.src) {
-            Some(Some(net)) => src.is_some_and(|s| within(net, s)),
-            _ => true,
-        })
-        .find(|b| match prefix(&b.rule.dst) {
-            Some(Some(net)) => within(net, dst),
-            _ => true,
-        })
-        .and_then(|b| Some((b.via.parse().ok()?, b.table)))
 }
 
 // ------------------------------------------------------------------ kärnan
@@ -427,7 +580,10 @@ pub fn plan_argv(n: &Node, addrs: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<Strin
     }
     let six_on = !n.ns.disable_ipv6;
     let links = uplinks(n);
-    let rules: Vec<Built<'_>> = built_rules(n).into_iter().filter(|b| six_on || !b.v6).collect();
+    let rules: Vec<Built<'_>> = built_rules(n)
+        .into_iter()
+        .filter(|b| (six_on || !b.v6) && (b.rule.action != RuleAction::Drop || b.map.is_some()))
+        .collect();
     let families: Vec<bool> = [false, true]
         .into_iter()
         .filter(|&six| {
@@ -524,38 +680,41 @@ pub fn plan_argv(n: &Node, addrs: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<Strin
         }
     }
     for b in &rules {
-        let table = b.table.to_string();
-        let prio = (PRIO_POLICY + b.table - POLICY_TABLE).to_string();
-        let mut route = ip(b.v6, &["route", "add", "default", "via", &b.via]);
-        if let Some(u) = b.uplink {
-            route.extend(words(&["dev", u.iface.trim()]));
-        }
-        route.extend(words(&["table", &table]));
-        out.push(route);
-        let mut rule = ip(b.v6, &["rule", "add", "priority", &prio]);
-        let r = b.rule;
-        for (key, value) in [
-            ("from", r.src.trim()),
-            ("to", r.dst.trim()),
-            ("iif", r.iif.trim()),
-        ] {
-            if !value.is_empty() {
-                rule.extend(words(&[key, value]));
+        let table = match b.rule.action {
+            RuleAction::Nexthop => b.table.to_string(),
+            _ => "main".into(),
+        };
+        let prio = b.prio.to_string();
+        if b.rule.action == RuleAction::Nexthop {
+            let mut route = ip(b.v6, &["route", "add", "default", "via", &b.via]);
+            if let Some(u) = b.uplink {
+                route.extend(words(&["dev", u.iface.trim()]));
             }
+            route.extend(words(&["table", &table]));
+            out.push(route);
         }
-        if !r.proto.is_empty() {
-            let proto = if b.v6 && r.proto == "icmp" {
-                "ipv6-icmp"
-            } else {
-                &r.proto
-            };
-            rule.extend(words(&["ipproto", proto]));
+        let mut rule = ip(b.v6, &["rule", "add", "priority", &prio]);
+        rule.extend(policy::selector(&b.rule, b.v6));
+        // `set ip default next-hop`: rutterna i huvudtabellen går före.
+        if b.map
+            .as_ref()
+            .is_some_and(|e| e.kind == routemap::Kind::DefaultHop)
+        {
+            let mut main = rule.clone();
+            main.extend(words(&["table", "main", "suppress_prefixlength", "0"]));
+            out.push(main);
         }
-        if r.port != 0 {
-            rule.extend(words(&["dport", &r.port.to_string()]));
+        match b.skip_to() {
+            Some(to) => rule.extend(words(&["goto", &to.to_string()])),
+            None => rule.extend(words(&["table", &table])),
         }
-        rule.extend(words(&["table", &table]));
         out.push(rule);
+    }
+    // Hoppen behöver något att landa på efter den sista klausulen.
+    if let Some(end) = rules.iter().filter_map(Built::skip_to).max()
+        && !rules.iter().any(|b| b.prio >= end && b.map.is_some())
+    {
+        out.push(ip(false, &["rule", "add", "priority", &end.to_string(), "nop"]));
     }
     for &six in &families {
         out.extend(default_route(n, six));
@@ -580,7 +739,8 @@ pub fn dir_ok(d: &str) -> bool {
 /// Vakten: `$1` katalogen, `$2` sekunder mellan proven, `$3` missar innan
 /// nere, `$4` svar innan uppe, `$5` `failover` eller `balance`, sedan en länk
 /// per argument:
-/// `gränssnitt,gateway,gateway6,märke,mål,mål6,vikt,tabeller,tabeller6`.
+/// `gränssnitt,gateway,gateway6,märke,mål,mål6,vikt,tabeller,tabeller6`, och
+/// reglernas spårade nästa hopp som `hop,adress,tabeller`.
 pub fn watch_script() -> &'static str {
     r#"#!/bin/sh
 # Nätlabb: provar internetlänkarna och väljer standardrutten.
@@ -603,6 +763,16 @@ need_up="$4"
 mode="$5"
 shift 5
 echo $$ > "$d/watch.pid"
+# Reglernas spårade nästa hopp (hop,adress,tabeller) skiljs från länkarna.
+hops=""
+total=$#
+for a in "$@"; do
+    case "$a" in
+        hop,*) hops="$hops ${a#hop,}" ;;
+        *) set -- "$@" "$a" ;;
+    esac
+done
+shift "$total"
 # Delar upp en länk i variabler.
 parse() {
     r="$1"
@@ -627,7 +797,7 @@ route() {
         eval "s=\$s${v}_$i"
         [ "$s" = up ] && any=1
     done
-    hops=""
+    paths=""
     count=0
     i=0
     for u in "$@"; do
@@ -643,12 +813,12 @@ route() {
         if [ "$count" = 1 ]; then
             first="via $via dev $ifc"
         fi
-        hops="$hops nexthop via $via dev $ifc weight $weight"
+        paths="$paths nexthop via $via dev $ifc weight $weight"
         [ "$mode" = failover ] && break
     done
     [ "$count" -gt 0 ] || return 0
     if [ "$count" -gt 1 ]; then
-        ip -$v route replace default proto static $hops
+        ip -$v route replace default proto static $paths
     else
         ip -$v route replace default $first proto static
     fi
@@ -699,6 +869,36 @@ probe() {
     fi
     eval "s${v}_$i=$s; bad${v}_$i=$bad; good${v}_$i=$good"
 }
+# Ett prov av nästa hopp nummer $j: $1 adressen, $2 tabellerna.
+hop() {
+    f=4
+    case "$1" in *:*) f=6 ;; esac
+    eval "s=\$hs_$j; bad=\$hbad_$j; good=\$hgood_$j"
+    if ping -$f -n -q -c 1 -W 1 "$1" >/dev/null 2>&1; then
+        good=$((good + 1))
+        bad=0
+        if [ "$s" = down ] && [ "$good" -ge "$need_up" ]; then
+            s=up
+            changedh=1
+            echo "$(date +%T) nästa hopp $1 svarar igen" >> "$d/log"
+            for t in $(echo "$2" | tr ":" " "); do
+                ip -$f route replace default via "$1" table "$t"
+            done
+        fi
+    else
+        bad=$((bad + 1))
+        good=0
+        if [ "$s" = up ] && [ "$bad" -ge "$need_down" ]; then
+            s=down
+            changedh=1
+            echo "$(date +%T) nästa hopp $1 svarar inte" >> "$d/log"
+            for t in $(echo "$2" | tr ":" " "); do
+                ip -$f route del default table "$t" 2>/dev/null
+            done
+        fi
+    fi
+    eval "hs_$j=$s; hbad_$j=$bad; hgood_$j=$good"
+}
 publish() {
     : > "$d/state.new"
     i=0
@@ -709,12 +909,23 @@ publish() {
         [ -n "$target6" ] || b=-
         echo "$ifc $a $b" >> "$d/state.new"
     done
+    j=0
+    for h in $hops; do
+        j=$((j + 1))
+        eval "s=\$hs_$j"
+        echo "regel ${h#*,} $s" >> "$d/state.new"
+    done
     mv "$d/state.new" "$d/state"
 }
 i=0
 for u in "$@"; do
     i=$((i + 1))
     eval "s4_$i=up; bad4_$i=0; good4_$i=0; s6_$i=up; bad6_$i=0; good6_$i=0"
+done
+j=0
+for h in $hops; do
+    j=$((j + 1))
+    eval "hs_$j=up; hbad_$j=0; hgood_$j=0"
 done
 publish "$@"
 while :; do
@@ -729,7 +940,13 @@ while :; do
     done
     [ "$changed4" = 1 ] && route 4 "$@"
     [ "$changed6" = 1 ] && route 6 "$@"
-    if [ "$changed4$changed6" != 00 ]; then
+    changedh=0
+    j=0
+    for h in $hops; do
+        j=$((j + 1))
+        hop "${h%%,*}" "${h#*,}"
+    done
+    if [ "$changed4$changed6$changedh" != 000 ]; then
         publish "$@"
     fi
     sleep "$every"
@@ -779,9 +996,11 @@ fn script_argv(script: &str, name: &str, node: &str) -> Vec<String> {
 
 /// argv (körs i nodens namnrymd) som startar vakten. Tom utan länkar.
 pub fn watch_argv(n: &Node) -> Vec<String> {
-    let Some(w) = &n.ns.wan else { return Vec::new() };
+    let none = Wan::default();
+    let w = n.ns.wan.as_ref().unwrap_or(&none);
     let links = uplinks(n);
-    if links.is_empty() || !n.creates_netns() {
+    let hops = policy::tracked(n);
+    if (links.is_empty() && hops.is_empty()) || !n.creates_netns() {
         return Vec::new();
     }
     let or = |v: u8, default: u8, max: u8| if v == 0 { default } else { v.min(max) }.to_string();
@@ -823,21 +1042,33 @@ pub fn watch_argv(n: &Node) -> Vec<String> {
             tables(true),
         ));
     }
+    for (via, tables) in hops {
+        let tables: Vec<String> = tables.iter().map(u32::to_string).collect();
+        a.push(format!("hop,{via},{}", tables.join(":")));
+    }
     a
 }
 
-/// Stämmer ett länkargument till vakten? Används av `allow`.
+/// Regeltabeller med kolon mellan, eller inget.
+fn tables_ok(t: &str) -> bool {
+    t.is_empty()
+        || t.split(':').all(|x| {
+            x.parse::<u32>()
+                .is_ok_and(|n| (POLICY_TABLE..POLICY_TABLE + MAX_TABLES).contains(&n))
+        })
+}
+
+/// Stämmer ett länkargument eller ett spårat nästa hopp till vakten? Används av
+/// `allow`.
 pub fn link_arg_ok(s: &str) -> bool {
+    if let Some(hop) = s.strip_prefix("hop,") {
+        return hop
+            .split_once(',')
+            .is_some_and(|(via, t)| via.parse::<IpAddr>().is_ok() && !t.is_empty() && tables_ok(t));
+    }
     let parts: Vec<&str> = s.split(',').collect();
     let [ifc, gw, gw6, mark, target, target6, weight, tables, tables6] = parts.as_slice() else {
         return false;
-    };
-    let tables_ok = |t: &str| {
-        t.is_empty()
-            || t.split(':').all(|x| {
-                x.parse::<u32>()
-                    .is_ok_and(|n| (POLICY_TABLE..POLICY_TABLE + MAX_RULES as u32).contains(&n))
-            })
     };
     iface_name_ok(ifc)
         && gw.parse::<std::net::Ipv4Addr>().is_ok()
@@ -878,6 +1109,9 @@ pub struct UplinkState {
 pub struct Status {
     pub uplinks: Vec<UplinkState>,
     pub log: Vec<String>,
+    /// Spårade nästa hopp: regelns tabell och om adressen svarar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<(u32, bool)>,
 }
 
 pub fn parse_status(out: &str) -> Status {
@@ -905,6 +1139,17 @@ pub fn parse_status(out: &str) -> Status {
             .filter(|l| !l.is_empty())
             .map(String::from)
             .collect(),
+        rules: state
+            .lines()
+            .filter_map(|l| l.strip_prefix("regel "))
+            .filter_map(|l| l.split_once(' '))
+            .flat_map(|(tables, s)| {
+                tables
+                    .split(':')
+                    .filter_map(|t| Some((t.parse().ok()?, s == "up")))
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
     }
 }
 
@@ -914,7 +1159,10 @@ pub fn parse_status(out: &str) -> Status {
 pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
     let mut out = Vec::new();
     for n in &t.nodes {
-        let has = n.ns.wan.is_some() || !n.ns.policy.is_empty();
+        let has = n.ns.wan.is_some()
+            || !n.ns.policy.is_empty()
+            || !n.ns.route_maps.is_empty()
+            || !n.ns.ip_policy.is_empty();
         if !has {
             continue;
         }
@@ -1082,6 +1330,8 @@ pub fn problems(t: &Topology) -> Vec<(bool, NodeId, String)> {
                 );
             }
         }
+        policy::problems(n, &ifaces, &mut push);
+        routemap::problems(n, &ifaces, &mut push);
     }
     out
 }

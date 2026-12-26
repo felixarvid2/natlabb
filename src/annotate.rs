@@ -670,6 +670,12 @@ fn classify(c: &mut Cmd, st: &mut St, mark: Option<&str>) -> Info {
             i.effect = Effect::Create;
             i.undo = Some(s(&["rm", "-rf", dir]));
         }
+        ["sh", "-c", script, ..] if *script == crate::dns::search_script() => {
+            // Filen tas bort tillsammans med resten av resolv.conf.
+            let path = crate::dns::resolv_path(a.get(4).copied().unwrap_or(""));
+            i.res = Some(Resource::new(ResKind::File, &path, None));
+            i.effect = Effect::Create;
+        }
         ["sh", "-c", script, ..] if *script == crate::dns::resolv_script() => {
             // Skriptet skriver nodens egen resolv.conf under /etc/netns.
             let node = a.get(4).copied().unwrap_or("");

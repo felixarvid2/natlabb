@@ -49,8 +49,9 @@ use crate::vrf::{self, VrfRouting};
 /// Mappen för nodernas FRR-kataloger.
 pub const RUN_DIR: &str = "/run/natlabb/frr";
 /// Demonerna Nätlabb får starta. `zebra` måste stå först.
-pub const DAEMONS: [&str; 10] = [
-    "zebra", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd",
+pub const DAEMONS: [&str; 13] = [
+    "zebra", "nhrpd", "bfdd", "ospfd", "ospf6d", "bgpd", "ripd", "ripngd", "isisd", "pimd", "ldpd", "pathd",
+    "staticd",
 ];
 /// `$0` i skriptet som skriver konfigurationen, så att `allow` känner igen det.
 pub const SETUP_NAME: &str = "natlabb-frr";
@@ -325,9 +326,9 @@ pub fn area_of(s: &str) -> Option<Ipv4Addr> {
     s.parse().ok()
 }
 
-/// Kör noden någon routingdemon?
+/// Kör noden någon routingdemon (även `nhrpd` för DMVPN)?
 pub fn enabled(n: &Node) -> bool {
-    n.creates_netns() && !n.ns.routing.is_empty()
+    n.creates_netns() && (!n.ns.routing.is_empty() || n.ns.dmvpn.is_some())
 }
 
 /// Nodens gränssnitt (även VLAN-undergränssnitt) med sina adresser.
@@ -343,6 +344,7 @@ pub fn interfaces(t: &Topology, n: &Node) -> Vec<(String, Vec<String>)> {
             out.push((sub.name(&p.ifname), sub.addrs.clone()));
         }
     }
+    out.extend(crate::gre::tunnel_ifaces(n));
     out
 }
 
@@ -413,7 +415,7 @@ pub fn iface_name_ok(s: &str) -> bool {
 }
 
 /// Nodens namn utan tecken som FRR inte tar som `hostname`.
-fn host_name(name: &str) -> String {
+pub(crate) fn host_name(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect()
@@ -467,6 +469,9 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
             continue;
         }
         out.push_str(&format!("interface {name}\n ip ospf area {area}\n"));
+        if let Some(kind) = crate::gre::ospf_network(n, name) {
+            out.push_str(&format!(" ip ospf network {kind}\n"));
+        }
         if i.cost > 0 {
             out.push_str(&format!(" ip ospf cost {}\n", i.cost));
         }
@@ -497,6 +502,14 @@ fn ospf_instance(t: &Topology, n: &Node, o: &Ospf, vrf: &str) -> String {
     // Kundens routrar i VRF:en får de andra platsernas nät från BGP.
     if !vrf.is_empty() && crate::mpls::exports(n, vrf) {
         out.push_str(" redistribute bgp\n");
+    }
+    if vrf.is_empty() {
+        let area = o.ifaces.iter().find_map(|i| area_of(&i.area));
+        out.push_str(&crate::sr::ospf_lines(
+            t,
+            n,
+            area.unwrap_or(Ipv4Addr::UNSPECIFIED),
+        ));
     }
     out.push_str("exit\n");
     out
@@ -755,6 +768,9 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     );
     zebra.push_str(&crate::evpn_gw::zebra_conf(t, n));
     let mut out = vec![("zebra", zebra)];
+    if let Some(conf) = crate::dmvpn::nhrpd_conf(t, n) {
+        out.push(("nhrpd", conf));
+    }
     if let Some(conf) = crate::bfd::conf(n) {
         out.push(("bfdd", conf));
     }
@@ -775,7 +791,7 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if instances.iter().any(|i| i.2.is_some()) {
         out.push(("bgpd", bgpd_conf(t, n)));
-    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n).or_else(|| crate::mpls::bgpd_conf(n)) {
+    } else if let Some(conf) = crate::evpn::bgpd_conf(t, n).or_else(|| crate::mpls::bgpd_conf(t, n)) {
         out.push(("bgpd", conf));
     }
     if let Some(r) = &n.ns.routing.rip {
@@ -795,6 +811,12 @@ pub fn configs(t: &Topology, n: &Node) -> Vec<(&'static str, String)> {
     }
     if let Some(conf) = crate::mpls::ldpd_conf(t, n) {
         out.push(("ldpd", conf));
+    }
+    if let Some(conf) = crate::sr::pathd_conf(t, n) {
+        out.push(("pathd", conf));
+    }
+    if let Some(conf) = crate::sr::staticd_conf(t, n) {
+        out.push(("staticd", conf));
     }
     out
 }
@@ -859,17 +881,17 @@ if [ ! -x "$bin/zebra" ]; then
     echo "Nätlabb: FRR är inte installerat, ingen dynamisk routing startas" | tee -a "$d/error.log" >&2
     exit 0
 fi
-# Saknas pimd startas resten ändå.
-if [ ! -x "$bin/pimd" ]; then
-    for x in "$@"; do
-        shift
-        if [ "$x" = pimd ]; then
-            echo "Nätlabb: pimd saknas, ingen PIM startas" | tee -a "$d/error.log" >&2
-        else
-            set -- "$@" "$x"
-        fi
-    done
-fi
+# Saknas pimd eller pathd startas resten ändå.
+for x in "$@"; do
+    shift
+    if [ "$x" = pimd ] && [ ! -x "$bin/pimd" ]; then
+        echo "Nätlabb: pimd saknas, ingen PIM startas" | tee -a "$d/error.log" >&2
+    elif [ "$x" = pathd ] && [ ! -x "$bin/pathd" ]; then
+        echo "Nätlabb: pathd saknas, ingen SR-policy startas" | tee -a "$d/error.log" >&2
+    else
+        set -- "$@" "$x"
+    fi
+done
 # Saknas en demon startas inte heller de andra.
 for x in "$@"; do
     if [ ! -x "$bin/$x" ]; then
@@ -877,6 +899,10 @@ for x in "$@"; do
         exit 0
     fi
 done
+# nhrpd före FRR 10 kan inte kontrollera något lösenord.
+if [ -f "$d/nhrpd.conf" ] && ! grep -q "nhrp authentication" "$bin/nhrpd"; then
+    sed -i "/nhrp authentication/d" "$d/nhrpd.conf"
+fi
 # Egen mountnamnrymd: det demonerna skriver i /run/frr och /var/tmp/frr
 # hamnar i nodens katalog och inte hos värdens FRR.
 exec unshare -m --propagation private sh -c '
@@ -887,6 +913,8 @@ shift 2
 for dir in /run/frr /var/tmp/frr; do
     if [ -d "$dir" ]; then mount --bind "$d/state" "$dir"; fi
 done
+# nhrpd lyssnar på charons vici. Datorns egen ska det inte nå.
+if [ -S /run/charon.vici ]; then mount --bind /dev/null /run/charon.vici; fi
 # Från FRR 10 går vissa inställningar genom mgmtd, som läser demonernas filer
 # ur /etc/frr (här nodens katalog).
 manager() {
@@ -894,6 +922,85 @@ manager() {
     mount --bind "$d" /etc/frr
     "$bin/mgmtd" -d -i "$d/mgmtd.pid" --vty_socket "$d" -P 0 --log "file:$d/mgmtd.log" </dev/null >>"$d/error.log" 2>&1
 }
+# nhrpd i FRR 8 svarar kärnan med adressen 0.0.0.0 när den frågar efter en
+# granne den saknar adress till, och i FRR 10 svarar den inte alls. Då når
+# noden aldrig den grannen igen. Lägg in den registrerade adressen i stället,
+# så länge nodens nhrpd kör.
+mend() {
+    trap "" HUP
+    n=0
+    until [ -s "$d/nhrpd.pid" ] || [ "$n" -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+    pid=$(cat "$d/nhrpd.pid")
+    while kill -0 "$pid" 2>/dev/null; do
+        ip -4 neigh show | while read -r addr _ dev state nbma _; do
+            case "$state $nbma" in
+                "lladdr 0.0.0.0"|INCOMPLETE*|FAILED*) ;;
+                *) continue ;;
+            esac
+            VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip nhrp cache" | while read -r i _ proto real _; do
+                if [ "$proto $i" = "$addr $dev" ]; then
+                    ip neigh replace "$addr" lladdr "$real" dev "$dev" nud reachable || true
+                fi
+            done
+        done
+        sleep 2
+    done
+}
+# FRR 8.4 uppdaterar inte en SR-policy när vägen till dess första segment byts,
+# och en färgad BGP-rutt kan bli kvar som oåtkomlig. Ändras IGP:ns etiketter
+# och står de sedan stilla läggs policyerna om.
+srwatch() {
+    applied=
+    prev=
+    ticks=0
+    while sleep 2; do
+        pkill -0 -F "$d/pathd.pid" pathd 2>/dev/null || exit 0
+        now=$(ip -f mpls route show proto ospf; ip -f mpls route show proto isis)
+        # Även ett avbrott som slutar med samma etiketter räknas.
+        if [ "$now" != "$prev" ]; then applied=; fi
+        if [ -n "$now" ] && [ "$now" != "$applied" ] && [ "$now" = "$prev" ]; then
+            grep "^  policy color " "$d/pathd.conf" | while read -r _ _ color _ end; do
+                vtysh --vty_socket "$d" -c "configure terminal" -c segment-routing \
+                    -c traffic-eng -c "no policy color $color endpoint $end" || true
+            done
+            sleep 1
+            # En rad i taget: FRR 10:s pathd kraschar om en ny policy och dess
+            # namn kommer i samma ändring, som med `vtysh -f`.
+            set -- -c "configure terminal"
+            while IFS= read -r line; do
+                set -- "$@" -c "$line"
+            done < "$d/pathd.conf"
+            vtysh --vty_socket "$d" "$@" || true
+            # FRR 10 låter en redan installerad färgad BGP-rutt gå förbi
+            # policyn. Sessionerna startas om så att den läggs in på nytt.
+            if [ -x "$bin/mgmtd" ] && grep -q "set sr-te color" "$d/bgpd.conf" 2>/dev/null; then
+                # Först när nätet har hunnit lägga sig: tidigare hjälper det inte.
+                sleep 15
+                vtysh --vty_socket "$d" -c "clear bgp *" || true
+            fi
+            applied=$now
+            ticks=0
+        elif [ "$now" = "$applied" ] && [ "$ticks" -lt 30 ]; then
+            # Är policyn nere följer inte den färgade rutten med när vägen ändras:
+            # zebra låter den stå som inaktiv, eller som inlagd fast kärnan har
+            # tagit bort den. Då startas sessionerna också om.
+            ticks=$((ticks + 1))
+            if [ $((ticks % 5)) = 0 ] && grep -q "set sr-te color" "$d/bgpd.conf" 2>/dev/null; then
+                state=
+                if [ "$ticks" = 5 ]; then
+                    state=$(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show sr-te policy detail")
+                fi
+                state="$state $(VTYSH_PAGER=cat vtysh --vty_socket "$d" -c "show ip route vrf all bgp")"
+                case "$state" in
+                    *"Status: Inactive"*|*" inactive"*) vtysh --vty_socket "$d" -c "clear bgp *" || true ;;
+                esac
+            fi
+        fi
+        prev=$now
+    done
+}
+# En gammal pid-fil får inte lura vakten.
+rm -f "$d/nhrpd.pid"
 for x in "$@"; do
     conf="-f $d/$x.conf"
     if ! "$bin/$x" --help 2>&1 | grep -q -e --config_file; then
@@ -905,6 +1012,14 @@ for x in "$@"; do
         manager
     fi
     "$bin/$x" -d $conf -i "$d/$x.pid" -z "$d/zserv.api" --vty_socket "$d" -P 0 --log "file:$d/$x.log" </dev/null >>"$d/error.log" 2>&1
+    # `exec`: annars håller sh kvar bygget genom sin kopia av utdatan.
+    if [ "$x" = nhrpd ]; then (exec </dev/null >/dev/null 2>&1; mend) & fi
+    if [ "$x" = pathd ]; then
+        [ -f "$d/srwatch.pid" ] && pkill -F "$d/srwatch.pid" sh 2>/dev/null
+        # exec, så att inget skalet sparar håller anroparens rör öppna.
+        (exec </dev/null >/dev/null 2>&1; srwatch) &
+        echo $! > "$d/srwatch.pid"
+    fi
 done
 ' frr "$d" "$bin" "$@"
 "#
@@ -931,6 +1046,11 @@ stop() {
         sleep 0.1
     done
 }
+# Vakten som lägger om SR-policyerna går före pathd.
+if [ -f "$d/srwatch.pid" ]; then
+    pkill -F "$d/srwatch.pid" sh || true
+    rm -f "$d/srwatch.pid"
+fi
 for f in "$d"/*.pid; do
     x="${f##*/}"
     x="${x%.pid}"
@@ -996,7 +1116,8 @@ pub fn setup_argv(t: &Topology, n: &Node) -> Vec<String> {
         .flat_map(|b| &b.neighbors)
         .any(|x| !x.password.is_empty())
         || n.ns.routing.isis.as_ref().is_some_and(|i| !i.password.is_empty())
-        || n.ns.routing.mpls.as_ref().is_some_and(|m| !m.password.is_empty());
+        || n.ns.routing.mpls.as_ref().is_some_and(|m| !m.password.is_empty())
+        || n.ns.dmvpn.as_ref().is_some_and(|d| !d.password.is_empty());
     let script_name = if secret { SECRET_SETUP_NAME } else { SETUP_NAME };
     let mut a = script_argv(setup_script(), script_name, &n.name);
     for (daemon, conf) in files {
@@ -1363,6 +1484,7 @@ fn protocols(daemons: &[&str]) -> String {
             "ripd" => Some("RIP"),
             "ripngd" => Some("RIPng"),
             "isisd" => Some("IS-IS"),
+            "pathd" => Some("SR-TE"),
             _ => None,
         })
         .collect::<Vec<_>>()

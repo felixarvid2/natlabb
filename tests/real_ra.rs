@@ -240,6 +240,7 @@ fn vlan_advertisements_and_a_forwarding_client() {
     let l2 = cable(&mut t, (r, "eth1", None), (v, "eth0", None));
     for (id, addr) in [(r, "fd00:61:2::1/64"), (v, "fd00:61:2::2/64")] {
         end(&mut t, l2, id).vlans = vec![natlabb::model::SubIface {
+            down: false,
             vid: 10,
             addrs: vec![addr.into()],
             mtu: None,

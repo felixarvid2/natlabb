@@ -40,6 +40,7 @@ fn lab(kind: NodeKind) -> Net {
     let up = cable(&mut t, (sw, "trunk", None), (r1, "trunk", None));
     end(&mut t, up, sw).vlan = VlanMode::Trunk(vec![VLAN]);
     end(&mut t, up, r1).vlans = vec![SubIface {
+        down: false,
         vid: VLAN,
         addrs: vec![format!("{CLIENT_NET}.1/24")],
         mtu: None,

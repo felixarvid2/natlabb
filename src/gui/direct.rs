@@ -17,6 +17,8 @@ pub(super) fn same_net(a: &Topology, b: &Topology) -> bool {
         t.name.clear();
         t.notes.clear();
         t.next_id = 0;
+        // Trafikgeneratorns strömmar byggs inte.
+        t.traffic = Default::default();
         for n in &mut t.nodes {
             n.pos = [0.0, 0.0];
         }

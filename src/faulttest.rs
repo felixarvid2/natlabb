@@ -1091,8 +1091,10 @@ pub fn mechanisms(t: &Topology, faults: &[Fault]) -> Vec<String> {
     // Dynamisk routing: felet ligger i vägen mellan routrar (direkt eller genom en switch).
     if ends.iter().any(|n| t.node(*n).is_some_and(is_router)) {
         for n in t.nodes.iter().filter(|n| frr::enabled(n)) {
-            // BFD tar inte över själv, det säger bara till routingprotokollet.
-            let routing = daemons(t, n).into_iter().filter(|d| d != "bfdd");
+            // BFD, pathd och staticd tar inte över själva: det gör routingprotokollet.
+            let routing = daemons(t, n)
+                .into_iter()
+                .filter(|d| !matches!(d.as_str(), "bfdd" | "pathd" | "staticd"));
             out.extend(routing.map(|d| protocol(&d).to_string()));
         }
     }
@@ -1106,6 +1108,8 @@ fn protocol(daemon: &str) -> &'static str {
         "isisd" => "IS-IS",
         "bfdd" => "BFD",
         "ldpd" => "LDP",
+        "pathd" => "SR-TE",
+        "staticd" => "statisk routing",
         _ => "RIP",
     }
 }
@@ -1746,8 +1750,9 @@ pub fn run(
     // Ett par kräver att minst ett håll når fram.
     for x in &missing {
         if !targets.iter().any(|y| y.from == x.to && y.to == x.from) {
+            let why = crate::pathtrace::acl_reason(t, &x.from, &x.address).unwrap_or_default();
             bail!(
-                "{} når inte {} ({}) redan före felet. Inget har ändrats.",
+                "{} når inte {} ({}) redan före felet. Inget har ändrats. {why}",
                 x.from,
                 x.to,
                 x.address
@@ -1870,11 +1875,12 @@ pub fn run(
         takeover: probe::took_over(&before, &during),
         notes: missing
             .iter()
-            .map(|x| {
-                format!(
+            .map(|x| match crate::pathtrace::acl_reason(t, &x.from, &x.address) {
+                Some(why) => format!("{} till {} ({}) mättes inte: {why}", x.from, x.to, x.address),
+                None => format!(
                     "{} till {} ({}) mättes inte: den når inte fram ens före felet (NAT eller brandvägg).",
                     x.from, x.to, x.address
-                )
+                ),
             })
             .chain(skipped)
             .collect(),

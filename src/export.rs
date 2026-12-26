@@ -351,7 +351,12 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
 
     // Teckenförklaring: bara det som finns i bilden.
     let has_trunk = t.links.iter().any(|l| is_trunk(t, l));
-    let tun = tunnels(t);
+    let tun: Vec<(NodeId, NodeId, String)> = tunnels(t)
+        .into_iter()
+        .map(|(a, b, vni)| (a, b, format!("VXLAN {vni}")))
+        .chain(crate::gre::overlays(t))
+        .chain(crate::k8s::overlays(t))
+        .collect();
     let has_tunnel = !tun.is_empty() || t.nodes.iter().any(|n| n.kind == NodeKind::Azure);
     let has_down = t.links.iter().any(|l| !l.a.iface.up || !l.b.iface.up);
     let mut legend: Vec<Leg> = NodeKind::ALL
@@ -365,7 +370,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
     }
     if has_tunnel {
         legend.push(Leg::Line(
-            tr("Tunnel (VXLAN, WireGuard)"),
+            tr("Tunnel (VXLAN, WireGuard, GRE)"),
             2.5,
             Some("7 5"),
             p.tunnel,
@@ -574,7 +579,7 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         );
     }
     // VXLAN-tunnlar mellan värdar och switchar.
-    for (a, b, vni) in &tun {
+    for (a, b, label) in &tun {
         let (Some(na), Some(nb)) = (t.node(*a), t.node(*b)) else {
             continue;
         };
@@ -593,12 +598,12 @@ pub fn to_svg(t: &Topology, opts: &SvgOpts) -> String {
         );
         let _ = writeln!(
             labels,
-            r#"<text x="{:.1}" y="{:.1}" font-size="10" font-weight="bold" text-anchor="middle" fill="{}" stroke="{}" stroke-width="3" paint-order="stroke">VXLAN {}</text>"#,
+            r#"<text x="{:.1}" y="{:.1}" font-size="10" font-weight="bold" text-anchor="middle" fill="{}" stroke="{}" stroke-width="3" paint-order="stroke">{}</text>"#,
             (pa.0 + 2.0 * cx + pb.0) / 4.0,
             (pa.1 + 2.0 * cy + pb.1) / 4.0,
             p.tunnel,
             p.bg,
-            vni
+            xml_escape(label)
         );
     }
 

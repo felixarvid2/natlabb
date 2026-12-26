@@ -117,6 +117,19 @@ Köerna byggs med HTB och `fq_codel`, och `flower`-filter väljer klass. Har kab
 
 Mallen **QoS: telefoni före nedladdning** (`natlabb template qos`) visar skillnaden.
 
+## Trafikgenerator
+
+**Trafik** (i menyn under **Mät hastighet**, eller Ctrl+K) får ett byggt labb att bete sig som ett nät med folk i: webbhämtningar, samtal, video, nedladdningar, DNS-frågor och säkerhetskopiering samtidigt. Det är ett mät- och undervisningsverktyg, inte ett belastningsverktyg: bara vanliga TCP- och UDP-uttag, mål väljs bland ritningens enheter (aldrig en fri adress), högst 24 strömmar, 200 Mbit/s per ström och 500 Mbit/s sammanlagt.
+
+- **Profil** (Kontor, Skola, Hemma, Eget) och **intensitet** (låg, normal, hög) väljer själva källor och mål i ritningen. Strömmarna sparas i labbfilen och går att ändra.
+- **Slag:** *webb* (korta HTTP-hämtningar, mot enhetens webbtjänst om den har en), *samtal* (UDP åt båda hållen, 20 ms-paket, G.711, DSCP EF), *video* (UDP eller TCP, AF41), *nedladdning* och *säkerhetskopia* (lång TCP, säkerhetskopian CS1), *DNS* (frågor till labbets DNS-server) och *eget* (protokoll, port, takt, paketstorlek, DSCP).
+- **Mätvärden** per ström varje sekund: takt, svarstid (median och 95:e percentilen), förlust, jitter (RFC 3550) och för samtal R-värde och MOS. Dessa två är en **uppskattning** med en förenklad E-modell. Svarstiden mäts tur och retur.
+- **Jämför** sparar mätningen. Nästa mätning visar den gamla bredvid, så att du ser vad en ändring av QoS, kabeln eller rutterna gör.
+
+Portarna är 47020-47024 (och 47030 för egna strömmar); en brandvägg i ritningen öppnas inte åt dig. Varje enhet som skickar eller tar emot får en process (`natlabb trafik-klient`, `natlabb trafik-svar`) i sin namnrymd som körs som användaren nobody, slutar efter tiden och försvinner när nätet rivs eller programmet stängs. Containrar går att skicka från och till; virtuella maskiner kan bara ta emot webb och DNS.
+
+På kommandoraden: `sudo natlabb trafik labb.json --profil kontor --tid 30 [--intensitet hog] [--json]`. En AI-klient använder `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`. Mallen **Trafik: kontor över en smal WAN-länk** (`natlabb template trafik`) har två kontor med 2 Mbit/s emellan och QoS på routrarna: ta bort QoS och jämför samtalets MOS. `tests/real_trafik.rs` provar det på riktigt.
+
 ## Länkaggregering (bonding och LACP)
 
 Två eller fler kablar mellan samma två enheter (switch och switch, dator och switch, router och router) kan slås ihop till ett bond. Markera en av kablarna och välj **Länkaggregering** i inspektorn:
@@ -1036,6 +1049,27 @@ skriver bara nft-loggar från en namnrymd när `net.netfilter.nf_log_all_netns` 
 visar liveinfon att inga paket har loggats, och du slår på det med
 `sudo sysctl -w net.netfilter.nf_log_all_netns=1`.
 
+## Access-listor (ACL)
+
+Tillståndslösa listor på routrar, som på riktig utrustning. De är inte brandväggen: ett paket prövas för sig, så svaren måste också tillåtas (`established` för TCP, `echo-reply` för ping). En lista har ett nummer (1-99 och 1300-1999 standard, 100-199 och 2000-2699 extended) eller ett namn. Raderna prövas i tur och ordning, den första som matchar avgör, och sist finns ett dolt `deny any`. En lista utan rader, eller ett gränssnitt som pekar på en lista som inte finns, släpper igenom allt.
+
+```
+ip access-list extended TILL-WEBB
+ permit tcp 10.60.1.0 0.0.0.255 host 10.60.2.10 eq 80 443
+ deny ip any any log
+interface eth1
+ ip access-group TILL-WEBB out
+```
+
+- Wildcard-mask (även osammanhängande), `host`, `any`, protokoll, portar (`eq`, `neq`, `gt`, `lt`, `range`) för avsändare och mål, `established`, ICMP-typ, `dscp`, `log` och `remark`. Radnummer, `no <nummer>` och `ip access-list resequence`.
+- `in` prövas före NAT och routing, även för paket till routern själv. `out` prövas på vidarebefordrade paket efter källNAT, inte på dem routern själv skickar.
+- Ett nekat paket besvaras med ICMP "administratively prohibited".
+- `show access-lists` och `show ip access-lists` visar träffarna, `clear access-list counters` nollställer dem. Inspektorn redigerar listorna med samma radsyntax.
+- `ip nat inside source list X` översätter bara det listan X tillåter.
+- Vägspårningen, paketflödet och feltestet säger vilken lista och rad som stoppade paketet, också på vägen tillbaka. Cisco-importen tar med listorna. Mallen "Access-listor: bara webben släpps fram" visar ett exempel.
+
+Listorna ligger i nft-tabellen `natlabb_acl` i routerns namnrymd. Begränsningar: bara IPv4 (`ipv6 access-list` finns inte); om adressen efter NAT inte är känd (DHCP, PPPoE eller egna nft-regler), eller för svar till portvidarebefordringar, kastar en `out`-lista paketet utan ICMP-svar; NAT-listan gäller källNAT ut genom WAN-gränssnittet, inte två internetleverantörer eller PPPoE.
+
 ## Dynamisk routing (OSPF, BGP och RIP med FRR)
 
 En router (eller en annan nod med egen namnrymd) kan köra OSPF, BGP eller RIP så att den lär sig de andras nät i stället för att du skriver statiska rutter. Det kräver paketet `frr` (`/usr/lib/frr/zebra`, `ospfd`, `bgpd` och `ripd`, för IPv6 även `ospf6d` och `ripngd`). Installerar du det kan din distribution också starta datorns egen FRR-tjänst; Nätlabb använder den inte.
@@ -1131,7 +1165,17 @@ Så här håller en operatör sina kunder isär. **P**-routrarna inne i nätet o
 
 Kryssa i **MPLS** i routerns routingdel och ange en loopback-adress och kärnnätets gränssnitt. I en PE anger du också de andra PE-routrarnas loopbackar och en rad per kund (VRF, RD och vid behov import och export). Sätt MTU 1508 på kärnnätets länkar, annars får kundens paket på 1500 byte inte plats. Paketflödet visar var etiketterna sätts på, byts och tas bort, och en observerad ping visar numren. Live-läget visar LDP-grannarna, etikettabellen (LFIB) och VPN-rutterna. Med `natlabb mcp`: fältet `mpls`. Mallen **MPLS L3VPN för två kunder** har två kunder med samma adresser.
 
-Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), bara IPv4, ingen TE eller segment routing, ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+Kärnan behöver modulerna `mpls_router` och `mpls_iptunnel`. Riktigt test i `tests/real_mpls.rs`. Begränsningar: MPLS kan inte kombineras med vanlig BGP eller EVPN i samma router, det finns ingen BGP mellan PE och kunden (anslutna nät, statiska rutter och OSPF i VRF:en), bara IPv4, ingen RSVP-TE (se Segment Routing nedan), ritningens vägberäkning räknar inte in rutter som kunden lär PE:n med OSPF, och Ansible-exporten hoppar över MPLS.
+
+### Segment Routing
+
+I stället för LDP kan OSPF eller IS-IS dela ut etiketterna själva. Välj **Segment Routing** vid **Etiketter** i routerns MPLS-del (i alla MPLS-routrar: en blandning med LDP-grannar är ett fel). Varje router får ett **nod-SID**: ett index i etikettblocket SRGB (16000-23999 om inget annat anges). Etiketten till routern med index 3 är då 16003 i hela nätet. Utan angivet index väljs det ur ritningen. L3VPN fungerar som med LDP, utan `ldpd`.
+
+En **SR-policy** skickar trafik en egen väg i stället för den kortaste. Den har ett namn, ett mål (en annan router), en färg, en segmentlista (routernamn eller etikettnummer, t.ex. `p2 p3 pe2`) och eventuellt en preferens: flera rader med samma mål och färg är kandidater, och den högsta vinner. Den används av VPN-rutterna i de VRF:er du anger, av statiska IPv4-nät och av ett **binding-SID**, en etikett som leder in i policyn. Går första steget inte att nå är policyn nere och trafiken går den vanliga vägen. FRR 8.4 räknar inte om en policy när vägen till första steget byts, så Nätlabb lägger om policyerna när IGP:ns etiketter har ändrats och sedan stått stilla några sekunder. Med FRR 10 startas då också routerns BGP-sessioner om, för annars kan en färgad VPN-rutt bli kvar utanför policyn. Ett kort avbrott i trafiken kan märkas.
+
+Vägspårningen och paketflödet visar etikettstacken hopp för hopp. Live-läget visar nod-SID:en, LFIB och policyerna med läge och orsak. Kommandoraden har `show segment-routing mpls`, `show segment-routing traffic-eng policy`, `show mpls forwarding-table` och `segment-routing mpls` under `router ospf`. Med `natlabb mcp`: fältet `mpls.sr`. Mallen **Segment Routing med L3VPN** har en kort och en lång väg, och en policy som skickar kunden bla den långa.
+
+Kräver FRR:s `pathd` och `staticd` (ingår i paketet `frr` i Ubuntu). Riktigt test i `tests/real_sr.rs`. Begränsningar: bara IPv4; ingen snabb omväg (TI-LFA), för FRR räknar ut reservvägar men Linuxkärnan använder dem inte, så avbrottet blir lika långt; ingen SRv6, för `isisd` i Ubuntu 24.04:s FRR 8.4 kan inte dela ut SRv6-lokatorer; adjacency-SID:en väljs av FRR och går bara att ange som nummer; `pathd` prövar bara det första steget i listan, så ett fel längre fram märks inte.
 
 ## Redundant gateway (VRRP med keepalived)
 
@@ -1191,9 +1235,18 @@ En router (eller en dator eller värd med egen namnrymd) kan ha flera internetl�
 
 **Internetlänkar.** Varje länk har ett gränssnitt, leverantörens gateway (IPv4, och gärna IPv6) och ett provmål bortom leverantören. Ett fast skript i routerns namnrymd pingar målet genom varje länk (`ping -m` till länkens egen tabell). Efter ett antal missade svar (3) räknas länken som nere, och efter lika många svar som uppe igen. Standardrutten går genom den första länken som svarar, eller delas mellan alla som svarar med **Dela lasten** (vikter). Förbindelser märks med `ct mark` och ligger kvar på sin länk, och NAT:en maskerar ut genom alla länkarna. En förbindelse som går genom en länk som dör får byggas om av programmet (adressen utåt ändras). Har länken en IPv6-gateway provas IPv6 för sig (eget provmål), och de två familjerna byter länk oberoende av varandra; en länk måste alltid ha en IPv4-gateway, och en länklokal IPv6-gateway kräver ett eget provmål. Vid lastdelning väljs länk efter adresser och portar (`fib_multipath_hash_policy=1`). Ange ingen vanlig gateway eller WAN-NAT samtidigt.
 
-**Regler** väljer nästa hopp efter källa, mål, protokoll, port och inkommande gränssnitt, mot en internetlänk eller en egen adress. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0` så att vanliga rutter fortfarande gäller. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
+Samma sak går att skriva i kommandoraden med `route-map` och `ip policy` (se avsnittet om den).
 
-**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och regler utan port och protokoll; den räknar inte på hälsokontrollen. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
+**Regler** provas uppifrån och väljer efter källa, mål, protokoll, mål- och källport (även intervall), DSCP och inkommande gränssnitt. En regel kan ha ett namn, stängas av, och göra ett av tre: skicka till **nästa hopp** (en internetlänk eller en egen adress), **vanlig routing** (ett undantag: inga senare regler gäller) eller **kasta**. De blir `ip rule` med egna tabeller (2000 och uppåt, länkarnas 3000 och uppåt), efter `table main suppress_prefixlength 0`, så nästa hopp och undantag gäller bara trafik som saknar en mer specifik rutt. Går regelns länk ner töms tabellen och trafiken följer standardrutten.
+
+- **Spåra** (bara en egen adress): routern pingar nästa hopp och låter regeln vila medan det inte svarar. En senare regel får då träffa.
+- **Träffar**: varje regel har en räknare (nft-tabellen `natlabb_policy`) som syns i inspektorn och i ögonblicksbilder. En router räknar det den skickar vidare, en dator det den själv skickar.
+- **Kasta** görs i samma tabell, så den gäller oavsett rutt. Gäller regelns trafik en förbindelse som redan går genom en internetlänk, ligger den kvar tills den börjar om.
+- **DSCP**: `ip rule` i IPv4 kan inte välja på DSCP, så paketen märks först med `meta mark` 4000 + värdet.
+
+Mallen **Policybaserad routing på kontoret** har en snabb och en långsam länk: webben går den snabba, säkerhetskopiorna den långsamma och telnet kastas. Riktigt test i `tests/real_policy.rs`.
+
+**Internetlänkarnas tillstånd** visar vilka som svarar och de senaste bytena, och ögonblicksbilder jämför det. Med `natlabb mcp` sätts fälten med `set_device` och `wan` och `policy`. Vägspårningen följer den föredragna länken och reglerna; den räknar inte på hälsokontrollen. Skriv trafiken efter målet (`server tcp/80`) för att pröva regler med protokoll och port; utan den nämner spårningen vilka regler som kan gälla. Regler och länkar gäller inte i VRF:er, och standardbrandväggen och portvidarebefordran hör till det vanliga WAN-gränssnittet, inte till länkarna. Ansible- och containerlab-exporten utelämnar dem och säger det. Riktigt test i `tests/real_multiwan.rs`.
 
 ## Trådlöst nät
 
@@ -1223,6 +1276,31 @@ Ta inte med någon standardgateway på kunden. Lösenord tomma i ritningen blir 
 Vägspårningen och paketflödet följer sessionen och säger varför den inte kommer upp (fel lösenord, okänt konto, ingen leverantör). Mallen **PPPoE mot en leverantör** (`natlabb template pppoe`) visar det.
 
 Gränser: bara IPv4, ett gränssnitt per sida, och NAT på `ppp0` går inte att kombinera med brandväggszonerna. Riktigt test i `tests/real_pppoe.rs`.
+
+## GRE-tunnlar
+
+En GRE-tunnel kopplar ihop två routrar genom ett nät som inte känner till det de har bakom sig. I ruttens ögon är tunneln en kabel: den får en egen inre adress, och statiska rutter, OSPF (som punkt-till-punkt) och BGP kan gå i den. Lägg till den under **Tunnlar (GRE)** i routerns panel (namn, källa, den andra sidans adress i underlaget, inre adress, nyckel och MTU), med `set_device gre` i styrningen eller i kommandoraden:
+
+```
+interface Tunnel0
+ ip address 10.255.0.1 255.255.255.252
+ tunnel source Gi0/0
+ tunnel destination 203.0.113.2
+ tunnel key 42
+ tunnel protection ipsec shared-key en-lang-nyckel
+```
+
+Tunneln får MTU 1476 (1472 med nyckel, 1400 med IPsec) och MSS kläms på TCP genom den. **Kryptera med IPsec** krypterar GRE-paketen mellan de två adresserna (strongSwan i transportläge); en nod kan inte samtidigt ha en IPsec-gateway. Spårningen och paketflödet visar det yttre och det inre huvudet, och säger till om vägen till tunnelns andra ände går genom tunneln själv (rekursiv routing, så att tunneln går upp och ner). Mallen **GRE-tunnel mellan två kontor** visar allt. Kräver kärnmodulen `ip_gre`.
+
+Gränser: ingen VRF för tunneln, bara IPv4, och Cisco-importen hoppar över tunnelgränssnitt.
+
+## DMVPN
+
+DMVPN (fas 3) binder ihop många kontor utan att varje par behöver en egen tunnel: ett nav och kontor med ett multipunktsgränssnitt (mGRE) och FRR:s `nhrpd`. Kontoren registrerar sig hos navet. De första paketen mellan två kontor går genom navet, som säger till om en kortare väg (`ip nhrp redirect`), och sedan går trafiken direkt (`ip nhrp shortcut`). Ett nytt kontor läggs till utan att navet eller de andra ändras.
+
+Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamma nätet, källa, navets adresser hos kontoren, nät-id, nyckel, NHRP-lösenord, giltighet och IPsec), med `set_device dmvpn` eller i kommandoraden (`interface Tunnel0`, `tunnel mode gre multipoint`, `ip nhrp ...`, `show ip nhrp`, `show dmvpn`). Kör OSPF på `dmvpn0` (punkt-till-multipunkt) eller statiska rutter via navet. Spårningen säger att första paketet går via navet och sedan direkt, och att nya genvägar inte kan bildas när navet är nere (de som finns lever tills giltigheten gått ut). Mallen **DMVPN med ett nav och tre kontor** visar allt. Kräver paketet `frr` och kärnmodulerna `ip_gre`, `nfnetlink_log` och `nft_log`.
+
+Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
 
 ## NAT64 och DNS64
 
@@ -1477,13 +1555,13 @@ natlabb import-cisco R1.cfg SW1.cfg -o lab.json   # skriver inte över; rapporte
 
 AI-verktyget `natlabb_import_cisco` gör detsamma med texterna och frågar dig först. Inget byggs förrän du trycker på **Bygg**.
 
-**Det här tas med:** gränssnitt och beskrivningar, VLAN, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
+**Det här tas med:** gränssnitt och beskrivningar, VLAN och VLAN-namn, route-maps för policybaserad routing, access- och trunkportar, underportar (router på en pinne), SVI, port-channel, port security, STP, statiska rutter, OSPF, BGP, NAT, DHCP-server och DHCP-relä, NTP, samt HSRP och VRRP (båda blir VRRP).
 
 **Så blir enheterna:** en switch som routar (L3-switch) blir två enheter, switchen och routern `namn-l3`, med en trunk emellan. Kablarna tas ur Nätlabbs egna kommentarer, CDP/LLDP, `description`, underportarnas VLAN och gemensamma nät, i den ordningen. En port med inställningar men utan känd granne får en dator utan adress. Cisconamnet står i portens beskrivning.
 
 **Rapporten** säger vad som antogs och vad som inte togs med, rad för rad. Lösenord, hashar, communities och nycklar tas aldrig med; rapporten säger bara vilka slag som fanns. Sätt dem på nytt i inspektorn.
 
-**Gränser:** bara IPv4-delen av BGP, inga ACL:er, route-maps eller zonbrandväggar, inga VRF:er utöver det kommandoraden själv förstår och inga VLAN-namn. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
+**Gränser:** bara IPv4-delen av BGP, inga ACL:er eller zonbrandväggar, route-maps bara så långt policybaserad routing går (BGP:s `set` hoppas över) och inga VRF:er utöver det kommandoraden själv förstår. HSRP-autentisering tas inte med. Filerna räknas som opålitliga: högst 1 MB per fil, 4 MB tillsammans, 100 filer och 100 enheter. Utskriften från Nätlabbs egen `show running-config` går att läsa tillbaka, men datorernas adresser och tjänster finns inte i den.
 
 ## Felsökningsuppdrag
 
@@ -1551,9 +1629,11 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | spineleaf | Två spine- och tre leaf-routrar med BGP EVPN, se [EVPN med VXLAN](#evpn-med-vxlan-spine-och-leaf). Kräver paketet frr |
 | spineleaf-gateway | Samma med en distribuerad gateway i varje leaf, se [Distribuerad gateway](#distribuerad-gateway). Kräver paketet frr |
 | tvaisp | En router med två internetleverantörer: hälsokontroll, automatisk växling och en regel per port, se [Två internetleverantörer](#två-internetleverantörer-och-policybaserad-routing) |
+| policyrouting | Kontoret med en snabb och en långsam länk: policyregler väljer efter port och DSCP och kastar telnet |
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 | l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
+| segmentrouting | Operatörsnät med Segment Routing, två vägar och en SR-policy, se [Segment Routing](#segment-routing). Kräver paketet frr |
 
 ## Egna skript och nät som redan finns
 
@@ -1661,7 +1741,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 33 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port` och `natlabb_multicast`.
+Det finns 37 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1678,12 +1758,17 @@ sudo natlabb kommandorad lab.json r1            # skriv kommandon; Tab, ? och pi
 sudo natlabb kommandorad lab.json r1 < kommandon.txt
 ```
 
-Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#`) och underlägena för gränssnitt, undergränssnitt, VLAN, `router ospf|bgp|rip`, DHCP-pool, VRF och linje. `enable`, `disable`, `configure terminal`, `exit`, `end`, `do` och `no` fungerar, entydiga förkortningar likaså (`sh ip int br`), `?` hjälper var som helst på raden och Tab skriver ut ordet. `| include`, `| exclude`, `| begin` och `| section` filtrerar. Ett helt block går att klistra in; fel rapporteras med radnummer.
+Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#`) och underlägena för gränssnitt, undergränssnitt, VLAN, SVI, route-map, `router ospf|bgp|rip`, DHCP-pool, VRF och linje. `enable`, `disable`, `configure terminal`, `exit`, `end`, `do` och `no` fungerar, entydiga förkortningar likaså (`sh ip int br`), `?` hjälper var som helst på raden och Tab skriver ut ordet. `| include`, `| exclude`, `| begin` och `| section` filtrerar. Ett helt block går att klistra in; fel rapporteras med radnummer.
 
 - `show` läser det **byggda** nätet. Är inget byggt säger kommandot det; `show running-config` kommer ur ritningen och fungerar ändå. Lösenord visas som `[dold]`. `ping` och `traceroute` körs från enheten (inte från en switch, som saknar adress).
 - `configure` ändrar **ritningen**, med samma kontroller som inspektorn. I fönstret är en konfigurationssession ett ångra-steg (Ctrl+Z), och i läget Bygg direkt byggs ändringen. I skalet sparas filen vid `write memory`; med `--bygg` byggs skillnaden också i nätet. Skalet utgår från att det byggda nätet (om enheten finns) stämmer med filen när det startar. `--yes` godkänner riskfyllda ändringar utan fråga. `--lasning` öppnar kommandoraden för bara läsning.
 - Gränssnitten heter som i Nätlabb (`eth0`, `v-pc1`) men går också att skriva `Gi0/0`, `Fa0/0` eller `e0/0`: `ethN` är `Gi0/N`, övriga portar får de lägsta lediga numren i namnordning. Bond heter `Po1`, `Po2`.
-- Det som inte finns svarar `Stöds inte i Nätlabb`. Bland annat access-listor (Nätlabbs brandvägg håller reda på förbindelser, så en access-lista går inte att översätta troget; `show access-lists` visar brandväggens regler), VLAN-namn, `description`, SVI:er på switchar, `standby`/`vrrp`, VPN och lösenord för kommandoraden. `ip nat inside source list` NAT:ar all trafik ut genom gränssnittet, oavsett listan. Ett spanning tree gäller hela switchen.
+- **SVI (`interface vlan N`)**: en switch har ingen egen routing. Den ligger i routern `switchnamn-l3` med en trunk emellan, precis som en importerad L3-switch; båda skapas när de saknas, och `no interface vlan N` tar bort (den sista tar med sig routern). `ip address`, `ip helper-address`, `shutdown` (inte VLAN 1), `ip routing`, `ip default-gateway`, `ip policy route-map`, `ip access-group` och `standby`/`vrrp` går på switchen. `show ip interface brief` och `show ip route` visar routerns gränssnitt som `VlanN`.
+- **VLAN-namn**: `vlan 10` och `name Kontor`. Namnen syns i `show vlan brief`, inspektorn, verktygstipset på ritningen och rapporten.
+- **Policybaserad routing**: `route-map NAMN permit|deny SEQ` med `match ip address`, `match ip dscp`, `set ip next-hop`, `set ip default next-hop` och `set interface Null0`, och `ip policy route-map NAMN` på gränssnittet. `set ip next-hop` går före routingtabellen; `default next-hop` bara när bara standardrutten passar; `deny`, eller en rad utan `set`, ger vanlig routing. Raderna blir `ip rule` från prioritet 1000 och träffarna visas i `show route-map`. `match ip address` tar en eller flera [access-listor](#access-listor-acl). Saknas listan, eller använder den något som inte går att välja väg efter (`established`, ICMP-typ, DSCP, andra protokoll än tcp, udp och icmp, eller en gles mask), används klausulen inte och valideringen säger varför. `match length` stöds inte. BGP:s route-maps (från reglerna i inspektorn) är något annat och listas för sig.
+- **standby/vrrp** blir VRRP (som vid import): `ip`, `priority`, `preempt`, `timers` och `track`. Grupp 0 finns inte. I `show running-config` står de som kommentarer.
+- **Grannar och småsaker**: `show cdp neighbors` visar LLDP om det är på, annars kablarna i ritningen (CDP körs aldrig). `show clock` är datorns klocka, `show users` säger att det inte finns några inloggade. `speed` sätter kabelns bandbredd (netem); `duplex` och `bandwidth` finns inte.
+- Det som inte finns svarar `Stöds inte i Nätlabb`, med skäl. Bland annat `ip address dhcp`, VPN och lösenord för kommandoraden. `ip nat inside source list` översätter bara det listan tillåter (utan lista, allt), se [Access-listor](#access-listor-acl). Ett spanning tree gäller hela switchen.
 
 <!-- kommandon: genereras ur src/ios/table.rs; testet ios::tests::readme_tabellen_ar_aktuell kontrollerar -->
 | Kommando | Läge | Enhet | Vad det gör |
@@ -1707,9 +1792,12 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show ip interface brief` | >, # | båda | Gränssnitt, adresser och läge |
 | `show ipv6 interface brief` | >, # | båda | Gränssnitt och IPv6-adresser |
 | `show interfaces` | >, # | båda | Alla gränssnitt med räknare |
+| `show dmvpn` | >, # | router | DMVPN-grannarna |
+| `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
+| `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
 | `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |
-| `show ip route [vrf <name>]` | >, # | router | Routingtabellen |
+| `show ip route [vrf <name>]` | >, # | båda | Routingtabellen (på en switch: dess routers) |
 | `show ipv6 route` | >, # | router | Routingtabellen för IPv6 |
 | `show arp` | >, # | router | ARP-tabellen |
 | `show ip arp` | >, # | router | ARP-tabellen |
@@ -1718,23 +1806,49 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show lldp neighbors` | >, # | båda | Grannar som LLDP har hört |
 | `show spanning-tree mst` | >, # | switch | MSTP: roll och läge per instans |
 | `show spanning-tree` | >, # | switch | Rotbrygga och portarnas läge |
+| `show segment-routing mpls` | >, # | router | Nod-SID med etikett och väg |
+| `show segment-routing traffic-eng policy` | >, # | router | SR-policyer och deras läge |
+| `show mpls forwarding-table` | >, # | router | Etiketterna i LFIB |
 | `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
 | `show ip bgp summary` | >, # | router | BGP-sessionerna |
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
-| `show access-lists` | >, # | router | Brandväggens regler |
-| `show ip access-lists` | >, # | router | Brandväggens regler |
-| `show standby [brief]` | >, # | router | VRRP-grupperna (virtuell gateway) |
-| `show vrrp [brief]` | >, # | router | VRRP-grupperna |
+| `show access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
+| `show ip access-lists [<name>]` | >, # | båda | Access-listorna med träffar |
+| `show ip interface [<if>]` | >, # | båda | Gränssnitt med access-listor |
+| `clear access-list counters` | # | båda | Nollställ träffräknarna |
+| `show standby [brief]` | >, # | båda | VRRP-grupperna (virtuell gateway) |
+| `show vrrp [brief]` | >, # | båda | VRRP-grupperna |
 | `show ip dhcp binding` | >, # | router | Utdelade DHCP-adresser |
 | `show ip dhcp pool` | >, # | router | DHCP-poolerna |
 | `show ip dhcp snooping` | >, # | switch | DHCP snooping och betrodda portar |
 | `show monitor session` | >, # | switch | Portspeglingen |
 | `show vrf` | >, # | router | VRF:erna och deras gränssnitt |
+| `show route-map [<name>]` | >, # | båda | route-maps för policyrouting och BGP, med träffar |
+| `show ip policy` | >, # | båda | Gränssnitten med ip policy |
+| `show clock` | >, # | båda | Datorns klocka |
+| `show users` | >, # | båda | Vem som är inloggad |
+| `show lldp` | >, # | båda | Är LLDP på? |
+| `show cdp neighbors` | >, # | båda | Grannar (LLDP, annars ritningens kablar) |
+| `show interfaces description` | >, # | båda | Portarnas läge och texter |
+| `show interfaces switchport` | >, # | switch | Portarnas VLAN-läge i ritningen |
+| `show port-security` | >, # | switch | Portar med port security |
 | `hostname <name>` | config | båda | Byt namn på enheten |
 | `interface <if>` | config | båda | Ställ in ett gränssnitt |
 | `vlan <num>` | config | switch | VLAN (finns när en port använder det) |
+| `interface vlan <num>` | config | switch | SVI: switchens adress i ett VLAN |
+| `no interface vlan <num>` | config | switch | Ta bort ett SVI |
+| `ip routing` | config | switch | Ruttning mellan SVI:erna |
+| `no ip routing` | config | switch | Ingen ruttning mellan SVI:erna |
+| `ip default-gateway <ip>` | config | switch | Switchens standardgateway |
+| `no ip default-gateway` | config | switch | Ta bort standardgatewayen |
+| `route-map <name> [{permit\|deny}] [<num>]` | config | båda | Rad i en route-map (permit 10) |
+| `no route-map <name> [{permit\|deny}] [<num>]` | config | båda | Ta bort en rad eller hela route-mapen |
+| `ip domain-name <name>` | config | router | Sökdomänen för namnuppslag |
+| `no ip domain-name` | config | router | Ingen sökdomän |
+| `ip domain-lookup` | config | båda | Ingen verkan |
+| `no ip domain-lookup` | config | båda | Ingen verkan |
 | `ip route <ip> <ip> <ip>` | config | router | Statisk rutt via nästa hopp |
 | `ip route <ip> <ip> <if>` | config | router | Statisk rutt ut genom ett gränssnitt |
 | `no ip route <ip> <ip>` | config | router | Ta bort rutter till nätet |
@@ -1759,6 +1873,35 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip vrf <name>` | config | router | Skapa en VRF |
 | `no vrf definition <name>` | config | router | Ta bort en VRF |
 | `no ip vrf <name>` | config | router | Ta bort en VRF |
+| `access-list <num> {permit\|deny\|remark} <line>` | config | båda | En rad i en numrerad access-lista |
+| `no access-list <num>` | config | båda | Ta bort en numrerad access-lista |
+| `ip access-list {standard\|extended} <name>` | config | båda | Gå in i en namngiven access-lista |
+| `no ip access-list {standard\|extended} <name>` | config | båda | Ta bort en access-lista |
+| `ip access-list resequence <name> <num> <num>` | config | båda | Numrera om raderna |
+| `permit <line>` | config-nacl | båda | Tillåt det som matchar |
+| `deny <line>` | config-nacl | båda | Neka det som matchar |
+| `remark <line>` | config-nacl | båda | En anmärkning i listan |
+| `<num> {permit\|deny\|remark} <line>` | config-nacl | båda | En rad med radnummer |
+| `no <num>` | config-nacl | båda | Ta bort en rad |
+| `no {permit\|deny\|remark} <line>` | config-nacl | båda | Ta bort raden med det innehållet |
+| `ip access-group <name> {in\|out}` | config-if, config-if (vlan) | båda | Lägg en access-lista på gränssnittet |
+| `no ip access-group <name> {in\|out}` | config-if, config-if (vlan) | båda | Ta bort access-listan |
+| `no interface <name>` | config | router | Ta bort en tunnel |
+| `tunnel source <name>` | config-if | router | Tunnelns egen ände: port eller adress |
+| `tunnel destination <ip>` | config-if | router | Den andra sidans adress i underlaget |
+| `tunnel mode gre ip` | config-if | router | GRE punkt till punkt |
+| `tunnel mode gre multipoint` | config-if | router | mGRE för DMVPN |
+| `ip nhrp network-id <num>` | config-if | router | NHRP:s nät-id, samma i hela nätet |
+| `ip nhrp holdtime <num>` | config-if | router | Hur länge en registrering gäller |
+| `ip nhrp authentication <name>` | config-if | router | NHRP-lösenord, högst 8 tecken |
+| `ip nhrp redirect` | config-if | router | Navet: säg till om genvägar |
+| `ip nhrp shortcut` | config-if | router | Kontor: använd genvägar |
+| `ip nhrp nhs <ip> nbma <ip>` | config-if | router | Kontor: navets inre adress och adress i underlaget |
+| `tunnel key <num>` | config-if | router | GRE-nyckel, samma i båda ändar |
+| `no tunnel key` | config-if | router | Ingen GRE-nyckel |
+| `ip mtu <num>` | config-if | router | Tunnelns MTU |
+| `tunnel protection ipsec shared-key <name>` | config-if | router | Kryptera tunneln med IPsec |
+| `no tunnel protection` | config-if | router | Ingen kryptering |
 | `ip nat inside source list <name> interface <if> overload` | config | router | NAT ut genom gränssnittet |
 | `no ip nat inside source list <name> interface <if> overload` | config | router | Stäng av NAT |
 | `ip nat inside source static {tcp\|udp} <ip> <num> interface <if> <num>` | config | router | Portvidarebefordran in |
@@ -1826,6 +1969,46 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `ip dhcp snooping trust` | config-if | switch | Betrodd port |
 | `no ip dhcp snooping trust` | config-if | switch | Obetrodd port |
 | `ip dhcp snooping limit rate <num>` | config-if | switch | Paket per sekund (gäller hela switchen) |
+| `ip policy route-map <name>` | config-if | router | Policybaserad routing för det som kommer in |
+| `no ip policy route-map <name>` | config-if | router | Ta bort ip policy |
+| `speed <num>` | config-if | båda | Kabelns bandbredd i Mbit/s |
+| `speed auto` | config-if | båda | Ingen begränsning |
+| `no speed` | config-if | båda | Ingen begränsning |
+| `ip address <ip> <ip> [secondary]` | config-if (vlan) | switch | SVI:ts adress |
+| `no ip address` | config-if (vlan) | switch | Ta bort IPv4-adresserna |
+| `ip helper-address <ip>` | config-if (vlan) | switch | Skicka DHCP vidare till servern |
+| `no ip helper-address <ip>` | config-if (vlan) | switch | Sluta skicka DHCP vidare |
+| `shutdown` | config-if (vlan) | switch | Stäng av SVI:t |
+| `no shutdown` | config-if (vlan) | switch | Slå på SVI:t |
+| `ip policy route-map <name>` | config-if (vlan) | switch | Policybaserad routing för det som kommer in |
+| `no ip policy route-map <name>` | config-if (vlan) | switch | Ta bort ip policy |
+| `standby <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress (VRRP) |
+| `standby <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet tar adressen |
+| `standby <num> preempt` | config-if, config-if (vlan) | båda | Ta tillbaka rollen |
+| `no standby <num> preempt` | config-if, config-if (vlan) | båda | Ta inte tillbaka rollen |
+| `standby <num> timers <num> <num>` | config-if, config-if (vlan) | båda | Sekunder mellan annonseringarna (det första talet) |
+| `standby <num> track <if>` | config-if, config-if (vlan) | båda | Lämna rollen om gränssnittet går ner |
+| `no standby <num>` | config-if, config-if (vlan) | båda | Ta bort gruppen |
+| `vrrp <num> ip <ip>` | config-if, config-if (vlan) | båda | Virtuell adress |
+| `vrrp <num> priority <num>` | config-if, config-if (vlan) | båda | Högst prioritet tar adressen |
+| `vrrp <num> preempt` | config-if, config-if (vlan) | båda | Ta tillbaka rollen |
+| `no vrrp <num> preempt` | config-if, config-if (vlan) | båda | Ta inte tillbaka rollen |
+| `vrrp <num> timers advertise <num>` | config-if, config-if (vlan) | båda | Sekunder mellan annonseringarna |
+| `no vrrp <num>` | config-if, config-if (vlan) | båda | Ta bort gruppen |
+| `match ip address <line>` | config-route-map | båda | Träffa det access-listan släpper igenom |
+| `no match ip address` | config-route-map | båda | Träffa allt |
+| `match ip dscp <line>` | config-route-map | båda | Träffa DSCP (tal eller ef, af21, cs3) |
+| `match dscp <line>` | config-route-map | båda | Träffa DSCP |
+| `no match ip dscp` | config-route-map | båda | Alla DSCP |
+| `no match dscp` | config-route-map | båda | Alla DSCP |
+| `set ip next-hop <ip>` | config-route-map | båda | Skicka dit, före routingtabellen |
+| `no set ip next-hop` | config-route-map | båda | Inget nästa hopp |
+| `set ip default next-hop <ip>` | config-route-map | båda | Skicka dit när bara standardrutten passar |
+| `no set ip default next-hop` | config-route-map | båda | Inget standardhopp |
+| `set interface <name>` | config-route-map | båda | Null0: kasta paketet |
+| `no set interface` | config-route-map | båda | Kasta inte |
+| `name <name>` | config-vlan | switch | VLAN:ets namn |
+| `no name` | config-vlan | switch | Inget namn |
 | `network <ip> <ip> area <host>` | router ospf | router | Gränssnitten i nätet deltar |
 | `no network <ip> <ip> area <host>` | router ospf | router | Gränssnitten i nätet deltar inte |
 | `router-id <ip>` | router ospf | router | Router-id |
@@ -1843,6 +2026,8 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `bgp router-id <ip>` | router bgp | router | Router-id |
 | `redistribute {connected\|ospf}` | router bgp | router | Annonsera anslutna nät eller OSPF:s |
 | `no redistribute {connected\|ospf}` | router bgp | router | Sluta annonsera dem |
+| `segment-routing mpls` | router ospf | router | Segment Routing i stället för LDP |
+| `no segment-routing mpls` | router ospf | router | LDP delar ut etiketterna igen |
 | `network <ip>` | router rip | router | Gränssnitten i nätet deltar |
 | `no network <ip>` | router rip | router | Gränssnitten i nätet deltar inte |
 | `passive-interface <if>` | router rip | router | Annonsera men skicka inget här |
@@ -1876,7 +2061,7 @@ sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
 sudo natlabb port-reset FIL SWITCH PORT  # återställer en port security-port
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
-natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser
+natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser ("server tcp/80" för policyregler)
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)
 natlabb update --check               # söker efter en nyare version
 sudo natlabb update                  # laddar ner och installerar den
@@ -1897,6 +2082,20 @@ En enhet av typen **Container** är en Docker- eller Podman-container som koppla
 - **Root.** Containerkommandona körs som root genom hjälpprocessen, så att labbet och listan i gränssnittet ser samma containrar (Podman har en egen samling per användare).
 - **Terminal.** `natlabb container list` visar containrarna och vilka som Nätlabb skapat, och MCP-verktyget `natlabb_list_containers` gör samma sak för en AI.
 - Docker eller Podman måste vara installerade (`docker.io` eller `podman`); annars varnar kontrollen.
+
+## Kubernetes (k3s)
+
+En **Kubernetes-nod** (paletten) är en container som kör k3s: en nod per enhet, kopplad i nätet som en dator. Välj **Server** eller **Agent** och klustrets namn i panelen, ge varje nod en fast IPv4-adress och en gateway, och bygg. Noderna startar i bygget, sedan ansluter de och apparna startas i bakgrunden (någon eller några minuter). Mallen **Kubernetes-kluster med k3s** har en server, två agenter, en router och en klient som når en webbapp på port 30080.
+
+**Full tillgång till datorn.** Noderna körs med `--privileged`, vilket i praktiken ger dem root på datorn. Det gäller bara den fastlåsta avbilden `rancher/k3s` i en fast form (inga egna volymer eller kommandon), och bygget visar en fara som måste godkännas, även för ändringar från en AI. En snävare uppsättning rättigheter (`--cap-add SYS_ADMIN` med flera och utan seccomp) prövades men kom inte förbi `/dev/kmsg` och hade i praktiken gett samma tillgång. Kubelet vill skriva globala inställningar (`vm.overcommit_memory`, `kernel.panic` med flera): i containern är `/proc/sys/kernel` och `/proc/sys/vm` skrivskyddade och de värdena ersatta, så datorns inställningar ändras inte.
+
+- **Appar.** Namn, avbild, repliker, port och eventuellt NodePort. Nätlabb skriver manifestet själv; egen YAML går inte. Att lägga till, skala eller ta bort en app startar inte om klustret.
+- **Avbilder.** Saknade avbilder hämtas på datorn när nätet byggs (med ditt godkännande), sparas i `/var/lib/natlabb/k8s/avbilder` och läggs in i noderna. Själva labbet behöver inget internet. Poddar kan därför bara använda avbilder som står bland apparna.
+- **Läget.** Fönstret Kubernetes (knappen i panelen) visar noder, poddar, tjänster och fel. Antal poddar står vid noden på ritytan, och klustret ramas in. Trafiken mellan poddar på olika noder går i VXLAN (flannel, UDP 8472) och går att visa i paketflödet. `natlabb kubectl FIL k3s -- get pods -A` läser (bara läsande kommandon); i serverns konsol går hela `kubectl`.
+- **Fel.** Dra ur en nods kabel (eller kör ett feltest på den): efter någon minut är noden `NotReady`, och poddarna flyttas efter 300 sekunder (**Flytta poddar efter** ändrar det).
+- **Behov.** Räkna med 1 GB minne för servern och 0,5 GB per agent (uppmätt i tomgång: ungefär 450 MB för servern och 130 till 190 MB per agent), och 250 till 300 MB disk per nod. Kärnan behöver `overlay`, `br_netfilter`, `vxlan`, `nf_conntrack` och iptables eller nftables.
+
+**Det här går inte:** bara en server per kluster (ingen etcd-replikering), bara versionen i listan, inga egna manifest, ingen Ingress, LoadBalancer eller lagring (traefik, servicelb, local-storage och metrics-server är avstängda), noderna måste ligga på den här datorn i ett delat labb, och containerlab och Ansible får inte med klustret. Nodernas data ligger under `/var/lib/natlabb/k8s` och tas bort vid rivning; de sparade avbilderna ligger kvar till nästa bygge.
 
 ## Ett labb över flera datorer
 
@@ -1982,6 +2181,7 @@ Källkoden ligger i `src/`:
 | `qinq.rs` | QinQ (802.1ad): kundportar och kontrollerna |
 | `mstp.rs` | MSTP: CIST och instanser, BPDU, regionens summa och netlink |
 | `lldp.rs` | LLDP: `lldpd` per nod och jämförelsen med ritningen |
+| `sr.rs` | Segment Routing: nod-SID, SR-policyer (`pathd`, `staticd`) och vägen för etiketterna |
 | `span.rs` | Portspegling (SPAN): `tc`-filter och Open vSwitch-Mirror |
 | `snoop.rs` | DHCP snooping och ARP-inspektion: reglerna och tjänsten `natlabb snoopd` |
 | `templates.rs` | Mallarna |

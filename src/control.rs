@@ -232,8 +232,25 @@ pub enum Edit {
         qos: Option<crate::qos::Qos>,
     },
     /// Spanning tree på en switch (fält som är `None` lämnas).
+    /// `interface vlan N` på en switch: skapar routern `<namn>-l3` och
+    /// trunken när de saknas.
+    SetSvi {
+        device: String,
+        vlan: u16,
+        /// Adresserna (`10.0.0.1/24`). Ersätter de som finns.
+        #[serde(default)]
+        addrs: Option<Vec<String>>,
+        /// `shutdown`.
+        #[serde(default)]
+        down: Option<bool>,
+        #[serde(default)]
+        remove: bool,
+    },
     SetSwitch {
         name: String,
+        /// VLAN-namn. Ersätter alla.
+        #[serde(default)]
+        vlan_names: Option<Vec<(u16, String)>>,
         stp: Option<bool>,
         rstp: Option<bool>,
         /// MSTP med region och instanser (slår på RSTP). Utan region och
@@ -247,6 +264,18 @@ pub enum Edit {
         priority: Option<u16>,
         /// Sekunder, 4-30. 0 = standard (15).
         forward_delay: Option<u8>,
+    },
+    /// Ändra ett Kubernetes-klusters inställningar (fält som är `None` lämnas).
+    SetCluster {
+        cluster: String,
+        version: Option<String>,
+        pod_cidr: Option<String>,
+        service_cidr: Option<String>,
+        token: Option<String>,
+        /// Sekunder innan poddar flyttas från en nod som slutat svara (0 = 300).
+        failover_seconds: Option<u32>,
+        /// Apparna; ersätter listan.
+        apps: Option<Vec<crate::k8s::App>>,
     },
     /// Ändra enhetens inställningar (fält som är `None` lämnas).
     SetDevice {
@@ -271,6 +300,15 @@ pub enum Edit {
         bfd: Option<crate::bfd::Bfd>,
         /// Regler för policybaserad routing. Ersätter listan.
         policy: Option<Vec<crate::wan::PolicyRule>>,
+        /// route-map för policybaserad routing. Ersätter listan.
+        #[serde(default)]
+        route_maps: Option<Vec<crate::wan::routemap::RouteMap>>,
+        /// `ip policy route-map` per gränssnitt. Ersätter listan.
+        #[serde(default)]
+        ip_policy: Option<Vec<crate::wan::routemap::IfPolicy>>,
+        /// `ip domain-name`: sökdomänen i `resolv.conf` (tom tar bort den).
+        #[serde(default)]
+        domain_name: Option<String>,
         /// IS-IS: `true`/`false`, eller alla inställningar (ersätter dem; utan
         /// gränssnitt deltar alla).
         isis: Option<IsisSet>,
@@ -344,6 +382,10 @@ pub enum Edit {
         container_name: Option<String>,
         /// Bara för Container: en container som redan finns och som bara kopplas in.
         existing: Option<bool>,
+        /// Bara för Container: Kubernetes-nod, `"server"`, `"agent"` eller `"off"`.
+        kubernetes: Option<String>,
+        /// Bara för en Kubernetes-nod: klustrets namn (tomt = `kluster`).
+        k8s_cluster: Option<String>,
         /// Bara för en nod med namnrymd: motorn för nodens första tjänst
         /// (Nginx, Apache, Bind9 eller Dnsmasq). Skapar tjänsten om den saknas,
         /// och sätter tjänsteslaget efter motorn.
@@ -481,6 +523,10 @@ pub enum Edit {
         pppoe: Option<crate::pppoe::PppoeClient>,
         /// PPPoE-leverantör. Tomt `iface` = av.
         pppoe_server: Option<crate::pppoe::PppoeServer>,
+        /// GRE-tunnlar. Ersätter listan; tom lista = inga.
+        gre: Option<Vec<crate::gre::Gre>>,
+        /// DMVPN (nav eller kontor). Tomt `tunnel` = av.
+        dmvpn: Option<crate::dmvpn::Dmvpn>,
         /// Trådlös accesspunkt på en värd. Tomt `ssid` = av.
         ap: Option<crate::wifi::ApConfig>,
         /// BGP (FRR) på eller av. Något av de andra `bgp_`-fälten slår också
@@ -547,6 +593,32 @@ pub enum Edit {
     },
     /// DHCP-servrarna och DHCP-reläet i en nod. Det som är `None` lämnas; ett
     /// relä utan gränssnitt tas bort.
+    /// Skriv om en access-lista (en rad per regel, som i kommandoraden), eller
+    /// ta bort den (`entries` saknas). Se `crate::acl`.
+    SetAcl {
+        device: String,
+        /// Nummer (1-199, 1300-2699) eller namn.
+        name: String,
+        /// Extended eller standard. Numret avgör; för ett namn behövs det.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extended: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entries: Option<Vec<String>>,
+    },
+    /// `ip access-group`: listan på ett gränssnitt i riktningen `in` eller
+    /// `out`. Tom `acl` tar bort den.
+    SetAccessGroup {
+        device: String,
+        iface: String,
+        direction: String,
+        acl: String,
+    },
+    /// `ip nat inside source list`: listan som säger vad NAT översätter.
+    /// Tom = allt.
+    SetNatList {
+        device: String,
+        acl: String,
+    },
     SetDhcp {
         device: String,
         servers: Option<Vec<crate::model::DhcpServer>>,
@@ -617,6 +689,20 @@ pub enum Request {
         #[serde(default)]
         options: crate::speedtest::Options,
     },
+    /// Starta trafikgeneratorn i det byggda nätet. Med `profile` (kontor, skola, hemma) väljs
+    /// strömmarna om och sparas i ritningen; utan körs ritningens. Svarar när den har startat.
+    TrafficStart {
+        #[serde(default)]
+        profile: Option<crate::trafik::Profile>,
+        #[serde(default)]
+        intensity: Option<crate::trafik::Intensity>,
+        #[serde(default)]
+        seconds: Option<u32>,
+    },
+    /// Stoppa trafiken.
+    TrafficStop,
+    /// Mätvärdena per ström (`data` = `{running, report}`).
+    TrafficStatus,
     /// Sänd en multicastström i det byggda nätet (`data` = `stream::Report`).
     Multicast {
         from: String,
@@ -671,6 +757,11 @@ pub enum Request {
     ListContainers {
         #[serde(default)]
         engine: Option<Engine>,
+    },
+    /// Noder, poddar och tjänster i det byggda Kubernetes-klustren (`data`).
+    Kubernetes {
+        #[serde(default)]
+        cluster: Option<String>,
     },
     /// Spara ritningen (och det byggda nätets läge) som en ögonblicksbild.
     SnapshotSave { name: String },
@@ -776,6 +867,13 @@ pub struct Response {
 
 /// Gör en ändring i ritningen. Returnerar en kort beskrivning på svenska.
 /// Ren funktion, så den går att testa utan GUI.
+/// Ett VLAN-namn: 1-32 tecken utan mellanslag och citattecken.
+pub(crate) fn vlan_name_ok(s: &str) -> bool {
+    (1..=32).contains(&s.chars().count())
+        && s.chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && c != '"')
+}
+
 pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
     use anyhow::{anyhow, bail};
     match e {
@@ -797,6 +895,59 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             let n = t.node(id).unwrap();
             Ok(format!("La till {} \"{}\".", n.kind.label(), n.name))
+        }
+        Edit::SetCluster {
+            cluster,
+            version,
+            pod_cidr,
+            service_cidr,
+            token,
+            failover_seconds,
+            apps,
+        } => {
+            if !crate::k8s::valid_name(cluster) {
+                bail!("Klusternamnet får bara ha små bokstäver, siffror och -.");
+            }
+            if let Some(v) = version
+                && !v.is_empty()
+                && !crate::k8s::VERSIONS.iter().any(|x| x.name == v)
+            {
+                bail!("Okänd version \"{v}\".");
+            }
+            if let Some(t) = token
+                && !t.is_empty()
+                && !crate::k8s::token_ok(t)
+            {
+                bail!("Token får bara ha bokstäver, siffror och _ . : -.");
+            }
+            if let Some(a) = apps
+                && let Some(bad) = a.iter().find(|a| !crate::k8s::app_ok(a))
+            {
+                bail!(
+                    "Appen \"{}\" är ogiltig (namn, avbild, repliker, port eller NodePort).",
+                    bad.name
+                );
+            }
+            let c = crate::k8s::cluster_mut(t, cluster);
+            if let Some(v) = version {
+                c.version = v.clone();
+            }
+            if let Some(v) = pod_cidr {
+                c.pod_cidr = v.trim().to_string();
+            }
+            if let Some(v) = service_cidr {
+                c.service_cidr = v.trim().to_string();
+            }
+            if let Some(v) = token {
+                c.token = v.clone();
+            }
+            if let Some(v) = failover_seconds {
+                c.failover_seconds = *v;
+            }
+            if let Some(a) = apps {
+                c.apps = a.clone();
+            }
+            Ok(format!("Ändrade Kubernetes-klustret \"{cluster}\"."))
         }
         Edit::RemoveDevice { name } => {
             let id = find_node(t, name)?;
@@ -959,6 +1110,48 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             }
             Ok(format!("Kabeln mellan \"{a}\" och \"{b}\": {text}."))
         }
+        Edit::SetSvi {
+            device,
+            vlan,
+            addrs,
+            down,
+            remove,
+        } => {
+            let id = find_node(t, device)?;
+            if !(1..=4094).contains(vlan) {
+                bail!("VLAN-id {vlan} är ogiltigt (1-4094).");
+            }
+            if !t.node(id).is_some_and(|n| n.kind.is_switch()) {
+                bail!("{device} är inte en switch.");
+            }
+            if *remove {
+                crate::l3switch::remove(t, id, *vlan).map_err(|e| anyhow!(e))?;
+                return Ok(format!("Tog bort interface vlan {vlan} på {device}."));
+            }
+            for a in addrs.iter().flatten() {
+                check_cidr(a)?;
+            }
+            if *down == Some(true) && *vlan == 1 {
+                bail!("interface vlan 1 går inte att stänga av: VLAN 1 går otaggat på kabeln till routern.");
+            }
+            let router = crate::l3switch::ensure(t, id, *vlan).map_err(|e| anyhow!(e))?;
+            let link = crate::l3switch::trunk(t, id).ok_or_else(|| anyhow!("Trunken saknas."))?;
+            let l = t.link_mut(link).unwrap();
+            let end = if l.a.node == router { &mut l.a } else { &mut l.b };
+            if *vlan == 1 {
+                if let Some(a) = addrs {
+                    end.iface.addrs = a.clone();
+                }
+            } else if let Some(sub) = end.iface.vlans.iter_mut().find(|v| v.vid == *vlan) {
+                if let Some(a) = addrs {
+                    sub.addrs = a.clone();
+                }
+                if let Some(d) = down {
+                    sub.down = *d;
+                }
+            }
+            Ok(format!("Ändrade interface vlan {vlan} på {device}."))
+        }
         Edit::SetSwitch {
             name,
             stp,
@@ -967,11 +1160,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             qinq,
             priority,
             forward_delay,
+            vlan_names,
         } => {
             let id = find_node(t, name)?;
             let n = t.node_mut(id).unwrap();
             if !n.kind.is_switch() {
                 bail!("{name} är inte en switch.");
+            }
+            if let Some(names) = vlan_names {
+                if let Some((v, x)) = names
+                    .iter()
+                    .find(|(v, x)| !(1..=4094).contains(v) || !vlan_name_ok(x))
+                {
+                    bail!("VLAN {v}: namnet \"{x}\" går inte att använda (1-32 tecken utan mellanslag).");
+                }
+                n.switch.vlan_names = names.iter().cloned().collect();
             }
             if priority.is_some_and(|p| p % crate::stp::PRIORITY_STEP != 0 || p > crate::stp::PRIORITY_MAX) {
                 bail!("Bryggprioriteten måste vara 0-61440 i steg om 4096.");
@@ -1124,6 +1327,99 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             let ep = if is_a { &mut l.a } else { &mut l.b };
             ep.iface.native_vlan = (*vlan > 0).then_some(*vlan);
             Ok(format!("Otaggat VLAN på {device} {iface}: {vlan}."))
+        }
+        Edit::SetAcl {
+            device,
+            name,
+            extended,
+            entries,
+        } => {
+            let id = find_ns_node(t, device)?;
+            let name = name.trim();
+            if !crate::acl::name_ok(name) {
+                bail!("\"{name}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
+            }
+            let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+            let at = n.ns.acls.iter().position(|a| a.name == name);
+            let Some(lines) = entries else {
+                let Some(at) = at else {
+                    bail!("Det finns ingen access-lista som heter {name}.");
+                };
+                n.ns.acls.remove(at);
+                return Ok(format!("access-listan {name} borttagen"));
+            };
+            let numbered = crate::acl::number_kind(name)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let extended = match (numbered, extended, at) {
+                (Some(k), Some(e), _) if k != *e => {
+                    bail!("Listnumret {name} är för en annan sorts lista (standard eller extended).")
+                }
+                (Some(k), _, _) => k,
+                (None, Some(e), _) => *e,
+                (None, None, Some(at)) => n.ns.acls[at].extended,
+                (None, None, None) => bail!("Säg om access-listan {name} är standard eller extended."),
+            };
+            let mut list = crate::acl::Acl {
+                name: name.to_string(),
+                extended,
+                entries: Vec::new(),
+            };
+            for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+                let entry =
+                    crate::acl::parse_entry(line, extended).map_err(|e| anyhow!("{}: {e}", line.trim()))?;
+                list.insert(entry).map_err(anyhow::Error::msg)?;
+            }
+            let rows = list.entries.len();
+            match at {
+                Some(at) => n.ns.acls[at] = list,
+                None => n.ns.acls.push(list),
+            }
+            Ok(format!("access-listan {name} har {rows} rader"))
+        }
+        Edit::SetAccessGroup {
+            device,
+            iface,
+            direction,
+            acl,
+        } => {
+            let id = find_ns_node(t, device)?;
+            let out = match direction.as_str() {
+                "in" => false,
+                "out" => true,
+                _ => bail!("Riktningen är in eller out."),
+            };
+            let (iface, acl) = (iface.trim(), acl.trim());
+            if !crate::nat::iface_ok(iface) {
+                bail!("Gränssnittsnamnet \"{iface}\" är ogiltigt.");
+            }
+            if !acl.is_empty() && !crate::acl::name_ok(acl) {
+                bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
+            }
+            let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+            n.ns.acl_bind.retain(|b| !(b.iface == iface && b.out == out));
+            if acl.is_empty() {
+                return Ok(format!("access-listan {direction} på {iface} borttagen"));
+            }
+            n.ns.acl_bind.push(crate::acl::AclBind {
+                iface: iface.to_string(),
+                out,
+                acl: acl.to_string(),
+            });
+            Ok(format!("access-listan {acl} {direction} på {iface}"))
+        }
+        Edit::SetNatList { device, acl } => {
+            let id = find_ns_node(t, device)?;
+            let acl = acl.trim();
+            if !acl.is_empty() && !crate::acl::name_ok(acl) {
+                bail!("\"{acl}\" är inget giltigt namn på en access-lista (bokstäver, siffror, _ - .).");
+            }
+            let n = t.node_mut(id).ok_or_else(|| anyhow!("Enheten finns inte."))?;
+            n.ns.nat_list = acl.to_string();
+            Ok(match acl {
+                "" => "NAT översätter allt".into(),
+                _ => format!("NAT översätter det access-listan {acl} tillåter"),
+            })
         }
         Edit::SetDhcp {
             device,
@@ -1578,6 +1874,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrf_routes,
             wan,
             policy,
+            route_maps,
+            ip_policy,
+            domain_name,
             isis,
             evpn,
             bfd,
@@ -1612,6 +1911,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             command,
             container_name,
             existing,
+            kubernetes,
+            k8s_cluster,
             service_engine,
             service_port,
             service_page,
@@ -1666,6 +1967,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             vrrp,
             pppoe,
             pppoe_server,
+            gre,
+            dmvpn,
             ap,
             bgp,
             bgp_asn,
@@ -2171,6 +2474,37 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             {
                 bail!("PPPoE-uppringningens användarnamn eller lösenord går inte att använda.");
             }
+            if let Some(list) = gre.as_ref().filter(|l| !l.is_empty()) {
+                if !crate::gre::capable(t.node(id).unwrap()) {
+                    bail!(
+                        "Tunnlar gäller en router, värd eller dator med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if let Some(g) = list.iter().find(|g| !crate::gre::name_ok(g.name.trim())) {
+                    bail!("Tunnelnamnet \"{}\" går inte att använda.", g.name.trim());
+                }
+                if list.iter().any(|g| g.ipsec && !crate::ipsec::psk_ok(&g.psk)) {
+                    bail!("IPsec kräver en förhandsdelad nyckel med 8-64 tecken (a-z, 0-9, . _ -).");
+                }
+            }
+            if let Some(d) = dmvpn.as_ref().filter(|d| !d.tunnel.trim().is_empty()) {
+                if !crate::gre::capable(t.node(id).unwrap()) {
+                    bail!(
+                        "DMVPN gäller en router, värd eller dator med egen namnrymd, inte {}.",
+                        kind.label()
+                    );
+                }
+                if !crate::gre::name_ok(d.tunnel.trim()) {
+                    bail!("Tunnelnamnet \"{}\" går inte att använda.", d.tunnel.trim());
+                }
+                if !crate::dmvpn::password_ok(&d.password) {
+                    bail!("NHRP-lösenordet får ha högst 8 tecken (a-z, 0-9, . _ -).");
+                }
+                if d.ipsec && !crate::ipsec::psk_ok(&d.psk) {
+                    bail!("IPsec kräver en förhandsdelad nyckel med 8-64 tecken (a-z, 0-9, . _ -).");
+                }
+            }
             if let Some(a) = ap.as_ref().filter(|a| !a.ssid.trim().is_empty()) {
                 if kind != NodeKind::Host || !t.node(id).unwrap().creates_netns() {
                     bail!(
@@ -2280,6 +2614,11 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     .any(|v| !rd(&v.rd) || !v.import.iter().chain(&v.export).all(rd))
                 {
                     bail!("mpls.vrfs behöver rd (och rt) skrivna som 65000:1.");
+                }
+                if let Some(sr) = &m.sr
+                    && sr.policies.iter().any(|p| !crate::sr::name_ok(&p.name))
+                {
+                    bail!("mpls.sr.policies behöver namn med bokstäver, siffror, - eller _.");
                 }
             }
             if let Some(b) = bfd {
@@ -2996,6 +3335,45 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 n.container.name = c.trim().to_string();
                 parts.push(format!("containernamn \"{}\"", c.trim()));
             }
+            if let Some(role) = kubernetes {
+                if n.kind != NodeKind::Container {
+                    bail!("kubernetes gäller bara en container.");
+                }
+                let cluster = n.container.k8s.take().map(|k| k.cluster).unwrap_or_default();
+                let role = match role.as_str() {
+                    "off" => None,
+                    "server" => Some(crate::k8s::Role::Server),
+                    "agent" => Some(crate::k8s::Role::Agent),
+                    other => bail!("kubernetes ska vara server, agent eller off (fick \"{other}\")."),
+                };
+                match role {
+                    Some(role) => {
+                        n.container.k8s = Some(crate::k8s::K8sNode { cluster, role });
+                        n.container.image = crate::k8s::VERSIONS[0].k3s.into();
+                        n.appliance = crate::model::Appliance::Kubernetes;
+                        parts.push(format!(
+                            "Kubernetes-nod ({}). {}",
+                            role.name(),
+                            crate::k8s::PRIVILEGED_WARNING
+                        ));
+                    }
+                    None => {
+                        n.appliance = crate::model::Appliance::None;
+                        parts.push("inte längre Kubernetes-nod".into());
+                    }
+                }
+            }
+            if let Some(c) = k8s_cluster {
+                let Some(k) = n.container.k8s.as_mut() else {
+                    bail!("k8s_cluster gäller bara en Kubernetes-nod.");
+                };
+                let c = c.trim();
+                if !c.is_empty() && !crate::k8s::valid_name(c) {
+                    bail!("Klusternamnet får bara ha små bokstäver, siffror och -.");
+                }
+                k.cluster = c.to_string();
+                parts.push(format!("Kubernetes-kluster \"{c}\""));
+            }
             if let Some(x) = existing {
                 n.container.existing = *x;
                 parts.push(if *x {
@@ -3074,6 +3452,23 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     }
                     .into(),
                 );
+            }
+            if let Some(list) = gre {
+                n.ns.gre = list.clone();
+                n.ns.forwarding |= !n.ns.gre.is_empty();
+                parts.push(
+                    if n.ns.gre.is_empty() {
+                        "tunnlar av"
+                    } else {
+                        "GRE-tunnlar"
+                    }
+                    .into(),
+                );
+            }
+            if let Some(d) = dmvpn {
+                n.ns.dmvpn = (!d.tunnel.trim().is_empty()).then(|| d.clone());
+                n.ns.forwarding |= n.ns.dmvpn.is_some();
+                parts.push(if n.ns.dmvpn.is_some() { "DMVPN" } else { "DMVPN av" }.into());
             }
             if let Some(a) = ap {
                 let on = !a.ssid.trim().is_empty();
@@ -3281,6 +3676,26 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     n.ns.wan = Some(w.clone());
                     parts.push(format!("{} internetlänkar", w.uplinks.len()));
                 }
+            }
+            if let Some(list) = route_maps {
+                if let Some(m) = list.iter().find(|m| !crate::wan::routemap::name_ok(&m.name)) {
+                    bail!("route-map-namnet \"{}\" går inte att använda.", m.name);
+                }
+                n.ns.route_maps = list.clone();
+                parts.push(format!("{} route-maps", list.len()));
+            }
+            if let Some(list) = ip_policy {
+                n.ns.forwarding |= !list.is_empty();
+                n.ns.ip_policy = list.clone();
+                parts.push("ip policy inställt".into());
+            }
+            if let Some(d) = domain_name {
+                let d = d.trim();
+                if !d.is_empty() && !crate::dns::domain_ok(d) {
+                    bail!("\"{d}\" är inget domännamn.");
+                }
+                n.ns.domain_name = d.to_string();
+                parts.push("sökdomänen ändrad".into());
             }
             if let Some(list) = policy {
                 n.ns.forwarding |= !list.is_empty();

@@ -133,6 +133,12 @@ pub struct Topology {
     /// Den här datorns adress mot de andra datorerna.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub local_address: String,
+    /// Trafikgeneratorns strömmar, se `crate::trafik`.
+    #[serde(default, skip_serializing_if = "crate::trafik::Traffic::is_empty")]
+    pub traffic: crate::trafik::Traffic,
+    /// Kubernetes-klustrens inställningar och appar, se `crate::k8s`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clusters: Vec<crate::k8s::Cluster>,
     /// Bara under planeringen: datorn som en delplan gäller (`None` = alla).
     #[serde(skip)]
     pub here: Option<u32>,
@@ -152,6 +158,8 @@ impl Default for Topology {
             next_id: 1,
             machines: Vec::new(),
             local_address: String::new(),
+            traffic: Default::default(),
+            clusters: Vec::new(),
             here: None,
         }
     }
@@ -198,11 +206,13 @@ pub enum Appliance {
     Overvakning,
     /// En värd med en trådlös accesspunkt i sin brygga.
     Accesspunkt,
+    /// En container med k3s: en nod i ett Kubernetes-kluster.
+    Kubernetes,
 }
 
 impl Appliance {
     /// Förinställningarna som paletten visar (utöver enheternas egna typer).
-    pub const ALL: [Appliance; 15] = [
+    pub const ALL: [Appliance; 16] = [
         Appliance::Webbserver,
         Appliance::Dns,
         Appliance::Lastbalanserare,
@@ -218,6 +228,7 @@ impl Appliance {
         Appliance::Ids,
         Appliance::Overvakning,
         Appliance::Accesspunkt,
+        Appliance::Kubernetes,
     ];
 
     /// Namnet i paletten och i inspektorn.
@@ -239,6 +250,7 @@ impl Appliance {
             Appliance::Ids => "IDS/IPS",
             Appliance::Overvakning => "Övervakning",
             Appliance::Accesspunkt => "Accesspunkt",
+            Appliance::Kubernetes => "Kubernetes-nod",
         }
     }
 
@@ -317,6 +329,12 @@ impl Appliance {
                 "En accesspunkt som kopplar datorer trådlöst till kabelnätet, med WPA2, WPA3 eller öppet \
                  nät. Dra en kabel till en switch och en länk från varje trådlös dator",
             ),
+            Appliance::Kubernetes => (
+                "container med k3s",
+                "En nod i ett Kubernetes-kluster (k3s) i Docker eller Podman. Den första noden blir \
+                 server, resten agenter. Koppla noderna till en switch och ge dem adresser och gateway. \
+                 Noden kör med full tillgång till datorn",
+            ),
             Appliance::Ids => (
                 "router som larmar och stoppar",
                 "En router med en IDS/IPS-tjänst (Suricata eller Snort). I IDS-läge lyssnar den på ett \
@@ -344,6 +362,7 @@ impl Appliance {
                 NodeKind::Router
             }
             Appliance::Accesspunkt => NodeKind::Host,
+            Appliance::Kubernetes => NodeKind::Container,
         }
     }
 
@@ -356,6 +375,10 @@ impl Appliance {
         match self {
             Appliance::None => {}
             Appliance::Accesspunkt => n.ns.ap = Some(crate::wifi::ApConfig::default()),
+            Appliance::Kubernetes => {
+                n.container.image = crate::k8s::VERSIONS[0].k3s.into();
+                n.container.k8s = Some(crate::k8s::K8sNode::default());
+            }
             Appliance::Webbserver => n.ns.services.push(Service {
                 kind: ServiceKind::Web,
                 engine: ServiceEngine::Nginx,
@@ -1502,6 +1525,9 @@ pub struct ContainerConfig {
     /// bara in och ut, och tas aldrig bort.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub existing: bool,
+    /// Satt = containern är en Kubernetes-nod (k3s), se `crate::k8s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k8s: Option<crate::k8s::K8sNode>,
 }
 
 impl ContainerConfig {
@@ -1583,6 +1609,14 @@ pub struct NsConfig {
     /// Regler för policybaserad routing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy: Vec<crate::wan::PolicyRule>,
+    /// route-map för policybaserad routing (`ip policy`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_maps: Vec<crate::wan::routemap::RouteMap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_policy: Vec<crate::wan::routemap::IfPolicy>,
+    /// `ip domain-name`: sökdomänen i nodens `resolv.conf`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain_name: String,
     /// Bryggans namn i en `Host`. Tom = `br0`.
     #[serde(default)]
     pub bridge: String,
@@ -1601,6 +1635,16 @@ pub struct NsConfig {
     /// `crate::firewall`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub firewall_rules: Vec<FirewallRule>,
+    /// Access-listor, se `crate::acl`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acls: Vec<crate::acl::Acl>,
+    /// Vilken lista som ligger på vilket gränssnitt, in eller ut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acl_bind: Vec<crate::acl::AclBind>,
+    /// Listan som säger vilka källor NAT översätter
+    /// (`ip nat inside source list`). Tom = alla.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nat_list: String,
     /// KällNAT (masquerade) ut genom det här gränssnittet, t.ex. `eth1`.
     /// Tomt = ingen NAT. Se `crate::nat`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1667,6 +1711,12 @@ pub struct NsConfig {
     /// PPPoE-leverantör, se `crate::pppoe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pppoe_server: Option<crate::pppoe::PppoeServer>,
+    /// GRE-tunnlar, se `crate::gre`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gre: Vec<crate::gre::Gre>,
+    /// DMVPN (nav eller kontor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dmvpn: Option<crate::dmvpn::Dmvpn>,
     /// Trådlös accesspunkt (på en värd), se `crate::wifi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ap: Option<crate::wifi::ApConfig>,
@@ -1795,6 +1845,9 @@ impl Default for NsConfig {
             nft: String::new(),
             firewall_zones: Vec::new(),
             firewall_rules: Vec::new(),
+            acls: Vec::new(),
+            acl_bind: Vec::new(),
+            nat_list: String::new(),
             nat_iface: String::new(),
             forwards: Vec::new(),
             firewall: false,
@@ -1814,8 +1867,13 @@ impl Default for NsConfig {
             vrfs: Vec::new(),
             wan: None,
             policy: Vec::new(),
+            route_maps: Vec::new(),
+            ip_policy: Vec::new(),
+            domain_name: String::new(),
             pppoe: None,
             pppoe_server: None,
+            gre: Vec::new(),
+            dmvpn: None,
             ap: None,
         }
     }
@@ -2097,8 +2155,30 @@ impl Default for Vxlan {
     }
 }
 
+/// VLAN-namnen sparas som en lista: heltalsnycklar i ett JSON-objekt går inte
+/// att läsa tillbaka genom en märkt uppräkning.
+mod vlan_pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(m: &BTreeMap<u16, String>, s: S) -> Result<S::Ok, S::Error> {
+        m.iter().collect::<Vec<_>>().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u16, String>, D::Error> {
+        Ok(Vec::<(u16, String)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct SwitchConfig {
+    /// VLAN-namn (`vlan 10` / `name Kontor`).
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        with = "vlan_pairs"
+    )]
+    pub vlan_names: std::collections::BTreeMap<u16, String>,
     /// Spanning tree på Linuxbryggan eller i Open vSwitch.
     #[serde(default)]
     pub stp: bool,
@@ -2487,6 +2567,9 @@ pub fn mac_normalized(s: &str) -> Option<String> {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct SubIface {
     pub vid: u16,
+    /// Avstängt (`shutdown` på ett SVI).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub down: bool,
     #[serde(default)]
     pub addrs: Vec<String>,
     #[serde(default)]
@@ -2676,9 +2759,23 @@ impl Topology {
     /// `appliance`, så planen behöver inte känna till förinställningen.
     pub fn add_appliance(&mut self, appliance: Appliance, pos: [f32; 2]) -> NodeId {
         let id = self.add_node(appliance.node_kind(), pos);
+        // Den första noden i ett kluster blir server, resten agenter.
+        let has_server = crate::k8s::server(self, crate::k8s::DEFAULT_CLUSTER).is_some();
+        let name = (appliance == Appliance::Kubernetes).then(|| {
+            (1..)
+                .map(|i| format!("k8s{i}"))
+                .find(|n| !self.nodes.iter().any(|x| &x.name == n))
+                .unwrap()
+        });
         if let Some(n) = self.node_mut(id) {
             n.appliance = appliance;
             appliance.configure(n);
+            if let Some(name) = name {
+                n.name = name;
+            }
+            if has_server && let Some(k) = &mut n.container.k8s {
+                k.role = crate::k8s::Role::Agent;
+            }
         }
         id
     }

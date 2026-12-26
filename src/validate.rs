@@ -98,6 +98,10 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     let mut out = Vec::new();
     check_bonds(t, &mut out);
     check_qos(t, &mut out);
+    // Trafikgeneratorn bygger inget: fel i strömmarna hindrar inte bygget.
+    for message in crate::trafik::problems(t) {
+        warning(&mut out, None, None, message);
+    }
     for (node, severity, message) in crate::span::problems(t)
         .into_iter()
         .chain(crate::snoop::problems(t))
@@ -133,6 +137,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
     crate::qinq::check(t, &mut out);
     crate::mstp::check(t, &mut out);
     check_nodes(t, &mut out);
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    out.extend(
+        crate::k8s::problems(t, &meminfo)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node,
+                link: None,
+            }),
+    );
     check_dhcp(t, &mut out);
     check_ra(t, &mut out);
     check_dhcp_client(t, crate::dhcp::installed_client(), &mut out);
@@ -183,6 +198,17 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
         node: Some(node),
         link: None,
     }));
+    out.extend(
+        crate::gre::problems(t)
+            .into_iter()
+            .chain(crate::dmvpn::problems(t))
+            .map(|(node, message, error)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node: Some(node),
+                link: None,
+            }),
+    );
     out.extend(
         crate::wan::problems(t)
             .into_iter()
@@ -3060,6 +3086,10 @@ fn check_ns_node(t: &Topology, out: &mut Vec<Problem>, id: NodeId) {
     for p in crate::firewall::problems(n) {
         warning(out, Some(id), None, p);
     }
+    // Access-listorna.
+    for p in crate::acl::problems(t, n) {
+        warning(out, Some(id), None, p);
+    }
     let wan = n.ns.nat_iface.trim();
     if !wan.is_empty()
         && (!ifnames.is_empty() || !subnames.is_empty())
@@ -3852,6 +3882,7 @@ mod tests {
         use crate::model::SubIface;
         let (mut t, r, l) = router_with_trunk();
         let sub = |vid, a: &str| SubIface {
+            down: false,
             vid,
             addrs: vec![a.into()],
             mtu: None,

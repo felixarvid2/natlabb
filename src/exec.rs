@@ -441,6 +441,20 @@ impl Executor {
     /// Som [`Executor::run_blocking`], men jobbet dödas när `cancel` sätts (eller
     /// tiden går ut), och anropet väntar tills det verkligen har avslutats.
     pub fn run_cancellable(&self, argv: Vec<String>, timeout: Duration, cancel: &AtomicBool) -> Output {
+        self.run_streaming(argv, None, timeout, cancel, None)
+    }
+
+    /// Som [`Executor::run_cancellable`], med `input` skickat till jobbets stdin
+    /// (som sedan hålls öppen så länge jobbet kör). Med `line` ges varje utrad dit
+    /// i stället för att samlas i svaret.
+    pub fn run_streaming(
+        &self,
+        argv: Vec<String>,
+        input: Option<&str>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        mut line: Option<&mut dyn FnMut(&str)>,
+    ) -> Output {
         let mut out = Output::default();
         if self.backend() == Backend::DryRun {
             out.code = Some(0);
@@ -449,7 +463,7 @@ impl Executor {
         let (m, argv) = self.route(argv);
         if m != LOCAL {
             return match self.remote(m) {
-                Ok(ex) => ex.run_cancellable(crate::machines::outgoing(argv), timeout, cancel),
+                Ok(ex) => ex.run_streaming(crate::machines::outgoing(argv), input, timeout, cancel, line),
                 Err(e) => Output { stderr: e, ..out },
             };
         }
@@ -466,12 +480,24 @@ impl Executor {
             out.stderr = "hjälpprocessen svarar inte".into();
             return out;
         }
+        if let Some(input) = input {
+            self.send(&Request::Stdin {
+                id,
+                data: input.to_string(),
+            });
+        }
         let mut deadline = Instant::now() + timeout;
         let mut killed = false;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left.min(Duration::from_millis(100))) {
                 Ok(Response::Line { stream, text, .. }) => {
+                    if stream == Stream::Stdout
+                        && let Some(f) = &mut line
+                    {
+                        f(&text);
+                        continue;
+                    }
                     let buf = if stream == Stream::Stdout {
                         &mut out.stdout
                     } else {

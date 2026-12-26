@@ -3,8 +3,9 @@
 
 use std::net::Ipv4Addr;
 
-use super::ifname;
+use super::{ifname, routemap};
 use crate::assistant::mask;
+use crate::l3switch;
 use crate::model::NodeKind;
 use crate::model::{Iface, MirrorDirection, Node, NodeId, PortSecurityAction, Topology, VlanMode};
 
@@ -171,7 +172,9 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
         {
             out.push(format!(" ip helper-address {}", relay.server));
         }
+        policy_line(n, &port.name, out);
         ospf_lines(n, &port.name, out);
+        super::acl::group_lines(n, &port.name, out);
         out.push("!".into());
         for sub in &primary.vlans {
             let name = format!("{}.{}", port.name, sub.vid);
@@ -186,10 +189,86 @@ fn interfaces(t: &Topology, n: &Node, out: &mut Vec<String>) {
             {
                 out.push(format!(" ip helper-address {}", relay.server));
             }
+            policy_line(n, &name, out);
             ospf_lines(n, &name, out);
+            super::acl::group_lines(n, &name, out);
             out.push("!".into());
         }
     }
+}
+
+fn policy_line(n: &Node, iface: &str, out: &mut Vec<String>) {
+    if let Some(p) = n.ns.ip_policy.iter().find(|p| p.iface == iface) {
+        out.push(format!(" ip policy route-map {}", p.map));
+    }
+}
+
+fn route_maps(n: &Node, out: &mut Vec<String>) {
+    for m in &n.ns.route_maps {
+        out.extend(routemap::lines(m));
+    }
+}
+
+/// VRRP som kommentar (importen läser den).
+fn vrrp_lines(t: &Topology, n: &Node, out: &mut Vec<String>, name: impl Fn(&str) -> String) {
+    for i in &n.ns.vrrp {
+        let mut line = format!(
+            "! VRRP {} på {}: {}, prioritet {}",
+            i.vrid,
+            name(&i.iface),
+            i.address,
+            i.priority
+        );
+        if i.nopreempt {
+            line.push_str(", ingen preempt");
+        }
+        if i.advert > 0 {
+            line.push_str(&format!(", intervall {}", i.advert));
+        }
+        if !i.track.is_empty() {
+            line.push_str(&format!(", bevakar {}", name_of(t, n.id, &i.track)));
+        }
+        out.push(line);
+    }
+}
+
+/// Switchens SVI:er: routingen ligger i routern bredvid.
+fn svis(t: &Topology, switch: NodeId, out: &mut Vec<String>) {
+    let Some(n) = l3switch::router_of(t, switch).and_then(|r| t.node(r)) else {
+        return;
+    };
+    for svi in l3switch::svis(t, switch) {
+        let name = l3switch::iface_name(svi.vid);
+        out.push(format!("interface Vlan{}", svi.vid));
+        addresses(out, &svi.addrs);
+        if let Some(relay) = &n.ns.dhcp_relay
+            && relay.ifaces.contains(&name)
+        {
+            out.push(format!(" ip helper-address {}", relay.server));
+        }
+        policy_line(n, &name, out);
+        super::acl::group_lines(n, &name, out);
+        if svi.down {
+            out.push(" shutdown".into());
+        }
+        out.push("!".into());
+    }
+    // Efter SVI:erna: raderna kräver att routern finns när de klistras in.
+    out.push(
+        if n.ns.forwarding {
+            "ip routing"
+        } else {
+            "no ip routing"
+        }
+        .into(),
+    );
+    if !n.ns.gateway.is_empty() {
+        out.push(format!("ip default-gateway {}", n.ns.gateway));
+    }
+    out.push("!".into());
+    super::acl::config_lines(n, out);
+    route_maps(n, out);
+    vrrp_lines(t, n, out, super::switching::vlan_name_of);
 }
 
 fn ospf_lines(n: &Node, iface: &str, out: &mut Vec<String>) {
@@ -293,6 +372,9 @@ fn routing(t: &Topology, n: &Node, out: &mut Vec<String>) {
         if o.default_originate {
             out.push(" default-information originate".into());
         }
+        if crate::sr::of(n).is_some() {
+            out.push(" segment-routing mpls".into());
+        }
         out.push("!".into());
     }
     if let Some(b) = &n.ns.routing.bgp {
@@ -366,8 +448,13 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
     for s in &n.ns.nameservers {
         out.push(format!("ip name-server {s}"));
     }
+    if !n.ns.domain_name.is_empty() {
+        out.push(format!("ip domain-name {}", n.ns.domain_name));
+    }
     dhcp(t, n, out);
     interfaces(t, n, out);
+    route_maps(n, out);
+    super::tunnel::running(n, out);
     routing(t, n, out);
     if !n.ns.gateway.is_empty() {
         out.push(format!("ip route 0.0.0.0 0.0.0.0 {}", n.ns.gateway));
@@ -389,9 +476,17 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
     if n.ns.routes.iter().any(|r| !r.vrf.is_empty()) {
         out.push("! statiska rutter i VRF ställs in i inspektorn.".into());
     }
+    super::acl::config_lines(n, out);
     if !n.ns.nat_iface.is_empty() {
         let wan = name_of(t, n.id, &n.ns.nat_iface);
-        out.push(format!("ip nat inside source list 1 interface {wan} overload"));
+        let list = if n.ns.nat_list.is_empty() {
+            "1"
+        } else {
+            &n.ns.nat_list
+        };
+        out.push(format!(
+            "ip nat inside source list {list} interface {wan} overload"
+        ));
         for f in &n.ns.forwards {
             let internal = if f.internal == 0 { f.external } else { f.internal };
             out.push(format!(
@@ -411,25 +506,7 @@ fn router(t: &Topology, n: &Node, out: &mut Vec<String>) {
     if !n.ns.syslog_server.is_empty() {
         out.push(format!("logging host {}", n.ns.syslog_server));
     }
-    for i in &n.ns.vrrp {
-        let mut line = format!(
-            "! VRRP {} på {}: {}, prioritet {}",
-            i.vrid,
-            name_of(t, n.id, &i.iface),
-            i.address,
-            i.priority
-        );
-        if i.nopreempt {
-            line.push_str(", ingen preempt");
-        }
-        if i.advert > 0 {
-            line.push_str(&format!(", intervall {}", i.advert));
-        }
-        if !i.track.is_empty() {
-            line.push_str(&format!(", bevakar {}", name_of(t, n.id, &i.track)));
-        }
-        out.push(line);
-    }
+    vrrp_lines(t, n, out, |i| name_of(t, n.id, i));
     for s in &n.ns.services {
         out.push(format!("! tjänst: {} (ställs in i inspektorn)", s.engine.label()));
     }
@@ -470,7 +547,13 @@ fn switch(t: &Topology, n: &Node, out: &mut Vec<String>) {
             ));
         }
     }
+    for (vid, name) in &s.vlan_names {
+        out.push(format!("vlan {vid}"));
+        out.push(format!(" name {name}"));
+        out.push("!".into());
+    }
     interfaces(t, n, out);
+    svis(t, n.id, out);
     for (i, m) in s.mirrors.iter().enumerate() {
         for src in &m.sources {
             let direction = match src.direction {

@@ -5,15 +5,15 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde_json::{Value, json};
 
-use super::{Env, Mode, PoolDraft, Reply, ifname};
+use super::{Env, Mode, PoolDraft, Reply, ifname, tunnel};
 use crate::control::{self, Edit};
 use crate::frr::{self, BgpNeighbor, OspfIface, RipIface};
 use crate::i18n::trl;
 use crate::model::{DhcpServer, Iface, Mirror, MirrorDirection, MirrorSource, Route, SubIface, VlanMode};
 
-type R = Result<Reply, String>;
+pub(super) type R = Result<Reply, String>;
 
-fn text(s: impl Into<String>) -> R {
+pub(super) fn text(s: impl Into<String>) -> R {
     Ok(Reply::Text(trl(&s.into()).into_owned()))
 }
 
@@ -30,27 +30,27 @@ fn edit(v: Value) -> Result<Edit, String> {
     }
 }
 
-fn edits(list: Vec<Value>, note: impl Into<String>) -> R {
+pub(super) fn edits(list: Vec<Value>, note: impl Into<String>) -> R {
     Ok(Reply::Edits {
         edits: list.into_iter().map(edit).collect::<Result<_, _>>()?,
         note: note.into(),
     })
 }
 
-fn one(v: Value) -> R {
+pub(super) fn one(v: Value) -> R {
     edits(vec![v], "")
 }
 
 /// Sista ordet.
-fn last(w: &[String]) -> &str {
+pub(super) fn last(w: &[String]) -> &str {
     w.last().map_or("", String::as_str)
 }
 
-fn num<T: std::str::FromStr>(s: &str) -> Result<T, String> {
+pub(super) fn num<T: std::str::FromStr>(s: &str) -> Result<T, String> {
     s.parse().map_err(|_| format!("% {s} är för stort."))
 }
 
-fn ip4(s: &str) -> Result<Ipv4Addr, String> {
+pub(super) fn ip4(s: &str) -> Result<Ipv4Addr, String> {
     s.parse().map_err(|_| format!("% {s} är ingen IPv4-adress."))
 }
 
@@ -152,6 +152,17 @@ pub(super) fn hostname(e: &mut Env, w: &[String]) -> R {
 }
 
 pub(super) fn interface(e: &mut Env, w: &[String]) -> R {
+    // `interface vlan10` utan mellanslag.
+    let lower = last(w).to_ascii_lowercase();
+    if let Some(v) = lower.strip_prefix("vlan")
+        && e.node().kind.is_switch()
+        && v.parse::<u16>().is_ok()
+    {
+        return super::switching::interface_vlan(e, &[v.to_string()]);
+    }
+    if let Some(name) = tunnel::name_of(last(w)) {
+        return tunnel::enter(e, name);
+    }
     let name = ifname::resolve(e.ctx.topo, e.s.node, last(w))?;
     let Some((parent, vid)) = name.split_once('.') else {
         e.s.mode = Mode::If(name);
@@ -175,7 +186,7 @@ pub(super) fn vlan(e: &mut Env, w: &[String]) -> R {
         return Err("% VLAN är 1-4094.".into());
     }
     e.s.mode = Mode::Vlan(v);
-    text("Nätlabb har ingen VLAN-databas: ett VLAN finns när en port eller trunk använder det.")
+    text("Ett VLAN finns när en port eller trunk använder det; namnet sparas med switchen.")
 }
 
 fn main_routes(e: &Env) -> Vec<Route> {
@@ -281,6 +292,9 @@ pub(super) fn no_ipv6_route(e: &mut Env, w: &[String]) -> R {
     one(routes_edit(e, routes))
 }
 
+#[path = "config_sr.rs"]
+pub(super) mod sr;
+
 fn set_device(e: &Env, field: &str, value: Value) -> R {
     one(json!({"op": "set_device", "name": e.node().name, field: value}))
 }
@@ -336,9 +350,18 @@ pub(super) fn no_vrf_definition(e: &mut Env, w: &[String]) -> R {
 
 pub(super) fn nat_overload(e: &mut Env, w: &[String]) -> R {
     let iface = ifname::resolve(e.ctx.topo, e.s.node, &w[w.len() - 2])?;
+    let list = &w[w.len() - 4];
+    let note = if crate::acl::find(e.node(), list).is_some_and(crate::acl::Acl::has_rules) {
+        String::new()
+    } else {
+        format!("Access-listan {list} har inga regler än, så all trafik ut genom {iface} NAT:as.")
+    };
     edits(
-        vec![json!({"op": "set_device", "name": e.node().name, "nat_iface": iface})],
-        format!("Obs: Nätlabb NAT:ar all trafik som går ut genom {iface}; listan används inte."),
+        vec![
+            json!({"op": "set_device", "name": e.node().name, "nat_iface": iface}),
+            json!({"op": "set_nat_list", "device": e.node().name, "acl": list}),
+        ],
+        note,
     )
 }
 
@@ -346,7 +369,13 @@ pub(super) fn no_nat_overload(e: &mut Env, _: &[String]) -> R {
     if e.node().ns.nat_iface.is_empty() {
         return Err("% NAT är inte på.".into());
     }
-    set_device(e, "nat_iface", json!(""))
+    edits(
+        vec![
+            json!({"op": "set_device", "name": e.node().name, "nat_iface": ""}),
+            json!({"op": "set_nat_list", "device": e.node().name, "acl": ""}),
+        ],
+        "",
+    )
 }
 
 /// Portvidarebefordringarna som `set_device forward_ports` skriver dem.
@@ -589,7 +618,7 @@ pub(super) fn rate_limit(e: &mut Env, w: &[String]) -> R {
 // ---------------------------------------------------------------- gränssnitt
 
 /// Gränssnittet man står i.
-fn current(e: &Env) -> Result<String, String> {
+pub(super) fn current(e: &Env) -> Result<String, String> {
     match &e.s.mode {
         Mode::If(n) => Ok(n.clone()),
         _ => Err("% Välj ett gränssnitt först.".into()),
@@ -634,6 +663,9 @@ fn set_sub(e: &Env, parent: &str, vid: u16, field: &str, value: Value) -> Value 
 }
 
 fn addresses(e: &Env) -> Result<Vec<String>, String> {
+    if let Some(list) = tunnel::addresses(e) {
+        return Ok(list);
+    }
     Ok(match sub_of(e)? {
         Some((_, sub)) => sub.addrs,
         None => iface_of(e, &current(e)?)?.addrs,
@@ -641,15 +673,19 @@ fn addresses(e: &Env) -> Result<Vec<String>, String> {
 }
 
 fn put_addresses(e: &Env, addrs: Vec<String>) -> R {
+    if tunnel::current(e).is_some() {
+        // En tunnel har en adress: den första.
+        let first = addrs.into_iter().next().unwrap_or_default();
+        return tunnel::change(e, |g| g.address = first);
+    }
     match sub_of(e)? {
         Some((parent, sub)) => one(set_sub(e, &parent, sub.vid, "addrs", json!(addrs))),
         None => set_interface(e, "addrs", json!(addrs)),
     }
 }
 
-pub(super) fn ip_address(e: &mut Env, w: &[String]) -> R {
-    let secondary = last(w) == "secondary";
-    let (addr, mask) = (&w[2], &w[3]);
+/// `adress/längd` för en värd, ur adress och mask.
+pub(super) fn address_of(addr: &str, mask: &str) -> Result<String, String> {
     let len = prefix_len(mask)?;
     let a = u32::from(ip4(addr)?);
     let host = a & !mask_of(len);
@@ -658,7 +694,12 @@ pub(super) fn ip_address(e: &mut Env, w: &[String]) -> R {
             "% {addr} med masken {mask} är nätets eller utsändningens adress."
         ));
     }
-    let new = format!("{addr}/{len}");
+    Ok(format!("{addr}/{len}"))
+}
+
+pub(super) fn ip_address(e: &mut Env, w: &[String]) -> R {
+    let secondary = last(w) == "secondary";
+    let new = address_of(&w[2], &w[3])?;
     let mut list = addresses(e)?;
     if !secondary {
         list.retain(|x| v4_of(x).is_none());
@@ -996,7 +1037,7 @@ pub(super) fn no_dot1x(e: &mut Env, _: &[String]) -> R {
 }
 
 /// Grannen i andra änden av porten man står i.
-fn peer_name(e: &Env) -> Result<String, String> {
+pub(super) fn peer_name(e: &Env) -> Result<String, String> {
     let port = current(e)?;
     let (link, _) = control::iface_end(e.ctx.topo, e.s.node, &port).map_err(|er| format!("% {er:#}"))?;
     let other = e.ctx.topo.link(link).map(|l| l.other(e.s.node));

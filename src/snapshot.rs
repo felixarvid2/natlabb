@@ -107,6 +107,9 @@ pub struct NodeState {
     /// Internetlänkarna enligt vakten: gränssnittet och om det svarar.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uplinks: BTreeMap<String, bool>,
+    /// Policyreglernas träffar i paket, `"regel 1"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub policy: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -503,10 +506,21 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
             }
         }
         if !s.missing
-            && crate::frr::runs(t, n, "ldpd")
-            && let Ok(out) = run(&crate::mpls::show_argv(&n.name))
+            && let Some(argv) = if crate::frr::runs(t, n, "ldpd") {
+                Some(crate::mpls::show_argv(&n.name))
+            } else {
+                crate::sr::of(n).map(|_| crate::sr::show_argv(&n.name))
+            }
+            && let Ok(out) = run(&argv)
         {
             let m = crate::mpls::parse_show(&out);
+            s.mpls.extend(m.policies.iter().map(|p| {
+                let state = if p.active { "uppe" } else { "nere" };
+                format!(
+                    "SR-policy {} mot {} färg {}: {state}",
+                    p.name, p.endpoint, p.color
+                )
+            }));
             s.mpls.extend(
                 m.neighbors
                     .iter()
@@ -560,6 +574,18 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
                 }
                 s.uplinks.insert(u.iface, u.up);
             }
+            for (table, up) in crate::wan::parse_status(&out).rules {
+                let nr = table - crate::wan::POLICY_TABLE + 1;
+                s.uplinks.insert(format!("regel {nr}"), up);
+            }
+        }
+        if !s.missing
+            && crate::wan::policy::nft_argv(n).is_some()
+            && let Ok(out) = run(&crate::wan::policy::counters_argv(&n.name))
+        {
+            for (nr, packets, _) in crate::wan::policy::parse_counters(&out) {
+                s.policy.insert(format!("regel {nr}"), packets);
+            }
         }
         if !s.missing {
             for (i, svc) in n.ns.services.iter().enumerate() {
@@ -569,7 +595,50 @@ pub fn collect_live(t: &Topology, run: &Runner) -> Option<NetState> {
         }
         st.nodes.insert(n.name.clone(), s);
     }
+    k8s_state(t, run, &mut st);
     found.then_some(st)
+}
+
+/// Kubernetes-noderna: om de är redo och hur många poddar av varje app som kör
+/// på dem. Poddarnas namn och adresser byts vid varje omstart och tas inte med.
+fn k8s_state(t: &Topology, run: &Runner, st: &mut NetState) {
+    let as_output = |argv: Vec<String>| match run(&argv) {
+        Ok(stdout) => crate::exec::Output {
+            code: Some(0),
+            stdout,
+            stderr: String::new(),
+        },
+        Err(e) => crate::exec::Output {
+            code: None,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+    };
+    for cluster in crate::k8s::cluster_names(t) {
+        let Ok(status) = crate::k8s::read_status(t, &cluster, &as_output) else {
+            continue;
+        };
+        for n in crate::k8s::members(t, &cluster) {
+            let name = crate::k8s::node_name(&n.name);
+            let Some(s) = st.nodes.get_mut(&n.name) else {
+                continue;
+            };
+            let ready = status.nodes.iter().any(|x| x.name == name && x.ready);
+            s.services.insert("Kubernetes-nod redo".into(), ready);
+            let mut apps: BTreeMap<&str, usize> = BTreeMap::new();
+            for p in status
+                .pods
+                .iter()
+                .filter(|p| p.node == name && p.namespace == "default" && p.status == "Running")
+            {
+                *apps.entry(&p.app).or_default() += 1;
+            }
+            for (app, count) in apps {
+                s.services
+                    .insert(format!("Kubernetes-appen {app}: {count} poddar"), true);
+            }
+        }
+    }
 }
 
 /// Gränssnitten (och VLAN-undergränssnitten) som ritningen ger en enhet.
@@ -1208,6 +1277,17 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
         }
         for (iface, up) in &x.uplinks {
             match y.uplinks.get(iface) {
+                Some(new) if new != up && iface.starts_with("regel ") => d.add(
+                    name,
+                    format!(
+                        "nästa hopp för {iface} {}",
+                        if *new {
+                            "svarar igen"
+                        } else {
+                            "svarar inte längre"
+                        }
+                    ),
+                ),
                 Some(new) if new != up => d.add(
                     name,
                     format!(
@@ -1219,6 +1299,16 @@ fn live_diff(t: &Topology, a: &NetState, b: &NetState, d: &mut Diff) {
                         }
                     ),
                 ),
+                _ => {}
+            }
+        }
+        // Räknarna växer jämt; det som säger något är en regel som börjat
+        // eller slutat träffa.
+        for (rule, packets) in &x.policy {
+            match y.policy.get(rule) {
+                Some(new) if (*new == 0) != (*packets == 0) => {
+                    d.add(name, format!("policyns {rule}: {packets} träffar blev {new}"))
+                }
                 _ => {}
             }
         }

@@ -29,7 +29,7 @@ const fn tool(cmd: &'static str, package: &'static str, why: &'static str, requi
     }
 }
 
-static TOOLS: [Tool; 62] = [
+static TOOLS: [Tool; 63] = [
     tool(
         "ip",
         "iproute2",
@@ -205,6 +205,12 @@ static TOOLS: [Tool; 62] = [
         "zebra",
         "frr",
         "dynamisk routing (OSPF, BGP, RIP, PIM) på labbets routrar, med FRR",
+        false,
+    ),
+    tool(
+        "pathd",
+        "frr",
+        "egna vägar (SR-policyer) med Segment Routing, i FRR",
         false,
     ),
     tool(

@@ -18,6 +18,7 @@ pub mod packetflow_win;
 mod snapshot_win;
 pub mod speedtest_win;
 mod tables;
+pub mod trafik_win;
 mod troubleshoot_win;
 mod tutorial;
 mod welcome;

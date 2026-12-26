@@ -1,0 +1,365 @@
+//! Riktigt test av Segment Routing med FRR: mallen `segmentrouting` byggs med
+//! OSPF respektive IS-IS. Nod-SID:en ska ligga i kärnans etikettabell, L3VPN gå
+//! utan LDP, kunden bla gå den längre vägen genom SR-policyn (sett med
+//! tcpdump) och flyttas tillbaka när policyn ändras. Körs bara med
+//! `NATLABB_REAL=1` som root. Namnen har prefixet `sr`.
+//!
+//! ```text
+//!   roda1 --.        .-- p1 --------.        .-- roda2
+//!            pe1 ---<                >--- pe2
+//!   bla1  --'        `-- p2 -- p3 --'        `-- bla2
+//! ```
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use common::*;
+use natlabb::frr;
+use natlabb::model::Topology;
+
+fn lab() -> Topology {
+    let mut t = natlabb::templates::all()
+        .into_iter()
+        .find(|x| x.id == "segmentrouting")
+        .map(|x| (x.build)())
+        .unwrap();
+    for n in &mut t.nodes {
+        n.name = format!("sr{}", n.name);
+        if let Some(sr) = n.ns.routing.mpls.as_mut().and_then(|m| m.sr.as_mut()) {
+            for p in &mut sr.policies {
+                p.endpoint = format!("sr{}", p.endpoint);
+                for s in &mut p.segments {
+                    *s = format!("sr{s}");
+                }
+            }
+        }
+    }
+    t
+}
+
+fn set_policy(t: &mut Topology, node: &str, edit: impl Fn(&mut natlabb::sr::SrPolicy)) {
+    let id = t.nodes.iter().find(|n| n.name == node).unwrap().id;
+    let n = t.node_mut(id).unwrap();
+    let sr = n.ns.routing.mpls.as_mut().unwrap().sr.as_mut().unwrap();
+    edit(&mut sr.policies[0]);
+}
+
+fn check(argv: &[String]) -> anyhow::Result<String> {
+    natlabb::allow::check(argv).map_err(anyhow::Error::msg)?;
+    let v: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let o = run(&v);
+    anyhow::ensure!(o.ok, "{}", o.text());
+    Ok(o.stdout)
+}
+
+fn diag() -> String {
+    let mut out = String::new();
+    for r in ["srpe1", "srpe2"] {
+        let dir = frr::node_dir(r);
+        for c in [
+            "show sr-te policy detail",
+            "show bgp summary",
+            "show bgp ipv4 vpn",
+            "show bgp vrf bla ipv4 unicast 10.1.1.0/24",
+            "show ip route vrf bla",
+        ] {
+            let o = run(&["vtysh", "--vty_socket", &dir, "-c", c]);
+            out.push_str(&format!("=== {r}: {c}\n{}\n", o.text()));
+        }
+    }
+    for r in ["srpe1", "srp2", "srpe2"] {
+        out.push_str(&format!(
+            "--- {r} ---\n{}{}{}",
+            ns(r, &["ip", "route", "show", "table", "all"]).stdout,
+            ns(r, &["ip", "-f", "mpls", "route"]).stdout,
+            ns(r, &["ip", "-br", "addr"]).stdout,
+        ));
+        for f in [
+            "ospfd.log",
+            "isisd.log",
+            "bgpd.log",
+            "pathd.log",
+            "staticd.log",
+            "mgmtd.log",
+            "zebra.log",
+            "error.log",
+        ] {
+            let body = std::fs::read_to_string(format!("{}/{f}", frr::node_dir(r))).unwrap_or_default();
+            let lines: Vec<&str> = body.lines().collect();
+            let from = lines.len().saturating_sub(10);
+            out.push_str(&format!("-- {f} --\n{}\n", lines[from..].join("\n")));
+        }
+    }
+    out
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(200),
+            "väntade förgäves på {what}\n{}",
+            diag()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Väntar tills etiketterna i PE-routrarna har stått stilla en stund: vakten
+/// lägger om policyerna när IGP:n har lagt sig (med FRR 10 följt av en omstart
+/// av BGP-sessionerna).
+fn settle() {
+    let tables = || {
+        ["srpe1", "srpe2"]
+            .map(|r| ns(r, &["ip", "-f", "mpls", "route"]).stdout)
+            .join("")
+    };
+    let mut last = tables();
+    let mut since = Instant::now();
+    wait_for("att etiketterna står stilla", || {
+        let now = tables();
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+        since.elapsed() > Duration::from_secs(30)
+    });
+}
+
+fn ping(from: &str, ip: &str) -> bool {
+    ns(from, &["ping", "-n", "-c", "1", "-W", "1", ip]).ok
+}
+
+fn route(pe: &str, args: &[&str]) -> String {
+    let mut v = vec!["ip", "route", "show"];
+    v.extend(args);
+    ns(pe, &v).stdout
+}
+
+/// Etiketterna på den första ICMP-ramen med MPLS som kommer in på `iface` i
+/// `router` medan `from` pingar, inom `seconds`. Tom när inget sågs.
+fn labels_on(router: &str, iface: &str, from: &'static str, seconds: u32) -> Vec<String> {
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = done.clone();
+    let pinger = std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            ping(from, "10.1.2.10");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+    let cap = ns(
+        router,
+        &[
+            "timeout",
+            &seconds.to_string(),
+            "tcpdump",
+            "-e",
+            "-n",
+            "-tt",
+            "-v",
+            "-l",
+            "-Q",
+            "in",
+            "-c",
+            "1",
+            "-i",
+            iface,
+            "mpls",
+            "and",
+            "greater",
+            "90",
+        ],
+    )
+    .stdout;
+    done.store(true, Ordering::Relaxed);
+    pinger.join().unwrap();
+    natlabb::packetflow::parse_capture(&cap)
+        .first()
+        .map(|f| f.headers.mpls.clone())
+        .unwrap_or_default()
+}
+
+fn available(igp: &str) -> bool {
+    if !frr::installed(&["zebra", igp, "bgpd", "pathd", "staticd"]) {
+        eprintln!("SKIPPAR sr: FRR:s {igp}, bgpd, pathd eller staticd saknas");
+        return false;
+    }
+    let _ = run(&["modprobe", "mpls_router"]);
+    let _ = run(&["modprobe", "mpls_iptunnel"]);
+    if !std::path::Path::new("/proc/sys/net/mpls").is_dir() {
+        eprintln!("SKIPPAR sr: kärnan saknar MPLS");
+        return false;
+    }
+    true
+}
+
+/// Båda kunderna når sin andra plats, bla den långa vägen och roda den korta.
+fn verify(start: Instant) {
+    for pc in ["srroda1", "srbla1"] {
+        wait_for(&format!("ping från {pc}"), || ping(pc, "10.1.2.10"));
+    }
+    wait_for("nod-SID:en i pe1", || {
+        let lfib = ns("srpe1", &["ip", "-f", "mpls", "route"]).stdout;
+        ["16002", "16003", "16004", "16005"]
+            .iter()
+            .all(|l| lfib.lines().any(|x| x.starts_with(&format!("{l} "))))
+    });
+    // bla: etiketterna till p3 och pe2 (p2 är granne) och VPN-etiketten.
+    wait_for("policyn i bla:s rutt", || {
+        route("srpe1", &["vrf", "bla"]).contains("encap mpls  16004/16005/")
+    });
+    let roda = route("srpe1", &["vrf", "roda"]);
+    assert!(roda.contains("encap mpls  16005/"), "{roda}\n{}", diag());
+    settle();
+    wait_for("trafiken tillbaka", || ping("srbla1", "10.1.2.10"));
+    eprintln!("sr uppe efter {:?}", start.elapsed());
+
+    let seen = labels_on("srp2", "eth0", "srbla1", 60);
+    assert_eq!(seen.len(), 3, "{seen:?}\n{}", diag());
+    assert_eq!(seen[..2], ["16004", "16005"], "{seen:?}");
+    let seen = labels_on("srp3", "eth0", "srbla1", 60);
+    assert_eq!(seen.len(), 2, "{seen:?}\n{}", diag());
+    assert_eq!(seen[0], "16005", "{seen:?}");
+    let seen = labels_on("srp1", "eth0", "srroda1", 60);
+    assert_eq!(
+        seen.first().map(String::as_str),
+        Some("16005"),
+        "{seen:?}\n{}",
+        diag()
+    );
+    assert!(
+        labels_on("srp1", "eth0", "srbla1", 10).is_empty(),
+        "bla går genom p1"
+    );
+}
+
+#[test]
+fn segment_routing_med_ospf() {
+    if !real("segment_routing_med_ospf") || !available("ospfd") {
+        return;
+    }
+    let mut t = lab();
+    set_policy(&mut t, "srpe1", |p| p.prefixes = vec!["10.9.0.0/24".into()]);
+    let mut lab = Lab::new();
+    let start = Instant::now();
+    lab.apply(&t);
+    verify(start);
+    assert!(!std::path::Path::new(&format!("{}/ldpd.pid", frr::node_dir("srpe1"))).exists());
+
+    // Det statiska nätet går genom policyn, och binding-SID:et finns i LFIB.
+    wait_for("det statiska nätet genom policyn", || {
+        route("srpe1", &["10.9.0.0/24"]).contains("encap mpls  16004/16005")
+    });
+    wait_for("binding-SID 5000", || {
+        ns("srpe1", &["ip", "-f", "mpls", "route"])
+            .stdout
+            .contains("5000 ")
+    });
+
+    let live = natlabb::inspect::collect(&t, &check);
+    let pe = live
+        .mpls
+        .get("srpe1")
+        .unwrap_or_else(|| panic!("ingen liveinfo: {:?}", live.mpls));
+    assert!(
+        pe.policies
+            .iter()
+            .any(|p| p.name == "bakvagen" && p.active && p.endpoint == "10.255.0.5"),
+        "{pe:?}\n{}",
+        diag()
+    );
+    assert!(
+        pe.sids
+            .iter()
+            .any(|s| s.router == "srp3" && s.label == 16004 && !s.next.is_empty()),
+        "{pe:?}"
+    );
+    assert!(pe.routes.iter().any(|r| r.rd == "65000:2"), "{pe:?}");
+
+    // En segmentlista med en etikett som inte finns: policyn faller och bla
+    // går den vanliga vägen.
+    let mut broken = t.clone();
+    set_policy(&mut broken, "srpe1", |p| p.segments = vec!["17999".into()]);
+    lab.apply_diff(&t, &broken);
+    wait_for("bla tillbaka på kortaste vägen", || {
+        route("srpe1", &["vrf", "bla"]).contains("encap mpls  16005/") && ping("srbla1", "10.1.2.10")
+    });
+    // Tappar pe1 båda vägarna en stund kommer rutten tillbaka när länkarna gör det.
+    let links = |state: &str| {
+        for i in ["eth0", "eth3"] {
+            assert!(ns("srpe1", &["ip", "link", "set", i, state]).ok);
+        }
+    };
+    links("down");
+    std::thread::sleep(Duration::from_secs(8));
+    links("up");
+    wait_for("bla tillbaka efter avbrottet", || {
+        route("srpe1", &["vrf", "bla"]).contains("encap mpls  16005/") && ping("srbla1", "10.1.2.10")
+    });
+    let live = natlabb::inspect::collect(&broken, &check);
+    let pe = &live.mpls["srpe1"];
+    assert!(
+        pe.policies.iter().any(|p| !p.active && p.why.contains("17999")),
+        "{pe:?}\n{}",
+        diag()
+    );
+
+    // Tillbaka till den långa vägen, fast genom p1 uttryckligen.
+    let mut short = broken.clone();
+    set_policy(&mut short, "srpe1", |p| {
+        p.segments = vec!["srp1".into(), "srpe2".into()]
+    });
+    lab.apply_diff(&broken, &short);
+    settle();
+    wait_for("policyn genom p1", || {
+        ns("srpe1", &["ip", "-f", "mpls", "route"])
+            .stdout
+            .lines()
+            .any(|l| l.starts_with("5000 ") && l.contains("10.0.1.2"))
+            && ping("srbla1", "10.1.2.10")
+    });
+    let seen = labels_on("srp1", "eth0", "srbla1", 60);
+    assert_eq!(
+        seen.first().map(String::as_str),
+        Some("16005"),
+        "{seen:?}\n{}",
+        diag()
+    );
+
+    lab.teardown();
+    assert!(!netns_exists("srpe1"));
+    assert!(!std::path::Path::new(&frr::node_dir("srpe1")).exists());
+}
+
+#[test]
+fn segment_routing_med_isis() {
+    if !real("segment_routing_med_isis") || !available("isisd") {
+        return;
+    }
+    let mut t = lab();
+    let ids: Vec<_> = t
+        .nodes
+        .iter()
+        .filter(|n| n.ns.routing.ospf.is_some())
+        .map(|n| n.id)
+        .collect();
+    for id in ids {
+        let n = t.node(id).unwrap();
+        let core: Vec<String> = n.ns.routing.mpls.as_ref().unwrap().ifaces.clone();
+        let mut isis = natlabb::isis::defaults(&t, n);
+        isis.ifaces.retain(|i| core.contains(&i.iface));
+        isis.hello = 1;
+        let n = t.node_mut(id).unwrap();
+        n.ns.routing.ospf = None;
+        n.ns.routing.isis = Some(isis);
+    }
+    let mut lab = Lab::new();
+    let start = Instant::now();
+    lab.apply(&t);
+    verify(start);
+    lab.teardown();
+    assert!(!netns_exists("srpe1"));
+}
