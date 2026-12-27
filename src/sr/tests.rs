@@ -307,6 +307,16 @@ fn ipv6_far_egna_sid_och_vpnv6() {
     ] {
         assert!(bgp.contains(line), "{line}\n{bgp}");
     }
+    // IPv6-målets policy har ett eget namn (pathd kräver det).
+    let pathd = conf_of(&t, "pe1", "pathd");
+    assert!(
+        pathd.contains("endpoint 2001:db8:ff::5\n   name bakvagen-v6\n"),
+        "{pathd}"
+    );
+    assert!(
+        pathd.contains("endpoint 10.255.0.5\n   name bakvagen\n"),
+        "{pathd}"
+    );
     // Utan IPv6-loopback: som förut.
     let bgp = conf_of(&lab(), "pe1", "bgpd");
     assert!(!bgp.contains("ipv6"), "{bgp}");
