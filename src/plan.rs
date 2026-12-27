@@ -42,6 +42,7 @@ use crate::pxe;
 use crate::qinq;
 use crate::radius;
 use crate::rstpd;
+use crate::sdwan;
 use crate::services;
 use crate::snoop;
 use crate::span;
@@ -1686,6 +1687,20 @@ fn build_sel(phys: &Topology, opts: &PlanOptions, sel: &Sel) -> Plan {
     }
     steps.extend(step("Internetlänkar och regler", c));
 
+    // SD-WAN när adresserna, rutterna och internetlänkarna finns.
+    let mut c = Vec::new();
+    if let Some(net) = sdwan::build(t).filter(|_| sel.sdwan)
+        && let Some(keys) = sdwan::keys(&net)
+    {
+        for (i, o) in net.offices.iter().enumerate() {
+            let ns = Some(o.name.as_str());
+            for a in sdwan::plan_argv(&net, i, &keys, &rstpd::exe()) {
+                c.push(in_ns_v(ns, a));
+            }
+        }
+    }
+    steps.extend(step("SD-WAN", c));
+
     // Dynamisk routing efter de statiska rutterna: FRR lär sig resten och rör
     // inte rutterna som planen lagt.
     let mut c = Vec::new();
@@ -2745,6 +2760,8 @@ struct Sel {
     /// Byggs det trådlösa nätet om (alla accesspunkter och datorer på en
     /// gång)?
     wifi: bool,
+    /// Byggs SD-WAN om (alla medlemmar på en gång: tunnlarna får nya nycklar)?
+    sdwan: bool,
 }
 
 impl Sel {
@@ -2768,6 +2785,7 @@ impl Sel {
             pppoe: HashSet::new(),
             acl: HashSet::new(),
             wifi: true,
+            sdwan: true,
             apps: HashSet::new(),
         }
     }
@@ -2792,6 +2810,7 @@ impl Sel {
             return self.clone();
         }
         Sel {
+            sdwan: self.sdwan,
             nodes: chosen(&self.nodes),
             links: Some(
                 t.links
@@ -3293,6 +3312,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
         }
     }
 
+    // SD-WAN byggs om i sin helhet när nätet, en medlem eller en av dess
+    // kablar ändras: nycklarna är nya varje gång.
+    let sdwan_changed = {
+        let (a, b) = (sdwan::build(old), sdwan::build(new));
+        let member =
+            |n: &Option<sdwan::Built>, id: NodeId| n.as_ref().is_some_and(|n| n.office_of(id).is_some());
+        let either = |id: NodeId| member(&a, id) || member(&b, id);
+        a != b
+            || dn.iter().any(|&id| either(id))
+            || old
+                .links
+                .iter()
+                .chain(&new.links)
+                .filter(|l| dl.contains(&l.id))
+                .any(|l| either(l.a.node) || either(l.b.node))
+    };
     let mut down = teardown_sel(
         old,
         &Sel {
@@ -3314,6 +3349,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             pppoe: pppoe_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
+            sdwan: sdwan_changed,
             apps: HashSet::new(),
         },
     );
@@ -3377,6 +3413,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             pppoe: pppoe_changed.clone(),
             acl: acl_changed.clone(),
             wifi: wifi_changed,
+            sdwan: sdwan_changed,
             apps: apps_changed,
         },
     );
@@ -3420,6 +3457,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             pppoe: pppoe_changed,
             acl: acl_changed,
             wifi: wifi_changed,
+            sdwan: sdwan_changed,
             apps: k8s::cluster_names(old).into_iter().collect(),
         },
     )
@@ -3737,6 +3775,18 @@ fn teardown_sel(phys: &Topology, sel: &Sel) -> Plan {
         c.push(ign(cmd(&["rmdir", services::RUN_PARENT])));
     }
     steps.extend(step("Redundant gateway", c));
+
+    // SD-WAN: agenten stoppas och tunnlarna tas bort före namnrymden.
+    let c = sdwan::build(t)
+        .filter(|_| sel.sdwan)
+        .map(|net| {
+            net.offices
+                .iter()
+                .map(|o| ign(in_ns_v(Some(&o.name), sdwan::down_argv(&o.name))))
+                .collect()
+        })
+        .unwrap_or_default();
+    steps.extend(step("SD-WAN", c));
 
     // Vakten för internetlänkarna stoppas före namnrymden.
     let mut c = Vec::new();
@@ -4198,8 +4248,9 @@ pub fn cmd_line(argv: &[String]) -> String {
 }
 
 /// `$0` i skripten som får lösenord eller nycklar (base64) efter katalogen.
-const SECRET_SCRIPTS: [&str; 14] = [
+const SECRET_SCRIPTS: [&str; 15] = [
     crate::vpn::OPENVPN_SETUP_NAME,
+    crate::sdwan::WG_SETUP_NAME,
     crate::pppoe::SETUP_NAME,
     crate::wifi::SETUP_NAME,
     crate::frr::SECRET_SETUP_NAME,
@@ -4252,6 +4303,7 @@ pub(crate) fn journal_argv(argv: &[String]) -> Vec<String> {
             crate::frr::SECRET_SETUP_NAME,
             crate::pppoe::SETUP_NAME,
             crate::wifi::SETUP_NAME,
+            crate::sdwan::WG_SETUP_NAME,
         ]
         .contains(&a.as_str())
     }) {

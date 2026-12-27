@@ -418,6 +418,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// SD-WAN: tunnlarnas mätvärden, vald väg per klass och byten.
+    Sdwan {
+        file: PathBuf,
+        /// Skriv som JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Intern: SD-WAN-agenten i en routers namnrymd.
+    #[command(hide = true, name = "sdwan-agent")]
+    SdwanAgent { dir: String },
     /// Intern: trafikgeneratorns mottagare i en enhets namnrymd.
     #[command(hide = true, name = "trafik-svar")]
     TrafikSvar,
@@ -1668,6 +1678,8 @@ mod natlabb_cli {
             Command::Snoopd { args } => natlabb::snoop::main(&args),
             Command::Lldp { args } => natlabb::lldp::main(&args),
             Command::Mcast { args } => natlabb::stream::main(&args),
+            Command::Sdwan { file, json } => sdwan(&file, json),
+            Command::SdwanAgent { dir } => natlabb::sdwan::agent::main(&dir),
             Command::TrafikSvar => natlabb::trafik::agent::server_main(),
             Command::TrafikKlient => natlabb::trafik::agent::client_main(),
             Command::Trafik {
@@ -1723,6 +1735,40 @@ mod natlabb_cli {
 
     extern "C" fn interrupted(_: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn sdwan(file: &std::path::Path, json: bool) -> anyhow::Result<()> {
+        use natlabb::sdwan::{self, show};
+        let t = load_checked(file)?;
+        only_here(&t, "SD-WAN")?;
+        let Some(net) = sdwan::build(&t) else {
+            bail!("Ritningen har inget SD-WAN som går att bygga.");
+        };
+        if !is_root() {
+            bail!("Kör med sudo: sudo natlabb sdwan FIL");
+        }
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let mut all = Vec::new();
+        for o in &net.offices {
+            let mut argv = ["ip", "netns", "exec", &o.name].map(String::from).to_vec();
+            argv.extend(sdwan::show_argv(&o.name));
+            let out = natlabb::speedtest::run_local(&argv, std::time::Duration::from_secs(20), &never);
+            match show::parse(&out.stdout) {
+                Some(l) => all.push(l),
+                None => say_err!("{}", trf(format!("{}: ingen mätning. Är nätet byggt?", o.name))),
+            }
+        }
+        if all.is_empty() {
+            bail!("Ingen SD-WAN-agent svarade. Är nätet byggt?");
+        }
+        if json {
+            println!("{}", serde_json::to_string_pretty(&all)?);
+        } else {
+            for l in &all {
+                println!("{}", show::text(l));
+            }
+        }
+        Ok(())
     }
 
     fn trafik(

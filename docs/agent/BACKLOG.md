@@ -1382,8 +1382,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
 - [ ] (claimed: claude) Klassrumsläge.
   Läraren gör ett uppdrag med rätta svar och poäng, eleven löser det, Nätlabb rättar och skriver en inlämning. Läraren läser in alla
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
-- [ ] (claimed: claude) SD-WAN.
+- [x] SD-WAN.
   Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
+  Klart: SD-WAN mellan 2-8 routrar (nav eller fullt nät) med WireGuard per underlag, agenten `natlabb sdwan-agent` (förlust, fördröjning, jitter, MOS), klasser med krav, hysteres och lastdelning, inspektör, fönstret SD-WAN, `show sdwan`, `natlabb sdwan`, MCP (`natlabb_sdwan`, `set_sdwan`), ögonblicksbild, rapport, vägspårning och mall. Gränser: bara IPv4; bara näten bakom kontoren går i tunnlarna (ingen valbar lokal utgång per klass); inte i delade labb eller med VRF, EVPN eller MPLS; vägen ritas inte särskilt på ritytan; spårningen känner inte DSCP. `tests/real_sdwan.rs` har körts och gått igenom på 6.8 och 7.0, men inte på 7.3. Gränssnittet är inte kontrollerat visuellt.
 - [ ] (claimed: claude) RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.

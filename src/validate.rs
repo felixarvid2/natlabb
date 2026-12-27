@@ -210,6 +210,16 @@ pub fn validate(t: &Topology) -> Vec<Problem> {
             }),
     );
     out.extend(
+        crate::sdwan::problems(t)
+            .into_iter()
+            .map(|(error, node, message)| Problem {
+                severity: if error { Severity::Error } else { Severity::Warning },
+                message,
+                node,
+                link: None,
+            }),
+    );
+    out.extend(
         crate::wan::problems(t)
             .into_iter()
             .map(|(error, node, message)| Problem {

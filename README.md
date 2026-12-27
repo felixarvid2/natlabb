@@ -1302,6 +1302,25 @@ Slå på det under **DMVPN** i routerns panel (roll, inre adress i det gemensamm
 
 Gränser: ett nav per nät, bara IPv4 och ingen VRF. NHRP-lösenordet kräver FRR 10 (FRR 8.4 i Ubuntu 24.04 har inget sådant kommando, så det används inte där). IPsec går i transportläge med en fälla mot vilken adress som helst i stället för `tunnel protection` via vici, och kan inte kombineras med GRE-tunnlar eller en IPsec-gateway på samma router.
 
+## SD-WAN
+
+SD-WAN binder ihop upp till åtta routrar ("kontor") med krypterade tunnlar (WireGuard) över flera förbindelser och väljer väg efter hur de faktiskt mår. Markera en router, kryssa i **Med i SD-WAN** och lägg till 1-4 underlag (WAN-förbindelser): ett namn ("färg", t.ex. `internet` eller `mpls`), gränssnittet och vid behov gatewayen. Tunnlar byggs mellan underlag med samma färg, mellan alla kontor eller bara till navet. Näten bakom kontoret tas ur ritningen om de inte skrivs in. Nycklarna genereras vid bygget och sparas inte i labbfilen.
+
+En agent per kontor (`natlabb sdwan-agent`) skickar fem små prober i sekunden i varje tunnel och mäter fördröjning (i ett håll), jitter och förlust över tio sekunder. Trafiken delas i klasser med krav:
+
+| Klass | Känns igen på | Förlust | Fördröjning | Jitter |
+|---|---|---|---|---|
+| Samtal | DSCP 46 | 1 % | 150 ms | 30 ms |
+| Video | DSCP 34 | 2 % | 200 ms | 50 ms |
+| Affärssystem | DSCP 18 | 2 % | 200 ms | 100 ms |
+| Övrigt | allt annat | 5 % | 400 ms | 200 ms |
+
+Kraven, det föredragna underlaget och lastdelning ändras i fönstret **SD-WAN** (**Fönster**-menyn) eller med `set_sdwan`; matchning på port, protokoll och nät går att ange i labbfilen och med `set_sdwan`. Klassen byter väg direkt när kraven bryts och går tillbaka först efter 30 sekunder utan fel. Håller ingen kraven tas den bästa. Fönstret visar mätvärden, MOS, tidslinje, vald väg och varför den byttes. Samma sak ger `natlabb sdwan FIL`, `show sdwan` och `natlabb_sdwan`. Mallen **SD-WAN: huvudkontor och två filialer** har Internet och MPLS med olika fördröjning.
+
+Klassvalet görs med nftables-märken och policyregler med märke och tabell 5000-5007 (prioritet 900-907). Dör agenten ligger de senast valda rutterna kvar.
+
+Begränsningar: bara IPv4. Trafik till Internet går alltid ut lokalt, bara näten bakom de andra kontoren går i tunnlarna. Inte i delade labb eller tillsammans med VRF, EVPN eller MPLS i samma router. Varje riktning väljer väg för sig, och DSCP kopieras inte till det yttre huvudet. En brandvägg på kontorets router måste släppa in UDP 51900-51931. Paketvägen följer det byggda valet, annars det föredragna underlaget, och känner inte paketets DSCP. Kräver `wireguard-tools` och kärnans WireGuard (eller `wireguard-go`).
+
 ## NAT64 och DNS64
 
 Datorer med bara IPv6 kan nå servrar med bara IPv4. Det kräver paketet `tayga` (översättningen sker i vanlig användarrymd genom ett TUN-gränssnitt, utan egna kärnmoduler) och `bind9` för DNS64.
@@ -1633,6 +1652,7 @@ Under **Arkiv → Mallar** finns färdiga nät:
 | vrrp | Två routrar med en gemensam virtuell gateway, två datorer och ett nät bakom en uppströmsrouter, se [Redundant gateway](#redundant-gateway-vrrp-med-keepalived) |
 | bgp | Två routrar i var sitt autonomt system med eBGP och en dator bakom varje |
 | l3vpn | Två PE- och en P-router med MPLS och två kunder med samma adresser, se [MPLS med L3VPN](#mpls-med-l3vpn). Kräver paketet frr |
+| sdwan | Huvudkontor och två filialer med Internet och MPLS, se [SD-WAN](#sd-wan). Kräver paketet wireguard-tools |
 | segmentrouting | Operatörsnät med Segment Routing, två vägar och en SR-policy, se [Segment Routing](#segment-routing). Kräver paketet frr |
 
 ## Egna skript och nät som redan finns
@@ -1741,7 +1761,7 @@ En AI-assistent som Claude kan rita och bygga i Nätlabb via MCP (Model Context 
 
 Assistenten kan lägga ut enheter, dra kablar, sätta adresser och tjänster (webbserverns motor, port och egen HTML, DNS-serverns zoner, poster, vidarebefordran och lyssnande adress, lastbalanserarens backends, algoritm och hälsokontroll, databasserverns databas, användare, lösenord, tillåtna nät och SQL, proxyserverns motor, port, tillåtna nät och blockerade domäner, e-postserverns domän och brevlådor, katalogserverns bas-DN, användare och grupper, IDS/IPS:ens motor, läge, gränssnitt och regler, VPN-gatewayns motor, läge, tunneladress, nät och gateway, Linux-routerns WAN-gränssnitt, standardbrandvägg och portvidarebefordran, brandväggens zoner och regler, switchportens port security), sätta nodernas namnservrar, ladda mallar, bygga och riva nätet, starta VM:ar, koppla in Azure-VM:ar (när du har loggat in), återställa en port security-port och köra läsande felsökning som `ping`, `traceroute`, `ip addr`, `bridge link` och `tcpdump -c`. Den kan inte köra godtyckliga kommandon. Är Nätlabb inte öppet startar `natlabb mcp` programmet.
 
-Det finns 37 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
+Det finns 38 verktyg. Nya sedan 0.3.0 är bland andra `natlabb_faulttest`, `natlabb_routes`, `natlabb_mac_table`, `natlabb_neighbors`, `natlabb_trace_path`, `natlabb_troubleshoot`, `natlabb_propose_edits`, `natlabb_reset_port`, `natlabb_multicast` `natlabb_kubernetes`, `natlabb_sdwan` och trafikgeneratorns `natlabb_traffic_start`, `natlabb_traffic_status` och `natlabb_traffic_stop`.
 
 AI:n analyserar och föreslår som standard. Varje ändring från AI:n, både `natlabb_edit` och `natlabb_propose_edits`, visas i dialogen **AI vill ändra nätet** tillsammans med AI:ns skäl. Du godkänner eller nekar. Inställningen **Låt AI:n ändra utan att fråga** finns också, och den är av från början. Läsande anrop loggas i fliken Logg som "AI läste: …".
 
@@ -1795,6 +1815,7 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show dmvpn` | >, # | router | DMVPN-grannarna |
 | `show ip nhrp` | >, # | router | NHRP-cachen och genvägarna |
 | `show interfaces tunnel` | >, # | router | Tunnlarna med räknare |
+| `show sdwan` | >, # | router | SD-WAN: tunnlar och vald väg |
 | `show interfaces <if>` | >, # | båda | Ett gränssnitt med räknare |
 | `show interfaces trunk` | >, # | switch | Trunkportarna och deras VLAN |
 | `show ip route [vrf <name>]` | >, # | båda | Routingtabellen (på en switch: dess routers) |
@@ -2060,6 +2081,7 @@ natlabb journal FIL [-n N] [--details]     # vad som gjorts, vad som misslyckats
 sudo natlabb discover [-o FIL]       # läser av nätet som finns och sparar det
 sudo natlabb mac FIL SWITCH          # visar switchens MAC-tabell
 sudo natlabb port-reset FIL SWITCH PORT  # återställer en port security-port
+sudo natlabb sdwan FIL [--json]      # SD-WAN: tunnlarnas mätvärden, vald väg och byten
 natlabb routes FIL ENHET             # visar routingtabellen (som root: den riktiga, om nätet är byggt)
 natlabb trace FIL FRÅN TILL [--live] # följer vägen mellan två enheter eller IP-adresser ("server tcp/80" för policyregler)
 natlabb troubleshoot FIL [--live]    # söker fel i nätet (ändrar inget)

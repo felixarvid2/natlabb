@@ -241,6 +241,12 @@ pub fn all() -> Vec<Template> {
             build: dmvpn,
         },
         Template {
+            id: "sdwan",
+            title: "SD-WAN: huvudkontor och två filialer",
+            description: "Tre kontor med Internet och MPLS. Krypterade tunnlar (WireGuard) och vägval efter uppmätt förlust, fördröjning och jitter. Kräver paketet wireguard-tools.",
+            build: sdwan,
+        },
+        Template {
             id: "bgp",
             title: "BGP mellan två AS",
             description: "Två routrar i var sitt autonomt system som utbyter sina nät med eBGP, och en dator bakom varje.",
@@ -1015,6 +1021,90 @@ fn dmvpn() -> Topology {
                genom nav, andra gången direkt till k2. Titta på show ip nhrp på k1, stäng av navet \
                och se att genvägen lever kvar. Kryptera med IPsec i panelen på alla fyra. Kräver \
                paketet frr."
+        .into();
+    t
+}
+
+/// Huvudkontor och två filialer med varsin internetförbindelse och MPLS.
+/// Tunnlarna går till huvudkontoret (nav), och samtalen föredrar MPLS.
+fn sdwan() -> Topology {
+    let mut t = Topology::default();
+    let inet = node(&mut t, NodeKind::Router, "internet", [400.0, 60.0]);
+    let mpls = node(&mut t, NodeKind::Router, "mpls", [400.0, 440.0]);
+    let sites = [
+        ("hk", [200.0, 250.0], [60.0, 250.0]),
+        ("k1", [600.0, 160.0], [760.0, 160.0]),
+        ("k2", [600.0, 340.0], [760.0, 340.0]),
+    ];
+    let mut members = Vec::new();
+    for (i, (name, pos, pc_pos)) in sites.into_iter().enumerate() {
+        let r = node(&mut t, NodeKind::Router, name, pos);
+        let pc = node(&mut t, NodeKind::Pc, &format!("pc{i}"), pc_pos);
+        let lan = t.add_link(pc, r);
+        let net = (i + 1) * 10;
+        set(&mut t, lan, pc, "eth0", Some(&format!("10.{net}.0.10/24")));
+        set(&mut t, lan, r, "eth2", Some(&format!("10.{net}.0.1/24")));
+        t.node_mut(pc).unwrap().ns.gateway = format!("10.{net}.0.1");
+        let mut unders = Vec::new();
+        for (j, (cloud, base, delay, colour)) in [
+            (inet, "198.51.100", 20, "internet"),
+            (mpls, "172.16.0", 5, "mpls"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let wan = t.add_link(r, cloud);
+            set(
+                &mut t,
+                wan,
+                r,
+                &format!("eth{j}"),
+                Some(&format!("{base}.{}/30", i * 4 + 2)),
+            );
+            set(
+                &mut t,
+                wan,
+                cloud,
+                &format!("eth{i}"),
+                Some(&format!("{base}.{}/30", i * 4 + 1)),
+            );
+            t.link_mut(wan).unwrap().netem = Some(crate::netem::Netem {
+                delay_ms: delay,
+                jitter_ms: if j == 0 { 2 } else { 0 },
+                ..Default::default()
+            });
+            unders.push(crate::sdwan::Underlay {
+                colour: colour.into(),
+                iface: format!("eth{j}"),
+                gateway: format!("{base}.{}", i * 4 + 1),
+            });
+        }
+        t.node_mut(r).unwrap().ns.forwarding = true;
+        members.push(crate::sdwan::Member {
+            node: r,
+            underlays: unders,
+            prefixes: vec![format!("10.{net}.0.0/24")],
+        });
+    }
+    for c in [inet, mpls] {
+        t.node_mut(c).unwrap().ns.forwarding = true;
+    }
+    let hub = members[0].node;
+    let mut classes = crate::sdwan::default_classes();
+    for (class, colour) in classes.iter_mut().zip(["mpls", "internet", "mpls", "internet"]) {
+        class.prefer = colour.into();
+    }
+    t.sdwan = Some(Box::new(crate::sdwan::Sdwan {
+        members,
+        hub: Some(hub),
+        classes,
+    }));
+    t.name = "SD-WAN: huvudkontor och två filialer".into();
+    t.notes = "hk, k1 och k2 har var sin förbindelse till Internet och MPLS. hk är nav. Starta \
+               nätet, öppna Fönster och SD-WAN och ring (trafikgeneratorn) eller pinga mellan \
+               datorerna. Lägg förlust på kabeln mellan k1 och mpls och se samtalen byta till \
+               Internet inom några sekunder, medan resten står kvar. Ta bort förlusten och de går \
+               tillbaka efter en halv minut. Kräver paketet wireguard-tools."
         .into();
     t
 }
@@ -2915,6 +3005,7 @@ mod tests {
                 "vrrp",
                 "gre",
                 "dmvpn",
+                "sdwan",
                 "bgp",
                 "qos",
                 "trafik",

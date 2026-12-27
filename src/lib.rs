@@ -91,6 +91,7 @@ pub mod routing;
 pub mod rstp;
 pub mod rstpd;
 pub mod scenario;
+pub mod sdwan;
 pub mod services;
 pub mod slump;
 pub mod snapshot;

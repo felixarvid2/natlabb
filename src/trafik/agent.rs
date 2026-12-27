@@ -1024,7 +1024,7 @@ pub fn drive(c: &ClientConfig, emit: &mut dyn FnMut(&Tick) -> bool, alive: &dyn 
 // ------------------------------------------------------------ programmen
 
 /// Finns den egna namnrymden kvar under något namn?
-fn namespace_alive() -> bool {
+pub(crate) fn namespace_alive() -> bool {
     let Ok(me) = std::fs::metadata("/proc/self/ns/net") else {
         return true;
     };

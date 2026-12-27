@@ -54,6 +54,7 @@ impl App {
                 InspectorAction::ResetDisk(n) => self.feat.confirm_reset = Some(n),
                 InspectorAction::Read { key, argv, every_ms } => self.live_want(key, argv, every_ms),
                 InspectorAction::OpenKubernetes => self.k8s.open = true,
+                InspectorAction::OpenSdwan => self.sdwan.open = true,
                 InspectorAction::OpenWireshark { link, node } => self.open_wireshark(link, node),
                 InspectorAction::CapturePcap { link, node } => self.capture_pcap_dialog(link, node),
                 InspectorAction::ContainerStart(n) => self.ct_start(n),

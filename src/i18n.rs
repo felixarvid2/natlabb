@@ -135,7 +135,8 @@ catalog![
     "trafik",
     "gre",
     "kubernetes",
-    "sr"
+    "sr",
+    "sdwan"
 ];
 
 fn files() -> Vec<(String, String)> {

@@ -863,6 +863,46 @@ fn traffic(t: &Topology) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// En rad per kontor och underlag i SD-WAN.
+fn sdwan_rows(t: &Topology) -> Vec<Vec<String>> {
+    let Some(s) = &t.sdwan else { return Vec::new() };
+    let mut rows = Vec::new();
+    for m in &s.members {
+        let Some(n) = t.node(m.node) else { continue };
+        for u in &m.underlays {
+            rows.push(vec![
+                n.name.clone(),
+                name(&u.colour).unwrap_or_default(),
+                name(&u.iface).unwrap_or_default(),
+                addr(&u.gateway).unwrap_or_default(),
+                if s.hub == Some(m.node) {
+                    tr("nav").to_string()
+                } else {
+                    tr("kontor").to_string()
+                },
+            ]);
+        }
+    }
+    rows
+}
+
+/// En rad per programklass i SD-WAN.
+fn sdwan_classes(t: &Topology) -> Vec<Vec<String>> {
+    let Some(s) = &t.sdwan else { return Vec::new() };
+    s.classes()
+        .iter()
+        .map(|c| {
+            vec![
+                name(&c.name).unwrap_or_default(),
+                format!("{} %", c.loss),
+                format!("{} ms", c.latency),
+                format!("{} ms", c.jitter),
+                name(&c.prefer).unwrap_or_default(),
+            ]
+        })
+        .collect()
+}
+
 /// En rad per router med EVPN.
 fn evpn(t: &Topology) -> Vec<Vec<String>> {
     t.nodes
@@ -1302,6 +1342,28 @@ fn routing(o: &mut String, t: &Topology) {
         &mut b,
         &[tr("Ström"), tr("Slag"), tr("Från"), tr("Till"), tr("Takt")],
         &traffic(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Enhet"),
+            tr("Underlag"),
+            tr("Gränssnitt"),
+            "Gateway",
+            tr("SD-WAN"),
+        ],
+        &sdwan_rows(t),
+    );
+    table(
+        &mut b,
+        &[
+            tr("Klass"),
+            tr("Förlust"),
+            tr("Fördr."),
+            tr("Jitter"),
+            tr("Föredrar"),
+        ],
+        &sdwan_classes(t),
     );
     table(
         &mut b,

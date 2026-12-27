@@ -262,6 +262,9 @@ pub fn export(t: &Topology) -> Export {
     if !t.traffic.is_empty() {
         skipped.push("trafikgeneratorns strömmar (körs bara i Nätlabb)".into());
     }
+    if t.sdwan.is_some() {
+        skipped.push("SD-WAN (tunnlarna och agenten körs bara i Nätlabb)".into());
+    }
     // containerlab-filen sätter inte upp VRF: det tas bort och sägs.
     let mut t = t.clone();
     let ids: Vec<_> = t.nodes.iter().map(|n| (n.id, n.name.clone())).collect();

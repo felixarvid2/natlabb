@@ -128,6 +128,7 @@ impl App {
             Cmd::Trafik => self.traffic.win.open = true,
             Cmd::Feltest => self.ft.open_with(None),
             Cmd::Multicast => self.mcast.open = true,
+            Cmd::Sdwan => self.sdwan.open = true,
             Cmd::Uppdrag => self.acad.win.select_lesson(crate::gui::academy_win::FREE),
             Cmd::EgnaUppdrag => self.acad.win.open_own(),
             Cmd::Bygglogg => self.open_journal(None),
