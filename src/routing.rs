@@ -604,6 +604,28 @@ fn bgp(
         .filter_map(|n| Some((n, n.ns.routing.bgp.as_ref().filter(|b| b.asn > 0)?)))
         .collect();
     let reach = |node: NodeId, ip: IpAddr| resolve(ip, base.get(&node), &[ospf.get(&node), rip.get(&node)]);
+    // ROA:erna varje router som kontrollerar med RPKI får: från den första
+    // servern i listan som går att nå. Utan server blir alla rutter okända.
+    let roas: HashMap<NodeId, Vec<crate::rpki::Roa>> = speakers
+        .iter()
+        .filter(|(_, b)| b.rpki.on())
+        .map(|(n, b)| {
+            let list = b.rpki.servers.iter().find_map(|name| {
+                let (address, _) = crate::rpki::server_address(t, n, name)?;
+                let ip = IpAddr::V4(address);
+                let server = ports
+                    .iter()
+                    .find(|p| p.up && p.addrs.iter().any(|a| a.0 == ip))?
+                    .node;
+                if server != n.id {
+                    reach(n.id, ip)?;
+                }
+                let server = t.node(server)?;
+                Some(crate::rpki::server_of(server)?.roas.clone())
+            });
+            (n.id, list.unwrap_or_default())
+        })
+        .collect();
     let mut sessions = Vec::new();
     for (a, ab) in &speakers {
         for (b, bb) in &speakers {
@@ -729,7 +751,23 @@ fn bgp(
                     // Local preference följer inte med mellan AS.
                     attrs.local_pref = 100;
                 }
-                if attrs.as_path.contains(&my_as) || !bgppol::apply(s.inward, my_as, p.0, p.1, &mut attrs) {
+                if attrs.as_path.contains(&my_as) {
+                    continue;
+                }
+                // Ursprungskontrollen gäller bara grannar i andra AS.
+                let kept = match roas.get(&s.to).filter(|_| s.ebgp) {
+                    Some(list) => {
+                        let mode = speakers
+                            .iter()
+                            .find(|x| x.0.id == s.to)
+                            .map_or(crate::rpki::Mode::Off, |x| x.1.rpki.mode);
+                        let origin = attrs.as_path.last().copied().unwrap_or(my_as);
+                        let state = crate::rpki::validate(list, p.0, p.1, origin);
+                        crate::rpki::apply(mode, state, s.inward, my_as, *p, &mut attrs)
+                    }
+                    None => bgppol::apply(s.inward, my_as, p.0, p.1, &mut attrs),
+                };
+                if !kept {
                     continue;
                 }
                 let next_hop = if s.ebgp || path.local || s.next_hop_self {
@@ -1300,5 +1338,35 @@ mod tests {
         }
         assert_eq!(exit(&t), None);
         assert!(learned(&t, "b").iter().any(|r| r.starts_with("10.9.0.0/24")));
+    }
+
+    #[test]
+    fn rpki_nekar_den_felaktiga_annonseringen() {
+        let mut t = template("rpki");
+        let kund = learned(&t, "kund");
+        assert!(kund.iter().any(|x| x.starts_with("203.0.113.0/24 ")), "{kund:?}");
+        assert!(!kund.iter().any(|x| x.starts_with("203.0.113.0/25 ")), "{kund:?}");
+        let set_mode = |t: &mut Topology, mode| {
+            let id = id(t, "transit");
+            t.node_mut(id).unwrap().ns.routing.bgp.as_mut().unwrap().rpki.mode = mode;
+        };
+        // Utan kontroll, eller med bara markering, går den längre prefixen före.
+        for mode in [
+            crate::rpki::Mode::Off,
+            crate::rpki::Mode::Mark,
+            crate::rpki::Mode::Prefer,
+        ] {
+            set_mode(&mut t, mode);
+            let kund = learned(&t, "kund");
+            assert!(
+                kund.iter().any(|x| x.starts_with("203.0.113.0/25 ")),
+                "{mode:?} {kund:?}"
+            );
+        }
+        // Når routern inte servern är allt okänt och släpps igenom.
+        set_mode(&mut t, crate::rpki::Mode::Reject);
+        set_up(&mut t, "rpki", "eth0", false);
+        let kund = learned(&t, "kund");
+        assert!(kund.iter().any(|x| x.starts_with("203.0.113.0/25 ")), "{kund:?}");
     }
 }

@@ -1384,8 +1384,9 @@ Ny text översätts till engelska i samma ändring (`lang/en/`).
   inlämningar och får en översikt med poäng, vanliga fel och en rapport.
 - [ ] (claimed: claude) SD-WAN.
   Kontor med flera förbindelser väljer väg per program efter uppmätt fördröjning, jitter och förlust, genom krypterade tunnlar.
-- [ ] (claimed: claude) RPKI.
+- [x] RPKI.
   Ursprungskontroll av BGP-rutter mot en egen RPKI-server i labbet, med en mall som visar en felaktig annonsering med och utan skydd.
+  Klart: tjänsten RPKI-server (stayrtr) med ROA:er ur ritningen, per router bara markera, neka ogiltiga eller föredra giltiga, ritningens modell, live, CLI, MCP och mallen `rpki`. Gränser: bara eBGP i den vanliga tabellen (inte iBGP, VRF, VPNv4, EVPN). `tests/real_rpki.rs` har körts med FRR 8.4.4 på kärna 6.8 och 7.0 och med FRR 10.7.1 på 7.0.
 - [ ] (claimed: claude) RA Guard och DHCPv6 Guard på switchar, i både Linuxbrygga och Open vSwitch.
 - [ ] (claimed: claude) Trådlöst: roaming mellan accesspunkter och flera nätnamn (SSID) per accesspunkt, var och en i sitt VLAN.
 - [ ] (claimed: claude) IPv6 för access-listor, DMVPN och Segment Routing.

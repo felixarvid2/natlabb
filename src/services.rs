@@ -401,6 +401,9 @@ pub fn config(n: &Node, index: usize) -> String {
     {
         return String::new();
     }
+    if crate::rpki::is_server(s) {
+        return crate::rpki::json(s);
+    }
     let p = paths_of(&n.name, s, index);
     match s.engine {
         ServiceEngine::Nginx => nginx_conf(&p, port(s), s.https),
@@ -475,6 +478,9 @@ pub fn setup_argv(n: &Node, index: usize, addr: &str) -> Vec<String> {
     }
     if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
         return crate::monitor::setup_argv(n, index);
+    }
+    if crate::rpki::is_server(s) {
+        return crate::rpki::setup_argv(n, index);
     }
     // Filservern och e-posten behöver labbets namn; planen anropar dem själv.
     if crate::mail::is_mail(s) || crate::radius::is_radius(s) || crate::fileserver::is_files(s) {
@@ -573,6 +579,9 @@ pub fn start_argv(n: &Node, index: usize) -> Vec<String> {
     }
     if crate::radius::is_radius(s) {
         return crate::radius::start_argv(n, index);
+    }
+    if crate::rpki::is_server(s) {
+        return crate::rpki::start_argv(n, index);
     }
     let p = paths_of(&n.name, s, index);
     match s.engine {
@@ -707,7 +716,7 @@ pub fn log_paths_for(node: &str, s: &Service, index: usize) -> Vec<(&'static str
             ("error.log", p.error),
         ];
     }
-    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) {
+    if crate::monitor::is_agent(s) || crate::monitor::is_monitor(s) || crate::rpki::is_server(s) {
         return vec![("error.log", p.error)];
     }
     // Den samlade loggen visas i egen ruta med filter på nod.
@@ -785,6 +794,14 @@ pub fn pid_in_argv(argv: &[&str]) -> Option<String> {
     if let ["sh", "-c", script, name, dir, ..] = argv
         && *script == crate::radius::start_script()
         && *name == crate::radius::START_NAME
+        && dir_ok(dir)
+    {
+        return Some(format!("{dir}/service.pid"));
+    }
+    // RPKI-serverns startskript skriver pid-filen i tjänstekatalogen.
+    if let ["sh", "-c", script, name, dir, ..] = argv
+        && *script == crate::rpki::start_script()
+        && *name == crate::rpki::START_NAME
         && dir_ok(dir)
     {
         return Some(format!("{dir}/service.pid"));
@@ -910,6 +927,14 @@ pub fn start_line(t: &Topology, argv: &[String]) -> Option<String> {
     {
         let kind = ServiceKind::Radius;
         let e = ServiceEngine::Freeradius;
+        return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
+    }
+    if let ["sh", "-c", script, name, ..] = &a[4..]
+        && *script == crate::rpki::start_script()
+        && *name == crate::rpki::START_NAME
+    {
+        let kind = ServiceKind::Rpki;
+        let e = ServiceEngine::Stayrtr;
         return Some(format!("startar {} ({}) på {ns}", kind.label(), e.label()));
     }
     // Filservern startar med ett fast skript per motor.

@@ -124,6 +124,7 @@ catalog![
     "larande",
     "natet",
     "tjanster",
+    "rpki",
     "styrning",
     "hjalp",
     "gui",

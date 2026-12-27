@@ -436,6 +436,11 @@ pub enum Edit {
         service_shares: Option<Vec<Share>>,
         /// Bara för en RADIUS-server: den delade hemligheten med switcharna.
         service_radius_secret: Option<String>,
+        /// Bara för en RPKI-server: ROA:erna (nät, maxlängd och AS). Ersätter listan.
+        service_roas: Option<Vec<crate::rpki::Roa>>,
+        /// Bara för en RPKI-server: true ersätter ROA:erna med förslag ur
+        /// ritningens BGP-routrar.
+        suggest_roas: Option<bool>,
         /// Bara för en switch: managementadressen med prefix för 802.1X
         /// (tom = ta bort switchens 802.1X-inställningar).
         dot1x_address: Option<String>,
@@ -542,6 +547,10 @@ pub enum Edit {
         bgp_networks: Option<Vec<String>>,
         bgp_redistribute_connected: Option<bool>,
         bgp_redistribute_ospf: Option<bool>,
+        /// Ursprungskontroll med RPKI: off, mark, reject eller prefer.
+        bgp_rpki: Option<crate::rpki::Mode>,
+        /// RPKI-servrarna i turordning (nodnamn eller IPv4-adress).
+        bgp_rpki_servers: Option<Vec<String>>,
         /// RIP (version 2, och RIPng för gränssnitt med IPv6) på eller av. `rip_ifaces` och `rip_update` slår också på RIP.
         rip: Option<bool>,
         /// Gränssnitten som deltar i RIP. Ersätter listan.
@@ -1935,6 +1944,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             service_groups,
             service_shares,
             service_radius_secret,
+            service_roas,
+            suggest_roas,
             dot1x_address,
             dot1x_server,
             dot1x_secret,
@@ -1977,6 +1988,8 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             bgp_networks,
             bgp_redistribute_connected,
             bgp_redistribute_ospf,
+            bgp_rpki,
+            bgp_rpki_servers,
             rip,
             rip_ifaces,
             rip_update,
@@ -2028,6 +2041,13 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             };
             let radius_fields =
                 service_radius_secret.is_some() || (radius_service && service_accounts.is_some());
+            let rpki_fields = service_roas.is_some() || *suggest_roas == Some(true);
+            // Utan engine gör ROA-fälten den första tjänsten till en RPKI-server.
+            let suggested_roas = if *suggest_roas == Some(true) {
+                crate::rpki::suggest(t).0
+            } else {
+                Vec::new()
+            };
             let switch_fields = dot1x_address.is_some()
                 || dot1x_server.is_some()
                 || dot1x_secret.is_some()
@@ -2260,6 +2280,17 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
             for secret in [service_radius_secret, dot1x_secret].into_iter().flatten() {
                 if !secret.trim().is_empty() && !crate::radius::secret_ok(secret.trim()) {
                     bail!("Den delade hemligheten får bara ha bokstäver, siffror och . _ - (högst 64).");
+                }
+            }
+            if rpki_fields && service_engine.is_some_and(|e| e.kind() != ServiceKind::Rpki) {
+                bail!("service_roas gäller en RPKI-server (service_engine stayrtr).");
+            }
+            for r in service_roas.iter().flatten() {
+                if crate::rpki::parsed(r).is_none() {
+                    bail!(
+                        "ROA:n \"{}\" behöver ett nät (t.ex. 10.1.0.0/24), ett AS-nummer från 1 och en maxlängd som inte är kortare än nätets.",
+                        r.prefix.trim()
+                    );
                 }
             }
             if radius_fields {
@@ -2527,7 +2558,9 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || bgp_neighbors.is_some()
                 || bgp_networks.is_some()
                 || bgp_redistribute_connected.is_some()
-                || bgp_redistribute_ospf.is_some();
+                || bgp_redistribute_ospf.is_some()
+                || bgp_rpki.is_some()
+                || bgp_rpki_servers.is_some();
             let rip_fields = rip_ifaces.is_some() || rip_update.is_some();
             if (bgp.is_some() || bgp_fields || rip.is_some() || rip_fields)
                 && !t.node(id).unwrap().creates_netns()
@@ -3535,6 +3568,18 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     b.redistribute_ospf = *v;
                     parts.push("omfördelning av OSPF".into());
                 }
+                if let Some(v) = bgp_rpki {
+                    b.rpki.mode = *v;
+                    parts.push(format!("RPKI: {}", v.label()));
+                }
+                if let Some(list) = bgp_rpki_servers {
+                    b.rpki.servers = list
+                        .iter()
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                    parts.push("RPKI-servrar".into());
+                }
             }
             if *rip == Some(false) {
                 n.ns.routing.rip = None;
@@ -3752,6 +3797,7 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                 || ldap_fields
                 || files_fields
                 || radius_fields
+                || rpki_fields
             {
                 // Tjänstefälten gäller nodens första tjänst. Finns ingen skapas
                 // den, så att t.ex. bara porten kan sättas.
@@ -3999,6 +4045,21 @@ pub fn apply_edit(t: &mut Topology, e: &Edit) -> anyhow::Result<String> {
                     if let Some(g) = service_vpn_gateway {
                         s.vpn_gateway = g.trim().to_string();
                         parts.push("VPN-gatewayn".into());
+                    }
+                }
+                if rpki_fields {
+                    if s.kind != ServiceKind::Rpki {
+                        s.kind = ServiceKind::Rpki;
+                        s.engine = ServiceEngine::Stayrtr;
+                        parts.push("tjänsten blir en RPKI-server".into());
+                    }
+                    if let Some(list) = service_roas {
+                        s.roas = list.clone();
+                        parts.push(format!("{} ROA:er", list.len()));
+                    }
+                    if *suggest_roas == Some(true) {
+                        s.roas = suggested_roas.clone();
+                        parts.push(format!("{} föreslagna ROA:er", suggested_roas.len()));
                     }
                 }
                 if radius_fields {

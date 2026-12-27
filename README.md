@@ -1132,6 +1132,26 @@ Grannens adress får vara IPv6 (inte länklokal). En IPv4-granne bär bara IPv4-
 
 I inspektorn finns **Lösenord och regler** under grannarna, och **BGP-sessioner** visar om grannen har lösenord och hur många regler den har enligt ritningen. Modellen för det obyggda nätet följer reglerna, `no-export` och `no-advertise` och jämför local preference, AS-vägens längd och MED (mellan vägar från samma AS).
 
+### RPKI (ursprungskontroll)
+
+Vem får annonsera ett nät? En **ROA** säger vilket AS och hur små delar av nätet det får annonsera. En rutt blir **giltig** (en ROA har rätt AS och längd), **ogiltig** (en ROA täcker nätet men säger något annat) eller **okänd** (ingen ROA täcker nätet).
+
+- **Servern** är tjänsten **RPKI-server** på en dator. Den kör `stayrtr` i datorns namnrymd och svarar routrarna på TCP 8282 ur en fil som skapas av ROA:erna i ritningen. **Föreslå ROA:er** gör en för varje nät BGP-routrarna annonserar (ett nät som ligger inom ett annat AS:s nät lämnas utanför). Ändras ROA:erna läser servern in dem utan att startas om. Inget hämtas från internet eller de riktiga RPKI-förråden.
+- **Routern** väljer i BGP-inställningarna under **RPKI** vilka servrar den frågar, i turordning, och vad den gör: **bara markera**, **neka ogiltiga** eller **föredra giltiga** (local preference 200 för giltiga, 50 för ogiltiga). Kontrollen ligger först i grannens in-regler, och en local preference i en egen regel går före. Ändras ROA:erna ber routern grannarna skicka rutterna igen.
+- **Kräver** paketen `frr-rpki-rtrlib` och `stayrtr`. Installera dem med `sudo apt-get install --no-install-recommends stayrtr frr-rpki-rtrlib`, annars följer `rpki-client` med, som hämtar de riktiga förråden från internet med en tidtagare.
+
+Panelen visar kontakten med servern, antalet ROA:er och varje rutts läge. Kommandoraden har `show rpki prefix-table`, `show rpki cache-connection`, `show bgp ipv4 unicast rpki invalid|valid|notfound` och i `router bgp` `bgp rpki server <nod>` och `bgp rpki mark|reject|prefer`. Med `natlabb mcp`: `service_roas`, `suggest_roas`, `bgp_rpki` och `bgp_rpki_servers`. Mallen **RPKI: en felaktig BGP-annonsering** har ett AS som annonserar en del av ett annat AS:s nät: utan kontroll går trafiken fel, eftersom det längre prefixet går före, och med **neka ogiltiga** går den rätt. Ritningens modell räknar på samma sätt före bygget.
+
+Begränsningar:
+
+- Bara rutter från grannar i andra AS (eBGP), IPv4 och IPv6 unicast i den vanliga tabellen. Inte iBGP, VRF, VPNv4 eller EVPN.
+- **Föredra giltiga** skyddar inte mot ett längre prefix: det går före oavsett local preference.
+- Nås ingen server blir alla rutter okända och släpps fram. Har routern redan fått ROA:erna behåller FRR dem i upp till tio minuter efter att servern försvunnit.
+- Med **neka ogiltiga** sparar FRR inte de nekade rutterna, så de syns inte i `rpki invalid`.
+- Ingen ASPA eller BGPsec, och inget krypterat RTR.
+
+Riktigt test: `tests/real_rpki.rs`.
+
 ### RIP
 
 ```json
@@ -1811,6 +1831,9 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `show mpls forwarding-table` | >, # | router | Etiketterna i LFIB |
 | `show ip ospf neighbor` | >, # | router | OSPF-grannarna |
 | `show ip bgp summary` | >, # | router | BGP-sessionerna |
+| `show rpki prefix-table` | >, # | router | ROA:erna från RPKI-servern |
+| `show rpki cache-connection` | >, # | router | Kontakten med RPKI-servern |
+| `show bgp ipv4 unicast rpki {invalid\|valid\|notfound}` | >, # | router | BGP-rutter efter ursprungskontrollen |
 | `show ip rip neighbors` | >, # | router | Routrarna RIP har hört |
 | `show etherchannel summary` | >, # | båda | Bond och deras kablar |
 | `show ip nat translations` | >, # | router | Aktiva NAT-översättningar |
@@ -2024,6 +2047,10 @@ Lägena är användarläge (`>`), privilegierat (`#`), konfiguration (`(config)#
 | `no network <ip> mask <ip>` | router bgp | router | Sluta annonsera nätet |
 | `network <prefix6>` | router bgp | router | Annonsera IPv6-nätet |
 | `bgp router-id <ip>` | router bgp | router | Router-id |
+| `bgp rpki server <host>` | router bgp | router | Fråga den här RPKI-servern |
+| `no bgp rpki server <host>` | router bgp | router | Sluta fråga servern |
+| `bgp rpki {mark\|reject\|prefer}` | router bgp | router | Markera, neka ogiltiga eller föredra giltiga |
+| `no bgp rpki` | router bgp | router | Ingen ursprungskontroll |
 | `redistribute {connected\|ospf}` | router bgp | router | Annonsera anslutna nät eller OSPF:s |
 | `no redistribute {connected\|ospf}` | router bgp | router | Sluta annonsera dem |
 | `segment-routing mpls` | router ospf | router | Segment Routing i stället för LDP |

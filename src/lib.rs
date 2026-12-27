@@ -88,6 +88,7 @@ pub mod qos;
 pub mod radius;
 pub mod report;
 pub mod routing;
+pub mod rpki;
 pub mod rstp;
 pub mod rstpd;
 pub mod scenario;

@@ -247,6 +247,12 @@ pub fn all() -> Vec<Template> {
             build: bgp,
         },
         Template {
+            id: "rpki",
+            title: "RPKI: en felaktig BGP-annonsering",
+            description: "Ett AS annonserar en del av ett annat AS:s nät. Med RPKI nekar operatören den felaktiga rutten, utan RPKI hamnar trafiken fel. Kräver paketen frr, frr-rpki-rtrlib och stayrtr.",
+            build: rpki,
+        },
+        Template {
             id: "qos",
             title: "QoS: telefoni före nedladdning",
             description: "En router med QoS på en kabel på 10 Mbit/s: samtalen går före när en dator laddar ner.",
@@ -1622,6 +1628,108 @@ fn bgp() -> Topology {
     t
 }
 
+/// Offret (AS 65001), ett AS som av misstag annonserar en del av offrets nät
+/// (AS 65002), operatören (AS 65000) som kontrollerar med RPKI och en kund
+/// (AS 65003).
+fn rpki() -> Topology {
+    let mut t = Topology::default();
+    let pc = node(&mut t, NodeKind::Pc, "pc1", [80.0, 220.0]);
+    let kund = node(&mut t, NodeKind::Router, "kund", [220.0, 220.0]);
+    let transit = node(&mut t, NodeKind::Router, "transit", [380.0, 220.0]);
+    let offer = node(&mut t, NodeKind::Router, "offer", [560.0, 120.0]);
+    let fel = node(&mut t, NodeKind::Router, "fel", [560.0, 320.0]);
+    let server = node(&mut t, NodeKind::Pc, "server", [720.0, 120.0]);
+    let kopia = node(&mut t, NodeKind::Pc, "kopia", [720.0, 320.0]);
+    let srv = node(&mut t, NodeKind::Pc, "rpki", [380.0, 380.0]);
+    let cables = [
+        (pc, "eth0", "10.3.0.10/24", kund, "eth0", "10.3.0.1/24"),
+        (kund, "eth1", "10.0.3.2/30", transit, "eth0", "10.0.3.1/30"),
+        (transit, "eth1", "10.0.1.1/30", offer, "eth0", "10.0.1.2/30"),
+        (transit, "eth2", "10.0.2.1/30", fel, "eth0", "10.0.2.2/30"),
+        (transit, "eth3", "10.9.0.1/30", srv, "eth0", "10.9.0.2/30"),
+        (offer, "eth1", "203.0.113.1/24", server, "eth0", "203.0.113.10/24"),
+        (fel, "eth1", "203.0.113.2/25", kopia, "eth0", "203.0.113.20/25"),
+    ];
+    for (a, ia, addr_a, b, ib, addr_b) in cables {
+        let l = t.add_link(a, b);
+        set(&mut t, l, a, ia, Some(addr_a));
+        set(&mut t, l, b, ib, Some(addr_b));
+    }
+    for (id, gw) in [
+        (pc, "10.3.0.1"),
+        (server, "203.0.113.1"),
+        (kopia, "203.0.113.2"),
+        (srv, "10.9.0.1"),
+    ] {
+        t.node_mut(id).unwrap().ns.gateway = gw.into();
+    }
+    let speaker = |asn: u32, rid: &str, peers: &[(&str, u32)], nets: &[&str]| crate::frr::Bgp {
+        asn,
+        router_id: rid.into(),
+        neighbors: peers
+            .iter()
+            .map(|(address, remote_as)| crate::frr::BgpNeighbor {
+                address: (*address).into(),
+                remote_as: *remote_as,
+                ..Default::default()
+            })
+            .collect(),
+        networks: nets.iter().map(|x| (*x).to_string()).collect(),
+        ..Default::default()
+    };
+    let mut transit_bgp = speaker(
+        65000,
+        "1.1.1.1",
+        &[("10.0.3.2", 65003), ("10.0.1.2", 65001), ("10.0.2.2", 65002)],
+        &[],
+    );
+    transit_bgp.rpki = crate::rpki::Client {
+        mode: crate::rpki::Mode::Reject,
+        servers: vec!["rpki".into()],
+    };
+    let routers = [
+        (transit, transit_bgp),
+        (
+            kund,
+            speaker(65003, "3.3.3.3", &[("10.0.3.1", 65000)], &["10.3.0.0/24"]),
+        ),
+        (
+            offer,
+            speaker(65001, "4.4.4.4", &[("10.0.1.1", 65000)], &["203.0.113.0/24"]),
+        ),
+        (
+            fel,
+            speaker(65002, "5.5.5.5", &[("10.0.2.1", 65000)], &["203.0.113.0/25"]),
+        ),
+    ];
+    for (id, b) in routers {
+        let n = t.node_mut(id).unwrap();
+        n.ns.forwarding = true;
+        n.ns.routing.bgp = Some(b);
+    }
+    let roa = |prefix: &str, asn: u32| crate::rpki::Roa {
+        prefix: prefix.into(),
+        max_length: 0,
+        asn,
+    };
+    t.node_mut(srv).unwrap().ns.services = vec![Service {
+        kind: ServiceKind::Rpki,
+        engine: ServiceEngine::Stayrtr,
+        roas: vec![roa("203.0.113.0/24", 65001), roa("10.3.0.0/24", 65003)],
+        ..Service::default()
+    }];
+    t.name = "RPKI: en felaktig BGP-annonsering".into();
+    t.notes = "offer (AS 65001) äger 203.0.113.0/24. fel (AS 65002) annonserar av misstag \
+               203.0.113.0/25, som är en del av offrets nät. rpki har ROA:n som säger att bara AS 65001 \
+               får annonsera nätet, och transit nekar ogiltiga rutter. Starta nätet, vänta en halv minut \
+               och kör traceroute -n 203.0.113.10 från pc1: vägen går till offer. Sätt transit till \
+               \"ingen kontroll\", bygg igen och kör om: nu går trafiken till fel, för en längre \
+               prefix går före, och server nås inte längre. Titta på BGP och RPKI i panelen för transit. Kräver paketen frr, \
+               frr-rpki-rtrlib och stayrtr."
+        .into();
+    t
+}
+
 fn lab_01a() -> Topology {
     let mut t = Topology::default();
     let sw = node(&mut t, NodeKind::Switch, "br0", [400.0, 120.0]);
@@ -2916,6 +3024,7 @@ mod tests {
                 "gre",
                 "dmvpn",
                 "bgp",
+                "rpki",
                 "qos",
                 "trafik",
                 "tradlost",

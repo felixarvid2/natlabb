@@ -2844,6 +2844,7 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut dn: HashSet<NodeId> = HashSet::new();
     let mut dhcp_changed: HashSet<NodeId> = HashSet::new();
     let mut svc_changed: HashSet<NodeId> = HashSet::new();
+    let mut roas_changed: Vec<NodeId> = Vec::new();
     let mut vrrp_changed: HashSet<NodeId> = HashSet::new();
     let mut acl_changed: HashSet<NodeId> = HashSet::new();
     let mut pppoe_changed: HashSet<NodeId> = HashSet::new();
@@ -2874,8 +2875,15 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
                 o2.ns.ntp_servers = n.ns.ntp_servers.clone();
                 o2.ns.syslog_server = n.ns.syslog_server.clone();
                 o2.ns.syslog_tcp = n.ns.syslog_tcp;
-                if o.ns.services != n.ns.services
-                    || o.ns.ntp_servers != n.ns.ntp_servers
+                // Nya ROA:er läser RPKI-servern in utan att startas om.
+                if without_roas(&o.ns.services) == without_roas(&n.ns.services) {
+                    if o.ns.services != n.ns.services {
+                        roas_changed.push(o.id);
+                    }
+                } else {
+                    svc_changed.insert(o.id);
+                }
+                if o.ns.ntp_servers != n.ns.ntp_servers
                     || o.ns.syslog_server != n.ns.syslog_server
                     || o.ns.syslog_tcp != n.ns.syslog_tcp
                 {
@@ -3380,6 +3388,22 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
             apps: apps_changed,
         },
     );
+    // RPKI-servrar vars ROA:er ändrats får den nya filen. Startas tjänsten
+    // ändå om skrivs filen av bygget.
+    let new_roas = |t: &Topology| {
+        let cmds = roas_changed
+            .iter()
+            .filter(|id| !svc_changed.contains(id) && !dn.contains(id) && t.is_here(**id))
+            .filter_map(|id| t.node(*id))
+            .flat_map(|n| {
+                (0..n.ns.services.len())
+                    .filter(|i| crate::rpki::is_server(&n.ns.services[*i]))
+                    .map(|i| cmd_v(crate::rpki::setup_argv(n, i)))
+            })
+            .collect();
+        step("RPKI: nya ROA:er", cmds)
+    };
+    let (up_roas, restore_roas) = (new_roas(new), new_roas(old));
     // En ombyggd kabel får nya MAC-adresser. De orörda enheterna minns de gamla i
     // upp till en minut, så deras ARP-tabeller töms.
     let rebuilt = dl
@@ -3432,9 +3456,11 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     let mut steps = down.steps;
     steps.extend(step("Kubernetes: glöm noder", forget));
     steps.extend(up.steps);
+    steps.extend(up_roas);
     steps.extend(step("ARP-tabeller", stale_neighbours));
     // Före rivningen: saknas något har ingenting ändrats.
     wifi_preflight(&mut steps);
+    restore.extend(restore_roas);
     restore.extend(step(QOS_STEP, old_queues));
     let mut p = Plan { steps, restore };
     crate::annotate::annotate(&mut p, &[old, new], opts.mark.as_deref());
@@ -3442,6 +3468,18 @@ pub fn diff_plan(old: &Topology, new: &Topology, opts: &PlanOptions) -> Plan {
     p.steps.extend(step(NETEM_STEP, changes));
     p.steps.extend(step(QOS_STEP, queues));
     p
+}
+
+/// Tjänsterna utan RPKI-servrarnas ROA:er, som byts utan omstart.
+fn without_roas(services: &[crate::model::Service]) -> Vec<crate::model::Service> {
+    services
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            s.roas.clear();
+            s
+        })
+        .collect()
 }
 
 /// Kubernetes vid en ändring. Noder vars start ändrats läggs i `dn`, och byggs

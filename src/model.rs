@@ -561,10 +561,12 @@ pub enum ServiceKind {
     Fileserver,
     /// En RADIUS-server (FreeRADIUS) för 802.1X.
     Radius,
+    /// En RPKI-server (stayrtr) som routrarna frågar om BGP-rutternas ursprung.
+    Rpki,
 }
 
 impl ServiceKind {
-    pub const ALL: [ServiceKind; 15] = [
+    pub const ALL: [ServiceKind; 16] = [
         ServiceKind::Web,
         ServiceKind::Dns,
         ServiceKind::Balancer,
@@ -580,6 +582,7 @@ impl ServiceKind {
         ServiceKind::Ldap,
         ServiceKind::Fileserver,
         ServiceKind::Radius,
+        ServiceKind::Rpki,
     ];
 
     pub fn label(self) -> &'static str {
@@ -599,6 +602,7 @@ impl ServiceKind {
             ServiceKind::Ldap => "katalogservern",
             ServiceKind::Fileserver => "filservern",
             ServiceKind::Radius => "RADIUS-servern",
+            ServiceKind::Rpki => "RPKI-servern",
         }
     }
 
@@ -622,6 +626,7 @@ impl ServiceKind {
             ServiceKind::Ldap => 389,
             ServiceKind::Fileserver => 445,
             ServiceKind::Radius => 1812,
+            ServiceKind::Rpki => crate::rpki::DEFAULT_PORT,
         }
     }
 }
@@ -671,10 +676,12 @@ pub enum ServiceEngine {
     Ganesha,
     /// RADIUS-servern FreeRADIUS.
     Freeradius,
+    /// RPKI-servern StayRTR.
+    Stayrtr,
 }
 
 impl ServiceEngine {
-    pub const ALL: [ServiceEngine; 22] = [
+    pub const ALL: [ServiceEngine; 23] = [
         ServiceEngine::Nginx,
         ServiceEngine::Apache,
         ServiceEngine::Bind9,
@@ -697,6 +704,7 @@ impl ServiceEngine {
         ServiceEngine::Samba,
         ServiceEngine::Ganesha,
         ServiceEngine::Freeradius,
+        ServiceEngine::Stayrtr,
     ];
 
     /// Programmet som startas (`nginx`, `apache2`, `named`, `dnsmasq`, `haproxy`,
@@ -725,6 +733,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "smbd",
             ServiceEngine::Ganesha => "ganesha.nfsd",
             ServiceEngine::Freeradius => "freeradius",
+            ServiceEngine::Stayrtr => "stayrtr",
         }
     }
 
@@ -753,6 +762,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "samba",
             ServiceEngine::Ganesha => "nfs-ganesha nfs-ganesha-vfs",
             ServiceEngine::Freeradius => "freeradius",
+            ServiceEngine::Stayrtr => "stayrtr",
         }
     }
 
@@ -780,6 +790,7 @@ impl ServiceEngine {
             ServiceEngine::Samba => "Samba (SMB)",
             ServiceEngine::Ganesha => "NFS-Ganesha (NFS)",
             ServiceEngine::Freeradius => "FreeRADIUS",
+            ServiceEngine::Stayrtr => "StayRTR",
         }
     }
 
@@ -813,6 +824,7 @@ impl ServiceEngine {
             ServiceEngine::Slapd => ServiceKind::Ldap,
             ServiceEngine::Samba | ServiceEngine::Ganesha => ServiceKind::Fileserver,
             ServiceEngine::Freeradius => ServiceKind::Radius,
+            ServiceEngine::Stayrtr => ServiceKind::Rpki,
         }
     }
 
@@ -838,6 +850,7 @@ impl ServiceEngine {
             ServiceEngine::Slapd => kind == ServiceKind::Ldap,
             ServiceEngine::Samba | ServiceEngine::Ganesha => kind == ServiceKind::Fileserver,
             ServiceEngine::Freeradius => kind == ServiceKind::Radius,
+            ServiceEngine::Stayrtr => kind == ServiceKind::Rpki,
         }
     }
 
@@ -1334,6 +1347,9 @@ pub struct Service {
     /// RADIUS-serverns delade hemlighet med switcharna. Tom = `natlabb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub radius_secret: String,
+    /// RPKI-serverns ROA:er. Se `crate::rpki`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roas: Vec<crate::rpki::Roa>,
     /// Svarar webbservern (eller lastbalanseraren) också på HTTPS (port 443)
     /// med ett certifikat från labbets CA? Se `crate::webcert`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1391,6 +1407,7 @@ impl Default for Service {
             groups: Vec::new(),
             shares: Vec::new(),
             radius_secret: String::new(),
+            roas: Vec::new(),
             dns64: String::new(),
             https: false,
             web_cert: WebCert::Normal,

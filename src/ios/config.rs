@@ -1244,6 +1244,43 @@ pub(super) fn no_bgp_neighbor(e: &mut Env, w: &[String]) -> R {
     set_device(e, "bgp_neighbors", json!(list))
 }
 
+fn rpki_servers(e: &Env) -> Vec<String> {
+    e.node()
+        .ns
+        .routing
+        .bgp
+        .as_ref()
+        .map(|b| b.rpki.servers.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn rpki_server(e: &mut Env, w: &[String]) -> R {
+    let mut list = rpki_servers(e);
+    let name = last(w).to_string();
+    if !list.contains(&name) {
+        list.push(name);
+    }
+    set_device(e, "bgp_rpki_servers", json!(list))
+}
+
+pub(super) fn no_rpki_server(e: &mut Env, w: &[String]) -> R {
+    let mut list = rpki_servers(e);
+    let before = list.len();
+    list.retain(|s| s != last(w));
+    if list.len() == before {
+        return Err("% Routern frågar inte den servern.".into());
+    }
+    set_device(e, "bgp_rpki_servers", json!(list))
+}
+
+pub(super) fn rpki_mode(e: &mut Env, w: &[String]) -> R {
+    set_device(e, "bgp_rpki", json!(last(w)))
+}
+
+pub(super) fn no_rpki(e: &mut Env, _: &[String]) -> R {
+    set_device(e, "bgp_rpki", json!("off"))
+}
+
 fn bgp_networks(e: &Env) -> Vec<String> {
     e.node()
         .ns

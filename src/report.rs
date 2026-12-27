@@ -766,6 +766,27 @@ fn bgp(t: &Topology) -> Vec<Vec<String>> {
     rows
 }
 
+/// Routrarna som kontrollerar ursprunget med RPKI.
+fn rpki(t: &Topology) -> Vec<Vec<String>> {
+    t.nodes
+        .iter()
+        .filter(|n| n.is_l3())
+        .filter_map(|n| {
+            let c = &n.ns.routing.bgp.as_ref().filter(|b| b.rpki.on())?.rpki;
+            let servers: Vec<String> = c
+                .servers
+                .iter()
+                .filter_map(|s| name(s).or_else(|| addr(s)))
+                .collect();
+            Some(vec![
+                n.name.clone(),
+                tr(c.mode.label()).into(),
+                servers.join(", "),
+            ])
+        })
+        .collect()
+}
+
 /// Gränssnitten som deltar i RIP.
 fn rip(t: &Topology) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
@@ -1291,6 +1312,7 @@ fn routing(o: &mut String, t: &Topology) {
         ],
         &bgp(t),
     );
+    table(&mut b, &[tr("Enhet"), tr("RPKI"), tr("RPKI-servrar")], &rpki(t));
     table(&mut b, &[tr("Enhet"), tr("RIP-gränssnitt"), tr("Läge")], &rip(t));
     table(
         &mut b,
@@ -1739,6 +1761,16 @@ fn service_details(s: &Service) -> Vec<String> {
             push(tr("tillåtna nät"), crate::postgres::networks(s).join(", "));
         }
         ServiceKind::Radius => push(tr("användare"), accounts(s)),
+        ServiceKind::Rpki => {
+            let roas: Vec<String> = crate::rpki::roas_of(s)
+                .into_iter()
+                .filter_map(|r| {
+                    let (net, len, max) = crate::rpki::parsed(r)?;
+                    Some(format!("{net}/{len}-{max} AS {}", r.asn))
+                })
+                .collect();
+            push(tr("ROA:er"), roas.join(", "));
+        }
         // Övriga slag visas bara med motor och port.
         _ => {}
     }

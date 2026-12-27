@@ -137,6 +137,9 @@ pub static COMMANDS: &[Cmd] = &[
     cmd(EXEC, Router, "show mpls forwarding-table", "Etiketterna i LFIB", show::sr::forwarding_table),
     cmd(EXEC, Router, "show ip ospf neighbor", "OSPF-grannarna", show::ospf_neighbors),
     cmd(EXEC, Router, "show ip bgp summary", "BGP-sessionerna", show::bgp_summary),
+    cmd(EXEC, Router, "show rpki prefix-table", "ROA:erna från RPKI-servern", show::rpki_table),
+    cmd(EXEC, Router, "show rpki cache-connection", "Kontakten med RPKI-servern", show::rpki_cache),
+    cmd(EXEC, Router, "show bgp ipv4 unicast rpki {invalid|valid|notfound}", "BGP-rutter efter ursprungskontrollen", show::rpki_routes),
     cmd(EXEC, Router, "show ip rip neighbors", "Routrarna RIP har hört", show::rip_neighbors),
     cmd(EXEC, Any, "show etherchannel summary", "Bond och deras kablar", show::etherchannel),
     cmd(EXEC, Router, "show ip nat translations", "Aktiva NAT-översättningar", show::nat_translations),
@@ -367,6 +370,10 @@ pub static COMMANDS: &[Cmd] = &[
     set(BGP, Router, "no network <ip> mask <ip>", "Sluta annonsera nätet", config::no_bgp_network),
     set(BGP, Router, "network <prefix6>", "Annonsera IPv6-nätet", config::bgp_network),
     set(BGP, Router, "bgp router-id <ip>", "Router-id", config::bgp_router_id),
+    set(BGP, Router, "bgp rpki server <host>", "Fråga den här RPKI-servern", config::rpki_server),
+    set(BGP, Router, "no bgp rpki server <host>", "Sluta fråga servern", config::no_rpki_server),
+    set(BGP, Router, "bgp rpki {mark|reject|prefer}", "Markera, neka ogiltiga eller föredra giltiga", config::rpki_mode),
+    set(BGP, Router, "no bgp rpki", "Ingen ursprungskontroll", config::no_rpki),
     set(BGP, Router, "redistribute {connected|ospf}", "Annonsera anslutna nät eller OSPF:s", config::redistribute),
     set(BGP, Router, "no redistribute {connected|ospf}", "Sluta annonsera dem", config::no_redistribute),
 
@@ -427,6 +434,7 @@ pub(crate) fn word_help(word: &str) -> Option<&'static str> {
         "monitor" => "Portspegling",
         "vrf" => "Skilda routingtabeller",
         "neighbor" => "BGP-granne",
+        "bgp" => "BGP",
         "network" => "Nät som är med",
         _ => return None,
     })
